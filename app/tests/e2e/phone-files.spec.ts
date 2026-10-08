@@ -95,6 +95,59 @@ async function swipe(
   );
 }
 
+/**
+ * One finger, as the page sees it: down on the row under `from`, held for
+ * `holdMs`, then slid to `to` and lifted. Every event after the first goes to
+ * the row it started on, as a touch's pointer events do. `whileHeld` runs
+ * after the hold, before the slide.
+ */
+async function finger(
+  page: Page,
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+  holdMs: number,
+  whileHeld?: () => Promise<void>,
+): Promise<void> {
+  const send = (type: string, at: { x: number; y: number }) =>
+    page.evaluate(
+      ([type, at, start]) => {
+        const w = window as unknown as { __finger?: Element | null };
+        if (type === "pointerdown") {
+          w.__finger = document.elementFromPoint(start.x, start.y);
+        }
+        w.__finger?.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            pointerId: 3,
+            pointerType: "touch",
+            isPrimary: true,
+            button: type === "pointermove" ? -1 : 0,
+            clientX: at.x,
+            clientY: at.y,
+          }),
+        );
+      },
+      [type, at, from] as const,
+    );
+  await send("pointerdown", from);
+  if (holdMs > 0) {
+    await page.waitForTimeout(holdMs);
+    // A held finger is never quite still: a stir too small to count as a
+    // slide, which a row's menu takes as the person not asking for it.
+    await send("pointermove", { x: from.x, y: from.y + 2 });
+  }
+  if (whileHeld) await whileHeld();
+  const steps = 8;
+  for (let i = 1; i <= steps; i += 1) {
+    await send("pointermove", {
+      x: from.x + ((to.x - from.x) * i) / steps,
+      y: from.y + ((to.y - from.y) * i) / steps,
+    });
+  }
+  await send("pointerup", to);
+}
+
 /** The left edge of each element, in CSS px. */
 async function lefts(locators: Locator[]): Promise<number[]> {
   return Promise.all(
@@ -412,7 +465,8 @@ test.describe("the phone's Files panel", () => {
 
   /**
    * A guarded folder's path is long; its end is what tells one from another.
-   * On the simulator both read "/Volumes/HyllaBuild…" and nothing more. The
+   * On the simulator two under one build volume read "/Volumes/<volume>…" and
+   * nothing more, the same for both. The
    * path gives way at its start, so its last folders and the name stay.
    */
   test("a skipped folder's path gives way at its start, keeping its end", async ({
@@ -526,6 +580,73 @@ test.describe("the phone's Files panel", () => {
     expect(await page.evaluate(() => window.__phoneFiles)).toEqual([
       "drawer shut",
     ]);
+  });
+
+  test("a slide moves no folder; a held finger lifts one, the move asks first, and Undo puts it back", async ({
+    page,
+  }, info) => {
+    phoneOnly(info);
+    await mount(page, "files");
+    const centre = async (name: string) => {
+      const box = await row(page, name).boundingBox();
+      if (!box) throw new Error(`no box for ${name}`);
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    };
+    const src = await centre("src");
+    const fxc = await centre("fxc");
+
+    // The incident: a finger slides up from `src` over `fxc` and lifts, on a
+    // list too short to scroll. A scroll, never a move.
+    await finger(page, src, fxc, 0);
+    await expect(page.getByRole("alertdialog")).toHaveCount(0);
+    expect(await page.evaluate(() => window.__phoneFiles)).toEqual([]);
+
+    // Held past the long press, the row comes up under the finger.
+    await finger(page, src, fxc, 600, async () => {
+      await expect(page.getByTestId("explorer-drag-ghost")).toHaveText("src");
+      await picture(page, info, "files-move-1-lifted");
+    });
+    const ask = page.getByRole("alertdialog", { name: "Move this folder?" });
+    await expect(ask).toBeVisible();
+    await expect(ask).toContainText("/walk/src");
+    await expect(ask).toContainText("/walk/fxc/src");
+    await expect(ask.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await picture(page, info, "files-move-2-asks");
+    const scan = await new AxeBuilder({ page })
+      .include('[role="alertdialog"]')
+      .withTags(WCAG_TAGS)
+      .analyze();
+    expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+    expect(await page.evaluate(() => window.__phoneFiles)).toEqual([]);
+
+    await ask.getByRole("button", { name: "Move folder" }).click();
+    // Said inside the drawer, where a finger can reach Undo.
+    const notice = drawer(page).getByTestId("explorer-move-notice");
+    const undo = notice.getByRole("button", { name: "Undo" });
+    await expect(undo).toBeVisible();
+    await expect(notice).toContainText("Moved src");
+    await expect(notice).toContainText("/walk/fxc/src");
+    await picture(page, info, "files-move-3-undo");
+    const noticeScan = await new AxeBuilder({ page })
+      .include('[data-testid="explorer-move-notice"]')
+      .withTags(WCAG_TAGS)
+      .analyze();
+    expect(noticeScan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+    for (const b of await notice.getByRole("button").all()) {
+      const box = await b.boundingBox();
+      expect(box?.height ?? 0, "a finger's size").toBeGreaterThanOrEqual(43.5);
+    }
+    expect(await page.evaluate(() => window.__phoneFiles)).toEqual([
+      "moved /walk/src to /walk/fxc/src",
+    ]);
+    await undo.click();
+    await expect(notice).toContainText("Moved src back");
+    await picture(page, info, "files-move-4-back");
+    expect(await page.evaluate(() => window.__phoneFiles)).toEqual([
+      "moved /walk/src to /walk/fxc/src",
+      "moved /walk/fxc/src to /walk/src",
+    ]);
+    await expect(row(page, "src")).toBeVisible();
   });
 
   test("search keeps the panel's one left edge: box, scope, hits and what it says", async ({

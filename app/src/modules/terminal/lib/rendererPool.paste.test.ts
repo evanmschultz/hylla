@@ -1,14 +1,15 @@
 // @vitest-environment jsdom
 
+import { cleanup } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
+  DesktopIpc,
+  DesktopShells,
+  installTerminalHost,
+  keyHandlerOf,
+  mountSession,
+  recordKeyHandlers,
+} from "../terminalBoundary.test-support";
 
 // The pool reads the platform once, at import.
 vi.hoisted(() => {
@@ -19,117 +20,44 @@ vi.hoisted(() => {
   });
 });
 
-type KeyHandler = (e: KeyboardEvent) => boolean;
+vi.mock("@xterm/addon-webgl", () => import("../terminalBoundary.test-support"));
 
-vi.mock("@xterm/xterm", () => ({
-  Terminal: class {
-    options: Record<string, unknown>;
-    cols = 80;
-    rows = 24;
-    buffer = { active: { type: "normal", length: 0 } };
-    keyHandler: KeyHandler | null = null;
-    pasted: string[] = [];
-    _core = {
-      _charSizeService: {
-        _measureStrategy: { measure: () => ({ width: 7, height: 16 }) },
-        measure() {},
-      },
-    };
-    constructor(options: Record<string, unknown>) {
-      this.options = { ...options };
-    }
-    open() {}
-    loadAddon() {}
-    attachCustomKeyEventHandler(h: KeyHandler) {
-      this.keyHandler = h;
-    }
-    onData() {
-      return { dispose() {} };
-    }
-    clear() {}
-    reset() {}
-    resize() {}
-    write() {}
-    focus() {}
-    refresh() {}
-    paste(text: string) {
-      this.pasted.push(text);
-    }
-    hasSelection() {
-      return false;
-    }
-  },
-}));
-vi.mock("@xterm/addon-fit", () => ({
-  FitAddon: class {
-    fit() {}
-  },
-}));
-vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
-vi.mock("@xterm/addon-serialize", () => ({ SerializeAddon: class {} }));
-vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
-vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class {} }));
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: async () => {} }));
-// Tauri's clipboard plugin, across IPC: the boundary this test stands in for.
-const native = vi.hoisted(() => ({
-  readText: vi.fn<() => Promise<string>>(),
-  writeText: vi.fn<(text: string) => Promise<void>>(),
-}));
-vi.mock("@tauri-apps/plugin-clipboard-manager", () => native);
+// Tauri's clipboard plugin, across IPC: what the native clipboard answers.
+const clipboard = { read: (): unknown => "" };
+const ipc = new DesktopIpc().install();
+const shells = new DesktopShells(ipc);
+const answer = shells.answering((cmd) => {
+  if (cmd === "plugin:clipboard-manager|read_text") return clipboard.read();
+  throw new Error(`unexpected ${cmd}`);
+});
+ipc.reset(answer);
 
-const { acquireSlot, configureRendererPool } = await import("./rendererPool");
+installTerminalHost();
+recordKeyHandlers();
+const session = await import("./useTerminalSession");
 const { NO_TEXT_ON_CLIPBOARD, clipboardFailure, dismissClipboardFailure } =
   await import("./terminalClipboard");
 
-beforeAll(() => {
-  globalThis.ResizeObserver = class {
-    observe() {}
-    disconnect() {}
-    unobserve() {}
-  };
-  configureRendererPool({
-    resolveLeaf: () => ({
-      writeToPty() {},
-      inputRefusal: () => null,
-      resizePty() {},
-      kickPty() {},
-    }),
-    evictLeaf() {},
-    isLeafFocused: () => false,
-    isLeafBlocks: () => false,
-    isLeafBusy: () => false,
-    isLeafVisible: () => true,
-    storeSnapshot() {},
-  });
-});
-
 beforeEach(() => {
-  native.readText.mockReset();
+  ipc.reset(answer);
   dismissClipboardFailure();
-  vi.stubGlobal("__TAURI_INTERNALS__", { invoke: () => {} });
 });
 afterEach(() => {
-  vi.unstubAllGlobals();
+  cleanup();
+  for (const s of session.terminalDebugStats().sessions)
+    session.disposeSession(s.leafId);
   vi.unstubAllEnvs();
 });
 
 let nextLeaf = 1;
-function bind() {
-  const slot = acquireSlot({
-    leafId: nextLeaf++,
-    container: document.createElement("div"),
-    snapshot: null,
-    altScreen: false,
-    drainRing: () => {},
-    shellExited: false,
-    searchQuery: null,
-    cols: 80,
-    rows: 24,
-    ownsSize: true,
-    registerOsc: () => [],
-    onSearchReady: () => {},
-  });
-  return slot.term as unknown as { keyHandler: KeyHandler; pasted: string[] };
+/** A terminal tab on screen, its shell open and nothing sent since. */
+async function open() {
+  const tab = await mountSession(nextLeaf++);
+  ipc.calls.length = 0;
+  return {
+    keyHandler: keyHandlerOf(tab.term),
+    typed: () => shells.typed(tab.pty),
+  };
 }
 
 const cmdV = () =>
@@ -144,39 +72,46 @@ const settle = () => new Promise((r) => setTimeout(r, 0));
 
 describe("Cmd+V in the Mac desktop app", () => {
   it("pastes what the native clipboard holds", async () => {
-    native.readText.mockResolvedValue("HYLLA-MARKER");
-    const term = bind();
+    clipboard.read = () => "HYLLA-MARKER";
+    const term = await open();
     const e = cmdV();
     expect(term.keyHandler(e)).toBe(false);
     expect(e.defaultPrevented).toBe(true);
-    await settle();
-    expect(term.pasted).toEqual(["HYLLA-MARKER"]);
+    await vi.waitFor(() => expect(term.typed()).toEqual(["HYLLA-MARKER"]));
   });
 
   it("sends an empty paste for an image, so Claude Code fetches it", async () => {
-    native.readText.mockRejectedValue(NO_TEXT_ON_CLIPBOARD);
-    const term = bind();
+    clipboard.read = () => {
+      throw NO_TEXT_ON_CLIPBOARD;
+    };
+    const term = await open();
     term.keyHandler(cmdV());
-    await settle();
-    expect(term.pasted).toEqual([""]);
+    await vi.waitFor(() => expect(term.typed()).toEqual([""]));
     expect(clipboardFailure()).toBeNull();
   });
 
   it("pastes nothing when the read fails, and shows why", async () => {
-    native.readText.mockRejectedValue("clipboard busy");
-    const term = bind();
+    clipboard.read = () => {
+      throw "clipboard busy";
+    };
+    const term = await open();
     term.keyHandler(cmdV());
+    await vi.waitFor(() =>
+      expect(clipboardFailure()?.reason).toBe("clipboard busy"),
+    );
     await settle();
-    expect(term.pasted).toEqual([]);
-    expect(clipboardFailure()?.reason).toBe("clipboard busy");
+    // Control: the native clipboard was asked.
+    expect(ipc.commands()).toEqual(["plugin:clipboard-manager|read_text"]);
+    expect(term.typed()).toEqual([]);
   });
 
   it("the phone build leaves Cmd+V to WebKit's own paste", async () => {
     vi.stubEnv("MODE", "mobile");
-    const term = bind();
+    const term = await open();
     const e = cmdV();
     expect(term.keyHandler(e)).toBe(true);
     expect(e.defaultPrevented).toBe(false);
-    expect(native.readText).not.toHaveBeenCalled();
+    await settle();
+    expect(ipc.commands()).toEqual([]);
   });
 });

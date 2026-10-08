@@ -190,8 +190,11 @@ pub const TAURI_UNAFFECTED: &[Unaffected] = &[
     Unaffected::UnderWithExt("docs/", ".md"),
     // Measured evidence and captured transcripts, written after the fact.
     Unaffected::Under("docs/evidence/"),
-    // Dev tooling, hooks and settings: nothing a Tauri build or test runs.
-    Unaffected::Under(".claude/"),
+    // Hooks, skills and settings: nothing a Tauri build or test runs. `.claude/tools/` stays
+    // selected: the background launcher runs `focus.py` to park test windows.
+    Unaffected::Under(".claude/hooks/"),
+    Unaffected::Under(".claude/skills/"),
+    Unaffected::File(".claude/settings.json"),
     // The code-graph index, regenerated from the tree.
     Unaffected::Under("graphify-out/"),
     // Governance prose.
@@ -1934,6 +1937,7 @@ mod tests {
             "xtask/src/ci_job.rs",
             ".github/workflows/ci.yml",
             ".github/actions/language-servers/action.yml",
+            ".claude/tools/focus.py",
         ] {
             assert!(tauri(&[f]), "{f}");
         }
@@ -1944,7 +1948,8 @@ mod tests {
         let unaffected = [
             "docs/HANDOFF.md",
             "docs/evidence/run.json",
-            ".claude/tools/reap.py",
+            ".claude/hooks/subagent_gate.py",
+            ".claude/settings.json",
             "graphify-out/graph.json",
             "HYLLA.md",
             ".github/workflows/coverage.yml",

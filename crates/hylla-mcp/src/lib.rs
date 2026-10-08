@@ -1505,9 +1505,10 @@ async fn serve_session(server: HyllaServer) -> Result<(), ServeStdioError> {
     let watcher = match (&server.board_channel, &server.work) {
         (None, _) => None,
         (Some(_), None) => return Err(board_channel::BoardChannelError::NoWorkGraph.into()),
-        (Some(channel), Some(work)) => {
-            Some(board_channel::Watcher::start(channel.clone(), std::sync::Arc::clone(work)).await?)
-        }
+        (Some(channel), Some(work)) => Some(board_channel::Watcher::start(
+            channel.clone(),
+            std::sync::Arc::clone(work),
+        )),
     };
     let running = server
         .serve(rmcp::transport::io::stdio())

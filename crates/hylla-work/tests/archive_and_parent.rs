@@ -38,6 +38,7 @@ fn card(key: &str) -> NewCard {
         title: format!("card {key}"),
         column: "todo".to_owned(),
         body: "body".to_owned(),
+        to: Vec::new(),
     }
 }
 
@@ -53,6 +54,7 @@ async fn archive_hides_nothing_it_stores_and_unarchive_restores_it() {
                 key: "a-comment".to_owned(),
                 author: orch(),
                 body: "kept".to_owned(),
+                to: Vec::new(),
             },
             &[(WorkEdgeKind::On, created.id.clone())],
         )
@@ -111,6 +113,7 @@ async fn archive_refuses_a_stale_version_and_a_run_card() {
                 key: "run-card".to_owned(),
                 author: orch(),
                 body: "todo".to_owned(),
+                to: Vec::new(),
             },
             &[],
         )
@@ -198,6 +201,7 @@ async fn a_parent_must_be_an_existing_board_card() {
                 key: "r".to_owned(),
                 author: orch(),
                 body: "wf".to_owned(),
+                to: Vec::new(),
             },
             &[],
         )
@@ -215,6 +219,7 @@ async fn a_parent_must_be_an_existing_board_card() {
                 key: "rc".to_owned(),
                 author: orch(),
                 body: "todo".to_owned(),
+                to: Vec::new(),
             },
             &[],
         )

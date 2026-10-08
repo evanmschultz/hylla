@@ -2,9 +2,10 @@
  * The desktop's file commands as the webview sees them, for `mockIPC`: a
  * folder tree held in memory, answered in each command's own reply shape.
  *
- * The shapes are checked against the real commands by the real-app tier
- * (`tests/real-app/explorer.test.ts`), which runs the same calls on the
- * lane's own desktop app and compares what comes back.
+ * Every answer here, `rename` included, is checked against the real command
+ * by the real-app tier (`tests/real-app/explorer.test.ts`), which makes the
+ * same calls on a real desktop app and compares what comes back. The gate
+ * runs that tier through `real_app_files` in `src-tauri/tests`.
  */
 
 /**
@@ -65,6 +66,42 @@ export class FakeDisk {
     readonly folders: Record<string, FakeEntry[]>,
     private readonly alias: (path: string) => string = (p) => p,
   ) {}
+
+  /**
+   * Moves one entry, and every folder below it, as `fs_rename` does: refused
+   * in the desktop's own words when the source is gone or the target taken.
+   * Not part of `handle`, so a spec that records renames still sees each one.
+   * Its answers are the desktop's: the real-app tier makes the same moves on
+   * a real disk and compares both the answers and the folders after.
+   */
+  rename(from: string, to: string): void {
+    const split = (p: string) => {
+      const at = p.lastIndexOf("/");
+      return [this.alias(p.slice(0, at)), p.slice(at + 1)] as const;
+    };
+    const [fromDir, fromName] = split(from);
+    const [toDir, toName] = split(to);
+    const source = this.folders[fromDir] ?? [];
+    const entry = source.find((e) => e.name === fromName);
+    // A command's error reaches the webview as the rejected value.
+    if (!entry) throw `not found: ${from}`;
+    if ((this.folders[toDir] ?? []).some((e) => e.name === toName)) {
+      throw `already exists: ${to}`;
+    }
+    this.folders[fromDir] = source.filter((e) => e !== entry);
+    this.folders[toDir] = [
+      ...(this.folders[toDir] ?? []),
+      { ...entry, name: toName },
+    ];
+    const oldKey = this.alias(from);
+    const newKey = this.alias(to);
+    for (const key of Object.keys(this.folders)) {
+      if (key === oldKey || key.startsWith(`${oldKey}/`)) {
+        this.folders[newKey + key.slice(oldKey.length)] = this.folders[key];
+        delete this.folders[key];
+      }
+    }
+  }
 
   /** The `mockIPC` answer for a file command; `undefined` for any other. */
   handle(cmd: string, args: unknown): unknown {

@@ -3,7 +3,8 @@
 //! `hylla_card_create`, `hylla_card_move`, `hylla_card_{archive,unarchive}`,
 //! `hylla_card_delete`, `hylla_card_attach`, `hylla_question_{ask,answer}` and
 //! `hylla_board_batch` for the orchestrator; `hylla_card_{get,comment,outcome}`
-//! for both.
+//! for both; and `hylla_card_ack` for any serve started with `--board-channel`,
+//! which records that its author read an item a channel event brought.
 //!
 //! Every tool that names a card asks [`reach`] whether the caller reaches it,
 //! whether it comes as its own tool or as an item of `hylla_board_batch`: a
@@ -383,6 +384,29 @@ pub(crate) enum CardToolError {
     /// A batch item's audit row could not be written, so the item was not run.
     #[error("`{tool}` audit.db tool-call record failed: {detail}")]
     AuditWrite { tool: &'static str, detail: String },
+    /// The serve was started without `--board-channel`, so it speaks for no
+    /// recipient and has nothing to acknowledge.
+    #[error(
+        "`{tool}` refused: this serve was started without --board-channel, so it receives no board items to acknowledge"
+    )]
+    BoardChannelOff { tool: &'static str },
+    /// The item named is not on the card named.
+    #[error(
+        "`{tool}` refused: `{item_id}` is not a card, comment, question or answer on card `{card_id}`"
+    )]
+    ItemNotOnCard {
+        tool: &'static str,
+        item_id: String,
+        card_id: String,
+    },
+    /// The item is not addressed to this serve's channel author, so it is not
+    /// theirs to acknowledge.
+    #[error("`{tool}` refused: `{item_id}` is not addressed to `{recipient}`")]
+    NotAddressed {
+        tool: &'static str,
+        item_id: String,
+        recipient: String,
+    },
 }
 
 impl CardToolError {
@@ -478,6 +502,9 @@ impl CardToolError {
             Self::BatchItem { source, .. } => source.code(),
             Self::BatchIncomplete { .. } => "batch-incomplete",
             Self::AuditWrite { .. } => "audit-write-failed",
+            Self::BoardChannelOff { .. } => "board-channel-off",
+            Self::ItemNotOnCard { .. } => "item-not-on-card",
+            Self::NotAddressed { .. } => "not-addressed",
         }
     }
 
@@ -536,6 +563,9 @@ impl CardToolError {
                 Some(("question_id", question_id.clone()))
             }
             Self::TargetNotOnCard { target_id, .. } => Some(("target_id", target_id.clone())),
+            Self::ItemNotOnCard { item_id, .. } | Self::NotAddressed { item_id, .. } => {
+                Some(("item_id", item_id.clone()))
+            }
             Self::Refused { source, .. } => match source.as_ref() {
                 WorkError::UndeclaredColumn { column, .. } => Some(("column", column.clone())),
                 WorkError::UnknownRef { id } => Some(("work_ref", id.to_string())),
@@ -709,6 +739,36 @@ pub struct CardDeleteParams {
     /// card as that read returned them. A thread that differs — one added or
     /// removed since — is refused as `drift`, so nothing is deleted unread.
     pub thread: Vec<String>,
+}
+
+/// `hylla_card_ack` input. The card is named `card_key`, never `card_id`:
+/// the gate pins every kept tool declaring `card_id` to a card, which the
+/// orchestrator's ceiling never carries.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CardAckParams {
+    /// The card the item is on: the event's `card_id`.
+    pub card_key: String,
+    /// The item read: the event's `item_id`.
+    pub item_id: String,
+}
+
+/// What `hylla_card_ack` left in place.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CardAckOutput {
+    /// Card key.
+    pub card_id: String,
+    /// The item acknowledged.
+    pub item_id: String,
+    /// Who acknowledged it: this serve's channel author.
+    pub recipient: String,
+    /// The receipt node.
+    pub receipt_id: String,
+    /// When it was received, RFC 3339 in UTC: this call's time, or the first
+    /// call's when it was acknowledged before.
+    pub at: String,
+    /// `false` when it was acknowledged before and nothing was written.
+    pub written: bool,
 }
 
 /// What `hylla_card_delete` closed.
@@ -1299,6 +1359,13 @@ pub struct WorkEntryDto {
     /// A comment sent as an escalation.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub escalated: bool,
+    /// Who it is for, by name. Absent when it names no one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<String>,
+    /// When it was sent, RFC 3339 in UTC. Absent on an outcome and on
+    /// anything written before the time was kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<String>,
     /// Files attached to it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AttachmentDto>,
@@ -1332,6 +1399,12 @@ pub struct QuestionDto {
     /// Work nodes it concerns (`refers_to`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub work_refs: Vec<String>,
+    /// Who it is for, by name. Absent when it names no one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<String>,
+    /// When it was asked, RFC 3339 in UTC; absent when not kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<String>,
     /// Files attached to it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AttachmentDto>,
@@ -1382,6 +1455,12 @@ pub struct CardDto {
     /// Work nodes it concerns (`refers_to`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub work_refs: Vec<String>,
+    /// Who the card is for, by name. Absent when it names no one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<String>,
+    /// When the card was made, RFC 3339 in UTC; absent when not kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<String>,
     /// Files attached to the card itself.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AttachmentDto>,
@@ -1467,6 +1546,8 @@ async fn entry(work: &WorkGraph, node: WorkNode) -> Result<WorkEntryDto, WorkErr
         node_id: node.id.to_string(),
         author: node.author.as_str().to_owned(),
         escalated: node.escalated,
+        to: node.to,
+        sent_at: node.sent_at,
         body: node.body,
     })
 }
@@ -1633,6 +1714,8 @@ async fn card_view(
                         author: node.author.as_str().to_owned(),
                         title: node.title,
                         body: node.body,
+                        to: node.to,
+                        sent_at: node.sent_at,
                         open: answers.is_empty(),
                         answers,
                     },
@@ -1673,6 +1756,8 @@ async fn card_view(
         card_id: card_key.to_owned(),
         node_id: card.id.to_string(),
         author: card.author.as_str().to_owned(),
+        to: card.to,
+        sent_at: card.sent_at,
         body: card.body,
         title: card.title,
         column: card.column,
@@ -2178,6 +2263,7 @@ impl HyllaServer {
                 title,
                 column,
                 body,
+                to: Vec::new(),
             },
             refs,
             related,
@@ -2293,6 +2379,7 @@ impl HyllaServer {
                 title,
                 body,
                 refs,
+                to: Vec::new(),
             },
             related,
             files: Vec::new(),
@@ -3023,6 +3110,7 @@ impl HyllaServer {
             key: key.clone(),
             author: note.author,
             body: note.body,
+            to: Vec::new(),
         };
         let written = if note.escalate {
             work.escalate(new, note.card).await
@@ -3092,6 +3180,76 @@ impl HyllaServer {
             nodes_closed: deleted.nodes.iter().map(ToString::to_string).collect(),
             edges_closed: deleted.edges_closed,
             closed_at: deleted.closed_at.value(),
+        })
+    }
+
+    /// Records that this serve's channel author read one item addressed to it,
+    /// so no later session is offered it again.
+    pub(crate) async fn run_card_ack(
+        &self,
+        params: CardAckParams,
+    ) -> Result<CardAckOutput, CardToolError> {
+        const TOOL: &str = "hylla_card_ack";
+        let channel = self
+            .board_channel
+            .as_ref()
+            .ok_or(CardToolError::BoardChannelOff { tool: TOOL })?;
+        let card_key = self.reached(TOOL, Some(&params.card_key))?.to_owned();
+        let work = self.work_for(TOOL)?;
+        let card = Self::existing_card(work, TOOL, &card_key).await?;
+        let not_on_card = || CardToolError::ItemNotOnCard {
+            tool: TOOL,
+            item_id: params.item_id.clone(),
+            card_id: card_key.clone(),
+        };
+        let id = super::search::parse_node_id(params.item_id.clone());
+        let item = match work.node(&id).await {
+            Ok(node) if node.kind.is_item() => node,
+            Ok(_) | Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => {
+                return Err(not_on_card());
+            }
+            Err(source) => return Err(CardToolError::work(TOOL, source)),
+        };
+        if !work
+            .hangs_on(&item, &card.id)
+            .await
+            .map_err(|source| CardToolError::work(TOOL, source))?
+        {
+            return Err(not_on_card());
+        }
+        let recipient = channel.author();
+        if !item.to.iter().any(|to| to == recipient.as_str()) {
+            return Err(CardToolError::NotAddressed {
+                tool: TOOL,
+                item_id: params.item_id,
+                recipient: recipient.as_str().to_owned(),
+            });
+        }
+        let receipt = work
+            .record_receipt(&item.id, recipient, hylla_work::ReceiptStage::Received)
+            .await
+            .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
+        let at = receipt
+            .node
+            .receipt
+            .as_ref()
+            .map(|r| r.at.clone())
+            .ok_or_else(|| {
+                CardToolError::work(
+                    TOOL,
+                    WorkError::Corrupt {
+                        id: receipt.node.id.clone(),
+                        reason: "a receipt node carries no record".to_owned(),
+                    },
+                )
+            })?;
+        Ok(CardAckOutput {
+            card_id: card_key,
+            item_id: item.id.to_string(),
+            recipient: recipient.as_str().to_owned(),
+            receipt_id: receipt.node.id.to_string(),
+            at,
+            written: receipt.written,
         })
     }
 
@@ -3264,6 +3422,8 @@ impl HyllaServer {
                             title: follow_up.title,
                             body: params.body,
                             refs,
+                            // A follow-up is a reply, so it goes to whoever asked.
+                            to: vec![question.author.as_str().to_owned()],
                         },
                         limits,
                         &related,
@@ -3650,6 +3810,21 @@ impl HyllaServer {
             .map_err(rmcp::ErrorData::from)
     }
 
+    /// Records that this serve's channel author read one board item.
+    #[tool(
+        name = "hylla_card_ack",
+        description = "Records that you read one board item a channel event brought you: pass the event's card_id as card_key and its item_id. Only a serve started with --board-channel can, only for an item on that card addressed to its author, and a pinned serve only on its own card. Once recorded the item is never offered to a session again; a second call writes nothing and returns the first receipt."
+    )]
+    async fn hylla_card_ack_tool(
+        &self,
+        Parameters(params): Parameters<CardAckParams>,
+    ) -> Result<Json<CardAckOutput>, rmcp::ErrorData> {
+        self.run_card_ack(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
     /// Asks a question on the pinned card as the pinned agent.
     #[tool(
         name = "hylla_card_ask",
@@ -3868,6 +4043,7 @@ mod tests {
                 key: CARD.to_owned(),
                 author: Author::new("orchestrator").expect("author"),
                 body: "card".to_owned(),
+                to: Vec::new(),
             },
             &[],
         )
@@ -4365,6 +4541,7 @@ mod tests {
                     key: "q".into(),
                     author: Author::new("orchestrator").expect("author"),
                     body: "q".into(),
+                    to: Vec::new(),
                 },
                 &[(WorkEdgeKind::On, card)],
             )
@@ -4711,6 +4888,7 @@ mod tests {
                     title: "K-a".into(),
                     column: "todo".into(),
                     body: "notes".into(),
+                    to: Vec::new(),
                 },
                 &cols,
             )
@@ -4760,6 +4938,7 @@ mod tests {
             title: key.into(),
             column: "todo".into(),
             body: "b".into(),
+            to: Vec::new(),
         };
         let parent = work.create_card(new("a-parent"), &cols).await.expect("a");
         let limits = hylla_work::WorkLimits::resolve(&{
@@ -4904,6 +5083,7 @@ mod tests {
                     title: key.into(),
                     column: "todo".into(),
                     body: "b".into(),
+                    to: Vec::new(),
                 },
                 &cols,
             )
@@ -4921,6 +5101,7 @@ mod tests {
                         key,
                         author: author(),
                         body: "c".into(),
+                        to: Vec::new(),
                     },
                     &[(WorkEdgeKind::On, card)],
                 )
@@ -5061,6 +5242,7 @@ mod tests {
                     title: "Gone".into(),
                     column: "todo".into(),
                     body: "b".into(),
+                    to: Vec::new(),
                 },
                 &cols,
             )
@@ -5073,6 +5255,7 @@ mod tests {
                     key: "gone-remark".into(),
                     author: author(),
                     body: "r".into(),
+                    to: Vec::new(),
                 },
                 &[(WorkEdgeKind::On, gone.id.clone())],
             )
@@ -5133,6 +5316,7 @@ mod tests {
                     title: "Held".into(),
                     column: "todo".into(),
                     body: "b".into(),
+                    to: Vec::new(),
                 },
                 &cols,
             )
@@ -5145,6 +5329,7 @@ mod tests {
                     key: "held-remark".into(),
                     author: Author::new("developer").expect("author"),
                     body: "the developer's remark, never read by the agent".into(),
+                    to: Vec::new(),
                 },
                 &[(WorkEdgeKind::On, read.id.clone())],
             )
@@ -5216,6 +5401,7 @@ mod tests {
             title: key.into(),
             column: "todo".into(),
             body: "b".into(),
+            to: Vec::new(),
         };
         let parent = work
             .create_card(new("parent"), &cols)
@@ -5503,6 +5689,7 @@ mod tests {
                 key: "second".into(),
                 author: Author::new("rival").expect("author"),
                 body: "rival".into(),
+                to: Vec::new(),
             },
             &[],
         )
@@ -5562,6 +5749,7 @@ mod tests {
                         title: (*key).into(),
                         column: (*column).into(),
                         body: format!("{key} body"),
+                        to: Vec::new(),
                     },
                     &cols,
                 )
@@ -5902,6 +6090,7 @@ mod tests {
                         key: key.to_owned(),
                         author: author(),
                         body: key.to_owned(),
+                        to: Vec::new(),
                     },
                     &[to],
                 )

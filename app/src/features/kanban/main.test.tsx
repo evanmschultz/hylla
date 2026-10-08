@@ -1,14 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-
-// The board chunk never resolves, so the route stays on its loading state.
-vi.mock("./KanbanPage", () => ({
-  default: () => {
-    throw new Promise(() => {});
-  },
-}));
+import { afterEach, describe, expect, it } from "vitest";
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -17,6 +10,8 @@ afterEach(() => {
 describe("standalone board route", () => {
   it("names its loading state after the board, never 'kanban'", async () => {
     document.body.innerHTML = '<div id="kanban-root"></div>';
+    // The real board chunk: the route shows its loading state while that
+    // chunk's whole module graph loads, which takes far longer than a render.
     await act(async () => {
       await import("./main");
     });

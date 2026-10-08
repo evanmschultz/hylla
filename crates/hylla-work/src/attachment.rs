@@ -467,12 +467,10 @@ impl AttachmentFile {
     /// [`WorkError::AttachmentPath`] when the clock reads as no date RFC 3339
     /// can write.
     pub(crate) fn added_now(self) -> Result<Self, WorkError> {
-        let at = time::OffsetDateTime::now_utc()
-            .format(&Rfc3339)
-            .map_err(|e| WorkError::AttachmentPath {
-                path: self.path.clone(),
-                reason: format!("the clock cannot be written as a date: {e}"),
-            })?;
+        let at = crate::now_rfc3339().map_err(|e| WorkError::AttachmentPath {
+            path: self.path.clone(),
+            reason: format!("the clock cannot be written as a date: {e}"),
+        })?;
         Ok(Self {
             added_at: Some(at),
             ..self

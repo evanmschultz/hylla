@@ -27,8 +27,9 @@ const CLIENT_NAME: &str = "orchestrator-policy-test";
 
 /// Every tool the orchestrator ceiling keeps. The corpus reads carry the full authority
 /// triple; the board tools and skill list touch no corpus.
-const KEPT: [&str; 17] = [
+const KEPT: [&str; 18] = [
     "hylla_board_get",
+    "hylla_card_ack",
     "hylla_card_archive",
     "hylla_card_attach",
     "hylla_card_delete",
@@ -46,8 +47,9 @@ const KEPT: [&str; 17] = [
     "hylla_skill_list",
     "hylla_skill_run",
 ];
-const UNPINNED: [&str; 7] = [
+const UNPINNED: [&str; 8] = [
     "hylla_board_get",
+    "hylla_card_ack",
     "hylla_card_archive",
     "hylla_card_attach",
     "hylla_card_delete",
@@ -160,6 +162,7 @@ impl Fixture {
                     key: CARD.to_owned(),
                     author: Author::new("developer").expect("author"),
                     body: "wire the orchestrator".to_owned(),
+                    to: Vec::new(),
                 },
                 &[],
             )
@@ -171,6 +174,7 @@ impl Fixture {
                 key: "kc-comment".to_owned(),
                 author: Author::new("builder").expect("author"),
                 body: "tests red first".to_owned(),
+                to: Vec::new(),
             },
             &[(WorkEdgeKind::On, card.id)],
         )

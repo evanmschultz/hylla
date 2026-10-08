@@ -684,7 +684,8 @@ mod tests {
         let answer = json!({
             "card_id": "hylla.work@main/card/no-such-card",
             "question_id": "hylla.work@main/question/q",
-            "text": "yes"
+            "text": "yes",
+            "to": ["orchestrator"]
         });
         let r = p
             .call("hylla_card_answer", json!({"request": answer}))
@@ -1214,7 +1215,7 @@ mod tests {
             Ok(json!(format!("{in_git}/.hylla/attachments")))
         );
         pairs.push(("hylla_attachment_place", r, d));
-        let chosen = format!("{in_git}/files");
+        let chosen = format!("{in_git}/.hylla/files");
         let r = p
             .call(
                 "hylla_attachment_place_choose",
@@ -1243,7 +1244,8 @@ mod tests {
         let d = seen_typed(attachments::hylla_card_attach(st(), open(), from(&attach)).await);
         assert!(r.is_err(), "an unknown card is refused: {r:?}");
         pairs.push(("hylla_card_attach", r, d));
-        let create = json!({"key": "k-parity", "title": " ", "column": "todo"});
+        let create =
+            json!({"key": "k-parity", "title": " ", "column": "todo", "to": ["orchestrator"]});
         let r = p
             .call("hylla_card_create", json!({"request": create}))
             .await;
@@ -1253,7 +1255,9 @@ mod tests {
             "a blank title is refused: {r:?}"
         );
         pairs.push(("hylla_card_create", r, d));
-        let comment = json!({"card_id": never, "key": "c-parity", "text": "hello"});
+        let comment = json!({
+            "card_id": never, "key": "c-parity", "text": "hello", "to": ["orchestrator"],
+        });
         let r = p
             .call("hylla_card_comment", json!({"request": comment}))
             .await;
@@ -1450,6 +1454,7 @@ mod tests {
                     title: "Shots".into(),
                     column: "todo".into(),
                     body: "b".into(),
+                    to: Vec::new(),
                 },
                 &hylla_fe_api::DeclaredColumns::new(["todo"]).expect("columns"),
             )
@@ -1725,7 +1730,7 @@ mod tests {
             next_id: 0,
         };
 
-        let request = |text: &str| json!({"card_id": card, "question_id": question, "text": text});
+        let request = |text: &str| json!({"card_id": card, "question_id": question, "text": text, "to": ["orchestrator"]});
         let r = p
             .call(
                 "hylla_card_answer",
@@ -1959,7 +1964,8 @@ mod tests {
             .call(
                 "hylla_card_answer",
                 json!({"request": {"card_id": card, "question_id": question,
-                                   "text": "with a file", "attachments": [secret]}}),
+                                   "text": "with a file", "attachments": [secret],
+                                   "to": ["orchestrator"]}}),
             )
             .await;
         let read = read_back(&mut p, &attachment_ids(&on_card().await, "secret.txt")).await;
@@ -1980,7 +1986,8 @@ mod tests {
         let plain = p
             .call(
                 "hylla_card_answer",
-                json!({"request": {"card_id": card, "question_id": question, "text": "no files"}}),
+                json!({"request": {"card_id": card, "question_id": question, "text": "no files",
+                                   "to": ["orchestrator"]}}),
             )
             .await;
         assert!(

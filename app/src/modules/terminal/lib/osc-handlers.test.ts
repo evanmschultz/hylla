@@ -1,41 +1,58 @@
-import type { Terminal } from "@xterm/xterm";
+// @vitest-environment jsdom
+
+import { Terminal } from "@xterm/xterm";
 import { describe, expect, it, vi } from "vitest";
-import {
+import { parsed, setOsPlatform } from "../terminalBoundary.test-support";
+
+// git-bash path mapping is Windows-only; exercise that branch. The platform
+// is read once, as the module loads, from what Tauri's OS plugin says.
+setOsPlatform("windows");
+const {
   createShellIntegrationState,
   registerCwdHandler,
   registerOsc52ClipboardHandler,
   registerPromptTracker,
-} from "./osc-handlers";
+} = await import("./osc-handlers");
 
-// git-bash path mapping is Windows-only; exercise that branch.
-vi.mock("@/lib/platform", () => ({ IS_WINDOWS: true }));
-
-/**
- * Minimal in-memory fake of the xterm `Terminal` surface we touch — just
- * enough to register OSC handlers and invoke them with crafted payloads.
- * The OSC handler signature is `(data: string) => boolean | Promise<boolean>`.
- */
+/** The OSC handler signature xterm's parser calls. */
 type OscHandler = (data: string) => boolean | Promise<boolean>;
 
+/**
+ * A real xterm, with each OSC handler the app registers on its parser kept by
+ * code, so a test can hand one a crafted payload and read what it returns.
+ */
 function makeFakeTerm() {
+  const term = new Terminal({ allowProposedApi: true });
   const handlers = new Map<number, OscHandler>();
-  const term = {
-    parser: {
-      registerOscHandler(code: number, handler: OscHandler) {
-        handlers.set(code, handler);
-        return { dispose: () => handlers.delete(code) };
-      },
+  const register = term.parser.registerOscHandler.bind(term.parser);
+  vi.spyOn(term.parser, "registerOscHandler").mockImplementation(
+    (code, handler) => {
+      handlers.set(code, handler);
+      return register(code, handler);
     },
-    registerMarker: vi
-      .fn()
-      .mockReturnValue({ isDisposed: false, dispose: vi.fn() }),
-  } as unknown as Terminal;
+  );
   return { term, handlers };
 }
 
 async function flushClipboardQueue() {
   await Promise.resolve();
 }
+
+describe("OSC sequences reach the handlers through xterm's parser", () => {
+  it("a shell's OSC 133 and OSC 7 bytes move the cwd only between commands", async () => {
+    const { term } = makeFakeTerm();
+    const state = createShellIntegrationState();
+    const onCwd = vi.fn();
+    registerPromptTracker(term, state);
+    registerCwdHandler(term, onCwd, state);
+
+    term.write("\x1b]133;A\x07\x1b]7;file://host/home/me/project\x07");
+    term.write("\x1b]133;B\x07\x1b]7;file://host/etc\x1b\\");
+    await parsed(term);
+
+    expect(onCwd.mock.calls).toEqual([["/home/me/project"]]);
+  });
+});
 
 describe("OSC 7 cwd handler — gated by OSC 133 in-command state", () => {
   it("accepts OSC 7 when no command is running", () => {

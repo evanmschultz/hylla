@@ -899,6 +899,12 @@ export interface KanbanCard {
   questions: KanbanQuestion[];
   /** Outcomes recorded on the card, in the order they were added. */
   outcomes: KanbanEntry[];
+  /**
+   * Everyone who has written on the card, its maker first, each once: who
+   * "Respond all" addresses, and whom a write may name. Absent from a
+   * desktop that sends none.
+   */
+  writers?: string[];
 }
 
 /** One comment, outcome or answer — mirror of `hylla_fe_api::KanbanEntry`. */
@@ -909,6 +915,18 @@ export interface KanbanEntry {
   body: string;
   /** Files attached to it, in the order they were added. */
   attachments?: KanbanAttachment[];
+  /**
+   * Who it was sent to; empty on an outcome and on anything that named no
+   * one, which is never sent. Absent from a desktop that sends none.
+   */
+  to?: string[];
+  /**
+   * When it was written, RFC 3339 in UTC; `null` when the time was not
+   * kept.
+   */
+  sent_at?: string | null;
+  /** How far it has got with each recipient, in the order recorded. */
+  receipts?: KanbanReceipt[];
 }
 
 /**
@@ -947,10 +965,18 @@ export interface AttachmentPlace {
   project: string;
   /** Whether the project is a git repository. */
   in_repo: boolean;
-  /** Where a new file goes; `null` until one is chosen outside a repository. */
+  /**
+   * Where a new file goes; `null` until one is chosen outside a repository,
+   * or while the folder set is not inside the project's `.hylla` folder.
+   */
   folder: string | null;
-  /** Whether `folder` is the project's own choice rather than the default. */
+  /** Whether the project has a choice of its own, usable or not. */
   chosen: boolean;
+  /**
+   * Where Hylla's file browser opens to choose a folder: the attachments
+   * folder inside the project's `.hylla` folder. It may not exist yet.
+   */
+  choose_in: string;
 }
 
 /**
@@ -1019,6 +1045,12 @@ export interface KanbanQuestion {
   answers: KanbanEntry[];
   /** Files attached to the question, in the order they were added. */
   attachments?: KanbanAttachment[];
+  /** As {@link KanbanEntry.to}. */
+  to?: string[];
+  /** As {@link KanbanEntry.sent_at}. */
+  sent_at?: string | null;
+  /** As {@link KanbanEntry.receipts}. */
+  receipts?: KanbanReceipt[];
 }
 
 /** What an accepted answer wrote and how the resumed run ended — mirror of
@@ -1104,6 +1136,18 @@ export interface KanbanBoard {
   cards: KanbanCard[];
   /** Cards tied to no run, in id order. */
   free_cards: KanbanFreeCard[];
+  /**
+   * Who this desktop writes the person's cards, comments and replies as;
+   * `null` on a desktop that writes nothing as anyone. Absent from a desktop
+   * that sends none.
+   */
+  person?: string | null;
+  /**
+   * Who a new card, comment or reply goes to unless the person picks
+   * otherwise; empty when nothing is declared. Absent from a desktop that
+   * sends none.
+   */
+  recipients_default?: string[];
 }
 
 /**
@@ -1159,6 +1203,30 @@ export interface KanbanFreeCard {
   comments: KanbanEntry[];
   questions: KanbanQuestion[];
   outcomes: KanbanEntry[];
+  /** As {@link KanbanCard.writers}. */
+  writers?: string[];
+  /** As {@link KanbanEntry.to}: who the card was sent to when it was made. */
+  to?: string[];
+  /** As {@link KanbanEntry.sent_at}. */
+  sent_at?: string | null;
+  /** As {@link KanbanEntry.receipts}. */
+  receipts?: KanbanReceipt[];
+}
+
+/**
+ * How far one item has got with one of its recipients — mirror of
+ * `hylla_fe_api::KanbanReceipt`. Written once per stage and never changed.
+ */
+export interface KanbanReceipt {
+  /** The recipient. */
+  to: string;
+  /**
+   * `delivered`: handed to the recipient's session. `received`: the
+   * recipient said it read it.
+   */
+  stage: "delivered" | "received";
+  /** When, RFC 3339 in UTC. */
+  at: string;
 }
 
 /**

@@ -3655,6 +3655,7 @@ name = "hylla-app"
 version = "0.0.1"
 dependencies = [
  "axum",
+ "block2",
  "bytes",
  "camino",
  "dirs 7.0.0",

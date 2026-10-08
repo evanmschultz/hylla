@@ -162,6 +162,7 @@ async fn pinned_card_tools_write_work_db_as_the_pinned_agent_and_refuse_other_ca
                     key: key.to_owned(),
                     author: Author::new("orchestrator").expect("author"),
                     body: format!("card {key}"),
+                    to: Vec::new(),
                 },
                 &[],
             )

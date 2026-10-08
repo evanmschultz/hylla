@@ -189,6 +189,7 @@ function gatedDesktop(start: Record<string, AttachmentTrust["state"]> = {}) {
           in_repo: true,
           folder: "/Users/dev/project/.hylla/attachments",
           chosen: false,
+          choose_in: "/Users/dev/project/.hylla/attachments",
         };
       case "hylla_attachment_trust": {
         if (refuseRead !== null) throw refuseRead;
