@@ -18562,3 +18562,18 @@ mutation tool is added before the developer's second approval.
 
 Broken if: a follow-up question needs a new card; an entry's notification does not say what kind
 it is; a label is compiled rather than the user's; re-asking rewrites or hides earlier entries.
+
+## DL-583 · AN OPEN CARD TAKES THE WHOLE BOARD SPACE; ITS HEADER IS "< CARD TITLE" (dev-ruled 2026-10-07, screenshots 22.15.42 and 22.18.37; desktop and phone)
+
+1. **An opened card completely replaces the board in the board's space**: no box inside the board,
+   no "Board" header above it. It is the same underlying component as the board's surface, with
+   the card's background colour.
+2. **The header changes from "Board" to "< card title"**: the back arrow returns to the board; the
+   title is truncated to one line and can be expanded to read in full. Card actions sit in that
+   header (one ⋯), so the separate "Back to board" and "Card actions" row goes.
+3. You know you are in the board because the board's space holds it (split screen or not); inside
+   it, the card is what matters, so the card owns the header.
+4. Applies on iOS and iPadOS and on the desktop.
+
+Broken if: an open card shows inside a bordered box under a "Board" header; a second back row
+remains; the card title in the header cannot be expanded.
