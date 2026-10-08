@@ -1,11 +1,15 @@
 //! Hylla on the phone: the Tauri v2 iOS shell hosting the Hylla app. Native surfaces are the
-//! encrypted desktop link (device identity and link commands, keys held in the Keychain) and
-//! `tauri-plugin-store`, which the app uses only to delete the pairing link an older build kept.
+//! encrypted desktop link (device identity and link commands, keys held in the Keychain),
+//! Apple's viewer for marking up a file from a card (`markup`), and `tauri-plugin-store`, which
+//! the app uses only to delete the pairing link an older build kept.
 
 pub mod declaration;
 pub mod link_commands;
 pub mod link_identity;
 pub mod link_retry;
+pub mod markup;
+#[cfg(test)]
+mod markup_contract;
 pub mod phone_lock;
 pub mod push;
 pub mod question_link;
@@ -57,7 +61,13 @@ fn shipped<R: tauri::Runtime>(
         )))
         .manage(link_commands::LinkSession::default())
         .manage(question_link::Pending::default())
+        .manage(markup::OpenMarkup::default())
         .invoke_handler(tauri::generate_handler![
+            markup::markup_stage,
+            markup::markup_open,
+            markup::markup_pending,
+            markup::markup_read,
+            markup::markup_discard,
             link_identity::link_device_public_key,
             link_commands::link_pair,
             link_commands::link_pair_cancel,
@@ -84,7 +94,9 @@ pub fn run() {
     let builder = tauri::Builder::default();
     // The scanner ships no desktop target, so the host build carries no camera.
     #[cfg(target_os = "ios")]
-    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+    let builder = builder
+        .plugin(tauri_plugin_barcode_scanner::init())
+        .plugin(tauri_plugin_hylla_markup::init());
     shipped(builder, tauri::generate_context!())
         .expect("error while building tauri application")
         .run(on_event);
@@ -147,19 +159,19 @@ mod tests {
     /// so a test that sets it holds this until it is done.
     static HOME_HELD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// A `HOME` of this test's own, set for the test's whole run. The shipped
-    /// composition names its store by the bare file name the webview uses, so
-    /// driving it resolves a real app-data directory — and that must never be
-    /// the phone owner's, nor another test's that deletes it on drop.
-    struct ScratchHome {
-        path: std::path::PathBuf,
+    /// A `HOME` of a test's own, for every test that drives the shipped
+    /// composition (here and in `markup_contract`): its stores and its markup
+    /// folders resolve under the app-data directory, and that must never be the
+    /// phone owner's, nor another test's that deletes it on drop.
+    pub(crate) struct ScratchHome {
+        pub(crate) path: std::path::PathBuf,
         previous: Option<std::ffi::OsString>,
         // Dropped after `drop` has put `HOME` back and removed the dir.
         _held: std::sync::MutexGuard<'static, ()>,
     }
 
     impl ScratchHome {
-        fn new(name: &str) -> Self {
+        pub(crate) fn new(name: &str) -> Self {
             // A test that panicked while holding it has already put `HOME` back.
             let held = HOME_HELD
                 .lock()
@@ -346,6 +358,7 @@ mod tests {
         // logic sees it: the composition is where they are supplied.
         app.state::<link_identity::Secrets>();
         app.state::<link_commands::LinkSession>();
+        app.state::<markup::OpenMarkup>();
     }
 
     /// A cold start opens the URL before the webview listens: the shipped
@@ -425,7 +438,12 @@ mod tests {
     /// handler list is a macro, so a name can only be checked against a second
     /// copy — which at least makes dropping one a two-site edit rather than the
     /// silent deletion of a screen's only route to the phone.
-    const COMMANDS: [&str; 12] = [
+    const COMMANDS: [&str; 17] = [
+        "markup_stage",
+        "markup_open",
+        "markup_pending",
+        "markup_read",
+        "markup_discard",
         "link_device_public_key",
         "link_pair",
         "link_pair_cancel",

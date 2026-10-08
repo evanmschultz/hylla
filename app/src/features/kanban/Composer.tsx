@@ -158,16 +158,19 @@ export function sendFailure(err: unknown): SendFailure {
 
 /**
  * A send that did not land, under the box whose text is kept. `what` names
- * what was sent: "Comment", "Card".
+ * what was sent: "Comment", "Card". `kept` says what is still there to send
+ * again, where more than the text is.
  */
 export function SendRefused({
   what,
   failure,
   onDismiss,
+  kept = "Your text is kept.",
 }: {
   what: string;
   failure: SendFailure;
   onDismiss: () => void;
+  kept?: string;
 }): ReactElement {
   const more = failure.unsure ? failure.message : failure.detail;
   return (
@@ -185,13 +188,13 @@ export function SendRefused({
             <>
               Hylla cannot tell if it was saved.
               <br />
-              Your text is kept. Sending again never saves it twice.
+              {kept} Sending again never saves it twice.
             </>
           ) : (
             <>
               {failure.message}
               <br />
-              Your text is kept.
+              {kept}
             </>
           )}
           {more !== undefined && <More title="More">{more}</More>}

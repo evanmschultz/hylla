@@ -716,6 +716,11 @@ async fn build_state_from(
     let work = WorkGraph::open(&dirs, cascade)
         .await
         .map_err(|e| StoreOpenError::at(&work_path, e))?;
+    // A marked copy whose send never landed and has waited past its keep goes
+    // at launch. The app opens whatever this finds; the next send sweeps again.
+    if let Err(e) = hylla_fe_api::unsent_upload::sweep(&work, &settings).await {
+        log::warn!("hylla: files saved for sends that never landed were not swept: {e}");
+    }
 
     // Same cascade, same width the index was rendered at, and the SHARED
     // resolver reached through the fe-api seam — this shell never gains a
@@ -860,6 +865,8 @@ async fn seed_and_capture_donor(
     settings.seed_default_address_order().await?;
     // Insert-if-absent: an attachment read refuses without a declared limit.
     settings.seed_default_attachment_limits().await?;
+    // Insert-if-absent: a marked copy is saved only where its keep is declared.
+    settings.seed_default_unsent_upload_keep().await?;
     // Insert-if-absent: a new attachment refuses without a declared folder.
     settings.seed_default_attachment_folder().await?;
     // Insert-if-absent: what the person writes starts addressed to these.

@@ -227,11 +227,12 @@ describe("phone: every focusable text field renders >= 16px", () => {
         "height",
       ),
     ).toBe("var(--vv-height, 100dvh)");
+    const bottom = rule('[data-slot="sheet-content"][data-side="bottom"]');
+    expect(bottom?.getPropertyValue("bottom")).toBe("var(--vv-bottom, 0px)");
+    // Clear of the status bar: a tall sheet's close sat under the battery.
     expect(
-      rule('[data-slot="sheet-content"][data-side="bottom"]')?.getPropertyValue(
-        "bottom",
-      ),
-    ).toBe("var(--vv-bottom, 0px)");
+      (bottom?.getPropertyValue("max-height") ?? "").replace(/\s+/g, ""),
+    ).toBe("calc(var(--vv-height,100dvh)-var(--safe-top,0px))");
     for (const dialog of [
       '[data-slot="dialog-content"]',
       '[data-slot="alert-dialog-content"]',

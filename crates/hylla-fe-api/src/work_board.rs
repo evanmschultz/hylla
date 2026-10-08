@@ -18,8 +18,8 @@ use hylla_work::{
 
 use crate::dto::{
     CardChangeOutcome, CardDeleteOutcome, KanbanAttachment, KanbanBoard, KanbanBoardMark,
-    KanbanCard, KanbanCardRead, KanbanColumn, KanbanEntry, KanbanFreeCard, KanbanQuestion,
-    KanbanReceipt, KanbanRun,
+    KanbanCard, KanbanCardRead, KanbanColumn, KanbanCopyOf, KanbanEntry, KanbanFreeCard,
+    KanbanQuestion, KanbanReceipt, KanbanRun,
 };
 
 /// The scope `hylla-work` writes every node under. Restated because the crate
@@ -132,11 +132,28 @@ fn write_number(at: Snapshot) -> i64 {
     at.value() / Snapshot::SCALE
 }
 
-pub(crate) fn attachment_of(node: &WorkNode) -> Result<KanbanAttachment, KanbanBoardError> {
+/// `node` as the board shows it; `original` is the file it is a marked copy
+/// of, if it is one.
+pub(crate) fn attachment_of(
+    node: &WorkNode,
+    original: Option<&WorkNode>,
+) -> Result<KanbanAttachment, KanbanBoardError> {
     let file = node
         .attachment
         .as_ref()
         .ok_or_else(|| corrupt(&node.id, "attachment node carries no file"))?;
+    let copy_of = original
+        .map(|o| {
+            let of = o
+                .attachment
+                .as_ref()
+                .ok_or_else(|| corrupt(&node.id, "a copy_of edge points at a node with no file"))?;
+            Ok::<_, KanbanBoardError>(KanbanCopyOf {
+                attachment_id: o.id.as_str().to_owned(),
+                file_name: of.file_name().to_owned(),
+            })
+        })
+        .transpose()?;
     Ok(KanbanAttachment {
         attachment_id: node.id.as_str().to_owned(),
         file_name: file.file_name().to_owned(),
@@ -146,11 +163,27 @@ pub(crate) fn attachment_of(node: &WorkNode) -> Result<KanbanAttachment, KanbanB
         author: node.author.as_str().to_owned(),
         added_at: file.added_at().map(str::to_owned),
         folder: file.folder().to_owned(),
+        copy_of,
     })
 }
 
+/// The attachment `node` as the board shows it, its original read by id.
+pub(crate) async fn attachment_read_back(
+    work: &WorkGraph,
+    node: &WorkNode,
+) -> Result<KanbanAttachment, KanbanBoardError> {
+    let original = match work.copy_of(&node.id).await? {
+        Some(id) => Some(work.attachment(&id).await?),
+        None => None,
+    };
+    attachment_of(node, original.as_ref())
+}
+
 fn attachments(head: &WorkHead, on: &NodeId) -> Result<Vec<KanbanAttachment>, KanbanBoardError> {
-    head.attachments_of(on)?.iter().map(attachment_of).collect()
+    head.attachments_of(on)?
+        .iter()
+        .map(|node| attachment_of(node, head.copy_of(&node.id)?.as_ref()))
+        .collect()
 }
 
 fn entry(head: &WorkHead, node: WorkNode) -> Result<KanbanEntry, KanbanBoardError> {
@@ -220,7 +253,7 @@ pub async fn attachment_meta(
         })
     };
     let id = crate::parse_node_id(attachment_id).map_err(|_| unknown())?;
-    attachment_of(&work.attachment(&id).await?)
+    attachment_read_back(work, &work.attachment(&id).await?).await
 }
 
 /// Whether the owner trusts `file` to be opened. With [`record_file_trust`]
@@ -532,7 +565,7 @@ pub async fn attachment_read(
     }
     let policy = hylla_work::AttachPolicy::new(limits.max_bytes);
     let (node, bytes) = work.read_attachment(&record.id, &policy).await?;
-    Ok((attachment_of(&node)?, bytes))
+    Ok((attachment_read_back(work, &node).await?, bytes))
 }
 
 /// Why an attachment could not be read, for the person looking at it.

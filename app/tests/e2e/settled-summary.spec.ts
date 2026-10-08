@@ -177,13 +177,22 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   // Its `ready` is the board's Ready column, never the graph renderer.
   "board-card-in-place.spec.ts": "not-readiness",
   "board-card-markdown.spec.ts": "not-readiness",
+  // Its `ready` is `document.fonts.ready`, never the graph renderer.
+  "board-finder-narrow.spec.ts": "not-readiness",
   "board-long-question.spec.ts": "not-readiness",
+  // Its `Ready` is the markup sheet's own words, never the graph renderer.
+  "board-markup.spec.ts": "not-readiness",
   "board-new-attachment.spec.ts": "not-readiness",
   "board-open-card-stays.spec.ts": "not-readiness",
   // Its `Ready` is a comment's own words, never the graph renderer.
   "board-phone-compose.spec.ts": "not-readiness",
   "board-poll.spec.ts": "not-readiness",
+  // Its `unready` names a board-search screenshot, never the graph renderer.
+  "board-search-timing.spec.ts": "not-readiness",
+  "board-send.spec.ts": "not-readiness",
   "board-send-once.spec.ts": "not-readiness",
+  // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
+  "board-send-sidebar.spec.ts": "not-readiness",
   "board-sort-filter.spec.ts": "not-readiness",
   "concept-groups.spec.ts": "not-readiness",
   "concept-pane.spec.ts": "not-readiness",
@@ -223,6 +232,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "kanban-reachable.spec.ts": "not-readiness",
   "kanban.spec.ts": "not-readiness",
   "keyring-toast.spec.ts": "not-readiness",
+  "mount/boardFinder.tsx": "not-readiness",
   "mount/compose.tsx": "not-readiness",
   "mount/editorProbe.tsx": "not-readiness",
   "mount/keyboardBar.tsx": "not-readiness",
@@ -262,6 +272,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "settings-about.spec.ts": "not-readiness",
   "settings-algo-models.spec.ts": "not-readiness",
   "settings-attachment-limit.spec.ts": "not-readiness",
+  "settings-board-search.spec.ts": "not-readiness",
   "settings-embedding-route.spec.ts": "not-readiness",
   "settings-harness.spec.ts": "not-readiness",
   "settings-models.spec.ts": "not-readiness",

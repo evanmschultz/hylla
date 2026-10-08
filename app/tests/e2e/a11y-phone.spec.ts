@@ -1,11 +1,10 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { createServer } from "node:net";
 import path from "node:path";
-
 import { expect, type Page, test } from "@playwright/test";
-
 import { answerCommands, BACKEND, SETTINGS_ROUTES, settled } from "./a11y-ipc";
 import {
+  AxeBuilder,
   colourAlpha,
   hasVisibleIndicator,
   hideBehindOpaqueModal,
@@ -481,6 +480,263 @@ for (const scheme of ["light", "dark"] as const) {
     expect(mark.unselected, JSON.stringify(mark)).toBeLessThan(1.5);
     expect(mark.selected, JSON.stringify(mark)).toBeGreaterThanOrEqual(3);
   });
+}
+
+/** The folder the card's file is in on the desktop. */
+const MARKUP_FOLDER = "/Users/someone/project/.hylla/attachments";
+
+/** What the desktop refuses a marked copy's save with, per case. */
+const MARKUP_REFUSALS = {
+  "not-open": {
+    error: "That folder is outside the folders open in Hylla.",
+    detail: `Folder: ${MARKUP_FOLDER}`,
+    open_folder: MARKUP_FOLDER,
+  },
+  "no-folder": {
+    error:
+      "This folder is not in a git repository. Choose a folder for its attachments.",
+    detail: "Project: /Users/someone/notes",
+    choose_folder_for: "/Users/someone/notes",
+  },
+} as const;
+
+/**
+ * The phone build's board over a link, every command answered in the page:
+ * the desktop's with a card holding one picture, whose marked copy's save is
+ * refused with `refusal` in the shape `attachment_save.rs` sends; the phone's
+ * own markup commands as `mobile/src-tauri/src/markup.rs` answers, Apple's
+ * viewer having saved one marked copy. A command nobody answers is recorded
+ * and refused, and the caller fails on the list.
+ */
+async function openPhoneMarkup(
+  page: Page,
+  refusal: Record<string, string>,
+): Promise<() => Promise<string[]>> {
+  const origin = await phoneOrigin();
+  await page.addInitScript(
+    ([folder, refused]) => {
+      // A 1x1 PNG, so the sheet draws the copy as the phone does.
+      const png = new Uint8Array(
+        (
+          "89504e470d0a1a0a0000000d4948445200000001000000010806000000" +
+          "1f15c4890000000d49444154789c6360f8cfc0f01f0005000201e2b7e3" +
+          "a10000000049454e44ae426082"
+        )
+          .match(/../g)
+          ?.map((h) => Number.parseInt(h, 16)) ?? [],
+      );
+      const inked = png;
+      const cardId = "hylla.work@main/card/shots";
+      const shotId = "hylla.work@main/attachment/shot";
+      const card = {
+        id: cardId,
+        title: "The title is cut off",
+        column: "backlog",
+        branch: null,
+        body: "",
+        version: "v1",
+        author: "orchestrator",
+        created_seq: 1,
+        topped_seq: 1,
+        updated_seq: 1,
+        comments: [],
+        questions: [],
+        outcomes: [],
+        attachments: [
+          {
+            attachment_id: shotId,
+            file_name: "shot.png",
+            size: png.byteLength,
+            sha256: "a".repeat(64),
+            media_type: "image/png",
+            author: "orchestrator",
+            added_at: "2026-10-07T12:00:00Z",
+            folder,
+          },
+        ],
+      };
+      let staged: Record<string, unknown> | null = null;
+      const unanswered: string[] = [];
+      const w = window as unknown as Record<string, unknown>;
+      w.__unanswered = unanswered;
+      w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
+      const callbacks = new Map<number, (data: unknown) => unknown>();
+      w.__TAURI_INTERNALS__ = {
+        metadata: {
+          currentWindow: { label: "main" },
+          currentWebview: { windowLabel: "main", label: "main" },
+        },
+        transformCallback: (cb?: (d: unknown) => unknown) => {
+          const id = Math.floor(Math.random() * 2 ** 31);
+          callbacks.set(id, (d) => cb?.(d));
+          return id;
+        },
+        unregisterCallback: (id: number) => callbacks.delete(id),
+        invoke: async (
+          cmd: string,
+          args: Record<string, unknown> | Uint8Array,
+          options?: { headers?: Record<string, string> },
+        ) => {
+          const a = (args ?? {}) as Record<string, unknown>;
+          switch (cmd) {
+            case "plugin:store|load":
+              return 1;
+            case "plugin:store|get":
+              return [null, false];
+            case "plugin:store|entries":
+            case "plugin:store|keys":
+            case "plugin:store|values":
+              return [];
+            case "plugin:store|length":
+              return 0;
+            case "plugin:store|has":
+              return false;
+            case "plugin:event|listen":
+              return 1;
+            case "plugin:event|unlisten":
+              return null;
+            case "hylla_kanban_board":
+              return {
+                columns: [
+                  { name: "backlog", position: 0 },
+                  { name: "ready", position: 1 },
+                ],
+                runs: [],
+                cards: [],
+                free_cards: [card],
+                recipients_default: ["lead"],
+              };
+            case "hylla_kanban_board_mark":
+              return { mark: "1" };
+            case "hylla_workflow_events":
+              return { items: [], truncated: false };
+            case "hylla_board_search":
+              return {
+                at_seq: 1,
+                cards: [],
+                matched: 0,
+                truncated: false,
+                next_cursor: null,
+                modes: ["keyword"],
+              };
+            case "hylla_attachment_trust":
+              return {
+                attachment_id: shotId,
+                state: "trusted",
+                file_name: "shot.png",
+                path: `${folder}/shot.png`,
+                size: png.byteLength,
+                media_type: "image/png",
+                sha256: "a".repeat(64),
+                attached_by: "orchestrator",
+                attached_to: "card",
+              };
+            case "hylla_attachment_read":
+              return png.slice(Number(a.offset ?? 0)).buffer;
+            case "hylla_attachment_save":
+              throw JSON.stringify(refused);
+            case "markup_stage": {
+              const head = options?.headers?.["hylla-markup"] ?? "{}";
+              staged = { ...JSON.parse(head), copies: [] };
+              return staged;
+            }
+            case "markup_open":
+              staged = {
+                ...staged,
+                copies: [{ name: "shot-markup.png", size: inked.byteLength }],
+              };
+              return staged;
+            case "markup_pending":
+              return staged === null ? [] : [staged];
+            case "markup_read":
+              return inked.slice().buffer;
+            case "markup_discard":
+              staged = null;
+              return null;
+            default:
+              unanswered.push(cmd);
+              throw `the page answers no ${cmd}`;
+          }
+        },
+      };
+    },
+    [MARKUP_FOLDER, refusal] as const,
+  );
+  const linked = await linkToBridge(page);
+  await page.goto(`${origin}/kanban.html`, { waitUntil: "load" });
+  await page.waitForLoadState("networkidle");
+  linked();
+  await page.addStyleTag({ url: `${origin}/src/mobile/phoneInputs.css` });
+  return () =>
+    page.evaluate(
+      () => (window as unknown as { __unanswered: string[] }).__unanswered,
+    );
+}
+
+/**
+ * The phone's "What should change?" sheet when the Mac refuses the marked
+ * copy: it says what to do ON THE MAC and keeps the drawing and the words, at
+ * both phone widths, in light and dark. The Mac's refusal is the stand-in
+ * here; its shape is the Rust tests' (`attachment_save.rs`, `router.rs`).
+ */
+for (const scheme of ["light", "dark"] as const) {
+  for (const [reason, refusal] of Object.entries(MARKUP_REFUSALS)) {
+    test(`phone markup sheet, ${reason}, ${scheme}: says what to do on the Mac, zero WCAG A/AA and target-size violations`, async ({
+      page,
+    }, testInfo) => {
+      test.skip(
+        testInfo.project.name !== "mobile-375x667",
+        "phone screens are judged at phone widths inside this one project",
+      );
+      await page.emulateMedia({ colorScheme: scheme });
+      for (const phone of PHONES) {
+        await page.setViewportSize(phone);
+        const unanswered = await openPhoneMarkup(page, refusal);
+        await page.locator("[data-board-card-id]").first().click();
+        await page
+          .getByRole("button", { name: "Open linked file shot.png" })
+          .click();
+        const sheet = page.getByTestId("markup-sheet");
+        await expect(sheet).toBeVisible({ timeout: 30_000 });
+        await sheet
+          .getByRole("textbox", { name: "Comment" })
+          .fill("The title is cut off here.");
+        await sheet.getByRole("button", { name: "Send", exact: true }).click();
+        const alert = sheet.locator('[data-tone="error"]');
+        await expect(alert).toContainText("Comment not saved");
+        await expect(alert).toContainText(
+          reason === "not-open"
+            ? `Hylla on your Mac can't save this copy. The folder ${MARKUP_FOLDER} isn't open there. On your Mac, open it in Hylla, then press Send again.`
+            : "Hylla on your Mac can't save this copy. No folder is chosen there for files from /Users/someone/notes. On your Mac, add a file to a card and choose a folder when Hylla asks, then press Send again.",
+        );
+        await expect(alert).toContainText("Your drawing and text are kept.");
+        await expect(alert).not.toContainText("outside the folders");
+        await expect(alert).not.toContainText("Choose a folder for");
+        await expect(
+          sheet.getByRole("textbox", { name: "Comment" }),
+        ).toHaveValue("The title is cut off here.");
+        await expect(sheet.getByText("shot-markup.png")).toBeVisible();
+        // The alert is on screen, not below the phone's fold.
+        await alert.scrollIntoViewIfNeeded();
+        await settled(page);
+        const name = `phone-markup-${reason}-${phone.name}-${scheme}`;
+        await page.screenshot({
+          path: testInfo.outputPath(`${name}-as-seen.png`),
+        });
+        // The sheet, as `board-markup.spec.ts` judges the Mac's: the dimmed
+        // board shows beside it, so axe leaves the contrast of text over the
+        // sheet's edge unjudged, and the screenshot above is read for it.
+        const axe = await new AxeBuilder({ page })
+          .include('[data-testid="markup-sheet"]')
+          .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+          .analyze();
+        expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual(
+          [],
+        );
+        expect(await unanswered()).toEqual([]);
+      }
+    });
+  }
 }
 
 /**
