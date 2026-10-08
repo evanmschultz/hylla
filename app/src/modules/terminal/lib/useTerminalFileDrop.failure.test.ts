@@ -92,6 +92,24 @@ vi.mock("@tauri-apps/api/webview", () => ({
     },
   }),
 }));
+// The app's answer to `file_drop_kept`: null where it kept nothing, as on a
+// drop of files that stay.
+const app = vi.hoisted(() => ({
+  kept: null as { paths: string[]; problems: string[] } | null,
+  asked: [] as unknown[],
+}));
+// Each shell's folder, as its OSC 7 reports it.
+const cwds = vi.hoisted(() => new Map<number, string>());
+vi.mock("./useTerminalSession", () => ({
+  leafLocalCwd: (leaf: number) => cwds.get(leaf) ?? null,
+}));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: async (cmd: string, args: unknown) => {
+    if (cmd !== "file_drop_kept") throw new Error(`unexpected ${cmd}`);
+    app.asked.push(args);
+    return app.kept;
+  },
+}));
 
 const { acquireSlot, configureRendererPool } = await import("./rendererPool");
 const { clipboardFailure, dismissClipboardFailure, reportDropFailure } =
@@ -132,6 +150,8 @@ beforeEach(() => {
   drag.listenError = null;
   shell.written = [];
   shell.refusal = null;
+  app.kept = null;
+  app.asked = [];
 });
 afterEach(() => {
   cleanup();
@@ -172,10 +192,11 @@ async function listening() {
   await new Promise((r) => setTimeout(r, 0));
 }
 
-function drop(paths: string[]) {
+async function drop(paths: string[]) {
   drag.handler?.({
     payload: { type: "drop", paths, position: { x: 10, y: 10 } },
   });
+  await new Promise((r) => setTimeout(r, 0));
 }
 
 describe("a file dropped on a terminal", () => {
@@ -184,7 +205,7 @@ describe("a file dropped on a terminal", () => {
     const term = bind(leaf);
     paneOnScreen(leaf);
     await listening();
-    drop(["/tmp/it's mine.png"]);
+    await drop(["/tmp/it's mine.png"]);
     expect(term.pasted).toEqual(["/tmp/it\\'s\\ mine.png "]);
     expect(shell.written).toEqual(["/tmp/it\\'s\\ mine.png "]);
     expect(clipboardFailure()).toBeNull();
@@ -196,7 +217,7 @@ describe("a file dropped on a terminal", () => {
     paneOnScreen(leaf);
     await listening();
     reportDropFailure("an earlier drop failed");
-    drop(["/tmp/a.png"]);
+    await drop(["/tmp/a.png"]);
     expect(shell.written).toEqual(["/tmp/a.png "]);
     expect(clipboardFailure()).toBeNull();
   });
@@ -209,7 +230,7 @@ describe("a file dropped on a terminal", () => {
     paneOnScreen(leaf);
     await listening();
     shell.refusal = "it is redrawing its screen; try again in a moment";
-    drop(["/tmp/a.png"]);
+    await drop(["/tmp/a.png"]);
     expect(shell.written).toEqual([]);
     expect(clipboardFailure()).toMatchObject({ action: "drop" });
     expect(clipboardFailure()?.reason).toBe(
@@ -224,7 +245,7 @@ describe("a file dropped on a terminal", () => {
     bind(leaf, true);
     paneOnScreen(leaf);
     await listening();
-    drop(["/tmp/a.png"]);
+    await drop(["/tmp/a.png"]);
     expect(shell.written).toEqual([]);
     expect(clipboardFailure()).toMatchObject({ action: "drop" });
     expect(clipboardFailure()?.reason).toMatch(
@@ -232,18 +253,57 @@ describe("a file dropped on a terminal", () => {
     );
   });
 
-  it("types a screenshot thumbnail's staged file by its own path", async () => {
+  // macOS removes a screenshot thumbnail's staged file once the drag ends, so
+  // its path would reach Claude Code unreadable: the app's kept copy is typed.
+  it("types the app's kept copy of a screenshot thumbnail, not the staged file", async () => {
+    const leaf = nextLeaf++;
+    const term = bind(leaf);
+    paneOnScreen(leaf);
+    cwds.set(leaf, "/p/src");
+    await listening();
+    app.kept = {
+      paths: ["/p/.hylla/drops/Screenshot 2026-10-05 at 19.21.34.png"],
+      problems: [],
+    };
+    await drop([
+      "/var/folders/79/x/T/TemporaryItems/NSIRD_screencaptureui_1obfAZ/Screenshot 2026-10-05 at 19.21.34.png",
+    ]);
+    // The shell's folder decides which project the copy goes in.
+    expect(app.asked).toEqual([{ cwd: "/p/src" }]);
+    expect(term.pasted).toEqual([
+      "/p/.hylla/drops/Screenshot\\ 2026-10-05\\ at\\ 19.21.34.png ",
+    ]);
+    expect(clipboardFailure()).toBeNull();
+  });
+
+  it("types what was kept and still says what was not", async () => {
     const leaf = nextLeaf++;
     const term = bind(leaf);
     paneOnScreen(leaf);
     await listening();
-    const staged =
-      "/var/folders/79/x/T/TemporaryItems/NSIRD_screencaptureui_1obfAZ/Screenshot 2026-10-05 at 19.21.34.png";
-    drop([staged]);
-    expect(term.pasted).toEqual([
-      "/var/folders/79/x/T/TemporaryItems/NSIRD_screencaptureui_1obfAZ/Screenshot\\ 2026-10-05\\ at\\ 19.21.34.png ",
-    ]);
-    expect(clipboardFailure()).toBeNull();
+    app.kept = {
+      paths: ["/p/a.png"],
+      problems: [
+        "The dropped file was deleted before Hylla could save it: b.png.",
+      ],
+    };
+    await drop(["/p/a.png", "/var/folders/x/b.png"]);
+    expect(term.pasted).toEqual(["/p/a.png "]);
+    expect(clipboardFailure()?.reason).toMatch(/b\.png/);
+  });
+
+  it("says why when nothing in the drop could be kept, and types nothing", async () => {
+    const leaf = nextLeaf++;
+    const term = bind(leaf);
+    paneOnScreen(leaf);
+    await listening();
+    app.kept = {
+      paths: [],
+      problems: ["The app the file was dragged from could not send it: no."],
+    };
+    await drop([]);
+    expect(term.pasted).toEqual([]);
+    expect(clipboardFailure()?.reason).toMatch(/could not send it/);
   });
 
   it("shows why when the drop carried no file path", async () => {
@@ -251,7 +311,7 @@ describe("a file dropped on a terminal", () => {
     const term = bind(leaf);
     paneOnScreen(leaf);
     await listening();
-    drop([]);
+    await drop([]);
     expect(term.pasted).toEqual([]);
     expect(clipboardFailure()).toMatchObject({ action: "drop" });
     expect(clipboardFailure()?.reason).toMatch(/no file path/);
@@ -260,7 +320,7 @@ describe("a file dropped on a terminal", () => {
   it("shows why when the pane under the drop has no running terminal", async () => {
     paneOnScreen(nextLeaf++);
     await listening();
-    drop(["/tmp/a.png"]);
+    await drop(["/tmp/a.png"]);
     expect(clipboardFailure()).toMatchObject({ action: "drop" });
     expect(clipboardFailure()?.reason).toMatch(/not open/);
   });
@@ -275,7 +335,7 @@ describe("a file dropped on a terminal", () => {
   it("leaves a drop outside every terminal to whatever is there", async () => {
     document.elementFromPoint = () => document.body;
     await listening();
-    drop(["/tmp/a.png"]);
+    await drop(["/tmp/a.png"]);
     expect(clipboardFailure()).toBeNull();
   });
 });

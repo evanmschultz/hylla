@@ -27,6 +27,11 @@ vi.mock("./rendererPool", () => ({
     return { reached: true };
   },
 }));
+vi.mock("./useTerminalSession", () => ({ leafLocalCwd: () => null }));
+// The app kept nothing of these drops: Tauri's paths are typed.
+vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => null }));
+
+const settle = () => new Promise((r) => setTimeout(r, 0));
 
 afterEach(() => {
   cleanup();
@@ -73,6 +78,7 @@ describe("a native file drop under page zoom", () => {
         position: { x: 225, y: 150 },
       },
     });
+    await settle();
 
     expect(hits[hits.length - 1]).toEqual([150, 100]);
     expect(pasted.calls.map(([leaf]) => leaf)).toEqual([1]);
@@ -112,6 +118,7 @@ describe("a native file drop under page zoom", () => {
           position: { x: cssX * zoom, y: 50 * zoom },
         },
       });
+      await settle();
       expect(pasted.calls.pop()?.[0]).toBe(leaf);
     }
   });

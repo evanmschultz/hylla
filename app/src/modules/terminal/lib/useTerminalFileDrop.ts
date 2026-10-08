@@ -1,4 +1,5 @@
 import { dropPointToCss, NO_PATH_DROP } from "@/lib/dropPoint";
+import { keptDrop } from "@/lib/fileDrop";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useEffect } from "react";
 import { useTerminalDropStore } from "./dropStore";
@@ -9,6 +10,7 @@ import {
   reasonOf,
   reportDropFailure,
 } from "./terminalClipboard";
+import { leafLocalCwd } from "./useTerminalSession";
 
 function leafIdAt(position: { x: number; y: number }): number | null {
   const { x, y } = dropPointToCss(position);
@@ -19,11 +21,30 @@ function leafIdAt(position: { x: number; y: number }): number | null {
   return Number.isFinite(id) ? id : null;
 }
 
+async function dropOnLeaf(leafId: number, tauriPaths: string[]) {
+  const { paths, problems } = await keptDrop(tauriPaths, leafLocalCwd(leafId));
+  if (!paths.length) {
+    reportDropFailure(problems.join(" ") || NO_PATH_DROP);
+    return;
+  }
+  const pasted = pasteIntoLeaf(leafId, formatDroppedPaths(paths));
+  if (!pasted.reached) {
+    reportDropFailure(
+      `The terminal is not taking input right now: ${pasted.reason}.`,
+    );
+  } else if (problems.length) {
+    reportDropFailure(problems.join(" "));
+  } else {
+    clearDropFailure();
+  }
+}
+
 /** Wires native OS file drops into the terminal pane under the cursor: shows a
  * drop overlay on that pane while dragging, and bracketed-pastes the
- * shell-quoted path(s) on drop. Drops outside any terminal leaf are left to
- * what is there; a drop on a terminal that cannot be typed is shown, never
- * dropped silently. */
+ * shell-quoted path(s) on drop, a file macOS removes after the drag typed as
+ * the copy the app kept. Drops outside any terminal leaf are left to what is
+ * there; a drop that cannot be typed, or with an item that could not be kept,
+ * is shown, never dropped silently. */
 export function useTerminalFileDrop(): void {
   useEffect(() => {
     let disposed = false;
@@ -44,19 +65,7 @@ export function useTerminalFileDrop(): void {
         if (p.type === "drop") {
           setTarget(null);
           const leafId = leafIdAt(p.position);
-          if (leafId === null) return;
-          if (!p.paths.length) {
-            reportDropFailure(NO_PATH_DROP);
-            return;
-          }
-          const pasted = pasteIntoLeaf(leafId, formatDroppedPaths(p.paths));
-          if (pasted.reached) {
-            clearDropFailure();
-          } else {
-            reportDropFailure(
-              `The terminal is not taking input right now: ${pasted.reason}.`,
-            );
-          }
+          if (leafId !== null) void dropOnLeaf(leafId, p.paths);
         }
       })
       .then((fn) => {

@@ -1,8 +1,10 @@
 //! Drops files on a terminal in the REAL desktop app: their paths reach a
 //! running `cat` as one line of shell words, each special character
 //! backslash-escaped as Terminal.app does, so a shell and Claude Code both
-//! read every path back. The real web view, Tauri's drop event, the page's
-//! handler and the shell are all in the path.
+//! read every path back. A file macOS removes once the drag ends (a
+//! screenshot thumbnail's) is typed as the copy the app kept at the drop, in
+//! the project's `.hylla/drops/`. The real web view, the app's drop catcher,
+//! Tauri's drop event, the page's handler and the shell are all in the path.
 //!
 //! Opt-in: it opens a window, so it is `#[ignore]`d and a default run reports
 //! it SKIPPED. Asked for, it runs or fails as NOT RUN, never passes unrun. The
@@ -24,7 +26,7 @@ use real_app::{wdio_bin, RealApp};
 /// Directory the screenshots land in.
 const SHOT_DIR_ENV: &str = "HYLLA_REALAPP_SHOT_DIR";
 
-/// A 1x1 PNG: what a screenshot thumbnail's staged file holds, in miniature.
+/// A 1x1 PNG: what a screenshot thumbnail's file holds, in miniature.
 const PNG_1X1: &[u8] = &[
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
     0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
@@ -80,13 +82,14 @@ async fn real_app_types_dropped_paths_into_a_terminal() {
     let shots = std::env::var(SHOT_DIR_ENV)
         .ok()
         .map(std::path::PathBuf::from);
-    let data = tempfile::tempdir().expect("data dir");
-    let out = data.path().join("cat-out.txt");
-    let dropped = data.path().join("dropped");
+    // Outside the system's temporary folders, as a person's own files are: a
+    // file there is copied at the drop, never typed where it is.
+    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("data dir");
+    // The terminal's folder, so its project is this one: no git root above it.
+    let project = std::fs::canonicalize(data.path()).expect("resolved data dir");
+    let out = project.join("cat-out.txt");
+    let dropped = project.join("dropped");
     std::fs::create_dir(&dropped).expect("drop dir");
-    // Finder hands over a resolved path (`/private/var/…`, never the `/var`
-    // link), so the test drops what a person's drop carries.
-    let dropped = std::fs::canonicalize(&dropped).expect("resolved drop dir");
     // Names a screenshot and a person's own file carry: spaces, an apostrophe.
     let files = [
         dropped.join("Screenshot 2026-10-02 at 1.37.12\u{202f}PM.png"),
@@ -104,29 +107,35 @@ async fn real_app_types_dropped_paths_into_a_terminal() {
     let finder_line = format!(
         "{dir}/Screenshot\\ 2026-10-02\\ at\\ 1.37.12\u{202f}PM.png {dir}/it\\'s\\ mine.png "
     );
-    // Where a screenshot's floating thumbnail stages its file while it is
-    // dragged; the file stays there after the drop, so its own path is typed.
-    let staging = dropped.join("TemporaryItems/NSIRD_screencaptureui_HyllaTest");
+    // A staged file as a screenshot's floating thumbnail stages its own: in a
+    // system temporary folder macOS empties, under a resolved path as Finder
+    // hands over. WHY `/private/tmp` and not this process's `$TMPDIR`: macOS
+    // refuses the app a read of a file another app made there (EPERM); a real
+    // drag hands the app access to the file it carries.
+    let temporary = tempfile::tempdir_in("/private/tmp").expect("temporary dir");
+    let staging = std::fs::canonicalize(temporary.path())
+        .expect("resolved temporary dir")
+        .join("TemporaryItems/NSIRD_screencaptureui_HyllaTest");
     std::fs::create_dir_all(&staging).expect("staging dir");
     let shot = staging.join("Screenshot 2026-10-05 at 19.21.34.png");
     std::fs::write(&shot, PNG_1X1).expect("staged screenshot");
-    let thumbnail_line = format!("{} ", escaped(&shot));
+    let kept_shot = project.join(".hylla/drops/Screenshot 2026-10-05 at 19.21.34.png");
+    let thumbnail_line = format!("{} ", escaped(&kept_shot));
     let zoomed = dropped.join("zoomed drop.png");
     std::fs::write(&zoomed, b"not read").expect("zoomed file");
     let zoomed_line = format!("{} ", escaped(&zoomed));
 
     let app = RealApp::launch(&bin, data.path()).await;
-    let target = terminal_running_cat(&app, data.path(), &out).await;
-    let report = data.path().join("native-input.json");
-    let drop_files = |paths: &[&Path], target: &serde_json::Value, thumbnail: bool| {
+    let target = terminal_running_cat(&app, &project, &out).await;
+    let report = project.join("native-input.json");
+    let drop_files = |paths: &[&Path], target: &serde_json::Value| {
         let paths: Vec<String> = paths.iter().map(|f| f.display().to_string()).collect();
         serde_json::json!({ "kind": "drop_files", "paths": paths,
-            "screenshot_thumbnail": thumbnail,
             "x": target["x"], "y": target["y"], "device_pixel_ratio": target["dpr"] })
     };
 
     let answer = app
-        .native_input(&report, drop_files(&[&files[0], &files[1]], &target, false))
+        .native_input(&report, drop_files(&[&files[0], &files[1]], &target))
         .await;
     println!("drop through AppKit: {answer}");
     assert_eq!(
@@ -141,12 +150,12 @@ async fn real_app_types_dropped_paths_into_a_terminal() {
     }
     next_line(&app).await;
 
-    // The item a screenshot thumbnail drags: its staged file's URL beside a
-    // file promise and the PNG. Tauri reads the file URL, so the staged
-    // file's own path is typed, as terax types it.
+    // The staged file, removed the moment the drop returns, as macOS removes
+    // it once the drag ends: only a copy made inside the drop can be typed.
     let answer = app
-        .native_input(&report, drop_files(&[&shot], &target, true))
+        .native_input(&report, drop_files(&[&shot], &target))
         .await;
+    std::fs::remove_dir_all(&staging).expect("the drag ended");
     println!("thumbnail drop through AppKit: {answer}");
     assert_eq!(
         answer["performed"],
@@ -179,7 +188,7 @@ async fn real_app_types_dropped_paths_into_a_terminal() {
     println!("zoom: {zoom}");
     let zoomed_target = pane_corner(&app).await;
     let answer = app
-        .native_input(&report, drop_files(&[&zoomed], &zoomed_target, false))
+        .native_input(&report, drop_files(&[&zoomed], &zoomed_target))
         .await;
     println!("zoomed drop through AppKit: {answer}");
     assert_eq!(
@@ -195,9 +204,9 @@ async fn real_app_types_dropped_paths_into_a_terminal() {
     })
     .await;
     assert_eq!(
-        std::fs::read(&shot).expect("the staged screenshot is still there"),
+        std::fs::read(&kept_shot).expect("the typed path reads the screenshot"),
         PNG_1X1,
-        "the drop left the staged screenshot as it was"
+        "the kept copy holds the screenshot's bytes"
     );
 
     // A drag with no file path in it (text, or a picture not yet saved to a
@@ -303,12 +312,34 @@ async fn terminal_running_cat(app: &RealApp, dir: &Path, out: &Path) -> serde_js
         .await;
     println!("terminal: {opened}");
     // The test's own directory, never whatever the new terminal opened in.
-    let start = serde_json::to_string(&format!(
-        "cd '{}' && cat > '{}'",
-        dir.display(),
-        out.display()
-    ))
+    // Its prompt reports it (OSC 7) before `cat` starts, so a kept file goes
+    // into this folder's `.hylla/drops/`, never the developer's home.
+    let cd = serde_json::to_string(&format!("cd '{}'", dir.display())).expect("json");
+    app.run_async(&page(&format!(
+        "ta.focus(); type({cd}); enter(); done({{ ok: true }});"
+    )))
+    .await;
+    let name = serde_json::to_string(
+        &dir.file_name()
+            .expect("a named dir")
+            .to_string_lossy()
+            .into_owned(),
+    )
     .expect("json");
+    let title = app
+        .until_ok(
+            "the terminal reported its folder",
+            Duration::from_secs(30),
+            &format!(
+                "const done = arguments[arguments.length - 1];
+                 window.__TAURI_INTERNALS__.invoke('plugin:window|title', {{ label: 'main' }})
+                   .then((t) => done({{ ok: t.includes({name}), title: t }}),
+                         (e) => done({{ ok: false, error: String(e) }}));"
+            ),
+        )
+        .await;
+    println!("window title: {title}");
+    let start = serde_json::to_string(&format!("cat > '{}'", out.display())).expect("json");
     app.run_async(&page(&format!(
         "ta.focus(); type({start}); enter(); done({{ ok: true }});"
     )))

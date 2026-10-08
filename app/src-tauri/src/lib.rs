@@ -2,6 +2,7 @@ pub mod app_store;
 pub mod attachments;
 pub mod cli_install;
 pub mod desktop_settings;
+pub mod file_drop;
 pub mod hylla;
 pub mod instance;
 pub mod modules;
@@ -1501,6 +1502,8 @@ pub fn run() {
         Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
     };
     let remote_root = data_dirs.root.path.clone();
+    #[cfg(target_os = "macos")]
+    let drops = remote_root.as_std_path().join("drops");
     pty::ids::install(remote_root.as_std_path());
     pty::shell_init::install(data_dirs.shell_integration().path.as_std_path());
     // Not a refusal: the app runs without it, and each terminal says why it
@@ -1552,6 +1555,9 @@ pub fn run() {
         .setup(move |_app| {
             #[cfg(all(feature = "wdio", target_os = "macos"))]
             wdio_native::install(_app.handle());
+            // Before the page loads, so no drop reaches it uncaught.
+            #[cfg(target_os = "macos")]
+            file_drop::macos::install(_app.handle(), drops);
             // Here, not in the seed: the seed runs before the log plugin exists.
             log_kept_edits(&kept_edits);
             // Not a refusal: the hooks live in the agents' own config files, and
@@ -1886,6 +1892,7 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         notices::hylla_notices_set,
         notices::hylla_notice_post,
         notices::hylla_system_notice,
+        file_drop::file_drop_kept,
     ]
 }
 
