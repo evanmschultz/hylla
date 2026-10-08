@@ -18545,3 +18545,20 @@ without asking or `--trust`.
 
 Broken if: the real-thing tests run on no schedule; a new fake or copy passes CI unlisted; a
 mutation tool is added before the developer's second approval.
+
+## DL-582 · EVERY THREAD ENTRY CARRIES ITS OWN KIND, LABEL AND NOTIFY FLAG; ASKING AGAIN NEVER NEEDS A NEW CARD (dev-ruled 2026-10-07; built in the next board round)
+
+1. **Every entry in a card's thread** (comment, question, answer, note, escalation and the rest)
+   **carries its own metadata**: its kind, a label, and whether it notifies, and whom.
+2. **Labels are the user's**: declared, colour-coded as the user configures, and shown in the
+   notification, so a notice says what it is (a question, an escalation, a note).
+3. **Asking or escalating again happens on the same card**, as a new entry that notifies. History is
+   never overwritten, nothing is rewritten, and an agent never has to sum up and start a new card.
+   The thread keeps the whole history; the notification fires only when one is needed.
+4. **@ mentions work this way**: a mention is an entry that notifies whoever it names (DL-574 item
+   4: an agent escalates by mention or flag; the user may also receive escalations).
+5. Until it is built, the orchestrator keeps one card per topic in Waiting on you and moves the
+   older one out when a follow-up card is posted.
+
+Broken if: a follow-up question needs a new card; an entry's notification does not say what kind
+it is; a label is compiled rather than the user's; re-asking rewrites or hides earlier entries.
