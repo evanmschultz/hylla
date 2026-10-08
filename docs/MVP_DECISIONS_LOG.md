@@ -18435,10 +18435,13 @@ reaches the agent without the user's reason.
 2. **A file attached to a card opens from that card**, on the phone as on the desktop. "Can't
    show this file" for a card's own image is a defect.
 3. **Zooming never crashes the app**, however often it is repeated.
-4. **The docs, the tutorial and the first-run guidance say plainly:** on iOS, do not type straight
-   into an agent (e.g. Claude Code) in the terminal. Use **Compose**: it gives the natural native
-   keyboard, and from there you insert or send.
+4. **Typing to an agent on the phone is a docs and tutorial matter, not a product restriction.**
+   The introductory walkthrough has the person open the terminal and use the keys and **Compose**,
+   and says plainly: typing straight into an agent (e.g. Claude Code) running in the terminal is a
+   poor experience on iOS, one no remote link (e.g. over Tailscale) can make perfect; Compose gives
+   the natural native keyboard and inserts or sends from there, with only network delay. After the
+   walkthrough the docs hold it for reference; the app does not nag.
 
 Broken if: a card's image shows "Can't show this file" on the phone; a phone file view cannot be
-zoomed or closed by Back, X or swipe; repeated zoom crashes the app; the tutorial does not point
-phone typing to Compose.
+zoomed or closed by Back, X or swipe; repeated zoom crashes the app; the walkthrough or the docs
+do not show Compose as the way to type to an agent on iOS.
