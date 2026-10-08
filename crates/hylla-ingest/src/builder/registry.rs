@@ -18,11 +18,10 @@
 //! the two differ, so a never-renamed slot stays one row.
 //!
 //! [`NodeLookup`] is a deliberately narrow port (one read method, not the
-//! full `hylla_storage::Storage` surface) so this module has no dependency
-//! on any concrete storage adapter — `hylla-storage-sqlite` is only a
-//! dev-dependency of this crate, so real in-process-SQLite coverage comes
-//! from a test-local `impl NodeLookup for SqliteStorage` instead of a
-//! production dependency on either `hylla-storage` or `hylla-storage-sqlite`.
+//! full `hylla_storage::Storage` surface) so the builders read a base the
+//! ingest has already loaded, never the store itself. Its one production
+//! implementor is [`crate::pipeline::StorageNodeLookup`], read through the
+//! storage port; tests reach real in-process SQLite through that same type.
 
 use hylla_model::{
     ArtifactRef, Node, NodeCore, NodeId, SLOT_ANCHOR_KIND, Scope, Snapshot, SnapshotWindow,

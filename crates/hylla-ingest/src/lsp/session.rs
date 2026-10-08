@@ -553,30 +553,46 @@ fn locate_projects(
 }
 
 /// One run of a declared locate command in `dir`: its first non-empty output
-/// line, made absolute against `dir`.
+/// line, made absolute against `dir`. The whole run, output included, ends
+/// within `within`.
 fn locate_one(dir: &Utf8Path, argv: &[String], within: Duration) -> Result<String, String> {
     use std::io::Read;
+    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
+    use std::sync::mpsc::{Receiver, RecvTimeoutError};
 
     let (program, args) = argv.split_first().ok_or("is empty")?;
+    let deadline = std::time::Instant::now() + within;
     let mut child = Command::new(program)
         .args(args)
         .current_dir(dir.as_std_path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        // Its own group, so one kill reaches every process it starts.
+        .process_group(0)
         .spawn()
         .map_err(|e| format!("could not start: {e}"))?;
+    let group = child.id();
+    let bound = format!(
+        "the declared lsp.session_bounds.initialize_timeout_ms = {} ms",
+        within.as_millis()
+    );
     // Drained while the command runs: a pipe holds only a few KiB, and a
     // command that fills it blocks writing until someone reads, so reading
     // after exit would wait out the whole bound on a command that had finished
-    // its work.
+    // its work. Answered over a channel so the wait for it can carry the
+    // bound; a join cannot.
     let drain = |stream: Option<Box<dyn Read + Send>>| {
+        let (sent, answer) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
             let read = stream.map_or(Ok(0), |mut s| s.read_to_end(&mut bytes));
-            read.map(|_| bytes)
-        })
+            // No receiver means the run already refused on its bound; the
+            // output is no longer anyone's.
+            let _ = sent.send(read.map(|_| bytes));
+        });
+        answer
     };
     let stdout = drain(
         child
@@ -590,39 +606,55 @@ fn locate_one(dir: &Utf8Path, argv: &[String], within: Duration) -> Result<Strin
             .take()
             .map(|s| Box::new(s) as Box<dyn Read + Send>),
     );
-    let deadline = std::time::Instant::now() + within;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if std::time::Instant::now() >= deadline => {
-                // Killed so no run outlives the ingest that started it; the
-                // reap that follows is the proof it is gone, and it closes the
-                // pipes, so both readers end.
+                // Killed so no run outlives the ingest that started it. The
+                // group goes first, while the unreaped command still holds its
+                // id; the reap that follows is the proof the command is gone.
+                let group_killed = kill_group(group);
                 let killed = child.kill();
                 let reaped = child.wait();
                 return Err(format!(
-                    "did not finish within the declared lsp.session_bounds.initialize_timeout_ms \
-                     = {} ms (kill: {killed:?}, reap: {reaped:?})",
-                    within.as_millis()
+                    "did not finish within {bound} (group kill: {group_killed:?}, kill: \
+                     {killed:?}, reap: {reaped:?})"
                 ));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(5)),
-            Err(e) => return Err(format!("could not be waited on: {e}")),
+            Err(e) => {
+                // Not waitable is not known to be gone: kill what it started.
+                let group_killed = kill_group(group);
+                return Err(format!(
+                    "could not be waited on: {e} (group kill: {group_killed:?})"
+                ));
+            }
         }
     };
-    // A grandchild the command left running holds the pipe open; joined only
-    // after the command itself has exited, inside its bound.
-    let stdout = stdout
-        .join()
-        .expect("a locate output reader panicked")
+    // A process the command left running can hold a pipe open long after the
+    // command exits, so its output is waited on only until the same deadline.
+    // On overrun the group is killed, which ends that process; the readers it
+    // held then end on their own, answered to no one.
+    let collect = |answer: &Receiver<std::io::Result<Vec<u8>>>| match answer
+        .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+    {
+        Ok(read) => Ok(read),
+        Err(RecvTimeoutError::Timeout) => Err(format!(
+            "exited {status}, but a process it started still held its output open past \
+                 {bound} (group kill: {:?})",
+            kill_group(group)
+        )),
+        Err(RecvTimeoutError::Disconnected) => {
+            Err("its output reader stopped without an answer".to_owned())
+        }
+    };
+    let stdout = collect(&stdout)?
         .map_err(|e| format!("printed unreadable output: {e}"))
         .and_then(|bytes| {
             String::from_utf8(bytes).map_err(|e| format!("printed unreadable output: {e}"))
         })?;
     // Read for the refusal only; an unreadable stream leaves it empty.
-    let stderr = stderr
-        .join()
-        .expect("a locate error reader panicked")
+    let stderr = collect(&stderr)?
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .unwrap_or_default();
     if !status.success() {
@@ -638,6 +670,24 @@ fn locate_one(dir: &Utf8Path, argv: &[String], within: Duration) -> Result<Strin
     } else {
         dir.join(line).into_string()
     })
+}
+
+/// SIGKILL to every process in process group `group`. Through the POSIX
+/// `kill` utility because std cannot signal a group and this crate takes no
+/// FFI dependency for one call on a refusal path.
+fn kill_group(group: u32) -> Result<(), String> {
+    let status = std::process::Command::new("kill")
+        .args(["-s", "KILL", "--", &format!("-{group}")])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|e| format!("could not start kill: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("kill exited {status}"))
+    }
 }
 
 /// `options` with the list of `projects` written at RFC 6901 `pointer`,
@@ -1162,6 +1212,44 @@ mod tests {
             "took {:?}: the output was read only after exit",
             started.elapsed()
         );
+    }
+
+    /// A command that answers and exits but leaves a process holding its
+    /// output open refuses on its bound, not when that process ends, and the
+    /// process it left is killed.
+    #[test]
+    fn a_locate_command_leaving_a_process_on_its_output_refuses_on_its_bound() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let root = Utf8Path::from_path(dir.path()).expect("utf8").to_owned();
+        // A duration no other process on the host sleeps for, so pgrep finds
+        // only the one this command leaves behind.
+        let left = "sleep 8.0417";
+        let script = format!("echo /proj/Cargo.toml; {left} &");
+        let started = std::time::Instant::now();
+        let answered = locate_one(
+            &root,
+            &["sh".to_owned(), "-c".to_owned(), script],
+            Duration::from_secs(1),
+        );
+        let took = started.elapsed();
+        let cause = answered.expect_err("a process still holds the output past the bound");
+        assert!(
+            took < Duration::from_secs(4),
+            "took {took:?}: waited on the left process"
+        );
+        assert!(cause.contains("initialize_timeout_ms = 1000 ms"), "{cause}");
+        let gone = (0..40).any(|_| {
+            let found = std::process::Command::new("pgrep")
+                .args(["-f", left])
+                .output()
+                .expect("run pgrep");
+            if found.stdout.is_empty() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            false
+        });
+        assert!(gone, "`{left}` outlived the locate run");
     }
 
     /// A spawn failure after other servers started closes those servers.

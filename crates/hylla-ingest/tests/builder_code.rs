@@ -8,13 +8,14 @@
 
 use camino::Utf8PathBuf;
 use futures::StreamExt;
-use hylla_ingest::builder::{CodeBuilder, NodeLookup};
+use hylla_ingest::StorageNodeLookup;
+use hylla_ingest::builder::CodeBuilder;
 use hylla_ingest::parser::FileParser;
 use hylla_model::{
     ArtifactRef, ChangeSet, Enrichment, EnrichmentStatus, Node, NodeId, NodeQuery, Scope, Snapshot,
     SnapshotPredicate,
 };
-use hylla_storage_sqlite::{SqliteError, SqliteStorage};
+use hylla_storage_sqlite::SqliteStorage;
 use tempfile::TempDir;
 
 /// The frozen tier-2 substrate subtype set. Asserting the emitted
@@ -44,24 +45,13 @@ fn is_tier2(node: &Node) -> bool {
         && TIER2_SUBSTRATE_SUBTYPES.contains(&subtype(node.core.kind.as_str()))
 }
 
-/// Adapts [`SqliteStorage::get_node`] (which errors on a missing row) to the
-/// `Option`-returning [`NodeLookup`] port `hylla-ingest`'s registry depends
-/// on — the real in-process-SQLite implementor this crate's production code
-/// never references directly (see `hylla_ingest::builder::registry`'s
-/// module doc for why).
-struct StoreReader<'a>(&'a SqliteStorage);
-
-#[async_trait::async_trait]
-impl NodeLookup for StoreReader<'_> {
-    type Error = SqliteError;
-
-    async fn lookup(&self, scope: &Scope, id: &NodeId) -> Result<Option<Node>, SqliteError> {
-        match self.0.get_node(scope, id).await {
-            Ok(node) => Ok(Some(node)),
-            Err(SqliteError::NodeNotFound { .. }) => Ok(None),
-            Err(other) => Err(other),
-        }
-    }
+/// The lookup every ingest builds with, read from `storage` as it stands now.
+/// It is a snapshot of the base, so each build reads a fresh one: a build
+/// after an `apply` must see that apply's rows.
+async fn base(storage: &SqliteStorage, artifact: &ArtifactRef) -> StorageNodeLookup {
+    StorageNodeLookup::read(storage, &Scope::Artifact(artifact.clone()), None)
+        .await
+        .expect("read the base")
 }
 
 async fn store() -> SqliteStorage {
@@ -106,8 +96,7 @@ async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_a
     // Snapshot 1: `fn foo`.
     let path = write_fixture(&dir, "fn foo() -> i32 {\n    1\n}\n");
     let parsed_v1 = FileParser::new().parse_file(&path).unwrap();
-    let reader = StoreReader(&storage);
-    let out_v1 = CodeBuilder::new(&reader)
+    let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await)
         .build_file(&artifact, Snapshot::new(1), &parsed_v1)
         .await
         .expect("build v1");
@@ -149,7 +138,7 @@ async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_a
     // Snapshot 2: the SAME top-level function, renamed `foo` -> `bar`.
     let path_v2 = write_fixture(&dir, "fn bar() -> i32 {\n    1\n}\n");
     let parsed_v2 = FileParser::new().parse_file(&path_v2).unwrap();
-    let out_v2 = CodeBuilder::new(&reader)
+    let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await)
         .build_file(&artifact, Snapshot::new(2), &parsed_v2)
         .await
         .expect("build v2");
@@ -248,12 +237,11 @@ async fn builder_code_stable_reingest_of_an_unrenamed_decl_keeps_the_same_id_and
     let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/stable", "main").unwrap();
     let dir = TempDir::new().unwrap();
-    let reader = StoreReader(&storage);
 
     let path = write_fixture(&dir, "fn foo() -> i32 {\n    1\n}\n");
     let parsed = FileParser::new().parse_file(&path).unwrap();
 
-    let out_v1 = CodeBuilder::new(&reader)
+    let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await)
         .build_file(&artifact, Snapshot::new(1), &parsed)
         .await
         .unwrap();
@@ -269,7 +257,7 @@ async fn builder_code_stable_reingest_of_an_unrenamed_decl_keeps_the_same_id_and
         .unwrap();
 
     // Re-ingest the SAME (unchanged) source at a later version.
-    let out_v2 = CodeBuilder::new(&reader)
+    let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await)
         .build_file(&artifact, Snapshot::new(2), &parsed)
         .await
         .unwrap();
@@ -291,14 +279,13 @@ async fn builder_code_containment_edges_are_built_and_no_per_file_import_edge_is
     let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/edges", "main").unwrap();
     let dir = TempDir::new().unwrap();
-    let reader = StoreReader(&storage);
 
     let path = write_fixture(
         &dir,
         "use std::collections::HashMap;\n\nimpl Foo {\n    fn method(&self) {}\n}\n",
     );
     let parsed = FileParser::new().parse_file(&path).unwrap();
-    let out = CodeBuilder::new(&reader)
+    let out = CodeBuilder::new(&base(&storage, &artifact).await)
         .build_file(&artifact, Snapshot::new(1), &parsed)
         .await
         .unwrap();
@@ -352,7 +339,6 @@ async fn builder_code_sibling_insertion_above_unchanged_decls_does_not_misattrib
     let artifact = ArtifactRef::new("github.com/me/insert-sibling", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
     let dir = TempDir::new().unwrap();
-    let reader = StoreReader(&storage);
 
     // Snapshot 1: `foo` then `bar`, both top-level.
     let path = write_fixture(
@@ -360,7 +346,7 @@ async fn builder_code_sibling_insertion_above_unchanged_decls_does_not_misattrib
         "fn foo() -> i32 {\n    1\n}\nfn bar() -> i32 {\n    2\n}\n",
     );
     let parsed_v1 = FileParser::new().parse_file(&path).unwrap();
-    let out_v1 = CodeBuilder::new(&reader)
+    let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await)
         .build_file(&artifact, Snapshot::new(1), &parsed_v1)
         .await
         .expect("build v1");
@@ -390,7 +376,7 @@ async fn builder_code_sibling_insertion_above_unchanged_decls_does_not_misattrib
         "fn baz() -> i32 {\n    3\n}\nfn foo() -> i32 {\n    1\n}\nfn bar() -> i32 {\n    2\n}\n",
     );
     let parsed_v2 = FileParser::new().parse_file(&path_v2).unwrap();
-    let out_v2 = CodeBuilder::new(&reader)
+    let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await)
         .build_file(&artifact, Snapshot::new(2), &parsed_v2)
         .await
         .expect("build v2 — must not error on a resolution collision");
@@ -483,12 +469,11 @@ async fn builder_code_rename_plus_new_sibling_inserted_before_it_does_not_misatt
     let artifact = ArtifactRef::new("github.com/me/rename-plus-new-sibling", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
     let dir = TempDir::new().unwrap();
-    let reader = StoreReader(&storage);
 
     // Snapshot 1: just `widgetHandler`.
     let path = write_fixture(&dir, "fn widgetHandler() -> i32 {\n    1\n}\n");
     let parsed_v1 = FileParser::new().parse_file(&path).unwrap();
-    let out_v1 = CodeBuilder::new(&reader)
+    let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await)
         .build_file(&artifact, Snapshot::new(1), &parsed_v1)
         .await
         .expect("build v1");
@@ -511,7 +496,7 @@ async fn builder_code_rename_plus_new_sibling_inserted_before_it_does_not_misatt
         "fn totallyNewThing() -> i32 {\n    9\n}\nfn widgetHandlerV2() -> i32 {\n    1\n}\n",
     );
     let parsed_v2 = FileParser::new().parse_file(&path_v2).unwrap();
-    let out_v2 = CodeBuilder::new(&reader)
+    let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await)
         .build_file(&artifact, Snapshot::new(2), &parsed_v2)
         .await
         .expect("build v2");
@@ -596,11 +581,10 @@ async fn builder_code_ambiguous_name_similarity_tie_mints_fresh_ids_for_both_nev
     let artifact = ArtifactRef::new("github.com/me/ambiguous-tie", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
     let dir = TempDir::new().unwrap();
-    let reader = StoreReader(&storage);
 
     let path = write_fixture(&dir, "fn abc() -> i32 {\n    1\n}\n");
     let parsed_v1 = FileParser::new().parse_file(&path).unwrap();
-    let out_v1 = CodeBuilder::new(&reader)
+    let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await)
         .build_file(&artifact, Snapshot::new(1), &parsed_v1)
         .await
         .expect("build v1");
@@ -620,7 +604,7 @@ async fn builder_code_ambiguous_name_similarity_tie_mints_fresh_ids_for_both_nev
         "fn abe() -> i32 {\n    2\n}\nfn abd() -> i32 {\n    1\n}\n",
     );
     let parsed_v2 = FileParser::new().parse_file(&path_v2).unwrap();
-    let out_v2 = CodeBuilder::new(&reader)
+    let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await)
         .build_file(&artifact, Snapshot::new(2), &parsed_v2)
         .await
         .expect("build v2");
@@ -690,7 +674,6 @@ async fn builder_code_real_multi_decl_file_mints_unique_ids_for_every_declaratio
     let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/artifact-fixture", "main").unwrap();
     let dir = TempDir::new().unwrap();
-    let reader = StoreReader(&storage);
 
     let source = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -700,7 +683,7 @@ async fn builder_code_real_multi_decl_file_mints_unique_ids_for_every_declaratio
     let path = write_fixture(&dir, &source);
     let parsed = FileParser::new().parse_file(&path).unwrap();
 
-    let out = CodeBuilder::new(&reader)
+    let out = CodeBuilder::new(&base(&storage, &artifact).await)
         .build_file(&artifact, Snapshot::new(1), &parsed)
         .await
         .expect("a real multi-declaration file must never raise DuplicateNodeId");
@@ -760,12 +743,11 @@ async fn builder_code_file_and_decl_nodes_carry_exact_source_content() {
     let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/content", "main").unwrap();
     let dir = TempDir::new().unwrap();
-    let reader = StoreReader(&storage);
 
     let src = "fn foo() -> i32 {\n    1\n}\n\nimpl Foo {\n    fn method(&self) {}\n}\n";
     let path = write_fixture(&dir, src);
     let parsed = FileParser::new().parse_file(&path).unwrap();
-    let mut out = CodeBuilder::new(&reader)
+    let mut out = CodeBuilder::new(&base(&storage, &artifact).await)
         .build_file(&artifact, Snapshot::new(1), &parsed)
         .await
         .expect("build");
@@ -862,14 +844,13 @@ async fn builder_code_tier2_sites_emit_nodes_with_extracted_containment_and_no_i
     let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/tier2", "main").unwrap();
     let dir = TempDir::new().unwrap();
-    let reader = StoreReader(&storage);
 
     // Bare expression-statement sites (no `let` binding, which bage emits as
     // its own decl block) => the innermost enclosing decl is the FUNCTION.
     let src = "use std::fs::File;\nfn work() {\n    File::open(\"x\").ok();\n    drop(0);\n}\n";
     let path = write_fixture(&dir, src);
     let parsed = FileParser::new().parse_file(&path).unwrap();
-    let out = CodeBuilder::new(&reader)
+    let out = CodeBuilder::new(&base(&storage, &artifact).await)
         .build_file(&artifact, Snapshot::new(1), &parsed)
         .await
         .expect("build");
@@ -976,12 +957,11 @@ async fn builder_code_tier2_node_kinds_match_the_enrichment_substrate_taxonomy()
     let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/tier2-kinds", "main").unwrap();
     let dir = TempDir::new().unwrap();
-    let reader = StoreReader(&storage);
 
     let src = "use std::fs::File;\nfn work() {\n    File::open(\"x\").ok();\n    drop(0);\n    return;\n}\n";
     let path = write_fixture(&dir, src);
     let parsed = FileParser::new().parse_file(&path).unwrap();
-    let out = CodeBuilder::new(&reader)
+    let out = CodeBuilder::new(&base(&storage, &artifact).await)
         .build_file(&artifact, Snapshot::new(1), &parsed)
         .await
         .expect("build");
@@ -1009,12 +989,11 @@ async fn builder_code_identical_sibling_sites_get_distinct_ids() {
     let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/tier2-siblings", "main").unwrap();
     let dir = TempDir::new().unwrap();
-    let reader = StoreReader(&storage);
 
     let src = "fn work() {\n    let a = 1;\n    let b = 2;\n    drop(a);\n    drop(b);\n}\n";
     let path = write_fixture(&dir, src);
     let parsed = FileParser::new().parse_file(&path).unwrap();
-    let out = CodeBuilder::new(&reader)
+    let out = CodeBuilder::new(&base(&storage, &artifact).await)
         .build_file(&artifact, Snapshot::new(1), &parsed)
         .await
         .expect("build");
@@ -1052,13 +1031,12 @@ async fn builder_code_tier2_forward_only_reingest_closes_windows_and_mints_fresh
     let artifact = ArtifactRef::new("github.com/me/tier2-reingest", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
     let dir = TempDir::new().unwrap();
-    let reader = StoreReader(&storage);
 
     let src = "fn work() {\n    let f = 1;\n    drop(f);\n}\n";
     let path = write_fixture(&dir, src);
     let parsed = FileParser::new().parse_file(&path).unwrap();
 
-    let out_v1 = CodeBuilder::new(&reader)
+    let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await)
         .build_file(&artifact, Snapshot::new(1), &parsed)
         .await
         .expect("build v1");
@@ -1080,7 +1058,7 @@ async fn builder_code_tier2_forward_only_reingest_closes_windows_and_mints_fresh
         .await
         .expect("apply v1");
 
-    let out_v2 = CodeBuilder::new(&reader)
+    let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await)
         .build_file(&artifact, Snapshot::new(2), &parsed)
         .await
         .expect("build v2 — deterministic ids, never DuplicateNodeId");
@@ -1130,8 +1108,7 @@ async fn build_and_apply(
     path: &Utf8PathBuf,
 ) -> Vec<Node> {
     let parsed = FileParser::new().parse_file(path).unwrap();
-    let reader = StoreReader(storage);
-    let out = CodeBuilder::new(&reader)
+    let out = CodeBuilder::new(&base(storage, artifact).await)
         .build_file(artifact, Snapshot::new(version), &parsed)
         .await
         .unwrap_or_else(|e| panic!("build v{version}: {e}"));
@@ -1288,7 +1265,7 @@ async fn builder_code_a_slash_inside_a_name_stays_inside_one_id_segment() {
     for path in [&cpp, &ts] {
         let storage = store().await;
         let parsed = FileParser::new().parse_file(path).unwrap();
-        let out = CodeBuilder::new(&StoreReader(&storage))
+        let out = CodeBuilder::new(&base(&storage, &artifact).await)
             .build_file(&artifact, Snapshot::new(1), &parsed)
             .await
             .unwrap_or_else(|e| panic!("{path}: {e}"));
@@ -1383,11 +1360,10 @@ async fn builder_code_file_with_no_tier2_sites_mints_no_substrate_nodes() {
     let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/no-tier2", "main").unwrap();
     let dir = TempDir::new().unwrap();
-    let reader = StoreReader(&storage);
 
     let path = write_fixture(&dir, "fn foo() -> i32 {\n    1\n}\n");
     let parsed = FileParser::new().parse_file(&path).unwrap();
-    let out = CodeBuilder::new(&reader)
+    let out = CodeBuilder::new(&base(&storage, &artifact).await)
         .build_file(&artifact, Snapshot::new(1), &parsed)
         .await
         .expect("build");

@@ -649,18 +649,16 @@ struct WalkedSurfaces {
     kinds: Vec<(Utf8PathBuf, &'static str)>,
 }
 
-/// Adapts any [`Storage`] to [`NodeLookup`] by turning
-/// `StorageError::NodeNotFound` into `Ok(None)` — the same "missing state is
-/// `None`, not an `Err`" contract every store-backed slot-registry caller in
-/// this crate already hand-rolls per concrete backend (e.g.
-/// `tests/builder_code.rs`'s `StoreReader`), expressed once here over the
-/// storage PORT so a production ingest run never needs a backend-specific
-/// bridge.
+/// The slot registry's [`NodeLookup`] over an ingest's base: every node of one
+/// scope, read once through the storage PORT, so any backend serves and a node
+/// absent from the base is `Ok(None)`, never an `Err`.
 ///
-/// Owns an `Arc<S>` (not a borrow) so one handle can be cloned into every
-/// parallel build worker's `Send + 'static` `JoinSet` task; the reads are
-/// concurrent, the writes are not (single `apply` after the fan-out).
-pub(crate) struct StorageNodeLookup {
+/// It holds the rows, not the store, so it is `Send + Sync + 'static` and one
+/// `Arc` serves every parallel build worker without a read per lookup. It is
+/// therefore a snapshot: after a write, read a new one.
+///
+/// Public so integration tests build with the lookup every ingest builds with.
+pub struct StorageNodeLookup {
     nodes: HashMap<NodeId, Node>,
 }
 
@@ -670,7 +668,7 @@ impl StorageNodeLookup {
     ///
     /// # Errors
     /// The store's own read failure.
-    pub(crate) async fn read<S: Storage + ?Sized>(
+    pub async fn read<S: Storage + ?Sized>(
         storage: &S,
         scope: &Scope,
         at: Option<Snapshot>,
