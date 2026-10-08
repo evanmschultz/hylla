@@ -1789,39 +1789,62 @@ def gate_backend_is_the_gate_maps_answer():
     if not MAP_TARGET:
         return fail("gate_backend_is_the_gate_maps_answer needs CARGO_TARGET_DIR for the map's "
                     "xtask build, as the gate's tool-suites step passes it")
+    words = "app/src/modules/notices/private-words.json"
     for paths, want in ((["docs/examples/desktop-settings.toml"], False),
                         (["app/src/App.tsx"], True),
                         (["app/src/App.tsx", "docs/DEFERRED.md"], True),
-                        (["app/src/App.tsx", "docs/examples/desktop-settings.toml"], False)):
+                        (["app/src/App.tsx", "docs/examples/desktop-settings.toml"], False),
+                        ([words], False),
+                        (["app/src/lib/appStore.ts"], False)):
         got, why = lanes.map_backend(CHECKOUT, paths, MAP_TARGET)
         if got is not want:
             fail(f"the gate map's backend for {paths}: {'shared' if got else 'lane'} ({why})")
-        elif not want and "desktop-settings.toml" not in why:
+        elif not want and not any(p in why for p in paths if p != "app/src/App.tsx"):
             fail(f"a lane answer does not name the path that reaches a binary: {why}")
 
 
 @contextlib.contextmanager
-def toy_map():
-    """The toy repo has no xtask, so its cases get a classifier with the real map's shape: front
-    end under app/ outside app/src-tauri/, or prose in .md, and any .rs or other path a Rust
-    change. The real map is held by gate_backend_is_the_gate_maps_answer."""
-    saved = lanes.map_backend
-
-    def front(p):
-        return (p.startswith("app/") and not p.startswith("app/src-tauri/")) or p.endswith(".md")
-
-    def classify(checkout, paths, target):
-        rust = [p for p in paths if p.endswith(".rs") or not front(p)]
-        return (False, f"{rust[0]}: toy rule") if rust else (True, f"{len(paths)} toy path(s)")
-
-    lanes.map_backend = classify
+def real_map():
+    """The toy repo has no xtask, so its lanes ask this checkout's real gate map (`lanes.MAP_AT`),
+    building where the gate's tool-suites step builds it. Each case writes paths the real map
+    classifies as the case means them."""
+    if not MAP_TARGET:
+        raise AssertionError("asking the real gate map needs CARGO_TARGET_DIR for its xtask "
+                             "build, as the gate's tool-suites step passes it")
+    saved = lanes.MAP_AT
+    lanes.MAP_AT = (CHECKOUT, MAP_TARGET)
     try:
         yield
     finally:
-        lanes.map_backend = saved
+        lanes.MAP_AT = saved
 
 
-@toy_map()
+def app_backend_asks_the_lanes_own_map():
+    """The seam under `lanes.py app`: with no MAP_AT, the map runs in the lane's own checkout and
+    builds in the lane's own workspace dir. The toy lane has no xtask, so the real map_backend
+    refuses, naming the target; cargo's own error shows it read the lane's config, which it finds
+    only from a cwd inside the lane."""
+    repo, root = make_case("seam")
+    lanes.refresh(repo, ["workspace"], root)
+    lane, targets = new(repo, "seam", ["workspace"], root, pnpm=False)
+    write(f"{lane}/app/web/page.tsx", "export const x = 1;\n")
+    write(f"{lane}/.cargo/config.toml", '[alias]\nxtask = "seam-ran-in-the-lane"\n')
+    saved = reap.REPO
+    reap.REPO = repo
+    try:
+        _, err = attempt(lambda: lanes.app_backend(repo, "seam"))
+    finally:
+        reap.REPO = saved
+    want_dir = lanes.lane_target(reap._root(None), "seam", "workspace")
+    if not isinstance(err, lanes.LaneError):
+        return fail(f"app_backend on a lane with no xtask did not refuse ({err!r})")
+    if "seam-ran-in-the-lane" not in str(err) or f"(target {want_dir})" not in str(err):
+        fail(f"app_backend did not ask the lane's own checkout and target {want_dir}: {err}")
+    if os.path.realpath(want_dir) != os.path.realpath(targets["workspace"]):
+        fail(f"the map's target {want_dir} is not the lane's workspace dir {targets['workspace']}")
+
+
+@real_map()
 def front_end_only_reads_the_tree_against_mains_tip():
     """DL-591 item 3's selector: a lane whose tree differs from main's TIP only in front-end paths
     takes main's shared build; a Rust change anywhere, untracked or committed, or Rust main gained
@@ -1838,11 +1861,13 @@ def front_end_only_reads_the_tree_against_mains_tip():
         fail("app_backend did not pick main's shared build for a front-end-only lane")
     if lanes.app_backend(repo, "feonly", "lane")[0] is not False:
         fail("--backend lane did not force the lane's own build")
-    for rust in ("app/src/extra.rs", "app/web/build.rs", "util/src/more.rs"):
+    # Each a Rust change by the real map: the desktop crate, a workspace crate, and a path no rule
+    # names, which selects everything.
+    for rust in ("app/src-tauri/src/extra.rs", "crates/util/src/more.rs", "util/src/more.rs"):
         write(f"{lane}/{rust}", "pub fn f() {}\n")
         fe, why = lanes.front_end_only(lane)
-        if fe:
-            fail(f"an untracked {rust} was read as front end")
+        if fe or rust not in why:
+            fail(f"an untracked {rust} was read as front end, or not named: {why}")
         os.remove(f"{lane}/{rust}")
     write(f"{repo}/util/src/lib.rs", "pub fn v() -> u32 { 9 }\n")
     git("commit", "-q", "-am", "feat(x): main's rust", cwd=repo)
@@ -1938,7 +1963,7 @@ fn real_app_probe() {
 '''
 
 
-@toy_map()
+@real_map()
 def gate_tiers_run_on_mains_prebuilt_binaries():
     """DL-591 item 3 in the gate: for a front-end-only lane the real-app and e2e tiers run on
     main's prebuilt binaries and compile nothing. The real-app tests come from main's archive,
@@ -2026,7 +2051,7 @@ def e2e_bins_match_the_playwright_declaration():
         fail("e2e-bins.ts pins another number of binaries than lanes.E2E_BINS builds")
 
 
-@toy_map()
+@real_map()
 def fe_lane_app_never_builds_rust():
     """DL-591 item 3, held at the verb: `lanes.py app` on a front-end-only lane takes the shared
     bundle and never the lane build; on a lane with Rust changes, the lane build."""
@@ -2072,6 +2097,7 @@ def main():
                  after_merge_refreshes_a_stale_seed_then_reseeds,
                  a_refused_after_merge_is_finished_by_the_next_lane_command,
                  hooks_keep_what_others_wrote, gate_backend_is_the_gate_maps_answer,
+                 app_backend_asks_the_lanes_own_map,
                  front_end_only_reads_the_tree_against_mains_tip,
                  shared_app_builds_once_per_main_commit, fe_lane_app_never_builds_rust,
                  gate_tiers_run_on_mains_prebuilt_binaries,

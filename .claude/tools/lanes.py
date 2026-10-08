@@ -1428,22 +1428,29 @@ def map_backend(checkout, paths, target):
     answer, _, why = out.stdout.strip().partition("\t")
     if out.returncode or answer not in ("shared", "lane") or not why:
         tail = "\n".join((out.stderr or out.stdout).strip().splitlines()[-15:])
-        raise LaneError(f"`cargo xtask gate-plan --backend` in {checkout} gave no answer "
-                        f"(exit {out.returncode}):\n{tail}")
+        raise LaneError(f"`cargo xtask gate-plan --backend` in {checkout} (target {target}) gave "
+                        f"no answer (exit {out.returncode}):\n{tail}")
     return answer == "shared", why
+
+
+# (checkout, target dir) whose xtask answers the gate map for every lane, or None for each lane's
+# own. A checkout with no xtask, such as a test's toy repository, asks a real one through it.
+MAP_AT = None
 
 
 def front_end_only(lane, base="main", target=None):
     """(True, why) when the lane's tree differs from `base`'s TIP only in paths the gate map calls
     prose or front end, so `base`'s build is byte for byte this lane's backend; else (False, why).
     Against the tip, not the merge-base: Rust main gained since the fork is Rust the lane lacks.
-    `target` defaults to $CARGO_TARGET_DIR, where the map's xtask builds."""
+    The lane's own xtask answers, building in `target` (default $CARGO_TARGET_DIR), unless
+    `MAP_AT` names another checkout."""
     changed = set(_git(lane, "diff", "--name-only", base).splitlines())
     changed |= set(_git(lane, "ls-files", "--others", "--exclude-standard").splitlines())
     changed.discard("")
     if not changed:
         return True, f"nothing differs from {base}"
-    fe, why = map_backend(lane, sorted(changed), target or os.environ.get("CARGO_TARGET_DIR"))
+    checkout, target = MAP_AT or (lane, target or os.environ.get("CARGO_TARGET_DIR"))
+    fe, why = map_backend(checkout, sorted(changed), target)
     return fe, f"against {base}'s tip: {why}"
 
 
