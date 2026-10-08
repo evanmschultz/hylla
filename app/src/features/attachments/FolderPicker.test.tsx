@@ -1,0 +1,191 @@
+// @vitest-environment jsdom
+
+import { createHyllaClient } from "@/lib/hylla";
+import {
+  FakeDisk,
+  type FakeEntry,
+} from "@/modules/explorer/fsBoundary.test-support";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import {
+  answerAttachments,
+  FakeAttachments,
+} from "./attachmentBoundary.test-support";
+
+/**
+ * The attachments folder browser, in the app: the real picker over the real
+ * explorer and the real client, with the desktop's commands answered at the
+ * Tauri boundary (`mockIPC`). `FakeDisk` and `FakeAttachments` answer as the
+ * desktop does; the real-app tier holds both to the real commands.
+ * It opens at the project's attachments folder and never shows the project's
+ * own files, so the worktree's root is not on offer.
+ */
+
+const dir = (name: string): FakeEntry => ({ name, kind: "dir" });
+
+let renames = 0;
+
+function disk(attachments: FakeEntry[] | null): FakeDisk {
+  return new FakeDisk(
+    {
+      "/proj": [dir(".git"), dir(".hylla"), dir("src")],
+      "/proj/.hylla": attachments ? [dir("attachments")] : [],
+      ...(attachments ? { "/proj/.hylla/attachments": attachments } : {}),
+      "/proj/src": [],
+    },
+    (path) => path.replace(/^\/case\d+/, ""),
+  );
+}
+
+let place: FakeAttachments;
+
+function answerFrom(d: FakeDisk): void {
+  mockWindows("main");
+  mockIPC(
+    (cmd, args) => {
+      if (cmd === "fs_rename") {
+        renames += 1;
+        return null;
+      }
+      const answer = d.handle(cmd, args);
+      if (answer === undefined) throw new Error(`unexpected command ${cmd}`);
+      return answer;
+    },
+    { shouldMockEvents: true },
+  );
+  answerAttachments(place);
+}
+
+// jsdom lays nothing out, so the real virtualizer would mount no rows at all.
+vi.mock("@tanstack/react-virtual", () => ({
+  defaultRangeExtractor: () => [],
+  useVirtualizer: ({ count }: { count: number }) => ({
+    getTotalSize: () => count * 24,
+    getVirtualItems: () =>
+      Array.from({ length: count }, (_, index) => ({
+        index,
+        key: index,
+        size: 24,
+        start: index * 24,
+      })),
+    scrollToIndex: () => {},
+    measure: () => {},
+  }),
+}));
+
+import FolderPicker from "./FolderPicker";
+
+beforeAll(() => {
+  globalThis.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+  Element.prototype.scrollIntoView ??= () => {};
+});
+
+let PROJECT = "";
+let cases = 0;
+beforeEach(() => {
+  cases += 1;
+  PROJECT = `/case${cases}/proj`;
+  renames = 0;
+  place = new FakeAttachments(PROJECT, true);
+});
+
+afterEach(() => {
+  cleanup();
+  clearMocks();
+});
+
+function open(onChosen = vi.fn()) {
+  render(
+    <FolderPicker
+      client={createHyllaClient({ transport: { kind: "tauri" } })}
+      project={PROJECT}
+      current={place.place()}
+      onChosen={onChosen}
+      onCancel={() => {}}
+    />,
+  );
+  return onChosen;
+}
+
+describe("the attachments folder browser", () => {
+  it("opens at the project's attachments folder, shows nothing above it, and chooses it", async () => {
+    answerFrom(disk([dir("screens")]));
+    const onChosen = open();
+    await waitFor(() =>
+      expect(screen.getByTestId("explorer-folder-name").textContent).toBe(
+        "attachments",
+      ),
+    );
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByRole("treeitem")
+          .map((r) => r.getAttribute("data-fs-path")),
+      ).toEqual([`${PROJECT}/.hylla/attachments/screens`]),
+    );
+    // The project's own files, and its root, are not on offer.
+    expect(
+      document.querySelector(`[data-fs-path="${PROJECT}/src"]`),
+    ).toBeNull();
+    expect(screen.getByTestId("attachment-folder-chosen").textContent).toBe(
+      "Files will go to proj/.hylla/attachments",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Use this folder" }));
+    await waitFor(() =>
+      expect(onChosen).toHaveBeenCalledWith({
+        project: PROJECT,
+        in_repo: true,
+        folder: `${PROJECT}/.hylla/attachments`,
+        chosen: true,
+        choose_in: `${PROJECT}/.hylla/attachments`,
+      }),
+    );
+    expect(place.choices).toEqual([`${PROJECT}/.hylla/attachments`]);
+    expect(renames).toBe(0);
+  });
+
+  it("an empty attachments folder says what to do in one line", async () => {
+    answerFrom(disk([]));
+    open();
+    expect((await screen.findByTestId("explorer-empty")).textContent).toBe(
+      "No folders here yet. Use this one, or make a new folder.",
+    );
+    // Its frame is sized for a few folders, never the whole dialog.
+    expect(screen.getByTestId("attachment-folder-frame").className).toContain(
+      "h-[min(16rem,40vh)]",
+    );
+  });
+
+  it("before the folder exists, says it will be made and chooses it", async () => {
+    answerFrom(disk(null));
+    const onChosen = open();
+    expect(
+      await screen.findByText(
+        "Hylla makes this folder when it saves the first file.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("tree")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Use this folder" }));
+    await waitFor(() => expect(onChosen).toHaveBeenCalledTimes(1));
+    expect(place.choices).toEqual([`${PROJECT}/.hylla/attachments`]);
+  });
+});

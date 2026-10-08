@@ -1214,7 +1214,7 @@ mod tests {
             Ok(json!(format!("{in_git}/.hylla/attachments")))
         );
         pairs.push(("hylla_attachment_place", r, d));
-        let chosen = format!("{in_git}/files");
+        let chosen = format!("{in_git}/.hylla/files");
         let r = p
             .call(
                 "hylla_attachment_place_choose",

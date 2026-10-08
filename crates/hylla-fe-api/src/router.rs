@@ -1005,6 +1005,7 @@ fn save_refused(e: &crate::attachment_save::AttachmentSaveError) -> Response {
             StatusCode::BAD_REQUEST
         }
         E::NoFolder { .. }
+        | E::OutsideOwnFolder { .. }
         | E::DefaultUndeclared
         | E::LimitsUndeclared
         | E::TooLarge { .. }

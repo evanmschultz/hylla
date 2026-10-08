@@ -57,11 +57,10 @@ import { isBoardCard, type RunStatus, type RunSummary } from "./board";
 import {
   type BoardFilter,
   cardAuthors,
-  compareCards,
   NO_FILTER,
   viewBoard,
 } from "./boardView";
-import { KanbanBoardView, NEW_WORDS, UnseenBubble } from "./KanbanBoardView";
+import { KanbanBoardView } from "./KanbanBoardView";
 import {
   type DetailCard,
   KanbanCardDetail,
@@ -74,7 +73,6 @@ import {
   forgetClosed,
   markSeen,
   openOn,
-  unseenOn,
   useSeenQuestions,
 } from "./seen";
 import { useBoardSort } from "./useBoardSort";
@@ -128,12 +126,6 @@ function StatusBadge({ status }: { status: RunStatus }): ReactElement {
     </Badge>
   );
 }
-
-/**
- * How many cards "Waiting on you" lists before "+N more" (DL-517 item 2): a
- * long list would push the board itself off screen.
- */
-export const WAITING_SHOWN = 3;
 
 /** A card's own button in the board's columns, by the card's id. */
 function cardOnBoard(root: HTMLElement, cardId: string): HTMLElement | null {
@@ -350,17 +342,6 @@ export default function KanbanPage({
   const boardCards = board?.free_cards.length ?? 0;
   const [sort, setSort] = useBoardSort();
   const [filter, setFilter] = useState<BoardFilter>(NO_FILTER);
-  // Filters never hide what waits on the developer; only the order follows the sort.
-  const waiting = (board?.free_cards ?? [])
-    .map((card) => ({
-      card,
-      open: card.questions.filter((q) => q.answers.length === 0).length,
-    }))
-    .filter(({ open }) => open > 0)
-    .sort((a, b) => compareCards(sort)(a.card, b.card));
-  const [allWaiting, setAllWaiting] = useState(false);
-  const waitingShown = allWaiting ? waiting : waiting.slice(0, WAITING_SHOWN);
-  const waitingMore = waiting.length - WAITING_SHOWN;
 
   // Newest-first (recency = `lastTsMs`) — the selector lists the freshest run at
   // the top and drives the default selection.
@@ -534,9 +515,8 @@ export default function KanbanPage({
         )}
       </header>
 
-      {/* Under the heading, above what waits on the developer, and held at
-          the top while the board scrolls under it (DL-517). Opaque, so no
-          card shows through it. */}
+      {/* Under the heading and held at the top while the board scrolls under
+          it (DL-517). Opaque, so no card shows through it. */}
       {board !== null && view !== null && view.total > 0 && (
         <div
           hidden={away}
@@ -635,61 +615,6 @@ export default function KanbanPage({
         >
           <Spinner className="size-6" />
         </div>
-      )}
-
-      {/* The strip can put a question's column off-screen on a phone, so what
-          waits on the developer is named up top, one action each. */}
-      {waiting.length > 0 && (
-        <section
-          hidden={away}
-          aria-labelledby="kanban-waiting-title"
-          data-testid="kanban-waiting"
-          className="flex flex-col gap-2"
-        >
-          <h2 id="kanban-waiting-title" className="text-base font-medium">
-            Waiting on you
-          </h2>
-          <ul id="kanban-waiting-list" className="flex flex-wrap gap-2">
-            {waitingShown.map(({ card, open }) => {
-              const unseen = unseenOn(card, seen);
-              return (
-                <li key={card.id}>
-                  <Button
-                    variant="outline"
-                    data-waiting-card-id={card.id}
-                    aria-label={`${card.title}, ${open} open${unseen ? NEW_WORDS : ""}`}
-                    onClick={(e) => {
-                      setNotice(null);
-                      setFocusQuestionId(null);
-                      showCard(card.id, e.currentTarget);
-                    }}
-                    className="relative h-auto max-w-full whitespace-normal text-left"
-                  >
-                    {unseen && <UnseenBubble />}
-                    <span className="break-words" data-waiting-title>
-                      {card.title}
-                    </span>
-                    <Badge variant="secondary">{open} open</Badge>
-                  </Button>
-                </li>
-              );
-            })}
-            {waitingMore > 0 && (
-              <li>
-                <Button
-                  variant="ghost"
-                  size="touch"
-                  aria-expanded={allWaiting}
-                  aria-controls="kanban-waiting-list"
-                  data-testid="kanban-waiting-more"
-                  onClick={() => setAllWaiting((v) => !v)}
-                >
-                  {allWaiting ? "Show fewer" : `+${waitingMore} more`}
-                </Button>
-              </li>
-            )}
-          </ul>
-        </section>
       )}
 
       {board !== null && sortedRuns.length === 0 && (

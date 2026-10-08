@@ -90,6 +90,22 @@ export const NO_FOLDER = "Open a terminal or folder to add files.";
 /** The folder Hylla keeps a project's own files in, under the project's root. */
 const PROJECT_OWN = "/.hylla/";
 
+/** `project`'s own folder, the only place its new files are saved under. */
+export function ownFolderOf(project: string): string {
+  return `${project}${PROJECT_OWN.slice(0, -1)}`;
+}
+
+/** Why a project outside any repository has no folder yet: Hylla asks once. */
+export const NOT_IN_REPO =
+  "Not in a git repository. You choose where files go.";
+
+/**
+ * Why a project whose folder is set outside its own `.hylla` folder has none:
+ * the desktop's words for the same refusal, so the two never disagree.
+ */
+export const NOT_IN_OWN =
+  "Files go in this project's .hylla folder. Choose a folder there.";
+
 /**
  * A folder said short: from the project's name when it is inside `project`.
  * A folder under a project's own `.hylla` folder names that project itself,
@@ -509,9 +525,11 @@ export function AddFiles({
                   ? place.message
                   : where !== null
                     ? `Saves to ${where}`
-                    : ready !== null
-                      ? "Not in a git repository. You choose where files go."
-                      : null}
+                    : ready === null
+                      ? null
+                      : ready.in_repo || ready.chosen
+                        ? NOT_IN_OWN
+                        : NOT_IN_REPO}
           </span>,
         )}
         {ready !== null && !compact && (

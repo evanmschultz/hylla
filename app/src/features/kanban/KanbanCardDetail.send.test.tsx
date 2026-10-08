@@ -1,12 +1,7 @@
 // @vitest-environment jsdom
 
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
-import type {
-  CardAnswerOutcome,
-  HyllaClient,
-  KanbanFreeCard,
-} from "@/lib/hylla";
-import { HyllaClientError } from "@/lib/hylla";
+import type { CardAnswerOutcome, KanbanFreeCard } from "@/lib/hylla";
 import { KeyboardBar } from "@/mobile/KeyboardKeysBar";
 import {
   act,
@@ -16,8 +11,19 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type AnswerDesk, replyDesktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
+
+// The card and Hylla's own client run for real; only the desktop answers,
+// through Tauri's own IPC mock (`desktop.test-support.ts`). Installed before
+// any module loads: some ask the desktop as they import.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  mocks.mockIPC(() => null);
+});
 
 /**
  * ONE PRESS OF SEND SENDS, ONCE. The developer pressed Send on a card and had
@@ -68,11 +74,8 @@ function boardCard(): KanbanFreeCard {
   };
 }
 
-function open(answer: HyllaClient["kanbanCardAnswer"], withBar = false) {
-  const client = {
-    kanbanCardAnswer: answer,
-    kanbanCardDelete: vi.fn(),
-  } as unknown as HyllaClient;
+function open(answer: AnswerDesk, withBar = false) {
+  const { client } = replyDesktop(answer);
   render(
     <>
       {withBar && <KeyboardBar />}
@@ -144,6 +147,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearMocks();
   restore();
   vi.unstubAllGlobals();
   delete document.documentElement.dataset.keyboardBar;
@@ -345,13 +349,7 @@ describe("what the reader sees after Send", () => {
   it("a refused send keeps every word in the box and says so", async () => {
     const answer = vi
       .fn()
-      .mockRejectedValue(
-        new HyllaClientError(
-          "http",
-          '409 /card_answer: {"error":"the question is closed"}',
-          { status: 409 },
-        ),
-      );
+      .mockRejectedValue({ error: "the question is closed" });
     const { box } = open(answer);
     const long = Array.from({ length: 30 }, (_, i) => `Line ${i}.`).join("\n");
     type(box, long);

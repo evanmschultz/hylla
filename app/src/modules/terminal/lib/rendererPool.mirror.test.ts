@@ -88,6 +88,7 @@ beforeAll(() => {
   configureRendererPool({
     resolveLeaf: (leafId) => ({
       writeToPty() {},
+      inputRefusal: () => null,
       resizePty() {},
       kickPty: () => {
         kicks.push(leafId);

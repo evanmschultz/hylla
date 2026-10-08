@@ -7,7 +7,7 @@ import type {
   KanbanCard,
   KanbanFreeCard,
 } from "@/lib/hylla";
-import { HyllaClientError } from "@/lib/hylla";
+import { HTTP_TIMEOUT_MS } from "@/lib/hylla/transport";
 import { RemoteError } from "@/lib/remote/rpcClient";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import { KeyboardBar } from "@/mobile/KeyboardKeysBar";
@@ -20,10 +20,16 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { questionText } from "./board";
 import { wordsOf } from "./CardText.test-support";
 import { pickCardAction } from "./cardActions.test-support";
+import {
+  type AnswerDesk,
+  type DeleteDesk,
+  replyDesktop,
+} from "./desktop.test-support";
 import {
   answerDraftKey,
   answeredMessage,
@@ -38,6 +44,15 @@ import {
   threadSummary,
 } from "./KanbanCardDetail";
 
+// The panel and Hylla's own client run for real; only the desktop answers,
+// through Tauri's own IPC mock (`desktop.test-support.ts`). Installed before
+// any module loads: some ask the desktop as they import.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  mocks.mockIPC(() => null);
+});
+
 // An unsent answer is kept on the device: each test gets a store of its own,
 // so one test's answer never opens in the next.
 let kept: Storage;
@@ -46,6 +61,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearMocks();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -170,17 +187,21 @@ const PERSON = "developer";
 /** Whom the board says the reader's writes go to unless picked otherwise. */
 const DEFAULT_TO = ["lead"];
 
+/** A desktop that never answers: the client gives up at its own deadline. */
+const never = () => new Promise(() => {});
+
+/** Hylla's own client on a desktop answering with `answer` and `remove`. */
 function clientWith(
-  kanbanCardAnswer: HyllaClient["kanbanCardAnswer"],
-  kanbanCardDelete: HyllaClient["kanbanCardDelete"] = vi.fn(),
+  answer: AnswerDesk,
+  remove: DeleteDesk = vi.fn(),
 ): HyllaClient {
-  return { kanbanCardAnswer, kanbanCardDelete } as unknown as HyllaClient;
+  return replyDesktop(answer, remove).client;
 }
 
 function renderPanel(
-  answer: HyllaClient["kanbanCardAnswer"],
+  answer: AnswerDesk,
   shown: DetailCard = card(),
-  remove: HyllaClient["kanbanCardDelete"] = vi.fn(),
+  remove: DeleteDesk = vi.fn(),
 ) {
   const onAnswered = vi.fn();
   const onClose = vi.fn();
@@ -737,15 +758,9 @@ describe("KanbanCardDetail", () => {
   });
 
   it("a 409 renders an alert carrying the server's message and keeps the text", async () => {
-    const answer = vi
-      .fn()
-      .mockRejectedValue(
-        new HyllaClientError(
-          "http",
-          '409 /card_answer: {"error":"run \\"r1\\" is not waiting at step \\"draft\\" (gate answered)"}',
-          { status: 409 },
-        ),
-      );
+    const answer = vi.fn().mockRejectedValue({
+      error: 'run "r1" is not waiting at step "draft" (gate answered)',
+    });
     const { onAnswered } = renderPanel(answer);
     const box = screen.getByLabelText(BOX);
 
@@ -823,11 +838,9 @@ describe("an unsent answer is kept", () => {
   });
 
   it("through a send the computer never got", async () => {
-    const answer = vi.fn().mockRejectedValue(
-      new HyllaClientError("tauri", "the phone is not connected", {
-        cause: new RemoteNotConnected("the phone is not connected"),
-      }),
-    );
+    const answer = vi
+      .fn()
+      .mockRejectedValue(new RemoteNotConnected("hylla_card_answer"));
     renderPanel(answer, boardCard());
     fireEvent.change(screen.getByLabelText(Q_BOX), {
       target: { value: "Fjord" },
@@ -1446,13 +1459,7 @@ describe("deleting a card", () => {
   it("a refusal renders an alert with the server's reason and keeps the card", async () => {
     const remove = vi
       .fn()
-      .mockRejectedValue(
-        new HyllaClientError(
-          "http",
-          '409 /card_delete: {"error":"still pointed at by \\"child\\""}',
-          { status: 409 },
-        ),
-      );
+      .mockRejectedValue({ error: 'still pointed at by "child"' });
     const { onDeleted } = renderPanel(vi.fn(), boardCard(), remove);
     await pickCardAction("Delete…");
     const ask = await screen.findByRole("alertdialog", { name: CONFIRM });
@@ -1565,12 +1572,11 @@ describe("lostThread", () => {
 });
 
 describe("an answer that fails", () => {
-  const timeout = () =>
-    new HyllaClientError(
-      "tauri",
-      "invoke hylla_card_answer timed out after 10000ms",
-      { timeoutMs: 10000 },
-    );
+  // The client's own deadline runs on these timers; real time still flows,
+  // so the panel's own waits behave as they do in the app.
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
 
   /** The card as the next board read returns it: a fresh object every read. */
   function answeredCard(): KanbanCard {
@@ -1581,7 +1587,7 @@ describe("an answer that fails", () => {
     return c;
   }
 
-  function mount(answer: HyllaClient["kanbanCardAnswer"]) {
+  function mount(answer: AnswerDesk) {
     const onStale = vi.fn();
     const props = {
       client: clientWith(answer),
@@ -1641,9 +1647,17 @@ describe("an answer that fails", () => {
     });
   }
 
+  /** Sends to a desktop that never answers, and waits out the client. */
+  async function sendUnanswered(text: string) {
+    await send(text);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(HTTP_TIMEOUT_MS);
+    });
+  }
+
   it("a timeout reads the board again before showing any red", async () => {
-    const { onStale } = mount(vi.fn().mockRejectedValue(timeout()));
-    await send("late");
+    const { onStale } = mount(vi.fn(never));
+    await sendUnanswered("late");
 
     expect(onStale).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("alert")).toBeNull();
@@ -1653,8 +1667,8 @@ describe("an answer that fails", () => {
   });
 
   it("a timed-out answer the board then shows is simply answered", async () => {
-    const { show } = mount(vi.fn().mockRejectedValue(timeout()));
-    await send("late");
+    const { show } = mount(vi.fn(never));
+    await sendUnanswered("late");
 
     act(() => show(answeredCard()));
 
@@ -1670,10 +1684,10 @@ describe("an answer that fails", () => {
   it("an answer sent again after no reply leaves nothing kept once it is saved", async () => {
     const answer = vi
       .fn()
-      .mockRejectedValueOnce(timeout())
+      .mockImplementationOnce(never)
       .mockResolvedValue(outcome);
     const { show } = mount(answer);
-    await send("late");
+    await sendUnanswered("late");
     // Only the answer itself is kept: nothing notes the send beside it.
     expect(kept.length).toBe(1);
     act(() => show(card()));
@@ -1686,8 +1700,8 @@ describe("an answer that fails", () => {
   });
 
   it("a timed-out answer the board does not show turns red and keeps the text", async () => {
-    const { show } = mount(vi.fn().mockRejectedValue(timeout()));
-    await send("late");
+    const { show } = mount(vi.fn(never));
+    await sendUnanswered("late");
 
     act(() => show(card()));
 
@@ -1704,8 +1718,8 @@ describe("an answer that fails", () => {
   });
 
   it("a timed-out answer stops checking when a board read fails with the link up", async () => {
-    const { fail } = mount(vi.fn().mockRejectedValue(timeout()));
-    await send("late");
+    const { fail } = mount(vi.fn(never));
+    await sendUnanswered("late");
 
     act(() => fail("500 /kanban_board: store locked", true));
 
@@ -1743,15 +1757,7 @@ describe("an answer that fails", () => {
 
   it("a refusal the board then shows answered leaves no error behind", async () => {
     const { onStale, show } = mount(
-      vi
-        .fn()
-        .mockRejectedValue(
-          new HyllaClientError(
-            "http",
-            '409 /card_answer: {"error":"already answered"}',
-            { status: 409 },
-          ),
-        ),
+      vi.fn().mockRejectedValue({ error: "already answered" }),
     );
     await send("late");
     expect(screen.getByRole("alert")).toBeTruthy();
@@ -1766,13 +1772,7 @@ describe("an answer that fails", () => {
   });
 
   it("the error box closes on request and keeps the typed text", async () => {
-    mount(
-      vi.fn().mockRejectedValue(
-        new HyllaClientError("http", "500 /card_answer: boom", {
-          status: 500,
-        }),
-      ),
-    );
+    mount(vi.fn().mockRejectedValue({ error: "boom" }));
     await send("late");
 
     fireEvent.click(
@@ -1791,11 +1791,7 @@ describe("an answer that fails", () => {
   // this is no refusal, and the invoke's own words tell a reader nothing.
   it("an answer the computer never got says so plainly and keeps the text", async () => {
     mount(
-      vi.fn().mockRejectedValue(
-        new HyllaClientError("tauri", "invoke hylla_card_answer failed", {
-          cause: new RemoteNotConnected("hylla_card_answer"),
-        }),
-      ),
+      vi.fn().mockRejectedValue(new RemoteNotConnected("hylla_card_answer")),
     );
     await send("late");
 
@@ -1816,12 +1812,7 @@ describe("an answer that fails", () => {
   // recorded it, so "Not sent" would be a guess, and a wrong one invites a
   // second answer. The board decides, as after a timeout.
   const droppedInFlight = () =>
-    new HyllaClientError("tauri", "invoke hylla_card_answer failed", {
-      cause: new RemoteError(
-        "disconnected",
-        "link to the desktop closed (1006)",
-      ),
-    });
+    new RemoteError("disconnected", "link to the desktop closed (1006)");
 
   it("a link that drops after the answer left reads the board again before any red", async () => {
     const { onStale } = mount(vi.fn().mockRejectedValue(droppedInFlight()));
@@ -1862,16 +1853,16 @@ describe("an answer that fails", () => {
 
   it("a link that was already down when sending says the link is down", async () => {
     mount(
-      vi.fn().mockRejectedValue(
-        new HyllaClientError("tauri", "invoke hylla_card_answer failed", {
-          cause: new RemoteError(
+      vi
+        .fn()
+        .mockRejectedValue(
+          new RemoteError(
             "disconnected",
             "link to the desktop closed (1006): cannot run `hylla_card_answer`",
             undefined,
             true,
           ),
-        }),
-      ),
+        ),
     );
     await send("late");
 
@@ -1881,12 +1872,8 @@ describe("an answer that fails", () => {
   it("a new attempt clears the last attempt's error", async () => {
     const answer = vi
       .fn()
-      .mockRejectedValueOnce(
-        new HyllaClientError("http", "500 /card_answer: boom", {
-          status: 500,
-        }),
-      )
-      .mockReturnValueOnce(new Promise(() => {}));
+      .mockRejectedValueOnce({ error: "boom" })
+      .mockImplementationOnce(never);
     mount(answer);
     await send("late");
     expect(screen.getByRole("alert")).toBeTruthy();

@@ -950,16 +950,19 @@ def env_from(names, given=(), environ=None):
 
 def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH_S,
                launch=focus.launch, park=focus.park, sleep=time.sleep, watch=focus.Watch,
-               inherit=None):
-    """Launch the lane app in the BACKGROUND, park its window off the developer's AeroSpace
-    workspace (`focus.park`), and prove it did not take the front.
+               keep=focus.spawn_parker, inherit=None):
+    """Launch the lane app in the BACKGROUND, start the lane's watcher that keeps every test
+    window in the lane workspace (`focus.spawn_parker`), park the app's first window there
+    (`focus.park`), and prove it did not take the front. The watcher starts before the park, so
+    a window that appears after a park gave up is still moved.
 
     Returns (pid, verdict, parked). The app gets HYLLA_DATA_DIR, `env`, and the job's own HOME,
     ZDOTDIR, HISTFILE and XDG dirs, and opens on a folder inside that HOME (`focus.lane_env`); never
     the developer's home, and never this shell's environment, which may carry a session's tokens.
     `inherit` (`env_from`) reaches it through the launcher's environment alone, never argv
     (`focus.launch`). It is recorded before the watch, so a launch that took focus, or a window
-    that could not be parked, is still stopped by `release`.
+    that could not be parked, is still stopped by `release`; the watcher is recorded too, and
+    `release` stops it.
     """
     root = reap._root(root)
     path, _ = lanetest.ensure(job, root)
@@ -970,7 +973,8 @@ def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH
         pid = launch(bundle, app_env, os.path.join(path, "app.log"), args=args, **extra)
         lanetest.record(job, pid, "app", root)
         w.pids.add(pid)
-        parked = park(pid)
+        parker = keep(job, root)
+        parked = park(pid) + f"; later windows kept parked by watcher pid {parker}"
         sleep(watch_s)
     finally:
         verdict = w.stop()

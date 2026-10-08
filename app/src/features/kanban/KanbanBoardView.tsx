@@ -20,7 +20,7 @@ import { unseenOn } from "./seen";
 export type OpenCard = (cardId: string, opener: HTMLButtonElement) => void;
 
 /** What a card's name adds while it wears the bubble. */
-export const NEW_WORDS = ", new";
+const NEW_WORDS = ", new";
 
 /**
  * The bubble on a card's upper-right corner while it asks something, or holds
@@ -28,7 +28,7 @@ export const NEW_WORDS = ", new";
  * (`seen.ts`). Drawn only: the card's own name says
  * "new", so it is read out once.
  */
-export function UnseenBubble(): ReactElement {
+function UnseenBubble(): ReactElement {
   return (
     <span
       aria-hidden

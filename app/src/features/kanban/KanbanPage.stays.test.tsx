@@ -1,13 +1,8 @@
 // @vitest-environment jsdom
 
-import { movingMark } from "@/lib/boardReader.test-support";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
-import {
-  type HyllaClient,
-  HyllaClientError,
-  type KanbanBoard,
-  type KanbanFreeCard,
-} from "@/lib/hylla";
+import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
+import { HTTP_TIMEOUT_MS } from "@/lib/hylla/transport";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import {
   act,
@@ -18,9 +13,15 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { wordsOf } from "./CardText.test-support";
 import { pickCardAction } from "./cardActions.test-support";
+import {
+  type AnswerDesk,
+  type DeleteDesk,
+  replyDesktop,
+} from "./desktop.test-support";
 import { answerDraftKey } from "./KanbanCardDetail";
 import KanbanPage from "./KanbanPage";
 import { POLL_INTERVAL_MS } from "./useWorkflowEvents";
@@ -30,6 +31,15 @@ import { POLL_INTERVAL_MS } from "./useWorkflowEvents";
  * changes the board. Each case opens a card, types an answer without sending
  * it, then lets the next board read bring a change somebody else made.
  */
+
+// The page and Hylla's own client run for real; only the desktop answers,
+// through Tauri's own IPC mock (`desktop.test-support.ts`). Installed before
+// any module loads: some ask the desktop as they import.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  mocks.mockIPC(() => null);
+});
 
 let kept: Storage;
 beforeEach(() => {
@@ -46,6 +56,8 @@ function keptTexts(): number {
 }
 afterEach(() => {
   cleanup();
+  clearMocks();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -96,18 +108,26 @@ function keepForGoneQuestion(name: string): void {
     `typed for ${name}`,
   );
 }
-const NO_REPLY = () =>
-  new HyllaClientError(
-    "tauri",
-    "invoke hylla_card_answer timed out after 10000ms",
-    { timeoutMs: 10000 },
-  );
+/** A desktop that never answers a send: the client gives up at its deadline. */
+const NO_REPLY = () => new Promise(() => {});
+
+/**
+ * Runs the client's deadline on timers this test moves, real time still
+ * flowing, so a send the desktop never answers can be waited out.
+ */
+function deadlinesOnTestTime(): void {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+}
+
+/** Lets the client's deadline pass for a send the desktop never answered. */
+async function waitOutTheSend(): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(HTTP_TIMEOUT_MS);
+  });
+}
 
 /** A send made while the phone's link was down: it never left the phone. */
-const LINK_DOWN = () =>
-  new HyllaClientError("tauri", "invoke hylla_card_answer failed", {
-    cause: new RemoteNotConnected("hylla_card_answer"),
-  });
+const LINK_DOWN = () => new RemoteNotConnected("hylla_card_answer");
 
 function freeCard(): KanbanFreeCard {
   return {
@@ -151,13 +171,13 @@ function boardOf(cards: KanbanFreeCard[]): KanbanBoard {
 /** The page over a board the test changes; opens the card and types. */
 async function openAndType() {
   const world = { cards: [freeCard()] };
-  const client = {
-    kanbanBoard: vi.fn(async () => boardOf(world.cards)),
-    kanbanBoardMark: movingMark(),
-    kanbanCardAnswer: vi.fn(),
-    kanbanCardDelete: vi.fn(),
-    workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
-  } as unknown as HyllaClient;
+  // The desktop's side of each command, which a test may change.
+  const read = vi.fn<() => unknown>(() => boardOf(world.cards));
+  const answer = vi.fn<AnswerDesk>();
+  const remove = vi.fn<DeleteDesk>();
+  const { client } = replyDesktop(answer, remove, {
+    hylla_kanban_board: () => read(),
+  });
   render(<KanbanPage client={client} />);
   fireEvent.click(
     await screen.findByRole("button", {
@@ -175,7 +195,7 @@ async function openAndType() {
     const next = edit(world.cards[0] ?? freeCard());
     world.cards = next === null ? [] : [next];
   };
-  return { panel, box, change, world, client };
+  return { panel, box, change, world, read, answer, remove };
 }
 
 describe("a card open while somebody else changes the board", () => {
@@ -439,8 +459,7 @@ describe("a card open while somebody else changes the board", () => {
    * order, the card kept open is the card as it was, with the typed text.
    */
   it("keeps the typed text when a read holds the card without its thread just before it leaves", async () => {
-    const { panel, box, change, client } = await openAndType();
-    const read = client.kanbanBoard as ReturnType<typeof vi.fn>;
+    const { panel, box, change, read } = await openAndType();
     /** A read asked for after this call has landed in the page. */
     const nextRead = async () => {
       const asked = read.mock.calls.length;
@@ -488,8 +507,7 @@ describe("a card open while somebody else changes the board", () => {
    * typed text is on the device all the same, and is what gets shown.
    */
   it("shows the stored text when the card was reopened onto a read without its thread, then left the board", async () => {
-    const { panel, change, client } = await openAndType();
-    const read = client.kanbanBoard as ReturnType<typeof vi.fn>;
+    const { panel, change, read } = await openAndType();
     fireEvent.keyDown(panel, { key: "Escape" });
     await waitFor(() =>
       expect(screen.queryByRole("region", { name: "Release name" })).toBe(null),
@@ -615,20 +633,20 @@ describe("a card open while somebody else changes the board", () => {
   }, 15_000);
 
   it("shows text whose send got no reply, when the card then leaves the board", async () => {
-    const { change, client } = await openAndType();
-    (client.kanbanCardAnswer as ReturnType<typeof vi.fn>).mockRejectedValue(
-      NO_REPLY(),
-    );
+    const { change, answer } = await openAndType();
+    deadlinesOnTestTime();
+    answer.mockImplementation(NO_REPLY);
     change(() => null);
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
+    await waitOutTheSend();
     const ask = await screen.findByRole(
       "alertdialog",
       { name: "This card is no longer on the board" },
       NEXT_READ,
     );
-    expect(client.kanbanCardAnswer).toHaveBeenCalledTimes(1);
+    expect(answer).toHaveBeenCalledTimes(1);
     expect(ask.textContent).toContain("What you typed is kept here to copy.");
     expect(saysUnsent(ask)).toBe(false);
     expect(
@@ -832,8 +850,7 @@ describe("a card open while somebody else changes the board", () => {
     [
       "on a card read without its thread just before",
       async () => {
-        const { change, client } = await openAndType();
-        const read = client.kanbanBoard as ReturnType<typeof vi.fn>;
+        const { change, read } = await openAndType();
         const asked = read.mock.calls.length;
         change(threadless);
         await waitFor(
@@ -891,26 +908,26 @@ describe("a card open while somebody else changes the board", () => {
     [
       "sent, with no reply",
       async () => {
-        const { change, client } = await openAndType();
-        (client.kanbanCardAnswer as ReturnType<typeof vi.fn>).mockRejectedValue(
-          NO_REPLY(),
-        );
+        const { change, answer } = await openAndType();
+        deadlinesOnTestTime();
+        answer.mockImplementation(NO_REPLY);
         change(() => null);
         await act(async () => {
           fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
         });
+        await waitOutTheSend();
       },
     ],
     [
       "sent with no reply, then changed",
       async () => {
-        const { panel, box, change, client } = await openAndType();
-        (client.kanbanCardAnswer as ReturnType<typeof vi.fn>).mockRejectedValue(
-          NO_REPLY(),
-        );
+        const { panel, box, change, answer } = await openAndType();
+        deadlinesOnTestTime();
+        answer.mockImplementation(NO_REPLY);
         await act(async () => {
           fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
         });
+        await waitOutTheSend();
         // The box is locked until a read shows the board lacks the answer.
         await within(panel).findByRole("alert", undefined, NEXT_READ);
         fireEvent.change(box, { target: { value: `${TYPED} Or Lagom.` } });
@@ -921,18 +938,18 @@ describe("a card open while somebody else changes the board", () => {
     [
       "sent with no reply, then sent again with the link down",
       async () => {
-        const { panel, change, client } = await openAndType();
-        (client.kanbanCardAnswer as ReturnType<typeof vi.fn>)
-          .mockRejectedValueOnce(NO_REPLY())
-          .mockRejectedValue(LINK_DOWN());
+        const { panel, change, answer } = await openAndType();
+        deadlinesOnTestTime();
+        answer.mockImplementationOnce(NO_REPLY).mockRejectedValue(LINK_DOWN());
         await act(async () => {
           fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
         });
+        await waitOutTheSend();
         await within(panel).findByRole("alert", undefined, NEXT_READ);
         await act(async () => {
           fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
         });
-        expect(client.kanbanCardAnswer).toHaveBeenCalledTimes(2);
+        expect(answer).toHaveBeenCalledTimes(2);
         // The second send never left; the first, of the same text, may have.
         expect(within(panel).getByRole("alert").textContent).toContain(
           "can't reach your computer",
@@ -943,21 +960,18 @@ describe("a card open while somebody else changes the board", () => {
     [
       "sent with no reply, and the board could not be read to check",
       async () => {
-        const { panel, change, client } = await openAndType();
-        const read = client.kanbanBoard as ReturnType<typeof vi.fn>;
-        (
-          client.kanbanCardAnswer as ReturnType<typeof vi.fn>
-        ).mockImplementation(async () => {
-          read.mockRejectedValueOnce(
-            new HyllaClientError("http", "500 /kanban_board: store locked", {
-              status: 500,
-            }),
-          );
-          throw NO_REPLY();
+        const { panel, change, read, answer } = await openAndType();
+        deadlinesOnTestTime();
+        answer.mockImplementation(() => {
+          read.mockImplementationOnce(() => {
+            throw { error: "store locked" };
+          });
+          return NO_REPLY();
         });
         await act(async () => {
           fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
         });
+        await waitOutTheSend();
         const alert = await within(panel).findByRole(
           "alert",
           undefined,
@@ -970,13 +984,13 @@ describe("a card open while somebody else changes the board", () => {
     [
       "sent with no reply, changed, and the first send then landed",
       async () => {
-        const { panel, box, change, client } = await openAndType();
-        (client.kanbanCardAnswer as ReturnType<typeof vi.fn>).mockRejectedValue(
-          NO_REPLY(),
-        );
+        const { panel, box, change, answer } = await openAndType();
+        deadlinesOnTestTime();
+        answer.mockImplementation(NO_REPLY);
         await act(async () => {
           fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
         });
+        await waitOutTheSend();
         await within(panel).findByRole("alert", undefined, NEXT_READ);
         fireEvent.change(box, { target: { value: `${TYPED} Or Lagom.` } });
         change((c) => ({
@@ -1024,8 +1038,8 @@ describe("a card open while somebody else changes the board", () => {
    * So the card leaving says what is kept, never what was typed.
    */
   it("does not say nothing was typed, when the typed answer was sent and saved before the card left", async () => {
-    const { change, client } = await openAndType();
-    (client.kanbanCardAnswer as ReturnType<typeof vi.fn>).mockResolvedValue({
+    const { change, answer } = await openAndType();
+    answer.mockResolvedValue({
       answer_id: "hylla.work@main/answer/k1-q1",
       run_id: null,
       step_key: null,
@@ -1086,8 +1100,8 @@ describe("a card open while somebody else changes the board", () => {
   }, 15_000);
 
   it("an answer an archived card saves is shown as sent, and its question no longer reads Open", async () => {
-    const { panel, client } = await keptOpen();
-    (client.kanbanCardAnswer as ReturnType<typeof vi.fn>).mockResolvedValue({
+    const { panel, answer } = await keptOpen();
+    answer.mockResolvedValue({
       answer_id: "hylla.work@main/answer/k1-q1",
       run_id: null,
       step_key: null,
@@ -1098,9 +1112,7 @@ describe("a card open while somebody else changes the board", () => {
         within(panel).getByRole("button", { name: "Send reply" }),
       );
     });
-    expect(client.kanbanCardAnswer).toHaveBeenCalledWith(CARD, Q, TYPED, [
-      "orchestrator",
-    ]);
+    expect(answer).toHaveBeenCalledWith(CARD, Q, TYPED, ["orchestrator"]);
     expect(screen.getByTestId("kanban-answer-status").textContent).toBe(
       "Reply saved.",
     );
@@ -1132,14 +1144,8 @@ describe("a card open while somebody else changes the board", () => {
   }, 15_000);
 
   it("an answer a deleted card refuses says why and keeps the text", async () => {
-    const { panel, box, client } = await keptOpen();
-    (client.kanbanCardAnswer as ReturnType<typeof vi.fn>).mockRejectedValue(
-      new HyllaClientError(
-        "http",
-        `404 /card_answer: {"error":"no card \\"${CARD}\\" in work.db"}`,
-        { status: 404 },
-      ),
-    );
+    const { panel, box, answer } = await keptOpen();
+    answer.mockRejectedValue({ error: `no card "${CARD}" in work.db` });
     await act(async () => {
       fireEvent.click(
         within(panel).getByRole("button", { name: "Send reply" }),
@@ -1174,14 +1180,12 @@ describe("a card open while somebody else changes the board", () => {
   });
 
   it("the reader's own delete closes the card and asks nothing", async () => {
-    const { panel, world, client } = await openAndType();
-    (client.kanbanCardDelete as ReturnType<typeof vi.fn>).mockImplementation(
-      async () => {
-        // Off the board, and a read lands, before the delete's reply does.
-        world.cards = [];
-        await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS * 1.5));
-      },
-    );
+    const { panel, world, remove } = await openAndType();
+    remove.mockImplementation(async () => {
+      // Off the board, and a read lands, before the delete's reply does.
+      world.cards = [];
+      await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS * 1.5));
+    });
     await pickCardAction("Delete…", panel);
     const confirm = await screen.findByRole("alertdialog");
     fireEvent.click(

@@ -3,6 +3,7 @@
     python3 -B focus.py check [--bundle ID]... [--pid P]... [--seconds N]
     python3 -B focus.py open-binary <executable> --bundle-id ID --job J [--name N] [--log F]
                                     [--env K=V]...
+    python3 -B focus.py keep-parked (--job J [--root R] | --pid P)
 
 The developer keeps working while agents run apps. A lane window may be VISIBLE; it must never take
 the keyboard or jump in front of what he is using.
@@ -35,6 +36,16 @@ SIBLING lane app frontmost within 60 ms, taking the front from his own app, unti
 released. A lane window moved to its own AeroSpace workspace is never a candidate, and moving it
 activates nothing.
 
+WHY A WATCHER KEEPS THEM PARKED (`keep-parked`): `park` moves the windows that exist at launch. A
+window the app opens later, such as Settings or a dialog, is tiled into the developer's focused
+workspace like any other, and his AeroSpace rule for "Hylla Test" apps did not always catch it:
+a lane's window was seen in his workspace with the rule in place. The watcher polls AeroSpace's
+window list every PARK_POLL_S and moves every window of any lane test app (TEST_APP_ID: lane apps
+and the Tauri suites' background launches alike) that sits outside LANE_WORKSPACE, never with
+focus, and logs each move. Polling, not AeroSpace's events: a missed or early event cannot leave a
+window behind. A lane runs one, started by its launch and stopped by `release`; it also exits when
+no app recorded for the lane runs. A Tauri suite's launch runs one for its own app pid.
+
 WHY NO ENV VALUE THAT LOOKS SECRET: `open --env` puts the value in argv, which every process can
 read. A secret goes through `launch(inherit=...)` instead: the environment of `open`, which the
 opened app inherits, and never argv.
@@ -62,6 +73,7 @@ import plistlib
 import pwd
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -570,6 +582,159 @@ def park(pid, runner=None, cli=None, sleep=time.sleep, clock=time.monotonic, wai
     return f"parked {len(mine)} window(s) of pid {pid} in AeroSpace workspace {LANE_WORKSPACE}"
 
 
+# Every lane test app: a lane's own (`app.hylla.test.<job>`) and the Tauri suites' background
+# launches (`app.hylla.test.bg-<port>`). The developer's Hylla and Hylla Dev never match.
+TEST_APP_ID = re.compile(r"^app\.hylla\.test\.[a-z0-9-]+$")
+# How often the watcher lists AeroSpace's windows. Measured on this host: one
+# `aerospace list-windows --all` takes 23-149 ms, median 33 ms over 20 runs. At 0.25 s a stray
+# window sits in the developer's workspace for about a third of a second, and each watcher costs
+# AeroSpace four short requests a second.
+PARK_POLL_S = 0.25
+# How often the watcher asks whether what it serves still runs: three `ps` calls per process.
+ALIVE_POLL_S = 1.0
+_TEST_WINDOW_ROW = re.compile(r"^\s*(\d+)\|([^|]*)\|(.*?)\s*$")
+
+
+def _test_windows(cli, runner):
+    """{window id: (bundle id, workspace)} of every window AeroSpace shows for a lane test app.
+    A window of any other app is never returned."""
+    code, out, err = _run([cli, "list-windows", "--all", "--format",
+                           "%{window-id}|%{app-bundle-id}|%{workspace}"], runner)
+    if code:
+        raise FocusError(f"aerospace list-windows: {(err or out).strip()}")
+    rows = {}
+    for line in (out or "").splitlines():
+        m = _TEST_WINDOW_ROW.match(line)
+        if not m:
+            raise FocusError(f"aerospace list-windows printed {line!r}, not id|bundle|workspace")
+        if TEST_APP_ID.fullmatch(m.group(2)):
+            rows[int(m.group(1))] = (m.group(2), m.group(3))
+    return rows
+
+
+def sweep(cli, runner=None):
+    """Moves every lane test app window outside LANE_WORKSPACE into it, never with focus.
+
+    Returns (moved, gone, left): (window, bundle, workspace it was in) for each now parked,
+    (window, bundle) for each that closed before it could be moved, and (window, bundle, why) for
+    each still outside."""
+    strays = {w: r for w, r in _test_windows(cli, runner).items() if r[1] != LANE_WORKSPACE}
+    if not strays:
+        return [], [], []
+    refused = {}
+    for window in sorted(strays):
+        code, out, err = _run([cli, "move-node-to-workspace", "--window-id", str(window),
+                               LANE_WORKSPACE], runner)
+        if code:
+            refused[window] = (err or out).strip()
+    rows = _test_windows(cli, runner)
+    moved, gone, left = [], [], []
+    for w in sorted(strays):
+        bundle, was = strays[w]
+        if w not in rows:
+            gone.append((w, bundle))
+        elif rows[w][1] == LANE_WORKSPACE:
+            moved.append((w, bundle, was))
+        else:
+            left.append((w, bundle, refused.get(w, "the move reported success")))
+    return moved, gone, left
+
+
+def keep_parked(alive, cli, runner=None, say=print, sleep=time.sleep, clock=time.monotonic,
+                poll_s=PARK_POLL_S, alive_s=ALIVE_POLL_S):
+    """Sweeps every `poll_s` while `alive()`, asked every `alive_s`, says so. Returns how many
+    windows it moved. Says each move with a timestamp.
+
+    A window that stays outside, and a listing AeroSpace refuses, are said loudly and the watch
+    goes on: stopping would leave every later test window in the developer's workspace. The same
+    failure is said once until it changes, so a long outage does not flood the log."""
+    total, last, check_at = 0, None, clock()
+    while True:
+        if clock() >= check_at:
+            if not alive():
+                return total
+            check_at = clock() + alive_s
+        try:
+            moved, gone, left = sweep(cli, runner)
+            if last is not None:
+                say(f"{_stamp()} recovered: AeroSpace answers again", flush=True)
+            last = None
+        except FocusError as e:
+            if str(e) != last:
+                say(f"{_stamp()} NOT WATCHING: {e}; retrying every {poll_s:g}s", flush=True)
+            last, moved, gone, left = str(e), [], [], []
+        total += len(moved)
+        for w, bundle, was in moved:
+            say(f"{_stamp()} moved window {w} of {bundle} from workspace {was} to "
+                f"{LANE_WORKSPACE}", flush=True)
+        for w, bundle in gone:
+            say(f"{_stamp()} window {w} of {bundle} closed before it could be moved", flush=True)
+        for w, bundle, why in left:
+            say(f"{_stamp()} NOT PARKED: window {w} of {bundle} is still outside "
+                f"{LANE_WORKSPACE}: {why}", flush=True)
+        sleep(poll_s)
+
+
+def _stamp():
+    return time.strftime("%H:%M:%S")
+
+
+def same_process(pid):
+    """A check that `pid` is still the process it is now, by its `ps` identity, so a reused pid
+    reads as gone; None when `pid` is not running."""
+    start = lanetest.identity(pid)
+    if start is None:
+        return None
+    return lambda: lanetest.identity(pid) == start
+
+
+def lane_apps_alive(job, root=None):
+    """A check that any app recorded for `job` (`lanetest.record`, role "app") still runs as the
+    process recorded. Read afresh each time, so an app the lane launches later is served too, and
+    a released lane, whose records are gone, reads as nothing running."""
+    def alive():
+        try:
+            recs = lanetest.records(lanetest.testdir(job, reap._root(root)))
+        except (lanetest.LaneTestError, reap.ReapError):
+            return False
+        return any(r.get("role") == "app" and isinstance(r.get("pid"), int)
+                   and lanetest.identity(r["pid"]) == (r.get("start"), r.get("comm"))
+                   for r in recs)
+    return alive
+
+
+def watch_parked(alive, served, runner=None, which=shutil.which, say=print, **kw):
+    """Runs `keep_parked` while `alive()`; `served` names what it serves, for the log. Returns a
+    line saying what it did. AeroSpace not running: nothing tiles, nothing to do."""
+    if not app_pids(AEROSPACE_ID, runner):
+        return "no AeroSpace running: nothing to keep parked"
+    cli = which("aerospace")
+    if not cli:
+        raise FocusError("AeroSpace runs but its `aerospace` CLI is not on PATH: test windows "
+                         "cannot be kept out of the developer's workspace")
+    poll_s = kw.get("poll_s", PARK_POLL_S)
+    say(f"{_stamp()} watching every app.hylla.test.* window every {poll_s:g}s while {served} runs",
+        flush=True)
+    total = keep_parked(alive, cli, runner, say, **kw)
+    return f"{_stamp()} {served} ended; {total} window(s) moved to workspace {LANE_WORKSPACE}"
+
+
+def parker_argv(job, root):
+    return [sys.executable, "-B", os.path.abspath(__file__), "keep-parked", "--job", job,
+            "--root", root]
+
+
+def spawn_parker(job, root=None, spawn=None, stop=None):
+    """Starts the lane's one watcher (`keep-parked --job`), detached and recorded under `job`, so
+    `release` stops it. A watcher the lane already runs is stopped first: two would race each
+    other, and one that is about to exit could be mistaken for a live one. Returns its pid."""
+    root = reap._root(root)
+    report = (stop or lanetest.stop_role)(job, "parker", root)
+    if report["failed"]:
+        raise FocusError(f"the lane's previous watcher could not be stopped: {report['failed']}")
+    return (spawn or lanetest.spawn)(job, parker_argv(job, root), "parker", root)
+
+
 def wrap_binary(exe, bundle_id, name=None, dest_dir=None):
     """A minimal `.app` around a bare executable, so `open -g` can launch it. Returns its path.
 
@@ -635,7 +800,29 @@ def main(argv):
     o.add_argument("--log")
     o.add_argument("--env", action="append")
     o.add_argument("--seconds", type=float, default=WATCH_S)
+    k = sub.add_parser("keep-parked", help="move every app.hylla.test.* window into workspace "
+                                           f"{LANE_WORKSPACE} while a lane's apps, or one app, run")
+    serves = k.add_mutually_exclusive_group(required=True)
+    serves.add_argument("--job", help="serve while any app recorded for this lane runs")
+    serves.add_argument("--pid", type=int, help="serve while this one app runs")
+    k.add_argument("--root", help="the scratch root the lane's records live under")
     args = ap.parse_args(argv)
+    if args.cmd == "keep-parked":
+        if args.job:
+            lanetest.check_job(args.job)
+            alive, served = lane_apps_alive(args.job, args.root), f"an app of lane {args.job}"
+        else:
+            alive, served = same_process(args.pid), f"pid {args.pid}"
+            if alive is None:
+                print(f"pid {args.pid} is not running: nothing to keep parked", flush=True)
+                return 0
+
+        # `release` stops the watcher with SIGTERM; it holds nothing that needs closing.
+        def stop(signum, frame):
+            raise SystemExit(0)
+        signal.signal(signal.SIGTERM, stop)
+        print(watch_parked(alive, served), flush=True)
+        return 0
     if args.cmd == "check":
         bundles = args.bundle + (list(SIM_VIEWERS) if args.sim else [])
         if not bundles and not args.pid:
@@ -650,7 +837,11 @@ def main(argv):
         pid = launch(app, env, args.log, args=launch_args)
         # Before the watch ends, so a caller that sees the failure can still stop the app.
         print(f"pid {pid}", flush=True)
+        # Recorded so the lane's watcher serves it and `release` stops it.
+        lanetest.record(args.job, pid, "app")
         w.pids.add(pid)
+        # Before the park, so a window that appears after a park gave up is still moved.
+        print(f"keep-parked pid {spawn_parker(args.job)}", flush=True)
         print(park(pid), flush=True)
         time.sleep(args.seconds)
     finally:

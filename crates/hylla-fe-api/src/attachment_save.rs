@@ -41,6 +41,11 @@ const MAX_HELD: usize = 4;
 /// The longest file name most file systems take, in bytes.
 const MAX_NAME_BYTES: usize = 255;
 
+/// The folder under a project's root that holds Hylla's own files. A new
+/// attachment is saved only below it, never loose in the project's tree, so
+/// a file the person adds can never land at a worktree's root.
+const PROJECT_OWN: &str = ".hylla";
+
 /// Names tried for one file before saving refuses: `photo.png`, then
 /// `photo (2).png` and on. A folder holding this many files of one name is
 /// not one a person is choosing between.
@@ -63,6 +68,13 @@ pub enum AttachmentSaveError {
     #[error("{project} is not in a git repository, and no attachments folder is chosen for it")]
     NoFolder {
         /// The project's root, which the choice is remembered for.
+        project: String,
+    },
+    /// The project's folder for attachments, its own choice or the declared
+    /// default, is not below its `.hylla` folder, so nowhere usable is set.
+    #[error("{project} has no attachments folder inside its .hylla folder")]
+    OutsideOwnFolder {
+        /// The project's root, which a new choice is remembered for.
         project: String,
     },
     /// The folder named as a project is not a project's root.
@@ -159,10 +171,16 @@ pub struct AttachmentPlace {
     /// Whether the project is a git repository.
     pub in_repo: bool,
     /// Where a new file is saved; absent until the person chooses one for a
-    /// project outside any repository.
+    /// project outside any repository, or while the folder set for the
+    /// project is not inside its `.hylla` folder.
     pub folder: Option<String>,
-    /// Whether `folder` is the project's own choice rather than the default.
+    /// Whether the project has a choice of its own, usable or not, rather
+    /// than the default.
     pub chosen: bool,
+    /// Where Hylla's file browser opens to choose a folder: the declared
+    /// attachments folder inside the project's `.hylla` folder, else that
+    /// `.hylla` folder itself. It may not exist yet.
+    pub choose_in: String,
 }
 
 /// One file saved for attaching: where it is and what it held.
@@ -225,6 +243,11 @@ pub fn attachment_save_refusal(e: &AttachmentSaveError) -> AttachmentSaveRefusal
         E::NoFolder { project } => AttachmentSaveRefusal {
             error: "This folder is not in a git repository. Choose a folder for its attachments."
                 .to_owned(),
+            detail: Some(format!("Project: {project}")),
+            choose_folder_for: Some(project.clone()),
+        },
+        E::OutsideOwnFolder { project } => AttachmentSaveRefusal {
+            error: "Files go in this project's .hylla folder. Choose a folder there.".to_owned(),
             detail: Some(format!("Project: {project}")),
             choose_folder_for: Some(project.clone()),
         },
@@ -399,6 +422,35 @@ fn project_of(dir: &Path) -> Result<(PathBuf, Option<PathBuf>), AttachmentSaveEr
     Ok((repo.clone().unwrap_or_else(|| real.clone()), repo))
 }
 
+/// Why `folder` is not below `project`'s own `.hylla` folder, or `None` when
+/// it is. `project` is a real path. `folder` is judged by its real path, as
+/// far as it exists, so a link below `.hylla` that leads out of it is
+/// outside; a `..` is refused outright, since below a part that does not
+/// exist yet it cannot be resolved. `.hylla` itself holds Hylla's own files,
+/// so only a folder below it is a place for attachments.
+fn own_folder_refusal(project: &Path, folder: &Path) -> Option<String> {
+    let own = project.join(PROJECT_OWN);
+    let refused = || Some(format!("it is not inside {}", own.display()));
+    if !folder.is_absolute()
+        || folder
+            .components()
+            .any(|part| matches!(part, Component::ParentDir))
+    {
+        return refused();
+    }
+    let real = folder
+        .ancestors()
+        .find(|a| a.exists())
+        .and_then(|existing| {
+            let rest = folder.strip_prefix(existing).ok()?;
+            Some(std::fs::canonicalize(existing).ok()?.join(rest))
+        });
+    match real {
+        Some(real) if real.starts_with(&own) && real != own => None,
+        _ => refused(),
+    }
+}
+
 /// Where a new attachment made while working in `dir` is saved.
 ///
 /// # Errors
@@ -409,23 +461,38 @@ pub async fn attachment_place(
     settings: &SettingsDb,
     dir: &Path,
 ) -> Result<AttachmentPlace, AttachmentSaveError> {
-    let (project, repo) = project_of(dir)?;
-    let project = utf8(&project)?;
+    let (root, repo) = project_of(dir)?;
+    let project = utf8(&root)?;
+    let default = settings.attachment_folder_default().await?;
+    let usable = |folder: PathBuf| {
+        own_folder_refusal(&root, &folder)
+            .is_none()
+            .then_some(folder)
+    };
+    let declared = default
+        .as_ref()
+        .and_then(|default| usable(root.join(&default.in_repo)));
+    let choose_in = utf8(&declared.clone().unwrap_or_else(|| root.join(PROJECT_OWN)))?;
     if let Some(folder) = settings.attachment_folder_for(&project).await? {
+        // A row outside `.hylla` is the person's to replace, so it is kept;
+        // it is never used, and a save asks them to choose again.
+        let folder = usable(PathBuf::from(folder))
+            .map(|f| utf8(&f))
+            .transpose()?;
         return Ok(AttachmentPlace {
             project,
             in_repo: repo.is_some(),
-            folder: Some(folder),
+            folder,
             chosen: true,
+            choose_in,
         });
     }
     let folder = match &repo {
-        Some(root) => {
-            let default = settings
-                .attachment_folder_default()
-                .await?
-                .ok_or(AttachmentSaveError::DefaultUndeclared)?;
-            Some(utf8(&root.join(default.in_repo))?)
+        Some(_) => {
+            if default.is_none() {
+                return Err(AttachmentSaveError::DefaultUndeclared);
+            }
+            declared.as_deref().map(utf8).transpose()?
         }
         None => None,
     };
@@ -434,6 +501,7 @@ pub async fn attachment_place(
         in_repo: repo.is_some(),
         folder,
         chosen: false,
+        choose_in,
     })
 }
 
@@ -460,6 +528,12 @@ pub async fn attachment_place_choose(
         });
     }
     if let Some(folder) = folder {
+        if let Some(reason) = own_folder_refusal(&root, Path::new(folder)) {
+            return Err(AttachmentSaveError::FolderRefused {
+                folder: folder.to_owned(),
+                reason,
+            });
+        }
         // The limit is not what is checked here, only where the folder is.
         let policy = work.attach_policy(AttachPolicy::new(NonZeroU64::MAX));
         if let Some(reason) = policy.folder_refusal(Path::new(folder)) {
@@ -579,9 +653,21 @@ async fn admit(
 ) -> Result<Admitted, AttachmentSaveError> {
     let name = file_name_of(name)?;
     let place = attachment_place(settings, Path::new(dir)).await?;
-    let folder = place.folder.ok_or(AttachmentSaveError::NoFolder {
-        project: place.project,
-    })?;
+    let folder = match place.folder {
+        Some(folder) => folder,
+        // A folder is set but is not inside `.hylla`: a different question
+        // from a project that never had one.
+        None if place.chosen || place.in_repo => {
+            return Err(AttachmentSaveError::OutsideOwnFolder {
+                project: place.project,
+            });
+        }
+        None => {
+            return Err(AttachmentSaveError::NoFolder {
+                project: place.project,
+            });
+        }
+    };
     let max = max_bytes(settings).await?;
     if total > max.get() {
         return Err(AttachmentSaveError::TooLarge {
@@ -1010,6 +1096,7 @@ mod tests {
                 in_repo: true,
                 folder: Some(folder.display().to_string()),
                 chosen: false,
+                choose_in: folder.display().to_string(),
             }
         );
         let bytes = b"\x89PNG\r\n\x1a\npasted";
@@ -1069,6 +1156,11 @@ mod tests {
         let (work, settings, uploads) = (work().await, settings().await, Uploads::default());
         let place = attachment_place(&settings, &plain).await.expect("place");
         assert_eq!((place.in_repo, place.folder.as_deref()), (false, None));
+        // The browser opens where the folder would be, made or not.
+        assert_eq!(
+            place.choose_in,
+            plain.join(".hylla/attachments").display().to_string()
+        );
 
         let refused = whole(&uploads, &work, &settings, &plain, "shot.png", b"x")
             .await
@@ -1088,7 +1180,7 @@ mod tests {
         );
         assert_eq!(files_under(root.path()), Vec::<PathBuf>::new());
 
-        let chosen = plain.join("files");
+        let chosen = plain.join(".hylla/attachments");
         let place = attachment_place_choose(
             &work,
             &settings,
@@ -1134,7 +1226,7 @@ mod tests {
             matches!(err, AttachmentSaveError::NotAProject { .. }),
             "{err:?}"
         );
-        let mine = repo.join("docs/files");
+        let mine = repo.join(".hylla/screens");
         let place = attachment_place_choose(
             &work,
             &settings,
@@ -1149,6 +1241,140 @@ mod tests {
             .await
             .expect("place");
         assert_eq!(from_inside, place);
+    }
+
+    /// Only a folder below the project's own `.hylla` folder can be chosen:
+    /// never the worktree's root, never `.hylla` itself, never elsewhere in
+    /// the tree, and never through a link that leads out. Nothing is stored
+    /// for a refused choice.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_a_folder_below_the_projects_hylla_folder_is_chosen() {
+        let (_root, repo) = repo();
+        let (work, settings) = (work().await, settings().await);
+        let outside = tempfile::tempdir().expect("outside");
+        std::fs::create_dir_all(repo.join(".hylla")).expect("own");
+        std::os::unix::fs::symlink(outside.path(), repo.join(".hylla/leads-out")).expect("link");
+        let project = repo.display().to_string();
+        for bad in [
+            repo.clone(),
+            repo.join(".hylla"),
+            repo.join("docs/files"),
+            repo.join(".hylla/../docs"),
+            repo.join(".hylla/leads-out/files"),
+            outside.path().to_path_buf(),
+        ] {
+            let err = attachment_place_choose(
+                &work,
+                &settings,
+                &project,
+                Some(&bad.display().to_string()),
+            )
+            .await
+            .expect_err(&bad.display().to_string());
+            assert!(
+                matches!(&err, AttachmentSaveError::FolderRefused { reason, .. }
+                    if reason.contains(".hylla")),
+                "{}: {err:?}",
+                bad.display()
+            );
+            assert_eq!(
+                settings
+                    .attachment_folder_for(&project)
+                    .await
+                    .expect("read"),
+                None,
+                "{}",
+                bad.display()
+            );
+        }
+        let good = repo.join(".hylla/attachments/screens");
+        let place = attachment_place_choose(
+            &work,
+            &settings,
+            &project,
+            Some(&good.display().to_string()),
+        )
+        .await
+        .expect("below .hylla");
+        assert_eq!(place.folder, Some(good.display().to_string()));
+    }
+
+    /// A project whose stored folder is its worktree's root saves nothing
+    /// there: the place shows no folder, a save is refused with a request to
+    /// choose one, nothing is written, and the default brings it back.
+    #[tokio::test]
+    async fn a_stored_folder_at_the_worktree_root_is_never_saved_into() {
+        let (_root, repo) = repo();
+        let (work, settings, uploads) = (work().await, settings().await, Uploads::default());
+        let project = repo.display().to_string();
+        settings
+            .attachment_folder_for_set(&project, Some(&project))
+            .await
+            .expect("a row set before the rule");
+        let place = attachment_place(&settings, &repo).await.expect("place");
+        assert_eq!(
+            place,
+            AttachmentPlace {
+                project: project.clone(),
+                in_repo: true,
+                folder: None,
+                chosen: true,
+                choose_in: repo.join(".hylla/attachments").display().to_string(),
+            }
+        );
+        let refused = whole(&uploads, &work, &settings, &repo, "photo.png", b"x")
+            .await
+            .expect_err("not at the root");
+        assert!(
+            matches!(&refused, AttachmentSaveError::OutsideOwnFolder { project: p } if *p == project),
+            "{refused:?}"
+        );
+        let words = attachment_save_refusal(&refused);
+        assert_eq!(words.choose_folder_for, Some(project.clone()));
+        assert_eq!(
+            words.error,
+            "Files go in this project's .hylla folder. Choose a folder there."
+        );
+        assert_eq!(files_under(&repo), Vec::<PathBuf>::new());
+
+        attachment_place_choose(&work, &settings, &project, None)
+            .await
+            .expect("back to the default");
+        let saved = whole(&uploads, &work, &settings, &repo, "photo.png", b"x")
+            .await
+            .expect("saved");
+        assert_eq!(
+            saved.path,
+            repo.join(".hylla/attachments/photo.png")
+                .display()
+                .to_string()
+        );
+    }
+
+    /// A declared default outside `.hylla` is never used: the project in a
+    /// repository is asked to choose, and the browser opens at `.hylla`.
+    #[tokio::test]
+    async fn a_declared_default_outside_hylla_is_never_saved_into() {
+        let (_root, repo) = repo();
+        let (work, settings, uploads) = (work().await, settings().await, Uploads::default());
+        settings
+            .attachment_folder_default_set(&hylla_settings::AttachmentFolderDefault {
+                in_repo: "docs/files".to_owned(),
+            })
+            .await
+            .expect("declared");
+        let place = attachment_place(&settings, &repo).await.expect("place");
+        assert_eq!(place.folder, None);
+        assert_eq!(place.choose_in, repo.join(".hylla").display().to_string());
+        let refused = whole(&uploads, &work, &settings, &repo, "photo.png", b"x")
+            .await
+            .expect_err("outside .hylla");
+        assert!(
+            matches!(refused, AttachmentSaveError::OutsideOwnFolder { .. }),
+            "{refused:?}"
+        );
+        assert_eq!(files_under(&repo), Vec::<PathBuf>::new());
     }
 
     /// A file over the declared limit is refused from its declared size,

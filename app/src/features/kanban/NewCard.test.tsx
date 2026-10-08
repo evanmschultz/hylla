@@ -1,13 +1,11 @@
 // @vitest-environment jsdom
 
-import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import {
-  type AttachmentPlace,
-  type HyllaClient,
-  HyllaClientError,
-  type KanbanColumn,
-  type SavedAttachment,
-} from "@/lib/hylla";
+  answerAttachments,
+  FakeAttachments,
+} from "@/features/attachments/attachmentBoundary.test-support";
+import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import type { HyllaClient, KanbanColumn } from "@/lib/hylla";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import {
   cleanup,
@@ -17,8 +15,19 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type Answer, desktop } from "./desktop.test-support";
 import { NewCardPanel } from "./NewCard";
+
+// The panel, its file picker and Hylla's own client run for real; only the
+// desktop answers, through Tauri's own IPC mock. Its attachment commands are
+// the shared fake the real-app tier checks against a real desktop.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  mocks.mockIPC(() => null);
+});
 
 beforeEach(() => {
   stubDraftStorage();
@@ -26,6 +35,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearMocks();
   vi.unstubAllGlobals();
   useWorkingFolder.getState().set(null);
 });
@@ -35,35 +45,22 @@ const COLUMNS: KanbanColumn[] = [
   { name: "todo", label: "To do", position: 10 },
 ];
 
-const PLACE: AttachmentPlace = {
-  project: "/work/hylla",
-  in_repo: true,
-  folder: "/work/hylla/.hylla/attachments",
-  chosen: false,
-};
+const FOLDER = "/work/hylla/.hylla/attachments";
 
-function saved(name: string): SavedAttachment {
-  return {
-    path: `${PLACE.folder}/${name}`,
-    file_name: name,
-    size: 3,
-    sha256: "d".repeat(64),
-    media_type: "image/png",
-  };
-}
-
-function client(): HyllaClient {
-  return {
-    attachmentPlace: vi.fn(async () => PLACE),
-    attachmentSave: vi.fn(async (_d: string, _b: Blob, name: string) =>
-      saved(name),
-    ),
-    kanbanCardCreate: vi.fn(async () => ({
-      node_id: "hylla.work@main/card/new",
-      card_id: "hylla.work@main/card/new",
-      attached: 1,
-    })),
-  } as unknown as HyllaClient;
+/**
+ * The desktop: a git project at /work/hylla whose files go in its own
+ * `.hylla/attachments`, making cards with `create`.
+ */
+function desk(
+  create: Answer = () => ({
+    node_id: "hylla.work@main/card/new",
+    card_id: "hylla.work@main/card/new",
+    attached: 1,
+  }),
+) {
+  const d = desktop({ hylla_card_create: create });
+  answerAttachments(new FakeAttachments("/work/hylla", true));
+  return d;
 }
 
 /** Whom the board says a new card goes to unless picked otherwise. */
@@ -88,8 +85,8 @@ function open(c: HyllaClient, defaults: readonly string[] = DEFAULT_TO) {
 
 describe("a new card", () => {
   it("is made in the first column with its title, Details and the files added in the composer", async () => {
-    const c = client();
-    const { form, onCreated } = open(c);
+    const d = desk();
+    const { form, onCreated } = open(d.client);
     // The title is where the person starts.
     expect(document.activeElement).toBe(within(form).getByLabelText("Title"));
     expect(
@@ -118,34 +115,32 @@ describe("a new card", () => {
 
     fireEvent.click(create);
     await waitFor(() =>
-      expect(c.kanbanCardCreate).toHaveBeenCalledWith({
-        key: expect.stringMatching(/^[0-9a-f-]{36}$/),
-        title: "Fix the login",
-        body: "It fails on the phone.",
-        column: "todo",
-        to: DEFAULT_TO,
-        attachments: [saved("shot.png").path],
-      }),
+      expect(d.calls("hylla_card_create")).toEqual([
+        {
+          request: {
+            key: expect.stringMatching(/^[0-9a-f-]{36}$/),
+            title: "Fix the login",
+            body: "It fails on the phone.",
+            column: "todo",
+            to: DEFAULT_TO,
+            attachments: [`${FOLDER}/shot.png`],
+          },
+        },
+      ]),
     );
-    expect(onCreated).toHaveBeenCalledWith(
-      "Fix the login",
-      "hylla.work@main/card/new",
+    await waitFor(() =>
+      expect(onCreated).toHaveBeenCalledWith(
+        "Fix the login",
+        "hylla.work@main/card/new",
+      ),
     );
   });
 
   it("keeps what was typed when it is refused, and says why", async () => {
-    const c = client();
-    (c.kanbanCardCreate as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
-      new HyllaClientError(
-        "http",
-        "That column is not on this board. Pick another.",
-        {
-          status: 400,
-          body: { error: "That column is not on this board. Pick another." },
-        },
-      ),
-    );
-    const { form, onCreated } = open(c);
+    const d = desk(() => {
+      throw { error: "That column is not on this board. Pick another." };
+    });
+    const { form, onCreated } = open(d.client);
     fireEvent.change(within(form).getByLabelText("Title"), {
       target: { value: "Plan" },
     });
@@ -163,7 +158,7 @@ describe("a new card", () => {
   });
 
   it("keeps who it goes to with its title, when the form is drawn afresh, until the card is made", async () => {
-    const first = open(client());
+    const first = open(desk().client);
     fireEvent.change(within(first.form).getByLabelText("Title"), {
       target: { value: "Plan" },
     });
@@ -172,20 +167,20 @@ describe("a new card", () => {
     );
     cleanup();
 
-    const c = client();
-    const { form } = open(c);
+    const d = desk();
+    const { form } = open(d.client);
     expect(
       (within(form).getByLabelText("Title") as HTMLInputElement).value,
     ).toBe("Plan");
     fireEvent.click(within(form).getByRole("button", { name: "Create card" }));
     await waitFor(() =>
-      expect(c.kanbanCardCreate).toHaveBeenCalledWith(
-        expect.objectContaining({ to: ["reviewer"] }),
-      ),
+      expect(d.calls("hylla_card_create")).toEqual([
+        { request: expect.objectContaining({ to: ["reviewer"] }) },
+      ]),
     );
     // Made: the next new card starts at the default again.
     cleanup();
-    const next = open(client());
+    const next = open(desk().client);
     expect(
       within(within(next.form).getByRole("group", { name: "To" }))
         .getAllByRole("button", { name: /^Remove / })
@@ -194,7 +189,7 @@ describe("a new card", () => {
   });
 
   it("starts addressed to the default recipients, each a chip with its own named ×", () => {
-    const { form } = open(client(), ["lead", "developer", "reviewer"]);
+    const { form } = open(desk().client, ["lead", "developer", "reviewer"]);
     const to = within(form).getByRole("group", { name: "To" });
     // The person is never offered: nobody sends to themself.
     expect(
@@ -220,7 +215,7 @@ describe("a new card", () => {
       .spyOn(HTMLElement.prototype, "offsetHeight", "get")
       .mockReturnValue(44);
     try {
-      const { form } = open(client());
+      const { form } = open(desk().client);
       const to = within(form).getByRole("group", { name: "To" });
       const label = within(form).getByText("Details", { selector: "label" });
       const head = label.closest("[data-composer-head]") as HTMLElement;
@@ -259,8 +254,8 @@ describe("a new card", () => {
   });
 
   it("holds Create back while it goes to no one, and says to pick someone", async () => {
-    const c = client();
-    const { form } = open(c);
+    const d = desk();
+    const { form } = open(d.client);
     fireEvent.change(within(form).getByLabelText("Title"), {
       target: { value: "Plan" },
     });
@@ -279,7 +274,7 @@ describe("a new card", () => {
       key: "Enter",
       ctrlKey: true,
     });
-    expect(c.kanbanCardCreate).not.toHaveBeenCalled();
+    expect(d.calls("hylla_card_create")).toEqual([]);
 
     // Add puts one back, from the names offered, and only that one.
     fireEvent.keyDown(
@@ -298,14 +293,14 @@ describe("a new card", () => {
     );
     fireEvent.click(create);
     await waitFor(() =>
-      expect(c.kanbanCardCreate).toHaveBeenCalledWith(
-        expect.objectContaining({ to: ["reviewer"] }),
-      ),
+      expect(d.calls("hylla_card_create")).toEqual([
+        { request: expect.objectContaining({ to: ["reviewer"] }) },
+      ]),
     );
   });
 
   it("goes back to the board on Back and on Escape", () => {
-    const { onClose } = open(client());
+    const { onClose } = open(desk().client);
     fireEvent.click(screen.getByTestId("kanban-new-card-back"));
     expect(onClose).toHaveBeenCalledTimes(1);
     fireEvent.keyDown(screen.getByLabelText("Title"), { key: "Escape" });
