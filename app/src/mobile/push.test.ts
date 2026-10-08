@@ -48,39 +48,71 @@ describe("registering this phone for Apple push", () => {
     const registering = registerPush(d.link);
     await vi.waitFor(() => expect(d.socket.sent).toHaveLength(1));
     d.socket.answer(null);
-    await registering;
 
+    expect(await registering).toBe(null);
     expect(asked).toEqual([PUSH_TOKEN]);
     expect(calls(d)).toEqual([[PUSH_REGISTER, REGISTRATION]]);
   });
 
-  it("stays quiet for the person's own no, and sends the desktop nothing", async () => {
+  it("sends the desktop nothing for the person's own no, and names it as their choice", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-    const sent: unknown[] = [];
-    for (const kind of ["denied", "unsupported"]) {
-      shell(() => Promise.reject({ kind, message: "no" }));
-      const d = desktop();
-      await registerPush(d.link);
-      sent.push(...d.socket.sent);
-    }
-    expect(sent).toEqual([]);
+    shell(() => Promise.reject({ kind: "denied", message: "no" }));
+    const d = desktop();
+
+    expect(await registerPush(d.link)).toEqual({ kind: "denied" });
+    expect(d.socket.sent).toEqual([]);
     expect(logged).not.toHaveBeenCalled();
   });
 
-  it("logs a refusal from the phone or the desktop, and never throws", async () => {
+  it("stays quiet where there is no native push side at all", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-    shell(() => Promise.reject({ kind: "refused", message: "Apple said no" }));
-    const refusedByPhone = desktop();
-    await registerPush(refusedByPhone.link);
-    expect(refusedByPhone.socket.sent).toEqual([]);
+    shell(() => Promise.reject({ kind: "unsupported", message: "no" }));
+    const d = desktop();
 
+    expect(await registerPush(d.link)).toBe(null);
+    expect(d.socket.sent).toEqual([]);
+    expect(logged).not.toHaveBeenCalled();
+  });
+
+  it("hands back every other refusal from the phone with its reason, and never throws", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const kind of ["refused", "unreadable"]) {
+      shell(() =>
+        Promise.reject({
+          kind,
+          message: "the app's delegate could not be reached",
+        }),
+      );
+      const d = desktop();
+      expect(await registerPush(d.link)).toEqual({
+        kind: "failed",
+        why: "the app's delegate could not be reached",
+      });
+      expect(d.socket.sent).toEqual([]);
+    }
+    expect(logged).toHaveBeenCalledTimes(2);
+  });
+
+  it("hands back the desktop's refusal to keep the token, and never throws", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     shell(() => REGISTRATION);
     const refusing = desktop();
     const registering = registerPush(refusing.link);
     await vi.waitFor(() => expect(refusing.socket.sent).toHaveLength(1));
     refusing.socket.refuse(`"${PUSH_REGISTER}" is not declared`);
-    await registering;
 
-    expect(logged).toHaveBeenCalledTimes(2);
+    const notice = await registering;
+    expect(notice?.kind).toBe("failed");
+    expect(notice?.kind === "failed" && notice.why).toContain(
+      `"${PUSH_REGISTER}" is not declared`,
+    );
+    expect(logged).toHaveBeenCalledTimes(1);
+  });
+
+  it("a refusal with no readable message still says what failed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    shell(() => Promise.reject("boom"));
+    const notice = await registerPush(desktop().link);
+    expect(notice).toEqual({ kind: "failed", why: "boom" });
   });
 });
