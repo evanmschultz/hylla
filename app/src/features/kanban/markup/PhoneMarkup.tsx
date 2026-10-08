@@ -36,7 +36,9 @@ function onTheMac(e: unknown): unknown {
     typeof open === "string"
       ? `The folder ${open} isn't open there. On your Mac, open it in Hylla, then press Send again.`
       : typeof choose === "string"
-        ? `No folder is chosen there for files from ${choose}. On your Mac, add a file to a card and choose a folder when Hylla asks, then press Send again.`
+        ? // Holds both when no folder is chosen and when the chosen one is
+          // outside the project's .hylla: the desktop asks the same of each.
+          `Files from ${choose} need a folder inside its .hylla folder. On your Mac, add a file to a card and choose one there when Hylla asks, then press Send again.`
         : null;
   if (words === null) return e;
   return new HyllaClientError(

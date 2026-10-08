@@ -337,10 +337,40 @@ describe("marking up a file from a card on the phone", () => {
       "[role=alert]",
     ) as HTMLElement;
     expect(alert.textContent).toContain(
-      "Hylla on your Mac can't save this copy. No folder is chosen there for files from /work/notes. On your Mac, add a file to a card and choose a folder when Hylla asks, then press Send again.",
+      "Hylla on your Mac can't save this copy. Files from /work/notes need a folder inside its .hylla folder. On your Mac, add a file to a card and choose one there when Hylla asks, then press Send again.",
     );
+    expect(alert.textContent).not.toContain("No folder is chosen");
     expect(alert.textContent).toContain("Your drawing and text are kept.");
     expect(d.phone.kept.size).toBe(1);
+  });
+
+  it("says what to do on the Mac when the folder chosen there is outside the project's .hylla", async () => {
+    vi.stubEnv("MODE", "mobile");
+    const d = desk();
+    const notes = new FakeAttachments("/work/notes", true, {
+      chosen: "/work/notes/docs",
+    });
+    answerAttachments(notes);
+    d.phone.viewer = () => [{ name: "shot-markup.png", bytes: INKED }];
+    open(d, [file("shot.png", "image/png")]);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open linked file shot.png" }),
+    );
+    const sheet = await screen.findByTestId("markup-sheet");
+    fireEvent.change(within(sheet).getByRole("textbox"), {
+      target: { value: "Fix this" },
+    });
+    fireEvent.click(within(sheet).getByRole("button", { name: "Send" }));
+    const alert = (await within(sheet).findByText("Comment not saved")).closest(
+      "[role=alert]",
+    ) as HTMLElement;
+    expect(alert.textContent).toContain(
+      "Hylla on your Mac can't save this copy. Files from /work/notes need a folder inside its .hylla folder. On your Mac, add a file to a card and choose one there when Hylla asks, then press Send again.",
+    );
+    expect(alert.textContent).not.toContain("No folder is chosen");
+    expect(alert.textContent).toContain("Your drawing and text are kept.");
+    expect(d.phone.kept.size).toBe(1);
+    expect(notes.saved).toEqual([]);
   });
 
   it("opens the sheet again from the card when it was closed unsent, as a second Done closes it", async () => {
