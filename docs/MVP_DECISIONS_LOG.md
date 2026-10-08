@@ -18642,3 +18642,18 @@ copyright-free book or paper.
    count must equal plain Vitest's, and a known-weak test must show up.
 3. They run nightly and on demand in a lane, on changed code only, in a CI job holding no secrets,
    never as a gate. Every finding is a claim an agent verifies.
+
+## DL-588 · DECLARED VARIABLE NAMES MAY START WITH HYLLA_; APPLE PUSH TURNED ON (dev-ruled 2026-10-08, card 3eaaf501)
+
+1. **Hylla never refuses a declared environment variable NAME because it starts with `HYLLA_`.**
+   The developer's own variables (e.g. `HYLLA_APNS_KEY_ID`, `HYLLA_APNS_KEY_PATH`) are declared as
+   they are; no rename is asked of him. Only Hylla's own reserved names (a fixed, listed set), if any
+   must stay unspoofable, may be refused, each by exact name with its reason.
+2. **Apple push is turned on**: `notify.kind = "ntfy,apns"`, topic `io.hylla.mobile`, team id from
+   `APPLE_DEVELOPMENT_TEAM`, key id and key path from `HYLLA_APNS_KEY_ID` and `HYLLA_APNS_KEY_PATH`
+   (names only, never values). ntfy stays until Apple push is proven, then goes.
+3. **The board server reads the declared variables from the login shell when its own environment
+   lacks them**, as the desktop app does.
+
+Broken if: a declaration naming a `HYLLA_`-prefixed variable is refused for its prefix; the board
+server's Apple push fails because Claude Code's environment lacks a variable the login shell has.

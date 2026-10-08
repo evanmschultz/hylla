@@ -27,12 +27,14 @@
 //!   at all: it is stored exactly as declared, so a literal typed there is
 //!   persisted in plaintext (HYLLA.md §12).
 
+mod apns_devices;
 mod artifact_profile;
 mod artifact_root;
 mod artifact_type;
 mod attachment_folders;
 mod attachment_limits;
 mod board_recipients;
+mod board_search;
 mod composite;
 mod db;
 mod enrich_claim;
@@ -74,6 +76,7 @@ mod vocab;
 mod workbench;
 mod workflow;
 
+pub use apns_devices::{APNS_DEVICE_KEY_PREFIX, ApnsDevice, ApnsDeviceError, ApnsEnvironment};
 pub use artifact_profile::{ARTIFACT_PROMPT_PROFILE_KEY_PREFIX, artifact_prompt_profile_key};
 pub use artifact_type::{
     ArtifactType, ArtifactTypeError, ArtifactTypeSeed, shipped_artifact_types,
@@ -84,6 +87,7 @@ pub use attachment_folders::{
 };
 pub use attachment_limits::{ATTACHMENT_LIMITS_KEY, AttachmentLimits, shipped_attachment_limits};
 pub use board_recipients::{BOARD_RECIPIENTS_KEY, BoardRecipients, shipped_board_recipients};
+pub use board_search::{BOARD_SEARCH_KEY, BoardSearchSettings, shipped_board_search};
 pub use composite::{COMPOSITE_SEED_SET, CompositeRow, CompositeSeedReport};
 pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,

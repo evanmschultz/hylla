@@ -1,0 +1,336 @@
+//! Integration test: through the real binary, the orchestrator searches the
+//! board in one call. Board embeddings ship off, so the live tool list offers
+//! keyword alone and a vector search is refused naming the setting; turning
+//! them on with a declared model offers and serves vector and mixed search.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use serde_json::{Value, json};
+
+mod settings_rows;
+
+struct Env {
+    _dir: tempfile::TempDir,
+    data_dir: PathBuf,
+}
+
+fn env() -> Env {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data_dir = dir.path().join("state");
+    std::fs::create_dir_all(&data_dir).expect("data dir");
+    settings_rows::declare_embedding(&data_dir);
+    Env {
+        _dir: dir,
+        data_dir,
+    }
+}
+
+/// One serve session running `calls` in order; returns each response.
+fn serve(data_dir: &Path, calls: &[(&str, Value)]) -> Vec<Value> {
+    let mut child = settings_rows::hylla(data_dir)
+        .arg("serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn hylla serve");
+    {
+        let mut stdin = child.stdin.take().expect("stdin");
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": {"name": "board-search-test", "version": "0.1.0"}}})
+        )
+        .expect("initialize");
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        )
+        .expect("initialized");
+        for (i, (name, args)) in calls.iter().enumerate() {
+            let method = if *name == "tools/list" {
+                json!({"jsonrpc": "2.0", "id": i + 2, "method": "tools/list", "params": {}})
+            } else {
+                json!({"jsonrpc": "2.0", "id": i + 2, "method": "tools/call",
+                    "params": {"name": name, "arguments": args}})
+            };
+            writeln!(stdin, "{method}").expect("call");
+        }
+    }
+    let output = child.wait_with_output().expect("wait");
+    let stdout = String::from_utf8(output.stdout).expect("utf8");
+    (0..calls.len())
+        .map(|i| {
+            stdout
+                .lines()
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                .find(|v| v.get("id") == Some(&json!(i + 2)))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "no answer to call {i}; stderr: {}",
+                        String::from_utf8_lossy(&output.stderr)
+                    )
+                })
+        })
+        .collect()
+}
+
+/// The `mode` choices the listed `hylla_board_search` schema allows, in either
+/// shape a schema generator writes a string enum in.
+fn advertised_modes(list: &Value) -> Vec<String> {
+    let tool = list["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .find(|t| t["name"] == json!("hylla_board_search"))
+        .expect("hylla_board_search is listed");
+    let def = &tool["inputSchema"]["$defs"]["BoardSearchMode"];
+    let strings = |v: &Value| v.as_str().map(str::to_owned);
+    match def.get("enum").and_then(Value::as_array) {
+        Some(names) => names.iter().filter_map(strings).collect(),
+        None => def["oneOf"]
+            .as_array()
+            .expect("enum or oneOf")
+            .iter()
+            .filter_map(|arm| arm.get("const").and_then(strings))
+            .collect(),
+    }
+}
+
+fn create(key: &str, body: &str) -> (&'static str, Value) {
+    (
+        "hylla_card_create",
+        json!({"card_id": key, "author": "orchestrator", "column": "backlog",
+            "title": key, "body": body}),
+    )
+}
+
+/// One call on its own serve session, so calls land in order: one session
+/// answers its calls concurrently.
+fn one(data_dir: &Path, call: (&str, Value)) -> Value {
+    serve(data_dir, &[call]).remove(0)
+}
+
+/// [`one`] for a call that must succeed.
+fn ok(data_dir: &Path, call: (&str, Value)) -> Value {
+    let response = one(data_dir, call);
+    assert!(response.get("error").is_none(), "{response}");
+    response
+}
+
+#[test]
+fn with_embeddings_off_the_live_list_offers_keyword_alone_and_vector_is_refused() {
+    let env = env();
+    let dir = env.data_dir.as_path();
+    ok(dir, create("heron", "count the herons at dawn"));
+    ok(dir, create("finch", "feed the finches"));
+    let listed = one(dir, ("tools/list", json!({})));
+    assert_eq!(advertised_modes(&listed), vec!["keyword"]);
+
+    let searched = ok(
+        dir,
+        (
+            "hylla_board_search",
+            json!({"query": "herons", "columns": ["backlog"]}),
+        ),
+    );
+    let found = &searched["result"]["structuredContent"];
+    let keys: Vec<&str> = found["cards"]
+        .as_array()
+        .expect("cards")
+        .iter()
+        .filter_map(|c| c["card_id"].as_str())
+        .collect();
+    assert_eq!(keys, vec!["heron"], "{found}");
+    assert_eq!(found["filtered"]["not_matched"], json!(1));
+
+    // Typed a letter at a time: the last word begins "herons".
+    let typing = ok(dir, ("hylla_board_search", json!({"query": "hero"})));
+    let typing = &typing["result"]["structuredContent"];
+    assert_eq!(typing["cards"][0]["card_id"], json!("heron"), "{typing}");
+    let mut terms: Vec<&str> = typing["cards"][0]["reasons"]
+        .as_array()
+        .expect("reasons")
+        .iter()
+        .flat_map(|r| r["terms"].as_array().expect("terms"))
+        .filter_map(Value::as_str)
+        .collect();
+    terms.sort_unstable();
+    terms.dedup();
+    assert_eq!(terms, vec!["heron", "herons"], "{typing}");
+    assert_eq!(typing["matched"], json!(1));
+
+    for args in [
+        json!({"query": "herons", "mode": "vector"}),
+        json!({"mode": "vector"}),
+        json!({"mode": "mixed"}),
+    ] {
+        let vector = one(dir, ("hylla_board_search", args.clone()));
+        let refused = &vector["error"];
+        assert_eq!(
+            refused["data"]["hylla_error"],
+            json!("board-embeddings-off"),
+            "{args}: {refused}"
+        );
+        assert_eq!(refused["data"]["setting"], json!("board.search"));
+    }
+    let read = ok(dir, ("hylla_settings_board_search_get", json!({})));
+    let setting = &read["result"]["structuredContent"]["settings"];
+    assert_eq!(
+        setting["embeddings"],
+        json!(false),
+        "the shipped row is seeded off"
+    );
+}
+
+/// The on path through the real binary: a model declared as settings rows
+/// before the serve starts, the setting turned on through the tool, and a
+/// loopback embeddings endpoint answering. Constant vectors: wiring, not
+/// meaning.
+#[test]
+fn turning_embeddings_on_offers_and_serves_vector_and_mixed() {
+    let env = env();
+    let base = hylla_test_support::fixture_server::spawn_echo_embeddings_server(8);
+    settings_rows::settings_set(
+        &env.data_dir,
+        "models.embed_board",
+        &json!({"model": "boardfix/fixture-embed", "embedding_dim": 8,
+            "max_input_tokens": 8192, "tokenizer": "cl100k_base"})
+        .to_string(),
+    );
+    settings_rows::settings_set(
+        &env.data_dir,
+        "providers.boardfix",
+        &json!({"base_url": format!("{base}/v1"), "auth_mode": "none",
+            "timeout_ms": 5000, "connect_timeout_ms": 2000})
+        .to_string(),
+    );
+    let dir = env.data_dir.as_path();
+    ok(dir, create("heron", "count the herons at dawn"));
+    ok(
+        dir,
+        (
+            "hylla_settings_board_search_set",
+            json!({"embeddings": true, "embedding_model": "embed_board",
+                "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0}),
+        ),
+    );
+    let listed = one(dir, ("tools/list", json!({})));
+    assert_eq!(
+        advertised_modes(&listed),
+        vec!["keyword", "vector", "mixed"]
+    );
+
+    let vector = ok(
+        dir,
+        (
+            "hylla_board_search",
+            json!({"query": "birds", "mode": "vector"}),
+        ),
+    );
+    let vector = &vector["result"]["structuredContent"];
+    assert_eq!(vector["filtered"]["embedded_now"], json!(1), "{vector}");
+    assert_eq!(vector["cards"][0]["card_id"], json!("heron"));
+
+    let mixed = ok(
+        dir,
+        (
+            "hylla_board_search",
+            json!({"query": "herons", "mode": "mixed"}),
+        ),
+    );
+    let mixed = &mixed["result"]["structuredContent"];
+    assert_eq!(mixed["filtered"]["embedded_now"], json!(0), "{mixed}");
+    let vias: Vec<&str> = mixed["cards"][0]["reasons"]
+        .as_array()
+        .expect("reasons")
+        .iter()
+        .filter_map(|r| r["via"].as_str())
+        .collect();
+    assert!(
+        vias.contains(&"keyword") && vias.contains(&"vector"),
+        "{mixed}"
+    );
+}
+
+/// The canonical embedding evidence through the real binary: OpenRouter
+/// `openai/text-embedding-3-small`, declared as settings rows the way an
+/// operator declares it. It spends money, so it runs only when asked:
+///
+/// `OPENROUTER_API_KEY=… cargo nextest run -p hylla-cli --test serve_board_search --run-ignored ignored-only`
+#[test]
+#[ignore = "calls OpenRouter; set OPENROUTER_API_KEY and run ignored"]
+fn real_model_meaning_search_returns_only_cards_above_the_declared_threshold() {
+    let env = env();
+    settings_rows::settings_set(
+        &env.data_dir,
+        "models.embed_board",
+        &json!({"model": "openrouter/openai/text-embedding-3-small", "embedding_dim": 1536,
+            "max_input_tokens": 8191, "tokenizer": "cl100k_base"})
+        .to_string(),
+    );
+    settings_rows::settings_set(
+        &env.data_dir,
+        "providers.openrouter",
+        &json!({"base_url": "https://openrouter.ai/api/v1", "auth_mode": "api_key",
+            "key_env_var": "OPENROUTER_API_KEY", "timeout_ms": 30000, "connect_timeout_ms": 5000})
+        .to_string(),
+    );
+    let dir = env.data_dir.as_path();
+    ok(
+        dir,
+        create(
+            "ship",
+            "Deploy the release: push version 2 to production servers",
+        ),
+    );
+    ok(
+        dir,
+        create("garden", "Water the tomatoes and weed the beds"),
+    );
+    ok(
+        dir,
+        (
+            "hylla_settings_board_search_set",
+            json!({"embeddings": true, "embedding_model": "embed_board",
+                "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0}),
+        ),
+    );
+
+    // Words: the keyword leg, the last word typed as a beginning.
+    let words = ok(dir, ("hylla_board_search", json!({"query": "tomat"})));
+    let words = &words["result"]["structuredContent"];
+    assert_eq!(words["cards"][0]["card_id"], json!("garden"), "{words}");
+    assert_eq!(words["matched"], json!(1), "{words}");
+
+    // Meaning: no word shared with either card, and only the near one is
+    // above the threshold.
+    let meaning = ok(
+        dir,
+        (
+            "hylla_board_search",
+            json!({"query": "ship a new build to customers", "mode": "vector"}),
+        ),
+    );
+    let meaning = &meaning["result"]["structuredContent"];
+    let keys: Vec<&str> = meaning["cards"]
+        .as_array()
+        .expect("cards")
+        .iter()
+        .filter_map(|c| c["card_id"].as_str())
+        .collect();
+    assert_eq!(keys, vec!["ship"], "{meaning}");
+    assert_eq!(
+        meaning["filtered"]["below_threshold"],
+        json!(1),
+        "{meaning}"
+    );
+    assert_eq!(meaning["filtered"]["embedded_now"], json!(2), "{meaning}");
+    let score = meaning["cards"][0]["score"].as_f64().expect("score");
+    assert!(score >= 0.3, "{meaning}");
+}

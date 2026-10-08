@@ -36,16 +36,15 @@ function message(e: unknown): string {
  * learn it is waiting. Absent while nothing waits.
  */
 export function PhoneWaiting({
-  client = tauriPhoneWaitingClient,
   onOpen,
 }: {
-  client?: PhoneWaitingClient;
   onOpen: () => void;
 }): JSX.Element | null {
   const [count, setCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    const client = tauriPhoneWaitingClient;
     let live = true;
     /** An event is newer than the first read, whichever lands last. */
     let heard = false;
@@ -73,7 +72,7 @@ export function PhoneWaiting({
         () => {},
       );
     };
-  }, [client]);
+  }, []);
 
   if (error !== null) {
     return (

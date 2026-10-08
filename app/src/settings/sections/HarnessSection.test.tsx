@@ -1,32 +1,10 @@
 // @vitest-environment jsdom
 
-import type { HarnessProfile, HyllaClient } from "@/lib/hylla";
+import type { HarnessProfile } from "@/lib/hylla";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { act } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-
-// Hoisted so the mock factory (which runs at import time) and the tests share
-// ONE list — a plain `const` would still be in its TDZ when the factory runs.
-const stored = vi.hoisted(() => ({
-  rows: [] as unknown[],
-  upserts: [] as unknown[],
-}));
-
-vi.mock("@/lib/hylla", async (importOriginal) => {
-  const original = await importOriginal<typeof import("@/lib/hylla")>();
-  return {
-    ...original,
-    createHyllaClient: (): HyllaClient =>
-      ({
-        harnessList: vi.fn(async () => stored.rows),
-        harnessUpsert: vi.fn(async (profile: unknown) => {
-          stored.upserts.push(profile);
-        }),
-        harnessDelete: vi.fn(async () => undefined),
-      }) as unknown as HyllaClient,
-  };
-});
-
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   BLANK,
   type HarnessDraft,
@@ -42,8 +20,34 @@ globalThis.ResizeObserver ??= class {
   disconnect(): void {}
 };
 
+/**
+ * The desktop's harness rows. The section and Hylla's own client run for
+ * real; only the desktop answers, through Tauri's own IPC mock, as its
+ * `hylla_harness_*` commands do.
+ */
+const stored = { rows: [] as HarnessProfile[], upserts: [] as unknown[] };
+
+beforeEach(() => {
+  mockWindows("main");
+  mockIPC((cmd, raw) => {
+    const args = (raw ?? {}) as Record<string, unknown>;
+    switch (cmd) {
+      case "hylla_harness_list":
+        return stored.rows;
+      case "hylla_harness_upsert":
+        stored.upserts.push(args.profile);
+        return null;
+      case "hylla_harness_delete":
+        return true;
+      default:
+        throw `the test's desktop has no ${cmd}`;
+    }
+  });
+});
+
 afterEach(() => {
   cleanup();
+  clearMocks();
   stored.rows = [];
   stored.upserts = [];
 });

@@ -2846,6 +2846,7 @@ dependencies = [
  "hylla-workflow",
  "pretty_assertions",
  "reqwest",
+ "ring",
  "rmcp",
  "schemars",
  "serde",
@@ -3054,8 +3055,9 @@ dependencies = [
 name = "hylla-test-support"
 version = "0.0.1"
 dependencies = [
- "async-trait",
  "futures",
+ "h2",
+ "http",
  "hylla-model",
  "hylla-storage",
  "rusqlite",
@@ -3065,6 +3067,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "toml",
 ]
 
@@ -3076,7 +3079,10 @@ dependencies = [
  "camino",
  "futures",
  "hylla-config",
+ "hylla-llm",
  "hylla-model",
+ "hylla-search",
+ "hylla-settings",
  "hylla-storage",
  "hylla-storage-sqlite",
  "libc",

@@ -1,10 +1,12 @@
 import type {
+  BoardMatchReason,
   KanbanBoard,
   KanbanCard,
   KanbanFreeCard,
 } from "@/lib/hylla/types";
 import { describe, expect, it } from "vitest";
 import {
+  askedWords,
   BOARD_SORTS,
   type BoardFilter,
   cardAuthors,
@@ -14,6 +16,7 @@ import {
   isBoardSort,
   isFiltered,
   NO_FILTER,
+  type SearchAnswer,
   viewBoard,
 } from "./boardView";
 
@@ -91,6 +94,21 @@ function board(
 }
 
 const ids = (cards: { id: string }[]) => cards.map((c) => c.id);
+
+function reason(
+  via: BoardMatchReason["via"],
+  field: BoardMatchReason["field"],
+): BoardMatchReason {
+  return { via, field, node: "n", score: 1, terms: [] };
+}
+
+/** A board search answer finding `found`, best first, each in a comment. */
+function found(...found: string[]): SearchAnswer {
+  return {
+    rank: new Map(found.map((id, place) => [id, place])),
+    reasons: new Map(found.map((id) => [id, [reason("keyword", "comment")]])),
+  };
+}
 
 describe("sorts", () => {
   // Id order a < b < c < d; written c, a, d, b; changed last: c, then a.
@@ -180,22 +198,56 @@ describe("filters", () => {
     ...over,
   });
 
-  it("search needs every word, in the title or the text, in any case", () => {
+  it("a card whose own text holds the words shows at once, before any answer", () => {
     const card = free("k", {
       created_seq: 1,
       title: "Release name",
       body: "Fjord or Lagom?",
     });
-    expect(cardMatches(card, f({ text: "  release  " }))).toBe(true);
-    expect(cardMatches(card, f({ text: "LAGOM release" }))).toBe(true);
-    expect(cardMatches(card, f({ text: "release Hylla" }))).toBe(false);
-    expect(cardMatches(card, f({ text: "   " }))).toBe(true);
+    for (const text of ["release", "RELEASE fjord", "lagom", "réléase"])
+      expect(cardMatches(card, f({ text }), null), text).toBe(true);
+    // Every word must be there.
+    expect(cardMatches(card, f({ text: "release absent" }), null)).toBe(false);
+    // An answer that missed it does not take it away.
+    expect(cardMatches(card, f({ text: "release" }), found())).toBe(true);
   });
 
-  it("a step is searched by its key", () => {
+  it("the last word typed is the start of a word; the others, and an ended last word, are whole (DL-560)", () => {
+    const card = free("k", { created_seq: 1, title: "Fix the pelican" });
+    expect(cardMatches(card, f({ text: "pel" }), null)).toBe(true);
+    expect(cardMatches(card, f({ text: "fix pel" }), null)).toBe(true);
+    for (const ended of ["pel ", "pel.", "pel fix", "fi pelican"])
+      expect(cardMatches(card, f({ text: ended }), null), ended).toBe(false);
+  });
+
+  it("the board search adds what it found elsewhere, by id", () => {
+    const card = free("k", { created_seq: 1, title: "Release name" });
+    expect(cardMatches(card, f({ text: "pelican" }), null)).toBe(false);
+    expect(cardMatches(card, f({ text: "pelican" }), found())).toBe(false);
+    expect(cardMatches(card, f({ text: "pelican" }), found("k"))).toBe(true);
+  });
+
+  it("a step is matched by its key and found by its id like a board card", () => {
     const card = step("build-docs", { created_seq: 1 });
-    expect(cardMatches(card, f({ text: "docs" }))).toBe(true);
-    expect(cardMatches(card, f({ text: "release" }))).toBe(false);
+    expect(cardMatches(card, f({ text: "docs" }), null)).toBe(true);
+    expect(cardMatches(card, f({ text: "lint" }), found("build-docs"))).toBe(
+      true,
+    );
+    expect(cardMatches(card, f({ text: "lint" }), found("other"))).toBe(false);
+  });
+
+  it("what the search found still passes every other filter", () => {
+    const card = free("k", { created_seq: 1, column: "done" });
+    const k = found("k");
+    expect(cardMatches(card, f({ text: "x", column: "todo" }), k)).toBe(false);
+    expect(cardMatches(card, f({ text: "x", column: "done" }), k)).toBe(true);
+  });
+
+  it("marks only words: marks alone ask nothing", () => {
+    expect(askedWords("-- ?")).toEqual({ whole: [], prefix: null });
+    expect(cardMatches(free("k", { created_seq: 1 }), f({ text: "--" }))).toBe(
+      true,
+    );
   });
 
   it("waiting on you means a question nobody answered", () => {
@@ -333,8 +385,83 @@ describe("viewBoard", () => {
   });
 
   it("an empty result says zero, not nothing", () => {
-    const v = viewBoard(b, "r1", "newest", { ...NO_FILTER, text: "absent" });
+    const v = viewBoard(
+      b,
+      "r1",
+      "newest",
+      { ...NO_FILTER, text: "absent" },
+      found(),
+    );
     expect([v.shown, v.total]).toEqual([0, 4]);
+  });
+
+  it("best match orders by the board search's rank, and what it did not rank goes last", () => {
+    const words = { ...NO_FILTER, text: "words" };
+    const v = viewBoard(b, null, "best", words, found("old", "new"));
+    expect(ids(v.board.free_cards)).toEqual(["old", "new"]);
+    // "old" holds the words itself and shows, after what was ranked.
+    const local = board([
+      free("old", { created_seq: 1, title: "words" }),
+      free("new", { created_seq: 9 }),
+    ]);
+    const flipped = viewBoard(local, null, "best", words, found("new"));
+    expect(ids(flipped.board.free_cards)).toEqual(["new", "old"]);
+  });
+
+  it("adds to both lists what the board search found", () => {
+    const v = viewBoard(
+      b,
+      "r1",
+      "newest",
+      { ...NO_FILTER, text: "words" },
+      found("old", "s-new"),
+    );
+    expect(ids(v.board.free_cards)).toEqual(["old"]);
+    expect(ids(v.board.cards)).toEqual(["s-new"]);
+    expect([v.shown, v.total]).toEqual([2, 4]);
+  });
+
+  it("marks each card the search added with where it matched, and no card its own text shows", () => {
+    const cards = board([
+      free("title", { created_seq: 1, title: "pelican plan" }),
+      free("comment", { created_seq: 2 }),
+      free("meaning", { created_seq: 3 }),
+      free("answer", { created_seq: 4 }),
+    ]);
+    const answer: SearchAnswer = {
+      rank: new Map([
+        ["title", 0],
+        ["comment", 1],
+        ["meaning", 2],
+        ["answer", 3],
+      ]),
+      reasons: new Map([
+        ["title", [reason("keyword", "title")]],
+        // The card's own title is not why it shows; its comment is.
+        ["comment", [reason("keyword", "title"), reason("keyword", "comment")]],
+        ["meaning", [reason("vector", "body")]],
+        ["answer", [reason("keyword", "answer")]],
+      ]),
+    };
+    const v = viewBoard(
+      cards,
+      null,
+      "best",
+      { ...NO_FILTER, text: "pel" },
+      answer,
+    );
+    expect([...v.marks]).toEqual([
+      ["comment", "comment"],
+      ["meaning", "meaning"],
+      ["answer", "answer"],
+    ]);
+    // No answer, no marks; no words, no marks.
+    expect(
+      viewBoard(cards, null, "best", { ...NO_FILTER, text: "pel" }).marks.size,
+    ).toBe(0);
+    expect(viewBoard(cards, null, "newest", NO_FILTER, answer).marks.size).toBe(
+      0,
+    );
   });
 
   it("leaves the read untouched", () => {

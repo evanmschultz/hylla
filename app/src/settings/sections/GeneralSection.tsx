@@ -66,6 +66,7 @@ import { useEffect, useId, useState } from "react";
 import { SectionHeader } from "../components/SectionHeader";
 import { SettingRow } from "../components/SettingRow";
 import { AttachmentLimitSetting } from "./AttachmentLimitSetting";
+import { BoardSearchSetting } from "./BoardSearchSetting";
 import { NoticesSettings } from "./NoticesSettings";
 import { PhoneTextSizeMaxSetting } from "./PhoneTextSizeMaxSetting";
 import { ReplayRingSetting } from "./ReplayRingSetting";
@@ -497,11 +498,13 @@ export function GeneralSection() {
         {!phone && <ReplayRingSetting />}
       </div>
 
-      {/* The desktop holds the files and checks their size. */}
+      {/* The desktop holds the files and checks their size, and runs every
+          board search, the phone's included. */}
       {!phone && (
         <div className="flex flex-col gap-2">
           <Label>Board</Label>
           <AttachmentLimitSetting />
+          <BoardSearchSetting />
         </div>
       )}
 

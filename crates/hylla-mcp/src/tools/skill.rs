@@ -2622,115 +2622,19 @@ mod tests {
         assert!(control.data.is_none(), "{control:?}");
     }
 
-    /// A store whose node stream REFUSES with a [`StorageError::ReadOnlyView`]
-    /// naming `method`.
+    /// The real store under `storage`, its node read REFUSING with a
+    /// [`StorageError::ReadOnlyView`] naming `method`.
     ///
     /// The refusal has to originate INSIDE the store the production registry
     /// hands its checks, because that is the only way the registry's own
     /// wrapping runs. A hand-built `CheckRunError` proves the wire mapping and
-    /// nothing about the boxing that feeds it.
-    struct RefusingReads(&'static str);
-
-    #[async_trait]
-    impl Storage for RefusingReads {
-        fn nodes(&self, _q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
-            let method = self.0;
-            Box::pin(futures::stream::iter(vec![Err(
-                StorageError::ReadOnlyView { method },
-            )]))
-        }
-
-        fn edges(&self, _q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
-            Box::pin(futures::stream::empty())
-        }
-
-        async fn ensure_schema(&self) -> Result<(), StorageError> {
-            unimplemented!("the refusal is raised on the node read")
-        }
-
-        async fn upsert_artifact(
-            &self,
-            _r: &ArtifactRef,
-            _m: &ArtifactMeta,
-        ) -> Result<(), StorageError> {
-            unimplemented!("the refusal is raised on the node read")
-        }
-
-        async fn get_artifact(&self, _r: &ArtifactRef) -> Result<ArtifactMeta, StorageError> {
-            unimplemented!("the refusal is raised on the node read")
-        }
-
-        async fn delete_artifact(&self, _r: &ArtifactRef) -> Result<(), StorageError> {
-            unimplemented!("the refusal is raised on the node read")
-        }
-
-        async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
-            unimplemented!("the refusal is raised on the node read")
-        }
-
-        async fn apply(&self, _cs: ChangeSet) -> Result<ApplyReport, StorageError> {
-            unimplemented!("the refusal is raised on the node read")
-        }
-
-        async fn apply_cas(
-            &self,
-            _cs: ChangeSet,
-            _expect: CasExpectation,
-        ) -> Result<ApplyReport, StorageError> {
-            unimplemented!("the refusal is raised on the node read")
-        }
-
-        async fn record_snapshot_version(
-            &self,
-            _r: &ArtifactRef,
-            _mapping: &SnapshotVersion,
-        ) -> Result<(), StorageError> {
-            unimplemented!("the refusal is raised on the node read")
-        }
-
-        async fn snapshot_versions(
-            &self,
-            _r: &ArtifactRef,
-        ) -> Result<Vec<SnapshotVersion>, StorageError> {
-            unimplemented!("the refusal is raised on the node read")
-        }
-
-        async fn get_node(&self, _scope: &Scope, _id: &NodeId) -> Result<Node, StorageError> {
-            unimplemented!("the view answers this off its own stream")
-        }
-
-        async fn nodes_page(
-            &self,
-            _q: NodeQuery,
-            _limit: std::num::NonZeroU32,
-            _after: Option<Cursor>,
-        ) -> Result<Page<Node>, StorageError> {
-            unimplemented!("the refusal is raised on the node read")
-        }
-
-        async fn edges_page(
-            &self,
-            _q: EdgeQuery,
-            _limit: std::num::NonZeroU32,
-            _after: Option<Cursor>,
-        ) -> Result<Page<Edge>, StorageError> {
-            unimplemented!("the refusal is raised on the node read")
-        }
-
-        async fn dep_drift(&self, _r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError> {
-            unimplemented!("the refusal is raised on the node read")
-        }
-
-        async fn graph_head(&self, _scope: Option<Scope>) -> Result<GraphHead, StorageError> {
-            unimplemented!("the view answers this off its own streams")
-        }
-
-        async fn search(&self, _q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
-            unimplemented!("the refusal is raised on the node read")
-        }
-
-        fn vector(&self) -> Option<&dyn VectorIndex> {
-            None
+    /// nothing about the boxing that feeds it. The same registry over the
+    /// unfaulted adapter runs in `overlay_site_lines` and
+    /// `tier2_registry_unknown_check_is_typed_unknown_check`.
+    fn refusing_reads(storage: &Arc<dyn Storage>, method: &'static str) -> crate::testing::Faulty {
+        crate::testing::Faulty {
+            nodes: Some(crate::testing::RowFault::Refuse(method)),
+            ..crate::testing::Faulty::over(Arc::clone(storage))
         }
     }
 
@@ -2752,6 +2656,7 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let (storage, a, ..) = band_fixture(&artifact).await;
+        let storage: Arc<dyn Storage> = Arc::new(storage);
         let pin = hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap());
 
         for (check, method) in [
@@ -2771,10 +2676,10 @@ mod tests {
             let mut scopes = hylla_skill::ScopeRegistry::new();
             scopes.register(skill_def.scope_key.clone(), scope.clone());
 
-            let refusing = RefusingReads(method);
+            let refusing = refusing_reads(&storage, method);
             let units = crate::testing::pairing_units();
             let registry = Tier2CheckRegistry(&refusing, pin, Some(&units));
-            let source = StorageSource(&storage);
+            let source = StorageSource(&*storage);
             let err: SkillToolError = hylla_skill::run_skill_with_checks(
                 &source,
                 &scopes,
@@ -2855,7 +2760,9 @@ mod tests {
     async fn the_scope_guard_site_carries_no_recoverable_error_type() {
         use hylla_skill::CheckRegistry;
 
-        let refusing = RefusingReads("apply");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let refusing = refusing_reads(&(Arc::new(storage) as Arc<dyn Storage>), "apply");
         let pin = hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap());
         let units = crate::testing::pairing_units();
         let registry = Tier2CheckRegistry(&refusing, pin, Some(&units));
@@ -2897,115 +2804,24 @@ mod tests {
     /// INPUT — the production `get_node` body is what runs.
     #[tokio::test]
     async fn get_node_refuses_a_duplicate_identity_at_the_pin() {
-        struct DoubledNodes(Node);
-
-        #[async_trait]
-        impl Storage for DoubledNodes {
-            fn nodes(&self, _q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
-                let rows = vec![Ok(self.0.clone()), Ok(self.0.clone())];
-                Box::pin(futures::stream::iter(rows))
-            }
-
-            fn edges(&self, _q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
-                Box::pin(futures::stream::empty())
-            }
-
-            async fn ensure_schema(&self) -> Result<(), StorageError> {
-                unimplemented!("the duplicate guard reads nodes only")
-            }
-
-            async fn upsert_artifact(
-                &self,
-                _r: &ArtifactRef,
-                _m: &ArtifactMeta,
-            ) -> Result<(), StorageError> {
-                unimplemented!("the duplicate guard reads nodes only")
-            }
-
-            async fn get_artifact(&self, _r: &ArtifactRef) -> Result<ArtifactMeta, StorageError> {
-                unimplemented!("the duplicate guard reads nodes only")
-            }
-
-            async fn delete_artifact(&self, _r: &ArtifactRef) -> Result<(), StorageError> {
-                unimplemented!("the duplicate guard reads nodes only")
-            }
-
-            async fn list_artifacts(
-                &self,
-            ) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
-                unimplemented!("the duplicate guard reads nodes only")
-            }
-
-            async fn apply(&self, _cs: ChangeSet) -> Result<ApplyReport, StorageError> {
-                unimplemented!("the duplicate guard reads nodes only")
-            }
-
-            async fn apply_cas(
-                &self,
-                _cs: ChangeSet,
-                _expect: CasExpectation,
-            ) -> Result<ApplyReport, StorageError> {
-                unimplemented!("the duplicate guard reads nodes only")
-            }
-
-            async fn record_snapshot_version(
-                &self,
-                _r: &ArtifactRef,
-                _mapping: &SnapshotVersion,
-            ) -> Result<(), StorageError> {
-                unimplemented!("the duplicate guard reads nodes only")
-            }
-
-            async fn snapshot_versions(
-                &self,
-                _r: &ArtifactRef,
-            ) -> Result<Vec<SnapshotVersion>, StorageError> {
-                unimplemented!("the duplicate guard reads nodes only")
-            }
-
-            async fn get_node(&self, _scope: &Scope, _id: &NodeId) -> Result<Node, StorageError> {
-                unimplemented!("the view answers this off its own stream")
-            }
-
-            async fn nodes_page(
-                &self,
-                _q: NodeQuery,
-                _limit: std::num::NonZeroU32,
-                _after: Option<Cursor>,
-            ) -> Result<Page<Node>, StorageError> {
-                unimplemented!("the duplicate guard reads nodes only")
-            }
-
-            async fn edges_page(
-                &self,
-                _q: EdgeQuery,
-                _limit: std::num::NonZeroU32,
-                _after: Option<Cursor>,
-            ) -> Result<Page<Edge>, StorageError> {
-                unimplemented!("the duplicate guard reads nodes only")
-            }
-
-            async fn dep_drift(&self, _r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError> {
-                unimplemented!("the duplicate guard reads nodes only")
-            }
-
-            async fn graph_head(&self, _scope: Option<Scope>) -> Result<GraphHead, StorageError> {
-                unimplemented!("the view answers this off its own streams")
-            }
-
-            async fn search(&self, _q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
-                unimplemented!("the duplicate guard reads nodes only")
-            }
-
-            fn vector(&self) -> Option<&dyn VectorIndex> {
-                None
-            }
-        }
-
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let target = node_at(&artifact, "twin.rs", 1);
-        let inner = DoubledNodes(target.clone());
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![target.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("the twin's one real row");
+        let inner = crate::testing::Faulty {
+            nodes: Some(crate::testing::RowFault::Double),
+            ..crate::testing::Faulty::over(Arc::new(storage))
+        };
         let pin = hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap());
         let view = CommittedOnlyReads(&inner, pin);
 
@@ -3017,12 +2833,23 @@ mod tests {
             "two rows for one id at one pin identify no node, so first-wins is not an answer"
         );
 
+        // Control: the same read over the same store with nothing injected
+        // resolves the twin's one row, so the duplicate, not the row, is what
+        // the view refuses.
+        let clean = CommittedOnlyReads(&*inner.inner, pin);
+        assert_eq!(
+            clean
+                .get_node(&scope, &target.core.id)
+                .await
+                .expect("one row at the pin resolves")
+                .core
+                .id,
+            target.core.id
+        );
+
         // Control on the injector: an id the doubled stream does NOT carry reads
         // as the trait's documented MISS, so the refusal above is the duplicate
-        // and not a stream the view fails to read at all. It does not show that
-        // a single row RESOLVES — the `PagingCheck` point read in
-        // `committed_only_reads_pins_the_page_and_point_reads_a_check_can_take`
-        // does that, against the real adapter.
+        // and not a stream the view fails to read at all.
         let single = CommittedOnlyReads(&inner, pin);
         assert!(
             matches!(

@@ -27,8 +27,9 @@ const CLIENT_NAME: &str = "orchestrator-policy-test";
 
 /// Every tool the orchestrator ceiling keeps. The corpus reads carry the full authority
 /// triple; the board tools and skill list touch no corpus.
-const KEPT: [&str; 18] = [
+const KEPT: [&str; 19] = [
     "hylla_board_get",
+    "hylla_board_search",
     "hylla_card_ack",
     "hylla_card_archive",
     "hylla_card_attach",
@@ -47,8 +48,9 @@ const KEPT: [&str; 18] = [
     "hylla_skill_list",
     "hylla_skill_run",
 ];
-const UNPINNED: [&str; 8] = [
+const UNPINNED: [&str; 9] = [
     "hylla_board_get",
+    "hylla_board_search",
     "hylla_card_ack",
     "hylla_card_archive",
     "hylla_card_attach",
@@ -58,8 +60,9 @@ const UNPINNED: [&str; 8] = [
     "hylla_skill_list",
 ];
 /// The kept tools only an unbound serve answers.
-const ORCHESTRATOR_ONLY: [&str; 6] = [
+const ORCHESTRATOR_ONLY: [&str; 7] = [
     "hylla_board_get",
+    "hylla_board_search",
     "hylla_card_archive",
     "hylla_card_attach",
     "hylla_card_delete",

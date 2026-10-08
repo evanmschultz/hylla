@@ -122,6 +122,17 @@ enum Input {
         y: f64,
         device_pixel_ratio: f64,
     },
+    /// Files dragged to a point given in the page's CSS pixels and held there,
+    /// not dropped: entered and updated as `DropFiles` is, so what the page
+    /// shows while a drag is over it can be seen. `EndDrag` ends it.
+    HoverFiles {
+        paths: Vec<String>,
+        x: f64,
+        y: f64,
+        device_pixel_ratio: f64,
+    },
+    /// The drag `HoverFiles` left leaves the web view without a drop.
+    EndDrag,
     /// Plain text dropped at a point given in the page's CSS pixels: a drag
     /// that carries no file path, handed over as `DropFiles` hands its paths.
     DropText {
@@ -429,7 +440,8 @@ unsafe fn view_classes(view: *mut AnyObject, depth: usize, out: &mut Vec<String>
     }
 }
 
-/// Drops `payload` on the window's web view at (`x`, `y`) in CSS pixels.
+/// Drags `payload` over the window's web view to (`x`, `y`) in CSS pixels,
+/// then drops it there when `perform`, else leaves it hovering.
 ///
 /// # Safety
 /// Main thread only; `window` is a live NSWindow.
@@ -440,6 +452,7 @@ unsafe fn drop_on_webview(
     x: f64,
     y: f64,
     device_pixel_ratio: f64,
+    perform: bool,
 ) -> serde_json::Value {
     let content: *mut AnyObject = msg_send![window, contentView];
     let webview = find_view(content, class(c"WKWebView"));
@@ -484,6 +497,10 @@ unsafe fn drop_on_webview(
     let info: Retained<DragInfo> = msg_send![super(info), init];
     let entered: usize = msg_send![webview, draggingEntered: &*info];
     let updated: usize = msg_send![webview, draggingUpdated: &*info];
+    if !perform {
+        let _: () = msg_send![&*pasteboard, releaseGlobally];
+        return serde_json::json!({ "entered": entered, "updated": updated });
+    }
     // AppKit asks before it performs; a refusal here ends a person's drop.
     let prepared: Bool = msg_send![webview, prepareForDragOperation: &*info];
     let performed: Bool = msg_send![webview, performDragOperation: &*info];
@@ -494,6 +511,29 @@ unsafe fn drop_on_webview(
         "prepared": prepared.as_bool(),
         "performed": performed.as_bool(),
     })
+}
+
+/// The drag a [`Input::HoverFiles`] left over the web view leaves it, as a
+/// person's does when they let go elsewhere or press Escape.
+///
+/// # Safety
+/// Main thread only; `window` is a live NSWindow.
+unsafe fn leave_webview(mtm: MainThreadMarker, window: *mut AnyObject) -> serde_json::Value {
+    let content: *mut AnyObject = msg_send![window, contentView];
+    let webview = find_view(content, class(c"WKWebView"));
+    if webview.is_null() {
+        return serde_json::json!({ "error": "no WKWebView in the window" });
+    }
+    let pasteboard: Retained<AnyObject> =
+        msg_send![class(c"NSPasteboard"), pasteboardWithUniqueName];
+    let info = DragInfo::alloc(mtm).set_ivars(DragIvars {
+        pasteboard: pasteboard.clone(),
+        location: Point { x: 0.0, y: 0.0 },
+    });
+    let info: Retained<DragInfo> = msg_send![super(info), init];
+    let _: () = msg_send![webview, draggingExited: &*info];
+    let _: () = msg_send![&*pasteboard, releaseGlobally];
+    serde_json::json!({ "left": true })
 }
 
 struct MenuWatchIvars {
@@ -903,7 +943,33 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                     *x,
                     *y,
                     *device_pixel_ratio,
+                    true,
                 );
+            }
+            Input::HoverFiles {
+                paths,
+                x,
+                y,
+                device_pixel_ratio,
+            } => {
+                let Some(mtm) = MainThreadMarker::new() else {
+                    return serde_json::json!({ "error": "not on the main thread" });
+                };
+                return drop_on_webview(
+                    mtm,
+                    window,
+                    Payload::Paths(paths),
+                    *x,
+                    *y,
+                    *device_pixel_ratio,
+                    false,
+                );
+            }
+            Input::EndDrag => {
+                let Some(mtm) = MainThreadMarker::new() else {
+                    return serde_json::json!({ "error": "not on the main thread" });
+                };
+                return leave_webview(mtm, window);
             }
             Input::DropText {
                 text,
@@ -921,6 +987,7 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                     *x,
                     *y,
                     *device_pixel_ratio,
+                    true,
                 );
             }
             Input::PutText { text } => {

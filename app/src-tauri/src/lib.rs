@@ -3,6 +3,7 @@ pub mod attachments;
 pub mod cli_install;
 pub mod desktop_settings;
 pub mod file_drop;
+pub mod focus;
 pub mod hylla;
 pub mod instance;
 pub mod modules;
@@ -12,6 +13,8 @@ pub mod phone_link;
 pub mod refusal;
 pub mod settings_cmds;
 pub mod settings_groups;
+#[cfg(unix)]
+mod terminal_env;
 pub mod trust;
 #[cfg(all(feature = "wdio", target_os = "macos"))]
 mod wdio_native;
@@ -117,9 +120,12 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     };
 
     if let Some(window) = app.get_webview_window("settings") {
-        let _ = window.set_always_on_top(true);
-        let _ = window.show();
-        let _ = window.set_focus();
+        if let Err(e) = focus::float_over_main(&window) {
+            log::error!("settings: the open window's level could not be set: {e}");
+        }
+        if let Err(e) = focus::bring_forward(&window) {
+            log::error!("settings: the open window could not be brought forward: {e}");
+        }
         if let Some(t) = tab.as_deref().filter(|s| !s.is_empty()) {
             // emit() serializes via JSON — no string-escape footgun, unlike
             // eval() with format!(). Frontend listens via Tauri event API.
@@ -133,10 +139,7 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
         .inner_size(900.0, 700.0)
         .min_inner_size(820.0, 620.0)
         .resizable(true)
-        .visible(false)
-        // Keep settings above the main app window so it doesn't get hidden
-        // when the user clicks back into the editor or terminal (#33).
-        .always_on_top(true);
+        .visible(false);
 
     // Tie lifecycle to the main window so settings minimizes/closes with it.
     // macOS: skip parent() — child + always_on_top leaves the settings webview
@@ -159,6 +162,9 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     let builder = builder.decorations(false).transparent(true);
 
     let window = builder.build().map_err(|e| e.to_string())?;
+    // Kept above the main app window so it is not hidden when the user
+    // clicks back into the editor or terminal (#33). Set before it is shown.
+    focus::float_over_main(&window).map_err(|e| e.to_string())?;
 
     // Some Linux compositors (GNOME/Mutter with CSD-by-default) ignore the
     // builder-time decorations flag — re-assert it after realize.
@@ -682,7 +688,35 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         let next_expiry = server
             .prune_expired(std::time::SystemTime::now())
             .map_err(|e| HostError::Link(Box::new(e)))?;
+        self.forget_unpaired_push_tokens(server).await;
         Ok(Some(Serving { next_expiry }))
+    }
+
+    /// Forgets the Apple push token of every phone no longer enrolled, so an
+    /// unpaired phone is pushed nothing more. Runs on every reconcile: a
+    /// revoke, a rotation and each expiry prune reconcile at once; a phone
+    /// revoked for failed authentication is caught at the next one. Not a
+    /// refusal: a token left behind is retried then, and the failure logged.
+    async fn forget_unpaired_push_tokens(&self, server: &remote::RemoteServer) {
+        let Some(declared) = &self.settings else {
+            return;
+        };
+        let devices = match declared.db.apns_devices().await {
+            Ok(devices) => devices,
+            Err(e) => {
+                log::error!("remote terminal: the phones' push tokens could not be read: {e}");
+                return;
+            }
+        };
+        let paired = server.enrolled_device_ids();
+        for device in devices.iter().filter(|d| !paired.contains(&d.device_id)) {
+            if let Err(e) = declared.db.apns_device_remove(&device.device_id).await {
+                log::error!(
+                    "remote terminal: the push token of unpaired phone {} was not forgotten: {e}",
+                    device.device_id
+                );
+            }
+        }
     }
 
     fn record<T>(&self, outcome: &Result<T, HostError>) {
@@ -1350,7 +1384,8 @@ fn app_context() -> tauri::Context<tauri::Wry> {
 fn show_windowless(text: String) -> ! {
     let mut context = app_context();
     context.config_mut().app.windows.clear();
-    let built = tauri::Builder::default()
+    let identifier = context.config().identifier.clone();
+    let built = focus::at_launch(tauri::Builder::default(), &identifier)
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -1496,6 +1531,7 @@ pub fn run() {
         Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
     };
     let remote_settings = hylla_state.settings().clone();
+    let notify_settings = remote_settings.clone();
     let kept_edits = hylla_state.kept_edits().to_vec();
     let data_dirs = match hylla_config::resolve_data_dirs(&locating_cascade(), None) {
         Ok(dirs) => dirs,
@@ -1519,7 +1555,9 @@ pub fn run() {
         log::error!("hylla: the data directory was claimed twice; the first claim is kept");
     }
 
-    let builder = tauri::Builder::default();
+    let context = app_context();
+    let identifier = context.config().identifier.clone();
+    let builder = focus::at_launch(tauri::Builder::default(), &identifier);
     // Serves W3C WebDriver over HTTP against the real WKWebView, which is the
     // only way a test reaches this app's real `invoke()` path on macOS. Behind
     // an off-by-default feature so it cannot reach a shipped binary.
@@ -1564,6 +1602,7 @@ pub fn run() {
             file_drop::macos::install(_app.handle(), drops);
             // Here, not in the seed: the seed runs before the log plugin exists.
             log_kept_edits(&kept_edits);
+            tauri::async_runtime::spawn(notices::warn_if_ntfy_declared(notify_settings));
             // Not a refusal: the hooks live in the agents' own config files, and
             // one that stays unconverted shows as off in the notifications panel,
             // where enabling it again rewrites it.
@@ -1646,7 +1685,7 @@ pub fn run() {
         .manage(hylla_state)
         .manage(desktop)
         .invoke_handler(hylla_invoke_handler())
-        .build(app_context())
+        .build(context)
         // Plugin initialisation reads per-user state files; its failure is the
         // operator's to fix, so it gets the same refusal as ours.
         .unwrap_or_else(|e| {
@@ -1796,6 +1835,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         desktop_platform,
         desktop_name,
         open_settings_window,
+        focus::focus_this_window,
+        focus::call_attention_to_window,
         remote_pairing_show,
         remote_device_revoke,
         remote_link_rotate,
@@ -1864,6 +1905,9 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_kanban_board,
         settings_cmds::hylla_kanban_board_mark,
         settings_cmds::hylla_kanban_card,
+        settings_cmds::hylla_board_search,
+        settings_cmds::hylla_board_search_settings_get,
+        settings_cmds::hylla_board_search_settings_set,
         attachments::hylla_attachment_read,
         attachments::hylla_attachment_trust,
         attachments::hylla_attachment_trust_set,
@@ -2954,6 +2998,50 @@ mod phone_link_host_tests {
         }
         tokio::time::sleep(held).await;
         conn.execute_batch("COMMIT").expect("release");
+    }
+
+    /// The ids of the phones holding an Apple push token.
+    async fn push_registered(db: &SettingsDb) -> Vec<String> {
+        db.apns_devices()
+            .await
+            .expect("the tokens read")
+            .into_iter()
+            .map(|d| d.device_id)
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unpairing_a_phone_forgets_its_push_token_and_keeps_the_paired_ones() {
+        use hylla_settings::ApnsEnvironment;
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let (host, db) = host(dir.path(), Some(&link(true, free_port(), 3600))).await;
+        let _a = paired_phone(&host).await;
+        let _b = paired_phone(&host).await;
+        let Ok(PairingView::On { devices, .. }) = host.view().await else {
+            panic!("the link is not on");
+        };
+        let mut ids: Vec<String> = devices.iter().map(|d| d.id.clone()).collect();
+        ids.sort();
+        for (id, hex) in ids.iter().zip(["a", "b"]) {
+            db.apns_device_set(id, &hex.repeat(64), ApnsEnvironment::Sandbox)
+                .await
+                .expect("a token");
+        }
+        db.apns_device_set("never-paired", &"c".repeat(64), ApnsEnvironment::Production)
+            .await
+            .expect("a stray token");
+
+        host.view().await.expect("a reconcile");
+        let after_view = push_registered(&db).await;
+        host.revoke_device(&ids[0]).await.expect("a revoke");
+        let after_revoke = push_registered(&db).await;
+        host.rotate().await.expect("a rotation");
+        let after_rotate = push_registered(&db).await;
+
+        assert_eq!(
+            (ids.len(), after_view, after_revoke, after_rotate),
+            (2, ids.clone(), vec![ids[1].clone()], Vec::<String>::new())
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
