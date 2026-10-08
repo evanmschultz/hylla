@@ -18383,3 +18383,20 @@ without a labelled recommendation and its reason; a surface carries chrome nobod
 Broken if: plain `hylla ingest repo` refuses; an installed language server waits for a click; the
 audit file grows without a running clean-up; a fresh install starts the phone listener or writes
 Claude hooks without asking.
+
+## DL-573 · FOUR SMALL CALLS: COVER BAR ROOM, NO FILE-COUNT CAP, PINNED TOOLS LEFT OUT, CASCADE GONE (dev-ruled 2026-10-07, card a988af68)
+
+1. **The phone's cover bar never hides history rows**: room is added so the oldest rows show.
+2. **File search has no 50,000-item cap.** Given Hylla's level design (projects, spaces, boards
+   and their levels), a file count is not where a limit belongs; node counts are. Any limit that
+   exists is a setting, shown plainly where the search is, never a silent cap.
+3. **Rust tools the repo pins (nextest, llvm-cov, deny) are left out of the developer's daily
+   tool update**, so one version source holds. This is machine setup and lives outside the repo
+   (DL-569).
+4. **Every cascade remnant goes now**: the `CASCADE_*` settings, the `cas-` names and the
+   product's `Cascade` type are renamed, so the word is gone from the code.
+5. **The tutorial is obvious**: someone new to Hylla, or not a coder, can follow it, and a Claude
+   Code agent can walk them through all of it. Recorded on the prerelease card.
+
+Broken if: a history row hides under the phone's cover bar; file search stops at a fixed count;
+a daily tool update moves a pinned tool; `cascade` or `cas-` appears in tracked code.
