@@ -1331,7 +1331,11 @@ mod tests {
             panic!("the row turned notify on");
         };
         assert_eq!(
-            sink.url.provenance,
+            sink.ntfy
+                .as_ref()
+                .expect("the row declared ntfy")
+                .url
+                .provenance,
             Provenance::Settings("notify".to_owned())
         );
         assert_eq!(sink.timeout_ms.value.get(), 7, "env must outrank the row");

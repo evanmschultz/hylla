@@ -276,6 +276,16 @@ impl RemoteServer {
         self.shared.revoke(device_id)
     }
 
+    /// The id of every phone enrolled right now.
+    pub fn enrolled_device_ids(&self) -> Vec<String> {
+        self.shared
+            .store()
+            .devices()
+            .iter()
+            .map(|d| d.id.clone())
+            .collect()
+    }
+
     /// Drops what has expired, ending the connections of any device that did.
     /// Returns the earliest expiry still ahead, when the next prune is due.
     pub fn prune_expired(&self, now: SystemTime) -> Result<Option<SystemTime>, LinkStoreError> {

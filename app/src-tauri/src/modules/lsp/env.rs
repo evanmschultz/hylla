@@ -115,7 +115,18 @@ pub(crate) fn capture_stdout(
 /// `env -0` output as a map; `None` when it holds no variable.
 #[cfg(unix)]
 pub(crate) fn parse_env0(bytes: &[u8]) -> Option<HashMap<String, String>> {
-    let env: HashMap<String, String> = bytes
+    let env = env0_pairs(bytes);
+    if env.is_empty() {
+        return None;
+    }
+    Some(env)
+}
+
+/// `NAME=value` records separated by NULs, as `env -0` prints them, as a map. Empty when there
+/// are none: a filtered print may rightly hold no variable.
+#[cfg(unix)]
+pub(crate) fn env0_pairs(bytes: &[u8]) -> HashMap<String, String> {
+    bytes
         .split(|&b| b == 0)
         .filter(|chunk| !chunk.is_empty())
         .filter_map(|chunk| {
@@ -126,11 +137,7 @@ pub(crate) fn parse_env0(bytes: &[u8]) -> Option<HashMap<String, String>> {
             }
             Some((k.to_string(), v.to_string()))
         })
-        .collect();
-    if env.is_empty() {
-        return None;
-    }
-    Some(env)
+        .collect()
 }
 
 #[cfg(all(test, unix))]

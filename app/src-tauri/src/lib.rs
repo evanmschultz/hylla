@@ -12,6 +12,8 @@ pub mod phone_link;
 pub mod refusal;
 pub mod settings_cmds;
 pub mod settings_groups;
+#[cfg(unix)]
+mod terminal_env;
 pub mod trust;
 #[cfg(all(feature = "wdio", target_os = "macos"))]
 mod wdio_native;
@@ -682,7 +684,35 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         let next_expiry = server
             .prune_expired(std::time::SystemTime::now())
             .map_err(|e| HostError::Link(Box::new(e)))?;
+        self.forget_unpaired_push_tokens(server).await;
         Ok(Some(Serving { next_expiry }))
+    }
+
+    /// Forgets the Apple push token of every phone no longer enrolled, so an
+    /// unpaired phone is pushed nothing more. Runs on every reconcile: a
+    /// revoke, a rotation and each expiry prune reconcile at once; a phone
+    /// revoked for failed authentication is caught at the next one. Not a
+    /// refusal: a token left behind is retried then, and the failure logged.
+    async fn forget_unpaired_push_tokens(&self, server: &remote::RemoteServer) {
+        let Some(declared) = &self.settings else {
+            return;
+        };
+        let devices = match declared.db.apns_devices().await {
+            Ok(devices) => devices,
+            Err(e) => {
+                log::error!("remote terminal: the phones' push tokens could not be read: {e}");
+                return;
+            }
+        };
+        let paired = server.enrolled_device_ids();
+        for device in devices.iter().filter(|d| !paired.contains(&d.device_id)) {
+            if let Err(e) = declared.db.apns_device_remove(&device.device_id).await {
+                log::error!(
+                    "remote terminal: the push token of unpaired phone {} was not forgotten: {e}",
+                    device.device_id
+                );
+            }
+        }
     }
 
     fn record<T>(&self, outcome: &Result<T, HostError>) {
@@ -1496,6 +1526,7 @@ pub fn run() {
         Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
     };
     let remote_settings = hylla_state.settings().clone();
+    let notify_settings = remote_settings.clone();
     let kept_edits = hylla_state.kept_edits().to_vec();
     let data_dirs = match hylla_config::resolve_data_dirs(&locating_cascade(), None) {
         Ok(dirs) => dirs,
@@ -1564,6 +1595,7 @@ pub fn run() {
             file_drop::macos::install(_app.handle(), drops);
             // Here, not in the seed: the seed runs before the log plugin exists.
             log_kept_edits(&kept_edits);
+            tauri::async_runtime::spawn(notices::warn_if_ntfy_declared(notify_settings));
             // Not a refusal: the hooks live in the agents' own config files, and
             // one that stays unconverted shows as off in the notifications panel,
             // where enabling it again rewrites it.
@@ -2954,6 +2986,50 @@ mod phone_link_host_tests {
         }
         tokio::time::sleep(held).await;
         conn.execute_batch("COMMIT").expect("release");
+    }
+
+    /// The ids of the phones holding an Apple push token.
+    async fn push_registered(db: &SettingsDb) -> Vec<String> {
+        db.apns_devices()
+            .await
+            .expect("the tokens read")
+            .into_iter()
+            .map(|d| d.device_id)
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unpairing_a_phone_forgets_its_push_token_and_keeps_the_paired_ones() {
+        use hylla_settings::ApnsEnvironment;
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let (host, db) = host(dir.path(), Some(&link(true, free_port(), 3600))).await;
+        let _a = paired_phone(&host).await;
+        let _b = paired_phone(&host).await;
+        let Ok(PairingView::On { devices, .. }) = host.view().await else {
+            panic!("the link is not on");
+        };
+        let mut ids: Vec<String> = devices.iter().map(|d| d.id.clone()).collect();
+        ids.sort();
+        for (id, hex) in ids.iter().zip(["a", "b"]) {
+            db.apns_device_set(id, &hex.repeat(64), ApnsEnvironment::Sandbox)
+                .await
+                .expect("a token");
+        }
+        db.apns_device_set("never-paired", &"c".repeat(64), ApnsEnvironment::Production)
+            .await
+            .expect("a stray token");
+
+        host.view().await.expect("a reconcile");
+        let after_view = push_registered(&db).await;
+        host.revoke_device(&ids[0]).await.expect("a revoke");
+        let after_revoke = push_registered(&db).await;
+        host.rotate().await.expect("a rotation");
+        let after_rotate = push_registered(&db).await;
+
+        assert_eq!(
+            (ids.len(), after_view, after_revoke, after_rotate),
+            (2, ids.clone(), vec![ids[1].clone()], Vec::<String>::new())
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

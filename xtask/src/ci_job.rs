@@ -190,8 +190,11 @@ pub const TAURI_UNAFFECTED: &[Unaffected] = &[
     Unaffected::UnderWithExt("docs/", ".md"),
     // Measured evidence and captured transcripts, written after the fact.
     Unaffected::Under("docs/evidence/"),
-    // Dev tooling, hooks and settings: nothing a Tauri build or test runs.
-    Unaffected::Under(".claude/"),
+    // Hooks, skills and settings: nothing a Tauri build or test runs. `.claude/tools/` stays
+    // selected: the background launcher runs `focus.py` to park test windows.
+    Unaffected::Under(".claude/hooks/"),
+    Unaffected::Under(".claude/skills/"),
+    Unaffected::File(".claude/settings.json"),
     // The code-graph index, regenerated from the tree.
     Unaffected::Under("graphify-out/"),
     // Governance prose.
@@ -349,7 +352,23 @@ pub const JOBS: &[Job] = &[
         hosted: Hosted::EntryPoint,
         per_push: true,
         filter: Filter::SkipOnlyIf(TAURI_UNAFFECTED),
-        tools: &[CLIPPY, NEXTEST],
+        // Node and app's vitest: `app/src-tauri/src/modules/remote/link_contract.rs` runs the
+        // phone's TypeScript link client against the real desktop it serves, and no other job
+        // has both.
+        tools: &[
+            CLIPPY,
+            NEXTEST,
+            Tool {
+                what: "node",
+                probe: Probe::OnPath(&["node"]),
+                hint: "install the Node version app/package.json's engines declare",
+            },
+            Tool {
+                what: "app/node_modules/.bin/vitest",
+                probe: Probe::File("app/node_modules/.bin/vitest"),
+                hint: "cd app && pnpm install --frozen-lockfile",
+            },
+        ],
     },
     Job {
         name: "coverage",
@@ -1918,6 +1937,7 @@ mod tests {
             "xtask/src/ci_job.rs",
             ".github/workflows/ci.yml",
             ".github/actions/language-servers/action.yml",
+            ".claude/tools/focus.py",
         ] {
             assert!(tauri(&[f]), "{f}");
         }
@@ -1928,7 +1948,8 @@ mod tests {
         let unaffected = [
             "docs/HANDOFF.md",
             "docs/evidence/run.json",
-            ".claude/tools/reap.py",
+            ".claude/hooks/subagent_gate.py",
+            ".claude/settings.json",
             "graphify-out/graph.json",
             "HYLLA.md",
             ".github/workflows/coverage.yml",

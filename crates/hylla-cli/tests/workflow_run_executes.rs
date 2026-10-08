@@ -203,14 +203,13 @@ fn declared() -> WorkflowDefinition {
     definition_of(vec![step("only", ROUTED_AGENT, NODE_TYPE_ONE)])
 }
 
-/// Declares the routed kind over a recording stub harness and a stub upstream,
+/// Declares the routed kind over a recording stub harness and the real `hylla serve`,
 /// yielding the directory the harness records its prompts into.
 async fn declare_stub_route(sandbox: &Sandbox, settings: &SettingsDb) -> PathBuf {
     let record_dir = sandbox.dir.path().join("records");
     std::fs::create_dir_all(&record_dir).expect("create the record dir");
     let harness = stub_harness(sandbox.dir.path(), &record_dir);
-    let upstream = stub_upstream(sandbox.dir.path());
-    declare_route(settings, &harness, &upstream).await;
+    declare_route(settings, &harness, &real_upstream()).await;
     record_dir
 }
 
@@ -271,101 +270,68 @@ fn credential_harness(dir: &Path, record_dir: &Path, var: &str) -> PathBuf {
     path
 }
 
-/// A stub MCP upstream answering `initialize` and `tools/list` with the sealed
-/// enrichment ceiling's five tools, each carrying the full authority triple, so the
-/// run's live probe yields real pin definitions.
-fn stub_upstream(dir: &Path) -> PathBuf {
-    stub_upstream_with(dir, "stub-upstream.sh", "")
+/// The real `hylla serve`: the binary under test, as a route's upstream program.
+fn real_upstream() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_hylla"))
 }
 
-/// A stub MCP upstream that never answers: it reads every request and replies to
-/// none, so only the caller's probe ceiling ends the exchange.
+/// An upstream that never answers: it reads every request and replies to none, so only the
+/// caller's probe ceiling ends the exchange. A real server cannot be made to hang, so this is the
+/// one case a declared upstream is not `hylla serve`.
 fn silent_upstream(dir: &Path) -> PathBuf {
     let path = dir.join("silent-upstream.sh");
     write_script(&path, "while IFS= read -r line; do :; done\n");
     path
 }
 
-/// As [`stub_upstream`], running `prelude` once at start — before it answers
-/// anything — so a test can record that the probe spawned it, and under which
-/// environment.
-fn stub_upstream_with(dir: &Path, name: &str, prelude: &str) -> PathBuf {
-    stub_upstream_script(dir, name, prelude, None)
-}
-
-/// As [`stub_upstream`], also answering every `tools/call` and appending each call line, as
-/// received, to `calls_log` — so a test sees exactly what the gate forwarded.
-fn call_recording_upstream(dir: &Path, calls_log: &Path) -> PathBuf {
-    stub_upstream_script(dir, "call-recording-upstream.sh", "", Some(calls_log))
-}
-
-/// Every answer echoes the request's own id: the gate and the agent each number their requests.
-fn stub_upstream_script(
-    dir: &Path,
-    name: &str,
-    prelude: &str,
-    calls_log: Option<&Path>,
-) -> PathBuf {
-    let initialize = serde_json::json!({
-        "protocolVersion": "2025-11-25",
-        "capabilities": {"tools": {}},
-        "serverInfo": {"name": "stub-upstream", "version": "0.0.0"}
-    });
-    let tools: Vec<serde_json::Value> = [
-        "hylla_enrichment_context",
-        "hylla_submit_summary",
-        "hylla_enrichment_ready",
-        "hylla_search",
-        "hylla_node_full",
-    ]
-    .into_iter()
-    .map(|name| {
-        serde_json::json!({
-            "name": name,
-            "description": "stub upstream tool",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "artifact_id": {"type": "string"},
-                    "branch": {"type": "string"},
-                    "version_pin": {"type": "string"}
-                },
-                "required": ["artifact_id", "branch", "version_pin"]
-            }
-        })
-    })
-    .collect();
-    let listing = serde_json::json!({"tools": tools});
-    let answered = serde_json::json!({"content": [{"type": "text", "text": "stub answer"}]});
-    let call_arm = match calls_log {
-        Some(log) => format!(
-            "*'\"method\":\"tools/call\"'*) printf '%s\\n' \"$line\" >> \"{}\"; \
-             reply '{answered}' ;;\n",
-            log.display()
-        ),
-        None => String::new(),
-    };
+/// The real `hylla serve` behind a wrapper that runs `prelude` once at start, so a test can
+/// record that the probe started it, and under which environment and working dir. The wrapper
+/// hands serve its declared arguments untouched.
+fn real_upstream_with(dir: &Path, name: &str, prelude: &str) -> PathBuf {
     let path = dir.join(name);
     write_script(
         &path,
+        &format!("{prelude}exec \"{}\" \"$@\"\n", env!("CARGO_BIN_EXE_hylla")),
+    );
+    path
+}
+
+/// The real `hylla serve`, with every line it is sent appended to `calls_log` on its way in,
+/// so a test sees exactly what the gate forwarded.
+fn call_recording_upstream(dir: &Path, calls_log: &Path) -> PathBuf {
+    let path = dir.join("call-recording-upstream.sh");
+    write_script(
+        &path,
         &format!(
-            "{prelude}\
-             reply() {{ rest=${{line#*\\\"id\\\":}}; id=${{rest%%,*}}; id=${{id%%\\}}*}}; \
-             printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":%s}}\\n' \"$id\" \"$1\"; }}\n\
-             while IFS= read -r line; do\n\
-             case \"$line\" in\n\
-             *'\"method\":\"initialize\"'*) reply '{initialize}' ;;\n\
-             *'\"method\":\"tools/list\"'*) reply '{listing}' ;;\n\
-             {call_arm}\
-             esac\n\
-             done\n"
+            "/usr/bin/tee -a \"{}\" | \"{}\" \"$@\"\n",
+            calls_log.display(),
+            env!("CARGO_BIN_EXE_hylla")
         ),
     );
     path
 }
 
+/// The embedding route `hylla serve` refuses to start without, unless the test declared its own.
+/// Nothing here dials it.
+async fn declare_embedding_unless_declared(settings: &SettingsDb) {
+    for (key, row) in hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1") {
+        let declared = settings
+            .setting_get(key)
+            .await
+            .expect("read the embedding route");
+        if declared.is_some() {
+            continue;
+        }
+        let row: serde_json::Value = serde_json::from_str(&row).expect("fixture row json");
+        settings
+            .setting_set(key, &row)
+            .await
+            .expect("declare the embedding route");
+    }
+}
+
 /// Declares the harness profile and route the executing arm spawns through, under the shipped
-/// `enrichment` ceiling.
+/// `enrichment` ceiling, its upstream `upstream` run as `serve`.
 async fn declare_route(settings: &SettingsDb, harness: &Path, upstream: &Path) {
     declare_route_with(settings, harness, upstream, &[]).await;
 }
@@ -377,6 +343,7 @@ async fn declare_route_with(
     upstream: &Path,
     upstream_env_names: &[&str],
 ) {
+    declare_embedding_unless_declared(settings).await;
     // The route's deny set is the SHIPPED default so this fixture cannot drift from the policy
     // the product actually stamps, with `argv_allow` pointed at the stub this probe runs instead
     // of a real `claude`.
@@ -430,7 +397,7 @@ async fn declare_route_with(
             model: "declared-run-executes-model".to_owned(),
             base_policy_ref: "enrichment".to_owned(),
             upstream_command: upstream.to_str().expect("utf8 tempdir").to_owned(),
-            upstream_args: Vec::new(),
+            upstream_args: vec!["serve".to_owned()],
             upstream_env_names: upstream_env_names
                 .iter()
                 .map(|name| (*name).to_owned())
@@ -600,7 +567,7 @@ async fn a_declared_route_spawns_the_stub_harness_once_per_step_with_that_steps_
     let record_dir = sandbox.dir.path().join("records");
     std::fs::create_dir_all(&record_dir).expect("create the record dir");
     let harness = stub_harness(sandbox.dir.path(), &record_dir);
-    let upstream = stub_upstream(sandbox.dir.path());
+    let upstream = real_upstream();
 
     let settings = sandbox.settings().await;
     definition_of(vec![
@@ -663,7 +630,7 @@ async fn a_declared_credential_variable_that_is_unset_refuses_naming_it() {
     let record_dir = sandbox.dir.path().join("records");
     std::fs::create_dir_all(&record_dir).expect("create the record dir");
     let harness = stub_harness(sandbox.dir.path(), &record_dir);
-    let upstream = stub_upstream(sandbox.dir.path());
+    let upstream = real_upstream();
 
     let settings = sandbox.settings().await;
     definition_of(vec![step(STEP_ONE, ROUTED_AGENT, NODE_TYPE_ONE)])
@@ -726,7 +693,7 @@ async fn a_step_whose_prompt_key_is_undeclared_refuses_naming_step_and_key() {
     std::fs::create_dir_all(&record_dir).expect("create the record dir");
     let harness = stub_harness(sandbox.dir.path(), &record_dir);
     let marker = sandbox.dir.path().join("upstream-started");
-    let upstream = stub_upstream_with(
+    let upstream = real_upstream_with(
         sandbox.dir.path(),
         "marking-upstream.sh",
         &format!(": > \"{}\"\n", marker.display()),
@@ -860,9 +827,17 @@ async fn a_run_completes_with_no_lagom_anywhere_on_path() {
         }
     }
 
-    let calls = std::fs::read_to_string(&calls_log).expect("the upstream received calls");
-    let calls: Vec<&str> = calls.lines().collect();
-    assert!(!calls.is_empty(), "no call reached the upstream");
+    let received = std::fs::read_to_string(&calls_log).expect("the upstream received calls");
+    // Every line the server was sent, the run's own probe included; the agent's tool calls are
+    // the ones the gate pins.
+    let calls: Vec<&str> = received
+        .lines()
+        .filter(|line| line.contains("\"method\":\"tools/call\""))
+        .collect();
+    assert!(
+        !calls.is_empty(),
+        "no call reached the upstream: {received}"
+    );
     for call in &calls {
         assert!(
             call.contains(&format!("\"artifact_id\":\"{ARTIFACT}\""))
@@ -1115,7 +1090,7 @@ async fn a_declared_api_key_is_read_at_spawn_and_reaches_the_agent_but_nothing_i
     let record_dir = sandbox.dir.path().join("records");
     std::fs::create_dir_all(&record_dir).expect("create the record dir");
     let harness = credential_harness(sandbox.dir.path(), &record_dir, KEY_VAR);
-    let upstream = stub_upstream(sandbox.dir.path());
+    let upstream = real_upstream();
 
     let settings = sandbox.settings().await;
     definition_of(vec![step(STEP_ONE, ROUTED_AGENT, NODE_TYPE_ONE)])
@@ -1270,7 +1245,7 @@ async fn a_step_whose_kind_has_no_route_is_refused_before_the_run_starts() {
     std::fs::create_dir_all(&record_dir).expect("create the record dir");
     let harness = stub_harness(sandbox.dir.path(), &record_dir);
     let marker = sandbox.dir.path().join("upstream-started");
-    let upstream = stub_upstream_with(
+    let upstream = real_upstream_with(
         sandbox.dir.path(),
         "marking-upstream.sh",
         &format!(": > \"{}\"\n", marker.display()),
@@ -1325,7 +1300,7 @@ async fn a_failed_run_exits_non_zero_and_reports_why() {
     let sandbox = Sandbox::new();
     let failing = sandbox.dir.path().join("failing-harness.sh");
     write_script(&failing, "printf 'agent gave up\\n' >&2\nexit 7\n");
-    let upstream = stub_upstream(sandbox.dir.path());
+    let upstream = real_upstream();
     let settings = sandbox.settings().await;
     declared()
         .persist(&settings)
@@ -1519,7 +1494,7 @@ async fn the_probe_hands_the_upstream_its_declared_variables_and_only_those() {
     std::fs::create_dir_all(&record_dir).expect("create the record dir");
     let harness = stub_harness(sandbox.dir.path(), &record_dir);
     let seen = sandbox.dir.path().join("upstream-env.txt");
-    let upstream = stub_upstream_with(
+    let upstream = real_upstream_with(
         sandbox.dir.path(),
         "env-recording-upstream.sh",
         &format!(
@@ -1568,7 +1543,7 @@ async fn an_unset_declared_upstream_variable_refuses_naming_it() {
     std::fs::create_dir_all(&record_dir).expect("create the record dir");
     let harness = stub_harness(sandbox.dir.path(), &record_dir);
     let marker = sandbox.dir.path().join("upstream-started");
-    let upstream = stub_upstream_with(
+    let upstream = real_upstream_with(
         sandbox.dir.path(),
         "marking-upstream.sh",
         &format!(": > \"{}\"\n", marker.display()),
@@ -1618,7 +1593,7 @@ async fn every_upstream_the_run_starts_runs_under_the_data_dir_not_the_cwd() {
     std::fs::create_dir_all(&record_dir).expect("create the record dir");
     let harness = stub_harness(sandbox.dir.path(), &record_dir);
     let seen = sandbox.dir.path().join("upstream-cwds.txt");
-    let upstream = stub_upstream_with(
+    let upstream = real_upstream_with(
         sandbox.dir.path(),
         "cwd-recording-upstream.sh",
         &format!("pwd -P >> \"{}\"\n", seen.display()),

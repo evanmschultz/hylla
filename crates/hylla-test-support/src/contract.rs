@@ -102,6 +102,7 @@ where
     working_advance_single_and_set_through_trait_object(&mk_fresh_store).await;
     working_edge_open_close_through_the_port(&mk_fresh_store).await;
     eviction_closes_nodes_and_incident_edges_through_the_port(&mk_fresh_store).await;
+    eviction_is_scope_filtered_through_the_port(&mk_fresh_store).await;
     eviction_preclosed_readd_still_closes_incident_edge_through_the_port(&mk_fresh_store).await;
     eviction_reingest_no_overlapping_window_through_the_port(&mk_fresh_store).await;
     eviction_reingest_readded_edge_no_overlapping_window_through_the_port(&mk_fresh_store).await;
@@ -1683,7 +1684,7 @@ async fn enrichment_submit_review_pass_must_be_exactly_one_past_prior_through_th
 /// [`WindowBound`], so a backend hand-writing the same bytes renders an
 /// identical detail and passes here. Spelling is pinned in the port's own
 /// vocabulary test, and the one-source property is a fact about the SOURCE TREE
-/// rather than about this assertion — held by the self-test's
+/// rather than about this assertion — held by this crate's source scan
 /// `clobber_details_take_their_bound_label_from_the_port`.
 ///
 /// The surrounding sentence stays the adapter's, under ONE constraint asserted
@@ -2842,8 +2843,7 @@ where
 /// EVERY id in its per-node `anchors` map (the gated root AND every authoritative
 /// sibling) — none silently grafted away — while an UNNAMED node grafts the open
 /// row's value forward.
-/// Locked in the PORT suite so ANY adapter (and the self-test double, whose
-/// veracity graft M4 makes faithful) is held to it.
+/// Locked in the PORT suite so ANY adapter is held to it.
 ///
 /// The UNNAMED node C is what makes this test FAIL on the pre-fix double (M4): C
 /// carries a caller `veracity` yet is NOT authoritative, so the CORRECT behavior
@@ -2941,8 +2941,7 @@ where
 /// Weighted-graph port invariant (DL-46.5, axis 1 — working-band reject): a
 /// `VeracityWrite` targets a COMMITTED paper root, so a batch minted at a GDD
 /// working-band snapshot is a caller bug `reconcile` would destroy — every
-/// adapter (and the self-test double this axis makes faithful) must REJECT it
-/// with ZERO writes. FAILS against a pre-fix double that skipped the guard.
+/// adapter must REJECT it with ZERO writes.
 async fn veracity_write_rejects_working_band_through_the_port<S, F, Fut>(mk: &F)
 where
     S: Storage,
@@ -3512,8 +3511,7 @@ where
 /// trait object (F1) — trait dispatch, not the adapter's inherent method.
 ///
 /// CAPABILITY-STYLE, mirroring the `Storage::vector()` probe: an adapter that
-/// does not back the working band (the self-test `InMemoryStorage` double,
-/// which inherits the trait default) returns
+/// does not back the working band (one inheriting the trait default) returns
 /// [`StorageError::WorkingAdvanceUnsupported`] and the check asserts exactly
 /// that, then returns — never a silent pass. An adapter that DOES back it (the
 /// embedded SQLite adapter) must exhibit the real first-edit + set semantics.
@@ -3675,8 +3673,7 @@ where
 /// working edge row visible at HEAD yet invisible at a committed `as_of`; an
 /// `EdgeClose` retires it; `AlreadyOpen`/`NoOpenRow`/`ContentHash` are typed
 /// zero-write rejects. Locked in the PORT suite so any capable adapter honors
-/// the edge legs; an adapter WITHOUT the working band (the self-test double)
-/// rejects the set path LOUD with `WorkingAdvanceUnsupported` (never a silent
+/// the edge legs; an adapter WITHOUT the working band rejects the set path LOUD with `WorkingAdvanceUnsupported` (never a silent
 /// success), asserted then returned early.
 async fn working_edge_open_close_through_the_port<S, F, Fut>(mk: &F)
 where
@@ -3743,7 +3740,7 @@ where
         .await;
 
     let report = match opened {
-        // Capability absent (the double): the set path must reject LOUD too.
+        // Capability absent: the set path must reject LOUD too.
         Err(StorageError::WorkingAdvanceUnsupported) => {
             let set = store
                 .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
@@ -3893,8 +3890,7 @@ where
 /// upsert lands the identity with NO open row and its veracity DESTROYED (the
 /// runtime-proven counterexample) while `reject_non_advancing_veracity` — which
 /// inspects only the `.find()`-first row — passes it. Locked in the PORT suite so
-/// the SQLite adapter AND the self-test double (whose dup guard this makes
-/// faithful) both reject it; the seeded open row + its veracity stay intact.
+/// every adapter rejects it; the seeded open row + its veracity stay intact.
 async fn veracity_write_rejects_duplicate_identity_batch_through_the_port<S, F, Fut>(mk: &F)
 where
     S: Storage,
@@ -3971,9 +3967,8 @@ where
 /// LOUD [`StorageError::CasDrift`] with ZERO edge writes on BOTH backends. Without
 /// the edge arm of the up-front dup guard, `write_batch`'s ordered ON CONFLICT
 /// edge upsert lands the edge with NO open row (HEAD edge count 0) yet returns
-/// `Ok` (the runtime-proven `dupattack2` shape). Locked in the PORT suite so the
-/// SQLite adapter AND the self-test double (whose edge dup guard this makes
-/// faithful) both reject it.
+/// `Ok` (the runtime-proven `dupattack2` shape). Locked in the PORT suite so
+/// every adapter rejects it.
 async fn veracity_write_rejects_duplicate_edge_identity_batch_through_the_port<S, F, Fut>(mk: &F)
 where
     S: Storage,
@@ -4136,12 +4131,12 @@ where
     );
 }
 
-/// Port invariant (J4 — edge forward-only): the double now writes edges through
-/// the SAME close/upsert path as nodes, so a backward edge write (an open edge at
-/// v2, then a same-identity write at v1) is a LOUD typed reject with ZERO edge
-/// writes on BOTH backends — the adapter's `close_open_edge_window` guard, now
-/// mirrored. Both surface the opaque [`StorageError::Backend`] wrapper (adapter's
-/// `SqliteError::Snapshot` and the double's `NotForwardError` both map there).
+/// Port invariant (edge forward-only): edges are written through the SAME
+/// close/upsert path as nodes, so a backward edge write (an open edge at v2,
+/// then a same-identity write at v1) is a LOUD typed reject with ZERO edge
+/// writes — the adapter's `close_open_edge_window` guard. It surfaces as the
+/// opaque [`StorageError::Backend`] wrapper (the adapter's
+/// `SqliteError::Snapshot` maps there).
 async fn edge_forward_only_reject_through_the_port<S, F, Fut>(mk: &F)
 where
     S: Storage,
@@ -4369,8 +4364,8 @@ where
 /// band 2. Pre-fix promote left the column UNWRITTEN (`get_artifact` →
 /// `ArtifactNotFound`), so this FAILS against the pre-fix adapter.
 ///
-/// CAPABILITY-STYLE: setup runs through `advance_working`; the double (no working
-/// band) returns [`StorageError::WorkingAdvanceUnsupported`], the check asserts
+/// CAPABILITY-STYLE: setup runs through `advance_working`; an adapter with no
+/// working band returns [`StorageError::WorkingAdvanceUnsupported`], the check asserts
 /// `promote_working` is loudly unsupported too, then returns — never silent.
 async fn promote_advances_latest_version_column_through_the_port<S, F, Fut>(mk: &F)
 where
@@ -4497,8 +4492,8 @@ where
 /// column write. A genuine partial-write rollback witness is DEFERRED (needs an
 /// adapter fault-injection seam — see docs/DEFERRED.md AF-PROMOTE-ROLLBACK).
 ///
-/// CAPABILITY-STYLE (S3 loud-skip): an adapter WITHOUT the working band (the
-/// InMemoryStorage double) cannot stage a promote; it must reject the setup edit
+/// CAPABILITY-STYLE (S3 loud-skip): an adapter WITHOUT the working band cannot
+/// stage a promote; it must reject the setup edit
 /// AND `promote_working` LOUD with [`StorageError::WorkingAdvanceUnsupported`],
 /// asserted here before the capability-skip — never a bare silent `return`.
 async fn leapfrog_reject_precedes_latest_version_column_write_through_the_port<S, F, Fut>(mk: &F)
@@ -4528,7 +4523,7 @@ where
         })
         .await;
     if matches!(first, Err(StorageError::WorkingAdvanceUnsupported)) {
-        // Double: no working band. Assert the capability-absence is LOUD on the
+        // No working band. Assert the capability-absence is LOUD on the
         // promote path too (not merely the edit path) before the skip — a loud
         // WorkingAdvanceUnsupported, never a silent false PASS (S3).
         let promote = store
@@ -4713,8 +4708,7 @@ where
 /// unit must reject a batch whose EDGE window closes into a GDD working band
 /// (committed `version_start`, working-band `version_end`) on BOTH backends — typed
 /// [`StorageError::WorkingBandApply`] carrying the offending END, ZERO writes. The
-/// adapter's `reject_working_band` and the double's `working_band_offender` BOTH
-/// `.chain(e.version.version_end)` (apply.rs:393 / self_test.rs); dropping that
+/// adapter's `reject_working_band` chains `e.version.version_end`; dropping that
 /// chain (the surviving mutant) lets a closed-into-working-band EDGE — the row the
 /// next ingest's `reconcile_working_band` RESURRECTS (`version_end → NULL`),
 /// phantom-reopening a closed edge window — slip past `version_start`-only scan.
@@ -4841,8 +4835,8 @@ where
 /// Port invariant (H3 — scope parity): a node declaring a `scope` DIFFERENT from
 /// its `ChangeSet.scope` is a LOUD reject with zero writes on BOTH backends — the
 /// single-scope invariant the SQLite adapter's `validate_batch` enforces
-/// (`ScopeMismatch`), mirrored by the self-test double. Neither backend surfaces a
-/// dedicated port variant (the adapter maps `SqliteError::ScopeMismatch` through
+/// (`ScopeMismatch`). The adapter surfaces no dedicated port variant (it maps
+/// `SqliteError::ScopeMismatch` through
 /// its `other => Backend` arm), so the common typed assertion is the opaque
 /// [`StorageError::Backend`] wrapper.
 async fn scope_mismatch_rejected_through_the_port<S, F, Fut>(mk: &F)
@@ -5521,7 +5515,7 @@ where
 /// Port invariant (H4 — empty-key uniform at the port): `reconcile_working_band`
 /// is an ArtifactRef-keyed sweep OUTSIDE any `ChangeSet::validate`
 /// path. The empty-field guard is HOISTED into the trait DEFAULT (was
-/// SQLite-local), so BOTH the real adapter AND the port double reject a phantom
+/// SQLite-local), so every adapter rejects a phantom
 /// key with the typed [`StorageError::Validation`] / [`NodeError::InvalidScope`]
 /// BEFORE any row surgery — a phantom ref never rides a sweep as a silent no-op.
 async fn reconcile_working_band_rejects_empty_scope_ref_through_the_port<S, F, Fut>(mk: &F)
@@ -5709,10 +5703,9 @@ where
         .expect_err(
             "re-applying an earlier version for an already-open identity must be rejected, never silently accepted",
         );
-    // H7: tighten from a bare `is_err()` to the typed variant BOTH backends map a
-    // forward-only reject to — the opaque `Backend` wrapper (adapter:
-    // `SqliteError::Snapshot`; double: `NotForwardError`). Neither surfaces a
-    // dedicated port variant, so `Backend(_)` is the common typed assertion; it
+    // The typed variant a forward-only reject maps to — the opaque `Backend`
+    // wrapper (the adapter's `SqliteError::Snapshot`). There is no dedicated
+    // port variant, so `Backend(_)` is the typed assertion; it
     // still excludes an unrelated `Validation`/`WorkingBandApply`/`CasDrift`.
     assert!(
         matches!(err, StorageError::Backend(_)),
@@ -6383,6 +6376,88 @@ where
     assert!(
         matches!(err, StorageError::Backend(_)),
         "eviction-requires-version surfaces as Backend on both backends, got {err:?}"
+    );
+}
+
+/// Port invariant: eviction is SCOPE-FILTERED. Evicting a `file_path` under
+/// scope A closes neither a same-`file_path` open row under scope B nor a
+/// scope-B edge whose `from` is the evicted scope-A id (an edge's endpoint scope
+/// is unvalidated by the model, so that edge is constructible). Matching on the
+/// path alone, or retiring every edge incident to an evicted id, over-closes
+/// both.
+async fn eviction_is_scope_filtered_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let a = ArtifactRef::new("github.com/hylla-io/evict-scope-a", "main").expect("ref-a");
+    let b = ArtifactRef::new("github.com/hylla-io/evict-scope-b", "main").expect("ref-b");
+    let scope_a = Scope::Artifact(a.clone());
+    let scope_b = Scope::Artifact(b.clone());
+    let committed = Snapshot::committed(2).expect("committed 2");
+
+    // Both artifacts carry a located node at the SAME file_path
+    // (`make_located_node` places every node at `src/lib.rs`).
+    let na = make_located_node(&a, "na", committed.value(), REGION_HEX);
+    let na_id = na.core.id.clone();
+    let nb = make_located_node(&b, "nb", committed.value(), REGION_HEX);
+    let nb_id = nb.core.id.clone();
+    let nb2 = make_node(&b, "nb2", committed.value());
+    store
+        .apply(make_changeset(scope_a.clone(), vec![na]))
+        .await
+        .expect("seed scope-A node");
+    let mut seed_b = make_changeset(scope_b.clone(), vec![nb, nb2.clone()]);
+    seed_b.edges.push(Edge {
+        from: na_id,
+        to: nb2.core.id.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("imports".into()),
+        scope: scope_b.clone(),
+        algo_provenance: "tree-sitter@0.1.0".into(),
+        confidence: 0.9,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        span: None,
+        version: SnapshotWindow::open(committed),
+    });
+    store.apply(seed_b).await.expect("seed scope-B node + edge");
+
+    let mut evict = make_changeset(
+        scope_a.clone(),
+        vec![make_node(
+            &a,
+            "fresh",
+            Snapshot::committed(3).expect("committed 3").value(),
+        )],
+    );
+    evict.evict_file_paths.push("src/lib.rs".into());
+    store.apply(evict).await.expect("scope-A eviction applies");
+
+    let b_head = store
+        .get_node(&scope_b, &nb_id)
+        .await
+        .expect("the scope-B row must survive a scope-A eviction");
+    assert_eq!(
+        b_head.version.version_start, committed,
+        "a scope-A eviction must not close a same-path row under scope B"
+    );
+    let b_edges: Vec<_> = store
+        .edges(EdgeQuery {
+            scope: Some(scope_b.clone()),
+            ..Default::default()
+        })
+        .map(|r| r.expect("scope-B edge stream item"))
+        .collect()
+        .await;
+    assert_eq!(
+        b_edges.len(),
+        1,
+        "the scope-B edge must survive a scope-A eviction (open at HEAD), found {b_edges:?}"
     );
 }
 
@@ -8011,11 +8086,10 @@ where
 
 /// Port invariant (F-D1 M1 — band-aware advance + working-band reject, BACKEND
 /// PARITY): the head advance compares committed BANDS, not raw packed values, and
-/// rejects a working-band candidate LOUD on BOTH backends. FAILS on the pre-fix
-/// SQLite adapter, whose raw `MAX(latest_version, excluded)` upsert (a) ADVANCED
-/// a committed head to a raw-larger WORKING-band candidate and (b) advanced a
-/// raw-larger band-0 candidate the band-compare no-ops — both divergences the
-/// port double never had. Locks the two backends to identical behavior.
+/// rejects a working-band candidate LOUD. A raw `MAX(latest_version, excluded)`
+/// upsert fails it twice: it (a) ADVANCES a committed head to a raw-larger
+/// WORKING-band candidate and (b) advances a raw-larger band-0 candidate the
+/// band-compare no-ops.
 async fn advance_latest_version_working_band_and_band_parity_through_the_port<S, F, Fut>(mk: &F)
 where
     S: Storage,
@@ -8087,9 +8161,9 @@ where
 /// batch sibling (M3 — the class the pre-fix anchors-only gate missed).
 ///
 /// CAPABILITY-STYLE: the working open row is set up via `advance_working`; an
-/// adapter without the working band (the in-process double) rejects that with
-/// `WorkingAdvanceUnsupported` — asserted, then returns (the double's M3 mirror is
-/// locked by its own self-test). A capable adapter (embedded SQLite) exercises the
+/// adapter without the working band rejects that with
+/// `WorkingAdvanceUnsupported` — asserted, then returns. A capable adapter
+/// (embedded SQLite) exercises the
 /// real `CasDrift`. FAILS on the pre-fix SQLite gate for the UNNAMED-sibling case.
 async fn veracity_write_rejects_working_open_row_through_the_port<S, F, Fut>(mk: &F)
 where
@@ -8117,7 +8191,8 @@ where
         .expect("seed committed located root + sibling");
 
     // Move the SIBLING into a working band via advance_working (the concurrent
-    // GDD edit). Capability probe: the double cannot — assert + return.
+    // GDD edit). Capability probe: an adapter with no working band cannot —
+    // assert + return.
     let advanced = store
         .advance_working(WorkingAdvance {
             node: make_located_node(&artifact, "vwor-sib", 0, REGION_HEX),
@@ -8315,7 +8390,8 @@ where
         version,
     };
 
-    // Plant a LIVE working edge (capability probe: the double cannot).
+    // Plant a LIVE working edge (capability probe: an adapter with no working
+    // band cannot).
     match store
         .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
             edge: mk_edge(SnapshotWindow::open(working)),
@@ -8498,8 +8574,8 @@ where
 /// eviction-loss committed-start/working-end carrier; `sol_d` same-PK upsert
 /// resurrection). A working-band close is minted ONLY by the coordinator's
 /// generated close legs / `advance_working_set`, never a caller payload — this
-/// locks that class as illegal at the port on both the SQLite adapter
-/// (`reject_structural_pre_closed_working_end`) and the InMemory double. Minimal
+/// locks that class as illegal at the port (the SQLite adapter's
+/// `reject_structural_pre_closed_working_end`). Minimal
 /// `sol_b/sol_d` shape: committed `version_start`, working `version_end`.
 async fn structural_cas_rejects_working_band_node_end_through_the_port<S, F, Fut>(mk: &F)
 where
@@ -8583,8 +8659,8 @@ where
 /// Port invariant (W11-5e NIT, DL-78 — guard ORDER lock): a `Structural`
 /// `apply_cas` carrying BOTH a working-END node AND a working-band EDGE yields
 /// `CasDrift` (the node arm), NEVER `WorkingBandApply` (the edge arm) — the node
-/// pre-closed-working-end guard runs FIRST on both backends (adapter
-/// apply.rs:246-247 order; the double mirrors it). Cosmetic (both classes reject
+/// pre-closed-working-end guard runs FIRST (the adapter's guard order in
+/// apply.rs). Cosmetic (both classes reject
 /// ZERO-write either way), but locked so a future guard-reorder is caught. This
 /// discriminates the ordering: an implementation that ran the edge guard first
 /// would surface `WorkingBandApply` and fail this assertion.

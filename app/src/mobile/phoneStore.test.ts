@@ -1,6 +1,14 @@
+// @vitest-environment jsdom
+
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  mockPhoneShell,
+  PHONE_STORE,
+  type ShellCall,
+} from "./phoneShell.test-support";
 import {
   ALIVE_KEY,
   type LinkDeclaration,
@@ -8,32 +16,27 @@ import {
   SETTING_WORDS,
 } from "./reconnect";
 
-const store = vi.hoisted(() => ({
-  opened: [] as string[],
-  read: [] as string[],
-  values: {} as Record<string, unknown>,
-  unreadable: null as string | null,
-}));
-
-vi.mock("@tauri-apps/plugin-store", () => ({
-  LazyStore: class {
-    constructor(file: string) {
-      store.opened.push(file);
-    }
-    async get(key: string) {
-      store.read.push(key);
-      if (store.unreadable !== null) throw new Error(store.unreadable);
-      return store.values[key];
-    }
-  },
-}));
-
 function file(at: string): string {
   return readFileSync(path.resolve(__dirname, "../../../", at), "utf8");
 }
 
 const shipped = (): Record<string, unknown> =>
   JSON.parse(file("mobile/src-tauri/defaults/phone-link.json"));
+
+/** The phone's store file as the shell holds it, and whether it can be read. */
+let values: Record<string, unknown> = {};
+let unreadable: string | null = null;
+let calls: ShellCall[] = [];
+
+/** Every store file the phone opened, and every key it read, in order. */
+const opened = () =>
+  calls
+    .filter((c) => c.cmd === "plugin:store|load")
+    .map((c) => (c.args as { path: string }).path);
+const read = () =>
+  calls
+    .filter((c) => c.cmd === "plugin:store|get")
+    .map((c) => (c.args as { key: string }).key);
 
 async function load(): Promise<LinkDeclaration> {
   const m = await import("./phoneStore");
@@ -45,11 +48,25 @@ const problemOf = (d: { ok: boolean; problem?: string }) =>
 
 beforeEach(() => {
   vi.resetModules();
-  store.opened = [];
-  store.read = [];
-  store.values = shipped();
-  store.unreadable = null;
+  values = shipped();
+  unreadable = null;
+  calls = mockPhoneShell({
+    // Read per call, so a spec may change the file before the phone reads it.
+    files: {
+      get [PHONE_STORE]() {
+        return values;
+      },
+    },
+    answer: (cmd) => {
+      if (unreadable !== null && cmd === "plugin:store|get") {
+        throw new Error(unreadable);
+      }
+      return undefined;
+    },
+  });
 });
+
+afterEach(() => clearMocks());
 
 describe("the phone reads its own declaration", () => {
   // Opening the wrong file reads an empty store, which is every key unset and a
@@ -57,17 +74,20 @@ describe("the phone reads its own declaration", () => {
   // never opened.
   it("opens the store the shell seeds, and not before it is asked", async () => {
     const m = await import("./phoneStore");
-    expect(store.opened).toEqual([]);
+    expect(m.phoneStore()).toBe(m.phoneStore());
+    expect(opened()).toEqual([]);
     const declared = /pub const STORE: &str = "(?<name>[^"]+)"/.exec(
       file("mobile/src-tauri/src/phone_lock.rs"),
     )?.groups?.name;
-    expect(m.phoneStore()).toBe(m.phoneStore());
-    expect(store.opened).toEqual([declared]);
+
+    await m.loadLinkDeclaration();
+
+    expect(opened()).toEqual([declared]);
   });
 
   it("reads every declared key and nothing else", async () => {
     await load();
-    expect([...store.read].sort()).toEqual(
+    expect([...read()].sort()).toEqual(
       [...Object.values(RETRY_KEYS), ALIVE_KEY].sort(),
     );
   });
@@ -89,7 +109,7 @@ describe("the phone reads its own declaration", () => {
   });
 
   it("a key the store does not hold leaves its own half undeclared", async () => {
-    delete store.values[ALIVE_KEY];
+    delete values[ALIVE_KEY];
     const noAlive = await load();
     expect(noAlive.alive).toEqual({
       ok: false,
@@ -97,8 +117,9 @@ describe("the phone reads its own declaration", () => {
     });
     expect(noAlive.retry.ok).toBe(true);
 
-    store.values = shipped();
-    delete store.values[RETRY_KEYS.attempts];
+    values = shipped();
+    delete values[RETRY_KEYS.attempts];
+    vi.resetModules();
     const noRetry = await load();
     expect(problemOf(noRetry.retry)).toContain(
       SETTING_WORDS[RETRY_KEYS.attempts],
@@ -108,11 +129,12 @@ describe("the phone reads its own declaration", () => {
 
   it("a value that is not a bound is not read as one", async () => {
     for (const bad of [0, -1, 1.5, "4000", true, null]) {
-      store.values = { ...shipped(), [ALIVE_KEY]: bad };
-      const read = await load();
-      expect(read.alive.ok, `${ALIVE_KEY}=${String(bad)}`).toBe(false);
-      expect(problemOf(read.alive)).toContain(SETTING_WORDS[ALIVE_KEY]);
-      expect(read.retry.ok).toBe(true);
+      values = { ...shipped(), [ALIVE_KEY]: bad };
+      vi.resetModules();
+      const declared = await load();
+      expect(declared.alive.ok, `${ALIVE_KEY}=${String(bad)}`).toBe(false);
+      expect(problemOf(declared.alive)).toContain(SETTING_WORDS[ALIVE_KEY]);
+      expect(declared.retry.ok).toBe(true);
     }
   });
 
@@ -120,11 +142,11 @@ describe("the phone reads its own declaration", () => {
   // guessing a bound here would redial, or tear down a healthy link, on a
   // schedule the user never wrote.
   it("an unreadable store declares neither half, and says why", async () => {
-    store.unreadable = "store unavailable";
-    const read = await load();
-    expect(read.retry.ok).toBe(false);
-    expect(read.alive.ok).toBe(false);
-    expect(problemOf(read.retry)).toContain("store unavailable");
-    expect(problemOf(read.alive)).toBe(problemOf(read.retry));
+    unreadable = "store unavailable";
+    const declared = await load();
+    expect(declared.retry.ok).toBe(false);
+    expect(declared.alive.ok).toBe(false);
+    expect(problemOf(declared.retry)).toContain("store unavailable");
+    expect(problemOf(declared.alive)).toBe(problemOf(declared.retry));
   });
 });

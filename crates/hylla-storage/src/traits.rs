@@ -3292,6 +3292,87 @@ mod tests {
         ));
     }
 
+    /// An adapter that does not back the working band inherits defaults that
+    /// fail LOUD with [`StorageError::WorkingAdvanceUnsupported`], for the
+    /// single-node advance and for every leg of the set — node and edge alike —
+    /// never a silent success.
+    #[tokio::test]
+    async fn working_advance_methods_default_to_unsupported() {
+        use hylla_model::{
+            ConfidenceTier, EdgeFamily, HashHex, NodeCore, NodeIdBuilder, Snapshot, SnapshotWindow,
+        };
+
+        let store = DefaultOnlyStore;
+        let artifact = ArtifactRef::new("github.com/hylla-io/working-default", "main").unwrap();
+        let region = HashHex::parse("ef46db3751d8e999").unwrap();
+        let req = || WorkingAdvance {
+            node: Node {
+                core: NodeCore {
+                    id: NodeIdBuilder::new(&artifact).segment("n").build(),
+                    scope: Scope::Artifact(artifact.clone()),
+                    kind: "code.Function".into(),
+                    name: "n".into(),
+                    locator: None,
+                    content: None,
+                    veracity: None,
+                    embedding_rejected: false,
+                    external_calls: Vec::new(),
+                    split_label: None,
+                    structural_only: false,
+                },
+                version: SnapshotWindow::open(Snapshot::committed(2).unwrap()),
+                enrichment: None,
+            },
+            expected_snapshot: Snapshot::committed(2).unwrap(),
+            expected_region_hash: region.clone(),
+        };
+        let from = NodeIdBuilder::new(&artifact).segment("f").build();
+        let to = NodeIdBuilder::new(&artifact).segment("t").build();
+        let edge = Edge {
+            from: from.clone(),
+            to: to.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("calls".into()),
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: "tree-sitter@0.1.0".into(),
+            confidence: 0.9,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(Snapshot::working(2, 1).unwrap()),
+        };
+
+        let refused = [
+            store.advance_working(req()).await.err(),
+            store
+                .advance_working_set(vec![WorkingSetOp::Advance(req())])
+                .await
+                .err(),
+            store
+                .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge })])
+                .await
+                .err(),
+            store
+                .advance_working_set(vec![WorkingSetOp::EdgeClose(WorkingEdgeClose {
+                    scope: Scope::Artifact(artifact.clone()),
+                    from,
+                    to,
+                    edge_family: EdgeFamily::DependsOn,
+                    relation_kind: Some("calls".to_string()),
+                    expected_snapshot: Snapshot::working(2, 1).unwrap(),
+                    expected_content_hash: region,
+                })])
+                .await
+                .err(),
+        ];
+        for err in refused {
+            assert!(
+                matches!(err, Some(StorageError::WorkingAdvanceUnsupported)),
+                "{err:?}"
+            );
+        }
+    }
+
     /// Both atomic-or-nothing defaults fail LOUD rather than landing part of
     /// what they were handed.
     ///

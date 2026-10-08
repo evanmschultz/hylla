@@ -1089,27 +1089,25 @@ mod tests {
     }
 
     /// Model identity for the refusal observers' embedder.
-    const PANIC_MODEL: &str = "hylla-mcp-vector-refusal-observer";
+    const OBSERVER_MODEL: &str = "hylla-mcp-vector-refusal-observer";
 
-    /// Embedder observer: reaching it at all is the defect, so it cannot return.
-    struct PanicEmbedder;
+    /// A server under two observers, two subsystems. The embedder is Hylla's
+    /// own client against a loopback model counting every request, so an
+    /// embedding call is read where the spend would land; `schema` false leaves
+    /// the corpus with no tables, so ANY storage read fails loud instead of
+    /// being unobservable. Both halves are armed by the control tests below.
+    struct Observed {
+        server: HyllaServer,
+        embeds: Arc<std::sync::atomic::AtomicUsize>,
+    }
 
-    #[async_trait::async_trait]
-    impl hylla_llm::Embedder for PanicEmbedder {
-        async fn embed(&self, _inputs: &[&str]) -> Result<Vec<Vec<f32>>, hylla_llm::LlmError> {
-            panic!("refusal must fire before any embedding call");
-        }
-
-        fn model_id(&self) -> &str {
-            PANIC_MODEL
+    impl Observed {
+        fn embeds(&self) -> usize {
+            self.embeds.load(std::sync::atomic::Ordering::SeqCst)
         }
     }
 
-    /// Two observers, two subsystems. The embedder cannot be called; `schema`
-    /// false leaves the corpus with no tables, so ANY storage read fails loud
-    /// instead of being unobservable. Both halves are armed by the control
-    /// tests below.
-    async fn observed_server(schema: bool) -> HyllaServer {
+    async fn observed_server(schema: bool) -> Observed {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         if schema {
             storage.ensure_schema().await.expect("ensure_schema");
@@ -1128,28 +1126,15 @@ mod tests {
                 .await
                 .expect("apply");
         }
-        let runtime = hylla_ingest::embedding::ContentEmbeddingRuntime::new(
-            hylla_llm::BoundedEmbedder::from_double_for_tests(
-                Arc::new(PanicEmbedder),
-                std::time::Duration::from_secs(5),
-            ),
-            hylla_llm::GuardConfig {
-                max_input_tokens: 8_192,
-                margin: 0,
-                batch: crate::testing::one_request_limits(),
-            },
-            hylla_llm::TokenCounter::resolve(hylla_llm::CL100K_BASE).expect("wired tokenizer"),
-            PANIC_MODEL,
-            crate::testing::dimension(),
-            hylla_llm::FallbackPolicy::Reject,
-        )
-        .expect("observer runtime values are self-consistent");
-        HyllaServer::with_gdd_wal(
+        let (runtime, embeds) =
+            crate::testing::loopback_runtime(OBSERVER_MODEL, crate::testing::dimension());
+        let server = HyllaServer::with_gdd_wal(
             ScopeBinding::unrestricted(),
             Arc::new(storage),
             std::env::temp_dir().join(format!("hylla-vector-refusal-wal-{}", uuid::Uuid::new_v4())),
             runtime,
-        )
+        );
+        Observed { server, embeds }
     }
 
     /// Vector-mode params carrying exactly one refused input, applied by
@@ -1161,11 +1146,18 @@ mod tests {
             ..params_at("refusalprobe", &artifact(), "@LATEST")
         };
         mutate(&mut params);
-        observed_server(false)
-            .await
+        let observed = observed_server(false).await;
+        let err = observed
+            .server
             .run_search(params)
             .await
-            .expect_err("a discarded predicate must be refused, never dropped")
+            .expect_err("a discarded predicate must be refused, never dropped");
+        assert_eq!(
+            observed.embeds(),
+            0,
+            "refusal must fire before any embedding call: {err:?}"
+        );
+        err
     }
 
     /// A vector-mode call pinned BEHIND head over a two-band corpus — the one
@@ -1286,6 +1278,7 @@ mod tests {
     async fn vector_refusal_storage_observer_is_armed() {
         let err = observed_server(false)
             .await
+            .server
             .run_search(SearchParams {
                 mode: Some(VectorMode { k: 4 }),
                 ..params_at("refusalprobe", &artifact(), "@LATEST")
@@ -1299,17 +1292,22 @@ mod tests {
     }
 
     /// Arms the EMBEDDER observer: with a usable corpus and no refused
-    /// predicate, the same call does reach the embedder.
+    /// predicate, the same call does reach the model.
     #[tokio::test]
-    #[should_panic(expected = "before any embedding call")]
     async fn vector_refusal_embedder_observer_is_armed() {
-        let _ = observed_server(true)
-            .await
+        let observed = observed_server(true).await;
+        let answered = observed
+            .server
             .run_search(SearchParams {
                 mode: Some(VectorMode { k: 4 }),
                 ..params_at("observerprobe", &artifact(), "@LATEST")
             })
             .await;
+        assert!(
+            observed.embeds() > 0,
+            "an unrefused vector call never reached the model, so the observer proves nothing (answered: {})",
+            answered.is_ok()
+        );
     }
 
     /// An agent reads the description INSTEAD of this source, so it is locked
