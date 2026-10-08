@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { createHash } from "node:crypto";
 import {
   createHyllaClient,
   type HyllaClient,
@@ -20,12 +21,12 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { createHash } from "node:crypto";
 import { createRef, StrictMode, useState } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   AddFiles,
   folderLabel,
+  HELD_UNTIL_SENT,
   NO_FOLDER,
   NOT_IN_OWN,
   NOT_IN_REPO,
@@ -61,7 +62,10 @@ vi.mock("@tanstack/react-virtual", () => ({
   }),
 }));
 
-beforeAll(() => {
+beforeAll(async () => {
+  // The folder browser is loaded lazily. Its first load is the module's
+  // first transform, which under a busy machine outlasts a `findBy` wait.
+  await import("./FolderPicker");
   globalThis.ResizeObserver ??= class {
     observe() {}
     unobserve() {}
@@ -416,11 +420,14 @@ function Card({
   client,
   onSaved,
   inner,
+  disabled = false,
 }: {
   client: HyllaClient;
   onSaved: (s: unknown) => void;
   /** A second "+" with its own drop region inside the card. */
   inner?: (s: unknown) => void;
+  /** Held back, as while the comment it adds to is sending. */
+  disabled?: boolean;
 }) {
   const [region, setRegion] = useState<HTMLElement | null>(null);
   return (
@@ -443,6 +450,7 @@ function Card({
           client={client}
           dir="/work/hylla/src"
           compact
+          disabled={disabled}
           dropRegion={region}
           dropSays={SAYS}
           onSaved={onSaved}
@@ -553,6 +561,66 @@ describe("files dropped from Finder", () => {
     await waitFor(() => expect(inner).toHaveBeenCalledTimes(1));
     expect(card).not.toHaveBeenCalled();
     expect(place.saved).toHaveLength(1);
+  });
+
+  it("dropped while the comment sends are held, said, and added once it is sent", async () => {
+    const place = repo();
+    place.offer(SOURCE, NOTES);
+    const client = desktop(place);
+    keeps(null);
+    const onSaved = vi.fn();
+    const { rerender } = render(
+      <Card client={client} onSaved={onSaved} disabled />,
+    );
+    await screen.findByText(/Saves to/);
+    over(screen.getByTestId("thread"));
+    await native("enter", [SOURCE]);
+    expect(screen.getByText(SAYS)).toBeTruthy();
+    await native("drop", [SOURCE]);
+    expect(screen.queryByText(SAYS)).toBeNull();
+    // Said in sight and heard, never saved into a comment already going.
+    const held = await screen.findByTestId("add-files-held");
+    expect(held.textContent).toBe(`${HELD_UNTIL_SENT} notes.md`);
+    expect(screen.getByTestId("add-files-status").textContent).toBe(
+      `${HELD_UNTIL_SENT} notes.md`,
+    );
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(place.saved).toEqual([]);
+
+    rerender(<Card client={client} onSaved={onSaved} />);
+    await waitFor(() =>
+      expect(onSaved).toHaveBeenCalledWith({
+        ...savedAs("notes.md", "# notes", "/work/hylla/.hylla/attachments"),
+        media_type: "text/markdown",
+      }),
+    );
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("add-files-held")).toBeNull();
+  });
+
+  it("dropped as bytes while the comment sends are held too", async () => {
+    const place = repo();
+    const client = desktop(place);
+    const onSaved = vi.fn();
+    const { rerender } = render(
+      <Card client={client} onSaved={onSaved} disabled />,
+    );
+    await screen.findByText(/Saves to/);
+    const thread = screen.getByTestId("thread");
+    const file = new File(["png"], "shot.png", { type: "image/png" });
+    const dataTransfer = { files: [file], types: ["Files"], dropEffect: "" };
+    fireEvent.dragOver(thread, { dataTransfer });
+    fireEvent.drop(thread, { dataTransfer });
+    expect((await screen.findByTestId("add-files-held")).textContent).toBe(
+      `${HELD_UNTIL_SENT} shot.png`,
+    );
+    expect(onSaved).not.toHaveBeenCalled();
+    rerender(<Card client={client} onSaved={onSaved} />);
+    await waitFor(() =>
+      expect(onSaved).toHaveBeenCalledWith(
+        savedAs("shot.png", "png", "/work/hylla/.hylla/attachments"),
+      ),
+    );
   });
 
   it("take the copy the app kept of a file macOS removes after the drag", async () => {

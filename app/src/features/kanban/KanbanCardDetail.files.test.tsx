@@ -7,6 +7,8 @@ import {
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { HyllaClient, KanbanFreeCard } from "@/lib/hylla";
 import { useWorkingFolder } from "@/lib/workingFolder";
+import { emit } from "@tauri-apps/api/event";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -16,8 +18,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { emit } from "@tauri-apps/api/event";
-import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Answer, desktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
@@ -310,6 +310,62 @@ describe("a file dropped from Finder", () => {
         },
       ]),
     );
+  });
+
+  it("while the comment sends, is held, said, and waits for the next one once it is sent", async () => {
+    let release = (): void => {};
+    const sent = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const d = desk(async () => {
+      await sent;
+      return {
+        node_id: "hylla.work@main/comment/c",
+        card_id: CARD,
+        attached: 0,
+      };
+    }, true);
+    d.files.offer("/Users/me/Desktop/late.md", NOTES);
+    panel(d.client);
+    fireEvent.click(screen.getByRole("button", { name: "Comment instead" }));
+    const form = screen.getByTestId("kanban-comment-form");
+    await within(form).findByText(/Saves to/);
+    fireEvent.change(within(form).getByRole("textbox"), {
+      target: { value: "Sent first" },
+    });
+    fireEvent.click(within(form).getByRole("button", { name: "Send comment" }));
+    await within(form).findByRole("button", { name: "Sending…" });
+
+    await dropOn(
+      screen.getByTestId("kanban-card-body"),
+      "/Users/me/Desktop/late.md",
+    );
+    // Seen beside Send while it waits: the drop is never silently lost.
+    expect(
+      (await within(form).findByTestId("add-files-held")).textContent,
+    ).toBe("Adding once sent: late.md");
+    expect(d.files.saved).toEqual([]);
+
+    await act(async () => {
+      release();
+      await sent;
+    });
+    const waiting = await screen.findByRole("list", {
+      name: "Files sent with your comment",
+    });
+    await within(waiting).findByText("late.md");
+    expect(within(form).queryByTestId("add-files-held")).toBeNull();
+    // It did not ride on the comment already going.
+    expect(d.calls("hylla_card_comment")).toEqual([
+      {
+        request: {
+          card_id: CARD,
+          key: expect.stringMatching(/^[0-9a-f-]{36}$/),
+          text: "Sent first",
+          to: DEFAULT_TO,
+        },
+      },
+    ]);
   });
 
   it("while replying, waits to go with the reply", async () => {

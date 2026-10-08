@@ -118,7 +118,9 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     };
 
     if let Some(window) = app.get_webview_window("settings") {
-        let _ = window.set_always_on_top(true);
+        if let Err(e) = focus::float_over_main(&window) {
+            log::error!("settings: the open window's level could not be set: {e}");
+        }
         if let Err(e) = focus::bring_forward(&window) {
             log::error!("settings: the open window could not be brought forward: {e}");
         }
@@ -135,10 +137,7 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
         .inner_size(900.0, 700.0)
         .min_inner_size(820.0, 620.0)
         .resizable(true)
-        .visible(false)
-        // Keep settings above the main app window so it doesn't get hidden
-        // when the user clicks back into the editor or terminal (#33).
-        .always_on_top(true);
+        .visible(false);
 
     // Tie lifecycle to the main window so settings minimizes/closes with it.
     // macOS: skip parent() — child + always_on_top leaves the settings webview
@@ -161,6 +160,9 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     let builder = builder.decorations(false).transparent(true);
 
     let window = builder.build().map_err(|e| e.to_string())?;
+    // Kept above the main app window so it is not hidden when the user
+    // clicks back into the editor or terminal (#33). Set before it is shown.
+    focus::float_over_main(&window).map_err(|e| e.to_string())?;
 
     // Some Linux compositors (GNOME/Mutter with CSD-by-default) ignore the
     // builder-time decorations flag — re-assert it after realize.
@@ -1802,6 +1804,7 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         desktop_name,
         open_settings_window,
         focus::focus_this_window,
+        focus::call_attention_to_window,
         remote_pairing_show,
         remote_device_revoke,
         remote_link_rotate,

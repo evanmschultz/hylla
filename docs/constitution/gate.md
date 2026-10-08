@@ -155,6 +155,8 @@ if [ "${GATE_BLIND_SURFACES:-1}" = 1 ]; then
   # runs `app/tests/real-app/{explorer,attachments}.test.ts` on it; a skipped spec fails it.
   # `real_app_terminal_drop` drops files on a real terminal through AppKit, a staged screenshot
   # the drag removes among them, and reads what the shell was typed and the kept copy's bytes.
+  # `real_app_card_drop` drops files on an open board card, one of them while a comment is
+  # still sending, and reads the files waiting in the box and the saved copies.
   # The binary embeds the front end, so the front end is built first. The WebDriver build shares
   # the standing Tauri dir: features are part of cargo's unit hash, so neither build evicts the
   # other's artifacts, and this step runs after `tauri-test` so its binary is the one at the path.
@@ -162,7 +164,7 @@ if [ "${GATE_BLIND_SURFACES:-1}" = 1 ]; then
   step real-app-files env CARGO_TARGET_DIR="$GATE_ROOT/hylla-gate-tauri" \
     HYLLA_REALAPP_BIN="$GATE_ROOT/hylla-gate-tauri/debug/hylla-app" cargo nextest run \
     --manifest-path app/src-tauri/Cargo.toml --features wdio,tauri/custom-protocol \
-    --run-ignored only -E 'test(real_app_files) | binary(real_app_terminal_drop)' --no-fail-fast
+    --run-ignored only -E 'test(real_app_files) | binary(real_app_terminal_drop) | binary(real_app_card_drop)' --no-fail-fast
   # `test:e2e` type-checks only the e2e project; the src project is `frontend-static`'s, above.
   step e2e   env -C app pnpm test:e2e
 else

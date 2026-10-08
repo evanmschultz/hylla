@@ -16,7 +16,6 @@
     "core:window:allow-is-maximized",
     "core:window:allow-internal-toggle-maximize",
     "core:window:allow-show",
-    "core:window:allow-request-user-attention",
     "core:window:allow-set-title",
     "core:webview:allow-set-webview-zoom",
     "core:event:allow-listen",

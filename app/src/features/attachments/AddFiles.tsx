@@ -89,6 +89,12 @@ export function pastedName(file: File, now: Date = new Date()): string {
  */
 export const NO_FOLDER = "Open a terminal or folder to add files.";
 
+/**
+ * Said of files dropped while what they are added to is being sent: added
+ * then, they would be cleared with what was sent and never go anywhere.
+ */
+export const HELD_UNTIL_SENT = "Adding once sent:";
+
 /** The folder Hylla keeps a project's own files in, under the project's root. */
 const PROJECT_OWN = "/.hylla/";
 
@@ -332,8 +338,11 @@ export function AddFiles({
   }, [inBar, alertsIn, refusal]);
 
   // Read in the handlers below without making them change on every render.
-  const latest = useRef({ client, dir, onSaved });
-  latest.current = { client, dir, onSaved };
+  const latest = useRef({ client, dir, onSaved, off });
+  latest.current = { client, dir, onSaved, off };
+  // Files dropped while held back, as while a comment sends: added then, they
+  // would be cleared with what was sent. Added once it is let go.
+  const [held, setHeld] = useState<NewFile[]>([]);
 
   const add = useCallback(async (files: NewFile[]): Promise<void> => {
     const { client, dir, onSaved } = latest.current;
@@ -381,6 +390,21 @@ export function AddFiles({
     }
   }, []);
 
+  // A drop is never refused for arriving while the "+" is held back: it waits.
+  const addDrop = useCallback(
+    (files: NewFile[]): Promise<void> => {
+      if (files.length === 0 || !latest.current.off) return add(files);
+      setHeld((was) => [...was, ...files]);
+      return Promise.resolve();
+    },
+    [add],
+  );
+  useEffect(() => {
+    if (off || held.length === 0) return;
+    setHeld([]);
+    void add(held);
+  }, [off, held, add]);
+
   // Pasted files: the text stays the box's, the files come here.
   useEffect(() => {
     const target = pasteFrom?.current;
@@ -397,15 +421,16 @@ export function AddFiles({
     return () => target.removeEventListener("paste", onPaste);
   }, [pasteFrom, add, off]);
 
-  // The region is marked, so a region inside it keeps its own drops.
+  // The region is marked, so a region inside it keeps its own drops. Held
+  // back, it still takes them: a drop that went nowhere would say nothing.
   useEffect(() => {
-    if (region === null || off) return;
+    if (region === null) return;
     region.setAttribute(DROP_REGION, "");
     return () => {
       region.removeAttribute(DROP_REGION);
       setDragOver(false);
     };
-  }, [region, off]);
+  }, [region]);
 
   // What the desktop's drop catcher kept of a drop: a file macOS removes
   // once the drag ends is added from the copy made inside the drop.
@@ -416,16 +441,16 @@ export function AddFiles({
         setRefusal({ message: problems.join(" ") || NO_PATH_DROP });
         return;
       }
-      await add(paths.map((path) => ({ kind: "path", path })));
+      await addDrop(paths.map((path) => ({ kind: "path", path })));
       if (problems.length > 0) setRefusal({ message: problems.join(" ") });
     },
-    [add],
+    [addDrop],
   );
 
   // The desktop window takes files dropped from Finder as paths: the web
   // view never sees their bytes. A drop counts when it lands in the region.
   useEffect(() => {
-    if (phone || off || region === null || !isTauriRuntime()) return;
+    if (phone || region === null || !isTauriRuntime()) return;
     const inRegion = (position: { x: number; y: number }): boolean => {
       const { x, y } = dropPointToCss(position);
       return regionOf(document.elementFromPoint(x, y)) === region;
@@ -463,11 +488,11 @@ export function AddFiles({
       gone = true;
       unlisten?.();
     };
-  }, [phone, off, region, addDropped]);
+  }, [phone, region, addDropped]);
 
   // A page with no desktop behind it is handed the dropped files' bytes.
   useEffect(() => {
-    if (off || region === null) return;
+    if (region === null) return;
     const mine = (e: DragEvent): boolean =>
       e.target instanceof Element &&
       regionOf(e.target) === region &&
@@ -490,7 +515,9 @@ export function AddFiles({
       e.preventDefault();
       setDragOver(false);
       const files = Array.from(e.dataTransfer?.files ?? []);
-      void add(files.map((f) => ({ kind: "bytes", blob: f, name: f.name })));
+      void addDrop(
+        files.map((f) => ({ kind: "bytes", blob: f, name: f.name })),
+      );
     };
     region.addEventListener("dragenter", onOver);
     region.addEventListener("dragover", onOver);
@@ -502,7 +529,7 @@ export function AddFiles({
       region.removeEventListener("dragleave", onLeave);
       region.removeEventListener("drop", onDrop);
     };
-  }, [off, region, add]);
+  }, [region, addDrop]);
 
   const chosen = (next: AttachmentPlace): void => {
     setPlace({ kind: "ready", place: next });
@@ -531,8 +558,14 @@ export function AddFiles({
   // Compact, why the "+" is held back is drawn on a line of its own where
   // the caller said: beside the button in a narrow box it wrapped to a word
   // a line.
+  const beside = (note: ReactElement): ReactNode =>
+    noteIn !== null ? createPortal(note, noteIn) : note;
   const noted = (note: ReactElement): ReactNode =>
-    compact && noFolder && noteIn !== null ? createPortal(note, noteIn) : note;
+    compact && noFolder ? beside(note) : note;
+  const heldSays =
+    held.length === 0
+      ? null
+      : `${HELD_UNTIL_SENT} ${held.map(nameOf).join(", ")}`;
 
   return (
     <fieldset
@@ -664,8 +697,21 @@ export function AddFiles({
         // Compact: what was added shows in the list of files beside it.
         className={compact ? "sr-only" : "text-sm"}
       >
-        {status}
+        {heldSays ?? status}
       </p>
+      {compact &&
+        heldSays !== null &&
+        beside(
+          // Compact, the status is only heard; files waiting are also seen,
+          // or a drop would look lost until the send ends.
+          <p
+            data-testid="add-files-held"
+            aria-hidden="true"
+            className="min-w-0 text-xs break-words text-muted-foreground"
+          >
+            {heldSays}
+          </p>,
+        )}
       {refusal !== null &&
         placed(
           <Alert

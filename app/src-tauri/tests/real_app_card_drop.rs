@@ -226,6 +226,177 @@ async fn real_app_adds_files_dropped_on_a_card() {
     drop(app.end().await);
 }
 
+/// A file dropped while a comment is still sending is neither lost nor sent
+/// with that comment: the card says it waits, and once the comment is saved
+/// the file waits in the box for the next one. The send is held open by a
+/// second writer holding work.db's write lock, as another process's write
+/// would, so the drop lands mid-send every run rather than by luck.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
+async fn real_app_keeps_a_file_dropped_while_a_comment_sends() {
+    let bin = wdio_bin("real_app_keeps_a_file_dropped_while_a_comment_sends");
+    let shots = std::env::var(SHOT_DIR_ENV)
+        .ok()
+        .map(std::path::PathBuf::from);
+    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("data dir");
+    let person = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("person's dir");
+    let finder = std::fs::canonicalize(person.path())
+        .expect("resolved person's dir")
+        .join("Desktop");
+    std::fs::create_dir(&finder).expect("finder folder");
+    let late = finder.join("during-send.txt");
+    std::fs::write(&late, b"dropped mid-send\n").expect("file to drop");
+
+    let card = seed_card(data.path()).await;
+    let app = RealApp::launch(&bin, data.path()).await;
+    let workspace =
+        std::fs::canonicalize(app.app.home().join("workspace")).expect("the app's launch folder");
+    std::fs::create_dir_all(workspace.join(".git")).expect("a repository");
+    let saved = workspace.join(".hylla/attachments");
+
+    open_card(&app, &card).await;
+    app.until_ok(
+        "the comment box says where files go",
+        Duration::from_secs(20),
+        &page(
+            &card,
+            "const place = detail()?.querySelector('[data-testid=\"kanban-comment-form\"] [data-testid=\"add-files-place\"]')?.textContent ?? '';
+             done({ ok: place.startsWith('Saves to'), place });",
+        ),
+    )
+    .await;
+    let typed = app
+        .run_async(&page(
+            &card,
+            "const ta = detail()?.querySelector('[data-testid=\"kanban-comment-form\"] textarea');
+             if (!ta) { done({ ok: false, error: 'no box' }); return; }
+             const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+             set.call(ta, 'Sent while a file was dropped');
+             ta.dispatchEvent(new Event('input', { bubbles: true }));
+             done({ ok: true });",
+        ))
+        .await;
+    assert_eq!(typed["ok"], serde_json::Value::Bool(true), "{typed}");
+    let comment_box = middle_of(
+        &app,
+        &card,
+        "[data-testid=\"kanban-comment-form\"] textarea",
+    )
+    .await;
+
+    let rival = rusqlite::Connection::open(data.path().join("work.db")).expect("a second writer");
+    rival
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("work.db's write lock");
+    let sent = app
+        .run_async(&page(
+            &card,
+            "const b = detail()?.querySelector('[data-testid=\"kanban-comment-form\"] button[type=\"submit\"]');
+             if (!b || b.disabled) { done({ ok: false, error: 'send held', disabled: b?.disabled }); return; }
+             b.click(); done({ ok: true });",
+        ))
+        .await;
+    assert_eq!(sent["ok"], serde_json::Value::Bool(true), "{sent}");
+    app.until_ok(
+        "the comment sending",
+        Duration::from_secs(10),
+        &page(
+            &card,
+            "const b = detail()?.querySelector('[data-testid=\"kanban-comment-form\"] button[type=\"submit\"]');
+             done({ ok: b?.disabled === true && b.textContent === 'Sending…', label: b?.textContent ?? null });",
+        ),
+    )
+    .await;
+
+    let report = data.path().join("native-input.json");
+    let answer = app
+        .native_input(
+            &report,
+            serde_json::json!({ "kind": "drop_files", "paths": [late.display().to_string()],
+                "x": comment_box["x"], "y": comment_box["y"],
+                "device_pixel_ratio": comment_box["dpr"] }),
+        )
+        .await;
+    println!("drop while sending: {answer}");
+    assert_eq!(
+        answer["performed"],
+        serde_json::Value::Bool(true),
+        "{answer}"
+    );
+    let held = app
+        .until_ok(
+            "the card saying the dropped file waits for the send",
+            Duration::from_secs(10),
+            &page(
+                &card,
+                "const form = detail()?.querySelector('[data-testid=\"kanban-comment-form\"]');
+                 const b = form?.querySelector('button[type=\"submit\"]');
+                 const held = form?.querySelector('[data-testid=\"add-files-held\"]');
+                 held?.scrollIntoView({ block: 'nearest' });
+                 const r = held?.getBoundingClientRect();
+                 const seen = !!r && r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight;
+                 done({ ok: seen && held.textContent === 'Adding once sent: during-send.txt' && b?.disabled === true,
+                        held: held?.textContent ?? null, seen, sending: b?.disabled ?? null });",
+            ),
+        )
+        .await;
+    println!("held: {held}");
+    if let Some(dir) = &shots {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        app.screenshot(&dir.join("real-app-card-drop-held.png"))
+            .await;
+    }
+
+    rival
+        .execute_batch("COMMIT")
+        .expect("the write lock let go");
+    drop(rival);
+    let thread = app
+        .until_ok(
+            "the comment saved, without the file dropped mid-send",
+            Duration::from_secs(30),
+            &page(
+                &card,
+                "const t = detail()?.querySelector('[data-testid=\"kanban-thread\"]')?.textContent ?? '';
+                 done({ ok: t.includes('Sent while a file was dropped'), carriesIt: t.includes('during-send.txt') });",
+            ),
+        )
+        .await;
+    assert_eq!(
+        thread["carriesIt"],
+        serde_json::Value::Bool(false),
+        "{thread}"
+    );
+    waiting(&app, &card, &["during-send.txt"]).await;
+    app.until_ok(
+        "the held note gone once the file is added",
+        Duration::from_secs(10),
+        &page(
+            &card,
+            "done({ ok: !detail()?.querySelector('[data-testid=\"add-files-held\"]') });",
+        ),
+    )
+    .await;
+    if let Some(dir) = &shots {
+        app.run_async(&page(
+            &card,
+            "detail()?.querySelector('[data-testid=\"kanban-comment-files\"]')
+               ?.scrollIntoView({ block: 'nearest' });
+             done({ ok: true });",
+        ))
+        .await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        app.screenshot(&dir.join("real-app-card-drop-after-send.png"))
+            .await;
+    }
+    assert_eq!(
+        std::fs::read(saved.join("during-send.txt")).expect("the dropped file's copy"),
+        b"dropped mid-send\n"
+    );
+
+    drop(app.end().await);
+}
+
 /// Shows the board and opens `card` on it.
 async fn open_card(app: &RealApp, card: &str) {
     app.until_ok(

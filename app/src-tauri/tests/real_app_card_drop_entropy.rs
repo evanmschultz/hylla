@@ -1,7 +1,6 @@
 //! Drops files on an open board card the careless ways a person does, in the
 //! REAL desktop app: many at once, a folder, a very large file, the same file
-//! over and over, a drop while a comment is sending, and a drag whose card is
-//! closed under it. Then the app is stopped and started again on the same data
+//! over and over, and a drag whose card is closed under it. Then the app is stopped and started again on the same data
 //! and the card is read back.
 //!
 //! Opt-in: it opens a window, so it is `#[ignore]`d and a default run reports
@@ -230,8 +229,6 @@ async fn real_app_card_drop_entropy() {
     }
     let same = finder.join("same.txt");
     std::fs::write(&same, b"same\n").expect("same");
-    let during = finder.join("during-send.txt");
-    std::fs::write(&during, b"during\n").expect("during");
     let mid = finder.join("mid-close.txt");
     std::fs::write(&mid, b"mid\n").expect("mid");
     let after = finder.join("after-relaunch.txt");
@@ -366,68 +363,8 @@ async fn real_app_card_drop_entropy() {
     }
     shot(&app, "entropy-e4-big.png").await;
 
-    // E5: a drop that lands while the comment is sending. The page's own
-    // listener on Tauri's drop event says when the drop arrived and whether
-    // Send was held at that moment.
-    type_comment(&app, &card, "entropy sent while dropping").await;
-    let boxpt = middle_of(
-        &app,
-        &card,
-        "[data-testid=\"kanban-comment-form\"] textarea",
-    )
-    .await;
-    let _ = std::fs::remove_file(&report);
-    let race = app
-        .run_async_with(
-            &page(
-                &card,
-                "const T = window.__TAURI_INTERNALS__;
-                 window.__entropy = [];
-                 const cb = T.transformCallback((e) => {
-                   const b = form()?.querySelector('button[type=\"submit\"]');
-                   window.__entropy.push({ at: performance.now(), type: e.payload?.type, sendDisabled: b?.disabled ?? null });
-                 });
-                 T.invoke('plugin:event|listen', { event: 'tauri://drag-drop', target: { kind: 'Any' }, handler: cb })
-                  .then(() => {
-                    const b = form()?.querySelector('button[type=\"submit\"]');
-                    window.__entropy.push({ at: performance.now(), type: 'click', sendDisabled: b?.disabled ?? null });
-                    b.click();
-                    return T.invoke('plugin:event|emit', { event: 'wdio-native-input', payload: { input: arguments[0], report: arguments[1] } });
-                  })
-                  .then(() => done({ ok: true }), (e) => done({ ok: false, error: String(e) }));",
-            ),
-            serde_json::json!([input("drop_files", &[&during], &boxpt), report.display().to_string()]),
-        )
-        .await;
-    println!("E5 race started: {race}");
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    let log = app
-        .run_async("const d = arguments[arguments.length - 1]; d({ ok: true, log: window.__entropy ?? null });")
-        .await;
-    let s = state(&app, &card).await;
-    println!(
-        "E5 drop-event log {}; after: waiting {:?}, alerts {}, sent comment holds during-send: {}",
-        log["log"],
-        waiting(&s),
-        s["alerts"],
-        s["thread"]
-            .as_str()
-            .is_some_and(|t| t.contains("during-send.txt"))
-    );
-    shot(&app, "entropy-e5-during-send.png").await;
-    let arrived_while_sending = log["log"].as_array().is_some_and(|l| {
-        l.iter()
-            .any(|e| e["type"].is_null() && e["sendDisabled"] == true)
-    });
-    let kept = waiting(&s).iter().any(|n| n.starts_with("during-send"))
-        || s["thread"]
-            .as_str()
-            .is_some_and(|t| t.contains("during-send.txt"))
-        || s["alerts"].to_string().contains("during-send");
-    assert!(
-        !arrived_while_sending || kept,
-        "a drop that landed while the comment was sending went nowhere and said nothing: {s}"
-    );
+    // A drop while the comment sends is `real_app_card_drop`'s, where the
+    // gate runs it with the send held open on purpose.
 
     // E6: a drag held over the card, the card closed under it, then dropped.
     let thread = middle_of(&app, &card, "[data-testid=\"kanban-card-body\"]").await;
@@ -495,8 +432,7 @@ async fn real_app_card_drop_entropy() {
     })
     .await;
     println!(
-        "E7 relaunched: first comment back {ok}; second back {}; thread equal to before {}; alerts {}",
-        s["thread"].as_str().is_some_and(|t| t.contains("entropy sent while dropping")),
+        "E7 relaunched: first comment back {ok}; thread equal to before {}; alerts {}",
         s["thread"] == thread_before,
         s["alerts"]
     );

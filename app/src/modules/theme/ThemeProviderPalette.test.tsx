@@ -1,23 +1,24 @@
 // @vitest-environment jsdom
 
+import { clearMocks } from "@tauri-apps/api/mocks";
 import { cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-const stored = vi.hoisted(() => ({ themeId: "catppuccin" }));
-vi.mock("@/modules/settings/store", () => ({
-  DEFAULT_THEME_ID: "catppuccin",
-  loadPreferences: vi.fn(async () => ({
-    theme: "dark",
-    themeId: stored.themeId,
-  })),
-  onPreferencesChange: vi.fn(async () => () => {}),
-  setTheme: vi.fn(),
-  setThemeId: vi.fn(),
-}));
-vi.mock("./SurfaceLayer", () => ({ SurfaceLayer: () => null }));
-
 import { ThemeProvider } from "./ThemeProvider";
+import { storedPrefs, themeDesk } from "./themeDesk.test-support";
 import { catppuccin } from "./themes/catppuccin";
+
+/**
+ * The real provider, settings store and theme client, on a desktop whose
+ * settings hold `themeId` in dark mode and which serves no theme authority.
+ */
+function storedTheme(themeId: string): void {
+  themeDesk({
+    hylla_app_store_entries: storedPrefs({ theme: "dark", themeId }),
+    // Loading the settings carries old font rows forward, a write.
+    hylla_app_store_set: () => null,
+    theme_authority_snapshot: () => null,
+  });
+}
 
 const root = () => document.documentElement.style;
 
@@ -40,8 +41,11 @@ beforeEach(() => {
   document.documentElement.removeAttribute("style");
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  // The provider lets go of its listeners as it unmounts, through the desktop.
+  await new Promise((r) => setTimeout(r, 0));
+  clearMocks();
   vi.unstubAllGlobals();
 });
 
@@ -52,7 +56,7 @@ afterEach(() => {
  */
 describe("the painted palette matches the selected theme", () => {
   it("Catppuccin paints Mocha onto the chrome and the terminal", async () => {
-    stored.themeId = "catppuccin";
+    storedTheme("catppuccin");
     render(<ThemeProvider>{null}</ThemeProvider>);
 
     const mocha = catppuccin.variants.dark?.colors;
@@ -68,7 +72,7 @@ describe("the painted palette matches the selected theme", () => {
   });
 
   it("Terax paints nothing inline, so the stylesheet's Terax tokens show", async () => {
-    stored.themeId = "terax-default";
+    storedTheme("terax-default");
     document.documentElement.style.setProperty("--background", "#1e1e2e");
     render(<ThemeProvider>{null}</ThemeProvider>);
 
