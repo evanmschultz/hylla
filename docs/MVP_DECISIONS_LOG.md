@@ -18531,3 +18531,17 @@ adapter code compiles in the tree before the translation work.
 
 Broken if: any of the four files remains; a command-line ingest of an untrusted folder runs
 without asking or `--trust`.
+
+## DL-581 · REAL-THING TESTS RUN NIGHTLY; CI FAILS WHEN FAKES OR COPIES GROW; MUTATION TOOLS AFTER A RESEARCH CHECK (dev-ruled 2026-10-07, card bafeb2e9)
+
+1. **The tests that use real models, pdfium, the real app and the simulator run nightly**, inside
+   the existing daily GitHub check (no second system).
+2. **CI fails when the number of fakes of Hylla's own code, or of copied helpers, goes up.** Each
+   shared helper carries a `REUSE:` tag; real exceptions sit on a list, each with its reason.
+3. **Mutation tools (cargo-mutants for Rust, StrykerJS for TypeScript): approved only if** a
+   research and debate team finds them active and maintained, keeping up with current Rust and
+   TypeScript, and finds no better set. The team's corrections go back to the developer, who
+   approves again on the card. They are development tools, not shipped in what users run.
+
+Broken if: the real-thing tests run on no schedule; a new fake or copy passes CI unlisted; a
+mutation tool is added before the developer's second approval.
