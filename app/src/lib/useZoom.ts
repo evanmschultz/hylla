@@ -55,7 +55,7 @@ export function phoneViewport(z: number): string {
 
 function setPhoneViewport(z: number): void {
   const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
-  if (!meta) throw new Error("the phone page has no viewport to scale");
+  if (!meta) throw new Error("the mobile page has no viewport to scale");
   meta.content = phoneViewport(z);
 }
 

@@ -1211,23 +1211,17 @@ pub fn file_node_id(artifact: &ArtifactRef, file_path: &str) -> NodeId {
 #[cfg(test)]
 mod content_anchor_bounds_tests {
     use camino::Utf8Path;
-    use hylla_model::{ArtifactRef, Node, SLOT_ANCHOR_KIND, Scope, Snapshot, evict_id_bounds};
+    use hylla_model::{ArtifactRef, SLOT_ANCHOR_KIND, Scope, Snapshot, evict_id_bounds};
 
     use super::{CodeBuilder, NodeId};
-    use crate::builder::registry::NodeLookup;
     use crate::parser::FileParser;
+    use crate::pipeline::StorageNodeLookup;
 
-    /// A first-ingest store: every slot resolves `New`, which is the state that
-    /// makes the builder MINT anchors rather than reuse recorded ones.
-    struct FreshStore;
-
-    #[async_trait::async_trait]
-    impl NodeLookup for FreshStore {
-        type Error = std::convert::Infallible;
-
-        async fn lookup(&self, _scope: &Scope, _id: &NodeId) -> Result<Option<Node>, Self::Error> {
-            Ok(None)
-        }
+    /// A first ingest's base: a real store holding nothing, so every slot
+    /// resolves `New` — the state that makes the builder MINT anchors rather
+    /// than reuse recorded ones.
+    async fn fresh_store(artifact: &ArtifactRef) -> StorageNodeLookup {
+        StorageNodeLookup::holding(&Scope::Artifact(artifact.clone()), Vec::new()).await
     }
 
     /// A minified data file nests hundreds of thousands of blocks under tens of
@@ -1252,8 +1246,9 @@ mod content_anchor_bounds_tests {
             .unwrap();
         let artifact = ArtifactRef::new("github.com/me/big", "main").unwrap();
 
+        let store = fresh_store(&artifact).await;
         let started = std::time::Instant::now();
-        let out = CodeBuilder::new(&FreshStore)
+        let out = CodeBuilder::new(&store)
             .build_file(&artifact, Snapshot::committed(1).unwrap(), &parsed)
             .await
             .unwrap();
@@ -1278,7 +1273,8 @@ mod content_anchor_bounds_tests {
         let parsed = FileParser::new().parse_file(&path).unwrap();
 
         let artifact = ArtifactRef::new("github.com/me/anchors", "main").unwrap();
-        let out = CodeBuilder::new(&FreshStore)
+        let store = fresh_store(&artifact).await;
+        let out = CodeBuilder::new(&store)
             .build_file(&artifact, Snapshot::committed(1).unwrap(), &parsed)
             .await
             .unwrap();

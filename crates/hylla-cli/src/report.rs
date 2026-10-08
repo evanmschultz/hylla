@@ -196,6 +196,21 @@ impl Report {
                         unlinked.join(", ")
                     ));
                 }
+                // No edge from these is no evidence they call nothing.
+                if !r.ingest.call_hierarchy_gaps.is_empty() {
+                    let unplaced: Vec<&str> = r
+                        .ingest
+                        .call_hierarchy_gaps
+                        .iter()
+                        .map(|g| g.node_id.as_str())
+                        .collect();
+                    line.push_str(&format!(
+                        "; NO calls asked for {} declaration(s) the language server placed no \
+                         callable at: {}",
+                        unplaced.len(),
+                        unplaced.join(", ")
+                    ));
+                }
                 // A re-export with no edge is summarised without what it exposes.
                 if !r.ingest.re_export_gaps.is_empty() {
                     let unlinked: Vec<String> = r
@@ -1358,6 +1373,27 @@ mod tests {
             line.contains("x@main::src/lib.rs/report (server placed it nowhere)"),
             "{line}"
         );
+    }
+
+    /// A declaration the server placed no callable at reaches the human line
+    /// by node id, so no edge from it is read as calling nothing.
+    #[test]
+    fn ingest_human_line_names_call_hierarchy_gaps() {
+        let report = ingest_report(crate::cmd::ingest::IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                call_hierarchy_gaps: vec![hylla_ingest::CallHierarchyGap {
+                    node_id: "x@main::src/lib.rs/windows_only".to_string(),
+                }],
+                ..Default::default()
+            },
+            doi_bind_error: None,
+        });
+        let line = report.human();
+        assert!(
+            line.contains("NO calls asked for 1 declaration(s)"),
+            "{line}"
+        );
+        assert!(line.contains("x@main::src/lib.rs/windows_only"), "{line}");
     }
 
     /// A re-export left unlinked reaches the human line by file and line.

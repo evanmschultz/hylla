@@ -158,7 +158,7 @@ export function TerminalsPanel({
           </ul>
         )}
         <p className="px-3 pt-2 pb-1 text-xs text-muted-foreground">
-          The grey name is what a paired phone calls it.
+          The grey name is what a paired device calls it.
         </p>
       </div>
     </section>

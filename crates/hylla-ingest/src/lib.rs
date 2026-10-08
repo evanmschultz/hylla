@@ -39,6 +39,7 @@ pub mod runner;
 pub mod skiplist;
 pub mod source;
 pub mod split;
+pub mod unchanged;
 pub mod surfaces {
     //! Build-surface walkers: `.github/workflows` CI, `Dockerfile`s, and
     //! dependency lockfiles — flat, whole-file nodes for build artifacts the
@@ -75,8 +76,8 @@ pub use git::{
 };
 pub use ignore_list::{CallIgnore, CallIgnoreError};
 pub use lsp::detect::{
-    DetectedServer, LanguageServerMissing, LanguageServers, ReadyFailure, ReadyMode, ReadySignal,
-    ServerCandidate, UnrunnableServer,
+    DetectedServer, LanguageServerMissing, LanguageServers, ProjectDirs, ProjectDiscovery,
+    ReadyFailure, ReadyMode, ReadySignal, ServerCandidate, UnrunnableServer,
 };
 pub use lsp::pool::{LspSessionPool, SessionKey, SessionLease, SessionPoolPolicy};
 pub use lsp::session::{
@@ -85,17 +86,17 @@ pub use lsp::session::{
 pub use lsp::workspace::{LspWorkspace, WorkspaceError};
 pub use not_read::{NotRead, NotReadGroup, NotReadReason};
 pub use parser::{FileParser, ParseFileError, ParsedBlock, ParsedFile, ReExportSite};
-pub use pipeline::{EditSessionOpen, IngestError, IngestPipeline};
+pub use pipeline::{EditSessionOpen, IngestError, IngestPipeline, StorageNodeLookup};
 pub use plan::{IngestPlan, KindSource, PlanGate, PlanRefusal, plan_kinds};
 pub use refutation::{
     RefutationError, RefutationMarkReport, RefutationPolicy, SEED_CREDIBILITY_FACTOR,
     dependants_of, mark_refuted, review_due_nodes,
 };
 pub use report::{
-    ContentSplitReport, DeclaredBodyGap, DeclaredBodyGapReason, ImplementsGap, ImplementsGapReason,
-    IngestReport, NO_READY_SIGNAL_WARNING, PlainTextReport, ReExportGap, ReExportGapReason,
-    STRUCTURAL_ONLY_WARNING, ServerWithoutReadySignal, SkipReason, SkippedFile,
-    StructuralOnlyReport, UnservedLanguage,
+    CallHierarchyGap, ContentSplitReport, DeclaredBodyGap, DeclaredBodyGapReason, ImplementsGap,
+    ImplementsGapReason, IngestReport, NO_READY_SIGNAL_WARNING, PlainTextReport, ReExportGap,
+    ReExportGapReason, STRUCTURAL_ONLY_WARNING, ServerWithoutReadySignal, SkipReason, SkippedFile,
+    StructuralOnlyReport, UnchangedReport, UnservedLanguage,
 };
 pub use retraction::{
     RetractionError, RetractionEvent, RetractionKind, RetractionSource, normalize_doi,

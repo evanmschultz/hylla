@@ -18,7 +18,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use bage::lsp::{Client, LspError, SymbolLocation};
+use bage::lsp::{Client, SymbolLocation};
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeId, Scope, Snapshot, SnapshotWindow,
@@ -27,7 +27,7 @@ use thiserror::Error;
 
 use crate::embedding::EmbeddingUnits;
 use crate::lsp::documents::Documents;
-use crate::lsp::ready::ReadyGates;
+use crate::lsp::ready::{PassFailure, ReadyGates};
 use crate::lsp::session::LspSessions;
 use crate::lsp::symbols::{self, ByLanguage, ContainmentDepth, Plan, SymbolError};
 use crate::report::{DeclaredBodyGap, DeclaredBodyGapReason};
@@ -264,13 +264,11 @@ fn definitions(
     language: &str,
     plan: &Plan,
     ready: &ReadyGates,
-) -> Result<Vec<Answer>, LspError> {
+) -> Result<Vec<Answer>, PassFailure> {
     let Some(first) = plan.queries.first() else {
         return Ok(Vec::new());
     };
-    ready
-        .wait(language, client, root, Some(&first.probe()))
-        .map_err(|not_ready| *not_ready.source)?;
+    ready.wait(language, client, root, Some(&first.probe()))?;
     let mut found = Vec::new();
     let mut progress = symbols::QueryProgress::new("declared bodies", language, plan.queries.len());
     for query in &plan.queries {

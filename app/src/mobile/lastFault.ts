@@ -52,13 +52,13 @@ export function faultOfPhone(kind: string): FaultKind {
 
 /** Short label, because it sits under a status line that already said WHAT. */
 const SAID: Record<FaultKind, string> = {
-  refused: "Why: the desktop refused this phone. Check its settings.",
-  desktopPaused: "Why: the desktop was holding every phone off.",
-  networkLost: "Why: this phone could not reach the desktop.",
-  phoneLocked: "Why: this phone is locked.",
-  notPaired: "Why: this phone is not paired with a desktop.",
-  phoneFault: "Why: this phone could not start the link.",
-  unknown: "Why: this phone could not tell what went wrong.",
+  refused: "Why: the desktop refused this device. Check its settings.",
+  desktopPaused: "Why: the desktop was holding every device off.",
+  networkLost: "Why: this device could not reach the desktop.",
+  phoneLocked: "Why: this device is locked.",
+  notPaired: "Why: this device is not paired with a desktop.",
+  phoneFault: "Why: this device could not start the link.",
+  unknown: "Why: this device could not tell what went wrong.",
 };
 
 export function faultText(fault: FaultKind | null): string | null {
@@ -70,9 +70,9 @@ export function faultText(fault: FaultKind | null): string | null {
  * desktop: it names the act that fixes it, which is on this phone.
  */
 const PHONE_TITLE: Partial<Record<FaultKind, string>> = {
-  phoneLocked: "Unlock this phone to connect",
-  notPaired: "This phone is not paired",
-  phoneFault: "This phone can't start the link",
+  phoneLocked: "Unlock this device to connect",
+  notPaired: "This device is not paired",
+  phoneFault: "This device can't start the link",
 };
 
 export function faultTitle(fault: FaultKind | null): string | null {

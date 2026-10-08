@@ -4,6 +4,7 @@ import {
   type ConnectionState,
   type RemoteConnection,
 } from "@/lib/remote/connection";
+import { deviceKind } from "@/lib/deviceKind";
 import type { CloseInfo, ServerFrame } from "@/lib/remote/frames";
 import {
   linkStatus,
@@ -93,12 +94,8 @@ export function pastWaitLimit(waitedMs: number, limitMs: number): boolean {
 
 /** Shown to whoever this device's typing lock refuses, so it must name one. */
 export function thisDevice(): string {
-  if (typeof navigator === "undefined") return "phone";
-  const platform = navigator.platform.trim();
-  // An iPad asks for desktop pages by calling itself a Mac. A Mac has no
-  // touch screen, so one with several touch points is the iPad saying so.
-  if (platform === "MacIntel" && navigator.maxTouchPoints > 1) return "iPad";
-  return platform || "phone";
+  if (typeof navigator === "undefined") return "device";
+  return deviceKind() ?? (navigator.platform.trim() || "device");
 }
 
 /**
@@ -125,7 +122,7 @@ const ENDED: CloseInfo = {
 const UNPAIRED: CloseInfo = {
   kind: "normal",
   code: 1000,
-  reason: "this phone is no longer paired with that desktop",
+  reason: "this device is no longer paired with that desktop",
 };
 
 function toFrame(message: unknown): ServerFrame | null {
@@ -389,7 +386,7 @@ export function desktopSession(device: string): {
           waiting.length = 0;
           waitedMs = 0;
           notice(
-            "the desktop sets no time to hold typing for, so this phone will not guess how long to keep resending it",
+            "the desktop sets no time to hold typing for, so this device will not guess how long to keep resending it",
           );
           emit("error", new ConnectionError("rejected", refusal));
           return;

@@ -71,7 +71,7 @@ export function PhoneScopeAsk({
   return (
     <div data-testid="phone-scope-ask" className="flex flex-col gap-3">
       <Heading className="text-[0.9375rem] font-semibold">
-        Let “{label || "this phone"}” use the whole app?
+        Let “{label || "this device"}” use the whole app?
       </Heading>
       <p className="flex flex-col text-[0.75rem] text-muted-foreground">
         <span>It can open terminals and run commands here.</span>

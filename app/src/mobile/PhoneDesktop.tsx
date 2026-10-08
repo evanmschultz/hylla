@@ -28,8 +28,9 @@ import {
   faultText,
   faultTitle,
 } from "./lastFault";
+import { localNetworkFix } from "./localNetwork";
 import { loadLinkDeclaration } from "./phoneStore";
-import { registerPush } from "./push";
+import { type PushNotice, registerPush } from "./push";
 import {
   answersWithin,
   type LinkDeclaration,
@@ -101,7 +102,7 @@ class AppCrash extends React.Component<
     return (
       <div className="p-4">
         <Alert variant="destructive" data-tone="error">
-          <AlertTitle>The desktop app failed on the phone</AlertTitle>
+          <AlertTitle>The desktop app failed on this device</AlertTitle>
           <AlertDescription>{message(this.state.error)}</AlertDescription>
         </Alert>
       </div>
@@ -112,8 +113,8 @@ class AppCrash extends React.Component<
 const STOPPED_TITLE: Record<Stopped, string> = {
   unreachable: "Can't reach the desktop",
   paused: "The desktop paused this link",
-  refused: "The desktop refused this phone",
-  phone: "This phone can't start the link",
+  refused: "The desktop refused this device",
+  phone: "This device can't start the link",
   unknown: "The link stopped",
   undeclared: "Lost the desktop",
 };
@@ -122,7 +123,7 @@ const STOPPED_TITLE: Record<Stopped, string> = {
  * The way out of a hold is the lock on this phone, so the line names the act
  * rather than offering a button that cannot perform it.
  */
-const UNLOCK = "Unlock this phone to connect.";
+const UNLOCK = "Unlock this device to connect.";
 
 /**
  * What the dot says and how it reads. A first dial is "Connecting"; every later
@@ -237,9 +238,13 @@ export function PhoneDesktop({
   // while this app's Local Network permission is off; `appLabel` is this app as
   // Settings lists it.
   const [blocked, setBlocked] = React.useState(false);
+  // Why this phone gets no alerts, from the last link's registration; the
+  // person may put it away, and the next registration replaces it.
+  const [push, setPush] = React.useState<PushNotice | null>(null);
+  const pushDenied = push?.kind === "denied";
   const [appLabel, setAppLabel] = React.useState("Hylla");
   React.useEffect(() => {
-    if (!blocked) return;
+    if (!blocked && !pushDenied) return;
     let live = true;
     getName().then(
       (name) => {
@@ -250,10 +255,8 @@ export function PhoneDesktop({
     return () => {
       live = false;
     };
-  }, [blocked]);
-  const blockedLine = blocked
-    ? `Turn on Local Network for ${appLabel} in iPhone Settings.`
-    : null;
+  }, [blocked, pushDenied]);
+  const blockedLine = blocked ? localNetworkFix(appLabel) : null;
 
   // Failed tries in a row; the drop that started them is the first.
   const failures = React.useRef(0);
@@ -345,7 +348,9 @@ export function PhoneDesktop({
       const link = dialled;
       installRpcLink(link);
       client.current = link;
-      void registerPush(link);
+      void registerPush(link).then((notice) => {
+        if (live) setPush(notice);
+      });
       link.onClose((reason) => down(reason.message, reason.close));
       if (!mountedRef.current) {
         const DesktopApp = await appLoader.current();
@@ -622,6 +627,40 @@ export function PhoneDesktop({
             ))}
           </div>
           <Button variant="outline" size="touch" onClick={clearLinkNotices}>
+            Dismiss
+          </Button>
+        </div>
+      ) : null}
+      {/* The person's own no is their choice, so it is a hint, not an error. */}
+      {push?.kind === "denied" ? (
+        <div
+          role="status"
+          aria-label="Notifications"
+          className="flex shrink-0 items-center gap-2 border-t bg-muted px-3 py-1 text-xs"
+        >
+          <p className="min-w-0 flex-1">
+            Notifications are off. Turn them on in Settings &gt; Notifications
+            &gt; {appLabel}.
+          </p>
+          <Button variant="outline" size="touch" onClick={() => setPush(null)}>
+            Dismiss
+          </Button>
+        </div>
+      ) : null}
+      {push?.kind === "failed" ? (
+        <div
+          role="alert"
+          aria-label="Notifications"
+          data-tone="error"
+          className="flex shrink-0 items-center gap-2 border-destructive/40 border-t bg-destructive/15 px-3 py-1 text-xs"
+        >
+          <div className="min-w-0 flex-1">
+            <p>
+              Notifications are off: this device could not be set up for them.
+            </p>
+            <p>Why: {push.why}</p>
+          </div>
+          <Button variant="outline" size="touch" onClick={() => setPush(null)}>
             Dismiss
           </Button>
         </div>

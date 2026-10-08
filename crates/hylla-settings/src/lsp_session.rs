@@ -13,14 +13,28 @@ use crate::seed::{SeedRow, seed_set};
 use crate::util;
 use crate::{SettingsDb, SettingsError};
 
+/// Why the row under `key` cannot be read, and the commands that fix it.
+fn unreadable(key: &str, cause: &serde_json::Error) -> String {
+    format!(
+        "settings `{key}`: {cause}; declare the field with `hylla settings set {key} \
+         '{{\"<field>\": <value>}}'`, or return the row to what Hylla ships with \
+         `hylla settings reset {key}`"
+    )
+}
+
 /// The `settings` key holding [`LspSessionBounds`].
 pub const LSP_SESSION_BOUNDS_KEY: &str = "lsp.session_bounds";
 
 const SEED_LSP_SESSION_BOUNDS: &str = include_str!("../seed/lsp_session_bounds.json");
 
 /// Every bound a language-server session observes, in milliseconds.
+///
+/// Every wait and deadline is above zero: a zero one makes the wait it bounds
+/// meaningless, timing out every request or believing a server asked once,
+/// so the reader refuses it by name. A pause between attempts may be zero,
+/// which retries at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "DeclaredBounds")]
 pub struct LspSessionBounds {
     /// The `initialize` handshake; a server silent past it is not ready.
     pub initialize_timeout_ms: u64,
@@ -44,6 +58,72 @@ pub struct LspSessionBounds {
     pub exit_deadline_ms: u64,
     /// Pause between exit checks within `exit_deadline_ms`.
     pub exit_poll_ms: u64,
+}
+
+/// [`LspSessionBounds`] as written, before its zero waits are refused.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeclaredBounds {
+    initialize_timeout_ms: u64,
+    call_timeout_ms: u64,
+    rename_deadline_ms: u64,
+    rename_retry_ms: u64,
+    query_deadline_ms: u64,
+    query_retry_ms: u64,
+    ready_deadline_ms: u64,
+    ready_retry_ms: u64,
+    shutdown_timeout_ms: u64,
+    exit_deadline_ms: u64,
+    exit_poll_ms: u64,
+}
+
+impl TryFrom<DeclaredBounds> for LspSessionBounds {
+    type Error = String;
+
+    fn try_from(declared: DeclaredBounds) -> Result<Self, String> {
+        let DeclaredBounds {
+            initialize_timeout_ms,
+            call_timeout_ms,
+            rename_deadline_ms,
+            rename_retry_ms,
+            query_deadline_ms,
+            query_retry_ms,
+            ready_deadline_ms,
+            ready_retry_ms,
+            shutdown_timeout_ms,
+            exit_deadline_ms,
+            exit_poll_ms,
+        } = declared;
+        for (field, value) in [
+            ("initialize_timeout_ms", initialize_timeout_ms),
+            ("call_timeout_ms", call_timeout_ms),
+            ("rename_deadline_ms", rename_deadline_ms),
+            ("query_deadline_ms", query_deadline_ms),
+            ("ready_deadline_ms", ready_deadline_ms),
+            ("shutdown_timeout_ms", shutdown_timeout_ms),
+            ("exit_deadline_ms", exit_deadline_ms),
+        ] {
+            if value == 0 {
+                return Err(format!(
+                    "`{field}` is 0, which makes the wait it bounds meaningless; \
+                     declare a number of milliseconds above 0"
+                ));
+            }
+        }
+        Ok(Self {
+            initialize_timeout_ms,
+            call_timeout_ms,
+            rename_deadline_ms,
+            rename_retry_ms,
+            query_deadline_ms,
+            query_retry_ms,
+            ready_deadline_ms,
+            ready_retry_ms,
+            shutdown_timeout_ms,
+            exit_deadline_ms,
+            exit_poll_ms,
+        })
+    }
 }
 
 /// The shipped seed, parsed; a malformed seed is a build defect surfaced as a
@@ -92,9 +172,8 @@ impl SettingsDb {
         self.setting_get(LSP_SESSION_BOUNDS_KEY)
             .await?
             .map(|entry| {
-                serde_json::from_value(entry.value).map_err(|e| {
-                    SettingsError::CorruptRow(format!("settings `{LSP_SESSION_BOUNDS_KEY}`: {e}"))
-                })
+                serde_json::from_value(entry.value)
+                    .map_err(|e| SettingsError::CorruptRow(unreadable(LSP_SESSION_BOUNDS_KEY, &e)))
             })
             .transpose()
     }
@@ -132,6 +211,11 @@ pub struct LspSessionPoolPolicy {
     /// Most of one ingest's language servers queried at once; zero is corrupt,
     /// since it would query none.
     pub query_parallelism: std::num::NonZeroUsize,
+    /// Most requests one server holds unanswered at once. Required like every
+    /// other field: a row written before it existed declares no window, and
+    /// reading that as one at a time would choose the speed for the user.
+    /// Zero is corrupt, since it would send none.
+    pub query_in_flight: std::num::NonZeroUsize,
 }
 
 /// The shipped pool policy seed, parsed.
@@ -180,9 +264,8 @@ impl SettingsDb {
         self.setting_get(LSP_SESSION_POOL_KEY)
             .await?
             .map(|entry| {
-                serde_json::from_value(entry.value).map_err(|e| {
-                    SettingsError::CorruptRow(format!("settings `{LSP_SESSION_POOL_KEY}`: {e}"))
-                })
+                serde_json::from_value(entry.value)
+                    .map_err(|e| SettingsError::CorruptRow(unreadable(LSP_SESSION_POOL_KEY, &e)))
             })
             .transpose()
     }
@@ -295,6 +378,187 @@ mod tests {
             matches!(&err, SettingsError::CorruptRow(m) if m.contains(LSP_SESSION_POOL_KEY)),
             "{err:?}"
         );
+    }
+
+    /// A row written before `query_in_flight` existed declares no window, so
+    /// it is refused by name rather than read as one request at a time; a
+    /// declared zero is corrupt like a zero parallelism.
+    #[tokio::test]
+    async fn query_in_flight_absent_or_zero_is_corrupt_never_defaulted() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let older = serde_json::json!({
+            "idle_timeout_ms": 5,
+            "max_idle_sessions": 1,
+            "query_parallelism": 2,
+        });
+        db.setting_set(LSP_SESSION_POOL_KEY, &older)
+            .await
+            .expect("write older row");
+        let err = db
+            .lsp_session_pool()
+            .await
+            .expect_err("a row without query_in_flight refuses");
+        assert!(
+            matches!(
+                &err,
+                SettingsError::CorruptRow(m)
+                    if m.contains(LSP_SESSION_POOL_KEY) && m.contains("query_in_flight")
+            ),
+            "{err:?}"
+        );
+
+        let mut zero = older;
+        zero["query_in_flight"] = serde_json::json!(0);
+        db.setting_set(LSP_SESSION_POOL_KEY, &zero)
+            .await
+            .expect("write zero row");
+        let err = db
+            .lsp_session_pool()
+            .await
+            .expect_err("zero in-flight refuses");
+        assert!(
+            matches!(&err, SettingsError::CorruptRow(m) if m.contains(LSP_SESSION_POOL_KEY)),
+            "{err:?}"
+        );
+    }
+
+    /// A file stamped just before `step`, holding `row` under `key` as an
+    /// earlier build saved it.
+    async fn before_step(
+        key: &str,
+        row: &serde_json::Value,
+        step: i64,
+    ) -> (tempfile::TempDir, camino::Utf8PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf-8 path");
+        let db = SettingsDb::open(&path).await.expect("open");
+        db.setting_set(key, row)
+            .await
+            .expect("the old row is written");
+        db.conn()
+            .execute_batch(&format!("PRAGMA user_version = {}", step - 1))
+            .await
+            .expect("the file predates the step");
+        (dir, path)
+    }
+
+    /// An install whose pool row predates `query_in_flight` keeps reading
+    /// cleanly after the upgrade, with the shipped window written into its
+    /// row; every field it held is kept.
+    #[tokio::test]
+    async fn a_pool_row_from_before_query_in_flight_gains_the_shipped_window() {
+        let older = serde_json::json!({
+            "idle_timeout_ms": 5,
+            "max_idle_sessions": 1,
+            "query_parallelism": 2,
+        });
+        let (_dir, path) = before_step(
+            LSP_SESSION_POOL_KEY,
+            &older,
+            crate::migrate::LSP_IN_FLIGHT_STEP,
+        )
+        .await;
+        let db = SettingsDb::open(&path).await.expect("reopen migrates");
+        assert_eq!(
+            db.lsp_session_pool().await.expect("reads cleanly"),
+            Some(LspSessionPoolPolicy {
+                idle_timeout_ms: 5,
+                max_idle_sessions: 1,
+                query_parallelism: std::num::NonZeroUsize::new(2).expect("nonzero"),
+                query_in_flight: shipped_lsp_session_pool()
+                    .expect("seed parses")
+                    .query_in_flight,
+            })
+        );
+    }
+
+    /// A shipped wait change reaches an existing install: a bound still at
+    /// the 30 s every earlier release shipped is raised, and one the user
+    /// chose is theirs.
+    #[tokio::test]
+    async fn request_waits_still_at_the_old_shipped_value_are_raised_and_chosen_ones_kept() {
+        let shipped = shipped_lsp_session_bounds().expect("seed parses");
+        assert_eq!(
+            (shipped.call_timeout_ms, shipped.query_deadline_ms),
+            (120_000, 120_000)
+        );
+        let older = LspSessionBounds {
+            call_timeout_ms: 30_000,
+            query_deadline_ms: 45_000,
+            ..shipped
+        };
+        let (_dir, path) = before_step(
+            LSP_SESSION_BOUNDS_KEY,
+            &serde_json::to_value(older).expect("json"),
+            crate::migrate::LSP_QUERY_WAIT_STEP,
+        )
+        .await;
+        let db = SettingsDb::open(&path).await.expect("reopen migrates");
+        assert_eq!(
+            db.lsp_session_bounds().await.expect("reads cleanly"),
+            Some(LspSessionBounds {
+                call_timeout_ms: 120_000,
+                ..older
+            })
+        );
+    }
+
+    /// A zero wait or deadline makes its wait meaningless: a zero call bound
+    /// times out every request and is then blamed on the readiness deadline,
+    /// and a zero readiness deadline believes a server that was never asked
+    /// twice. Each is refused by the reader every ingest uses, naming the
+    /// field; a zero pause between attempts only retries at once and is kept.
+    #[tokio::test]
+    async fn a_zero_wait_bound_is_corrupt_and_named_and_a_zero_pause_is_kept() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let shipped =
+            serde_json::to_value(shipped_lsp_session_bounds().expect("seed parses")).expect("json");
+        for field in [
+            "initialize_timeout_ms",
+            "call_timeout_ms",
+            "rename_deadline_ms",
+            "query_deadline_ms",
+            "ready_deadline_ms",
+            "shutdown_timeout_ms",
+            "exit_deadline_ms",
+        ] {
+            let mut row = shipped.clone();
+            row[field] = serde_json::json!(0);
+            db.setting_set(LSP_SESSION_BOUNDS_KEY, &row)
+                .await
+                .expect("write zero row");
+            let err = db
+                .lsp_session_bounds()
+                .await
+                .expect_err("a zero wait refuses");
+            assert!(
+                matches!(
+                    &err,
+                    SettingsError::CorruptRow(m)
+                        if m.contains(LSP_SESSION_BOUNDS_KEY) && m.contains(field)
+                ),
+                "{field}: {err:?}"
+            );
+        }
+        for field in [
+            "rename_retry_ms",
+            "query_retry_ms",
+            "ready_retry_ms",
+            "exit_poll_ms",
+        ] {
+            let mut row = shipped.clone();
+            row[field] = serde_json::json!(0);
+            db.setting_set(LSP_SESSION_BOUNDS_KEY, &row)
+                .await
+                .expect("write zero pause");
+            let read = db
+                .lsp_session_bounds()
+                .await
+                .unwrap_or_else(|e| panic!("{field}: a zero pause is a choice: {e}"))
+                .expect("declared");
+            assert_eq!(serde_json::to_value(read).expect("json"), row, "{field}");
+        }
     }
 
     #[tokio::test]

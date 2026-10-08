@@ -9,7 +9,11 @@ export function detectBinary(command: string): Promise<string | null> {
   let p = pending.get(command);
   if (!p) {
     p = invoke<string | null>("lsp_detect", { command })
-      .catch(() => null)
+      // A lookup that failed finds nothing; the console keeps why.
+      .catch((e: unknown) => {
+        console.warn(`[lsp] looking for ${command} on the PATH failed`, e);
+        return null;
+      })
       .then((path) => {
         pending.delete(command);
         useLspRuntimeStore.getState().setDetected(command, path);
