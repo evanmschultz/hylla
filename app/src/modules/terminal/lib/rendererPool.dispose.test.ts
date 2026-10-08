@@ -3,6 +3,7 @@
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  bufferText,
   DesktopIpc,
   DesktopMirror,
   DesktopShells,
@@ -32,6 +33,7 @@ const said = () =>
 
 beforeEach(() => {
   ipc.reset(shells.answering());
+  shells.reattachReply = null;
   thrown.length = 0;
 });
 afterEach(() => {
@@ -71,6 +73,52 @@ async function mirroredLeaf() {
 /** Enough output to scroll the grid, which then waits a frame to sync its scrollbar. */
 const SCROLLING = new TextEncoder().encode("line\r\n".repeat(200));
 
+/** Every grid the pool may make, on screen: a new tab now takes a kept one. */
+async function fillPool(): Promise<void> {
+  while (pool.poolSize() < pool.POOL_MAX_SIZE) {
+    await mountSession(nextLeaf++);
+  }
+}
+
+/** A tab opening on screen, which takes whichever grid the pool hands it. */
+function openTab(): number {
+  const leafId = nextLeaf++;
+  renderHook(() =>
+    session.useTerminalSession({
+      leafId,
+      container: { current: document.createElement("div") },
+      visible: true,
+    }),
+  );
+  return leafId;
+}
+
+const REPLAY = "prompt$ ";
+/** The size the desktop's shell had when it recorded the replay. */
+const REPLAY_SIZE = [120, 40];
+
+/**
+ * A tab a reload handed its live shell `pty` back, on screen and drawn, its
+ * replay not yet sent.
+ */
+async function reattachedLeaf(pty: number) {
+  const leafId = nextLeaf++;
+  shells.reattachReply = {
+    cols: REPLAY_SIZE[0],
+    rows: REPLAY_SIZE[1],
+    replayed: "full",
+    replayBytes: REPLAY.length,
+    exited: null,
+    lost: null,
+  };
+  session.claimRestoredPty(leafId, pty);
+  const tab = await mountSession(leafId);
+  expect(tab.pty).toBe(pty);
+  await parsed(tab.term);
+  await settle();
+  return tab;
+}
+
 /**
  * xterm parses a write in a later timer, which outlives its dispose and the
  * grid passing to another leaf. A reset the session queued behind a write
@@ -101,28 +149,121 @@ describe("a reset or size queued for a grid that is no longer the leaf's", () =>
 
   it("a hidden mirror's size never lands on the grid handed to another tab", async () => {
     const { tab: mirrored, desktop } = await mirroredLeaf();
-    while (pool.poolSize() < pool.POOL_MAX_SIZE) {
-      await mountSession(nextLeaf++);
-    }
+    await fillPool();
     const grid = mirrored.term;
     const before = [grid.cols, grid.rows];
     desktop.send({ kind: "size", cols: 120, rows: 40 });
     // Hidden, then its grid taken by a new tab, all before xterm parses.
     mirrored.show(false);
     await microtasks();
-    const next = nextLeaf++;
-    renderHook(() =>
-      session.useTerminalSession({
-        leafId: next,
-        container: { current: document.createElement("div") },
-        visible: true,
-      }),
-    );
+    const next = openTab();
     await microtasks();
     // Control: the pool is full, so the new tab got the mirror's kept grid.
     expect(pool.getSlotForLeaf(next)?.term).toBe(grid);
     await parsed(grid);
     expect([grid.cols, grid.rows]).toEqual(before);
+    expect(said()).toEqual([]);
+  });
+
+  it("a size another device set never lands on the grid handed to another tab", async () => {
+    const local = await mountSession(nextLeaf++);
+    await fillPool();
+    const grid = local.term;
+    const { TERMINAL_OWNER_EVENT } = await import("./terminalOwner");
+    const takenAt = (cols: number, rows: number) =>
+      ipc.emit(TERMINAL_OWNER_EVENT, {
+        pty: local.pty,
+        holder: null,
+        holdMs: 400,
+        owner: { device: "iPhone", connection: 7 },
+        size: { cols, rows },
+      });
+    // Control: the word is heard, and sizes the tab's own grid.
+    takenAt(100, 30);
+    await parsed(grid);
+    expect([grid.cols, grid.rows]).toEqual([100, 30]);
+    takenAt(120, 40);
+    // Hidden, then its grid taken by a new tab, all before xterm parses.
+    local.show(false);
+    await microtasks();
+    const next = openTab();
+    await microtasks();
+    expect(pool.getSlotForLeaf(next)?.term).toBe(grid);
+    await parsed(grid);
+    await settle();
+    expect([grid.cols, grid.rows]).toEqual([100, 30]);
+    expect(said()).toEqual([]);
+  });
+
+  it("a reattached tab's replay never sizes the grid handed to another tab", async () => {
+    const restored = await reattachedLeaf(901);
+    await fillPool();
+    const grid = restored.term;
+    const own = [grid.cols, grid.rows];
+    // Control: the replay was recorded at a size this grid is not at.
+    expect(own).not.toEqual(REPLAY_SIZE);
+    shells.output(901, REPLAY);
+    // Hidden, then its grid taken by a new tab, all before xterm parses.
+    restored.show(false);
+    await microtasks();
+    const next = openTab();
+    await microtasks();
+    expect(pool.getSlotForLeaf(next)?.term).toBe(grid);
+    await parsed(grid);
+    await settle();
+    expect([grid.cols, grid.rows]).toEqual(own);
+    expect(said()).toEqual([]);
+  });
+
+  it("a reattached tab's own size never returns onto the grid handed away mid-replay", async () => {
+    const restored = await reattachedLeaf(902);
+    await fillPool();
+    const grid = restored.term;
+    const own = [grid.cols, grid.rows];
+    // xterm parses for 12ms a timer, then yields. A resize reflows every line
+    // the grid keeps, so on a long screen the replay's own resize spends that
+    // budget and the replay waits for the next timer. Spent here on purpose.
+    let reflowing = true;
+    const reflow = grid.onResize(() => {
+      if (!reflowing) return;
+      reflowing = false;
+      const from = performance.now();
+      while (performance.now() - from < 13) {}
+    });
+    const midway: unknown[] = [];
+    let handed: number[] = [];
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "requestAnimationFrame",
+        "cancelAnimationFrame",
+      ],
+    });
+    try {
+      shells.output(902, REPLAY);
+      await vi.advanceTimersByTimeAsync(0);
+      midway.push(grid.cols, grid.rows, bufferText(grid).includes(REPLAY));
+      // Hidden, then its grid taken by a new tab, before the replay parses.
+      restored.show(false);
+      await microtasks();
+      const next = openTab();
+      await microtasks();
+      expect(pool.getSlotForLeaf(next)?.term).toBe(grid);
+      handed = [grid.cols, grid.rows];
+      await vi
+        .advanceTimersByTimeAsync(100)
+        .catch((e: unknown) => thrown.push(e));
+    } finally {
+      vi.useRealTimers();
+      reflow.dispose();
+    }
+    await parsed(grid);
+    await settle();
+    // Control: the replay's size landed, and the replay itself had not.
+    expect(midway).toEqual([...REPLAY_SIZE, false]);
+    expect(handed).not.toEqual(own);
+    expect([grid.cols, grid.rows]).toEqual(handed);
     expect(said()).toEqual([]);
   });
 
