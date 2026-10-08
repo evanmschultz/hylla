@@ -18445,3 +18445,23 @@ reaches the agent without the user's reason.
 Broken if: a card's image shows "Can't show this file" on the phone; a phone file view cannot be
 zoomed or closed by Back, X or swipe; repeated zoom crashes the app; the walkthrough or the docs
 do not show Compose as the way to type to an agent on iOS.
+
+## DL-576 · ENTROPY AGENTS: EVERY SURFACE IS ATTACKED LIKE A CARELESS HUMAN BEFORE IT SHIPS (dev-ruled 2026-10-07)
+
+1. **An entropy agent's one purpose is to break the app the way people do**: rapid and repeated
+   gestures (pinch, double-tap, swipe, long-press, mash), interrupting every action halfway,
+   backgrounding and returning, rotating, killing and relaunching, dropping and restoring the
+   link, huge and odd inputs (giant images, long text, emoji, paste floods), several devices at
+   once, low memory and slow network. It reports what crashed, hung, lost data or left the app in
+   a state it cannot leave.
+2. **Every lane that touches a user surface runs one in its check stage**, on the real app or a
+   simulator, seen. **Before every release**, an entropy sweep runs across the whole app.
+3. **Survival is checked after the abuse, not only during it**: the app relaunches, the data is
+   intact, and what worked before still works (a crash that leaves a file unopenable is a
+   failure even if the crash itself is fixed).
+4. Each failure it finds becomes a test that reproduces it, then a fix.
+5. This is testing, not the divergent-thinking research of DL-147; the word "entropy" here means
+   deliberate disorder in use.
+
+Broken if: a surface lane lands without an entropy run; a release ships without the sweep; an
+entropy finding is fixed without a test that reproduces it.
