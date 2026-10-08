@@ -9,6 +9,7 @@ import {
   mountPhoneHandling,
   showKeyboard,
 } from "./fake-keyboard";
+import { pressOn } from "./press-on";
 import { workWrite, workWrites } from "./work-writes";
 
 /**
@@ -394,5 +395,77 @@ test.describe("the composer on a phone (live devserver)", () => {
       .withTags(WCAG)
       .analyze();
     expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
+  });
+
+  test("a fold opens from its whole bar: its words, the room between, the arrow; a switch on it never folds", async ({
+    page,
+  }, info) => {
+    phoneOnly(info);
+    const nodeId = mint(info);
+    await page.goto("/kanban.html");
+    const opener = page.locator(`[data-board-card-id="${nodeId}"]`);
+    await expect(opener).toBeVisible({ timeout: 30_000 });
+    await opener.click();
+    const detail = page.getByTestId("kanban-card-detail");
+    const words = detail.getByText(
+      "The card's own words, folded until asked for.",
+    );
+    const press = detail.getByRole("button", { name: /^(Show|Hide) details$/ });
+    // The bar is the button's own parent.
+    const bar = press.locator("xpath=..");
+    await expect(bar).toHaveAttribute("data-fold-bar", "");
+    await expect(bar).toHaveCount(1);
+    // A finger's size, the whole bar, and the one button the size of it all.
+    const box = await bar.boundingBox();
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+    expect(await press.boundingBox()).toEqual(box);
+
+    // Its word.
+    const word = bar.getByText("Details", { exact: true });
+    await pressOn(page, word);
+    await expect(press).toHaveAttribute("aria-expanded", "true");
+    await expect(words).toBeVisible();
+    await picture(page, info, "details-open-from-word");
+    // The room between the word, as its letters are drawn, and the arrow.
+    const label = await word.evaluate((el) => {
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      const { x, width } = r.getBoundingClientRect();
+      return { x, width };
+    });
+    const arrow = await bar.locator("[data-fold-arrow]").boundingBox();
+    if (box === null || label === null || arrow === null)
+      throw new Error("the bar is not drawn");
+    const gapX = (label.x + label.width + arrow.x) / 2;
+    expect(arrow.x - (label.x + label.width)).toBeGreaterThan(40);
+    await page.mouse.click(gapX, box.y + box.height / 2);
+    await expect(press).toHaveAttribute("aria-expanded", "false");
+    await expect(words).toBeHidden();
+    await picture(page, info, "details-closed-from-room");
+    // The arrow.
+    await pressOn(page, bar.locator("[data-fold-arrow]"));
+    await expect(press).toHaveAttribute("aria-expanded", "true");
+    // The keyboard, on the bar's one button, ringed round the whole bar.
+    await press.focus();
+    await page.keyboard.press("Enter");
+    await expect(press).toHaveAttribute("aria-expanded", "false");
+    await expect(press).not.toHaveCSS("outline-style", "none");
+    await page.keyboard.press(" ");
+    await expect(press).toHaveAttribute("aria-expanded", "true");
+
+    // A comment folds from its author's name; its Rendered/Raw switch is its
+    // own and never folds it.
+    const marked = detail
+      .locator("[data-entry-id]")
+      .filter({ hasText: "e2e-reviewer" });
+    const fold = marked.getByRole("button", {
+      name: "Hide comment by e2e-reviewer",
+    });
+    await marked.getByRole("button", { name: "Raw" }).click();
+    await expect(fold).toHaveAttribute("aria-expanded", "true");
+    await pressOn(page, marked.locator("[data-entry-by]"));
+    await expect(
+      marked.getByRole("button", { name: "Show comment by e2e-reviewer" }),
+    ).toHaveAttribute("aria-expanded", "false");
   });
 });

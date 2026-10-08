@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { foldOpen } from "@/components/ui/fold-bar.test-support";
 import {
   act,
   cleanup,
@@ -36,9 +37,15 @@ function show(
   );
 }
 
+/** Opens More from its bar, as a person does before using what it holds. */
+function openMore(): void {
+  fireEvent.click(screen.getByText("More"));
+  expect(foldOpen(screen.getByTestId("pair-more"))).toBe(true);
+}
+
 /** Text a reader must get through before the first thing they can touch. */
 function wordsBeforeFirstControl(main: HTMLElement): number {
-  const control = main.querySelector("button, input, summary");
+  const control = main.querySelector("button, input");
   if (!control) throw new Error("no control on the pair screen");
   const walker = document.createTreeWalker(main, NodeFilter.SHOW_TEXT);
   let words = 0;
@@ -52,19 +59,15 @@ function wordsBeforeFirstControl(main: HTMLElement): number {
 }
 
 /**
- * Every word actually on screen. A closed disclosure's body is not on screen,
- * so it does not count — but its summary line does. Counting the whole screen
- * is what stops prose being moved BELOW the first control to dodge the bound.
+ * Every word actually on screen. A folded part's body is not on screen, so it
+ * does not count — but its bar does. Counting the whole screen is what stops
+ * prose being moved BELOW the first control to dodge the bound.
  */
 function wordsOnScreen(main: HTMLElement): number {
   const walker = document.createTreeWalker(main, NodeFilter.SHOW_TEXT);
   let words = 0;
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-    const folded = (n.parentElement as Element | null)?.closest("details");
-    if (folded && !(folded as HTMLDetailsElement).open) {
-      const summary = folded.querySelector("summary");
-      if (!summary?.contains(n)) continue;
-    }
+    if ((n.parentElement as Element | null)?.closest("[hidden]")) continue;
     words += (n.textContent ?? "").trim().split(/\s+/).filter(Boolean).length;
   }
   return words;
@@ -74,7 +77,7 @@ describe("the pair screen a reader meets first", () => {
   it("leads with Scan QR code, and nothing blocks it", () => {
     show();
     const main = screen.getByRole("main");
-    const first = main.querySelector("button, input, summary");
+    const first = main.querySelector("button, input");
     expect({
       before: wordsBeforeFirstControl(main),
       first: first?.textContent,
@@ -89,11 +92,9 @@ describe("the pair screen a reader meets first", () => {
 
   it("keeps the phone's name and the paste field under More", () => {
     show();
-    const more = screen
-      .getByText("More")
-      .closest("details") as HTMLDetailsElement;
+    const more = screen.getByTestId("pair-more");
     expect({
-      open: more.open,
+      open: foldOpen(more),
       name: more.contains(screen.getByLabelText("Phone name")),
       paste: more.contains(screen.getByLabelText(/pairing link/i)),
     }).toEqual({ open: false, name: true, paste: true });
@@ -101,6 +102,7 @@ describe("the pair screen a reader meets first", () => {
 
   it("says what the disabled Pair button is waiting for", () => {
     show();
+    openMore();
     const pair = screen.getByRole("button", { name: "Pair" });
     const hintId = pair.getAttribute("aria-describedby");
     expect([
@@ -128,6 +130,7 @@ describe("the pair screen a reader meets first", () => {
   it("a second paste replaces the first, so the field always holds one link", async () => {
     const onPair = vi.fn(async (_link: string, _label: string) => {});
     show({ onPair });
+    openMore();
     const field = screen.getByLabelText(/pairing link/i) as HTMLInputElement;
     const paste = (text: string) =>
       fireEvent.paste(field, { clipboardData: { getData: () => text } });

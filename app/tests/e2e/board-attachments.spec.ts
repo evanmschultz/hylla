@@ -332,7 +332,9 @@ test.describe("board card linked files (live devserver)", () => {
     const allow = open.getByRole("button", { name: "Trust and open" });
     const why = prompt.getByTestId("file-trust-why");
     await expect(deny).toBeFocused();
-    for (const target of [deny, allow, why.locator("summary")]) {
+    const whyBar = why.locator("[data-fold-bar]");
+    const whyPress = why.locator("[data-fold-press]");
+    for (const target of [deny, allow, whyBar]) {
       // The laid-out height: the dialog is still scaling in, which shrinks
       // what a bounding box reports.
       const height = await target.evaluate(
@@ -382,10 +384,10 @@ test.describe("board card linked files (live devserver)", () => {
 
     // The explanation opens from the keyboard, comes into view, and ends by
     // asking for help.
-    await expect(why).not.toHaveAttribute("open", "");
-    await why.locator("summary").focus();
+    await expect(whyPress).toHaveAttribute("aria-expanded", "false");
+    await whyPress.focus();
     await page.keyboard.press("Enter");
-    await expect(why).toHaveAttribute("open", "");
+    await expect(whyPress).toHaveAttribute("aria-expanded", "true");
     await expect(why.locator("li").first()).toHaveText(
       "A file can carry code that attacks the program that opens it.",
     );
@@ -435,7 +437,7 @@ test.describe("board card linked files (live devserver)", () => {
         const pinned = el.querySelector<HTMLElement>(
           '[data-testid="file-trust-pinned"]',
         );
-        const heading = el.querySelector<HTMLElement>("summary");
+        const heading = el.querySelector<HTMLElement>("[data-fold-bar]");
         const line = el.querySelector<HTMLElement>("li");
         if (pinned === null || heading === null || line === null)
           throw new Error("the prompt is missing a part");

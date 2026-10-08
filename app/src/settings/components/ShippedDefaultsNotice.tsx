@@ -2,27 +2,21 @@
  * Says when a settings row the user edited no longer matches what this release
  * ships, and offers the new default. Silent when every row matches.
  *
- * Short first, detail on request (Rule Zero): one line and a Review button;
- * only the fields that differ are shown, each as "Your edit" beside "New
- * default". Taking the default asks once, because it replaces the user's edit.
+ * Short first, detail on request (Rule Zero): one line that folds open; only
+ * the fields that differ are shown, each as "Your edit" beside "New default".
+ * Taking the default asks once, because it replaces the user's edit.
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Fold } from "@/components/ui/fold-bar";
 import {
   createHyllaClient,
-  HyllaClientError,
   type HyllaClient,
+  HyllaClientError,
   type ShippedDifference,
 } from "@/lib/hylla";
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 /** Plain names for the seeded tables; an unknown one shows as stored. */
 const SET_LABEL: Record<string, string> = {
@@ -77,8 +71,6 @@ export function ShippedDefaultsNotice({
   const client = useMemo(() => injected ?? createHyllaClient(), [injected]);
   const [rows, setRows] = useState<ShippedDifference[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [open, setOpen] = useState(false);
-  const listId = useId();
 
   const reload = useCallback(async () => {
     try {
@@ -123,25 +115,14 @@ export function ShippedDefaultsNotice({
   return (
     <section
       aria-label="Settings that differ from the new defaults"
-      className="mb-4 rounded-2xl border border-amber-500/40 bg-amber-500/5 px-4 py-3 text-sm"
+      className="mb-4 rounded-2xl border border-amber-500/40 bg-amber-500/5 px-4 py-2 text-sm"
     >
-      <div className="flex items-center justify-between gap-3">
-        <p className="font-medium">
-          {count} {count === 1 ? "setting differs" : "settings differ"} from the
-          new defaults
-        </p>
-        <Button
-          variant="outline"
-          size="sm"
-          aria-expanded={open}
-          aria-controls={listId}
-          onClick={() => setOpen((o) => !o)}
-        >
-          Review
-        </Button>
-      </div>
-      {open ? (
-        <ul id={listId} className="mt-3 flex flex-col gap-3">
+      <Fold
+        title={`${count} ${count === 1 ? "setting differs" : "settings differ"} from the new defaults`}
+        labelClassName="font-medium"
+        testId="shipped-defaults"
+      >
+        <ul className="mt-2 mb-1 flex flex-col gap-3">
           {rows.map((row) => (
             <DifferenceRow
               key={row.id}
@@ -151,7 +132,7 @@ export function ShippedDefaultsNotice({
             />
           ))}
         </ul>
-      ) : null}
+      </Fold>
     </section>
   );
 }

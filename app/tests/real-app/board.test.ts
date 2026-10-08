@@ -751,6 +751,138 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
   }, 120_000);
 
   /**
+   * DL-564: a fold opens from its whole bar. Clicked by the OS's own mouse
+   * (`wdio_native.rs`), so WebKit's hit testing decides what is pressed, as
+   * it does for a person: the word "Details", then the empty room between it
+   * and the arrow. A control on a comment's bar stays its own.
+   */
+  it("opens and closes a card's Details from its word and from the room between", async () => {
+    await showBoard();
+    const q = mint(
+      "foldbar",
+      "The card's own words, folded until asked for.",
+      "Fold from the bar?",
+    );
+    workWrites(
+      [
+        [
+          "hylla_card_comment",
+          { card_id: q.key, agent_id: "builder", body: "Some **bold** words." },
+        ],
+      ],
+      { cardKey: q.key, agentId: "builder" },
+    );
+    const opener = await wd.until(
+      "the card",
+      () => wd.find(`[data-board-card-id="${q.cardId}"]`),
+      30_000,
+    );
+    await wd.click(opener);
+    await wd.until("the card open", () =>
+      wd.find('[data-testid="kanban-card-detail"]'),
+    );
+    const reports = path.join(path.dirname(DATA as string), "fold-native");
+    mkdirSync(reports, { recursive: true });
+    let n = 0;
+    /** One click at a page point, by AppKit's own mouse. */
+    const click = async (at: { x: number; y: number; dpr: number }) => {
+      for (const phase of ["down", "up"]) {
+        await wd.nativeInput(path.join(reports, `click-${n++}.json`), {
+          kind: "left_mouse",
+          phase,
+          x: at.x,
+          y: at.y,
+          device_pixel_ratio: at.dpr,
+        });
+      }
+    };
+    /** Where the Details bar's parts are, and whether it is open. */
+    const details = () =>
+      wd.run<{
+        word: { x: number; y: number; dpr: number };
+        room: { x: number; y: number; dpr: number };
+        open: string | null;
+        shown: boolean;
+        height: number;
+      } | null>(
+        `const press = document.querySelector('[data-testid="kanban-card-detail"] button[aria-label$=" details"]');
+         const bar = press?.closest('[data-fold-bar]');
+         const word = bar?.querySelector('[data-fold-label]');
+         const body = document.getElementById(press?.getAttribute('aria-controls') ?? '');
+         if (!bar || !word || !body) return null;
+         bar.scrollIntoView({ block: 'center' });
+         const b = bar.getBoundingClientRect();
+         const w = word.firstChild ? (() => { const r = document.createRange(); r.selectNodeContents(word); return r.getBoundingClientRect(); })() : word.getBoundingClientRect();
+         const p = bar.querySelector('[data-fold-arrow]').getBoundingClientRect();
+         const dpr = window.devicePixelRatio;
+         return {
+           word: { x: w.left + w.width / 2, y: w.top + w.height / 2, dpr },
+           room: { x: (w.right + p.left) / 2, y: b.top + b.height / 2, dpr },
+           open: press.getAttribute('aria-expanded'),
+           shown: !body.hidden && body.getBoundingClientRect().height > 0,
+           height: b.height,
+         };`,
+      );
+    const closed = await wd.until("the Details bar", details);
+    expect(closed.open).toBe("false");
+    expect(closed.shown).toBe(false);
+    expect(closed.height).toBeGreaterThanOrEqual(44);
+    // The room really is empty bar, past the word and short of the arrow.
+    expect(closed.room.x - closed.word.x).toBeGreaterThan(40);
+    await shot("fold-1-details-closed");
+
+    await click(closed.word);
+    const byWord = await wd.until("Details open from its word", async () => {
+      const d = await details();
+      return d?.open === "true" ? d : null;
+    });
+    expect(byWord.shown).toBe(true);
+    await shot("fold-2-details-open-from-word");
+
+    await click(byWord.room);
+    const byRoom = await wd.until("Details closed from the room", async () => {
+      const d = await details();
+      return d?.open === "false" ? d : null;
+    });
+    expect(byRoom.shown).toBe(false);
+    await shot("fold-3-details-closed-from-room");
+
+    await click(byRoom.room);
+    const again = await wd.until("Details open from the room", async () => {
+      const d = await details();
+      return d?.open === "true" ? d : null;
+    });
+    expect(again.shown).toBe(true);
+    await shot("fold-4-details-open-from-room");
+
+    // A comment's Rendered/Raw, on its bar, switches and never folds it.
+    const raw = await wd.until("the comment's Raw", () =>
+      wd.run<{ x: number; y: number; dpr: number } | null>(
+        `const sw = [...document.querySelectorAll("fieldset[data-markdown-view]")]
+           .find((f) => f.querySelector("legend")?.textContent === "Show comment by builder as");
+         const b = sw?.querySelectorAll("button")[1];
+         if (!b) return null;
+         b.scrollIntoView({ block: 'center' });
+         const r = b.getBoundingClientRect();
+         return { x: r.left + r.width / 2, y: r.top + r.height / 2, dpr: window.devicePixelRatio };`,
+      ),
+    );
+    await click(raw);
+    const after = await wd.until("the comment raw", () =>
+      wd.run<{ raw: boolean; open: string | null } | null>(
+        `const arrow = document.querySelector('button[aria-label$="comment by builder"]');
+         const raw = document.querySelector('[data-card-text="raw"]') !== null;
+         return raw ? { raw, open: arrow?.getAttribute('aria-expanded') ?? null } : null;`,
+      ),
+    );
+    expect(after).toEqual({ raw: true, open: "true" });
+    await shot("fold-5-comment-raw-still-open");
+    await wd.click(
+      await wd.until("Back", () => wd.find('[data-testid="kanban-card-back"]')),
+    );
+  }, 120_000);
+
+  /**
    * DL-495 item 6: the header and the line it folds to are one element. Its
    * up arrow folds it at once and its down arrow opens it. DL-497: the card
    * has one Send.

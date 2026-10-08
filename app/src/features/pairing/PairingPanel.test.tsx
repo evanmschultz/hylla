@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { foldOpen } from "@/components/ui/fold-bar.test-support";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -177,6 +184,15 @@ async function click(name: string) {
   });
 }
 
+/** Opens More settings from its bar, where it is not open already. */
+async function openMore() {
+  if (foldOpen(screen.getByTestId("pairing-more"))) return;
+  await act(async () => {
+    fireEvent.click(screen.getByText("More settings", { exact: true }));
+  });
+  expect(foldOpen(screen.getByTestId("pairing-more"))).toBe(true);
+}
+
 async function mount(fake: PairingClient, copy?: (t: string) => Promise<void>) {
   await act(async () => {
     render(
@@ -227,13 +243,17 @@ describe("PairingPanel: the first screen", () => {
 
   it("keeps fingerprints, the key rotation and the address form folded under More settings", async () => {
     await mount(client(on([])));
-    const more = screen.getByTestId("pairing-more") as HTMLDetailsElement;
+    const more = screen.getByTestId("pairing-more");
 
     expect({
-      open: more.open,
+      open: foldOpen(more),
       fingerprint: more.contains(screen.getByTestId("pairing-fingerprint")),
+      // Folded away, so out of what a screen reader is given until opened.
       rotate: more.contains(
-        screen.getByRole("button", { name: "Rotate key (unpair every phone)" }),
+        screen.getByRole("button", {
+          name: "Rotate key (unpair every phone)",
+          hidden: true,
+        }),
       ),
       address: more.contains(screen.getByLabelText("Address")),
     }).toEqual({ open: false, fingerprint: true, rotate: true, address: true });
@@ -259,7 +279,10 @@ describe("PairingPanel: the first screen", () => {
       alert: screen.queryByRole("alert"),
       file: /\.toml|relaunch/i.test(document.body.textContent ?? ""),
       rotate: screen
-        .getByRole("button", { name: "Rotate key (unpair every phone)" })
+        .getByRole("button", {
+          name: "Rotate key (unpair every phone)",
+          hidden: true,
+        })
         .hasAttribute("disabled"),
     }).toEqual({ qr: null, alert: null, file: false, rotate: true });
   });
@@ -280,9 +303,10 @@ describe("PairingPanel: a phone that scanned", () => {
       question: ask.querySelector("p")?.textContent,
       check: [...ask.querySelectorAll("p")].map((p) => p.textContent).slice(1),
       qr: screen.queryByTestId("pairing-qr"),
-      buttons: [...ask.querySelectorAll("button")].map((b) => b.textContent),
-      fingerprintFolded:
-        (ask.querySelector("details") as HTMLDetailsElement).open === false,
+      buttons: [...ask.querySelectorAll("button")].map(
+        (b) => b.textContent || b.getAttribute("aria-label"),
+      ),
+      fingerprintFolded: !foldOpen(within(ask).getByText("Phone fingerprint")),
       live: ask.closest("[aria-live]")?.getAttribute("aria-live"),
       count: screen.queryByTestId("pairing-request-count"),
       // Deny, never Allow, takes Enter.
@@ -291,7 +315,7 @@ describe("PairingPanel: a phone that scanned", () => {
       question: "Allow “Evan's iPhone” to use this computer?",
       check: ["Allow only if your phone shows:", "482 913"],
       qr: null,
-      buttons: ["Allow", "Deny"],
+      buttons: ["Allow", "Deny", "Show phone fingerprint"],
       fingerprintFolded: true,
       live: "polite",
       count: null,
@@ -384,6 +408,7 @@ describe("PairingPanel: a phone that scanned", () => {
     if (act_ === "revokeDevice") {
       await click(`Revoke ${paired.label}`);
     } else {
+      await openMore();
       await click("Rotate key (unpair every phone)");
       await click("Rotate key");
     }
@@ -558,7 +583,7 @@ describe("PairingPanel: paired phones", () => {
         (s) => s.textContent,
       ),
       qr: screen.queryByTestId("pairing-qr") !== null,
-      detail: notice.querySelector("details")?.open ?? null,
+      detail: foldOpen(within(notice).getByText("Details")),
       fingerprint: screen.getByTestId("pairing-auto-revoked-fingerprint")
         .textContent,
       paired: listed().map((d) => d.label),
@@ -701,6 +726,7 @@ describe("PairingPanel: More settings", () => {
     vi.mocked(fake.rotate).mockResolvedValue(on([]));
     await mount(fake);
 
+    await openMore();
     await click("Rotate key (unpair every phone)");
     const asked = screen.getByTestId("pairing-rotate-confirm").textContent;
     const afterAsk = vi.mocked(fake.rotate).mock.calls.length;
@@ -709,6 +735,7 @@ describe("PairingPanel: More settings", () => {
       calls: vi.mocked(fake.rotate).mock.calls.length,
       prompt: screen.queryByTestId("pairing-rotate-confirm"),
     };
+    await openMore();
     await click("Rotate key (unpair every phone)");
     await click("Rotate key");
 
@@ -736,6 +763,7 @@ describe("PairingPanel: More settings", () => {
     );
     await mount(fake);
 
+    await openMore();
     await click("Rotate key (unpair every phone)");
     await click("Rotate key");
 
@@ -993,7 +1021,7 @@ describe("PairingPanel: allowing a phone that may start nothing", () => {
 
     expect({
       saves: settings.saveSettings.mock.calls.length,
-      open: screen.getByTestId("pairing-more").hasAttribute("open"),
+      open: foldOpen(screen.getByTestId("pairing-more")),
       focused: document.activeElement,
     }).toEqual({
       saves: 0,

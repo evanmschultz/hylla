@@ -1,5 +1,6 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Fold } from "@/components/ui/fold-bar";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -188,16 +189,17 @@ function LeftOut({
 }): React.ReactElement | null {
   if (groups.length === 0) return null;
   return (
-    <details className="mt-1" data-testid={testId}>
-      <summary className="cursor-pointer">
-        {heading}: {files(groups.reduce((n, g) => n + g.files.length, 0))}
-      </summary>
+    <Fold
+      title={`${heading}: ${files(groups.reduce((n, g) => n + g.files.length, 0))}`}
+      className="mt-1"
+      testId={testId}
+    >
       <ul className="mt-1 list-disc pl-4">
         {notReadLines(groups).map((line) => (
           <li key={line}>{line}</li>
         ))}
       </ul>
-    </details>
+    </Fold>
   );
 }
 
@@ -395,17 +397,16 @@ export function IngestLauncher({
             Ingest
           </Button>
         </div>
-        <details
+        <Fold
+          title="Do not ingest untrusted code."
           className="text-xs text-amber-700 dark:text-amber-400"
-          data-testid="ingest-untrusted-warning"
+          labelClassName="font-medium"
+          testId="ingest-untrusted-warning"
         >
-          <summary className="cursor-pointer select-none font-medium">
-            Do not ingest untrusted code.
-          </summary>
           <p className="mt-1">
             Ingest starts language servers, and they run code from the repo.
           </p>
-        </details>
+        </Fold>
         {/* Name above select, and the pair wraps: in a docked pane a name
             beside its select left the select too narrow to show its value. */}
         <div className="flex flex-wrap gap-2">
@@ -473,14 +474,13 @@ export function IngestLauncher({
             Remember “{promptSet}” for {type}
           </Button>
         )}
-        <details
-          open={ignoreOpen}
-          onToggle={(e) => setIgnoreOpen(e.currentTarget.open)}
+        <Fold
+          title="Leave files out"
+          folded={!ignoreOpen}
+          onFoldedChange={(folded) => setIgnoreOpen(!folded)}
           className="text-xs"
+          labelClassName="font-medium"
         >
-          <summary className="cursor-pointer select-none font-medium">
-            Leave files out
-          </summary>
           <label htmlFor={ignoreId} className="mt-1 flex flex-col gap-1">
             <span id={ignoreHintId} className="text-muted-foreground">
               One pattern per line, for example <code>*.jl</code>. This ingest
@@ -497,7 +497,7 @@ export function IngestLauncher({
               disabled={busy}
             />
           </label>
-        </details>
+        </Fold>
       </form>
       {busy && choices && (
         <div
@@ -525,8 +525,7 @@ export function IngestLauncher({
               <li>The ingest may still be running.</li>
               <li>Check the artifact list before you ingest again.</li>
             </ul>
-            <details className="mt-1">
-              <summary className="cursor-pointer">How to wait longer</summary>
+            <Fold title="How to wait longer" className="mt-1">
               {raiseWaitCommand(gaveUpAfter) === null ? (
                 <p className="mt-1">This is already the longest wait.</p>
               ) : (
@@ -541,7 +540,7 @@ export function IngestLauncher({
                   </code>
                 </>
               )}
-            </details>
+            </Fold>
           </AlertDescription>
         </Alert>
       )}
@@ -584,8 +583,7 @@ export function IngestLauncher({
                 </li>
               ))}
             </ul>
-            <details className="mt-1">
-              <summary className="cursor-pointer">What this means</summary>
+            <Fold title="What this means" className="mt-1">
               <ul className="mt-1 list-disc pl-4">
                 <li>A server that is still loading answers empty.</li>
                 <li>Its calls and other cross-file edges are then missing.</li>
@@ -595,7 +593,7 @@ export function IngestLauncher({
               <code className="block break-words font-mono">
                 hylla lsp add &lt;language&gt; --ready-signal
               </code>
-            </details>
+            </Fold>
           </AlertDescription>
         </Alert>
       )}
@@ -615,12 +613,9 @@ export function IngestLauncher({
                 <RefusalSections sections={refusal.sections} />
               )}
             {refusal.lineCount > DETAIL_LINES_SHOWN && (
-              <details className="mt-1">
-                <summary className="cursor-pointer">
-                  Show all {refusal.lineCount}
-                </summary>
+              <Fold title={`All ${refusal.lineCount} lines`} className="mt-1">
                 <RefusalSections sections={refusal.sections} />
-              </details>
+              </Fold>
             )}
           </AlertDescription>
         </Alert>

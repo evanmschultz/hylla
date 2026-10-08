@@ -9,14 +9,14 @@
  * A box starts as one line, grows with its text to `maxLines`, then scrolls
  * inside. Plain Enter keeps its newline; Ctrl+Enter or ⌘+Enter sends.
  *
- * Pinned under a card's thread it folds away with the one fold arrow
- * (DL-546), leaving its label line, so the thread gets the room.
+ * Pinned under a card's thread it folds away from its label line (DL-564),
+ * leaving that line, so the thread gets the room.
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { FoldBar } from "@/components/ui/fold-bar";
 import { More } from "@/components/ui/fold-more";
-import { FoldToggle } from "@/components/ui/fold-toggle";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { AddFiles } from "@/features/attachments/AddFiles";
@@ -401,6 +401,15 @@ export function Composer({
     />
   );
 
+  const labelLine = (
+    <Label
+      htmlFor={boxId}
+      className="block min-w-0 flex-1 truncate leading-normal [&_*]:whitespace-nowrap!"
+    >
+      {label}
+    </Label>
+  );
+
   return (
     <form
       ref={attachForm}
@@ -410,29 +419,27 @@ export function Composer({
       className={`flex flex-col gap-1.5 ${className}`}
     >
       {fields}
-      <div
-        data-composer-head=""
-        className={`flex min-w-0 items-center gap-2 ${fold === undefined ? "" : "min-h-11"}`}
-      >
-        <Label
-          htmlFor={boxId}
-          className="block min-w-0 flex-1 truncate leading-normal [&_*]:whitespace-nowrap!"
+      {fold === undefined ? (
+        <div data-composer-head="" className="flex min-w-0 items-center gap-2">
+          {labelLine}
+          {labelExtra}
+        </div>
+      ) : (
+        // The whole label line folds the box (DL-564).
+        <FoldBar
+          data-composer-head=""
+          folded={fold.folded}
+          onToggle={fold.onToggle}
+          what={fold.what}
+          foldsTo="bottom"
+          bodyId={`${boxId}-body`}
+          controls={labelExtra}
+          pressTestId="composer-fold"
+          className="flex-nowrap gap-x-2"
         >
-          {label}
-        </Label>
-        {labelExtra}
-        {fold !== undefined && (
-          <FoldToggle
-            folded={fold.folded}
-            onToggle={fold.onToggle}
-            what={fold.what}
-            foldsTo="bottom"
-            aria-controls={`${boxId}-body`}
-            data-testid="composer-fold"
-            className="-mr-2 shrink-0"
-          />
-        )}
-      </div>
+          {labelLine}
+        </FoldBar>
+      )}
       {namedBy !== undefined && (
         <span id={`${boxId}-to`} hidden>
           {namedBy.lead}

@@ -18,6 +18,7 @@ import {
   selectionMark,
   tabStops,
 } from "./a11y-scan";
+import { pressOn } from "./press-on";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 
 /**
@@ -294,8 +295,10 @@ test.describe("settings and pairing accessibility floor", () => {
             state.pairing,
           );
           const more = page.getByTestId("pairing-more");
-          await more.getByText("More settings", { exact: true }).click();
-          await expect(more).toHaveAttribute("open", "");
+          await pressOn(page, more.getByText("More settings", { exact: true }));
+          await expect(
+            more.locator("[data-fold-press]").first(),
+          ).toHaveAttribute("aria-expanded", "true");
           if (state.name === "asking") {
             await expect(page.getByTestId("pairing-request")).toBeVisible();
             await expect(page.getByTestId("pairing-device")).toBeVisible();
@@ -318,10 +321,12 @@ test.describe("settings and pairing accessibility floor", () => {
     page,
   }, testInfo) => {
     await openSettings(page, "pairing", "Pairing", LINK_ON, PAIRING_BUSY);
-    await page
-      .getByTestId("pairing-more")
-      .getByText("More settings", { exact: true })
-      .click();
+    await pressOn(
+      page,
+      page
+        .getByTestId("pairing-more")
+        .getByText("More settings", { exact: true }),
+    );
     const stops = await tabStops(page);
     await testInfo.attach("pairing-tab-stops.json", {
       body: JSON.stringify(stops, null, 2),

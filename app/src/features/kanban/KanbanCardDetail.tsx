@@ -56,6 +56,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { FoldBar } from "@/components/ui/fold-bar";
 import { More } from "@/components/ui/fold-more";
 import { FoldToggle } from "@/components/ui/fold-toggle";
 import { Textarea } from "@/components/ui/textarea";
@@ -221,22 +222,34 @@ export function answerDraftKey(cardId: string, questionId: string): string {
 
 /**
  * The first line of a thread item, a comment's or a question's: who wrote it,
- * then its controls at the right edge, the fold arrow last. A long name wraps
- * within its own room and never runs under the controls; where the line is
- * too narrow for both, the controls go to the line under it, still at the
- * right.
+ * then its controls at the right edge, the fold arrow last. The whole line
+ * folds the item (DL-564). A long name wraps within its own room and never
+ * runs under the controls; where the line is too narrow for both, the
+ * controls go to the line under it, still at the right.
  */
 function EntryHead({
   children,
   controls,
+  folded,
+  onToggle,
+  what,
+  bodyId,
 }: {
   children: ReactNode;
-  controls: ReactNode;
+  controls?: ReactNode;
+  folded: boolean;
+  onToggle: () => void;
+  what: string;
+  bodyId: string;
 }): ReactElement {
   return (
-    <div
+    <FoldBar
       data-entry-head=""
-      className="flex flex-wrap items-center gap-x-3 gap-y-0.5"
+      folded={folded}
+      onToggle={onToggle}
+      what={what}
+      bodyId={bodyId}
+      controls={controls}
     >
       {/* A name of one word, an agent's id among them, breaks anywhere
           rather than running out of its room. Room for a short name first,
@@ -247,10 +260,7 @@ function EntryHead({
       >
         {children}
       </p>
-      <div className="ml-auto flex shrink-0 items-center gap-x-3">
-        {controls}
-      </div>
-    </div>
+    </FoldBar>
   );
 }
 
@@ -293,22 +303,15 @@ function Entry({
       }`}
     >
       <EntryHead
+        folded={folded}
+        onToggle={() => setFolded((was) => !was)}
+        what={what}
+        bodyId={bodyId}
         controls={
-          <>
-            {!folded && rendersDifferently(entry.body) && (
-              <ShownAsSwitch
-                shownAs={shownAs}
-                onChange={setShownAs}
-                of={what}
-              />
-            )}
-            <FoldToggle
-              folded={folded}
-              onToggle={() => setFolded((was) => !was)}
-              what={what}
-              aria-controls={bodyId}
-            />
-          </>
+          !folded &&
+          rendersDifferently(entry.body) && (
+            <ShownAsSwitch shownAs={shownAs} onChange={setShownAs} of={what} />
+          )
         }
       >
         {fresh && (
@@ -1110,19 +1113,15 @@ function QuestionItem({
         <p className="text-base font-medium">{ASKS_THE_CARD}</p>
       )}
       <EntryHead
+        folded={folded}
+        onToggle={() => setFolded((was) => !was)}
+        what={`question by ${question.author}`}
+        bodyId={bodyId}
+        // A question with more to it has its switch with that text, out of
+        // the room between the question and its replies. One drawn in none
+        // of its own words has nothing to switch.
         controls={
-          <>
-            {/* A question with more to it has its switch with that text, out
-                of the room between the question and its replies. One drawn
-                in none of its own words has nothing to switch. */}
-            {!folded && detail === null && headline !== null && switchToRaw}
-            <FoldToggle
-              folded={folded}
-              onToggle={() => setFolded((was) => !was)}
-              what={`question by ${question.author}`}
-              aria-controls={bodyId}
-            />
-          </>
+          !folded && detail === null && headline !== null && switchToRaw
         }
       >
         Question · {open ? "Open" : "Closed"} · asked by {question.author}

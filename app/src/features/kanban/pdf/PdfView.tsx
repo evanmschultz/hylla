@@ -12,10 +12,11 @@
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { More } from "@/components/ui/fold-more";
 import {
   type CSSProperties,
-  type PointerEvent as ReactPointerEvent,
   type ReactElement,
+  type PointerEvent as ReactPointerEvent,
   type RefObject,
   useCallback,
   useEffect,
@@ -560,12 +561,7 @@ export function PdfView({
         <AlertDescription>
           <div>{PDF_PROBLEM[opened.problem]}</div>
           {opened.problem === "failed" && (
-            <details className="mt-1">
-              <summary className="cursor-pointer underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring">
-                More
-              </summary>
-              <div className="mt-1 break-all">{opened.detail}</div>
-            </details>
+            <More title="More">{opened.detail}</More>
           )}
         </AlertDescription>
       </Alert>

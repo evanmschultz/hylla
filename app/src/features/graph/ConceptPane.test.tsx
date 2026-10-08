@@ -14,9 +14,14 @@
  */
 
 import type { GraphView } from "@/lib/hylla";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
 import { ConceptPane, conceptLabel } from "./ConceptPane";
 import { useGraphStore } from "./store";
 
@@ -64,6 +69,11 @@ function view(): GraphView {
   } as GraphView;
 }
 
+/** A group row's one button, which says whether the group is open. */
+function pressOf(row: HTMLElement): HTMLElement {
+  return within(row).getByRole("button");
+}
+
 function mount(focusNode = vi.fn(() => true)) {
   useGraphStore.setState({ view: view(), selection: null, status: "ready" });
   render(<ConceptPane focusNode={focusNode} />);
@@ -95,7 +105,7 @@ describe("ConceptPane", () => {
     const rows = screen.getAllByTestId("concept-row");
     expect(rows.length).toBeGreaterThan(0);
     for (const row of rows) {
-      const target = row.getAttribute("aria-controls");
+      const target = pressOf(row).getAttribute("aria-controls");
       expect(target, "row carries aria-controls").toBeTruthy();
       expect(
         document.getElementById(target as string),
@@ -107,13 +117,14 @@ describe("ConceptPane", () => {
   it("expands a group to its members and navigates to one", () => {
     const focusNode = mount();
     const row = screen.getByTestId("concept-row");
-    expect(row.getAttribute("aria-expanded")).toBe("false");
+    expect(pressOf(row).getAttribute("aria-expanded")).toBe("false");
     expect((screen.getByTestId("concept-members") as HTMLElement).hidden).toBe(
       true,
     );
 
-    fireEvent.click(row);
-    expect(row.getAttribute("aria-expanded")).toBe("true");
+    // The group's name opens it, not only its arrow (DL-564).
+    fireEvent.click(within(row).getByText("Money in minor units"));
+    expect(pressOf(row).getAttribute("aria-expanded")).toBe("true");
     expect((screen.getByTestId("concept-members") as HTMLElement).hidden).toBe(
       false,
     );

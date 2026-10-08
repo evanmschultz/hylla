@@ -635,6 +635,12 @@ export function hasVisibleIndicator(state: FocusState): boolean {
  * FAILS past `limit` — a walk that never cycles is a trap, not a pass.
  */
 export async function tabStops(page: Page, limit = 120): Promise<FocusState[]> {
+  // Rest is measured with nothing focused: a control holding focus from
+  // before the walk would have its focus ring recorded as its rest, and
+  // read as no indicator when the walk reaches it.
+  await page.evaluate(() =>
+    (document.activeElement as HTMLElement | null)?.blur?.(),
+  );
   await snapshotRest(page);
   await page.evaluate(() => {
     let i = 0;

@@ -14,6 +14,7 @@ import {
   selectionMark,
   tabStops,
 } from "./a11y-scan";
+import { pressOn } from "./press-on";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 import { installTauriStub } from "./tauri-stub";
 
@@ -71,7 +72,7 @@ const SCREENS: readonly Screen[] = [
       await expect(
         page.getByRole("heading", { name: "Pair with your computer" }),
       ).toBeVisible();
-      await page.getByText("More", { exact: true }).click();
+      await pressOn(page, page.getByText("More", { exact: true }));
       await expect(page.getByLabel("Phone name")).toBeVisible();
     },
     hasError: false,
@@ -80,7 +81,7 @@ const SCREENS: readonly Screen[] = [
     name: "pair-refused",
     answers: { link_status: null },
     reach: async (page) => {
-      await page.getByText("More", { exact: true }).click();
+      await pressOn(page, page.getByText("More", { exact: true }));
       // An old-format link is refused on the phone itself, before any dial.
       await page
         .getByLabel("No camera? Paste the pairing link")
@@ -94,7 +95,7 @@ const SCREENS: readonly Screen[] = [
     name: "pair-connecting",
     answers: { link_status: null, link_pair: PENDING },
     reach: async (page) => {
-      await page.getByText("More", { exact: true }).click();
+      await pressOn(page, page.getByText("More", { exact: true }));
       await page
         .getByLabel("No camera? Paste the pairing link")
         .fill("http://100.101.102.103:47823/pair#v=2&o=offer");

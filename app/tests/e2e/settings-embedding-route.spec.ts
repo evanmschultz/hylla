@@ -12,6 +12,7 @@ import {
   test,
 } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
+import { pressOn } from "./press-on";
 
 /**
  * The embedding route panel, against the LIVE devserver at 127.0.0.1:4952
@@ -320,7 +321,7 @@ async function fillRoute(page: Page, model: string): Promise<void> {
     .getByLabel("Endpoint", { exact: true })
     .fill("https://openrouter.ai/api/v1");
   await page.getByLabel("Vector size", { exact: true }).fill("1536");
-  await page.getByText("Limits and timeouts").click();
+  await pressOn(page, page.getByText("Limits and timeouts"));
   await page.getByLabel("Token limit", { exact: true }).fill("8191");
   await page.getByLabel("Tokenizer", { exact: true }).fill("cl100k_base");
   await page.getByLabel("Over the limit", { exact: true }).click();
@@ -502,7 +503,7 @@ test.describe("the embedding route is declarable, and a pasted key is refused", 
     await openPanel(page);
     await page.getByTestId("embed-route-edit").click();
     await expect(page.getByTestId("embed-route-form")).toBeVisible();
-    await page.getByText("Limits and timeouts").click();
+    await pressOn(page, page.getByText("Limits and timeouts"));
     await page.getByLabel("Request timeout", { exact: true }).fill("45000");
     await page.getByTestId("embed-route-save").click();
     await expect(page.getByTestId("embed-route-form")).toHaveCount(0);

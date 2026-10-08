@@ -21,6 +21,7 @@
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Fold } from "@/components/ui/fold-bar";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import type { NodeId } from "@/lib/hylla";
@@ -226,17 +227,18 @@ export function SearchPane({ focusNode }: SearchPaneProps): React.ReactElement {
           <AlertDescription className="flex flex-col gap-1">
             <span>{error.what}</span>
             <span>{error.next}</span>
-            <details className="mt-1">
-              <summary className="cursor-pointer text-xs underline">
-                Technical detail
-              </summary>
+            <Fold
+              title="Technical detail"
+              className="mt-1"
+              labelClassName="text-xs"
+            >
               <span
                 className="block text-xs break-all"
                 data-testid="search-error-detail"
               >
                 {error.detail}
               </span>
-            </details>
+            </Fold>
           </AlertDescription>
         </Alert>
       )}

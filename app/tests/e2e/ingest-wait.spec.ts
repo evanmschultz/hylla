@@ -2,6 +2,7 @@ import { expect, type Page, type Route, test } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
+import { pressOn } from "./press-on";
 import { makeStandaloneRepo, type StandaloneRepo } from "./standalone-repo";
 
 /**
@@ -192,7 +193,7 @@ test.describe("an ingest waits the declared time", () => {
     await expect(page.getByTestId("ingest-status")).toContainText(
       "Ingested 4 nodes",
     );
-    await warning.getByText("What this means").click();
+    await pressOn(page, warning.getByText("What this means"));
     await expect(warning).toContainText(
       "hylla lsp add <language> --ready-signal",
     );
@@ -248,7 +249,7 @@ test.describe("an ingest waits the declared time", () => {
     await expect(alert).not.toContainText("timed out after");
     await expect(page.getByTestId("ingest-progress")).toHaveCount(0);
     await expect(page.getByTestId("ingest-submit")).toBeEnabled();
-    await alert.getByText("How to wait longer").click();
+    await pressOn(page, alert.getByText("How to wait longer"));
     await expect(alert).toContainText(
       `hylla settings set ingest.wait '{"timeout_ms": 4000}'`,
     );

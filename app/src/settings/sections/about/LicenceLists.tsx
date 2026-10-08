@@ -1,4 +1,5 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Fold } from "@/components/ui/fold-bar";
 import { Input } from "@/components/ui/input";
 import { useEffect, useId, useMemo, useState } from "react";
 import {
@@ -111,15 +112,27 @@ function Group({
     shown.length === items.length
       ? `${items.length}`
       : `${shown.length} of ${items.length}`;
+  // A search opens every list, so what it finds is in view; clearing it
+  // folds them again.
+  const searching = query.trim() !== "";
+  const [folded, setFolded] = useState(!searching);
+  useEffect(() => setFolded(!searching), [searching]);
   return (
-    <details
-      className="group rounded-xl border border-border/60 bg-card/60"
-      data-testid={testId}
-      open={query.trim() !== "" || undefined}
+    <Fold
+      title={title}
+      label={
+        <>
+          {title} <span className="text-muted-foreground">({count})</span>
+        </>
+      }
+      what={`${title} (${count})`}
+      folded={folded}
+      onFoldedChange={setFolded}
+      className="rounded-xl border border-border/60 bg-card/60"
+      barClassName="rounded-xl px-3"
+      labelClassName="text-[0.8125rem] font-medium"
+      testId={testId}
     >
-      <summary className="cursor-pointer rounded-xl px-3 py-2 text-[0.8125rem] font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/30">
-        {title} <span className="text-muted-foreground">({count})</span>
-      </summary>
       {shown.length === 0 ? (
         <p className="px-3 pb-3 text-[0.8125rem] text-muted-foreground">
           No match.
@@ -152,7 +165,7 @@ function Group({
           ))}
         </ul>
       )}
-    </details>
+    </Fold>
   );
 }
 

@@ -124,12 +124,19 @@ const props = {
   onMoved: vi.fn(),
 };
 
-/** The first line `arrow` sits on, checked to end with it: the last control. */
-function headEndingIn(arrow: HTMLElement): HTMLElement {
-  const head = arrow.closest<HTMLElement>("[data-entry-head]");
-  if (head === null) throw new Error("the arrow is on no first line");
-  const controls = head.querySelectorAll("button, [role=group]");
-  expect(controls[controls.length - 1]).toBe(arrow);
+/**
+ * The first line `press` folds, checked to be the whole line and to end with
+ * the drawn arrow, after every control of its own.
+ */
+function headEndingIn(press: HTMLElement): HTMLElement {
+  const head = press.closest<HTMLElement>("[data-entry-head]");
+  if (head === null) throw new Error("the button is on no first line");
+  expect(head.hasAttribute("data-fold-bar")).toBe(true);
+  expect(head.firstElementChild).toBe(press);
+  const parts = head.querySelectorAll(
+    "[data-fold-controls] button, [data-fold-controls] [role=group], [data-fold-arrow]",
+  );
+  expect(parts[parts.length - 1]?.hasAttribute("data-fold-arrow")).toBe(true);
   return head;
 }
 
@@ -259,6 +266,82 @@ describe("one fold control on a card (DL-546 item 1)", () => {
       null,
     );
     expect(head.closest("[hidden]")).toBeNull();
+  });
+});
+
+/** The bar a fold arrow sits on. */
+function barOf(arrow: HTMLElement): HTMLElement {
+  const bar = arrow.closest<HTMLElement>("[data-fold-bar]");
+  if (bar === null) throw new Error("the arrow is on no fold bar");
+  return bar;
+}
+
+describe("a fold on a card opens from its whole bar (DL-564)", () => {
+  it.each([
+    ["its word", () => screen.getByText("Details")],
+    [
+      "the room between",
+      () => barOf(screen.getByRole("button", { name: /details$/ })),
+    ],
+  ])("the card's Details opens and closes from %s", (_, part) => {
+    render(
+      <KanbanCardDetail card={boardCard()} client={client()} {...props} />,
+    );
+    const arrow = screen.getByRole("button", { name: "Show details" });
+    const body = screen.getByText("The card's own words.");
+    expect(body.closest("[hidden]")).not.toBeNull();
+    fireEvent.click(part());
+    expect(arrow.getAttribute("aria-expanded")).toBe("true");
+    expect(body.closest("[hidden]")).toBeNull();
+    fireEvent.click(part());
+    expect(arrow.getAttribute("aria-expanded")).toBe("false");
+    expect(body.closest("[hidden]")).not.toBeNull();
+  });
+
+  it("a comment folds from its author's name, and its Rendered/Raw switch never folds it", () => {
+    render(
+      <KanbanCardDetail card={boardCard()} client={client()} {...props} />,
+    );
+    const entry = screen
+      .getByText("bold")
+      .closest<HTMLElement>("[data-entry-id]") as HTMLElement;
+    const arrow = within(entry).getByRole("button", {
+      name: "Hide comment by reviewer",
+    });
+    const raw = within(entry).getByRole("button", { name: "Raw" });
+    fireEvent.click(raw);
+    expect(raw.getAttribute("aria-pressed")).toBe("true");
+    expect(arrow.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(within(entry).getByText("reviewer"));
+    expect(arrow.getAttribute("aria-expanded")).toBe("false");
+    expect(arrow.getAttribute("aria-label")).toBe("Show comment by reviewer");
+  });
+
+  it("a question folds from its asked-by line", () => {
+    const shown = boardCard({
+      questions: [
+        {
+          id: Q,
+          author: "orchestrator",
+          title: "Which layout?",
+          body: "Pick one of the two.",
+          caused_by: null,
+          answers: [
+            { id: "a-1", author: "developer", body: "The narrow one." },
+          ],
+        },
+      ],
+    });
+    render(<KanbanCardDetail card={shown} client={client()} {...props} />);
+    const item = screen.getByRole("listitem", { name: "Which layout?" });
+    const arrow = within(item).getByRole("button", {
+      name: "Hide question by orchestrator",
+    });
+    fireEvent.click(within(item).getByText(/asked by orchestrator/));
+    expect(arrow.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      within(item).getByText("The narrow one.").closest("[hidden]"),
+    ).not.toBeNull();
   });
 });
 

@@ -97,16 +97,30 @@ async function choose(testId: string, value: string) {
   });
 }
 
+/** Whether the fold holding `el` is open, as its arrow says. */
+function foldOpen(el: Element): boolean {
+  const fold = el.closest("[data-fold]");
+  if (fold === null) throw new Error("not inside a fold");
+  return (
+    fold.querySelector("[data-fold-press]")?.getAttribute("aria-expanded") ===
+    "true"
+  );
+}
+
 describe("IngestLauncher", () => {
   it("says not to ingest untrusted code, with the reason one click away", async () => {
     const { client } = clientWith(vi.fn() as never);
     await renderLauncher(client);
     const warning = screen.getByTestId("ingest-untrusted-warning");
-    expect(warning.querySelector("summary")?.textContent).toBe(
+    expect(warning.querySelector("[data-fold-bar]")?.textContent).toBe(
       "Do not ingest untrusted code.",
     );
-    expect(warning.hasAttribute("open")).toBe(false);
-    expect(warning.textContent).toContain("run code from the repo");
+    const reason = within(warning).getByText(/run code from the repo/);
+    expect(foldOpen(reason)).toBe(false);
+    expect(reason.closest("[hidden]")).not.toBeNull();
+    fireEvent.click(within(warning).getByText("Do not ingest untrusted code."));
+    expect(foldOpen(reason)).toBe(true);
+    expect(reason.closest("[hidden]")).toBeNull();
   });
 
   it("ingests with no trust check and no trust dialog", async () => {
@@ -299,7 +313,7 @@ describe("IngestLauncher", () => {
         .slice(0, 2)
         .map((li) => li.textContent),
     ).toEqual(["python (pyright-langserver)", "typescript (tsc)"]);
-    expect(warning.querySelector("details")?.hasAttribute("open")).toBe(false);
+    expect(foldOpen(within(warning).getByText("What this means"))).toBe(false);
     expect(warning.textContent).toContain(
       "hylla lsp add <language> --ready-signal",
     );
@@ -362,13 +376,7 @@ describe("IngestLauncher", () => {
     await choose("ingest-type", "code");
     await ingest("/work/mixed");
     await screen.findByRole("alert");
-    expect(
-      (
-        screen
-          .getByLabelText("Patterns to leave out")
-          .closest("details") as HTMLDetailsElement
-      ).open,
-    ).toBe(true);
+    expect(foldOpen(screen.getByLabelText("Patterns to leave out"))).toBe(true);
   });
 
   it("opens the ignore box from the typed refusal, never from its words", async () => {
@@ -381,13 +389,9 @@ describe("IngestLauncher", () => {
     await choose("ingest-type", "code");
     await ingest("/work/julia");
     await screen.findByRole("alert");
-    expect(
-      (
-        screen
-          .getByLabelText("Patterns to leave out")
-          .closest("details") as HTMLDetailsElement
-      ).open,
-    ).toBe(false);
+    expect(foldOpen(screen.getByLabelText("Patterns to leave out"))).toBe(
+      false,
+    );
   });
 
   it("renders the refusal as an alert with a short first line", async () => {
@@ -412,13 +416,7 @@ describe("IngestLauncher", () => {
     );
     expect(alert.textContent).toContain("solver.jl");
     expect(alert.textContent).not.toContain("{");
-    expect(
-      (
-        screen
-          .getByLabelText("Patterns to leave out")
-          .closest("details") as HTMLDetailsElement
-      ).open,
-    ).toBe(true);
+    expect(foldOpen(screen.getByLabelText("Patterns to leave out"))).toBe(true);
   });
 
   it("waits the declared time and counts up while the ingest runs", async () => {
@@ -493,8 +491,10 @@ describe("IngestLauncher", () => {
     expect(alert.textContent).toContain("The ingest may still be running.");
     expect(alert.textContent).not.toContain("Ingest blocked");
     expect(alert.textContent).not.toContain("timed out after");
-    const how = alert.querySelector("details") as HTMLDetailsElement;
-    expect(how.open).toBe(false);
+    const how = within(alert)
+      .getByText("How to wait longer")
+      .closest("[data-fold]") as HTMLElement;
+    expect(foldOpen(how)).toBe(false);
     expect(how.textContent).toContain(
       `hylla settings set ingest.wait '{"timeout_ms": 4000}'`,
     );

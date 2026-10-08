@@ -15,10 +15,15 @@ import {
   HyllaClientError,
   type SearchHit,
 } from "@/lib/hylla";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
 import { SearchPane } from "./SearchPane";
 import { SEARCH_DEBOUNCE_MS } from "./useSearch";
 
@@ -81,7 +86,9 @@ describe("SearchPane failure copy", () => {
     // Jargon is kept, but never first: it lives inside the disclosure.
     const detail = screen.getByTestId("search-error-detail");
     expect(detail.textContent).toBe("invoke hylla_search failed");
-    expect(detail.closest("details")).not.toBeNull();
+    expect(detail.closest("[hidden]")).not.toBeNull();
+    fireEvent.click(within(alert).getByText("Technical detail"));
+    expect(detail.closest("[hidden]")).toBeNull();
   });
 
   it("names the unreachable backend rather than the transport verb", async () => {

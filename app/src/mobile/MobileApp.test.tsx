@@ -3,6 +3,7 @@
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import { foldOpen } from "@/components/ui/fold-bar.test-support";
 import { FakeNativeLink } from "@/lib/remote/nativeLinkFake.test-support";
 import {
   type DesktopFrame,
@@ -135,8 +136,8 @@ async function freshMobileApp() {
 
 /** Pastes under More, as a phone with no camera does. */
 async function pairWith(value: string, label?: string): Promise<void> {
-  const more = (await screen.findByText("More")).closest("details");
-  if (more && !more.open) more.open = true;
+  const more = await screen.findByTestId("pair-more");
+  if (!foldOpen(more)) fireEvent.click(within(more).getByText("More"));
   const input = await screen.findByLabelText(/pairing link/i);
   fireEvent.change(input, { target: { value } });
   if (label !== undefined) {
@@ -331,8 +332,8 @@ describe("mobile entry", () => {
     const MobileApp = await freshMobileApp();
 
     render(<MobileApp />);
-    const more = (await screen.findByText("More")).closest("details");
-    if (more) more.open = true;
+    const more = await screen.findByTestId("pair-more");
+    fireEvent.click(within(more).getByText("More"));
     fireEvent.change(screen.getByRole("textbox", { name: /phone name/i }), {
       target: { value: "Evan's iPhone" },
     });

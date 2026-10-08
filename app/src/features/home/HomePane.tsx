@@ -1,11 +1,5 @@
 import { Button } from "@/components/ui/button";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
-import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
+import { Fold } from "@/components/ui/fold-bar";
 
 type Props = {
   onOpenGraph: () => void;
@@ -74,24 +68,17 @@ export function HomePane({ onOpenGraph, onOpenTerminal }: Props) {
           </Button>
         </div>
 
-        <Collapsible className="w-full">
-          <CollapsibleTrigger className="group flex items-center gap-1.5 rounded-md py-1 text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/30">
-            <HugeiconsIcon
-              icon={ArrowRight01Icon}
-              size={16}
-              strokeWidth={1.75}
-              className="transition-transform group-data-[state=open]:rotate-90"
-            />
-            What can I do here?
-          </CollapsibleTrigger>
-          <CollapsibleContent>
-            <ul className="mt-2 flex list-none flex-col gap-2 pl-[22px] text-sm leading-relaxed text-muted-foreground">
-              <li>Add a project from the graph, by its folder path.</li>
-              <li>Search it by meaning, not only by text.</li>
-              <li>Run commands and agents in the terminal.</li>
-            </ul>
-          </CollapsibleContent>
-        </Collapsible>
+        <Fold
+          title="What can I do here?"
+          className="w-full"
+          labelClassName="text-sm text-muted-foreground"
+        >
+          <ul className="mt-2 flex list-none flex-col gap-2 text-sm leading-relaxed text-muted-foreground">
+            <li>Add a project from the graph, by its folder path.</li>
+            <li>Search it by meaning, not only by text.</li>
+            <li>Run commands and agents in the terminal.</li>
+          </ul>
+        </Fold>
       </div>
     </section>
   );
