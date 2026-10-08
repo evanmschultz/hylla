@@ -28,6 +28,7 @@ import {
   faultText,
   faultTitle,
 } from "./lastFault";
+import { localNetworkFix } from "./localNetwork";
 import { loadLinkDeclaration } from "./phoneStore";
 import { registerPush } from "./push";
 import {
@@ -101,7 +102,7 @@ class AppCrash extends React.Component<
     return (
       <div className="p-4">
         <Alert variant="destructive" data-tone="error">
-          <AlertTitle>The desktop app failed on the phone</AlertTitle>
+          <AlertTitle>The desktop app failed on this device</AlertTitle>
           <AlertDescription>{message(this.state.error)}</AlertDescription>
         </Alert>
       </div>
@@ -112,8 +113,8 @@ class AppCrash extends React.Component<
 const STOPPED_TITLE: Record<Stopped, string> = {
   unreachable: "Can't reach the desktop",
   paused: "The desktop paused this link",
-  refused: "The desktop refused this phone",
-  phone: "This phone can't start the link",
+  refused: "The desktop refused this device",
+  phone: "This device can't start the link",
   unknown: "The link stopped",
   undeclared: "Lost the desktop",
 };
@@ -122,7 +123,7 @@ const STOPPED_TITLE: Record<Stopped, string> = {
  * The way out of a hold is the lock on this phone, so the line names the act
  * rather than offering a button that cannot perform it.
  */
-const UNLOCK = "Unlock this phone to connect.";
+const UNLOCK = "Unlock this device to connect.";
 
 /**
  * What the dot says and how it reads. A first dial is "Connecting"; every later
@@ -251,9 +252,7 @@ export function PhoneDesktop({
       live = false;
     };
   }, [blocked]);
-  const blockedLine = blocked
-    ? `Turn on Local Network for ${appLabel} in iPhone Settings.`
-    : null;
+  const blockedLine = blocked ? localNetworkFix(appLabel) : null;
 
   // Failed tries in a row; the drop that started them is the first.
   const failures = React.useRef(0);

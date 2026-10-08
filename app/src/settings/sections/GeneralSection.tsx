@@ -200,7 +200,7 @@ export function GeneralSection() {
 
       {phone && (
         <div className="flex flex-col gap-2">
-          <Label>Phone lock</Label>
+          <Label>App lock</Label>
           <UnlockWithSetting />
         </div>
       )}
@@ -385,7 +385,7 @@ export function GeneralSection() {
               title="Terminal font size"
               description={
                 phone
-                  ? "Terminal text on this phone only."
+                  ? "Terminal text on this device only."
                   : "Terminal text only."
               }
             >

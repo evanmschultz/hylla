@@ -180,12 +180,12 @@ export function NoticesSettings() {
         </p>
       )}
       {group("desktop", "On this computer")}
-      {group("phone", "On your phone")}
+      {group("phone", "On your iPhone or iPad")}
       {notices && (
         <>
           <SettingRow
-            title="Phone gets notices when you are away"
-            description="Away means the screen is locked, or no typing or mouse for this long. A phone connected to Hylla always gets them."
+            title="Your device gets notices when you are away"
+            description="Away means the screen is locked, or no typing or mouse for this long. A device connected to Hylla always gets them."
           >
             <TimeSelect
               label="Away after"

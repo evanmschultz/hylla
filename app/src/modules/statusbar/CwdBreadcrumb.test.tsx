@@ -9,8 +9,10 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { judge } from "@/a11y.test-support";
 import { CwdBreadcrumb } from "./CwdBreadcrumb";
 
 type Call = { cmd: string; args: unknown };
@@ -201,31 +203,94 @@ describe("the current folder's menu", () => {
     ]);
   });
 
-  // A refused read is an error the person must hear, not a quiet empty menu.
-  it("announces a refused listing as an error, with the desktop's reason", async () => {
+  /** What the open menu says when the desktop refuses to list the folder. */
+  async function refusedWith(reason: string) {
+    desktop([], () => {
+      throw reason;
+    });
+    const view = render(
+      <CwdBreadcrumb home="/home/e" onCd={() => {}} cwd="/w/locked" />,
+    );
+    await openCurrentFolder();
+    const alert = await screen.findByRole("alert");
+    const said = {
+      text: alert.textContent,
+      tone: alert.getAttribute("data-tone"),
+      red: alert.className.split(/\s+/).includes("text-destructive"),
+      // Folders to go to; the line itself is a disabled item.
+      rows: screen
+        .queryAllByRole("menuitem")
+        .filter((el) => el.getAttribute("aria-disabled") !== "true").length,
+    };
+    view.unmount();
+    return said;
+  }
+
+  // A refused read is an error the person must hear, not a quiet empty menu,
+  // and in words they can act on rather than the system's.
+  it("says a refused folder in plain words, in the error tone", async () => {
+    expect(await refusedWith("Permission denied (os error 13)")).toEqual({
+      text: "Hylla can't open this folder: you don't have permission.",
+      tone: "error",
+      red: true,
+      rows: 0,
+    });
+  });
+
+  it("names each kind of refusal the system reports", async () => {
+    const said = async (reason: string) => (await refusedWith(reason)).text;
+    expect({
+      // macOS privacy settings refuse with EPERM, not EACCES.
+      privacy: await said("Operation not permitted (os error 1)"),
+      windows: await said("Access is denied. (os error 5)"),
+      gone: await said("No such file or directory (os error 2)"),
+      goneWindows: await said(
+        "The system cannot find the path specified. (os error 3)",
+      ),
+      notFolder: await said("Not a directory (os error 20)"),
+    }).toEqual({
+      privacy: "Hylla can't open this folder: you don't have permission.",
+      windows: "Hylla can't open this folder: you don't have permission.",
+      gone: "Hylla can't open this folder: it isn't there any more.",
+      goneWindows: "Hylla can't open this folder: it isn't there any more.",
+      notFolder: "Hylla can't open this folder: it isn't a folder.",
+    });
+  });
+
+  it("keeps a reason it has no words for, its code never split from it", async () => {
+    desktop([], () => {
+      throw "Input/output error (os error 5)";
+    });
+    render(<CwdBreadcrumb home="/home/e" onCd={() => {}} cwd="/w/locked" />);
+    await openCurrentFolder();
+    const alert = await screen.findByRole("alert");
+    const code = within(alert).getByText("(os error 5)");
+    expect({
+      text: alert.textContent,
+      whole: code.className.split(/\s+/).includes("whitespace-nowrap"),
+    }).toEqual({
+      text: "Hylla can't open this folder.Input/output error (os error 5)",
+      whole: true,
+    });
+  });
+
+  it("an open menu that was refused passes axe", async () => {
     desktop([], () => {
       throw "Permission denied (os error 13)";
     });
     render(<CwdBreadcrumb home="/home/e" onCd={() => {}} cwd="/w/locked" />);
     await openCurrentFolder();
-    const alert = await screen.findByRole("alert");
-    expect({
-      text: alert.textContent,
-      tone: alert.getAttribute("data-tone"),
-      rows: screen.queryAllByRole("menuitem").length,
-    }).toEqual({
-      text: "Permission denied (os error 13)",
-      tone: "error",
-      rows: 0,
-    });
+    await screen.findByRole("alert");
+    await judge(screen.getByRole("menu"));
   });
 
-  it("control: an empty folder is no error", async () => {
+  it("control: an empty folder is no error, and passes axe", async () => {
     desktop([], () => []);
     render(<CwdBreadcrumb home="/home/e" onCd={() => {}} cwd="/w/empty" />);
     await openCurrentFolder();
     expect(await screen.findByText("No subfolders")).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
+    await judge(screen.getByRole("menu"));
   });
 });
 

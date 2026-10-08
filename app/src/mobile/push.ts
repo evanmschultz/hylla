@@ -31,6 +31,6 @@ export async function registerPush(
   } catch (e) {
     const kind = (e as { kind?: unknown } | null)?.kind;
     if (kind === "denied" || kind === "unsupported") return;
-    console.error("hylla: registering this phone for Apple push failed:", e);
+    console.error("hylla: registering this device for Apple push failed:", e);
   }
 }

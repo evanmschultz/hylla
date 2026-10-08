@@ -760,7 +760,7 @@ function AnswerForm({
             </AlertTitle>
             <AlertDescription>
               {state.away
-                ? "The phone can't reach your computer right now. Your text is kept."
+                ? "This device can't reach your computer right now. Your text is kept."
                 : state.unsure
                   ? state.boardError !== undefined
                     ? "The desktop did not respond, and the board could not be read to check. Your text is kept."

@@ -23,7 +23,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { segmentsFromCwd } from "./lib/pathUtils";
 
 type Props = {
@@ -239,23 +239,13 @@ function CurrentSegmentDropdown({
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="max-h-72 overflow-y-auto">
         {children === null ? (
-          <div className="px-2 py-1.5 text-xs text-muted-foreground">
-            Loading…
-          </div>
+          <MenuNote>Loading…</MenuNote>
         ) : error !== null ? (
-          // A refused read is announced: as quiet text it passed for a menu
-          // with nothing in it.
-          <div
-            role="alert"
-            data-tone="error"
-            className="px-2 py-1.5 text-xs text-muted-foreground"
-          >
-            {error}
-          </div>
+          <MenuNote>
+            <FolderRefused reason={error} />
+          </MenuNote>
         ) : children.length === 0 ? (
-          <div className="px-2 py-1.5 text-xs text-muted-foreground">
-            No subfolders
-          </div>
+          <MenuNote>No subfolders</MenuNote>
         ) : (
           children.map((name) => (
             <DropdownMenuItem
@@ -275,6 +265,84 @@ function CurrentSegmentDropdown({
         )}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+/**
+ * A line in a menu that is not a choice. A menu must own at least one item and
+ * nothing but items, so the line is a disabled one: as a bare line it fails
+ * axe's required-children rule, and a screen reader hears a broken menu. Drawn
+ * at full strength, since dimming an error's red hides it.
+ */
+function MenuNote({ children }: { children: ReactNode }) {
+  return (
+    <DropdownMenuItem
+      disabled
+      className="h-auto max-w-64 px-2 py-1.5 text-xs font-normal data-disabled:opacity-100"
+    >
+      {typeof children === "string" ? (
+        <span className="text-muted-foreground">{children}</span>
+      ) : (
+        children
+      )}
+    </DropdownMenuItem>
+  );
+}
+
+/**
+ * The system's words for each refusal `list_subdirs` passes up, macOS, Linux
+ * and Windows alike. The desktop sends the OS text, not a kind, so the text is
+ * all there is to read.
+ */
+const REFUSALS: { said: string; when: RegExp }[] = [
+  {
+    said: "you don't have permission",
+    when: /^(permission denied|operation not permitted|access is denied)\b/i,
+  },
+  {
+    said: "it isn't there any more",
+    when: /^(no such file or directory|the system cannot find the (path|file) specified)\b/i,
+  },
+  {
+    said: "it isn't a folder",
+    when: /^(not a directory|the directory name is invalid)\b/i,
+  },
+];
+
+const OS_CODE = /\s*(\(os error -?\d+\))$/;
+
+/**
+ * Announced, in the error tone: as quiet text a refusal passed for a menu with
+ * nothing in it. A reason with no plain words is kept whole under the line, its
+ * code never wrapped away from it.
+ */
+function FolderRefused({ reason }: { reason: string }) {
+  const known = REFUSALS.find((r) => r.when.test(reason.trim()));
+  const code = reason.match(OS_CODE)?.[1] ?? null;
+  const text = code === null ? reason : reason.replace(OS_CODE, "");
+  return (
+    <p
+      role="alert"
+      data-tone="error"
+      className="flex flex-col gap-0.5 text-pretty text-destructive"
+    >
+      {known ? (
+        `Hylla can't open this folder: ${known.said}.`
+      ) : (
+        <>
+          <span>Hylla can't open this folder.</span>
+          <span className="text-[0.6875rem]">
+            {text}
+            {code === null ? null : (
+              <>
+                {" "}
+                <span className="whitespace-nowrap">{code}</span>
+              </>
+            )}
+          </span>
+        </>
+      )}
+    </p>
   );
 }
 

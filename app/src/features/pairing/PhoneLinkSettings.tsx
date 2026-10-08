@@ -452,11 +452,14 @@ export function PhoneLinkSettingsForm({
     listed.length === 0
       ? [
           "Nothing.",
-          "The phone can watch and type in terminals opened here.",
+          "A paired device can watch and type in terminals opened here.",
           "It cannot open a shell.",
         ]
       : wholeApp
-        ? ["The whole app.", "The phone can open terminals and run commands."]
+        ? [
+            "The whole app.",
+            "A paired device can open terminals and run commands.",
+          ]
         : [`${listed.length} command${listed.length === 1 ? "" : "s"}.`];
 
   const hint =
@@ -470,7 +473,7 @@ export function PhoneLinkSettingsForm({
             ? "Stopped. It isn't listening any more."
             : failed
               ? "Not on. It couldn't start."
-              : "Off. Turn on to pair your phone.";
+              : "Off. Turn on to pair your iPhone or iPad.";
   const switching = busy !== null;
   // The suggested port comes with the view, so nothing is offered before it.
   const offered =
@@ -573,7 +576,9 @@ export function PhoneLinkSettingsForm({
           className="flex flex-col items-start gap-2 rounded-md border px-3 py-2 text-[0.75rem]"
         >
           <p className="flex flex-col">
-            <span className="font-medium">A phone may start nothing yet.</span>
+            <span className="font-medium">
+              A paired device may start nothing yet.
+            </span>
             <span className="text-muted-foreground">
               It can only watch and type in terminals opened here.
             </span>
@@ -592,11 +597,11 @@ export function PhoneLinkSettingsForm({
           <p className="flex flex-col">
             <span className="font-medium">
               {missing.length === 1
-                ? "The phone can't use 1 thing this app does."
-                : `The phone can't use ${missing.length} things this app does.`}
+                ? "A paired device can't use 1 thing this app does."
+                : `A paired device can't use ${missing.length} things this app does.`}
             </span>
             <span className="text-muted-foreground">
-              Your list of what the phone may start leaves{" "}
+              Your list of what a paired device may start leaves{" "}
               {missing.length === 1 ? "it" : "them"} out, so Hylla kept your
               list as it is.
             </span>
@@ -636,8 +641,8 @@ export function PhoneLinkSettingsForm({
           className="text-[0.75rem] text-muted-foreground"
         >
           {allowed === 1
-            ? "Allowed. The phone can use it now."
-            : "Allowed. The phone can use them now."}
+            ? "Allowed. A paired device can use it now."
+            : "Allowed. A paired device can use them now."}
         </p>
       ) : null}
       {view?.unreadable ? (

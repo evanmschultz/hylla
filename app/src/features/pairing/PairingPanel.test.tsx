@@ -203,7 +203,7 @@ describe("PairingPanel: the first screen", () => {
     }).toEqual({
       src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(QR_SVG)}`,
       reveal: null,
-      next: "On your phone, open Hylla and tap Scan QR code.No camera?Copy link",
+      next: "On your iPhone or iPad, open Hylla and tap Scan QR code.No camera?Copy link",
     });
   });
 
@@ -221,7 +221,7 @@ describe("PairingPanel: the first screen", () => {
     }).toEqual({
       drawn: false,
       copied: [[LINK]],
-      said: "Copied. Paste it in Hylla on your phone.",
+      said: "Copied. Paste it in Hylla on your iPhone or iPad.",
     });
   });
 
@@ -233,7 +233,9 @@ describe("PairingPanel: the first screen", () => {
       open: more.open,
       fingerprint: more.contains(screen.getByTestId("pairing-fingerprint")),
       rotate: more.contains(
-        screen.getByRole("button", { name: "Rotate key (unpair every phone)" }),
+        screen.getByRole("button", {
+          name: "Rotate key (unpair every device)",
+        }),
       ),
       address: more.contains(screen.getByLabelText("Address")),
     }).toEqual({ open: false, fingerprint: true, rotate: true, address: true });
@@ -259,7 +261,7 @@ describe("PairingPanel: the first screen", () => {
       alert: screen.queryByRole("alert"),
       file: /\.toml|relaunch/i.test(document.body.textContent ?? ""),
       rotate: screen
-        .getByRole("button", { name: "Rotate key (unpair every phone)" })
+        .getByRole("button", { name: "Rotate key (unpair every device)" })
         .hasAttribute("disabled"),
     }).toEqual({ qr: null, alert: null, file: false, rotate: true });
   });
@@ -289,7 +291,7 @@ describe("PairingPanel: a phone that scanned", () => {
       focused: document.activeElement?.textContent,
     }).toEqual({
       question: "Allow “Evan's iPhone” to use this computer?",
-      check: ["Allow only if your phone shows:", "482 913"],
+      check: ["Allow only if your device shows:", "482 913"],
       qr: null,
       buttons: ["Allow", "Deny"],
       fingerprintFolded: true,
@@ -341,7 +343,7 @@ describe("PairingPanel: a phone that scanned", () => {
       left: screen.queryAllByTestId("pairing-request").length,
     }).toEqual({
       shown: {
-        count: "2 phones are waiting. Allow only yours.",
+        count: "2 devices are waiting. Allow only yours.",
         codes: ["482 913", "071 556"],
       },
       sent: [[RACER.id, true]],
@@ -384,7 +386,7 @@ describe("PairingPanel: a phone that scanned", () => {
     if (act_ === "revokeDevice") {
       await click(`Revoke ${paired.label}`);
     } else {
-      await click("Rotate key (unpair every phone)");
+      await click("Rotate key (unpair every device)");
       await click("Rotate key");
     }
 
@@ -408,13 +410,13 @@ describe("PairingPanel: a phone that scanned", () => {
       sent: vi.mocked(fake.decide).mock.calls,
       said: screen.getByTestId("pairing-just-paired").textContent,
       qr: screen.queryByTestId("pairing-qr"),
-      another: screen.getByRole("button", { name: "Pair another phone" })
+      another: screen.getByRole("button", { name: "Pair another device" })
         .textContent,
     }).toEqual({
       sent: [[ASKING.id, true]],
       said: "✓ Evan's iPhone is paired.",
       qr: null,
-      another: "Pair another phone",
+      another: "Pair another device",
     });
   });
 
@@ -432,7 +434,7 @@ describe("PairingPanel: a phone that scanned", () => {
     }).toEqual({ sent: [[ASKING.id, false]], qr: true, paired: [] });
   });
 
-  // With a phone paired the code sits behind "Pair another phone", so a Deny
+  // With a phone paired the code sits behind "Pair another device", so a Deny
   // would leave nothing on screen to show it worked.
   it("Deny says it worked and shows the new code, even with a phone paired", async () => {
     const onLink = [{ connection: 1, deviceId: IPHONE.id, label: "iphone" }];
@@ -479,7 +481,7 @@ describe("PairingPanel: a phone that scanned", () => {
     await mount(fake);
     const before = screen.queryByTestId("pairing-qr");
 
-    await click("Pair another phone");
+    await click("Pair another device");
 
     expect([before, screen.queryByTestId("pairing-qr") !== null]).toEqual([
       null,
@@ -519,10 +521,10 @@ describe("PairingPanel: paired phones", () => {
     await click("Pause");
     const paused = [fake.held(), screen.getByTestId("phone-link").textContent];
 
-    await click("Phones paused");
+    await click("Devices paused");
     await click("Resume");
 
-    expect([paused, fake.held()]).toEqual([[true, "Phones paused"], false]);
+    expect([paused, fake.held()]).toEqual([[true, "Devices paused"], false]);
   });
 
   it("lists every paired device with its label and fingerprint, and lists nothing when none is", async () => {
@@ -565,7 +567,7 @@ describe("PairingPanel: paired phones", () => {
     }).toEqual({
       lines: [
         "Hylla unpaired ipad.",
-        "Something failed 3 times to prove it was that phone.",
+        "Something failed 3 times to prove it was that device.",
         "Scan the code again to pair it.",
       ],
       qr: true,
@@ -608,8 +610,8 @@ describe("PairingPanel: paired phones", () => {
     ]).toEqual([
       [
         [
-          "You had phones held off.",
-          "Open Hylla on the phone to reconnect.",
+          "You had devices held off.",
+          "Open Hylla on the device to reconnect.",
           LAST_TRIED,
         ],
         [],
@@ -629,24 +631,24 @@ describe("PairingPanel: paired phones", () => {
     const fake = client(on([held]));
     await mount(fake);
 
-    await click("Waiting for your phone");
+    await click("Waiting for your device");
     await click("Pause");
     const during = faults();
-    await click("Phones paused");
+    await click("Devices paused");
     await click("Resume");
 
     expect([during, faults()]).toEqual([
       [
         [
-          "Phones are held off right now.",
-          "Choose Resume to let this phone back on.",
+          "Devices are held off right now.",
+          "Choose Resume to let this device back on.",
           LAST_TRIED,
         ],
       ],
       [
         [
-          "You had phones held off.",
-          "Open Hylla on the phone to reconnect.",
+          "You had devices held off.",
+          "Open Hylla on the device to reconnect.",
           LAST_TRIED,
         ],
       ],
@@ -701,7 +703,7 @@ describe("PairingPanel: More settings", () => {
     vi.mocked(fake.rotate).mockResolvedValue(on([]));
     await mount(fake);
 
-    await click("Rotate key (unpair every phone)");
+    await click("Rotate key (unpair every device)");
     const asked = screen.getByTestId("pairing-rotate-confirm").textContent;
     const afterAsk = vi.mocked(fake.rotate).mock.calls.length;
     await click("Cancel");
@@ -709,11 +711,11 @@ describe("PairingPanel: More settings", () => {
       calls: vi.mocked(fake.rotate).mock.calls.length,
       prompt: screen.queryByTestId("pairing-rotate-confirm"),
     };
-    await click("Rotate key (unpair every phone)");
+    await click("Rotate key (unpair every device)");
     await click("Rotate key");
 
     expect({
-      asked: asked?.includes("Every paired phone"),
+      asked: asked?.includes("Every paired device"),
       afterAsk,
       cancelled,
       calls: vi.mocked(fake.rotate).mock.calls.length,
@@ -736,7 +738,7 @@ describe("PairingPanel: More settings", () => {
     );
     await mount(fake);
 
-    await click("Rotate key (unpair every phone)");
+    await click("Rotate key (unpair every device)");
     await click("Rotate key");
 
     expect(screen.getByRole("alert").textContent).toBe(
@@ -827,7 +829,7 @@ describe("PairingPanel: faults", () => {
 
     expect({ before, name }).toEqual({
       before: null,
-      name: "Waiting for your phone",
+      name: "Waiting for your device",
     });
   });
 
@@ -881,7 +883,7 @@ describe("PairingPanel: faults", () => {
     expect({ off, failing, on: dot() }).toEqual({
       off: { name: "Pairing off", tone: "off" },
       failing: { name: "Pairing error", tone: "fault" },
-      on: { name: "Waiting for your phone", tone: "off" },
+      on: { name: "Waiting for your device", tone: "off" },
     });
   });
 

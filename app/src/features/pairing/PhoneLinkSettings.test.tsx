@@ -112,7 +112,7 @@ function switchState() {
   };
 }
 
-const OFF_SAYS = "Off. Turn on to pair your phone.";
+const OFF_SAYS = "Off. Turn on to pair your iPhone or iPad.";
 
 describe("PhoneLinkSettingsForm: turning Pairing on", () => {
   it("off, switch on: takes the Tailscale address itself, shows ON, and a reopen still shows ON", async () => {
@@ -706,7 +706,7 @@ describe("PhoneLinkSettingsForm", () => {
       listed: ["1 command."],
       empty: [
         "Nothing.",
-        "The phone can watch and type in terminals opened here.",
+        "A paired device can watch and type in terminals opened here.",
         "It cannot open a shell.",
       ],
       sent: [],
@@ -730,7 +730,7 @@ describe("PhoneLinkSettingsForm", () => {
     }).toEqual({
       lines: [
         "The whole app.",
-        "The phone can open terminals and run commands.",
+        "A paired device can open terminals and run commands.",
       ],
       tone: "warning",
     });
@@ -1032,7 +1032,7 @@ describe("PhoneLinkSettingsForm: a list that leaves out what the app ships", () 
       names: screen.getByTestId("phone-link-missing-names").textContent,
       folded: screen.getByTestId("pairing-more").hasAttribute("open"),
     }).toEqual({
-      says: "The phone can't use 1 thing this app does.Your list of what the phone may start leaves it out, so Hylla kept your list as it is.",
+      says: "A paired device can't use 1 thing this app does.Your list of what a paired device may start leaves it out, so Hylla kept your list as it is.",
       names: "shell_run_command",
       folded: false,
     });
@@ -1053,7 +1053,7 @@ describe("PhoneLinkSettingsForm: a list that leaves out what the app ships", () 
       // The user's own entry stays; only the missing command is added.
       saved: [["pty_open", "my_own", "shell_run_command"]],
       notice: null,
-      said: "Allowed. The phone can use it now.",
+      said: "Allowed. A paired device can use it now.",
       role: "status",
       focused: screen.getByRole("switch", { name: "Pairing" }),
     });
@@ -1104,7 +1104,7 @@ describe("PhoneLinkSettingsForm: a link on with nothing a phone may start", () =
       says: line.textContent,
       folded: screen.getByTestId("pairing-more").hasAttribute("open"),
     }).toEqual({
-      says: "A phone may start nothing yet.It can only watch and type in terminals opened here.Choose what it may start",
+      says: "A paired device may start nothing yet.It can only watch and type in terminals opened here.Choose what it may start",
       folded: false,
     });
   });

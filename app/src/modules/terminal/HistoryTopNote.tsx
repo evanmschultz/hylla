@@ -21,7 +21,7 @@ export function HistoryTopNote({
     >
       Older output is on the computer.
       <br />
-      This phone keeps only the newest part.
+      This device keeps only the newest part.
     </p>
   );
 }

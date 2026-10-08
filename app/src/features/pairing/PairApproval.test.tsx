@@ -257,7 +257,7 @@ describe("a closing dialog keeps saying what it said", () => {
     expect(closing?.textContent).toContain(
       "Let “Evan's iPhone” use the whole app?",
     );
-    expect(closing?.textContent).not.toContain("A phone");
+    expect(closing?.textContent).not.toContain("A device");
   });
 
   it("after Deny", async () => {
@@ -320,7 +320,7 @@ describe("a phone asking to pair is asked about in front, at once", () => {
     await fake.change([ASKING, RACER]);
     expect(fake.alerted).toEqual(["071 556"]);
     expect(
-      screen.getByText("2 phones are waiting. Allow only yours."),
+      screen.getByText("2 devices are waiting. Allow only yours."),
     ).toBeTruthy();
   });
 
@@ -433,7 +433,7 @@ describe("the desktop's way to reach the owner", () => {
       {
         cmd: "hylla_system_notice",
         args: {
-          title: "A phone wants to pair",
+          title: "A device wants to pair",
           body: "Code 482 913. Open Hylla to allow or deny.",
           target: null,
         },

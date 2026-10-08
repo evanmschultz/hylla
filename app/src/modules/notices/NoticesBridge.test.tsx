@@ -1,110 +1,147 @@
 // @vitest-environment jsdom
 
+/**
+ * The desktop's notices through the real bridge, the real send, the real
+ * board reader, the real question link, the real terminal sessions and a real
+ * toaster. Only the desktop is stood in, across Tauri's IPC.
+ */
+
 import type { KanbanBoard, KanbanQuestion } from "@/lib/hylla/types";
 import type { Tab } from "@/modules/tabs";
-import type { FinishedCommand } from "@/modules/terminal";
-import { cleanup, render } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-
-const tauri = vi.hoisted(() => {
-  const handlers = new Map<string, (e: { payload: unknown }) => void>();
-  return {
-    handlers,
-    listen: vi.fn(
-      async (name: string, h: (e: { payload: unknown }) => void) => {
-        handlers.set(name, h);
-        return () => handlers.delete(name);
-      },
-    ),
-  };
-});
-vi.mock("@tauri-apps/api/event", () => ({ listen: tauri.listen }));
-
-const toast = vi.hoisted(() => {
-  const fn = vi.fn() as ReturnType<typeof vi.fn> & {
-    error: ReturnType<typeof vi.fn>;
-  };
-  fn.error = vi.fn();
-  return fn;
-});
-vi.mock("sonner", () => ({ toast }));
-
-const link = vi.hoisted(() => ({ requestQuestion: vi.fn() }));
-vi.mock("@/lib/questionLink", () => link);
-
-const clock = vi.hoisted(() => ({
-  finished: null as ((c: FinishedCommand) => void) | null,
-}));
-/** Which leaf holds each desktop session (pty) on this page. */
-const ptys = vi.hoisted(() => new Map<number, number>());
-vi.mock("@/modules/agents/lib/useWindowFocus", () => ({
-  useWindowFocus: () => true,
-}));
-vi.mock("@/modules/terminal", () => ({
-  hasLeaf: (tree: { id?: number } | undefined, leaf: number) =>
-    tree?.id === leaf,
-  leafIdForPty: (pty: number) => ptys.get(pty) ?? null,
-  onCommandFinished: (f: (c: FinishedCommand) => void) => {
-    clock.finished = f;
-    return () => {
-      clock.finished = null;
-    };
-  },
-  ptyIdForLeaf: () => 4,
-}));
-
-const sent = vi.hoisted(() => ({ sendNotice: vi.fn(async () => null) }));
-vi.mock("./send", () => sent);
-
-const settings = vi.hoisted(() => ({ pollMs: 0, failures: 0, gets: 0 }));
-vi.mock("./api", async (orig) => ({
-  ...(await orig<typeof import("./api")>()),
-  noticesGet: vi.fn(async () => {
-    settings.gets += 1;
-    if (settings.failures > 0) {
-      settings.failures -= 1;
-      throw new Error("settings.db is locked");
-    }
-    return {
-      notices:
-        settings.pollMs > 0 ? { question_poll_ms: settings.pollMs } : null,
-      shipped: null,
-    };
-  }),
-}));
-
-import { NOTICE_LOST_EVENT, NOTICE_OPEN_EVENT } from "./api";
-import { NoticesBridge } from "./NoticesBridge";
 import {
+  DesktopIpc,
+  type IpcAnswer,
+  installTerminalHost,
+  layOutCells,
+  renderPane,
+} from "@/modules/terminal/terminalBoundary.test-support";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { Toaster, toast } from "sonner";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { NoticeRequest } from "./api";
+
+vi.mock(
+  "@xterm/addon-webgl",
+  () => import("@/modules/terminal/terminalBoundary.test-support"),
+);
+
+/** What the desktop holds and answers; each test sets what it needs. */
+const held = {
+  pollMs: 0,
+  /** Reads of the Notices setting that fail before one lands. */
+  settingFailures: 0,
+  /** Board reads that fail before one lands. */
+  boardFailures: 0,
+  board: { columns: [], runs: [], cards: [], free_cards: [] } as KanbanBoard,
+  mark: 0,
+  /** The pty each next terminal the page opens is given. */
+  ptys: [] as number[],
+  /** The desktop's live sessions and their shells, or why it cannot say. */
+  sessions: [] as { id: number; shell_pid: number }[] | Error,
+};
+const posted: NoticeRequest[] = [];
+
+const desktop: IpcAnswer = (cmd, raw) => {
+  const args = (raw ?? {}) as Record<string, unknown>;
+  switch (cmd) {
+    case "hylla_notices_get":
+      if (held.settingFailures > 0) {
+        held.settingFailures -= 1;
+        throw new Error("settings.db is locked");
+      }
+      return {
+        notices: held.pollMs > 0 ? { question_poll_ms: held.pollMs } : null,
+        shipped: null,
+      };
+    case "hylla_notice_post":
+      posted.push(args.request as NoticeRequest);
+      return { desktop: "in_app", phone: "by_board", phoneError: null };
+    case "hylla_kanban_board_mark":
+      return { mark: String(held.mark) };
+    case "hylla_kanban_board":
+      if (held.boardFailures > 0) {
+        held.boardFailures -= 1;
+        throw new Error("the board is not ready");
+      }
+      return held.board;
+    case "remote_sessions":
+      if (held.sessions instanceof Error) throw held.sessions;
+      return held.sessions;
+    case "pty_open": {
+      const id = held.ptys.shift();
+      if (id === undefined) throw new Error("no pty was expected");
+      return id;
+    }
+  }
+  // The terminal's own plumbing (fonts, resize, focus), none of it judged here.
+  return null;
+};
+
+// Installed before the modules load: the terminal sessions and the window's
+// focus subscribe as they import.
+const ipc = new DesktopIpc().install();
+ipc.reset(desktop);
+installTerminalHost();
+layOutCells({ width: 8, height: 20 });
+
+const { NOTICE_LOST_EVENT, NOTICE_OPEN_EVENT } = await import("./api");
+const { NoticesBridge } = await import("./NoticesBridge");
+const open = await import("./open");
+const {
   activateTerminal,
+  loadNoticeBoard,
   NOTICE_FROM_EARLIER,
   NOTICE_TOO_OLD,
   openTappedTerminal,
   STAYED,
   TERMINAL_GONE,
   TERMINAL_RESTARTED,
-} from "./open";
-import { PRIVATE_TITLE, SHIPPED_QUESTION_POLL_MS } from "./text";
+} = open;
+const { PRIVATE_TITLE, SHIPPED_QUESTION_POLL_MS } = await import("./text");
+const { pendingQuestion, settleQuestion } = await import("@/lib/questionLink");
+const { commandEnded, commandStarted } = await import(
+  "@/modules/terminal/lib/commandClock"
+);
+const { listDesktopSessions } = await import(
+  "@/modules/sidebar/lib/desktopSession"
+);
+const session = await import("@/modules/terminal/lib/useTerminalSession");
+const { useAgentStore } = await import("@/modules/agents/store/agentStore");
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
   vi.useRealTimers();
-  tauri.handlers.clear();
-  toast.mockClear();
-  toast.error.mockClear();
-  link.requestQuestion.mockClear();
-  sent.sendNotice.mockClear();
-  settings.pollMs = 0;
-  settings.failures = 0;
-  settings.gets = 0;
-  ptys.clear();
+  act(() => {
+    toast.dismiss();
+  });
+  for (const s of session.terminalDebugStats().sessions) {
+    session.disposeSession(s.leafId);
+  }
+  const asked = pendingQuestion();
+  if (asked) settleQuestion(asked);
+  useAgentStore.setState({ notifications: [] });
+  await new Promise((r) => setTimeout(r, 0));
+  posted.length = 0;
+  held.pollMs = 0;
+  held.settingFailures = 0;
+  held.boardFailures = 0;
+  held.ptys = [];
+  held.sessions = [];
+  ipc.reset(desktop);
 });
-
-const EMPTY: KanbanBoard = { columns: [], runs: [], cards: [], free_cards: [] };
 
 function boardWith(questions: KanbanQuestion[]): KanbanBoard {
   return {
-    ...EMPTY,
+    columns: [],
+    runs: [],
+    free_cards: [],
     cards: [
       {
         id: "c",
@@ -121,6 +158,12 @@ function boardWith(questions: KanbanQuestion[]): KanbanBoard {
       },
     ],
   };
+}
+
+/** The board changes, as a write on the desktop moves its mark. */
+function write(board: KanbanBoard): void {
+  held.board = board;
+  held.mark += 1;
 }
 
 const Q1: KanbanQuestion = {
@@ -140,76 +183,100 @@ const TERMINAL = {
   activeLeafId: 43,
 } as unknown as Tab;
 
+/** A real terminal in `leafId`, its shell given `pty` by the desktop. */
+async function terminalAt(leafId: number, pty: number): Promise<void> {
+  held.ptys.push(pty);
+  await renderPane({ leafId });
+  await waitFor(() => expect(session.ptyIdForLeaf(leafId)).toBe(pty));
+}
+
 function mount(opts: {
   tabs?: Tab[];
   onActivate?: (tabId: number, leafId: number) => void;
-  loadBoard?: () => Promise<KanbanBoard>;
 }) {
-  const onShowTab = vi.fn();
+  const shown: number[] = [];
   render(
-    <NoticesBridge
-      tabs={opts.tabs ?? []}
-      activeId={1}
-      onActivate={opts.onActivate ?? vi.fn()}
-      onShowTab={onShowTab}
-      loadBoard={opts.loadBoard ?? (async () => EMPTY)}
-    />,
+    <>
+      <Toaster />
+      <NoticesBridge
+        tabs={opts.tabs ?? []}
+        activeId={1}
+        onActivate={opts.onActivate ?? (() => {})}
+        onShowTab={(tabId) => shown.push(tabId)}
+        loadBoard={loadNoticeBoard}
+      />
+    </>,
   );
-  return { onShowTab };
+  return { shown };
 }
 
+/** The desktop telling this window a notice was clicked. */
 async function click(payload: unknown): Promise<void> {
-  await vi.waitFor(() =>
-    expect(tauri.handlers.has(NOTICE_OPEN_EVENT)).toBe(true),
+  await waitFor(() => expect(ipc.listening(NOTICE_OPEN_EVENT)).toBe(1));
+  act(() => ipc.emit(NOTICE_OPEN_EVENT, payload));
+}
+
+/** A toast on screen, by its title. */
+function toastSaying(title: string): HTMLElement | null {
+  return (
+    screen.queryByText(title)?.closest<HTMLElement>("[data-sonner-toast]") ??
+    null
   );
-  tauri.handlers.get(NOTICE_OPEN_EVENT)?.({ payload });
+}
+
+/** The way back a notice offers, pressed. */
+function pressBack(): void {
+  const way = toastSaying("Opened from a notice.");
+  const back = way?.querySelector<HTMLElement>("[data-button]");
+  if (!back) throw new Error("no way back was offered");
+  fireEvent.click(back);
 }
 
 describe("a clicked notice", () => {
   it("for a terminal that was closed does not switch to a tab that is gone, and says so", async () => {
-    const onActivate = vi.fn();
-    mount({ onActivate });
+    const went: [number, number][] = [];
+    mount({ onActivate: (t, l) => went.push([t, l]) });
 
     await click({ kind: "terminal", tabId: 42, leafId: 43, session: 7 });
 
-    expect(onActivate).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledWith(TERMINAL_GONE, expect.anything());
-    expect(toast).not.toHaveBeenCalledWith(
-      "Opened from a notice.",
-      expect.anything(),
-    );
+    expect(await screen.findByText(TERMINAL_GONE)).toBeTruthy();
+    expect(went).toEqual([]);
+    expect(toastSaying("Opened from a notice.")).toBeNull();
   });
 
   it("for an open terminal goes there and offers the way back", async () => {
-    ptys.set(7, 43);
-    const onActivate = vi.fn();
-    const { onShowTab } = mount({ tabs: [TERMINAL], onActivate });
+    await terminalAt(43, 7);
+    const went: [number, number][] = [];
+    const { shown } = mount({
+      tabs: [TERMINAL],
+      onActivate: (t, l) => went.push([t, l]),
+    });
 
     await click({ kind: "terminal", tabId: 42, leafId: 43, session: 7 });
+    await screen.findByText("Opened from a notice.");
+    pressBack();
 
-    expect(onActivate).toHaveBeenCalledWith(42, 43);
-    expect(toast).toHaveBeenCalledWith(
-      "Opened from a notice.",
-      expect.anything(),
-    );
-    toast.mock.calls[0][1].action.onClick();
-    expect(onShowTab).toHaveBeenCalledWith(1);
+    expect({ went, shown }).toEqual({ went: [[42, 43]], shown: [1] });
   });
 
   // WCAG 2.2.1: the only way back must not time out under the person.
   it("keeps the way back until the person closes it", async () => {
-    ptys.set(7, 43);
+    await terminalAt(43, 7);
     mount({ tabs: [TERMINAL] });
+    // Before the toast is drawn, so its own timer is one these clocks move.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
 
     await click({ kind: "terminal", tabId: 42, leafId: 43, session: 7 });
+    const way = await screen.findByText("Opened from a notice.");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+    });
 
-    expect(toast).toHaveBeenCalledWith(
-      "Opened from a notice.",
-      expect.objectContaining({
-        duration: Number.POSITIVE_INFINITY,
-        closeButton: true,
-      }),
-    );
+    const shown = way.closest("[data-sonner-toast]");
+    expect({
+      still: shown?.isConnected,
+      closable: shown?.querySelector("[data-close-button]") !== null,
+    }).toEqual({ still: true, closable: true });
   });
 
   // A page reload numbers tabs and panes afresh, so a notice posted before it
@@ -221,194 +288,226 @@ describe("a clicked notice", () => {
       paneTree: { kind: "leaf", id: 51 },
       activeLeafId: 51,
     } as unknown as Tab;
-    ptys.set(9, 43);
-    ptys.set(7, 51);
-    const onActivate = vi.fn();
-    mount({ tabs: [TERMINAL, restored], onActivate });
+    await terminalAt(43, 9);
+    await terminalAt(51, 7);
+    const went: [number, number][] = [];
+    mount({
+      tabs: [TERMINAL, restored],
+      onActivate: (t, l) => went.push([t, l]),
+    });
 
     await click({ kind: "terminal", tabId: 42, leafId: 43, session: 7 });
 
-    expect(onActivate).toHaveBeenCalledWith(50, 51);
-    expect(onActivate).not.toHaveBeenCalledWith(42, 43);
+    await waitFor(() => expect(went).toEqual([[50, 51]]));
   });
 
   it("whose session closed does not open another terminal that has its ids", async () => {
-    ptys.set(9, 43);
-    const onActivate = vi.fn();
-    mount({ tabs: [TERMINAL], onActivate });
+    await terminalAt(43, 9);
+    const went: [number, number][] = [];
+    mount({ tabs: [TERMINAL], onActivate: (t, l) => went.push([t, l]) });
 
     await click({ kind: "terminal", tabId: 42, leafId: 43, session: 7 });
 
-    expect(onActivate).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledWith(TERMINAL_GONE, expect.anything());
+    expect(await screen.findByText(TERMINAL_GONE)).toBeTruthy();
+    expect(went).toEqual([]);
   });
 
   it("with nothing left to open says why and leaves the person where they are", async () => {
-    const onActivate = vi.fn();
-    mount({ tabs: [TERMINAL], onActivate });
-    await vi.waitFor(() =>
-      expect(tauri.handlers.has(NOTICE_LOST_EVENT)).toBe(true),
-    );
+    const went: [number, number][] = [];
+    mount({ tabs: [TERMINAL], onActivate: (t, l) => went.push([t, l]) });
+    await waitFor(() => expect(ipc.listening(NOTICE_LOST_EVENT)).toBe(1));
 
-    tauri.handlers.get(NOTICE_LOST_EVENT)?.({ payload: "earlier_launch" });
-    expect(toast.error).toHaveBeenLastCalledWith(NOTICE_FROM_EARLIER, {
-      description: STAYED,
+    act(() => ipc.emit(NOTICE_LOST_EVENT, "earlier_launch"));
+    const earlier = await screen.findByText(NOTICE_FROM_EARLIER);
+    act(() => ipc.emit(NOTICE_LOST_EVENT, "too_old"));
+    const old = await screen.findByText(NOTICE_TOO_OLD);
+
+    const says = (title: HTMLElement) =>
+      title.closest("[data-sonner-toast]")?.querySelector("[data-description]")
+        ?.textContent;
+    expect({ earlier: says(earlier), old: says(old), went }).toEqual({
+      earlier: STAYED,
+      old: STAYED,
+      went: [],
     });
-    tauri.handlers.get(NOTICE_LOST_EVENT)?.({ payload: "too_old" });
-    expect(toast.error).toHaveBeenLastCalledWith(NOTICE_TOO_OLD, {
-      description: STAYED,
-    });
-    expect(onActivate).not.toHaveBeenCalled();
   });
 
   // The board reads itself fresh for a linked question and says there when it
   // is gone (`KanbanPage`), so a read here first would be the same read twice.
   it("for a question asks the board to open it, with no read of its own, and offers the way back", async () => {
-    const loadBoard = vi.fn(async () => boardWith([Q1]));
-    const { onShowTab } = mount({ loadBoard });
+    const { shown } = mount({});
 
     await click({ kind: "question", questionId: Q1.id });
+    await screen.findByText("Opened from a notice.");
+    pressBack();
 
-    await vi.waitFor(() =>
-      expect(link.requestQuestion).toHaveBeenCalledWith(Q1.id),
-    );
-    expect(loadBoard).not.toHaveBeenCalled();
-    expect(toast.error).not.toHaveBeenCalled();
-    expect(toast).toHaveBeenCalledWith(
-      "Opened from a notice.",
-      expect.anything(),
-    );
-    toast.mock.calls[0][1].action.onClick();
-    expect(onShowTab).toHaveBeenCalledWith(1);
+    expect({
+      asked: pendingQuestion()?.id,
+      boardReads: ipc.commands().filter((c) => c.startsWith("hylla_kanban")),
+      shown,
+    }).toEqual({ asked: Q1.id, boardReads: [], shown: [1] });
   });
 });
 
 describe("a long command in a private tab", () => {
   it("sends only the fixed words, and names the command only inside the app", async () => {
     mount({ tabs: [{ ...TERMINAL, private: true } as Tab] });
-    await vi.waitFor(() => expect(clock.finished).not.toBeNull());
 
-    clock.finished?.({
-      leafId: 43,
-      durationMs: 120_000,
-      command: "ssh prod-db",
-      exitCode: 0,
+    act(() => {
+      commandStarted(43, "ssh prod-db", 0);
+      commandEnded(43, 0, 120_000);
     });
 
-    expect(sent.sendNotice).toHaveBeenCalledTimes(1);
-    const [request, inApp] = sent.sendNotice.mock.calls[0] as unknown as [
-      Record<string, unknown>,
-      { label: string; text: { title: string; body: string } },
-    ];
-    expect(request).toMatchObject({
-      kind: "long_command",
-      title: PRIVATE_TITLE.long_command,
-      body: "",
-      private: true,
+    await waitFor(() => expect(posted).toHaveLength(1));
+    const inApp = await screen.findByText("ssh finished");
+    expect({
+      request: posted[0],
+      leaks: /ssh|prod|api/.test(JSON.stringify(posted[0])),
+      toast: inApp
+        .closest("[data-sonner-toast]")
+        ?.querySelector("[data-description]")?.textContent,
+      bell: useAgentStore.getState().notifications.map((n) => n.title),
+    }).toEqual({
+      request: expect.objectContaining({
+        kind: "long_command",
+        title: PRIVATE_TITLE.long_command,
+        body: "",
+        private: true,
+      }),
+      leaks: false,
+      toast: "2 min · api",
+      bell: ["ssh"],
     });
-    expect(JSON.stringify(request)).not.toMatch(/ssh|prod|api/);
-    expect(inApp.label).toBe("ssh");
-    expect(inApp.text).toEqual({ title: "ssh finished", body: "2 min · api" });
   });
 });
 
 describe("a tapped phone push", () => {
+  /** The phone's workbench, as the App hands it to `openTappedTerminal`. */
+  function workbench() {
+    const did: string[] = [];
+    return {
+      did,
+      deps: {
+        tabs: [],
+        list: listDesktopSessions,
+        show: (tabId: number) => did.push(`show ${tabId}`),
+        attach: (sessionId: number) => did.push(`attach ${sessionId}`),
+        back: () => did.push("back"),
+      },
+    };
+  }
+
   // WCAG 2.2.1, the same rule as the desktop's: the only way back must not
   // time out under the person.
-  it("keeps the way back until the person closes it", async () => {
-    const back = vi.fn();
-    await openTappedTerminal(9, 900, {
-      tabs: [],
-      list: async () => [{ id: 9, shell_pid: 900 }],
-      show: vi.fn(),
-      attach: vi.fn(),
-      back,
-    });
+  it("opens the terminal and keeps the way back until the person closes it", async () => {
+    render(<Toaster />);
+    held.sessions = [{ id: 9, shell_pid: 900 }];
+    const { did, deps } = workbench();
+    // Before the toast is drawn, so its own timer is one these clocks move.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
 
-    expect(toast).toHaveBeenCalledWith(
-      "Opened from a notice.",
-      expect.objectContaining({
-        duration: Number.POSITIVE_INFINITY,
-        closeButton: true,
-      }),
-    );
-    toast.mock.calls[0][1].action.onClick();
-    expect(back).toHaveBeenCalled();
+    await act(() => openTappedTerminal(9, 900, deps));
+    const way = await screen.findByText("Opened from a notice.");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+    });
+    vi.useRealTimers();
+    pressBack();
+
+    expect({
+      still: way.isConnected,
+      closable:
+        way
+          .closest("[data-sonner-toast]")
+          ?.querySelector("[data-close-button]") !== null,
+      did,
+    }).toEqual({ still: true, closable: true, did: ["attach 9", "back"] });
   });
 
   it("for a terminal the desktop closed or restarted stays put and says so", async () => {
+    render(<Toaster />);
+    const said: (string | null | undefined)[] = [];
+    const { did, deps } = workbench();
     for (const [sessions, why] of [
       [[], TERMINAL_GONE],
       [[{ id: 9, shell_pid: 901 }], TERMINAL_RESTARTED],
     ] as const) {
-      await openTappedTerminal(9, 900, {
-        tabs: [],
-        list: async () => [...sessions],
-        show: vi.fn(),
-        attach: vi.fn(),
-        back: vi.fn(),
-      });
-      expect(toast.error).toHaveBeenLastCalledWith(why, {
-        description: STAYED,
-      });
+      held.sessions = [...sessions];
+      await act(() => openTappedTerminal(9, 900, deps));
+      said.push(
+        (await screen.findByText(why))
+          .closest("[data-sonner-toast]")
+          ?.querySelector("[data-description]")?.textContent,
+      );
     }
-    expect(toast).not.toHaveBeenCalled();
+    expect({
+      said,
+      did,
+      back: screen.queryByText("Opened from a notice."),
+    }).toEqual({ said: [STAYED, STAYED], did: [], back: null });
   });
 
   it("when the desktop cannot be reached says why and stays put", async () => {
-    await openTappedTerminal(9, 900, {
-      tabs: [],
-      list: async () => {
-        throw new Error("link down");
-      },
-      show: vi.fn(),
-      attach: vi.fn(),
-      back: vi.fn(),
-    });
-    expect(toast.error).toHaveBeenCalledWith("Could not reach your computer.", {
-      description: `link down ${STAYED}`,
-    });
+    render(<Toaster />);
+    held.sessions = new Error("link down");
+    const { did, deps } = workbench();
+
+    await act(() => openTappedTerminal(9, 900, deps));
+
+    const title = await screen.findByText("Could not reach your computer.");
+    expect({
+      why: title
+        .closest("[data-sonner-toast]")
+        ?.querySelector("[data-description]")?.textContent,
+      did,
+    }).toEqual({ why: `link down ${STAYED}`, did: [] });
   });
 });
 
 describe("going to a terminal from a bell row, a toast or a shortcut", () => {
-  const nav = () => ({
-    activeSpace: vi.fn(() => "a"),
-    setSpace: vi.fn(),
-    setActiveId: vi.fn(),
-    focusPane: vi.fn(),
-  });
+  /** How the workbench moves, recorded as the App's own handlers would act. */
+  function nav() {
+    const did: string[] = [];
+    return {
+      did,
+      activeSpace: () => "a",
+      setSpace: (s: string) => did.push(`space ${s}`),
+      setActiveId: (t: number) => did.push(`tab ${t}`),
+      focusPane: (t: number, l: number) => did.push(`pane ${t}/${l}`),
+    };
+  }
 
-  it("stays put and says so when the tab or its pane was closed", () => {
+  it("stays put and says so when the tab or its pane was closed", async () => {
+    render(<Toaster />);
+    const moved: string[][] = [];
     for (const [tabs, leaf] of [
       [[], 43],
       [[TERMINAL], 99],
     ] as [Tab[], number][]) {
       const n = nav();
-      expect(activateTerminal(tabs, 42, leaf, n)).toBe(false);
-      expect(n.setSpace).not.toHaveBeenCalled();
-      expect(n.setActiveId).not.toHaveBeenCalled();
-      expect(n.focusPane).not.toHaveBeenCalled();
+      let went = true;
+      act(() => {
+        went = activateTerminal(tabs, 42, leaf, n);
+      });
+      expect(went).toBe(false);
+      moved.push(n.did);
     }
-    expect(toast.error).toHaveBeenCalledTimes(2);
-    expect(toast.error).toHaveBeenCalledWith(TERMINAL_GONE, expect.anything());
+    expect(moved).toEqual([[], []]);
+    expect(await screen.findAllByText(TERMINAL_GONE)).not.toHaveLength(0);
   });
 
   it("switches to the terminal's space, then its tab and pane", () => {
+    render(<Toaster />);
     const n = nav();
     const tab = { ...TERMINAL, spaceId: "b" } as unknown as Tab;
     expect(activateTerminal([tab], 42, 43, n)).toBe(true);
-    expect(n.setSpace).toHaveBeenCalledWith("b");
-    expect(n.setActiveId).toHaveBeenCalledWith(42);
-    expect(n.focusPane).toHaveBeenCalledWith(42, 43);
-    expect(toast.error).not.toHaveBeenCalled();
+    expect(n.did).toEqual(["space b", "tab 42", "pane 42/43"]);
+    expect(screen.queryByText(TERMINAL_GONE)).toBeNull();
   });
 });
 
 describe("the question poller", () => {
   it("takes a question answered anywhere out of the bell at its next read", async () => {
-    const { useAgentStore } = await import("@/modules/agents/store/agentStore");
-    useAgentStore.setState({ notifications: [] });
     useAgentStore.getState().pushNotification({
       source: "terminal",
       agent: "orchestrator",
@@ -418,66 +517,68 @@ describe("the question poller", () => {
       title: "Which lane?",
       questionId: Q1.id,
     });
-    settings.pollMs = 5;
-    mount({
-      loadBoard: async () =>
-        boardWith([
-          { ...Q1, answers: [{ id: "a1", author: "developer", body: "two" }] },
-        ]),
-    });
+    held.pollMs = 5;
+    write(
+      boardWith([
+        { ...Q1, answers: [{ id: "a1", author: "developer", body: "two" }] },
+      ]),
+    );
+    mount({});
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(useAgentStore.getState().notifications).toEqual([]),
     );
   });
 
   it("announces a question asked while the first board read was failing", async () => {
-    settings.pollMs = 5;
-    let reads = 0;
-    mount({
-      loadBoard: async () => {
-        reads += 1;
-        if (reads === 1) throw new Error("the board is not ready");
-        return boardWith([Q1]);
-      },
-    });
+    held.pollMs = 5;
+    held.boardFailures = 1;
+    write(boardWith([Q1]));
+    mount({});
 
-    await vi.waitFor(() => expect(sent.sendNotice).toHaveBeenCalled());
-    const [request] = sent.sendNotice.mock.calls[0] as unknown as [
-      { kind: string; target: unknown },
-    ];
-    expect(request.kind).toBe("question");
-    expect(request.target).toEqual({ kind: "question", questionId: Q1.id });
+    await waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0]).toMatchObject({
+      kind: "question",
+      target: { kind: "question", questionId: Q1.id },
+    });
   });
 
   it("keeps looking at the shipped cadence when the first read of the setting fails", async () => {
     vi.useFakeTimers();
-    settings.pollMs = 5;
-    settings.failures = 1;
+    held.pollMs = 5;
+    held.settingFailures = 1;
+    write(boardWith([]));
+    const gets = () =>
+      ipc.commands().filter((c) => c === "hylla_notices_get").length;
     mount({});
 
-    await vi.advanceTimersByTimeAsync(0);
-    expect(settings.gets).toBe(1);
-    await vi.advanceTimersByTimeAsync(SHIPPED_QUESTION_POLL_MS - 1);
-    expect(settings.gets).toBe(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(settings.gets).toBe(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(gets()).toBe(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SHIPPED_QUESTION_POLL_MS - 1);
+    });
+    expect(gets()).toBe(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(gets()).toBe(2);
     // Read again, the declared cadence takes over.
-    await vi.advanceTimersByTimeAsync(5);
-    expect(settings.gets).toBe(3);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5);
+    });
+    expect(gets()).toBe(3);
   });
 
   it("does not announce what was already open when the first read worked", async () => {
-    settings.pollMs = 5;
-    let reads = 0;
-    mount({
-      loadBoard: async () => {
-        reads += 1;
-        return boardWith([Q1]);
-      },
-    });
+    held.pollMs = 5;
+    write(boardWith([Q1]));
+    const marks = () =>
+      ipc.commands().filter((c) => c === "hylla_kanban_board_mark").length;
+    mount({});
 
-    await vi.waitFor(() => expect(reads).toBeGreaterThan(3));
-    expect(sent.sendNotice).not.toHaveBeenCalled();
+    await waitFor(() => expect(marks()).toBeGreaterThan(3));
+    expect(posted).toEqual([]);
   });
 });

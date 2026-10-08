@@ -470,7 +470,7 @@ describe("desktop session over the phone's link", () => {
         {
           kind: "normal",
           code: 1000,
-          reason: "this phone is no longer paired with that desktop",
+          reason: "this device is no longer paired with that desktop",
         },
       ],
       1,
@@ -621,8 +621,9 @@ describe("desktop session over the phone's link", () => {
         set("MacIntel", 5),
         set("MacIntel", 0),
         set("iPhone", 5),
+        set("iPad", 5),
         set("  ", 0),
-      ]).toEqual(["iPad", "MacIntel", "iPhone", "phone"]);
+      ]).toEqual(["iPad", "MacIntel", "iPhone", "iPad", "device"]);
     } finally {
       vi.unstubAllGlobals();
     }

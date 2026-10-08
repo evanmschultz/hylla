@@ -72,7 +72,7 @@ const SCREENS: readonly Screen[] = [
         page.getByRole("heading", { name: "Pair with your computer" }),
       ).toBeVisible();
       await page.getByText("More", { exact: true }).click();
-      await expect(page.getByLabel("Phone name")).toBeVisible();
+      await expect(page.getByLabel("Device name")).toBeVisible();
     },
     hasError: false,
   },

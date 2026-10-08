@@ -588,7 +588,7 @@ describe("useTerminalSession remote leaf", () => {
     const term = termOf(leafId);
     await term.flush();
     expect(term.events.join("")).toContain(
-      "[hylla] this phone's size was refused: Error: no session",
+      "[hylla] this device's size was refused: Error: no session",
     );
   });
 
