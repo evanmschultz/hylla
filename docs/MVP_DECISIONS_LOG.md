@@ -18509,3 +18509,15 @@ post-MVP editor work; a phone file cannot be opened full screen with native mark
 
 Broken if: a connected phone shows a Connected strip; the board search hides the "Board" label; a
 second search or bell remains in the desktop top bar; iPhone landscape hides the reply box.
+
+## DL-579 · RUST CLEANUP: NO BUILT-IN FENCE, RETRIES FOLLOW THE DECLARED SETTING, CODEX/OMP CODE REMOVED (dev-ruled 2026-10-07, card 976a274b; supersedes DL-118's "eight executions" and DL-442 item 2)
+
+1. **A declared prompt with no fence of its own fails loudly.** The compiled fallback fence that
+   wraps it is removed.
+2. **Every compiled retry limit follows the declared `storage.write.max_attempts`**, including the
+   setting-row retries DL-118 fixed at eight executions. BUSY/LOCKED still retries, then fails loud.
+3. **The Codex and omp adapter code is removed before MVP**; git keeps it. It returns with the
+   user-built translation work after MVP (DL-417).
+
+Broken if: a prompt without a fence renders; a retry limit is a compiled number; codex or omp
+adapter code compiles in the tree before the translation work.
