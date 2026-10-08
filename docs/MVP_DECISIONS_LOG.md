@@ -18521,3 +18521,13 @@ second search or bell remains in the desktop top bar; iPhone landscape hides the
 
 Broken if: a prompt without a fence renders; a retry limit is a compiled number; codex or omp
 adapter code compiles in the tree before the translation work.
+
+## DL-580 · FRONT-END CLEANUP: FOUR UNUSED FILES DELETED; COMMAND-LINE INGEST GETS --trust (dev-ruled 2026-10-07, card 12ab031e, "all recs")
+
+1. **Delete** `usePreferredSize.ts`, `resize-handle.tsx`, `fontScale.ts` and `mobile/keys.ts`, with
+   the tests that only exercise them.
+2. **Command-line ingest asks "Do you trust this source?"** like every surface (DL-420, DL-459),
+   and takes a `--trust` flag for scripts, beside `hylla trust add` and the yes / once / no prompt.
+
+Broken if: any of the four files remains; a command-line ingest of an untrusted folder runs
+without asking or `--trust`.
