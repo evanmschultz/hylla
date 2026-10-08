@@ -676,6 +676,8 @@ export default function KanbanPage({
         <NewCardPanel
           client={seam}
           columns={board.columns}
+          person={board.person ?? null}
+          recipientsDefault={board.recipients_default}
           onClose={() => closeNew("button")}
           onCreated={(title) => {
             setNotice(`Created “${title}”.`);
@@ -691,6 +693,8 @@ export default function KanbanPage({
         card={openCard}
         gone={openCardGone}
         columns={board?.columns}
+        person={board?.person ?? null}
+        recipientsDefault={board?.recipients_default}
         client={seam}
         focusQuestionId={focusQuestionId}
         onClose={() => {

@@ -46,8 +46,8 @@ pub mod workflow_run;
 pub use batch_budget::{EMBED_BATCH_DEFAULTS_TOML, resolve_max_batch_tokens};
 pub use board_channel::{
     BOARD_CHANNEL_POLL_INTERVAL_MS_KEY, BOARD_CHANNEL_ROW, RETIRED_BOARD_CHANNEL_KEYS,
-    refuse_retired_board_channel_keys, resolve_board_channel_interval,
-    validate_board_channel_author,
+    RecipientRefusal, recipient_refusal, refuse_retired_board_channel_keys,
+    resolve_board_channel_interval, validate_board_channel_author,
 };
 pub use cascade::Cascade;
 pub use components::{

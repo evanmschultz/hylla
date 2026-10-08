@@ -143,6 +143,7 @@ impl Fixture {
                 key: CARD.to_owned(),
                 author: Author::new("developer").expect("author"),
                 body: "prove every projection".to_owned(),
+                to: Vec::new(),
             },
             &[],
         )

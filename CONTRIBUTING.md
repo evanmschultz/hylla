@@ -231,6 +231,24 @@ Help wanted.
 
 See roadmap items RM46, RM48 and RM49 in `docs/DEFERRED.md`.
 
+## Open to a better way: how an agent says it read a board item
+
+Help wanted.
+
+**What happens today.**
+- What the person sends on the board reaches an agent's session over the Claude Code channel.
+- Hylla records `delivered` when it hands the item over.
+- The only proof the agent saw it is a call the agent makes: `hylla_card_ack`. It takes the
+  card and the item's id and nothing more, so acknowledging costs almost nothing.
+- Hylla records `received`, and stops offering the item to later sessions.
+- Details: [`docs/BOARD_CHANNEL.md`](docs/BOARD_CHANNEL.md).
+
+**Why a call.** Neither MCP nor Claude Code channels tell the server that a session read an
+event, or that a channel is approved. If either comes to do it for us, this mechanism changes.
+
+**How to propose a change.** Show a mechanism that proves the agent saw the item, with a test
+that fails when it did not.
+
 ## Help wanted: cheaper re-summarising
 
 - When a node's dependency changes, the node gets a new summary even if its own bytes did not

@@ -15,6 +15,7 @@ import type {
   KanbanFreeCard,
 } from "@/lib/hylla/types";
 import { attachmentCount, isBoardCard } from "./board";
+import { cardUnreceived } from "./recipients";
 
 export const BOARD_SORTS = ["newest", "oldest", "updated", "title"] as const;
 export type BoardSort = (typeof BOARD_SORTS)[number];
@@ -48,6 +49,11 @@ export interface BoardFilter {
   waiting: boolean;
   /** Cards with a file on them or on their thread. */
   files: boolean;
+  /**
+   * Cards where something was sent and one of its recipients has not said
+   * it was received (DL-439 item 7).
+   */
+  unreceived: boolean;
 }
 
 export const NO_FILTER: Readonly<BoardFilter> = {
@@ -56,6 +62,7 @@ export const NO_FILTER: Readonly<BoardFilter> = {
   author: null,
   waiting: false,
   files: false,
+  unreceived: false,
 };
 
 /** How many of the filters under "Filters" are on. The search box is not one. */
@@ -64,7 +71,8 @@ export function filtersOn(filter: BoardFilter): number {
     (filter.column === null ? 0 : 1) +
     (filter.author === null ? 0 : 1) +
     (filter.waiting ? 1 : 0) +
-    (filter.files ? 1 : 0)
+    (filter.files ? 1 : 0) +
+    (filter.unreceived ? 1 : 0)
   );
 }
 
@@ -94,6 +102,7 @@ export function cardMatches(card: AnyCard, filter: BoardFilter): boolean {
   if (filter.author !== null && card.author !== filter.author) return false;
   if (filter.waiting && openQuestions(card) === 0) return false;
   if (filter.files && attachmentCount(card) === 0) return false;
+  if (filter.unreceived && !cardUnreceived(card)) return false;
   const words = searchWords(filter.text);
   if (words.length === 0) return true;
   const text = (

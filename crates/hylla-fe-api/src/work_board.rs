@@ -13,13 +13,13 @@ use hylla_model::{ModelError, NodeId, Snapshot};
 use hylla_settings::{FileTrust, SettingsDb, SettingsError, TrustDecision};
 use hylla_storage::StorageError;
 use hylla_work::{
-    WorkEdgeKind, WorkError, WorkGraph, WorkHead, WorkNode, WorkNodeKind, WorkNodeVersion,
+    Author, WorkEdgeKind, WorkError, WorkGraph, WorkHead, WorkNode, WorkNodeKind, WorkNodeVersion,
 };
 
 use crate::dto::{
     CardChangeOutcome, CardDeleteOutcome, KanbanAttachment, KanbanBoard, KanbanBoardMark,
     KanbanCard, KanbanCardRead, KanbanColumn, KanbanEntry, KanbanFreeCard, KanbanQuestion,
-    KanbanRun,
+    KanbanReceipt, KanbanRun,
 };
 
 /// The scope `hylla-work` writes every node under. Restated because the crate
@@ -156,10 +156,52 @@ fn attachments(head: &WorkHead, on: &NodeId) -> Result<Vec<KanbanAttachment>, Ka
 fn entry(head: &WorkHead, node: WorkNode) -> Result<KanbanEntry, KanbanBoardError> {
     Ok(KanbanEntry {
         attachments: attachments(head, &node.id)?,
+        receipts: receipts(head, &node.id)?,
         id: node.id.as_str().to_owned(),
         author: node.author.as_str().to_owned(),
         body: node.body,
+        to: node.to,
+        sent_at: node.sent_at,
     })
+}
+
+/// How far `item` has got with each of its recipients, in the order recorded.
+fn receipts(head: &WorkHead, item: &NodeId) -> Result<Vec<KanbanReceipt>, KanbanBoardError> {
+    Ok(head
+        .receipts_of(item)?
+        .into_iter()
+        .map(|r| KanbanReceipt {
+            to: r.to,
+            stage: r.stage.as_str().to_owned(),
+            at: r.at,
+        })
+        .collect())
+}
+
+/// Everyone who has written on a card: its maker first, then each other
+/// author of a comment, question, answer or outcome once, by name. The one
+/// list the screen's "Respond all" addresses and every board write checks a
+/// recipient against, so the two never disagree.
+#[must_use]
+pub fn card_writers(
+    maker: &str,
+    comments: &[KanbanEntry],
+    questions: &[KanbanQuestion],
+    outcomes: &[KanbanEntry],
+) -> Vec<String> {
+    let others: BTreeSet<&str> = comments
+        .iter()
+        .chain(outcomes)
+        .map(|e| e.author.as_str())
+        .chain(questions.iter().flat_map(|q| {
+            std::iter::once(q.author.as_str()).chain(q.answers.iter().map(|a| a.author.as_str()))
+        }))
+        .filter(|name| *name != maker)
+        .collect();
+    std::iter::once(maker)
+        .chain(others)
+        .map(str::to_owned)
+        .collect()
 }
 
 /// One attachment's record, looked up by its id and nothing else, without
@@ -671,12 +713,15 @@ fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, KanbanBoard
                 let caused_by = followed_up(head, &node.id)?;
                 thread.questions.push(KanbanQuestion {
                     attachments: attachments(head, &node.id)?,
+                    receipts: receipts(head, &node.id)?,
                     id: node.id.as_str().to_owned(),
                     author: node.author.as_str().to_owned(),
                     title: node.title,
                     body: node.body,
                     caused_by,
                     answers,
+                    to: node.to,
+                    sent_at: node.sent_at,
                 });
             }
             // The work graph admits `on` only from the three kinds above.
@@ -799,8 +844,19 @@ fn board_entry(
                 .title
                 .ok_or_else(|| corrupt(&id, "card tied to no run carries no title"))?;
             let thread = card_thread(head, &id)?;
+            // The card's first version carries who it was sent to and when:
+            // a move or an edit rewrites the row but never re-sends it.
             return Ok(Some(BoardEntry::Free(KanbanFreeCard {
                 attachments: attachments(head, &id)?,
+                receipts: receipts(head, &id)?,
+                writers: card_writers(
+                    &author,
+                    &thread.comments,
+                    &thread.questions,
+                    &thread.outcomes,
+                ),
+                to: origin.node.to.clone(),
+                sent_at: origin.node.sent_at.clone(),
                 id: id.as_str().to_owned(),
                 title,
                 column,
@@ -836,6 +892,12 @@ fn board_entry(
     let step_key = step_of_card(&id, head.key(&id)?, run_key)?;
     let thread = card_thread(head, &id)?;
     Ok(Some(BoardEntry::Run(KanbanCard {
+        writers: card_writers(
+            &author,
+            &thread.comments,
+            &thread.questions,
+            &thread.outcomes,
+        ),
         attachments: attachments(head, &id)?,
         id: id.as_str().to_owned(),
         run_id: run.run_id.clone(),
@@ -852,17 +914,20 @@ fn board_entry(
 }
 
 /// The board DTO: declared columns in declared order, every run and card at
-/// HEAD. Fully drained; nothing is capped.
+/// HEAD, who `person` is and whom their writes go to by default. Fully
+/// drained; nothing is capped.
 ///
 /// # Errors
-/// A settings or storage failure, or a card with neither a run nor a column of
-/// its own, a key the projection did not write, or a run key disagreeing with
-/// its card's key.
+/// A settings or storage failure, a malformed `board.recipients` row, or a
+/// card with neither a run nor a column of its own, a key the projection did
+/// not write, or a run key disagreeing with its card's key.
 pub async fn kanban_board(
     work: &WorkGraph,
     settings: &SettingsDb,
+    person: Option<&Author>,
 ) -> Result<KanbanBoard, KanbanBoardError> {
     let columns = declared_columns(settings).await?;
+    let recipients_default = default_recipients(settings).await?;
     let view = BoardView::read(work).await?;
 
     let mut cards = Vec::new();
@@ -884,7 +949,21 @@ pub async fn kanban_board(
         runs,
         cards,
         free_cards,
+        person: person.map(|p| p.as_str().to_owned()),
+        recipients_default,
     })
+}
+
+/// The names `board.recipients` declares; empty when no row is declared, so
+/// the person picks every recipient.
+pub(crate) async fn default_recipients(
+    settings: &SettingsDb,
+) -> Result<Vec<String>, KanbanBoardError> {
+    Ok(settings
+        .board_recipients()
+        .await?
+        .map(|r| r.default)
+        .unwrap_or_default())
 }
 
 /// The declared columns in declared order.
@@ -966,6 +1045,19 @@ fn columns_fingerprint(columns: &[KanbanColumn]) -> u64 {
     hash
 }
 
+/// A short hash of a list of names, stable across builds, as
+/// [`columns_fingerprint`].
+fn names_fingerprint(names: &[String]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for name in names {
+        for b in name.as_bytes().iter().chain(&[0]) {
+            hash ^= u64::from(*b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    hash
+}
+
 /// What a reader polls instead of the board: it changes whenever a board read
 /// would return something different, and costs two small reads.
 ///
@@ -976,12 +1068,16 @@ pub async fn kanban_board_mark(
     settings: &SettingsDb,
 ) -> Result<KanbanBoardMark, KanbanBoardError> {
     let columns = declared_columns(settings).await?;
+    // The board read carries the default recipients too, so a change to
+    // them must move the mark as a column change does.
+    let recipients = default_recipients(settings).await?;
     let written = work.high_water().await?;
     Ok(KanbanBoardMark {
         mark: format!(
-            "{}:{:016x}",
+            "{}:{:016x}:{:016x}",
             write_number(written),
-            columns_fingerprint(&columns)
+            columns_fingerprint(&columns),
+            names_fingerprint(&recipients)
         ),
     })
 }
@@ -1017,6 +1113,47 @@ pub async fn kanban_card(
         None => {}
     }
     Ok(read)
+}
+
+/// Everyone who has written on the card `card_id`, as [`card_writers`] names
+/// them, on the board or not: an archived card keeps its thread, and its
+/// questions still take a reply that may go to whoever asked. Empty when the
+/// id names nothing.
+///
+/// # Errors
+/// An id that does not name a card, or as [`kanban_board`].
+pub(crate) async fn card_writers_of(
+    work: &WorkGraph,
+    card_id: &str,
+) -> Result<Vec<String>, KanbanBoardError> {
+    let not_a_card = || KanbanBoardError::NotACard {
+        id: card_id.to_owned(),
+    };
+    let id = crate::parse_node_id(card_id).map_err(|_| not_a_card())?;
+    let view = BoardView::read(work).await?;
+    match view.head.node(&id) {
+        Ok(node) if node.kind == WorkNodeKind::Card => {}
+        Ok(_) => return Err(not_a_card()),
+        Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => return Ok(Vec::new()),
+        Err(other) => return Err(other.into()),
+    }
+    // HEAD's author is whoever last moved or archived the card; its first
+    // version's made it, as the board read names its maker.
+    let maker = view
+        .created
+        .get(&id)
+        .ok_or_else(|| corrupt(&id, "card at HEAD has no first version"))?
+        .node
+        .author
+        .as_str()
+        .to_owned();
+    let thread = card_thread(&view.head, &id)?;
+    Ok(card_writers(
+        &maker,
+        &thread.comments,
+        &thread.questions,
+        &thread.outcomes,
+    ))
 }
 
 /// Why a delete was refused. Each names what it refused; none closes anything.
@@ -1354,6 +1491,7 @@ mod tests {
             key: key.to_owned(),
             author: Author::new("board-test").expect("author"),
             body: body.to_owned(),
+            to: Vec::new(),
         }
     }
 
@@ -1370,7 +1508,9 @@ mod tests {
                 .await
                 .unwrap()
         );
-        let board = kanban_board(&work().await, &settings).await.expect("board");
+        let board = kanban_board(&work().await, &settings, None)
+            .await
+            .expect("board");
         let label = |name: &str| {
             board
                 .columns
@@ -1447,7 +1587,7 @@ mod tests {
             .await
             .unwrap();
 
-        let board = kanban_board(&work, &settings).await.expect("board");
+        let board = kanban_board(&work, &settings, None).await.expect("board");
 
         let names: Vec<&str> = board.columns.iter().map(|c| c.name.as_str()).collect();
         assert!(
@@ -1480,11 +1620,22 @@ mod tests {
             [("run/1", "alpha", 1, 2), ("run/1", "beta:b", 0, 0)]
         );
 
+        let comment = work.id_for(WorkNodeKind::Comment, "c1").unwrap();
+        let q2 = work.id_for(WorkNodeKind::Question, "q2").unwrap();
+        let mut sent_at = BTreeMap::new();
+        for id in [&comment, &q.id, &q2, &a1.id, &outcome.id] {
+            sent_at.insert(id.clone(), work.node(id).await.expect("node").sent_at);
+        }
+        assert!(sent_at[&comment].is_some() && sent_at[&outcome.id].is_none());
+        let sent = |id: &NodeId| sent_at[id].clone();
         let entry = |id: &NodeId, body: &str| KanbanEntry {
             id: id.as_str().to_owned(),
             author: "board-test".into(),
             body: body.into(),
             attachments: Vec::new(),
+            to: Vec::new(),
+            sent_at: sent(id),
+            receipts: Vec::new(),
         };
         let question = |id: &NodeId, body: &str, answers: Vec<KanbanEntry>| KanbanQuestion {
             id: id.as_str().to_owned(),
@@ -1494,10 +1645,12 @@ mod tests {
             caused_by: None,
             answers,
             attachments: Vec::new(),
+            to: Vec::new(),
+            sent_at: sent(id),
+            receipts: Vec::new(),
         };
         let alpha_card = &board.cards[0];
-        let comment = work.id_for(WorkNodeKind::Comment, "c1").unwrap();
-        let q2 = work.id_for(WorkNodeKind::Question, "q2").unwrap();
+        assert_eq!(alpha_card.writers, ["board-test"]);
         assert_eq!(alpha_card.comments, [entry(&comment, "looks fine")]);
         assert_eq!(
             alpha_card.questions,
@@ -1526,7 +1679,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let board = kanban_board(&work, &settings).await.expect("board");
+        let board = kanban_board(&work, &settings, None).await.expect("board");
         assert_eq!(board.cards.len(), 1);
         assert_eq!(board.cards[0].column, "limbo");
     }
@@ -1540,7 +1693,7 @@ mod tests {
             .create(node(WorkNodeKind::Card, "r:s", "intake"), &[])
             .await
             .unwrap();
-        let err = kanban_board(&work, &settings)
+        let err = kanban_board(&work, &settings, None)
             .await
             .expect_err("orphan card refused");
         assert!(
@@ -1575,6 +1728,7 @@ mod tests {
                     title: "K-a".into(),
                     column: "todo".into(),
                     body: "free text".into(),
+                    to: Vec::new(),
                 },
                 &cols,
             )
@@ -1598,7 +1752,7 @@ mod tests {
             .version_start;
         let answered = work.node_version(&a.id).await.unwrap().window.version_start;
 
-        let board = kanban_board(&work, &settings).await.expect("board");
+        let board = kanban_board(&work, &settings, None).await.expect("board");
 
         assert_eq!(board.cards.len(), 1);
         assert_eq!(board.cards[0].column, "intake");
@@ -1628,10 +1782,20 @@ mod tests {
                         author: "orch".into(),
                         body: "this".into(),
                         attachments: Vec::new(),
+                        to: vec!["board-test".into()],
+                        sent_at: a.sent_at.clone(),
+                        receipts: Vec::new(),
                     }],
                     attachments: Vec::new(),
+                    to: Vec::new(),
+                    sent_at: q.sent_at.clone(),
+                    receipts: Vec::new(),
                 }],
                 outcomes: Vec::new(),
+                writers: vec!["orch".into(), "board-test".into()],
+                to: Vec::new(),
+                sent_at: free.sent_at.clone(),
+                receipts: Vec::new(),
             }]
         );
     }
@@ -1651,6 +1815,7 @@ mod tests {
             title: key.into(),
             column: "todo".into(),
             body: String::new(),
+            to: Vec::new(),
         };
         let older = work
             .create_card(card("zz-older", "writer"), &cols)
@@ -1669,7 +1834,7 @@ mod tests {
                 .expect("card on the board")
         };
 
-        let board = kanban_board(&work, &settings).await.expect("board");
+        let board = kanban_board(&work, &settings, None).await.expect("board");
         let (o, n) = (read(&board, &older.id), read(&board, &newer.id));
         assert!(
             o.created_seq < n.created_seq,
@@ -1688,7 +1853,7 @@ mod tests {
         work.move_card(&older, Author::new("mover").unwrap(), "doing", &cols)
             .await
             .unwrap();
-        let board = kanban_board(&work, &settings).await.expect("board");
+        let board = kanban_board(&work, &settings, None).await.expect("board");
         let moved = read(&board, &older.id);
         assert_eq!(moved.created_seq, o.created_seq, "a move is not a creation");
         assert!(moved.updated_seq > n.updated_seq, "a move is a change");
@@ -1707,7 +1872,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let board = kanban_board(&work, &settings).await.expect("board");
+        let board = kanban_board(&work, &settings, None).await.expect("board");
         let (asked, commented) = (read(&board, &older.id), read(&board, &newer.id));
         assert!(
             commented.updated_seq > moved.updated_seq,
@@ -1721,7 +1886,7 @@ mod tests {
         work.answer(&q, Author::new("orch").unwrap(), "yes")
             .await
             .unwrap();
-        let board = kanban_board(&work, &settings).await.expect("board");
+        let board = kanban_board(&work, &settings, None).await.expect("board");
         let answered = read(&board, &older.id);
         assert!(
             answered.updated_seq > asked.updated_seq,
@@ -1745,6 +1910,7 @@ mod tests {
             title: key.into(),
             column: "todo".into(),
             body: String::new(),
+            to: Vec::new(),
         };
         let older = work.create_card(card("older"), &cols).await.unwrap();
         let newer = work.create_card(card("newer"), &cols).await.unwrap();
@@ -1757,7 +1923,7 @@ mod tests {
                 .expect("card on the board")
         };
         let seqs = |board: &KanbanBoard| (on(board, &older.id).1, on(board, &newer.id).1);
-        let first = kanban_board(&work, &settings).await.expect("board");
+        let first = kanban_board(&work, &settings, None).await.expect("board");
         let (o, n) = seqs(&first);
         assert!(o < n, "created in order");
         let created = on(&first, &older.id).0;
@@ -1769,7 +1935,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let board = kanban_board(&work, &settings).await.expect("board");
+        let board = kanban_board(&work, &settings, None).await.expect("board");
         assert_eq!(seqs(&board), (o, n), "a plain comment does not top it");
 
         let escalated = work
@@ -1780,7 +1946,7 @@ mod tests {
             .await
             .unwrap();
         assert!(escalated.escalated, "{escalated:?}");
-        let board = kanban_board(&work, &settings).await.expect("board");
+        let board = kanban_board(&work, &settings, None).await.expect("board");
         let (o2, n2) = seqs(&board);
         assert_eq!(n2, n, "the other card keeps its place");
         assert!(o2 > n, "the escalated card is now on top: {o2} vs {n}");
@@ -1790,7 +1956,7 @@ mod tests {
             "an escalation is not a creation"
         );
         assert_eq!(
-            super::legacy::kanban_board(&work, &settings)
+            super::legacy::kanban_board(&work, &settings, None)
                 .await
                 .expect("legacy board"),
             board,
@@ -1815,6 +1981,7 @@ mod tests {
                     title: "K".into(),
                     column: "todo".into(),
                     body: String::new(),
+                    to: Vec::new(),
                 },
                 &cols,
             )
@@ -1839,7 +2006,7 @@ mod tests {
         let on_card = work.attach(&card.id, author(), file.clone()).await.unwrap();
         work.attach(&comment.id, author(), file).await.unwrap();
 
-        let board = kanban_board(&work, &settings).await.expect("board");
+        let board = kanban_board(&work, &settings, None).await.expect("board");
         let free = &board.free_cards[0];
         assert_eq!(free.attachments.len(), 1);
         let a = &free.attachments[0];
@@ -1921,6 +2088,7 @@ mod tests {
                     title: "Read the paper".into(),
                     column: "todo".into(),
                     body: String::new(),
+                    to: Vec::new(),
                 },
                 &cols,
             )
@@ -2169,17 +2337,18 @@ mod tests {
                     title: "Old".into(),
                     column: "todo".into(),
                     body: "done with".into(),
+                    to: Vec::new(),
                 },
                 &cols,
             )
             .await
             .unwrap();
         let archived = work.archive_card(&card, author()).await.unwrap();
-        let board = kanban_board(&work, &settings).await.expect("board");
+        let board = kanban_board(&work, &settings, None).await.expect("board");
         assert!(board.free_cards.is_empty(), "{:?}", board.free_cards);
 
         work.unarchive_card(&archived, author()).await.unwrap();
-        let board = kanban_board(&work, &settings).await.expect("board");
+        let board = kanban_board(&work, &settings, None).await.expect("board");
         assert_eq!(board.free_cards.len(), 1);
     }
 
@@ -2198,6 +2367,7 @@ mod tests {
                     title: "K".into(),
                     column: "todo".into(),
                     body: String::new(),
+                    to: Vec::new(),
                 },
                 &cols,
             )
@@ -2233,7 +2403,7 @@ mod tests {
             .await
             .unwrap();
 
-        let board = kanban_board(&work, &settings).await.expect("board");
+        let board = kanban_board(&work, &settings, None).await.expect("board");
 
         let links: Vec<(&str, Option<&str>)> = board.free_cards[0]
             .questions
@@ -2257,6 +2427,7 @@ mod tests {
             title: key.into(),
             column: "todo".into(),
             body: "b".into(),
+            to: Vec::new(),
         }
     }
 
@@ -2291,7 +2462,7 @@ mod tests {
                 nodes_closed: 2,
             }
         );
-        let board = kanban_board(&work, &settings).await.expect("board");
+        let board = kanban_board(&work, &settings, None).await.expect("board");
         let titles: Vec<&str> = board.free_cards.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(titles, ["stays"]);
     }
@@ -2378,7 +2549,7 @@ mod tests {
             .await
             .unwrap();
 
-        let err = kanban_board(&work, &settings)
+        let err = kanban_board(&work, &settings, None)
             .await
             .expect_err("a dangling thread edge under an open card must fail the read");
         assert!(
@@ -2522,7 +2693,7 @@ mod tests {
         let work = work().await;
         let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
         work.create_card(free_card("shown"), &cols).await.unwrap();
-        let shown = kanban_board(&work, &settings)
+        let shown = kanban_board(&work, &settings, None)
             .await
             .expect("board")
             .free_cards
@@ -2558,7 +2729,7 @@ mod tests {
         settings.vocab_column_declare("done", 1010).await.unwrap();
         let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
         work.create_card(free_card("shown"), &cols).await.unwrap();
-        let shown = kanban_board(work, &settings)
+        let shown = kanban_board(work, &settings, None)
             .await
             .expect("board")
             .free_cards
@@ -2594,7 +2765,7 @@ mod tests {
             (shown.id.as_str(), "done", false)
         );
         assert_ne!(moved.version, shown.version, "a move is a new version");
-        let board = kanban_board(&work, &settings).await.expect("board");
+        let board = kanban_board(&work, &settings, None).await.expect("board");
         assert_eq!(
             board
                 .free_cards
@@ -2717,7 +2888,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let shown = kanban_board(&work, &settings)
+        let shown = kanban_board(&work, &settings, None)
             .await
             .expect("board")
             .free_cards
@@ -2736,7 +2907,7 @@ mod tests {
             (archived.column.as_str(), archived.archived),
             ("todo", true)
         );
-        let board = kanban_board(&work, &settings).await.expect("board");
+        let board = kanban_board(&work, &settings, None).await.expect("board");
         assert!(board.free_cards.is_empty(), "{:?}", board.free_cards);
         assert_eq!(work.node(&comment.id).await.unwrap().body, "kept");
         assert!(work.node(&id).await.unwrap().archived);

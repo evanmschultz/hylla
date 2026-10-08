@@ -259,8 +259,16 @@ describe("KanbanPage card detail", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
 
+    // A board read that declares no default recipients: whoever asked.
     expect(d.calls("hylla_card_answer")).toEqual([
-      { request: { card_id: CARD_ID, question_id: Q_ID, text: "yes" } },
+      {
+        request: {
+          card_id: CARD_ID,
+          question_id: Q_ID,
+          text: "yes",
+          to: ["builder"],
+        },
+      },
     ]);
     // Well inside the poll interval, so only the answer's own re-read can pass.
     const beforeNextPoll = { timeout: POLL_INTERVAL_MS / 4 };
@@ -332,6 +340,8 @@ function boardOnly(answered: boolean): KanbanBoard {
         outcomes: [],
       },
     ],
+    person: "developer",
+    recipients_default: ["lead"],
   };
 }
 
@@ -368,8 +378,16 @@ describe("KanbanPage board card", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
 
+    // Whoever asked, then the default recipients the board read declared.
     expect(d.calls("hylla_card_answer")).toEqual([
-      { request: { card_id: BOARD_CARD, question_id: BOARD_Q, text: "Fjord" } },
+      {
+        request: {
+          card_id: BOARD_CARD,
+          question_id: BOARD_Q,
+          text: "Fjord",
+          to: ["orchestrator", "lead"],
+        },
+      },
     ]);
     const status = screen.getByTestId("kanban-answer-status");
     expect(status.textContent).toBe("Reply saved.");

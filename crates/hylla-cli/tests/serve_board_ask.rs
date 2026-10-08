@@ -402,6 +402,7 @@ async fn a_run_card_is_refused_for_asks_and_follow_ups() {
                     key: "run-step".to_owned(),
                     author: author(),
                     body: "running".to_owned(),
+                    to: Vec::new(),
                 },
                 &[],
             )
@@ -413,6 +414,7 @@ async fn a_run_card_is_refused_for_asks_and_follow_ups() {
                 key: "gate-q".to_owned(),
                 author: author(),
                 body: "gate question".to_owned(),
+                to: Vec::new(),
             },
             &[(WorkEdgeKind::On, card.id)],
         )

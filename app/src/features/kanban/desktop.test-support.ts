@@ -46,6 +46,7 @@ export type AnswerDesk = (
   cardId: string,
   questionId: string,
   text: string,
+  to: string[],
   attachments?: string[],
 ) => unknown;
 
@@ -72,11 +73,12 @@ export function replyDesktop(
         card_id: string;
         question_id: string;
         text: string;
+        to: string[];
         attachments?: string[];
       };
       return r.attachments === undefined
-        ? answer(r.card_id, r.question_id, r.text)
-        : answer(r.card_id, r.question_id, r.text, r.attachments);
+        ? answer(r.card_id, r.question_id, r.text, r.to)
+        : answer(r.card_id, r.question_id, r.text, r.to, r.attachments);
     },
     hylla_card_delete: ({ request }) => {
       const r = request as {

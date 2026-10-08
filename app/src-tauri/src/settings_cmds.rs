@@ -471,9 +471,13 @@ pub async fn hylla_workflow_events(
 /// `work.db`, columns from the declaration in declared order.
 #[tauri::command]
 pub async fn hylla_kanban_board(state: State<'_, HyllaState>) -> Result<KanbanBoard, String> {
-    kanban_board(state.work(), state.settings())
-        .await
-        .map_err(|e| e.to_string())
+    kanban_board(
+        state.work(),
+        state.settings(),
+        Some(state.card_answer().developer()),
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// The Tauri leg of the devserver's `GET /kanban_board_mark`: what a board

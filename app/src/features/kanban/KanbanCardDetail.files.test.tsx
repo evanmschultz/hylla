@@ -108,10 +108,15 @@ function pickInto(group: HTMLElement, name: string): void {
   fireEvent.change(input);
 }
 
+/** Whom the board says the reader's writes go to unless picked otherwise. */
+const DEFAULT_TO = ["lead"];
+
 function panel(c: HyllaClient, onStale = vi.fn()) {
   render(
     <KanbanCardDetail
       card={boardCard()}
+      person="developer"
+      recipientsDefault={DEFAULT_TO}
       client={c}
       onAnswered={vi.fn()}
       onClose={vi.fn()}
@@ -131,6 +136,8 @@ describe("a new file on a card", () => {
     render(
       <KanbanCardDetail
         card={boardCard()}
+        person="developer"
+        recipientsDefault={DEFAULT_TO}
         client={d.client}
         onAnswered={onAnswered}
         onClose={vi.fn()}
@@ -174,6 +181,7 @@ describe("a new file on a card", () => {
             card_id: CARD,
             key: expect.stringMatching(/^[0-9a-f-]{36}$/),
             text: "The layout I mean",
+            to: DEFAULT_TO,
             attachments: [`${FOLDER}/layout.png`],
           },
         },
@@ -254,6 +262,8 @@ describe("a new file on a reply", () => {
             card_id: CARD,
             question_id: Q,
             text: "the second",
+            // Whoever asked, then the default recipients.
+            to: ["orchestrator", ...DEFAULT_TO],
             attachments: [`${FOLDER}/b.png`],
           },
         },

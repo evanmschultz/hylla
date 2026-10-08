@@ -129,6 +129,8 @@ function client(over: Record<string, Answer> = {}): HyllaClient {
 }
 
 const props = {
+  person: "developer",
+  recipientsDefault: ["lead"],
   onAnswered: vi.fn(),
   onClose: vi.fn(),
   onDeleted: vi.fn(),

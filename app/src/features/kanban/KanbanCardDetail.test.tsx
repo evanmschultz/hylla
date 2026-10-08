@@ -23,8 +23,8 @@ import {
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { questionText } from "./board";
-import { pickCardAction } from "./cardActions.test-support";
 import { wordsOf } from "./CardText.test-support";
+import { pickCardAction } from "./cardActions.test-support";
 import {
   type AnswerDesk,
   type DeleteDesk,
@@ -182,6 +182,11 @@ const boardOutcome: CardAnswerOutcome = {
   run_status: null,
 };
 
+/** Who the board says the reader writes as. */
+const PERSON = "developer";
+/** Whom the board says the reader's writes go to unless picked otherwise. */
+const DEFAULT_TO = ["lead"];
+
 /** A desktop that never answers: the client gives up at its own deadline. */
 const never = () => new Promise(() => {});
 
@@ -204,6 +209,8 @@ function renderPanel(
   render(
     <KanbanCardDetail
       card={shown}
+      person={PERSON}
+      recipientsDefault={DEFAULT_TO}
       client={clientWith(answer, remove)}
       onAnswered={onAnswered}
       onClose={onClose}
@@ -328,12 +335,87 @@ describe("the header gives its room to the question", () => {
     expect(header.style.position).toBe("");
   });
 
-  it("stays when the box is focused with no keyboard, as on a desktop", async () => {
-    const { head } = opened();
+  /** Lays the card out `height` px tall, as a browser would; jsdom lays out nothing. */
+  function laidOut(panel: HTMLElement, height = 600) {
+    Object.defineProperty(panel, "clientHeight", {
+      value: height,
+      configurable: true,
+    });
+  }
+
+  it("stays when the box is focused with no keyboard, where the card has room, as in a tall desktop window", async () => {
+    const { panel, head } = opened();
+    laidOut(panel);
     const box = screen.getByLabelText(Q_BOX);
     act(() => box.focus());
-    fireEvent.change(box, { target: { value: "Fjord" } });
+    fireEvent.input(box, { target: { value: "Fjord" } });
+    await nextFrame();
     expect(head()).toBe("shown");
+  });
+
+  it("folds while the box is written in where the card leaves the thread too little room, as a short desktop window does, and opens when focus goes back to the card", async () => {
+    const { panel, head } = opened();
+    laidOut(panel);
+    // The header leaves the pinned area too short for the box and its "To"
+    // row, so that area scrolls.
+    const dock = panel.querySelector("[data-card-dock]") as HTMLElement;
+    Object.defineProperty(dock, "scrollHeight", { value: 260 });
+    Object.defineProperty(dock, "clientHeight", { value: 120 });
+    const box = screen.getByLabelText(Q_BOX);
+    act(() => panel.focus());
+    // Focus given without the person's press, as a card gives its box as it
+    // opens: the header they came to read stays.
+    act(() => box.focus());
+    expect(head()).toBe("shown");
+    act(() => panel.focus());
+    // Their own click into the box is them starting to write.
+    fireEvent.pointerDown(box);
+    act(() => box.focus());
+    expect(head()).toBe("hidden");
+    // Still read out, and still one press away.
+    expect(
+      within(panel).getByRole("button", { name: "Show header" }),
+    ).toBeTruthy();
+
+    // The box's own "To" row is part of writing it: the header stays away.
+    act(() =>
+      within(screen.getByTestId("kanban-answer-form"))
+        .getByRole("button", { name: "Add recipient" })
+        .focus(),
+    );
+    expect(head()).toBe("hidden");
+
+    // Back to the thread: the room is the thread's again.
+    act(() =>
+      (
+        panel.querySelector(`[data-question-id="${FIRST_Q}"]`) as HTMLElement
+      ).focus(),
+    );
+    expect(head()).toBe("shown");
+  });
+
+  it("folds as the typed text outgrows the pinned area, where the card has no more room for it", async () => {
+    const { panel, head } = opened();
+    laidOut(panel);
+    const box = screen.getByLabelText(Q_BOX);
+    act(() => box.focus());
+    expect(head()).toBe("shown");
+    // The box has grown past what its pinned area holds, so it scrolls there.
+    const dock = panel.querySelector("[data-card-dock]") as HTMLElement;
+    Object.defineProperty(dock, "scrollHeight", { value: 300 });
+    Object.defineProperty(dock, "clientHeight", { value: 200 });
+    fireEvent.input(box, { target: { value: "Fjord\nor\nLagom\n…" } });
+    await nextFrame();
+    expect(head()).toBe("hidden");
+  });
+
+  it("folded by the reader, it stays folded when focus goes back to the thread", async () => {
+    const { panel, head } = opened();
+    laidOut(panel);
+    fireEvent.click(screen.getByTestId("kanban-card-head-toggle"));
+    expect(head()).toBe("hidden");
+    act(() => panel.focus());
+    expect(head()).toBe("hidden");
   });
 
   it("comes back when the keyboard goes, and when focus reaches Back", async () => {
@@ -636,7 +718,7 @@ describe("KanbanCardDetail", () => {
     );
   });
 
-  it("submitting calls the client with card, question and text, then reports the answer", async () => {
+  it("submitting calls the client with card, question, text and whom it goes to, then reports the answer", async () => {
     const answer = vi.fn().mockResolvedValue(outcome);
     const { onAnswered } = renderPanel(answer);
 
@@ -647,7 +729,11 @@ describe("KanbanCardDetail", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
 
-    expect(answer).toHaveBeenCalledWith(CARD_ID, OPEN_Q, "yes, publish");
+    // Whoever asked, then the default recipients (DL-554 item 1).
+    expect(answer).toHaveBeenCalledWith(CARD_ID, OPEN_Q, "yes, publish", [
+      "builder",
+      ...DEFAULT_TO,
+    ]);
     expect(onAnswered).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("status").textContent).toBe(
       "Reply sent. Run completed.",
@@ -665,7 +751,10 @@ describe("KanbanCardDetail", () => {
       fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
     });
 
-    expect(answer).toHaveBeenCalledWith(CARD_ID, OPEN_Q, "go");
+    expect(answer).toHaveBeenCalledWith(CARD_ID, OPEN_Q, "go", [
+      "builder",
+      ...DEFAULT_TO,
+    ]);
   });
 
   it("a 409 renders an alert carrying the server's message and keeps the text", async () => {
@@ -781,7 +870,10 @@ describe("an unsent answer is kept", () => {
         ctrlKey: true,
       });
     });
-    expect(answer).toHaveBeenCalledWith(BOARD_ID, FIRST_Q, "Fjord");
+    expect(answer).toHaveBeenCalledWith(BOARD_ID, FIRST_Q, "Fjord", [
+      "orchestrator",
+      ...DEFAULT_TO,
+    ]);
     expect(kept.length).toBe(0);
     // The board has not re-read yet: the same open question holds no old text.
     cleanup();
@@ -814,25 +906,33 @@ describe("the keyboard shortcut hint", () => {
 
   it("shows on the desktop build and describes the box, replying or commenting", () => {
     renderPanel(vi.fn());
-    const described = (form: string, name: string) => {
+    const described = (form: string, name: string, to: string) => {
       const hint = within(screen.getByTestId(form)).getByText(HINT);
-      expect(screen.getByLabelText(name).getAttribute("aria-describedby")).toBe(
-        hint.id,
+      // Who it goes to, then the keys that send it.
+      const ids = (
+        screen.getByLabelText(name).getAttribute("aria-describedby") ?? ""
+      ).split(" ");
+      expect(ids.map((id) => document.getElementById(id)?.textContent)).toEqual(
+        [to, HINT],
       );
+      expect(ids[1]).toBe(hint.id);
     };
-    described("kanban-answer-form", BOX);
+    described("kanban-answer-form", BOX, `To builder and ${DEFAULT_TO[0]}`);
     fireEvent.click(screen.getByRole("button", { name: "Comment instead" }));
-    described("kanban-comment-form", "Comment");
+    described("kanban-comment-form", "Comment", `To ${DEFAULT_TO[0]}`);
   });
 
   it("is absent on the phone build, which has no such keys, at any width", () => {
     vi.stubEnv("MODE", "mobile");
     renderPanel(vi.fn());
     expect(screen.queryByText(HINT)).toBeNull();
-    // Nothing is left pointing at a hint that is not there.
+    // Nothing is left pointing at a hint that is not there: only at who the
+    // reply goes to.
     expect(
-      screen.getByLabelText(BOX).getAttribute("aria-describedby"),
-    ).toBeNull();
+      (screen.getByLabelText(BOX).getAttribute("aria-describedby") ?? "")
+        .split(" ")
+        .map((id) => document.getElementById(id)?.textContent),
+    ).toEqual([`To builder and ${DEFAULT_TO[0]}`]);
     expect(screen.getByTestId("kanban-card-detail").textContent).not.toMatch(
       /Ctrl|⌘|Cmd/,
     );
@@ -1169,7 +1269,10 @@ describe("KanbanCardDetail on a board card", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
 
-    expect(answer).toHaveBeenCalledWith(BOARD_ID, FIRST_Q, "Fjord");
+    expect(answer).toHaveBeenCalledWith(BOARD_ID, FIRST_Q, "Fjord", [
+      "orchestrator",
+      ...DEFAULT_TO,
+    ]);
     expect(onAnswered).toHaveBeenCalledTimes(1);
     const status = screen.getByRole("status");
     expect(status.textContent).toBe("Reply saved.");
@@ -1802,9 +1905,16 @@ describe("an answer just sent", () => {
     expect(item.textContent).toContain(
       "Question · Closed · asked by orchestrator",
     );
-    expect(wordsOf(within(item).getByRole("list", { name: "Replies" }))).toBe(
-      "YouFjord",
-    );
+    const replies = within(item).getByRole("list", { name: "Replies" });
+    // Named as the board will name it, never a word of the screen's own.
+    expect(within(replies).getByText(PERSON)).toBeTruthy();
+    expect(within(replies).getByText("Fjord")).toBeTruthy();
+    // Sent to whom it was addressed, and not yet delivered to any of them.
+    expect(
+      [...replies.querySelectorAll("[data-delivery-state]")].map(
+        (line) => line.textContent,
+      ),
+    ).toEqual(["Not delivered to orchestrator and 1 more"]);
     // The other open question is still open, and the box moves on to it.
     expect(
       screen

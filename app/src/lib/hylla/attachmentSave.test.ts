@@ -124,7 +124,7 @@ describe("a new attachment is sent in parts the link can carry", () => {
     });
   });
 
-  it("sends an answer's files beside its text, and none when there are none", async () => {
+  it("sends an answer's recipients and files beside its text, and no files when there are none", async () => {
     invokeMock.mockResolvedValue({
       answer_id: "a",
       run_id: null,
@@ -132,8 +132,14 @@ describe("a new attachment is sent in parts the link can carry", () => {
       run_status: null,
     });
     const client = createHyllaClient({ transport: { kind: "tauri" } });
-    await client.kanbanCardAnswer("c", "q", "yes", [saved.path]);
-    await client.kanbanCardAnswer("c", "q", "no");
+    await client.kanbanCardAnswer(
+      "c",
+      "q",
+      "yes",
+      ["asker", "lead"],
+      [saved.path],
+    );
+    await client.kanbanCardAnswer("c", "q", "no", ["asker"]);
     expect(invokeMock.mock.calls).toEqual([
       [
         "hylla_card_answer",
@@ -142,13 +148,60 @@ describe("a new attachment is sent in parts the link can carry", () => {
             card_id: "c",
             question_id: "q",
             text: "yes",
+            to: ["asker", "lead"],
             attachments: [saved.path],
           },
         },
       ],
       [
         "hylla_card_answer",
-        { request: { card_id: "c", question_id: "q", text: "no" } },
+        {
+          request: {
+            card_id: "c",
+            question_id: "q",
+            text: "no",
+            to: ["asker"],
+          },
+        },
+      ],
+    ]);
+  });
+
+  it("sends a new card's and a comment's recipients, the field the desktop requires", async () => {
+    invokeMock.mockResolvedValue({ node_id: "n", card_id: "c", attached: 0 });
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    await client.kanbanCardCreate({
+      key: "k",
+      title: "T",
+      body: "",
+      column: "todo",
+      to: ["lead"],
+      attachments: [],
+    });
+    await client.kanbanCardComment("c", "k2", "hi", ["lead", "builder"], []);
+    expect(invokeMock.mock.calls).toEqual([
+      [
+        "hylla_card_create",
+        {
+          request: {
+            key: "k",
+            title: "T",
+            body: "",
+            column: "todo",
+            to: ["lead"],
+          },
+        },
+      ],
+      [
+        "hylla_card_comment",
+        {
+          request: {
+            card_id: "c",
+            key: "k2",
+            text: "hi",
+            to: ["lead", "builder"],
+          },
+        },
       ],
     ]);
   });

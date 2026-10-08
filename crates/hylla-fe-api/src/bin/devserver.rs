@@ -188,7 +188,7 @@ async fn project_unprojected_runs(
     settings: &SettingsDb,
     emitter: &EventEmitter,
 ) -> Result<Vec<String>, BoxError> {
-    let projected: BTreeSet<String> = hylla_fe_api::work_board::kanban_board(work, settings)
+    let projected: BTreeSet<String> = hylla_fe_api::work_board::kanban_board(work, settings, None)
         .await?
         .runs
         .into_iter()
@@ -637,6 +637,8 @@ async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
     settings.seed_default_attachment_limits().await?;
     // Insert-if-absent: a new attachment refuses without a declared folder.
     settings.seed_default_attachment_folder().await?;
+    // Insert-if-absent: what the person writes starts addressed to these.
+    settings.seed_default_board_recipients().await?;
     Ok(())
 }
 
@@ -982,7 +984,7 @@ mod tests {
         ];
         assert_eq!(
             placed(
-                hylla_fe_api::work_board::kanban_board(&work, &settings)
+                hylla_fe_api::work_board::kanban_board(&work, &settings, None)
                     .await
                     .expect("board")
             ),
@@ -995,7 +997,7 @@ mod tests {
         assert!(again.is_empty(), "already projected: {again:?}");
         assert_eq!(
             placed(
-                hylla_fe_api::work_board::kanban_board(&work, &settings)
+                hylla_fe_api::work_board::kanban_board(&work, &settings, None)
                     .await
                     .expect("board")
             ),

@@ -21,6 +21,19 @@ interface RpcAnswer {
   error?: { message?: string };
 }
 
+/**
+ * The environment the product's own CLI runs in against the devserver's data
+ * dir: serve refuses to start with no embedding route declared, and no call
+ * made through it embeds.
+ */
+export function cliEnv(): NodeJS.ProcessEnv {
+  return {
+    PATH: process.env.PATH ?? "",
+    ...embeddingsDeclarationEnv,
+    HYLLA_DATA_DIR: dataDir(),
+  };
+}
+
 /** The data dir whose `work.db` the devserver serves (`playwright.config.ts`). */
 function dataDir(): string {
   const workDb = process.env.HYLLA_WORK_DB;
@@ -67,13 +80,7 @@ export function workWrites(
     input: `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`,
     encoding: "utf8",
     timeout: 120_000,
-    env: {
-      PATH: process.env.PATH ?? "",
-      // Serve refuses to start with no embedding route declared; no call
-      // here embeds.
-      ...embeddingsDeclarationEnv,
-      HYLLA_DATA_DIR: dataDir(),
-    },
+    env: cliEnv(),
   });
   const answers = new Map<number, RpcAnswer>();
   for (const line of (run.stdout ?? "").split("\n")) {

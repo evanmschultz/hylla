@@ -137,14 +137,26 @@ import {
   SendRefused,
   sendFailure,
 } from "./Composer";
+import { DeliveryLine } from "./Delivery";
+import {
+  answerToKey,
+  commentToKey,
+  keepRecipients,
+  readKeptRecipients,
+} from "./keptRecipients";
+import {
+  defaultRecipients,
+  pickableRecipients,
+  replyRecipients,
+  respondAllDiffers,
+  respondAllTo,
+  respondTo,
+} from "./recipients";
 import { othersCommentsOn } from "./seen";
-import { useCardHeader } from "./useCardHeader";
+import { leavesTooLittleRoom, useCardHeader } from "./useCardHeader";
 
 /** Either card the board shows. */
 export type DetailCard = KanbanCard | KanbanFreeCard;
-
-/** About four lines of thread: the least the panel must leave above its box. */
-export const THREAD_MIN_PX = 96;
 
 /** What the way back to the board says, on its button and to a screen reader. */
 export const BACK_TO_BOARD = "Back to board";
@@ -153,6 +165,7 @@ export const BACK_TO_BOARD = "Back to board";
 const ASKS_THE_CARD = "The card above is the question.";
 
 const NO_COLUMNS: readonly KanbanColumn[] = [];
+const NO_NAMES: readonly string[] = [];
 const NONE_SENT: Readonly<Record<string, KanbanEntry>> = {};
 
 /** The header while it is out of the way: no room taken, nothing drawn, and
@@ -201,14 +214,7 @@ function BackToBoard({
  */
 export function markTightPanel(panel: HTMLElement): void {
   delete panel.dataset.cardTight;
-  const body = panel.querySelector('[data-testid="kanban-card-body"]');
-  const dock = panel.querySelector("[data-card-dock]");
-  if (body === null || dock === null) return;
-  if (
-    body.clientHeight < THREAD_MIN_PX ||
-    dock.scrollHeight > dock.clientHeight + 1
-  )
-    panel.dataset.cardTight = "";
+  if (leavesTooLittleRoom(panel)) panel.dataset.cardTight = "";
 }
 
 /** The surface every kept answer is named under, then its card and question. */
@@ -247,7 +253,10 @@ function EntryHead({
       >
         {children}
       </p>
-      <div className="ml-auto flex shrink-0 items-center gap-x-3">
+      {/* Wider than a narrow phone's line with Respond and Respond all in
+          it: the controls then wrap among themselves, each line at the
+          right, the fold arrow still last. */}
+      <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-x-3 gap-y-1">
         {controls}
       </div>
     </div>
@@ -268,6 +277,7 @@ function Entry({
   under,
   fresh = false,
   linked = false,
+  respond,
 }: {
   entry: KanbanEntry;
   kind: string;
@@ -277,6 +287,12 @@ function Entry({
   fresh?: boolean;
   /** The one a tapped push opened. */
   linked?: boolean;
+  /**
+   * Respond and Respond all, on an entry someone else wrote: each opens the
+   * comment box addressed to exactly whom it says (DL-555 item 3). `all` is
+   * absent when it would address no one Respond does not.
+   */
+  respond?: Respond;
 }): ReactElement {
   const [shownAs, setShownAs] = useState<ShownAs>("rendered");
   const [folded, setFolded] = useState(false);
@@ -295,6 +311,9 @@ function Entry({
       <EntryHead
         controls={
           <>
+            {respond !== undefined && (
+              <RespondButtons respond={respond} author={entry.author} />
+            )}
             {!folded && rendersDifferently(entry.body) && (
               <ShownAsSwitch
                 shownAs={shownAs}
@@ -326,8 +345,62 @@ function Entry({
       >
         <CardText text={entry.body} shownAs={shownAs} under={under} />
         <AttachmentList attachments={entry.attachments} />
+        <DeliveryLine item={entry} />
       </div>
     </li>
+  );
+}
+
+/** What an entry's Respond and Respond all do. */
+interface Respond {
+  one: () => void;
+  /** Who Respond all addresses, and what it does; absent when it says nothing more. */
+  all?: { names: string[]; run: () => void };
+}
+
+/**
+ * Respond and Respond all, in an entry's first line. Each puts the pinned
+ * comment box under the reader's hand already addressed, as a question's
+ * Reply does: focus moves inside the press, so the phone raises its keyboard.
+ */
+function RespondButtons({
+  respond,
+  author,
+}: {
+  respond: Respond;
+  author: string;
+}): ReactElement {
+  const size = isPhoneBuild() ? "touch" : "sm";
+  return (
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        size={size}
+        data-reply-button=""
+        data-respond="one"
+        // The visible word first, so a voice command that says it still works.
+        aria-label={`Respond to ${author}`}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={respond.one}
+      >
+        Respond
+      </Button>
+      {respond.all !== undefined && (
+        <Button
+          type="button"
+          variant="outline"
+          size={size}
+          data-reply-button=""
+          data-respond="all"
+          aria-label={`Respond all: ${respond.all.names.join(", ")}`}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={respond.all.run}
+        >
+          Respond all
+        </Button>
+      )}
+    </>
   );
 }
 
@@ -538,9 +611,15 @@ function AnswerForm({
   boardError,
   boxRef,
   dock,
+  defaultTo,
+  choices,
 }: {
   cardId: string;
   question: KanbanQuestion;
+  /** Who the reply goes to unless the person picks otherwise. */
+  defaultTo: readonly string[];
+  /** Everyone the person may pick. */
+  choices: readonly string[];
   /** The question's first line as the thread shows it. */
   headline: string;
   /**
@@ -549,8 +628,8 @@ function AnswerForm({
    */
   headingId: string;
   client: HyllaClient;
-  /** The reply landed; `text` is what was sent. */
-  onAnswered: (outcome: CardAnswerOutcome, text: string) => void;
+  /** The reply landed; `text` is what was sent, to `to`. */
+  onAnswered: (outcome: CardAnswerOutcome, text: string, to: string[]) => void;
   onStale?: () => void;
   reads: number;
   misses: number;
@@ -567,6 +646,16 @@ function AnswerForm({
   const [state, setState] = useState<AnswerState>({ kind: "idle" });
   // Files saved on the desktop for this reply, sent with it.
   const [files, setFiles] = useState<SavedAttachment[]>([]);
+  // Whoever asked and the default recipients, until the person picks others;
+  // what they pick is kept with the text.
+  const toKey = answerToKey(cardId, question.id);
+  const [to, setToShown] = useState<string[]>(
+    () => readKeptRecipients(toKey) ?? [...defaultTo],
+  );
+  const setTo = (names: string[]): void => {
+    keepRecipients(toKey, names);
+    setToShown(names);
+  };
 
   // The board keeps polling through a slow send, so the counts that matter are
   // the ones when the send gave up, not when it began.
@@ -596,26 +685,28 @@ function AnswerForm({
   // and the rest find it on its way.
   const inFlight = useRef(false);
   const submit = async (): Promise<void> => {
-    if (inFlight.current || !sendable || closed) return;
+    if (inFlight.current || !sendable || closed || to.length === 0) return;
     inFlight.current = true;
     setState({ kind: "sending" });
     try {
       const outcome =
         files.length === 0
-          ? await client.kanbanCardAnswer(cardId, question.id, text)
+          ? await client.kanbanCardAnswer(cardId, question.id, text, to)
           : await client.kanbanCardAnswer(
               cardId,
               question.id,
               text,
+              to,
               files.map((f) => f.path),
             );
       // Sent: the one moment the kept copy goes, and the text with it, so
       // the answered question never reads as still holding text to send.
       draftSent();
+      keepRecipients(toKey, null);
       setText("");
       setFiles([]);
       setState({ kind: "answered" });
-      onAnswered(outcome, text);
+      onAnswered(outcome, text, to);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const dropped = droppedUnderway(err);
@@ -739,6 +830,7 @@ function AnswerForm({
       }
       namedBy={{ lead: "Your reply to:", id: headingId }}
       fold={dock.fold}
+      recipients={{ picked: to, choices, onChange: setTo }}
       text={text}
       setText={setText}
       files={files}
@@ -1014,8 +1106,11 @@ function QuestionItem({
   sent,
   replying,
   onReply,
+  respond,
 }: {
   cardId: string;
+  /** Respond and Respond all for a reply, absent on the reader's own. */
+  respond: (entry: KanbanEntry) => Respond | undefined;
   /** The card's title and body, which a question never repeats. */
   cardWords: { title: string; body: string | null };
   /** The card's title, which names a question asked in the card's words. */
@@ -1061,8 +1156,10 @@ function QuestionItem({
   const kept = readFieldDraft(keyed);
   const landed = !open && kept.trim() !== "" && !strandedOn(question, kept);
   useEffect(() => {
-    if (landed) clearFieldDraft(keyed);
-  }, [landed, keyed]);
+    if (!landed) return;
+    clearFieldDraft(keyed);
+    keepRecipients(answerToKey(cardId, question.id), null);
+  }, [landed, keyed, cardId, question.id]);
   // The reply takes the box's place, and a long one pushes the line saying
   // it was sent below what shows. That line is brought into view as the send
   // lands, once: a card opened again later is read from its top. A frame
@@ -1162,10 +1259,17 @@ function QuestionItem({
           </More>
         )}
         <AttachmentList attachments={question.attachments} />
+        <DeliveryLine item={question} />
         {!open && (
           <ul aria-label="Replies" className="flex flex-col gap-2">
             {answers.map((a) => (
-              <Entry key={a.id} entry={a} kind="reply" under={QUESTION_LEVEL} />
+              <Entry
+                key={a.id}
+                entry={a}
+                kind="reply"
+                under={QUESTION_LEVEL}
+                respond={respond(a)}
+              />
             ))}
           </ul>
         )}
@@ -1261,6 +1365,9 @@ function CommentForm({
   onSaved,
   boxRef,
   dock,
+  to,
+  setTo,
+  choices,
 }: {
   cardId: string;
   client: HyllaClient;
@@ -1268,6 +1375,14 @@ function CommentForm({
   onSaved: (nodeId: string) => void;
   boxRef?: Ref<HTMLTextAreaElement>;
   dock: DockShape;
+  /**
+   * Who it goes to. Held by the card, so Respond and Respond all can fill it
+   * from the thread.
+   */
+  to: readonly string[];
+  setTo: (to: string[]) => void;
+  /** Everyone the person may pick. */
+  choices: readonly string[];
 }): ReactElement {
   const [text, setText, draftSent] = useFieldDraft(commentDraftKey(cardId));
   const [files, setFiles] = useState<SavedAttachment[]>([]);
@@ -1278,7 +1393,7 @@ function CommentForm({
   const inFlight = useRef(false);
   const sendable = text.trim() !== "" && !sending;
   const send = async (): Promise<void> => {
-    if (inFlight.current || !sendable) return;
+    if (inFlight.current || !sendable || to.length === 0) return;
     inFlight.current = true;
     setSending(true);
     setFailure(null);
@@ -1287,6 +1402,7 @@ function CommentForm({
         cardId,
         key,
         text,
+        [...to],
         files.map((f) => f.path),
       );
       draftSent();
@@ -1307,6 +1423,7 @@ function CommentForm({
       testId="kanban-comment-form"
       label="Comment"
       fold={dock.fold}
+      recipients={{ picked: to, choices, onChange: setTo }}
       boxRef={boxRef}
       text={text}
       setText={setText}
@@ -2205,11 +2322,20 @@ export function KanbanCardDetail({
   boardError = null,
   focusQuestionId = null,
   columns = NO_COLUMNS,
+  person = null,
+  recipientsDefault = NO_NAMES,
 }: {
   card: DetailCard | null;
   gone?: boolean;
   /** The board's declared columns, for the words the card's column shows by. */
   columns?: readonly KanbanColumn[];
+  /**
+   * Who the desktop writes this reader's comments and replies as, from the
+   * board read; `null` where it names no one.
+   */
+  person?: string | null;
+  /** Who what the reader writes goes to unless they pick otherwise. */
+  recipientsDefault?: readonly string[];
   client: HyllaClient;
   onClose: () => void;
   onAnswered: () => void;
@@ -2291,16 +2417,47 @@ export function KanbanCardDetail({
             questionId: replyTo?.id ?? null,
           };
   });
-  const pick = (questionId: string | null): void => {
+  // Who the comment box addresses, once the reader or a Respond changed it
+  // from the default: kept on the device with its card's comment, so another
+  // card starts afresh and this one keeps it however the board is redrawn.
+  const [, redrawTo] = useState(0);
+  const setCommentTo = (cardId: string, names: string[] | null): void => {
+    keepRecipients(commentToKey(cardId), names);
+    redrawTo((n) => n + 1);
+  };
+  /**
+   * Puts the pinned box on `questionId`, or on a comment when `null`; `to`
+   * addresses that comment, as Respond and Respond all do.
+   */
+  const pick = (questionId: string | null, to?: string[]): void => {
     if (card === null) return;
     picked.current = { cardId: card.id, linkedTo: focusQuestionId, questionId };
     // Rendered before focus moves, inside the press: iOS raises the keyboard
     // only for focus given while the finger's press is still being handled.
     flushSync(() => {
+      if (to !== undefined) setCommentTo(card.id, to);
       setRedraw((n) => n + 1);
       setFolded(false);
     });
     if (dockBox.current !== null) focusComposerBox(dockBox.current);
+  };
+  const writers = card?.writers ?? NO_NAMES;
+  const choices = pickableRecipients(recipientsDefault, writers, person);
+  const commentRecipients =
+    (card === null ? null : readKeptRecipients(commentToKey(card.id))) ??
+    defaultRecipients(recipientsDefault, person);
+  // Only on what someone else wrote: the reader does not respond to themself.
+  // A desktop that names no reader cannot say which entries are someone
+  // else's, nor leave the reader out of Respond all, so it offers neither.
+  const respond = (entry: KanbanEntry): Respond | undefined => {
+    if (person === null || entry.author === person) return undefined;
+    const all = respondAllTo(writers, person);
+    return {
+      one: () => pick(null, respondTo(entry.author)),
+      all: respondAllDiffers(writers, entry.author, person)
+        ? { names: all, run: () => pick(null, all) }
+        : undefined,
+    };
   };
   const dock = (commentInstead?: () => void): DockShape => ({
     fold: {
@@ -2331,13 +2488,22 @@ export function KanbanCardDetail({
     questionId: string,
     outcome: CardAnswerOutcome,
     text: string,
+    to: string[],
   ): void => {
     setSaved({ cardId, text: answeredMessage(outcome) });
     setSentFrom((was) => ({
       cardId,
       by: {
         ...(was?.cardId === cardId ? was.by : NONE_SENT),
-        [questionId]: { id: outcome.answer_id, author: "You", body: text },
+        [questionId]: {
+          id: outcome.answer_id,
+          // As the board will name it. A desktop too old to say who that
+          // is names no one, and the reply is still the reader's own.
+          author: person ?? "You",
+          body: text,
+          to,
+          receipts: [],
+        },
       },
     }));
     // The reply box just left the page; keep focus where the result is said.
@@ -2701,6 +2867,8 @@ export function KanbanCardDetail({
               <CardBody key={card.id} text={card.body} />
             </More>
           )}
+          {/* Who the card itself was sent to as it was made. */}
+          {isBoardCard(card) && <DeliveryLine item={card} />}
           {/* The files the card was made with, or that an agent put on the
               card itself. A file the person adds goes with a comment, below,
               so it shows with the words it came with (DL-532 item 3). */}
@@ -2732,6 +2900,7 @@ export function KanbanCardDetail({
                     sent={sent[q.id] ?? null}
                     replying={q.id === replyTo?.id}
                     onReply={() => pick(q.id)}
+                    respond={respond}
                   />
                 ))}
                 {card.comments.map((e) => (
@@ -2742,6 +2911,7 @@ export function KanbanCardDetail({
                     under={SECTION_LEVEL}
                     fresh={arriving.fresh.has(e.id)}
                     linked={e.id === focusQuestionId}
+                    respond={respond(e)}
                   />
                 ))}
               </ul>
@@ -2755,6 +2925,7 @@ export function KanbanCardDetail({
                 kept={orphaned}
                 onDiscard={(questionId) => {
                   clearFieldDraft(answerDraftKey(card.id, questionId));
+                  keepRecipients(answerToKey(card.id, questionId), null);
                   setDiscarded((was) => [...was, questionId]);
                 }}
               />
@@ -2799,8 +2970,8 @@ export function KanbanCardDetail({
               headingId={replyName?.id ?? titleId}
               headline={replyName?.headline ?? title}
               client={client}
-              onAnswered={(outcome, text) =>
-                answered(card.id, replyTo.id, outcome, text)
+              onAnswered={(outcome, text, to) =>
+                answered(card.id, replyTo.id, outcome, text, to)
               }
               onStale={onStale}
               reads={reads}
@@ -2808,6 +2979,12 @@ export function KanbanCardDetail({
               boardError={boardError}
               boxRef={dockBox}
               dock={dock(() => pick(null))}
+              defaultTo={replyRecipients(
+                replyTo.author,
+                recipientsDefault,
+                person,
+              )}
+              choices={choices}
             />
           ) : (
             <CommentForm
@@ -2816,8 +2993,16 @@ export function KanbanCardDetail({
               client={client}
               boxRef={dockBox}
               dock={dock()}
+              to={commentRecipients}
+              setTo={(names) => setCommentTo(card.id, names)}
+              choices={choices}
               onSaved={(nodeId) => {
+                // The next comment starts from the default again.
+                setCommentTo(card.id, null);
                 setSaved({ cardId: card.id, text: "Comment saved." });
+                // Said in the header, which a short window folded for the
+                // writing.
+                head.sent();
                 keepInView(nodeId);
                 onAnswered();
               }}
