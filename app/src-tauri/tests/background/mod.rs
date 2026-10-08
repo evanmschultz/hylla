@@ -20,7 +20,24 @@ use std::time::{Duration, Instant};
 
 /// Variables `open` must forward: it hands the app launchd's environment, not
 /// this process's, and the app refuses a test launch it cannot recognise.
-const FORWARDED: [&str; 3] = ["PATH", "NEXTEST", "HYLLA_TEST_NO_REAL_DATA_DIR"];
+/// `HYLLA_LANE__DEV_URL` points a dev build at the front end a run serves: the
+/// gate runs a front-end-only change on main's shared dev build (DL-591).
+const FORWARDED: [&str; 4] = [
+    "PATH",
+    "NEXTEST",
+    "HYLLA_TEST_NO_REAL_DATA_DIR",
+    "HYLLA_LANE__DEV_URL",
+];
+
+/// This package's dir as the test runner names it at run time. Never `env!`:
+/// a test binary run from a nextest archive on another checkout (a front-end
+/// change on main's prebuilt tests, `--workspace-remap`) must reach THAT
+/// checkout's files, and the compiled-in path is the build's checkout.
+pub fn manifest_dir() -> PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(PathBuf::from)
+        .expect("cargo test and nextest set CARGO_MANIFEST_DIR when they run a test")
+}
 
 /// Kills the app however the test leaves, and removes its wrapper and the state
 /// macOS kept under the wrapper's bundle id.
@@ -419,7 +436,7 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
 /// hook does is logged to `log`.
 #[cfg(target_os = "macos")]
 fn keep_parked(pid: u32, log: &Path) -> Child {
-    let tool = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.claude/tools/focus.py");
+    let tool = manifest_dir().join("../../.claude/tools/focus.py");
     let out = std::fs::OpenOptions::new()
         .create(true)
         .append(true)

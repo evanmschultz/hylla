@@ -40,7 +40,12 @@
       {
         "command": "tsc",
         "args": ["--lsp", "--stdio"],
-        "install_hint": "npm install -g typescript@7"
+        "install_hint": "npm install -g typescript@7",
+        "initialization_options": {
+          "userPreferences": { "disableAutomaticTypeAcquisition": true }
+        },
+        "private_home": true,
+        "workspace": { "linked_dirs": ["node_modules"] }
       }
     ]
   },
@@ -66,6 +71,7 @@
         "command": "rust-analyzer",
         "args": [],
         "install_hint": "rustup component add rust-analyzer",
+        "initialization_options": { "checkOnSave": false },
         "experimental_capabilities": { "serverStatusNotification": true },
         "ready_signals": [
           { "method": "experimental/serverStatus", "when": { "quiescent": true } }
@@ -76,7 +82,13 @@
             "when": { "health": "error", "quiescent": true },
             "message_pointer": "/message"
           }
-        ]
+        ],
+        "workspace": {
+          "projects": {
+            "locate": ["cargo", "locate-project", "--workspace", "--message-format", "plain"],
+            "option": "/linkedProjects"
+          }
+        }
       }
     ],
     "root_markers": ["Cargo.toml", "rust-project.json"],
@@ -108,7 +120,12 @@
       {
         "command": "tsc",
         "args": ["--lsp", "--stdio"],
-        "install_hint": "npm install -g typescript@7"
+        "install_hint": "npm install -g typescript@7",
+        "initialization_options": {
+          "userPreferences": { "disableAutomaticTypeAcquisition": true }
+        },
+        "private_home": true,
+        "workspace": { "linked_dirs": ["node_modules"] }
       }
     ]
   },
@@ -118,7 +135,12 @@
       {
         "command": "tsc",
         "args": ["--lsp", "--stdio"],
-        "install_hint": "npm install -g typescript@7"
+        "install_hint": "npm install -g typescript@7",
+        "initialization_options": {
+          "userPreferences": { "disableAutomaticTypeAcquisition": true }
+        },
+        "private_home": true,
+        "workspace": { "linked_dirs": ["node_modules"] }
       }
     ]
   }

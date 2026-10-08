@@ -391,7 +391,7 @@ describe("the in-app half of a notice", () => {
         phoneError: "notify sink refused the push: HTTP 500",
       }),
     );
-    expect(toast.error).toHaveBeenLastCalledWith("Your phone was not told.", {
+    expect(toast.error).toHaveBeenLastCalledWith("Your device was not told.", {
       description: "notify sink refused the push: HTTP 500",
     });
     const result = await sendNotice(

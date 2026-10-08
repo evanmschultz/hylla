@@ -250,6 +250,13 @@ pub(crate) fn read_text(source: &SourceTree, path: &Utf8Path) -> Result<String, 
 /// How many progress lines one server pass emits across its queries.
 const PROGRESS_REPORTS: usize = 20;
 
+/// How many queries a pipelined pass sends before it reports progress: one
+/// milestone's worth, and never fewer than the requests it keeps in flight, so
+/// a chunk boundary never starves the server.
+pub(crate) fn chunk_len(total: usize, in_flight: std::num::NonZeroUsize) -> usize {
+    total.div_ceil(PROGRESS_REPORTS).max(in_flight.get())
+}
+
 /// A server pass asks one question per declaration, serially per server, so
 /// on a large tree it runs for hours; this reports how far it has got at each
 /// twentieth of its queries, which is what separates slow from stuck.

@@ -156,6 +156,19 @@ const INFO_NULL_FIELDS: &str = "[ NULL ]  [ NULL ]  \n    bundleID=[ NULL ] \n  
 /// that is not the field.
 const INFO_FULL: &str = "\"Finder\" ASN:0x0-0x42042: \n    bundleID=\"com.apple.finder\"\n    pid = 1746 token=[sess=100016 pid=9 uid:501,501,501 g:20,20 pV:4522] type=\"Foreground\" flavor=3 Arch=ARM64 \n";
 
+/// The runner, not the compiler, names the package dir, so a test run from an archive on
+/// another checkout reaches that checkout's files (the real-app tier on main's prebuilt tests).
+#[test]
+fn the_package_dir_is_the_one_the_runner_names() {
+    let dir = background::manifest_dir();
+    assert!(dir.join("Cargo.toml").is_file(), "{}", dir.display());
+    assert!(
+        dir.join("tests/background/mod.rs").is_file(),
+        "{}",
+        dir.display()
+    );
+}
+
 #[test]
 fn the_pid_is_read_from_every_lsappinfo_form() {
     assert_eq!(background::pid_from_info(INFO_QUOTED), Some(46702));

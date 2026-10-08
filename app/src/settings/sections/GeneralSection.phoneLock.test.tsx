@@ -51,7 +51,7 @@ describe("the phone lock row", () => {
   it("is on the phone's General settings, read from the phone's own store", async () => {
     vi.stubEnv("MODE", "mobile");
     const { calls } = await general();
-    expect(screen.getByText("Phone lock")).toBeTruthy();
+    expect(screen.getByText("App lock")).toBeTruthy();
     expect(
       await screen.findByRole("radio", { name: "Face ID or passcode" }),
     ).toBeTruthy();
@@ -67,7 +67,7 @@ describe("the phone lock row", () => {
   it("is not on the desktop's", async () => {
     vi.stubEnv("MODE", "development");
     await general();
-    expect(screen.queryByText("Phone lock")).toBeNull();
+    expect(screen.queryByText("App lock")).toBeNull();
     expect(
       screen.queryByRole("radio", { name: "Face ID or passcode" }),
     ).toBeNull();

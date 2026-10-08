@@ -1824,7 +1824,7 @@ describe("an answer that fails", () => {
 
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain(
-      "The link is downThe phone can't reach your computer right now. Your text is kept.",
+      "The link is downThis device can't reach your computer right now. Your text is kept.",
     );
     // An earlier send of the same text may have landed.
     expect(alert.textContent).not.toMatch(/not sent|send it again/i);

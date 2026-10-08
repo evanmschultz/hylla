@@ -234,7 +234,7 @@ function writePty(
 
 // Link words are the phone's: RemoteNotConnected and a dropped link's
 // RemoteError only ever come from its router.
-const LINK_AWAY_WORDS = `The phone can't reach your computer. ${TYPING_NOT_SENT}`;
+const LINK_AWAY_WORDS = `This device can't reach your computer. ${TYPING_NOT_SENT}`;
 
 function writeFailed(
   leafId: number,
@@ -832,7 +832,7 @@ function sayScreen(leafId: number, s: Session): void {
     deliverPtyBytes(
       leafId,
       new TextEncoder().encode(
-        `\r\n\x1b[31m[hylla] this phone's size was refused: ${String(e).replace(/[\x00-\x1f\x7f]/g, " ")}\x1b[0m\r\n`,
+        `\r\n\x1b[31m[hylla] this device's size was refused: ${String(e).replace(/[\x00-\x1f\x7f]/g, " ")}\x1b[0m\r\n`,
       ),
     );
   });

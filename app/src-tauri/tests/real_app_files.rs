@@ -17,7 +17,6 @@
 
 mod real_app;
 
-use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -48,7 +47,7 @@ async fn real_app_files_specs_pass_against_the_real_desktop() {
     // The specs open a session of their own.
     let mut running = app.end().await;
 
-    let app_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let app_dir = real_app::manifest_dir()
         .parent()
         .expect("app/src-tauri has a parent")
         .to_path_buf();

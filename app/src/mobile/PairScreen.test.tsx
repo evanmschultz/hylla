@@ -94,7 +94,7 @@ describe("the pair screen a reader meets first", () => {
       .closest("details") as HTMLDetailsElement;
     expect({
       open: more.open,
-      name: more.contains(screen.getByLabelText("Phone name")),
+      name: more.contains(screen.getByLabelText("Device name")),
       paste: more.contains(screen.getByLabelText(/pairing link/i)),
     }).toEqual({ open: false, name: true, paste: true });
   });
@@ -147,7 +147,7 @@ describe("the pair screen a reader meets first", () => {
   it("scans even with the name cleared, sending the platform name instead", async () => {
     const onPair = vi.fn(async (_link: string, _label: string) => {});
     show({ onPair, scanner: camera({ scan: async () => "LINK" }) });
-    fireEvent.change(screen.getByLabelText("Phone name"), {
+    fireEvent.change(screen.getByLabelText("Device name"), {
       target: { value: "  " },
     });
 

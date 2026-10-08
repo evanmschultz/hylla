@@ -105,12 +105,12 @@ describe("the desktop's phone-link indicator", () => {
     // indicator must stay, or nothing offers Resume.
     await link.connect([]);
     const still = screen.getByTestId("phone-link").textContent;
-    await click("Phones paused");
+    await click("Devices paused");
     await click("Resume");
 
     expect([paused, still, link.held()]).toEqual([
-      [true, "Phones paused"],
-      "Phones paused",
+      [true, "Devices paused"],
+      "Devices paused",
       false,
     ]);
   });
@@ -130,7 +130,7 @@ describe("the desktop's phone-link indicator", () => {
     expect([
       screen.getByRole("dialog").textContent,
       link.held(),
-      screen.queryByRole("button", { name: "Phones paused" }),
+      screen.queryByRole("button", { name: "Devices paused" }),
     ]).toEqual([expect.stringContaining("no phones to hold off"), false, null]);
   });
 
@@ -161,7 +161,7 @@ describe("the desktop's phone-link indicator", () => {
     expect([
       within(bar.container).getByTestId("phone-link").textContent,
       within(panel.container).getByTestId("phone-link").textContent,
-    ]).toEqual(["Phones paused", "Phones paused"]);
+    ]).toEqual(["Devices paused", "Devices paused"]);
   });
 
   // A hold another window pressed reaches this one only as the event.
@@ -176,7 +176,7 @@ describe("the desktop's phone-link indicator", () => {
     });
 
     expect([read, screen.queryByTestId("phone-link")]).toEqual([
-      "Phones paused",
+      "Devices paused",
       null,
     ]);
   });
@@ -191,7 +191,7 @@ describe("the desktop's phone-link indicator", () => {
 
     await click("iphone connected");
     await click("Pause");
-    await click("Phones paused");
+    await click("Devices paused");
 
     expect(screen.getByRole("dialog").textContent).toContain(
       "until Hylla restarts",
@@ -246,7 +246,7 @@ describe("the desktop's phone-link indicator", () => {
     }).toEqual({
       off: { name: "Pairing off", tone: "off" },
       failed: { name: "Pairing error", tone: "fault" },
-      on: { name: "Waiting for your phone", tone: "off" },
+      on: { name: "Waiting for your device", tone: "off" },
       phone: { name: `${IPHONE.label} connected`, tone: "live" },
     });
   });

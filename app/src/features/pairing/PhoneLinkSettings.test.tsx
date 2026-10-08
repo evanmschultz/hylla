@@ -10,14 +10,23 @@ import {
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  type Answer,
+  clearDesktop,
+  type PairingDesktop,
+  pairingDesktop,
+  phoneLinkRow,
+} from "./desktop.test-support";
+import {
   type AddressChoice,
   type PhoneLinkSettings,
-  type PhoneLinkSettingsClient,
   PhoneLinkSettingsForm,
   type PhoneLinkSettingsView,
 } from "./PhoneLinkSettings";
 
-afterEach(cleanup);
+afterEach(async () => {
+  cleanup();
+  await clearDesktop();
+});
 
 const SHIPPED: PhoneLinkSettings = {
   enabled: false,
@@ -70,32 +79,56 @@ const FOUND: AddressChoice[] = [
   { kind: "lan", ip: "192.168.1.20", take: true },
 ];
 
-/** The backend's own refusal text (`InvalidPhoneLink::ListenRequired`). */
-const LISTEN_REQUIRED = "listen: set an address before turning the link on";
+type Desk = PairingDesktop & {
+  /** Every row the form sent to `remote_link_settings_save`, oldest first. */
+  saves: () => PhoneLinkSettings[];
+  /** The row as stored now. */
+  set: (row: PhoneLinkSettings | null) => void;
+};
 
 /**
- * Keeps the saved row, refuses on-without-address as the backend does, and
- * answers every read from what was saved: a reopened panel reads the row.
+ * The desktop keeping the row (`phoneLinkRow`), `found` as this computer's
+ * addresses, and `over` answering in place of either.
  */
-function accepting(
+function desktop(
   start: PhoneLinkSettings | null,
   found: AddressChoice[] = [],
-) {
-  let row = start;
+  over: Record<string, Answer> = {},
+): Desk {
+  const row = phoneLinkRow(start, (r) => view(r));
+  const d = pairingDesktop({
+    ...row.answers,
+    remote_link_addresses: () => found,
+    ...over,
+  });
   return {
-    settings: vi.fn(async () => view(row)),
-    saveSettings: vi.fn(async (s: PhoneLinkSettings) => {
-      if (s.enabled && s.listen === null) throw { errors: [LISTEN_REQUIRED] };
-      row = s;
-      return view(s);
-    }),
-    addresses: vi.fn(async () => found),
-  } satisfies PhoneLinkSettingsClient;
+    ...d,
+    saves: () =>
+      d
+        .calls("remote_link_settings_save")
+        .map(({ settings }) => settings as PhoneLinkSettings),
+    set: row.set,
+  };
 }
 
-async function mount(client: PhoneLinkSettingsClient, onSaved?: () => void) {
+/** A save the test finishes by hand: `finish` answers the one in flight. */
+function held(): {
+  answer: Answer;
+  finish: (v: PhoneLinkSettingsView) => void;
+} {
+  let resolve: (v: PhoneLinkSettingsView) => void = () => {};
+  return {
+    answer: () =>
+      new Promise<PhoneLinkSettingsView>((r) => {
+        resolve = r;
+      }),
+    finish: (v) => resolve(v),
+  };
+}
+
+async function mount(onSaved?: () => void) {
   await act(async () => {
-    render(<PhoneLinkSettingsForm client={client} onSaved={onSaved} />);
+    render(<PhoneLinkSettingsForm onSaved={onSaved} />);
   });
 }
 
@@ -112,25 +145,25 @@ function switchState() {
   };
 }
 
-const OFF_SAYS = "Off. Turn on to pair your phone.";
+const OFF_SAYS = "Off. Turn on to pair your iPhone or iPad.";
 
 describe("PhoneLinkSettingsForm: turning Pairing on", () => {
   it("off, switch on: takes the Tailscale address itself, shows ON, and a reopen still shows ON", async () => {
-    const client = accepting(null, FOUND);
-    await mount(client);
+    const d = desktop(null, FOUND);
+    await mount();
     const off = switchState();
 
     await flip();
     const on = switchState();
     const using = screen.getByTestId("pairing-address").textContent;
     cleanup();
-    await mount(client);
+    await mount();
 
     expect({
       off,
       on,
       using,
-      sent: client.saveSettings.mock.calls.map(([s]) => [s.enabled, s.listen]),
+      sent: d.saves().map((s) => [s.enabled, s.listen]),
       reopened: switchState(),
       more: (screen.getByTestId("pairing-more") as HTMLDetailsElement).open,
       alerts: screen.queryAllByRole("alert").length,
@@ -148,30 +181,31 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
   // The order is the backend's declared setting; the form takes the first
   // choice it marks and never one it leaves out.
   it("takes the first address the declared order marks, and never one it leaves out", async () => {
-    const home = accepting(null, [
+    const home = desktop(null, [
       { kind: "other", ip: "100.72.3.4", take: false },
       { kind: "tailscale", ip: "100.101.102.103", take: false },
       { kind: "lan", ip: "192.168.1.20", take: true },
     ]);
-    await mount(home);
+    await mount();
     await flip();
-    const sentHome = home.saveSettings.mock.calls.map(([s]) => s.listen);
+    const sentHome = home.saves().map((s) => s.listen);
     cleanup();
-    const other = accepting(null, [
+    await clearDesktop();
+    const other = desktop(null, [
       { kind: "other", ip: "100.72.3.4", take: false },
     ]);
-    await mount(other);
+    await mount();
     await flip();
 
     expect({
       sentHome,
-      sentOther: other.saveSettings.mock.calls.length,
+      sentOther: other.saves().length,
     }).toEqual({ sentHome: ["192.168.1.20:4960"], sentOther: 0 });
   });
 
   it("with no address found: says so under the switch, opens the field under More, sends nothing", async () => {
-    const client = accepting(null, []);
-    await mount(client);
+    const d = desktop(null, []);
+    await mount();
 
     await flip();
     await act(async () => {
@@ -190,7 +224,7 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
       focused: document.activeElement === screen.getByLabelText("Address"),
       invalid: screen.getByLabelText("Address").getAttribute("aria-invalid"),
       state: switchState(),
-      sent: client.saveSettings.mock.calls.length,
+      sent: d.saves().length,
     }).toEqual({
       alert: [
         "No Tailscale or home network found.",
@@ -207,12 +241,8 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
   });
 
   it("Change opens More at the address field", async () => {
-    await mount(
-      accepting(
-        { ...SHIPPED, enabled: true, listen: "192.168.1.20:4960" },
-        FOUND,
-      ),
-    );
+    desktop({ ...SHIPPED, enabled: true, listen: "192.168.1.20:4960" }, FOUND);
+    await mount();
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Change address" }));
@@ -226,11 +256,11 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
   });
 
   it("picking an address saves it in one step, keeping a typed port", async () => {
-    const client = accepting(
+    const d = desktop(
       { ...SHIPPED, enabled: true, listen: "10.0.0.9:5050" },
       FOUND,
     );
-    await mount(client);
+    await mount();
 
     await act(async () => {
       fireEvent.click(
@@ -242,7 +272,7 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
 
     expect({
       field: (screen.getByLabelText("Address") as HTMLInputElement).value,
-      sent: client.saveSettings.mock.calls.map(([s]) => [s.enabled, s.listen]),
+      sent: d.saves().map((s) => [s.enabled, s.listen]),
       using: screen.getByTestId("pairing-address").textContent,
       unsaved: screen.queryByTestId("phone-link-unsaved"),
     }).toEqual({
@@ -256,11 +286,11 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
   // What the phone may start widens only on Save: a pick or the switch sends
   // the stored list, and the unsaved edit stays on screen, still unsaved.
   it("picking an address or flipping the switch never saves an unsaved list", async () => {
-    const client = accepting(
+    const d = desktop(
       { ...SHIPPED, listen: "10.0.0.9:4960", commands: [] },
       FOUND,
     );
-    await mount(client);
+    await mount();
     await act(async () => {
       fireEvent.click(
         screen.getByRole("button", { name: "Allow the whole app" }),
@@ -285,11 +315,7 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
     const afterSwitch = screen.queryByTestId("phone-link-unsaved") !== null;
 
     expect({
-      sent: client.saveSettings.mock.calls.map(([s]) => [
-        s.enabled,
-        s.listen,
-        s.commands,
-      ]),
+      sent: d.saves().map((s) => [s.enabled, s.listen, s.commands]),
       afterPick,
       afterSwitch,
     }).toEqual({
@@ -310,16 +336,15 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
       enabled: true,
       listen: "100.64.0.1:4960",
     };
-    const client = {
-      settings: vi.fn(async () => view(row, null, problem)),
-      saveSettings: vi.fn(async (s: PhoneLinkSettings) => {
-        row = s;
-        return view(s, null, problem);
-      }),
-      addresses: vi.fn(async () => FOUND),
-    } satisfies PhoneLinkSettingsClient;
+    desktop(null, FOUND, {
+      remote_link_settings_show: () => view(row, null, problem),
+      remote_link_settings_save: ({ settings }) => {
+        row = settings as PhoneLinkSettings;
+        return view(row, null, problem);
+      },
+    });
     const saved = () => screen.queryByText("Saved.") !== null;
-    await mount(client);
+    await mount();
     const pressSave = async () => {
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -349,7 +374,8 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
   });
 
   it("with nothing found, offers no address buttons", async () => {
-    await mount(accepting(null, []));
+    desktop(null, []);
+    await mount();
 
     expect(
       screen.queryByRole("group", { name: "This computer's addresses" }),
@@ -357,17 +383,11 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
   });
 
   it("says it is turning on while the save is in flight, and keeps the form steady", async () => {
-    let finish: (v: PhoneLinkSettingsView) => void = () => {};
-    const client = {
-      ...accepting({ ...SHIPPED, listen: "100.64.0.1:4960" }),
-      saveSettings: vi.fn(
-        () =>
-          new Promise<PhoneLinkSettingsView>((resolve) => {
-            finish = resolve;
-          }),
-      ),
-    } satisfies PhoneLinkSettingsClient;
-    await mount(client);
+    const save = held();
+    desktop({ ...SHIPPED, listen: "100.64.0.1:4960" }, [], {
+      remote_link_settings_save: save.answer,
+    });
+    await mount();
 
     await flip();
     const during = {
@@ -376,7 +396,9 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
       address: screen.getByLabelText("Address").hasAttribute("disabled"),
     };
     await act(async () => {
-      finish(view({ ...SHIPPED, enabled: true, listen: "100.64.0.1:4960" }));
+      save.finish(
+        view({ ...SHIPPED, enabled: true, listen: "100.64.0.1:4960" }),
+      );
     });
 
     expect({ during, after: switchState() }).toEqual({
@@ -386,17 +408,11 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
   });
 
   it("keeps keyboard focus on the switch while saving, and ignores presses meanwhile", async () => {
-    let finish: (v: PhoneLinkSettingsView) => void = () => {};
-    const client = {
-      ...accepting({ ...SHIPPED, listen: "100.64.0.1:4960" }),
-      saveSettings: vi.fn(
-        () =>
-          new Promise<PhoneLinkSettingsView>((resolve) => {
-            finish = resolve;
-          }),
-      ),
-    } satisfies PhoneLinkSettingsClient;
-    await mount(client);
+    const save = held();
+    const d = desktop({ ...SHIPPED, listen: "100.64.0.1:4960" }, [], {
+      remote_link_settings_save: save.answer,
+    });
+    await mount();
     const sw = screen.getByRole("switch", { name: "Pairing" });
     act(() => sw.focus());
 
@@ -408,12 +424,14 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
     };
     await flip();
     await act(async () => {
-      finish(view({ ...SHIPPED, enabled: true, listen: "100.64.0.1:4960" }));
+      save.finish(
+        view({ ...SHIPPED, enabled: true, listen: "100.64.0.1:4960" }),
+      );
     });
 
     expect({
       during,
-      sent: client.saveSettings.mock.calls.length,
+      sent: d.saves().length,
       after: {
         focused: document.activeElement === sw,
         ariaDisabled: sw.getAttribute("aria-disabled"),
@@ -430,22 +448,17 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
       ...SHIPPED,
       listen: "100.99.1.1:4960",
     };
-    const client = {
-      settings: vi.fn(async () => view(row)),
-      saveSettings: vi.fn(async (s: PhoneLinkSettings) => {
+    const d = desktop(null, FOUND, {
+      remote_link_settings_show: () => view(row),
+      remote_link_settings_save: ({ settings }) => {
+        const s = settings as PhoneLinkSettings;
         row = s;
         return view(s, null, s.enabled ? CANT_LISTEN : null);
-      }),
-      addresses: vi.fn(async () => FOUND),
-    } satisfies PhoneLinkSettingsClient;
+      },
+    });
     const problems: (string | null)[] = [];
     await act(async () => {
-      render(
-        <PhoneLinkSettingsForm
-          client={client}
-          onProblem={(p) => problems.push(p)}
-        />,
-      );
+      render(<PhoneLinkSettingsForm onProblem={(p) => problems.push(p)} />);
     });
 
     await flip();
@@ -471,7 +484,7 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
     expect({
       failed,
       problems: problems.filter((p, i) => p !== problems[i - 1]),
-      sent: client.saveSettings.mock.calls.map(([s]) => s.enabled),
+      sent: d.saves().map((s) => s.enabled),
       after: switchState(),
       focused: document.activeElement === sw,
       gone: [
@@ -499,12 +512,11 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
   it("re-reads whether it listens when told to, keeping a half-typed address", async () => {
     let problem: string | null = CANT_LISTEN;
     const row = { ...SHIPPED, enabled: true, listen: "100.99.1.1:4960" };
-    const client = {
-      ...accepting(row),
-      settings: vi.fn(async () => view(row, null, problem)),
-    } satisfies PhoneLinkSettingsClient;
+    desktop(row, [], {
+      remote_link_settings_show: () => view(row, null, problem),
+    });
     const { rerender } = await act(async () =>
-      render(<PhoneLinkSettingsForm client={client} refresh={0} />),
+      render(<PhoneLinkSettingsForm refresh={0} />),
     );
     const before = switchState();
     await act(async () => {
@@ -515,7 +527,7 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
 
     problem = null;
     await act(async () => {
-      rerender(<PhoneLinkSettingsForm client={client} refresh={1} />);
+      rerender(<PhoneLinkSettingsForm refresh={1} />);
     });
 
     expect({
@@ -532,7 +544,8 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
 
 describe("PhoneLinkSettingsForm: the address field", () => {
   it("clears 'No Tailscale or home network found.' as soon as an address is typed", async () => {
-    await mount(accepting(null, []));
+    desktop(null, []);
+    await mount();
     await flip();
     const shown = screen.queryAllByRole("alert").map((a) => a.textContent);
 
@@ -556,18 +569,16 @@ describe("PhoneLinkSettingsForm: the address field", () => {
   });
 
   it("marks the field invalid after a refused wildcard, and clears it on typing", async () => {
-    const client = {
-      settings: vi.fn(async () => view(null)),
-      saveSettings: vi.fn(async (_s: PhoneLinkSettings) => {
+    desktop(null, [], {
+      remote_link_settings_save: () => {
         throw {
           errors: [
             'listen: "0.0.0.0:4960" means every network at once; use this machine\'s own address instead',
           ],
         };
-      }),
-      addresses: vi.fn(async () => []),
-    } satisfies PhoneLinkSettingsClient;
-    await mount(client);
+      },
+    });
+    await mount();
     const field = screen.getByLabelText("Address");
     await act(async () => {
       fireEvent.change(field, { target: { value: "0.0.0.0:4960" } });
@@ -600,12 +611,11 @@ describe("PhoneLinkSettingsForm: the address field", () => {
   });
 
   it("names an address Tailscale does not claim by the address alone", async () => {
-    await mount(
-      accepting(null, [
-        { kind: "tailscale", ip: "100.101.102.103", take: true },
-        { kind: "other", ip: "100.72.3.4", take: false },
-      ]),
-    );
+    desktop(null, [
+      { kind: "tailscale", ip: "100.101.102.103", take: true },
+      { kind: "other", ip: "100.72.3.4", take: false },
+    ]);
+    await mount();
 
     const other = screen.getByRole("button", {
       name: "Use address 100.72.3.4:4960",
@@ -617,11 +627,10 @@ describe("PhoneLinkSettingsForm: the address field", () => {
   });
 
   it("offers the backend's suggested port, not one of its own", async () => {
-    const client = {
-      ...accepting(null, FOUND),
-      settings: vi.fn(async () => view(null, null, null, 5151)),
-    } satisfies PhoneLinkSettingsClient;
-    await mount(client);
+    desktop(null, FOUND, {
+      remote_link_settings_show: () => view(null, null, null, 5151),
+    });
+    await mount();
 
     expect(
       screen
@@ -635,13 +644,12 @@ describe("PhoneLinkSettingsForm: the address field", () => {
 
   it("a failed address lookup says why, and typing the address still works", async () => {
     const why = "The Tailscale lookup settings are broken: invalid value: 0";
-    const client = {
-      ...accepting(null),
-      addresses: vi.fn(async (): Promise<AddressChoice[]> => {
+    desktop(null, [], {
+      remote_link_addresses: () => {
         throw why;
-      }),
-    } satisfies PhoneLinkSettingsClient;
-    await mount(client);
+      },
+    });
+    await mount();
 
     expect({
       group: screen.queryByRole("group", { name: "This computer's addresses" }),
@@ -657,9 +665,9 @@ describe("PhoneLinkSettingsForm: the address field", () => {
 
 describe("PhoneLinkSettingsForm", () => {
   it("turns the link on and off from the switch, saving each time", async () => {
-    const client = accepting({ ...SHIPPED, listen: "100.64.0.1:4960" });
+    const d = desktop({ ...SHIPPED, listen: "100.64.0.1:4960" });
     const onSaved = vi.fn();
-    await mount(client, onSaved);
+    await mount(onSaved);
 
     await flip();
     const on = switchState();
@@ -671,7 +679,7 @@ describe("PhoneLinkSettingsForm", () => {
       live: screen
         .getByTestId("pairing-switch-state")
         .getAttribute("aria-live"),
-      sent: client.saveSettings.mock.calls.map(([s]) => s.enabled),
+      sent: d.saves().map((s) => s.enabled),
       reread: onSaved.mock.calls.length,
     }).toEqual({
       on: { checked: "true", says: "On." },
@@ -683,12 +691,12 @@ describe("PhoneLinkSettingsForm", () => {
   });
 
   it("says an empty list opens no shell, and saves it empty", async () => {
-    const client = accepting({
+    const d = desktop({
       ...SHIPPED,
       listen: "100.64.0.1:4960",
       commands: ["pty_open"],
     });
-    await mount(client);
+    await mount();
     const listed = summaryLines();
 
     await act(async () => {
@@ -701,12 +709,12 @@ describe("PhoneLinkSettingsForm", () => {
     expect({
       listed,
       empty: summaryLines(),
-      sent: client.saveSettings.mock.calls[0]?.[0].commands,
+      sent: d.saves()[0]?.commands,
     }).toEqual({
       listed: ["1 command."],
       empty: [
         "Nothing.",
-        "The phone can watch and type in terminals opened here.",
+        "A paired device can watch and type in terminals opened here.",
         "It cannot open a shell.",
       ],
       sent: [],
@@ -714,7 +722,8 @@ describe("PhoneLinkSettingsForm", () => {
   });
 
   it("warns on the summary line when the whole app is allowed", async () => {
-    await mount(accepting({ ...SHIPPED, listen: "100.64.0.1:4960" }));
+    desktop({ ...SHIPPED, listen: "100.64.0.1:4960" });
+    await mount();
 
     await act(async () => {
       fireEvent.click(
@@ -730,14 +739,15 @@ describe("PhoneLinkSettingsForm", () => {
     }).toEqual({
       lines: [
         "The whole app.",
-        "The phone can open terminals and run commands.",
+        "A paired device can open terminals and run commands.",
       ],
       tone: "warning",
     });
   });
 
   it("labels the list's group and its text box, each with its own name", async () => {
-    await mount(accepting(SHIPPED));
+    desktop(SHIPPED);
+    await mount();
 
     expect({
       group: screen
@@ -748,8 +758,8 @@ describe("PhoneLinkSettingsForm", () => {
   });
 
   it("marks an edit as not saved until it is saved", async () => {
-    const client = accepting({ ...SHIPPED, listen: "100.64.0.1:4960" });
-    await mount(client);
+    const d = desktop({ ...SHIPPED, listen: "100.64.0.1:4960" });
+    await mount();
     const before = screen.queryByTestId("phone-link-unsaved");
 
     await act(async () => {
@@ -766,7 +776,7 @@ describe("PhoneLinkSettingsForm", () => {
       before,
       edited,
       after: screen.queryByTestId("phone-link-unsaved"),
-      sent: client.saveSettings.mock.calls.map(([s]) => s.listen),
+      sent: d.saves().map((s) => s.listen),
     }).toEqual({
       before: null,
       edited: "Not saved yet.",
@@ -778,12 +788,12 @@ describe("PhoneLinkSettingsForm", () => {
   it("shows an unreadable row as an alert and saves over it from the shipped row", async () => {
     const why =
       "Pairing is off: settings row `phone_link` cannot be read. Fix: save it again in Settings > Pairing. (missing field `commands`)";
-    const client = {
-      settings: vi.fn(async () => view(null, why)),
-      saveSettings: vi.fn(async (s: PhoneLinkSettings) => view(s)),
-      addresses: vi.fn(async () => []),
-    } satisfies PhoneLinkSettingsClient;
-    await mount(client);
+    const d = desktop(null, [], {
+      remote_link_settings_show: () => view(null, why),
+      remote_link_settings_save: ({ settings }) =>
+        view(settings as PhoneLinkSettings),
+    });
+    await mount();
     const alert = screen.getByTestId("phone-link-unreadable");
     const shown = { text: alert.textContent, role: alert.getAttribute("role") };
 
@@ -796,7 +806,7 @@ describe("PhoneLinkSettingsForm", () => {
 
     expect({
       shown,
-      sent: client.saveSettings.mock.calls[0]?.[0],
+      sent: d.saves()[0],
       gone: screen.queryByTestId("phone-link-unreadable"),
     }).toEqual({
       shown: { text: why, role: "alert" },
@@ -806,25 +816,20 @@ describe("PhoneLinkSettingsForm", () => {
   });
 
   it("Save after Pairing was turned off elsewhere keeps it off", async () => {
-    const client = accepting({
+    const d = desktop({
       ...SHIPPED,
       enabled: true,
       listen: "100.64.0.1:4960",
     });
     const { rerender } = await act(async () =>
-      render(<PhoneLinkSettingsForm client={client} refresh={0} />),
+      render(<PhoneLinkSettingsForm refresh={0} />),
     );
     const before = switchState();
 
     // Another window or MCP turns it off; the backend announces the change.
-    await client.saveSettings({
-      ...SHIPPED,
-      enabled: false,
-      listen: "100.64.0.1:4960",
-    });
-    client.saveSettings.mockClear();
+    d.set({ ...SHIPPED, enabled: false, listen: "100.64.0.1:4960" });
     await act(async () => {
-      rerender(<PhoneLinkSettingsForm client={client} refresh={1} />);
+      rerender(<PhoneLinkSettingsForm refresh={1} />);
     });
     const told = switchState();
     await act(async () => {
@@ -839,11 +844,7 @@ describe("PhoneLinkSettingsForm", () => {
     expect({
       before,
       told,
-      sent: client.saveSettings.mock.calls.map(([s]) => [
-        s.enabled,
-        s.listen,
-        s.commands,
-      ]),
+      sent: d.saves().map((s) => [s.enabled, s.listen, s.commands]),
       after: switchState(),
     }).toEqual({
       before: { checked: "true", says: "On." },
@@ -854,20 +855,15 @@ describe("PhoneLinkSettingsForm", () => {
   });
 
   it("Save reads the stored row, so an unannounced outside turn-off is not undone", async () => {
-    const client = accepting({
+    const d = desktop({
       ...SHIPPED,
       enabled: true,
       listen: "100.64.0.1:4960",
     });
-    await mount(client);
+    await mount();
 
     // Turned off elsewhere, and this panel was never told.
-    await client.saveSettings({
-      ...SHIPPED,
-      enabled: false,
-      listen: "100.64.0.9:4960",
-    });
-    client.saveSettings.mockClear();
+    d.set({ ...SHIPPED, enabled: false, listen: "100.64.0.9:4960" });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Allow nothing" }));
     });
@@ -876,43 +872,37 @@ describe("PhoneLinkSettingsForm", () => {
     });
 
     // The address was not edited here, so the stored one stands too.
-    expect(
-      client.saveSettings.mock.calls.map(([s]) => [s.enabled, s.listen]),
-    ).toEqual([[false, "100.64.0.9:4960"]]);
+    expect(d.saves().map((s) => [s.enabled, s.listen])).toEqual([
+      [false, "100.64.0.9:4960"],
+    ]);
   });
 
   it("a second Save, or Turn off, pressed during a save sends nothing", async () => {
-    let finish: (v: PhoneLinkSettingsView) => void = () => {};
+    const save = held();
     const row = { ...SHIPPED, enabled: true, listen: "100.99.1.1:4960" };
-    const client = {
-      ...accepting(row),
-      settings: vi.fn(async () => view(row, null, CANT_LISTEN)),
-      saveSettings: vi.fn(
-        (_s: PhoneLinkSettings) =>
-          new Promise<PhoneLinkSettingsView>((resolve) => {
-            finish = resolve;
-          }),
-      ),
-    } satisfies PhoneLinkSettingsClient;
-    await mount(client);
-    const save = screen.getByRole("button", { name: "Save" });
+    const d = desktop(row, [], {
+      remote_link_settings_show: () => view(row, null, CANT_LISTEN),
+      remote_link_settings_save: save.answer,
+    });
+    await mount();
+    const press = screen.getByRole("button", { name: "Save" });
     const off = screen.getByRole("button", { name: "Turn off" });
 
     // Two presses in one tick: `busy` has not re-rendered for the second.
     await act(async () => {
-      fireEvent.click(save);
-      fireEvent.click(save);
+      fireEvent.click(press);
+      fireEvent.click(press);
     });
     await act(async () => {
-      fireEvent.click(save);
+      fireEvent.click(press);
       fireEvent.click(off);
     });
-    const during = client.saveSettings.mock.calls.length;
+    const during = d.saves().length;
     await act(async () => {
-      finish(view(row, null, CANT_LISTEN));
+      save.finish(view(row, null, CANT_LISTEN));
     });
 
-    expect({ during, after: client.saveSettings.mock.calls.length }).toEqual({
+    expect({ during, after: d.saves().length }).toEqual({
       during: 1,
       after: 1,
     });
@@ -920,14 +910,13 @@ describe("PhoneLinkSettingsForm", () => {
 
   it("a listener that stopped says so, not that it couldn't start", async () => {
     const row = { ...SHIPPED, enabled: true, listen: "100.64.0.1:4960" };
-    const client = {
-      ...accepting(row),
-      settings: vi.fn(async () => ({
+    desktop(row, [], {
+      remote_link_settings_show: () => ({
         ...view(row, null, "Turn Pairing off and on again to restart it."),
         stopped: true,
-      })),
-    } satisfies PhoneLinkSettingsClient;
-    await mount(client);
+      }),
+    });
+    await mount();
 
     expect({
       ...switchState(),
@@ -947,18 +936,17 @@ describe("PhoneLinkSettingsForm", () => {
     const row = { ...SHIPPED, enabled: true, listen: "100.64.0.1:4960" };
     const cause =
       "remote link file /Users/someone/Library/Application Support/hylla/remote-link.json: Permission denied (os error 13)";
-    const client = {
-      ...accepting(row),
-      settings: vi.fn(async () => ({
+    desktop(row, [], {
+      remote_link_settings_show: () => ({
         ...view(
           row,
           null,
           `The new key did not save. Pairing is off until it does.\n${cause}`,
         ),
         stopped: true,
-      })),
-    } satisfies PhoneLinkSettingsClient;
-    await mount(client);
+      }),
+    });
+    await mount();
     const details = screen.getByTestId("problem-details");
 
     expect({
@@ -984,15 +972,13 @@ describe("PhoneLinkSettingsForm", () => {
   it("shows the backend's refusal of every-network as an alert and stays off", async () => {
     const refusal =
       'listen: "0.0.0.0:4960" means every network at once; use this machine\'s own address instead';
-    const client = {
-      settings: vi.fn(async () => view(null)),
-      saveSettings: vi.fn(async (_s: PhoneLinkSettings) => {
+    const d = desktop(null, [], {
+      remote_link_settings_save: () => {
         throw { errors: [refusal] };
-      }),
-      addresses: vi.fn(async () => []),
-    } satisfies PhoneLinkSettingsClient;
+      },
+    });
     const onSaved = vi.fn();
-    await mount(client, onSaved);
+    await mount(onSaved);
 
     await act(async () => {
       fireEvent.change(screen.getByLabelText("Address"), {
@@ -1003,7 +989,7 @@ describe("PhoneLinkSettingsForm", () => {
     const alert = screen.getByRole("alert");
 
     expect({
-      sent: client.saveSettings.mock.calls.map(([s]) => s.listen),
+      sent: d.saves().map((s) => s.listen),
       alert: alert.textContent,
       tone: alert.getAttribute("data-tone"),
       checked: screen.getByRole("switch").getAttribute("aria-checked"),
@@ -1023,8 +1009,8 @@ describe("PhoneLinkSettingsForm: a list that leaves out what the app ships", () 
   const ON = { ...SHIPPED, enabled: true, listen: "100.101.102.103:4960" };
 
   it("names the command the list leaves out, and one press allows it and nothing else", async () => {
-    const client = accepting({ ...ON, commands: ["pty_open", "my_own"] });
-    await mount(client);
+    const d = desktop({ ...ON, commands: ["pty_open", "my_own"] });
+    await mount();
 
     const notice = screen.getByTestId("phone-link-missing");
     expect({
@@ -1032,7 +1018,7 @@ describe("PhoneLinkSettingsForm: a list that leaves out what the app ships", () 
       names: screen.getByTestId("phone-link-missing-names").textContent,
       folded: screen.getByTestId("pairing-more").hasAttribute("open"),
     }).toEqual({
-      says: "The phone can't use 1 thing this app does.Your list of what the phone may start leaves it out, so Hylla kept your list as it is.",
+      says: "A paired device can't use 1 thing this app does.Your list of what a paired device may start leaves it out, so Hylla kept your list as it is.",
       names: "shell_run_command",
       folded: false,
     });
@@ -1042,7 +1028,7 @@ describe("PhoneLinkSettingsForm: a list that leaves out what the app ships", () 
     });
 
     expect({
-      saved: client.saveSettings.mock.calls.map(([s]) => s.commands),
+      saved: d.saves().map((s) => s.commands),
       notice: screen.queryByTestId("phone-link-missing"),
       said: screen.getByTestId("phone-link-missing-allowed").textContent,
       role: screen
@@ -1053,17 +1039,20 @@ describe("PhoneLinkSettingsForm: a list that leaves out what the app ships", () 
       // The user's own entry stays; only the missing command is added.
       saved: [["pty_open", "my_own", "shell_run_command"]],
       notice: null,
-      said: "Allowed. The phone can use it now.",
+      said: "Allowed. A paired device can use it now.",
       role: "status",
       focused: screen.getByRole("switch", { name: "Pairing" }),
     });
   });
 
   it("stays quiet for the whole app, and for a phone that may start nothing", async () => {
-    await mount(accepting({ ...ON, commands: FULL_APP }));
+    desktop({ ...ON, commands: FULL_APP });
+    await mount();
     const whole = screen.queryByTestId("phone-link-missing");
     cleanup();
-    await mount(accepting(ON));
+    await clearDesktop();
+    desktop(ON);
+    await mount();
 
     expect({
       whole,
@@ -1072,11 +1061,12 @@ describe("PhoneLinkSettingsForm: a list that leaves out what the app ships", () 
   });
 
   it("a refused save says why and keeps the notice", async () => {
-    const client = accepting({ ...ON, commands: ["pty_open"] });
-    client.saveSettings.mockRejectedValueOnce({
-      errors: ["commands: could not be saved"],
+    desktop({ ...ON, commands: ["pty_open"] }, [], {
+      remote_link_settings_save: () => {
+        throw { errors: ["commands: could not be saved"] };
+      },
     });
-    await mount(client);
+    await mount();
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Allow it" }));
     });
@@ -1097,22 +1087,24 @@ describe("PhoneLinkSettingsForm: a link on with nothing a phone may start", () =
   const ON = { ...SHIPPED, enabled: true, listen: "100.101.102.103:4960" };
 
   it("says so under the switch, not only under More settings", async () => {
-    await mount(accepting(ON));
+    desktop(ON);
+    await mount();
 
     const line = screen.getByTestId("phone-link-starts-nothing");
     expect({
       says: line.textContent,
       folded: screen.getByTestId("pairing-more").hasAttribute("open"),
     }).toEqual({
-      says: "A phone may start nothing yet.It can only watch and type in terminals opened here.Choose what it may start",
+      says: "A paired device may start nothing yet.It can only watch and type in terminals opened here.Choose what it may start",
       folded: false,
     });
   });
 
   it("Choose opens the list and puts focus on it", async () => {
+    desktop(ON);
+    await mount();
     vi.useFakeTimers();
     try {
-      await mount(accepting(ON));
       fireEvent.click(
         screen.getByRole("button", { name: "Choose what it may start" }),
       );
@@ -1133,10 +1125,13 @@ describe("PhoneLinkSettingsForm: a link on with nothing a phone may start", () =
   });
 
   it("stays quiet once the row allows something, or the link is off", async () => {
-    await mount(accepting({ ...ON, commands: ["pty_open"] }));
+    desktop({ ...ON, commands: ["pty_open"] });
+    await mount();
     const allowed = screen.queryByTestId("phone-link-starts-nothing");
     cleanup();
-    await mount(accepting(SHIPPED));
+    await clearDesktop();
+    desktop(SHIPPED);
+    await mount();
 
     expect({
       allowed,

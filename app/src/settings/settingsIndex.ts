@@ -217,10 +217,10 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   },
   {
     tab: "general",
-    title: "Phone gets notices when you are away",
+    title: "Your device gets notices when you are away",
     description:
-      "Away means the screen is locked, or no typing or mouse for this long. A phone connected to Hylla always gets them.",
-    keywords: ["notices", "idle", "away"],
+      "Away means the screen is locked, or no typing or mouse for this long. A device connected to Hylla always gets them.",
+    keywords: ["notices", "idle", "away", "phone", "ipad"],
     only: "desktop",
   },
   {
@@ -416,8 +416,8 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   {
     tab: "pairing",
     title: "Pairing",
-    description: "Use this computer's terminals from your phone.",
-    keywords: ["phone", "iphone", "pair", "qr"],
+    description: "Use this computer's terminals from your iPhone or iPad.",
+    keywords: ["phone", "iphone", "ipad", "device", "pair", "qr"],
   },
   {
     tab: "trust",

@@ -42,6 +42,11 @@ export class TauriLspTransport implements Transport {
   private backlog: string[] = [];
   exitInfo: LspExitInfo | null = null;
 
+  /** The desktop's id for this server, once it has started. */
+  get id(): number | null {
+    return this.sessionId;
+  }
+
   async start(config: LspSpawnConfig): Promise<void> {
     const decoder = new TextDecoder();
     const onMessage = new Channel<ArrayBuffer>();
@@ -95,6 +100,7 @@ export class TauriLspTransport implements Transport {
       case "client/unregisterCapability":
       case "window/showMessageRequest":
       case "workspace/workspaceFolders":
+      case "workspace/diagnostic/refresh":
         reply({ result: null });
         return;
       default:

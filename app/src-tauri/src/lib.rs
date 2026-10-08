@@ -1375,7 +1375,52 @@ fn announce_refusal(rendered: &str, file: &str) -> (String, refusal::DialogMode)
 /// One expansion: the macro embeds the frontend assets, and a second copy would
 /// double them in the binary.
 fn app_context() -> tauri::Context<tauri::Wry> {
-    tauri::generate_context!()
+    #[cfg_attr(not(dev), allow(unused_mut))]
+    let mut context = tauri::generate_context!();
+    #[cfg(dev)]
+    {
+        let declared = locating_cascade()
+            .resolve_optional::<String>(LANE_DEV_URL_KEY)
+            .map_err(|why| why.to_string())
+            .and_then(|r| lane_dev_url(r.map(|r| r.value).as_deref()));
+        match declared {
+            Ok(Some(url)) => context.config_mut().build.dev_url = Some(url),
+            Ok(None) => {}
+            // Not `refuse_launch`: its dialog builds this context again.
+            Err(why) => {
+                eprintln!("{why}");
+                std::process::exit(1);
+            }
+        }
+    }
+    context
+}
+
+/// `HYLLA_LANE__DEV_URL`: where a dev build loads its front end from.
+///
+/// A dev build embeds no front end, so one shared build per main commit can serve
+/// every front-end-only lane, each pointing it at its own server: those lanes
+/// compile no Rust (DL-591 item 3). A build that embeds its front end
+/// (`custom-protocol`, every shipped one) never reads it.
+const LANE_DEV_URL_KEY: &str = "lane.dev_url";
+
+/// The declared dev URL, refused unless it is plain http on loopback with a port:
+/// the page gets the app's whole IPC surface.
+#[cfg_attr(not(dev), allow(dead_code))]
+fn lane_dev_url(raw: Option<&str>) -> Result<Option<tauri::Url>, String> {
+    let Some(raw) = raw else { return Ok(None) };
+    let refused = |why: &str| format!("{LANE_DEV_URL_KEY} = {raw:?} refused: {why}");
+    let url = tauri::Url::parse(raw).map_err(|e| refused(&e.to_string()))?;
+    if url.scheme() != "http" {
+        return Err(refused("not http"));
+    }
+    if !matches!(url.host_str(), Some("localhost" | "127.0.0.1")) {
+        return Err(refused("not loopback"));
+    }
+    if url.port().is_none() {
+        return Err(refused("no port"));
+    }
+    Ok(Some(url))
 }
 
 /// A refusal before the app is built has no event loop to show a dialog on, so
@@ -1945,6 +1990,33 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         notices::hylla_system_notice,
         file_drop::file_drop_kept,
     ]
+}
+
+#[cfg(test)]
+mod lane_dev_url_tests {
+    use super::lane_dev_url;
+
+    #[test]
+    fn only_a_loopback_http_url_with_a_port_is_taken() {
+        assert_eq!(lane_dev_url(None), Ok(None));
+        let got = lane_dev_url(Some("http://localhost:5199"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.as_str(), "http://localhost:5199/");
+        assert!(lane_dev_url(Some("http://127.0.0.1:5199"))
+            .unwrap()
+            .is_some());
+        for bad in [
+            "https://localhost:5199",
+            "http://example.com:5199",
+            "http://localhost",
+            "file:///tmp/index.html",
+            "not a url",
+        ] {
+            let why = lane_dev_url(Some(bad)).expect_err(bad);
+            assert!(why.contains("lane.dev_url"), "{bad}: {why}");
+        }
+    }
 }
 
 #[cfg(test)]

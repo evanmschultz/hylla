@@ -62,11 +62,38 @@ pub struct ServerCandidate {
     /// Status notifications that fail readiness at once with the server's own
     /// message.
     pub ready_failures: Vec<ReadyFailure>,
+    /// Whether the server runs with a home directory of its own, created
+    /// empty for its session and removed with it; `false` inherits Hylla's. A
+    /// server that reads a per-user cache would otherwise answer from what
+    /// this machine holds, so one tree could ingest to two graphs.
+    pub private_home: bool,
+    /// Directory names linked from the checkout into the workspace copy
+    /// wherever the checkout holds one beside a directory the copy has: a
+    /// committed tree holds no installed dependencies, so without them a
+    /// server follows no package import.
+    pub linked_dirs: Vec<String>,
+    /// How the server is told every project it must load; `None` leaves
+    /// discovery to the server.
+    pub projects: Option<ProjectDiscovery>,
+}
+
+/// How a server is told every project the ingested files belong to: a server
+/// discovers only the projects near its root, so one nested deeper is never
+/// loaded and its files are never answered for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectDiscovery {
+    /// Run with no shell in each directory holding the nearest root marker
+    /// of an ingested file; the first line it prints names that directory's
+    /// project.
+    pub locate: Vec<String>,
+    /// RFC 6901 pointer into `initializationOptions` where the list of every
+    /// distinct project, as absolute paths, is written.
+    pub option: String,
 }
 
 impl ServerCandidate {
-    /// A candidate declaring the handshake members Hylla has always sent and
-    /// no status notifications.
+    /// A candidate declaring the handshake members Hylla has always sent, no
+    /// status notifications, and Hylla's own home.
     pub fn new(command: impl Into<String>, args: Vec<String>) -> Self {
         Self {
             command: command.into(),
@@ -77,6 +104,9 @@ impl ServerCandidate {
             experimental_capabilities: None,
             ready_signals: Vec::new(),
             ready_failures: Vec::new(),
+            private_home: false,
+            linked_dirs: Vec::new(),
+            projects: None,
         }
     }
 
@@ -439,6 +469,52 @@ pub fn unserved_layout<'a>(
         }),
     }
 }
+
+/// Per language whose detected server declares [`ProjectDiscovery`], the
+/// root-relative directory holding each file's NEAREST declared root marker,
+/// in path order: the directories a server is told the projects of.
+///
+/// The nearest marker, not the outermost: a project nested in another
+/// directory that holds a marker (a separate Cargo workspace under a
+/// subdirectory) is only found from its own directory.
+pub fn project_dirs<'a>(
+    files: impl IntoIterator<Item = (&'a str, &'a Utf8Path)>,
+    detected: &[DetectedServer],
+    servers: &LanguageServers,
+    has_file: impl Fn(&Utf8Path) -> bool,
+) -> ProjectDirs {
+    let wanted: BTreeMap<&str, &[String]> = detected
+        .iter()
+        .filter(|d| d.server.projects.is_some())
+        .map(|d| (d.language.as_str(), servers.root_markers(&d.language)))
+        .filter(|(_, markers)| !markers.is_empty())
+        .collect();
+    let mut found = ProjectDirs::new();
+    let mut nearest: HashMap<(&str, Utf8PathBuf), Option<Utf8PathBuf>> = HashMap::new();
+    for (language, path) in files {
+        let language = language.to_ascii_lowercase();
+        let Some((&key, markers)) = wanted.get_key_value(language.as_str()) else {
+            continue;
+        };
+        let dir = path.parent().unwrap_or(Utf8Path::new(""));
+        let at = nearest
+            .entry((key, dir.to_owned()))
+            .or_insert_with(|| {
+                dir.ancestors()
+                    .find(|at| markers.iter().any(|m| has_file(&at.join(m))))
+                    .map(Utf8Path::to_owned)
+            })
+            .clone();
+        if let Some(at) = at {
+            found.entry(key.to_owned()).or_default().insert(at);
+        }
+    }
+    found
+}
+
+/// Per language, the root-relative directories its server is told the
+/// projects of; see [`project_dirs`].
+pub type ProjectDirs = BTreeMap<String, BTreeSet<Utf8PathBuf>>;
 
 /// Spawns the candidate with no stdio and kills it at once: success of the
 /// spawn is the whole proof. The child is always reaped so a probe never
