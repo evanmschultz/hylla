@@ -16,7 +16,9 @@ reasons = { "rusqlite" = "the phone's settings.db engine (DL-363), linked into t
 [lib]
 # `_lib` keeps the lib name distinct from the bin (cargo#8519 on Windows).
 name = "hylla_mobile_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# staticlib: Xcode links it into the iOS app. rlib: the host binary and the tests link it. No
+# cdylib: that is Android's, and this crate has no Android project.
+crate-type = ["staticlib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "=2.7.0", features = [] }
@@ -46,3 +48,13 @@ tauri-plugin-barcode-scanner = "=2.4.6"
 tauri = { version = "=2.12.0", features = ["test"] }
 # The shared in-process desktop responder the link command tests pair and resume against.
 hylla-remote-link = { path = "../../crates/hylla-remote-link", features = ["test-responder"] }
+
+# File:line backtraces and no full DWARF, the bulk of a target dir on macOS. `test` inherits it, so
+# a test build and the app build share every dependency unit.
+#
+# WHY NOT THE ROOT'S `debug = false` FOR DEPENDENCIES: cargo tells a build script DEBUG=false when
+# its package has no debuginfo, swift-rs then builds the Swift packages tauri's iOS plugins link in
+# their release configuration, and Xcode 27 keeps that runtime's exports local: the iOS simulator
+# link fails on `_retain_object` (measured). Line tables keep DEBUG=true at a fraction of the size.
+[profile.dev]
+debug = "line-tables-only"
