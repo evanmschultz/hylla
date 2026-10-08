@@ -11,7 +11,10 @@ import {
   type UserConfig,
 } from "vite";
 import Inspect from "vite-plugin-inspect";
-import { configDefaults } from "vitest/config";
+import {
+  configDefaults,
+  type TestProjectInlineConfiguration,
+} from "vitest/config";
 
 const require = createRequire(import.meta.url);
 const requireFromCosmos = createRequire(require.resolve("@cosmos.gl/graph"));
@@ -191,6 +194,8 @@ export default defineConfig(
             server: { deps: { inline: [/[\\/]@tauri-apps[\\/]/] } },
           },
         },
+        // A spread is not checked against the list it lands in, so the project
+        // names its own type: inferred alone, `extends: true` widens to boolean.
         ...(process.env.HYLLA_DESKTOP_RPC_BRIDGE
           ? [
               {
@@ -199,7 +204,7 @@ export default defineConfig(
                   name: "desktop-link",
                   include: DESKTOP_LINK_SPECS,
                 },
-              },
+              } satisfies TestProjectInlineConfiguration,
             ]
           : []),
       ],

@@ -1,27 +1,17 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@/modules/settings/openSettingsWindow", () => ({
-  openSettingsWindow: vi.fn(async () => {}),
-}));
-vi.mock("@/modules/ai", () => ({
-  useChatStore: (sel: (s: object) => unknown) =>
-    sel({ panelOpen: false, openPanel: () => {} }),
-}));
-vi.mock("@/modules/ai/components/AgentStatusPill", () => ({
-  AgentStatusPill: () => null,
-}));
-vi.mock("@/modules/ai/components/AiStatusBarControls", () => ({
-  AiOpenButton: () => null,
-  AiStatusBarControls: () => null,
-}));
-vi.mock("@/modules/lsp", () => ({ LspStatusPill: () => null }));
-vi.mock("./CwdBreadcrumb", () => ({ CwdBreadcrumb: () => null }));
-vi.mock("./DiagnosticsBadge", () => ({ DiagnosticsBadge: () => null }));
-vi.mock("./WorkspaceEnvSelector", () => ({ WorkspaceEnvSelector: () => null }));
+// The whole bar runs for real; only the desktop answers, through Tauri's own
+// IPC mock. Installed before any module loads: the terminal session listens
+// for agent signals as it imports.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockIPC(() => null, { shouldMockEvents: true });
+});
+
 // jsdom has no ResizeObserver; the real popover measures its trigger with one.
 (globalThis as Record<string, unknown>).ResizeObserver = class {
   observe() {}
