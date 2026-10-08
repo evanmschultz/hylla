@@ -316,8 +316,10 @@ what hosted CI does and does not run.
   A tier is skipped only by that map, and every skipped tier is named with its reason. A tier that
   reaches changed code through another layer still runs. A docs-only change runs no test tier; a
   front-end-only change runs no cargo tests.
-- **THE MAP IS NOT BUILT. Until it is, the recipe runs every tier for any change that is not
-  docs-only.** A docs-only change runs no test tier and may be pushed by itself (DL-440).
+- **THE MAP IS `cargo xtask gate-plan` (`xtask/src/gate_map.rs`)**: the recipe runs only the tiers
+  it selects and names every skip. A docs-only change runs no test tier and may be pushed by itself
+  (DL-440). Open ruling: a front-end-only change still runs the real-app tier (a cargo call that
+  runs front-end specs inside the desktop app).
 - **PUSH, until MVP (DL-436 item 2)**: after `GATE_RESULT: PASS`, `git push --no-verify`. The
   pre-push hook's container run is retired (DL-440 item 3); hosted CI is the second check, watched.
 - Quiet tree only: no agent building, no other Cargo process.
