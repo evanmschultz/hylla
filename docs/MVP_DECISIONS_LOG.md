@@ -18342,3 +18342,22 @@ this one's setup instead of doing the plain thing.
 
 Broken if: a freshly paired device shows "Board unavailable" until the person declares commands;
 a board-read-only option appears; a first-run or first-pairing choice is buried in settings.
+
+## DL-571 · MARK UP IMAGES AND ANCHOR COMMENTS IS MVP; EVERY SURFACE IS LAGOM (dev-ruled 2026-10-07)
+
+1. **Image markup is MVP.** On an image attached to a card (a screenshot first), a person can
+   draw on it and leave a comment pinned to a spot or region of it, like a comment in a shared
+   doc. iPad takes Apple Pencil; iPhone takes a finger ("draw"); desktop takes a mouse or
+   trackpad. The original image is kept; the markup is its own layer.
+2. **A comment can anchor to a section of a card's body.** It links straight to that part of the
+   text, the way a doc comment points at a passage.
+3. Both are built into Hylla, not into a throwaway prototype. They are the same machinery applets
+   will use for marking up and commenting.
+4. **Every decision item shows the recommendation and its reasoning, labelled**, on the item
+   itself: which option is recommended, and one line on why.
+5. **LAGOM IS THE DESIGN BAR**: nothing more than is needed, and everything that is needed, in the
+   smallest space where it still reads at a glance. The feel of opening an iPhone box.
+
+Broken if: a person cannot mark up a screenshot on a card from iPad, iPhone or desktop; a comment
+cannot point at a spot on an image or a passage of a card body; a decision item shows options
+without a labelled recommendation and its reason; a surface carries chrome nobody needs.
