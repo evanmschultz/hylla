@@ -67,6 +67,8 @@ import {
   lostThread,
 } from "./KanbanCardDetail";
 import { keepScroll } from "./keepScroll";
+// The extension tells this module from `phoneMarkup.ts` on a case-blind disk.
+import { UnsentMarkup } from "./markup/PhoneMarkup.tsx";
 import { NewCardPanel } from "./NewCard";
 import {
   countCommentsOnce,
@@ -594,6 +596,17 @@ export default function KanbanPage({
             Dismiss
           </Button>
         </Alert>
+      )}
+
+      {/* A marked copy a kill or a "later" left on the phone (DL-585). */}
+      {isPhoneBuild() && !away && (
+        <UnsentMarkup
+          onOpenCard={(cardId) => {
+            setNotice(null);
+            setFocusQuestionId(null);
+            showCard(cardId, null);
+          }}
+        />
       )}
 
       {feedError !== null && (

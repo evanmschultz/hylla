@@ -145,6 +145,15 @@ import {
   readKeptRecipients,
 } from "./keptRecipients";
 import {
+  DesktopMarkupSheet,
+  DesktopMarkupStatus,
+  useDesktopMarkup,
+} from "./markup/DesktopMarkup";
+import { useMarkupStore } from "./markup/markupStore";
+// The extension tells this module from `phoneMarkup.ts` on a case-blind disk.
+import { MarkupStatus, PhoneMarkupSheet } from "./markup/PhoneMarkup.tsx";
+import { canMarkUp } from "./markup/phoneMarkup";
+import {
   defaultRecipients,
   pickableRecipients,
   replyRecipients,
@@ -2643,6 +2652,13 @@ export function KanbanCardDetail({
           cardWords,
           titleId,
         );
+  // A marked copy landed on a new comment: said where a comment's is.
+  const markupSent = (nodeId: string): void => {
+    setSaved({ cardId: card.id, text: "Marked copy sent." });
+    head.sent();
+    keepInView(nodeId);
+    onAnswered();
+  };
   return (
     <AttachmentContext.Provider
       value={{
@@ -2651,6 +2667,11 @@ export function KanbanCardDetail({
         answers,
         answered: () => setAnswers((n) => n + 1),
         project,
+        // Off the phone a copy is marked up in Preview (DL-585 item 3); on
+        // the phone a file is marked up as it opens.
+        markUp: isPhoneBuild()
+          ? undefined
+          : (a) => void useDesktopMarkup.getState().begin(client, card.id, a),
       }}
     >
       <section
@@ -2862,6 +2883,9 @@ export function KanbanCardDetail({
               </AlertDescription>
             </Alert>
           )}
+          {/* While a file from this card opens for markup, or why it did not. */}
+          <MarkupStatus cardId={card.id} />
+          <DesktopMarkupStatus cardId={card.id} />
           {isBoardCard(card) && card.body.trim() !== "" && (
             <More title="Details">
               <CardBody key={card.id} text={card.body} />
@@ -3021,7 +3045,32 @@ export function KanbanCardDetail({
                 read: () => client.attachmentRead(a.attachment_id, a.size),
               }))
           }
+          // On the phone a picture or PDF opens full screen in Apple's
+          // viewer, with its markup tools on a copy (DL-577, DL-585).
+          onMarkup={
+            isPhoneBuild()
+              ? {
+                  takes: canMarkUp,
+                  open: (a) =>
+                    void useMarkupStore.getState().begin(client, card.id, a),
+                }
+              : undefined
+          }
           onDone={() => setOpening(null)}
+        />
+        <PhoneMarkupSheet
+          client={client}
+          cardId={card.id}
+          choices={choices}
+          defaultTo={commentRecipients}
+          onSent={markupSent}
+        />
+        <DesktopMarkupSheet
+          client={client}
+          cardId={card.id}
+          choices={choices}
+          defaultTo={commentRecipients}
+          onSent={markupSent}
         />
         <CardGone
           card={card}

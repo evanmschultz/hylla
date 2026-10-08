@@ -1,0 +1,246 @@
+/**
+ * Marking up on the phone (DL-577, DL-585): the "What should change?" sheet
+ * for a copy Apple's viewer saved, what the card says while the file opens,
+ * and the board's offer to send a copy a kill left behind.
+ */
+
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import type { HyllaClient, MarkupCopySend } from "@/lib/hylla";
+import { useWorkingFolder } from "@/lib/workingFolder";
+import { Cancel01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { type ReactElement, useEffect, useMemo, useState } from "react";
+import { MarkupSheet, type SheetCopy } from "./MarkupSheet";
+import { useMarkupStore } from "./markupStore";
+import { copyMediaType, type PhoneMarkup, readCopy } from "./phoneMarkup";
+
+/** Said where a copy cannot be saved because nothing says where. */
+const NO_FOLDER =
+  "Hylla does not know where to save the marked copy. Open a terminal or folder.";
+
+/** Each kept copy saved on the desktop beside its original, then linked to it. */
+async function uploadCopies(
+  client: HyllaClient,
+  markup: PhoneMarkup,
+  fallbackFolder: string | null,
+): Promise<MarkupCopySend[]> {
+  const folder = markup.folder !== "" ? markup.folder : fallbackFolder;
+  if (folder === null) throw new Error(NO_FOLDER);
+  const sent: MarkupCopySend[] = [];
+  for (const copy of markup.copies) {
+    const blob = await readCopy(markup.id, copy.name);
+    const saved = await client.attachmentSave(folder, blob, copy.name);
+    sent.push({
+      path: saved.path,
+      original: { kind: "attachment", attachment_id: markup.attachment_id },
+    });
+  }
+  return sent;
+}
+
+/**
+ * The sheet for the copy being sent, when it was made on card `cardId`.
+ *
+ * @param onSent the comment landed, as this node
+ */
+export function PhoneMarkupSheet({
+  client,
+  cardId,
+  choices,
+  defaultTo,
+  onSent,
+}: {
+  client: HyllaClient;
+  cardId: string;
+  choices: readonly string[];
+  defaultTo: readonly string[];
+  onSent: (nodeId: string) => void;
+}): ReactElement | null {
+  const markup = useMarkupStore((s) =>
+    s.sending === null
+      ? null
+      : (s.pending.find((m) => m.id === s.sending) ?? null),
+  );
+  const later = useMarkupStore((s) => s.later);
+  const forget = useMarkupStore((s) => s.forget);
+  const workingFolder = useWorkingFolder((s) => s.folder);
+  const copies = useMemo<SheetCopy[]>(
+    () =>
+      markup === null
+        ? []
+        : markup.copies.map((c) => ({
+            name: c.name,
+            size: c.size,
+            mediaType: copyMediaType(c.name),
+            read: () => readCopy(markup.id, c.name),
+          })),
+    [markup],
+  );
+  if (markup === null || markup.card_id !== cardId) return null;
+  return (
+    <MarkupSheet
+      key={markup.id}
+      client={client}
+      cardId={cardId}
+      originalName={markup.file_name}
+      copies={copies}
+      choices={choices}
+      defaultTo={defaultTo}
+      markupId={markup.id}
+      upload={() => uploadCopies(client, markup, workingFolder)}
+      onSent={(nodeId) => {
+        // Sent: the phone's copy is no longer needed. A forget that fails
+        // leaves it offered again, and sending it again is refused as saved.
+        forget(markup.id).catch((e: unknown) =>
+          console.error("[hylla] a sent marked copy was not forgotten:", e),
+        );
+        onSent(nodeId);
+      }}
+      onDiscard={() => forget(markup.id)}
+      onLater={later}
+    />
+  );
+}
+
+/** What card `cardId` says while its file opens for markup, or why it did not. */
+export function MarkupStatus({
+  cardId,
+}: {
+  cardId: string;
+}): ReactElement | null {
+  const step = useMarkupStore((s) => s.step);
+  const dismiss = useMarkupStore((s) => s.dismiss);
+  if (step.kind === "idle" || step.cardId !== cardId) return null;
+  if (step.kind === "failed") {
+    return (
+      <Alert
+        variant="destructive"
+        data-tone="error"
+        className="flex items-start gap-2"
+      >
+        <div className="min-w-0 flex-1">
+          <AlertTitle>Can't mark up {step.fileName}</AlertTitle>
+          <AlertDescription>{step.message}</AlertDescription>
+        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-touch"
+          aria-label="Dismiss this error"
+          onClick={dismiss}
+        >
+          <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
+        </Button>
+      </Alert>
+    );
+  }
+  return (
+    <p
+      role="status"
+      data-testid="markup-status"
+      className="text-sm text-muted-foreground"
+    >
+      {step.kind === "reading"
+        ? `Opening ${step.fileName}…`
+        : `Marking up ${step.fileName}`}
+    </p>
+  );
+}
+
+/**
+ * The board's offer for every marked copy not yet sent, read from the phone
+ * at launch: Send opens its card with the sheet, Discard asks first.
+ *
+ * @param onOpenCard opens the card a copy was made on
+ */
+export function UnsentMarkup({
+  onOpenCard,
+}: {
+  onOpenCard: (cardId: string) => void;
+}): ReactElement | null {
+  const pending = useMarkupStore((s) => s.pending);
+  const load = useMarkupStore((s) => s.load);
+  const resume = useMarkupStore((s) => s.resume);
+  const forget = useMarkupStore((s) => s.forget);
+  const [asking, setAsking] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => {
+    load().catch((e: unknown) =>
+      setProblem(e instanceof Error ? e.message : String(e)),
+    );
+  }, [load]);
+  if (pending.length === 0 && problem === null) return null;
+  return (
+    <section
+      aria-label="Unsent markup"
+      data-testid="unsent-markup"
+      className="flex flex-col gap-2"
+    >
+      {problem !== null && (
+        <Alert variant="destructive" data-tone="error">
+          <AlertTitle>Can't read unsent markup</AlertTitle>
+          <AlertDescription>{problem}</AlertDescription>
+        </Alert>
+      )}
+      {pending.map((m) => (
+        <Alert key={m.id} data-markup-id={m.id}>
+          <AlertTitle>Unsent markup: {m.file_name}</AlertTitle>
+          <AlertDescription>
+            <div className="mt-1 flex flex-wrap items-center gap-2">
+              {asking === m.id ? (
+                <>
+                  <span className="font-medium text-foreground">
+                    Discard it?
+                  </span>
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="touch"
+                    onClick={() => {
+                      setAsking(null);
+                      forget(m.id).catch((e: unknown) =>
+                        setProblem(e instanceof Error ? e.message : String(e)),
+                      );
+                    }}
+                  >
+                    Discard
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="touch"
+                    onClick={() => setAsking(null)}
+                  >
+                    Keep it
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button
+                    type="button"
+                    size="touch"
+                    onClick={() => {
+                      resume(m.id);
+                      onOpenCard(m.card_id);
+                    }}
+                  >
+                    Send
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="touch"
+                    onClick={() => setAsking(m.id)}
+                  >
+                    Discard
+                  </Button>
+                </>
+              )}
+            </div>
+          </AlertDescription>
+        </Alert>
+      ))}
+    </section>
+  );
+}

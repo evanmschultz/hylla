@@ -99,6 +99,11 @@ describe("mobile invoke routing", () => {
       "phone_unlock",
       "phone_lock_state",
       "question_link_take",
+      "markup_stage",
+      "markup_open",
+      "markup_pending",
+      "markup_read",
+      "markup_discard",
     ]) {
       expect(isPhoneLocal(cmd), cmd).toBe(true);
     }
@@ -108,6 +113,8 @@ describe("mobile invoke routing", () => {
     ).toBe(true);
     for (const cmd of [
       "question_link_takex",
+      "markup_openx",
+      "plugin:hylla-markup|open",
       "phone_unlockx",
       "phone_lock_statex",
       "phone_lock",

@@ -45,6 +45,13 @@ const LOCAL_COMMANDS = new Set([
   "phone_lock_state",
   // The link iOS opened THIS app with; the desktop never saw it.
   "question_link_take",
+  // Apple's viewer and the marked copies it saved live on the phone until
+  // they are sent (DL-585).
+  "markup_stage",
+  "markup_open",
+  "markup_pending",
+  "markup_read",
+  "markup_discard",
 ]);
 // `emit` and `emit_to` reach phone-side listeners; `listen` rides the desktop.
 const LOCAL_PREFIXES = [

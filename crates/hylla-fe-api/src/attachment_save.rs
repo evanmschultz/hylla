@@ -644,7 +644,7 @@ async fn max_bytes(settings: &SettingsDb) -> Result<NonZeroU64, AttachmentSaveEr
 
 /// Everything a save checks before a byte arrives: the name, the folder and
 /// the size the sender declares.
-async fn admit(
+pub(crate) async fn admit(
     work: &WorkGraph,
     settings: &SettingsDb,
     dir: &str,
@@ -692,7 +692,7 @@ async fn admit(
 }
 
 /// A save that passed every check made before its bytes.
-struct Admitted {
+pub(crate) struct Admitted {
     name: String,
     folder: PathBuf,
     policy: AttachPolicy,
@@ -701,7 +701,10 @@ struct Admitted {
 /// Saves `bytes` and reads the saved file back as an attachment would be, so
 /// what is answered is what a later attach records. A file the probe refuses
 /// is removed again.
-async fn save(admitted: Admitted, bytes: Vec<u8>) -> Result<SavedAttachment, AttachmentSaveError> {
+pub(crate) async fn save(
+    admitted: Admitted,
+    bytes: Vec<u8>,
+) -> Result<SavedAttachment, AttachmentSaveError> {
     tokio::task::spawn_blocking(move || {
         let path = write_new(&admitted.folder, &admitted.name, &bytes)?;
         match AttachmentFile::probe(&path, None, &admitted.policy) {
@@ -979,7 +982,8 @@ pub async fn card_attach(
     for file in files {
         let node = work.attach(&target, author.clone(), file).await?;
         crate::work_board::trust_own_file(settings, crate::work_board::file_of(&node)?).await?;
-        written.push(attachment_of(&node)?);
+        // A file attached here is never a copy: a copy rides its comment.
+        written.push(attachment_of(&node, None)?);
     }
     Ok(written)
 }

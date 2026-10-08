@@ -927,6 +927,19 @@ pub struct AttachmentDto {
     pub media_type: String,
     /// Who attached it.
     pub author: String,
+    /// The file this one is a marked copy of: the person marked it up to show
+    /// what must change. Absent for a file that is not a copy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copy_of: Option<CopyOfDto>,
+}
+
+/// The file a marked copy was made from, on the same card.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct CopyOfDto {
+    /// Node id of the original attachment.
+    pub attachment_id: String,
+    /// The original's last path segment.
+    pub file_name: String,
 }
 
 /// `hylla_card_attach` output.
@@ -1514,7 +1527,9 @@ pub struct BoardOutput {
     pub filtered: BoardFilterReport,
 }
 
-fn attachment_dto(node: &WorkNode) -> Option<AttachmentDto> {
+/// `node` as an agent reads it; `original` is the file it is a marked copy
+/// of, if it is one.
+fn attachment_dto(node: &WorkNode, original: Option<&WorkNode>) -> Option<AttachmentDto> {
     let file = node.attachment.as_ref()?;
     Some(AttachmentDto {
         attachment_id: node.id.to_string(),
@@ -1524,16 +1539,25 @@ fn attachment_dto(node: &WorkNode) -> Option<AttachmentDto> {
         sha256: file.sha256().to_owned(),
         media_type: file.media_type().to_owned(),
         author: node.author.as_str().to_owned(),
+        copy_of: original.and_then(|o| {
+            Some(CopyOfDto {
+                attachment_id: o.id.to_string(),
+                file_name: o.attachment.as_ref()?.file_name().to_owned(),
+            })
+        }),
     })
 }
 
 async fn attachments_on(work: &WorkGraph, id: &NodeId) -> Result<Vec<AttachmentDto>, WorkError> {
-    Ok(work
-        .attachments_of(id)
-        .await?
-        .iter()
-        .filter_map(attachment_dto)
-        .collect())
+    let mut out = Vec::new();
+    for node in work.attachments_of(id).await? {
+        let original = match work.copy_of(&node.id).await? {
+            Some(of) => Some(work.attachment(&of).await?),
+            None => None,
+        };
+        out.extend(attachment_dto(&node, original.as_ref()));
+    }
+    Ok(out)
 }
 
 async fn entry(work: &WorkGraph, node: WorkNode) -> Result<WorkEntryDto, WorkError> {
@@ -3502,7 +3526,8 @@ async fn attach_files(
             .attach(target, author.clone(), file)
             .await
             .map_err(|source| CardToolError::refused_or_work(tool, source))?;
-        written.extend(attachment_dto(&node));
+        // A file attached here is never a copy: a copy rides its comment.
+        written.extend(attachment_dto(&node, None));
     }
     Ok(written)
 }

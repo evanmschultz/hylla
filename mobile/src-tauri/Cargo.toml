@@ -39,6 +39,8 @@ libsqlite3-sys = { version = "=0.38.2" }
 security-framework = "=3.7.0"
 # WHY: the camera scans the desktop's pairing QR; the plugin supports no desktop target.
 tauri-plugin-barcode-scanner = "=2.4.6"
+# Apple's own viewer with its markup tools, opened on a file from a card (DL-577, DL-585).
+tauri-plugin-hylla-markup = { path = "plugins/hylla-markup" }
 
 [dev-dependencies]
 tauri = { version = "=2.12.0", features = ["test"] }

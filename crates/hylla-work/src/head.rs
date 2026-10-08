@@ -136,6 +136,19 @@ impl WorkHead {
             .collect()
     }
 
+    /// The attachment the attachment `id` is a marked copy of, if it is one.
+    ///
+    /// # Errors
+    /// An edge of a kind the work graph does not write, or a copy whose
+    /// original has no open row here.
+    pub fn copy_of(&self, id: &NodeId) -> Result<Option<WorkNode>, WorkError> {
+        self.edges_from(id)?
+            .into_iter()
+            .find(|e| e.kind == WorkEdgeKind::CopyOf)
+            .map(|e| self.node(&e.to))
+            .transpose()
+    }
+
     /// The receipts on `item`, in the order they were written.
     ///
     /// # Errors

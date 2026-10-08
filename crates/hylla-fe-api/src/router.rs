@@ -306,6 +306,8 @@ pub fn router(state: RouterState) -> Router {
         .route("/card_attach", post(card_attach_route))
         .route("/card_create", post(card_create_route))
         .route("/card_comment", post(card_comment_route))
+        .route("/markup_copy", post(markup_copy_route))
+        .route("/markup_copy_now", get(markup_copy_now_route))
         .route("/card_move", post(card_move_route))
         .route("/card_archive", post(card_archive_route))
         .with_state(state)
@@ -952,7 +954,7 @@ async fn card_comment_route(
 ) -> Response {
     if let Err(refusal) = crate::attachment_save::files_inside_open_folders(
         |real| state.open_folders.contains(real),
-        &req.attachments,
+        &req.sent_paths(),
     ) {
         return outside_open_folders(refusal);
     }
@@ -965,6 +967,71 @@ async fn card_comment_route(
         Ok(said) => Json(said).into_response(),
         Err(e) => write_refused(&e),
     }
+}
+
+/// `{ "attachment_id" }` for `POST /markup_copy`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MarkupCopyBody {
+    attachment_id: String,
+}
+
+/// `POST /markup_copy`: saves a copy of a card's file beside it, for another
+/// app to mark up (DL-585 item 3).
+async fn markup_copy_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<MarkupCopyBody>,
+) -> Response {
+    match crate::markup::markup_copy(&state.work, &state.settings, &req.attachment_id).await {
+        Ok(saved) => Json(saved).into_response(),
+        Err(e) => markup_refused(&e),
+    }
+}
+
+/// `?path=` for `GET /markup_copy_now`.
+#[derive(Debug, Deserialize)]
+struct MarkupCopyNowQuery {
+    path: String,
+}
+
+/// `GET /markup_copy_now?path=`: a marked copy as it is now, so Send can wait
+/// for the person to have saved it.
+async fn markup_copy_now_route(
+    State(state): State<RouterState>,
+    Query(q): Query<MarkupCopyNowQuery>,
+) -> Response {
+    if let Err(refusal) = crate::attachment_save::files_inside_open_folders(
+        |real| state.open_folders.contains(real),
+        std::slice::from_ref(&q.path),
+    ) {
+        return outside_open_folders(refusal);
+    }
+    match crate::markup::markup_copy_now(&state.work, &state.settings, &q.path).await {
+        Ok(now) => Json(now).into_response(),
+        Err(e) => markup_refused(&e),
+    }
+}
+
+/// A refused markup copy: a 4xx carrying the person's words, a 500 for a
+/// store fault.
+fn markup_refused(e: &crate::markup::MarkupCopyError) -> Response {
+    use crate::markup::MarkupCopyError as E;
+    let status = match e {
+        E::Save(inner) => return save_refused(inner),
+        E::Original(crate::work_board::KanbanBoardError::AttachmentUntrusted(_)) => {
+            StatusCode::FORBIDDEN
+        }
+        E::Original(crate::work_board::KanbanBoardError::Work(
+            hylla_work::WorkError::UnknownAttachment { .. },
+        )) => StatusCode::NOT_FOUND,
+        E::Original(crate::work_board::KanbanBoardError::Work(
+            hylla_work::WorkError::AttachmentGone { .. }
+            | hylla_work::WorkError::AttachmentChanged { .. },
+        ))
+        | E::Copy(_) => StatusCode::CONFLICT,
+        E::Original(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (status, Json(crate::markup::markup_copy_refusal(e))).into_response()
 }
 
 /// A refused card or comment: a 4xx carrying the person's words, a 500 for a
@@ -982,7 +1049,15 @@ fn write_refused(e: &crate::card_write::CardWriteError) -> Response {
             | hylla_work::WorkError::InvalidKey { .. }
             | hylla_work::WorkError::PaddedName { .. },
         ) => StatusCode::BAD_REQUEST,
-        E::NotACard { .. } => StatusCode::NOT_FOUND,
+        E::Work(
+            hylla_work::WorkError::CopyIsOriginal { .. }
+            | hylla_work::WorkError::CopyOfNotEarlier { .. },
+        ) => StatusCode::BAD_REQUEST,
+        E::NotACard { .. }
+        | E::Work(
+            hylla_work::WorkError::UnknownAttachment { .. }
+            | hylla_work::WorkError::CopyOfElsewhere { .. },
+        ) => StatusCode::NOT_FOUND,
         E::AlreadySaved { .. } => StatusCode::CONFLICT,
         E::Board(_) | E::Settings(_) | E::Work(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
@@ -3765,6 +3840,62 @@ mod tests {
             ("evan", "See this.")
         );
         assert_eq!(read.comments[0].attachments.len(), 1);
+
+        // A marked copy rides its comment, linked to the card's own file; a
+        // copy outside the open folders, or of a file not on the card, is
+        // refused whole.
+        let inked = open.join("shot-markup.png");
+        std::fs::write(&inked, b"\x89PNG\r\n\x1a\ninked").expect("copy");
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        let hidden = std::fs::canonicalize(elsewhere.path())
+            .expect("real")
+            .join("x-markup.png");
+        std::fs::write(&hidden, b"\x89PNG\r\n\x1a\nx").expect("hidden");
+        let original = read.attachments[0].attachment_id.clone();
+        let marked = |key: &str, path: &std::path::Path, original: &str| {
+            serde_json::json!({
+                "card_id": card_id, "key": key, "text": "Cut off here.", "to": to,
+                "markups": [{
+                    "path": path,
+                    "original": { "kind": "attachment", "attachment_id": original },
+                }],
+            })
+        };
+        let (status, refused) =
+            call(&hosted, "/card_comment", marked("m-1", &hidden, &original)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+        let (status, refused) = call(
+            &hosted,
+            "/card_comment",
+            marked("m-1", &inked, "hylla.work@main/attachment/none"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
+        assert_eq!(
+            refused["error"].as_str(),
+            Some("The file you marked up is no longer on this card, so nothing was saved.")
+        );
+        let (status, said) = call(&hosted, "/card_comment", marked("m-1", &inked, &original)).await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        let request = axum::http::Request::get(format!("/kanban_card?id={card_id}"))
+            .body(Body::empty())
+            .expect("request");
+        let response = oneshot(hosted.clone(), request).await.expect("infallible");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 256 * 1024)
+            .await
+            .expect("body");
+        let card: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        let comments = card["free_card"]["comments"].as_array().expect("comments");
+        assert_eq!(comments.len(), 2);
+        let copy = &comments[1]["attachments"][0];
+        assert_eq!(copy["file_name"], "shot-markup.png");
+        assert_eq!(copy["copy_of"]["attachment_id"], original.as_str());
+        assert_eq!(copy["copy_of"]["file_name"], "shot.png");
+        assert!(
+            comments[0]["attachments"][0].get("copy_of").is_none(),
+            "a file that is not a copy says nothing of one"
+        );
     }
 
     /// `/ui_layout` round-trips the one layout row, refuses an invalid layout
