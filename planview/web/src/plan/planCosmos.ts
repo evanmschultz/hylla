@@ -22,6 +22,9 @@ const LINK_DIM: readonly [number, number, number, number] = [0.48, 0.5, 0.56, 0.
 /** A blocked-by wait: amber, apart from the chain's blue (DL-469 item 2). */
 const LINK_WAIT: readonly [number, number, number, number] = [0.94, 0.62, 0.2, 0.9];
 const LINK_WAIT_DIM: readonly [number, number, number, number] = [0.94, 0.62, 0.2, 0.25];
+/** Where two md files touch: teal, its own colour (the flow's `--touch`). */
+const LINK_TOUCH: readonly [number, number, number, number] = [0.58, 0.89, 0.84, 0.95];
+const LINK_TOUCH_DIM: readonly [number, number, number, number] = [0.58, 0.89, 0.84, 0.2];
 export const PREVIEW_HEX = "#AA3377";
 /** cosmos.gl link style codes: 0 solid, 1 dashed. */
 const SOLID = 0;
@@ -29,10 +32,17 @@ const DASHED = 1;
 
 export interface PlanCosmosInput extends CosmosInput {
   readonly linkStyles: Float32Array;
+  /** How hard each link pulls its ends together: a link between files pulls not at all, so each file keeps its own place. */
+  readonly linkStrength: Float32Array;
   readonly outlined: number[];
 }
 
-/** The edge kinds the knowledge graph draws: `changes` only while the chain counts it. */
+/**
+ * The edge kinds the knowledge graph draws: `changes` only while the chain
+ * counts it. `touches` is not a cosmos link: a straight line between the two
+ * files would run over every dot and name between them, so it is drawn over
+ * the canvas instead, routed round them (PlanCosmosCanvas).
+ */
 export function drawnKinds(counted: ReadonlySet<EdgeKind>): ReadonlySet<EdgeKind> {
   const kinds = new Set<EdgeKind>(["contains", "shapes", "blocked_by"]);
   if (counted.has("changes")) kinds.add("changes");
@@ -95,6 +105,7 @@ export function planCosmos(
   // walk the same order so colour and style stay index-aligned.
   const linkColors = new Float32Array(base.linkCount * 4);
   const linkStyles = new Float32Array(base.linkCount);
+  const linkStrength = new Float32Array(base.linkCount).fill(1);
   let k = 0;
   graph.forEachEdge((_e, attrs, source, target) => {
     if (hidden.has(source) || hidden.has(target)) return;
@@ -103,6 +114,11 @@ export function planCosmos(
       const near = chain === null || source === chain.focus || target === chain.focus || lit;
       linkColors.set(near ? LINK_WAIT : LINK_WAIT_DIM, k * 4);
       linkStyles[k] = DASHED;
+    } else if (attrs.edgeFamily === "touches") {
+      const near = chain === null || source === chain.focus || target === chain.focus;
+      linkColors.set(near ? LINK_TOUCH : LINK_TOUCH_DIM, k * 4);
+      linkStyles[k] = SOLID;
+      linkStrength[k] = 0;
     } else {
       const color = chain === null ? LINK_REST : lit ? LINK_CHAIN : LINK_DIM;
       linkColors.set(color, k * 4);
@@ -113,5 +129,5 @@ export function planCosmos(
   if (k !== base.linkCount) {
     throw new Error(`link count mismatch: ${k} styled, ${base.linkCount} drawn`);
   }
-  return { ...base, pointColors, linkColors, linkStyles, outlined };
+  return { ...base, pointColors, linkColors, linkStyles, linkStrength, outlined };
 }

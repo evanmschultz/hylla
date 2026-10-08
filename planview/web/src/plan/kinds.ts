@@ -6,9 +6,10 @@ export type NodeKind = "read first" | "section" | "decision" | "needs you" | "an
 
 export function nodeKind(n: PlanNode): NodeKind {
   if (n.kind === "context") return "read first";
-  if (n.kind === "group") return "section";
   if (n.answer.length > 0) return "answered";
-  return n.needsYou ? "needs you" : "decision";
+  // A section can be a call only you make too (Naming): it is counted, and marked, like a decision.
+  if (n.needsYou) return "needs you";
+  return n.kind === "group" ? "section" : "decision";
 }
 
 /** Same ranking toCosmos uses, so the flow boxes and the graph points agree. */

@@ -12,6 +12,7 @@ import {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type Ref,
@@ -19,15 +20,31 @@ import {
 import type { CanvasHandle, Insets } from "@/features/graph/PlanCosmosCanvas";
 import type { EdgeKind, PlanData, PlanNode } from "./api";
 import { type Chain, onChainPath } from "./chain";
-import { edgeKey, type FlowDir, type FlowLayout, NODE_H, NODE_W, type Point } from "./flowLayout";
+import {
+  COL_W,
+  edgeKey,
+  type FlowChain,
+  type FlowDir,
+  type FlowLayout,
+  HEAD_LINE,
+  NODE_H,
+  NODE_W,
+  type Point,
+  ROW_H,
+} from "./flowLayout";
 import { nodeKind } from "./kinds";
 import type { LabelMode } from "./options";
 
-const MIN_K = 0.25;
+/** The smallest a zoom by hand goes; Fit may go further, so every file shows whole, both frames included. */
+const MIN_K = 0.05;
+/** Zooming out never jumps in: below MIN_K (after a Fit) the floor is where the view already is. */
+const floorFor = (k: number) => Math.min(MIN_K, k);
 /** The smallest zoom a framing picks by itself: 12.5px names stay at 11px or more. */
 const READABLE_K = 0.9;
 /** The smallest zoom a click's framing picks: names stay at 10px. */
 const NEAR_K = 0.8;
+/** The smallest zoom `Fit` picks: a box is 130px wide on screen and its name, drawn at 11px, keeps about 19 letters. */
+const READ_K = 0.55;
 const MAX_K = 2;
 const PAD = 40;
 /** Characters that fit a box at the 12.5px label size. */
@@ -80,22 +97,232 @@ function routedPath(a: Point, b: Point, way: readonly (readonly [Point, Point])[
   return `${d} ${bend(at, end, dir)}`;
 }
 
-/** An edge not laid out (a preview, a wait): leaves the downstream side, or loops round the boxes when it points back up. */
-function freePath(a: Point, b: Point, dir: FlowDir): string {
-  const s = exitOf(a, dir);
-  const e = entryOf(b, dir);
-  if (dir === "lr" ? e.x > s.x : e.y > s.y) return `M${s.x},${s.y} ${bend(s, e, dir)}`;
-  if (dir === "tb") {
-    const side = Math.max(a.x, b.x) + NODE_W + 60;
-    return `M${a.x + NODE_W},${a.y + NODE_H / 2} C${side},${a.y + NODE_H / 2} ${side},${b.y + NODE_H / 2} ${b.x + NODE_W},${b.y + NODE_H / 2}`;
+/** Room kept clear at each side of the gap after a level, so a lane never touches a box. */
+const LANE_MARGIN = 10;
+/** The most room one lane takes; fewer lanes in a gap sit no further apart than this. */
+const LANE_STEP = 8;
+/** How far a corridor runs from the boxes it passes: half the room between two stacked boxes. */
+const CORRIDOR_PAD = 7;
+
+interface Rect {
+  readonly x0: number;
+  readonly y0: number;
+  readonly x1: number;
+  readonly y1: number;
+}
+
+/**
+ * Every line the layout did not route (a wait, an option's effect, a line
+ * between two blocks) as one path each, keyed `from>to`. A line leaves its
+ * box into the gap after that box's level, runs along the gap in a lane of
+ * its own, crosses on a corridor no box stands in, runs along the gap before
+ * the target's level, and comes in at the target's upstream side. Every
+ * block's levels sit on one grid, so no box stands in any gap; the corridor
+ * is the free one nearest both ends, and the space past the whole drawing is
+ * always free. `avoid` (the chain headers) is kept clear by the corridor too.
+ */
+function gapPaths(
+  lines: readonly { from: string; to: string }[],
+  layout: FlowLayout,
+  avoid: readonly Rect[],
+): Map<string, string> {
+  const dir = layout.dir;
+  // Written for landscape (levels are columns, gaps run up and down); portrait swaps the axes.
+  const flip = (p: Point): Point => (dir === "lr" ? p : { x: p.y, y: p.x });
+  const w = dir === "lr" ? NODE_W : NODE_H;
+  const h = dir === "lr" ? NODE_H : NODE_W;
+  const step = dir === "lr" ? COL_W : ROW_H;
+  const gap = step - w;
+  const boxes: Rect[] = [...layout.pos.values()].map((p) => {
+    const q = flip(p);
+    return { x0: q.x, y0: q.y, x1: q.x + w, y1: q.y + h };
+  });
+  const walls: Rect[] = [
+    ...boxes,
+    ...avoid.map((r) => {
+      const a = flip({ x: r.x0, y: r.y0 });
+      const b = flip({ x: r.x1, y: r.y1 });
+      return { x0: Math.min(a.x, b.x), y0: Math.min(a.y, b.y), x1: Math.max(a.x, b.x), y1: Math.max(a.y, b.y) };
+    }),
+  ];
+  const top = Math.min(...walls.map((r) => r.y0)) - 3 * CORRIDOR_PAD;
+  const bottom = Math.max(...walls.map((r) => r.y1)) + 3 * CORRIDOR_PAD;
+  const candidates = [
+    top,
+    bottom,
+    ...walls.flatMap((r) => [r.y0 - CORRIDOR_PAD, r.y1 + CORRIDOR_PAD]),
+  ];
+  const ends = lines
+    .map((e) => {
+      const a = layout.pos.get(e.from);
+      const b = layout.pos.get(e.to);
+      return a && b ? { e, A: flip(a), B: flip(b) } : null;
+    })
+    .filter((x): x is { e: { from: string; to: string }; A: Point; B: Point } => x !== null);
+  // One lane per source node in each gap, so lines from two nodes never lie on top of each other there.
+  const lanesIn = new Map<number, string[]>();
+  const use = (left: number, src: string) => {
+    const k = Math.round(left);
+    const list = lanesIn.get(k) ?? [];
+    if (!list.includes(src)) list.push(src);
+    lanesIn.set(k, list);
+  };
+  for (const { e, A, B } of ends) {
+    use(A.x + w, e.from);
+    use(B.x - gap, e.from);
   }
-  const lift = Math.min(a.y, b.y) - 60;
-  return `M${a.x + NODE_W / 2},${a.y} C${a.x + NODE_W / 2},${lift} ${b.x + NODE_W / 2},${lift} ${b.x + NODE_W / 2},${b.y}`;
+  for (const list of lanesIn.values()) list.sort();
+  const laneX = (left: number, src: string) => {
+    const list = lanesIn.get(Math.round(left)) ?? [src];
+    const space = Math.min(LANE_STEP, (gap - 2 * LANE_MARGIN) / list.length);
+    return left + LANE_MARGIN + space * (list.indexOf(src) + 0.5);
+  };
+  const free = (y: number, lo: number, hi: number) =>
+    !walls.some((r) => r.x0 < hi && r.x1 > lo && y > r.y0 - 2 && y < r.y1 + 2);
+  const out = new Map<string, string>();
+  for (const { e, A, B } of ends) {
+    const ys = A.y + h * 0.3;
+    const yt = B.y + h * 0.7;
+    const x1 = laneX(A.x + w, e.from);
+    const x2 = laneX(B.x - gap, e.from);
+    const pts: Point[] = [{ x: A.x + w, y: ys }, { x: x1, y: ys }];
+    if (Math.abs(A.x + w - (B.x - gap)) < 1) {
+      pts.push({ x: x1, y: yt });
+    } else {
+      const lo = Math.min(x1, x2);
+      const hi = Math.max(x1, x2);
+      let best = top;
+      let cost = Number.POSITIVE_INFINITY;
+      for (const y of candidates) {
+        const c = Math.abs(y - ys) + Math.abs(y - yt);
+        if (c < cost && free(y, lo, hi)) {
+          best = y;
+          cost = c;
+        }
+      }
+      pts.push({ x: x1, y: best }, { x: x2, y: best }, { x: x2, y: yt });
+    }
+    pts.push({ x: B.x, y: yt });
+    out.set(edgeKey(e.from, e.to), `M${pts.map(flip).map((p) => `${p.x},${p.y}`).join(" L")}`);
+  }
+  return out;
+}
+
+/**
+ * Every link between two md files' graphs, which sit apart across the flow,
+ * as one path each, keyed `from>to`. A link never crosses a box and never
+ * runs on top of a line from another node: it leaves its box into the gap
+ * after that box's level, runs along that gap in a lane of its own to the
+ * space between the two graphs, crosses there on a track of its own, and
+ * comes back along the gap after the target's level, in its own lane again,
+ * into the target's downstream side. Lanes and tracks belong to the link's
+ * source node, so the links of one node share them and read as one bundle
+ * that branches at each target; two nodes never share one. The ends sit low
+ * on the box's side, clear of the Shapes lines that leave from its middle.
+ */
+function touchPaths(
+  touches: readonly { from: string; to: string }[],
+  layout: FlowLayout,
+): Map<string, string> {
+  const dir = layout.dir;
+  // Written for landscape (levels are columns, gaps run up and down); portrait swaps the axes.
+  const flip = (p: Point): Point => (dir === "lr" ? p : { x: p.y, y: p.x });
+  const w = dir === "lr" ? NODE_W : NODE_H;
+  const h = dir === "lr" ? NODE_H : NODE_W;
+  const step = dir === "lr" ? COL_W : ROW_H;
+  const gap = step - w;
+  const ends = touches
+    .map((e) => {
+      const a = layout.pos.get(e.from);
+      const b = layout.pos.get(e.to);
+      return a && b ? { e, A: flip(a), B: flip(b) } : null;
+    })
+    .filter((x): x is { e: { from: string; to: string }; A: Point; B: Point } => x !== null);
+  // Who uses each level's gap: one lane per source node in it.
+  const lanesIn = new Map<number, string[]>();
+  const use = (col: number, src: string) => {
+    const list = lanesIn.get(col) ?? [];
+    if (!list.includes(src)) list.push(src);
+    lanesIn.set(col, list);
+  };
+  for (const { e, A, B } of ends) {
+    use(Math.round(A.x), e.from);
+    use(Math.round(B.x), e.from);
+  }
+  for (const list of lanesIn.values()) list.sort();
+  const laneX = (x: number, src: string) => {
+    const list = lanesIn.get(Math.round(x)) ?? [src];
+    const space = Math.min(LANE_STEP, (gap - 2 * LANE_MARGIN) / list.length);
+    return x + w + LANE_MARGIN + space * (list.indexOf(src) + 0.5);
+  };
+  // The areas, across the flow, in the flipped frame.
+  const spans = layout.areas.map((r) => (dir === "lr" ? { lo: r.y, hi: r.y + r.h } : { lo: r.x, hi: r.x + r.w }));
+  const spanOf = (p: Point) => spans.findIndex((s) => p.y >= s.lo && p.y <= s.hi);
+  // One track per source in each space between two graphs.
+  const tracksIn = new Map<string, string[]>();
+  const pairOf = (A: Point, B: Point) => {
+    const i = spanOf(A);
+    const j = spanOf(B);
+    return i < 0 || j < 0 || i === j ? null : ([Math.min(i, j), Math.max(i, j)] as const);
+  };
+  const sortedSources = [...new Set(ends.map((x) => x.e.from))].sort((p, q) => {
+    const a = ends.find((x) => x.e.from === p)?.A.x ?? 0;
+    const b = ends.find((x) => x.e.from === q)?.A.x ?? 0;
+    return a - b;
+  });
+  for (const src of sortedSources) {
+    for (const { e, A, B } of ends) {
+      if (e.from !== src) continue;
+      const pair = pairOf(A, B);
+      if (pair === null) continue;
+      const k = `${pair[0]}-${pair[1]}`;
+      const list = tracksIn.get(k) ?? [];
+      if (!list.includes(src)) list.push(src);
+      tracksIn.set(k, list);
+    }
+  }
+  const trackY = (A: Point, B: Point, src: string): number => {
+    const pair = pairOf(A, B);
+    if (pair === null) return (A.y + B.y) / 2;
+    const lo = spans[pair[0]].hi;
+    const hi = spans[pair[1]].lo;
+    const list = tracksIn.get(`${pair[0]}-${pair[1]}`) ?? [src];
+    const space = Math.min(LANE_STEP + 4, (hi - lo - 2 * LANE_MARGIN) / list.length);
+    return lo + LANE_MARGIN + space * (list.indexOf(src) + 0.5);
+  };
+  // Several nodes' links into one box come in at heights of their own on its side.
+  const into = new Map<string, string[]>();
+  for (const { e } of ends) {
+    const list = into.get(e.to) ?? [];
+    if (!list.includes(e.from)) list.push(e.from);
+    into.set(e.to, list);
+  }
+  const out = new Map<string, string>();
+  for (const { e, A, B } of ends) {
+    const sy = A.y + h * 0.78;
+    const near = into.get(e.to) ?? [e.from];
+    const ty = B.y + h * (0.56 + (0.4 * (near.indexOf(e.from) + 0.5)) / near.length);
+    const sx = laneX(A.x, e.from);
+    const tx = laneX(B.x, e.from);
+    const my = trackY(A, B, e.from);
+    const pts: Point[] = [
+      { x: A.x + w, y: sy },
+      { x: sx, y: sy },
+      { x: sx, y: my },
+      { x: tx, y: my },
+      { x: tx, y: ty },
+      { x: B.x + w, y: ty },
+    ].map(flip);
+    out.set(edgeKey(e.from, e.to), `M${pts.map((p) => `${p.x},${p.y}`).join(" L")}`);
+  }
+  return out;
 }
 
 export interface FlowCanvasProps {
   data: PlanData;
   layout: FlowLayout;
+  /** An md's name, for the frame round its graph when several are shown. */
+  areaLabel?: (key: string) => string;
   palette: ReadonlyMap<string, string>;
   chain: Chain | null;
   selected: string | null;
@@ -110,12 +337,67 @@ export interface FlowCanvasProps {
   onNodeClick: (id: string, at: { x: number; y: number }) => void;
   onBackgroundClick: () => void;
   onCamera: () => void;
+  /** A node's title, for a chain's header. */
+  titleOf: (id: string) => string;
+  /** What answering a node unblocks, in the md's words; "" when the md does not say. */
+  unblocksOf: (id: string) => string;
+  /** What `Fit` frames: the chain in focus, or the start of the flow when nothing is clicked. */
+  fitTarget: { ids: readonly string[]; label: string };
+  /** What covers the canvas now (the box, a sheet, a legend), so the bar's fits frame the part left free. */
+  coveredBy: () => Insets;
   ref?: Ref<CanvasHandle>;
+}
+
+/** The header over one chain: each head and what answering it unblocks. Text only; the svg is hidden from screen readers, the box says the same. */
+function ChainHeader({
+  c,
+  k,
+  dim,
+  titleOf,
+  unblocksOf,
+}: {
+  c: FlowChain;
+  k: number;
+  dim: boolean;
+  titleOf: (id: string) => string;
+  unblocksOf: (id: string) => string;
+}): React.ReactElement {
+  // Readable when zoomed out, never larger than a line's room (HEAD_LINE).
+  const font = Math.min(HEAD_LINE / 1.3, Math.max(13, MIN_SCREEN_PX / k));
+  return (
+    <g data-chain-head={c.key} opacity={dim ? 0.35 : 1} pointerEvents="none">
+      <rect x={c.x - 6} y={c.y} width={c.w + 12} height={c.h} rx={10} fill="var(--background)" fillOpacity={0.94} stroke="var(--chain)" strokeOpacity={0.45} />
+      <foreignObject x={c.x} y={c.y + 2} width={c.w} height={c.h - 4}>
+        <div style={{ fontSize: font, lineHeight: 1.25, color: "var(--foreground)" }}>
+          {c.heads.map((id) => {
+            const u = unblocksOf(id);
+            return (
+              <p
+                key={id}
+                style={{
+                  margin: 0,
+                  overflow: "hidden",
+                  display: "-webkit-box",
+                  WebkitBoxOrient: "vertical",
+                  WebkitLineClamp: c.single ? Math.max(1, Math.floor((c.h - 4) / (font * 1.25))) : 1,
+                }}
+              >
+                {!c.single && <b>{titleOf(id)} </b>}
+                <span style={{ color: "var(--chain)", fontWeight: 600 }}>→ unblocks: </span>
+                {u || "not said in the md"}
+              </p>
+            );
+          })}
+        </div>
+      </foreignObject>
+    </g>
+  );
 }
 
 export function FlowCanvas({
   data,
   layout,
+  areaLabel,
   palette,
   chain,
   selected,
@@ -126,6 +408,10 @@ export function FlowCanvas({
   onNodeClick,
   onBackgroundClick,
   onCamera,
+  titleOf,
+  unblocksOf,
+  fitTarget,
+  coveredBy,
   ref,
 }: FlowCanvasProps): React.ReactElement {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -158,10 +444,20 @@ export function FlowCanvas({
       const t = insets.top ?? 0;
       const w = b.width - l - (insets.right ?? 0);
       const h = b.height - t - (insets.bottom ?? 0);
-      const minX = Math.min(...pts.map((p) => p.x));
-      const minY = Math.min(...pts.map((p) => p.y));
-      const maxX = Math.max(...pts.map((p) => p.x + NODE_W));
-      const maxY = Math.max(...pts.map((p) => p.y + NODE_H));
+      // Everything: the boxes, every file's frame (its name and border) and every chain header.
+      // Some nodes: their boxes, and the header over any chain they head.
+      const named = ids === null ? null : new Set(ids);
+      const heads = layout.chains
+        .filter((c) => named === null || c.heads.some((id) => named.has(id)))
+        .map((c) => ({ x0: c.x - 6, y0: c.y, x1: c.x + c.w + 6, y1: c.y + c.h }));
+      const rects =
+        ids === null
+          ? [...layout.areas.map((a) => ({ x0: a.x - 24, y0: a.y - 8, x1: a.x + a.w + 24, y1: a.y + a.h + 16 })), ...heads]
+          : heads;
+      const minX = Math.min(...pts.map((p) => p.x), ...rects.map((r) => r.x0));
+      const minY = Math.min(...pts.map((p) => p.y), ...rects.map((r) => r.y0));
+      const maxX = Math.max(...pts.map((p) => p.x + NODE_W), ...rects.map((r) => r.x1));
+      const maxY = Math.max(...pts.map((p) => p.y + NODE_H), ...rects.map((r) => r.y1));
       const fitK = Math.min(1, (w - 2 * PAD) / (maxX - minX), (h - 2 * PAD) / (maxY - minY));
       const k = Math.max(floor, fitK);
       const spanW = (maxX - minX) * k;
@@ -171,14 +467,24 @@ export function FlowCanvas({
       const centreX = l + (w - (maxX + minX) * k) / 2;
       const centreY = t + (h - (maxY + minY) * k) / 2;
       // Too big to fit: the start of the flow shows first, centred across on
-      // the top-level nodes, and the rest is a scroll away.
+      // the top-level nodes, and the rest is a scroll away. With several md
+      // files apart, on the first file's top-level nodes, never the empty
+      // space between the files.
+      const first = layout.areas.length > 1 ? layout.areas[0] : null;
+      const inFirst = (p: Point) =>
+        first === null ||
+        (p.x >= first.x && p.x <= first.x + first.w && p.y >= first.y && p.y <= first.y + first.h);
+      const boxMinX = Math.min(...pts.map((p) => p.x));
+      const boxMinY = Math.min(...pts.map((p) => p.y));
       if (layout.dir === "tb") {
-        const roots = pts.filter((p) => p.y === minY);
+        const tops = pts.filter((p) => p.y === boxMinY);
+        const roots = tops.some(inFirst) ? tops.filter(inFirst) : tops;
         const rootX = roots.reduce((s, p) => s + p.x + NODE_W / 2, 0) / roots.length;
         setView({ k, x: fitsW ? centreX : l + w / 2 - rootX * k, y: fitsH ? centreY : t + PAD - minY * k });
         return;
       }
-      const roots = pts.filter((p) => p.x === minX);
+      const lefts = pts.filter((p) => p.x === boxMinX);
+      const roots = lefts.some(inFirst) ? lefts.filter(inFirst) : lefts;
       const rootY = roots.reduce((s, p) => s + p.y + NODE_H / 2, 0) / roots.length;
       setView({ k, x: fitsW ? centreX : l + PAD - minX * k, y: fitsH ? centreY : t + h / 2 - rootY * k });
     },
@@ -290,7 +596,7 @@ export function FlowCanvas({
         const b = host.getBoundingClientRect();
         const cx = e.clientX - b.left;
         const cy = e.clientY - b.top;
-        const k = Math.min(MAX_K, Math.max(MIN_K, v.k * Math.exp(-e.deltaY * 0.01)));
+        const k = Math.min(MAX_K, Math.max(floorFor(v.k), v.k * Math.exp(-e.deltaY * 0.01)));
         setView({ k, x: cx - ((cx - v.x) * k) / v.k, y: cy - ((cy - v.y) * k) / v.k });
       } else {
         setView({ ...v, x: v.x - e.deltaX, y: v.y - e.deltaY });
@@ -305,21 +611,40 @@ export function FlowCanvas({
     if (host === null) return;
     const b = host.getBoundingClientRect();
     const v = viewRef.current;
-    const k = Math.min(MAX_K, Math.max(MIN_K, v.k * factor));
+    const k = Math.min(MAX_K, Math.max(floorFor(v.k), v.k * factor));
     const cx = b.width / 2;
     const cy = b.height / 2;
     setView({ k, x: cx - ((cx - v.x) * k) / v.k, y: cy - ((cy - v.y) * k) / v.k });
   };
 
   const lit = chain?.all ?? null;
-  const edges = data.edges.filter(
+  // Laid out by chain, a line from a read-first page or a section to a
+  // decision would cross between chains; it is not drawn, and a click on the
+  // page or section lights what it leads to instead.
+  const hub = layout.hub;
+  const structural = data.edges.filter(
     (e) =>
       (e.kind === "contains" || e.kind === "shapes") &&
       layout.pos.has(e.from) &&
-      layout.pos.has(e.to),
+      layout.pos.has(e.to) &&
+      !(hub !== null && hub.has(e.from) !== hub.has(e.to)),
   );
+  const edges = structural.filter((e) => layout.routes.has(edgeKey(e.from, e.to)));
+  // Two ends in different blocks with no hub between them: routed through the gaps instead.
+  const crossBlock = structural.filter((e) => !layout.routes.has(edgeKey(e.from, e.to)));
   const waits = data.edges.filter(
     (e) => e.kind === "blocked_by" && layout.pos.has(e.from) && layout.pos.has(e.to),
+  );
+  const touches = data.edges.filter(
+    (e) => e.kind === "touches" && layout.pos.has(e.from) && layout.pos.has(e.to),
+  );
+  /** A touch is lit when the clicked node is one of its ends. */
+  const touchFocus = chain?.focus ?? selected;
+  /** The far ends of the clicked node's touches: shown in full, outlined in the touch colour. */
+  const touchedNow = new Set(
+    touchFocus === null
+      ? []
+      : touches.flatMap((e) => (e.from === touchFocus ? [e.to] : e.to === touchFocus ? [e.from] : [])),
   );
   const changeEdges = counted.has("changes")
     ? [
@@ -378,6 +703,22 @@ export function FlowCanvas({
       : [...preview.targets]
           .filter((t) => layout.pos.has(t) && layout.pos.has(preview.from))
           .map((t) => ({ from: preview.from, to: t }));
+  // One routing per kind of line, so lines of one kind share their lanes;
+  // worked out again only when the lines or the layout change, never on a pan.
+  const lineKey = (ls: readonly { from: string; to: string }[]) => ls.map((e) => edgeKey(e.from, e.to)).join(",");
+  const routeKey = `${lineKey(waits)}|${lineKey(changeEdges)}|${lineKey(previewEdges)}|${lineKey(crossBlock)}|${lineKey(touches)}`;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the lines themselves
+  const routed = useMemo(() => {
+    const headerRects = layout.chains.map((c) => ({ x0: c.x - 6, y0: c.y, x1: c.x + c.w + 6, y1: c.y + c.h }));
+    const gapRoutes = (lines: readonly { from: string; to: string }[]) => gapPaths(lines, layout, headerRects);
+    return {
+      wait: gapRoutes(waits),
+      change: gapRoutes(changeEdges),
+      preview: gapRoutes(previewEdges),
+      cross: gapRoutes(crossBlock),
+      touch: touchPaths(touches, layout),
+    };
+  }, [layout, routeKey]);
 
   const nodeBox = (n: PlanNode) => {
     const p = layout.pos.get(n.id);
@@ -387,6 +728,7 @@ export function FlowCanvas({
     const isFocus = chain?.focus === n.id;
     const isSelected = selected === n.id;
     const isPreview = preview?.targets.has(n.id) ?? false;
+    const isTouched = touchedNow.has(n.id);
     const context = n.kind === "context";
     const group = n.kind === "group" || context;
     const named = labels === "all" || (chain === null ? group : chain.all.has(n.id));
@@ -399,12 +741,15 @@ export function FlowCanvas({
       ? "var(--preview)"
       : isFocus || (lit !== null && inChain)
         ? "var(--chain)"
-        : "var(--border)";
+        : isTouched
+          ? "var(--touch)"
+          : "var(--border)";
     return (
       <g
         key={n.id}
         transform={`translate(${p.x},${p.y})`}
-        opacity={inChain || isPreview ? 1 : 0.22}
+        opacity={inChain || isPreview || isTouched ? 1 : 0.22}
+        data-touched={isTouched ? "true" : undefined}
         className="cursor-pointer"
         data-node-id={n.id}
         onClick={(e) => {
@@ -424,7 +769,7 @@ export function FlowCanvas({
           rx={8}
           fill={context ? "var(--secondary)" : group ? "var(--muted)" : "var(--card)"}
           stroke={context && !isFocus && !(lit !== null && inChain) && !isPreview ? "var(--foreground)" : stroke}
-          strokeWidth={isFocus ? 3.5 : isPreview ? 3 : context ? 2 : inChain && lit !== null ? 2 : 1}
+          strokeWidth={isFocus ? 3.5 : isPreview || isTouched ? 3 : context ? 2 : inChain && lit !== null ? 2 : 1}
           strokeDasharray={isPreview ? "6 4" : undefined}
         />
         {isSelected && !isFocus && (
@@ -514,7 +859,7 @@ export function FlowCanvas({
         const pz = pinch.current;
         if (pz !== null && pointers.current.size >= 2) {
           const [a, b] = [...pointers.current.values()];
-          const k = Math.min(MAX_K, Math.max(MIN_K, (pz.k * Math.hypot(a.x - b.x, a.y - b.y)) / Math.max(1, pz.dist)));
+          const k = Math.min(MAX_K, Math.max(floorFor(pz.k), (pz.k * Math.hypot(a.x - b.x, a.y - b.y)) / Math.max(1, pz.dist)));
           setView({ k, x: pz.cx - ((pz.cx - pz.vx) * k) / pz.k, y: pz.cy - ((pz.cy - pz.vy) * k) / pz.k });
           return;
         }
@@ -538,7 +883,7 @@ export function FlowCanvas({
         }}
       >
         <defs>
-          {(["rest", "chain", "preview", "wait", "path"] as const).map((m) => (
+          {(["rest", "chain", "preview", "wait", "path", "touch"] as const).map((m) => (
             <marker
               key={m}
               id={`arrow-${m}`}
@@ -560,13 +905,39 @@ export function FlowCanvas({
                         ? "var(--preview)"
                         : m === "path"
                           ? "var(--foreground)"
-                          : "var(--wait)"
+                          : m === "touch"
+                            ? "var(--touch)"
+                            : "var(--wait)"
                 }
               />
             </marker>
           ))}
         </defs>
         <g transform={`translate(${view.x},${view.y}) scale(${view.k})`}>
+          {layout.areas.map((a) => (
+            <g key={`area-${a.key}`} data-area={a.key}>
+              <rect
+                x={a.x - 24}
+                y={a.y - 8}
+                width={a.w + 48}
+                height={a.h + 24}
+                rx={18}
+                fill="none"
+                stroke="var(--foreground)"
+                strokeOpacity={0.35}
+                strokeWidth={2}
+              />
+              <text
+                x={a.x}
+                y={a.y + 20}
+                fontSize={Math.min(40, Math.max(18, MIN_SCREEN_PX / view.k))}
+                fontWeight={700}
+                fill="var(--foreground)"
+              >
+                {areaLabel ? areaLabel(a.key) : a.key}
+              </text>
+            </g>
+          ))}
           {bands.map((band) => (
             <g key={band.key} data-band={band.name}>
               <rect
@@ -617,10 +988,30 @@ export function FlowCanvas({
               />
             );
           })}
+          {crossBlock.map((e) => {
+            const d = routed.cross.get(edgeKey(e.from, e.to));
+            if (d === undefined) return null;
+            const on = litEdge(e.kind, e.from, e.to);
+            const dim = chain !== null && !on;
+            return (
+              <path
+                key={`cross-${e.kind}-${e.from}-${e.to}`}
+                data-edge={edgeKey(e.from, e.to)}
+                data-lit={on ? "true" : "false"}
+                d={d}
+                fill="none"
+                stroke={on ? "var(--chain)" : "var(--muted-foreground)"}
+                strokeOpacity={dim ? 0.12 : on ? 1 : 0.45}
+                strokeWidth={on ? 2.2 : 1.2}
+                strokeLinejoin="round"
+                strokeDasharray={e.kind === "contains" ? "5 4" : undefined}
+                markerEnd={dim ? undefined : on ? "url(#arrow-chain)" : "url(#arrow-rest)"}
+              />
+            );
+          })}
           {waits.map((e) => {
-            const a = layout.pos.get(e.from);
-            const b = layout.pos.get(e.to);
-            if (!a || !b) return null;
+            const d = routed.wait.get(edgeKey(e.from, e.to));
+            if (d === undefined) return null;
             const lit = litEdge("blocked_by", e.from, e.to);
             const near = chain === null || e.from === chain.focus || e.to === chain.focus || lit;
             return (
@@ -628,8 +1019,9 @@ export function FlowCanvas({
                 key={`wait-${e.from}-${e.to}`}
                 data-wait={edgeKey(e.from, e.to)}
                 data-lit={lit ? "true" : "false"}
-                d={freePath(a, b, dir)}
+                d={d}
                 fill="none"
+                strokeLinejoin="round"
                 stroke="var(--wait)"
                 strokeOpacity={near ? 1 : 0.3}
                 strokeWidth={lit ? 3 : 2}
@@ -640,17 +1032,17 @@ export function FlowCanvas({
             );
           })}
           {changeEdges.map((e) => {
-            const a = layout.pos.get(e.from);
-            const b = layout.pos.get(e.to);
-            if (!a || !b) return null;
+            const d = routed.change.get(edgeKey(e.from, e.to));
+            if (d === undefined) return null;
             const on = litEdge("changes", e.from, e.to);
             return (
               <path
                 key={`changes-${e.from}-${e.to}`}
                 data-changes={edgeKey(e.from, e.to)}
                 data-lit={on ? "true" : "false"}
-                d={freePath(a, b, dir)}
+                d={d}
                 fill="none"
+                strokeLinejoin="round"
                 stroke={on ? "var(--chain)" : "var(--muted-foreground)"}
                 strokeOpacity={on ? 1 : chain === null ? 0.4 : 0.1}
                 strokeWidth={on ? 2.2 : 1.2}
@@ -659,15 +1051,46 @@ export function FlowCanvas({
               />
             );
           })}
+          {touches.map((e) => {
+            if (!routed.touch.has(edgeKey(e.from, e.to))) return null;
+            const near = touchFocus !== null && (e.from === touchFocus || e.to === touchFocus);
+            const quiet = touchFocus !== null && !near;
+            return (
+              <path
+                key={`touch-${e.from}-${e.to}`}
+                data-touch={edgeKey(e.from, e.to)}
+                data-lit={near ? "true" : "false"}
+                d={routed.touch.get(edgeKey(e.from, e.to))}
+                fill="none"
+                stroke="var(--touch)"
+                strokeOpacity={near ? 1 : quiet ? 0.08 : 0.45}
+                strokeWidth={near ? 3 : 1.4}
+                strokeLinejoin="round"
+                markerEnd={quiet ? undefined : "url(#arrow-touch)"}
+              />
+            );
+          })}
+          {/* Over the lines, so a line passing under a header never hides its words. */}
+          {layout.chains.map((c) => (
+            <ChainHeader
+              key={`head-${c.key}`}
+              c={c}
+              k={view.k}
+              dim={lit !== null && !c.heads.some((h) => lit.has(h))}
+              titleOf={titleOf}
+              unblocksOf={unblocksOf}
+            />
+          ))}
           {previewEdges.map((e) => {
-            const a = layout.pos.get(e.from);
-            const b = layout.pos.get(e.to);
-            if (!a || !b) return null;
+            const d = routed.preview.get(edgeKey(e.from, e.to));
+            if (d === undefined) return null;
             return (
               <path
                 key={`preview-${e.to}`}
-                d={freePath(a, b, dir)}
+                data-preview={edgeKey(e.from, e.to)}
+                d={d}
                 fill="none"
+                strokeLinejoin="round"
                 stroke="var(--preview)"
                 strokeWidth={2.4}
                 strokeDasharray="7 5"
@@ -704,9 +1127,20 @@ export function FlowCanvas({
         <button
           type="button"
           className="h-10 rounded-xl px-3 text-sm hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
-          onClick={() => fitTo(null)}
+          data-testid="fit-chain"
+          // Names stay readable: a chain too long for the screen starts at its head, the rest a pan away.
+          onClick={() => fitTo(fitTarget.ids, READ_K, coveredBy())}
         >
-          Fit
+          Fit {fitTarget.label}
+        </button>
+        <button
+          type="button"
+          className="h-10 rounded-xl px-3 text-sm hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+          data-testid="fit-whole"
+          // Everything shows, however small: no floor.
+          onClick={() => fitTo(null, 0, coveredBy())}
+        >
+          Whole file
         </button>
       </div>
     </div>

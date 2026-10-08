@@ -41,8 +41,45 @@ export interface PlanComment {
   text: string;
 }
 
-export interface PlanNode {
+/** A `**Touches plan:**` link: the node in another md this one meets. */
+export interface TouchLink {
+  file: string;
+  /** The anchor in that file. */
   id: string;
+  label: string;
+  /** The served md it lands in; null when that file is not served. */
+  src: string | null;
+  title: string | null;
+}
+
+/** A node in another md whose Touches plan line names this one. */
+export interface TouchedBy {
+  file: string;
+  id: string;
+  src: string;
+  label: string;
+  title: string;
+}
+
+/** One md the server serves, as its own graph. */
+export interface SourceInfo {
+  key: string;
+  label: string;
+  file: string;
+  hash: string;
+}
+
+export interface PlanNode {
+  /** The id on screen: the md's own anchor, or `src:anchor` when every md is shown. */
+  id: string;
+  /** The md this node lives in; its writes go there. */
+  src: string;
+  /** Its anchor inside that md. */
+  local: string;
+  /** That md's file name. */
+  file: string;
+  touches: TouchLink[];
+  touchedBy: TouchedBy[];
   /** "context": a read-first page (the whole picture, the 4/4, the look-ups), never a choice. */
   kind: "context" | "group" | "decision";
   ident: string | null;
@@ -73,6 +110,8 @@ export interface PlanNode {
   answerSoFar: string[];
   /** "Missing to decide:" and its sub-bullets, as Markdown lines. */
   missing: string[];
+  /** "Unblocks:" and its sub-bullets: what answering it lets start, in the md's words. */
+  unblocks: string[];
   /** A read-first page's numbered items. */
   items: ContextItem[];
   short: string | null;
@@ -83,8 +122,12 @@ export interface PlanNode {
   body: string[];
 }
 
-/** `blocked_by` is a wait (DL-469): drawn in its own style, never part of the chain or a column. */
-export type EdgeKind = "contains" | "shapes" | "changes" | "mentions" | "blocked_by";
+/**
+ * `blocked_by` is a wait (DL-469): drawn in its own style, never part of the
+ * chain or a column. `touches` joins two md files, and exists only when both
+ * are shown: its own style too, never a column or part of the chain.
+ */
+export type EdgeKind = "contains" | "shapes" | "changes" | "mentions" | "blocked_by" | "touches";
 
 export interface PlanEdge {
   from: string;
@@ -102,8 +145,15 @@ export interface PlanData {
     problems: string[];
   };
   hash: string;
+  /** Each served md's hash: a write names the file it goes to and that file's hash. */
+  hashes: Record<string, string>;
   md: string;
+  /** The md shown, or "both". */
+  view: string;
+  sources: SourceInfo[];
 }
+
+export const BOTH = "both";
 
 export class WriteError extends Error {
   readonly status: number;
@@ -115,18 +165,35 @@ export class WriteError extends Error {
   }
 }
 
-export async function fetchGraph(): Promise<PlanData> {
-  const res = await fetch("/api/graph", { cache: "no-store" });
+export class ViewMissing extends Error {}
+
+/** `view`: a served md's key, "both", or null for the server's first md. */
+export async function fetchGraph(view: string | null): Promise<PlanData> {
+  const url = view === null ? "/api/graph" : `/api/graph?view=${encodeURIComponent(view)}`;
+  const res = await fetch(url, { cache: "no-store" });
+  if (res.status === 404 && view !== null) throw new ViewMissing(`The server serves no md called “${view}”.`);
   if (!res.ok) throw new Error(`The server answered ${res.status} for /api/graph.`);
   const data = (await res.json()) as PlanData;
+  // A server started before several md files existed sends one file and none
+  // of these fields: the page then draws that one file.
+  const only = data.md?.split("/").pop() ?? "";
+  data.view ??= "";
+  data.hashes ??= { [data.view]: data.hash };
+  data.sources ??= [{ key: data.view, label: only, file: only, hash: data.hash }];
   // A server started before these fields existed sends none; the box then shows
   // the full text alone instead of failing to draw.
   for (const n of data.nodes) {
+    n.src ??= data.view;
+    n.local ??= n.id;
+    n.file ??= only;
+    n.touches ??= [];
+    n.touchedBy ??= [];
     n.inShort ??= [];
     n.words ??= [];
     n.why ??= null;
     n.answerSoFar ??= [];
     n.missing ??= [];
+    n.unblocks ??= [];
     n.items ??= [];
     n.optionsLeftOut ??= [];
     if (n.recShown === undefined) {
@@ -146,10 +213,12 @@ export async function fetchGraph(): Promise<PlanData> {
   return data;
 }
 
-export async function fetchHash(): Promise<string> {
+/** Every served md's hash, keyed as the graph's `hashes`. */
+export async function fetchHashes(): Promise<Record<string, string>> {
   const res = await fetch("/api/hash", { cache: "no-store" });
   if (!res.ok) throw new Error(`The server answered ${res.status} for /api/hash.`);
-  return ((await res.json()) as { hash: string }).hash;
+  const body = (await res.json()) as { hash: string; hashes?: Record<string, string> };
+  return body.hashes ?? { "": body.hash };
 }
 
 /** The phone link (the LAN URL with its token), given only to the page on the Mac when the server runs with --lan. */
@@ -162,7 +231,30 @@ export async function fetchPhoneLink(): Promise<string | null> {
 
 export type WritePath = "/api/comment" | "/api/choose" | "/api/thought" | "/api/use" | "/api/build";
 
-/** POSTs one write; resolves to the file's new hash, or throws a WriteError. */
+/**
+ * Saves a picture beside the md named by `src`. Resolves to its path from
+ * that md's folder, for a Markdown image link; throws a WriteError with the
+ * server's reason (not a picture, over the size limit) otherwise.
+ */
+export async function postPicture(src: string, pic: { name: string; type: string; data: string }): Promise<string> {
+  let res: Response;
+  try {
+    res = await fetch("/api/picture", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ src: src || undefined, ...pic }),
+    });
+  } catch (err) {
+    throw new WriteError(0, `The server did not answer: ${String(err)}`, []);
+  }
+  const payload = (await res.json().catch(() => ({}))) as { path?: string; error?: string };
+  if (!res.ok || typeof payload.path !== "string") {
+    throw new WriteError(res.status, payload.error ?? `The server answered ${res.status}.`, []);
+  }
+  return payload.path;
+}
+
+/** POSTs one write; `body.src` names the md it goes to. Resolves to that file's new hash, or throws a WriteError. */
 export async function postWrite(
   path: WritePath,
   body: Record<string, string | undefined>,

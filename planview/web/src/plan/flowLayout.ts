@@ -17,6 +17,8 @@
  * 4. Height inside a column = as close as possible to the mean of each item's
  *    neighbours, never overlapping (isotonic regression, pool adjacent
  *    violators), so edges run as straight as the order allows.
+ * `flowLayoutChains` runs this once per separate chain and once for the
+ * read-first pages and sections, and places the blocks apart.
  */
 
 import type { PlanIndex } from "./chain";
@@ -60,7 +62,44 @@ export interface FlowLayout {
   /** True when the sections are drawn in the file's order. */
   readonly sectionsInFileOrder: boolean;
   readonly waypoints: number;
+  /** One frame per md when several are shown, each laid out on its own. */
+  readonly areas: readonly FlowArea[];
+  /** Each separate chain's header: where it is drawn, and the heads it names. Empty unless laid out by chain. */
+  readonly chains: readonly FlowChain[];
+  /** The read-first pages and sections, laid out apart from the chains; null unless laid out by chain. */
+  readonly hub: ReadonlySet<string> | null;
 }
+
+/** One chain's header: the room above its block (above its box, for a lone decision). */
+export interface FlowChain {
+  readonly key: string;
+  readonly heads: readonly string[];
+  /** A chain of one decision. */
+  readonly single: boolean;
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
+
+/** One line of a chain's header, in layout px: room for its text at the largest size it is drawn. */
+export const HEAD_LINE = 26;
+/** Empty space between two unrelated chains, across the flow. */
+export const CHAIN_GAP = 96;
+
+/** One md's own part of the drawing: its graph is laid out alone, then placed beside the others. */
+export interface FlowArea {
+  readonly key: string;
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
+
+/** Room between two md files' graphs, across the flow. */
+export const AREA_GAP = 160;
+/** Room above each md's graph for its name. */
+export const AREA_HEAD = 44;
 
 export class FlowCycleError extends Error {}
 
@@ -360,6 +399,239 @@ export function flowLayout(
       return s.every((v, i) => i === 0 || s[i - 1] <= v);
     }),
     waypoints: items.size - ids.length,
+    areas: [],
+    chains: [],
+    hub: null,
+  };
+}
+
+/** The chains to lay apart: each one's members and heads, and the hub nodes. */
+export interface ChainInput {
+  readonly chains: readonly { readonly key: string; readonly members: readonly string[]; readonly heads: readonly string[] }[];
+  readonly hub: ReadonlySet<string>;
+}
+
+/**
+ * The flow with every separate chain in a block of its own (DL-468 item 2,
+ * with real space between unrelated chains). The read-first pages and the
+ * sections come first, at the start of the flow; each chain's block follows,
+ * every block starting at the same level, so the gaps between levels line up
+ * across the whole file and a line can run along them without crossing a box.
+ * Blocks are stacked across the flow with CHAIN_GAP between them, each under
+ * a header naming its heads. Lone decisions sit last, in a grid, each under
+ * its own header.
+ */
+export function flowLayoutChains(
+  index: PlanIndex,
+  visible: ReadonlySet<string>,
+  chainInput: ChainInput,
+  isSection: (id: string) => boolean = () => false,
+  groupRank: ((id: string) => number | null) | null = null,
+  dir: FlowDir = "lr",
+): FlowLayout {
+  const step = dir === "lr" ? COL_W : ROW_H;
+  const boxAlong = dir === "lr" ? NODE_W : NODE_H;
+  const boxAcross = dir === "lr" ? NODE_H : NODE_W;
+  const at = (along: number, across: number): Point =>
+    dir === "lr" ? { x: along, y: across } : { x: across, y: along };
+  const alongOf = (p: Point) => (dir === "lr" ? p.x : p.y);
+  const acrossOf = (p: Point) => (dir === "lr" ? p.y : p.x);
+
+  const pos = new Map<string, Point>();
+  const routes = new Map<string, (readonly [Point, Point])[]>();
+  const columns: string[][] = [];
+  const heads: FlowChain[] = [];
+  let crossings = 0;
+  let crossingsFree = 0;
+  let crossingsKept = 0;
+  let waypoints = 0;
+  let inOrder = true;
+  let alongMax = 0;
+  let acrossMax = 0;
+
+  /** Copies one block's layout in, moved by (along, across). */
+  const place = (l: FlowLayout, along: number, across: number) => {
+    const move = (p: Point) => at(alongOf(p) + along, acrossOf(p) + across);
+    for (const [id, p] of l.pos) pos.set(id, move(p));
+    for (const [k, way] of l.routes) routes.set(k, way.map(([a, b]) => [move(a), move(b)] as const));
+    for (const col of l.columns) columns.push([...col]);
+    crossings += l.crossings;
+    crossingsFree += l.crossingsFree;
+    crossingsKept += l.crossingsKept;
+    waypoints += l.waypoints;
+    inOrder &&= l.sectionsInFileOrder;
+    const span = l.dir === "lr" ? { along: l.width, across: l.height } : { along: l.height, across: l.width };
+    alongMax = Math.max(alongMax, along + span.along);
+    acrossMax = Math.max(acrossMax, across + span.across);
+    return span;
+  };
+
+  // The hub: read-first pages and sections, at the start of the flow.
+  const hubIds = new Set([...visible].filter((id) => chainInput.hub.has(id)));
+  let startLevel = 0;
+  if (hubIds.size > 0) {
+    const l = flowLayout(index, hubIds, isSection, groupRank, dir);
+    place(l, 0, 0);
+    startLevel = Math.round((((l.dir === "lr" ? l.width : l.height) - boxAlong) / step)) + 1;
+  }
+
+  const blocks = chainInput.chains
+    .map((c) => ({ ...c, members: c.members.filter((m) => visible.has(m)), heads: c.heads.filter((h) => visible.has(h)) }))
+    .filter((c) => c.members.length > 0);
+  const many = blocks.filter((c) => c.members.length > 1);
+  const lone = blocks.filter((c) => c.members.length === 1);
+
+  // Chains of two or more: one block each, stacked across the flow.
+  let across = 0;
+  let deepest = 1;
+  // In portrait a header takes one level's row before the blocks, the same for every block, so the rows still line up.
+  const headRow = dir === "tb" ? 1 : 0;
+  const blockAlong = (startLevel + headRow) * step;
+  for (const c of many) {
+    const l = flowLayout(index, new Set(c.members), isSection, groupRank, dir);
+    const shown = c.heads.length > 0 ? c.heads : c.members.slice(0, 1);
+    const headH = shown.length * HEAD_LINE + 10;
+    if (dir === "lr") {
+      const span = place(l, blockAlong, across + headH);
+      heads.push({ key: c.key, heads: shown, single: false, x: blockAlong, y: across, w: Math.max(span.along, NODE_W), h: headH - 6 });
+      across += headH + span.across + CHAIN_GAP;
+      deepest = Math.max(deepest, Math.round((span.along - boxAlong) / step) + 1);
+    } else {
+      const span = place(l, blockAlong, across);
+      const w = Math.max(span.across, NODE_W);
+      heads.push({ key: c.key, heads: shown, single: false, x: across, y: blockAlong - step + 4, w, h: step - 8 });
+      across += w + CHAIN_GAP;
+      deepest = Math.max(deepest, Math.round((span.along - boxAlong) / step) + 1);
+    }
+  }
+
+  // Lone decisions: a grid, each box under its own header, the boxes on the level grid.
+  if (lone.length > 0) {
+    if (dir === "lr") {
+      const perRow = Math.max(3, deepest);
+      const headH = 2 * HEAD_LINE + 6;
+      const cell = headH + boxAcross + CHAIN_GAP / 2;
+      lone.forEach((c, i) => {
+        const along = (startLevel + (i % perRow)) * step;
+        const top = across + Math.floor(i / perRow) * cell;
+        pos.set(c.members[0], at(along, top + headH));
+        heads.push({ key: c.key, heads: c.members, single: true, x: along, y: top, w: NODE_W, h: headH - 6 });
+        alongMax = Math.max(alongMax, along + boxAlong);
+        acrossMax = Math.max(acrossMax, top + headH + boxAcross);
+        columns.push([c.members[0]]);
+      });
+    } else {
+      // Two rows each: the header in the first, the box in the second.
+      const perRow = 3;
+      const left = across;
+      lone.forEach((c, i) => {
+        const x = left + (i % perRow) * (NODE_W + CHAIN_GAP / 2);
+        const row = startLevel + 2 * Math.floor(i / perRow);
+        pos.set(c.members[0], at((row + 1) * step, x));
+        heads.push({ key: c.key, heads: c.members, single: true, x, y: row * step + 4, w: NODE_W, h: step - 8 });
+        alongMax = Math.max(alongMax, (row + 1) * step + boxAlong);
+        acrossMax = Math.max(acrossMax, x + NODE_W);
+        columns.push([c.members[0]]);
+      });
+    }
+  }
+
+  return {
+    pos,
+    columns,
+    routes,
+    width: dir === "lr" ? alongMax : acrossMax,
+    height: dir === "lr" ? acrossMax : alongMax,
+    dir,
+    crossings,
+    crossingsFree,
+    crossingsKept,
+    sectionsInFileOrder: inOrder,
+    waypoints,
+    areas: [],
+    chains: heads,
+    hub: hubIds,
+  };
+}
+
+/**
+ * Several md files at once: each file's graph is laid out by `flowLayout` on
+ * its own, so no file's order or columns bend to fit another's, and the
+ * graphs are then stacked across the flow (one under the other in landscape,
+ * side by side in portrait) with a gap between. Up and down still run along
+ * the flow in every one. Nothing but the `touches` links, drawn on top, joins
+ * them.
+ */
+export function flowLayoutParts(
+  index: PlanIndex,
+  visible: ReadonlySet<string>,
+  partOf: (id: string) => string,
+  parts: readonly string[],
+  isSection: (id: string) => boolean = () => false,
+  groupRank: ((id: string) => number | null) | null = null,
+  dir: FlowDir = "lr",
+  chainInput: ChainInput | null = null,
+  gap: number = AREA_GAP,
+): FlowLayout {
+  const pieces = parts
+    .map((key) => ({ key, ids: new Set([...visible].filter((id) => partOf(id) === key)) }))
+    .filter((p) => p.ids.size > 0);
+  const pos = new Map<string, Point>();
+  const routes = new Map<string, (readonly [Point, Point])[]>();
+  const columns: string[][] = [];
+  const areas: FlowArea[] = [];
+  let offset = 0;
+  let along = 0;
+  let crossings = 0;
+  let crossingsFree = 0;
+  let crossingsKept = 0;
+  let waypoints = 0;
+  let inOrder = true;
+  const chains: FlowChain[] = [];
+  const hub = chainInput === null ? null : new Set<string>();
+  for (const piece of pieces) {
+    const l =
+      chainInput === null
+        ? flowLayout(index, piece.ids, isSection, groupRank, dir)
+        : flowLayoutChains(index, piece.ids, chainInput, isSection, groupRank, dir);
+    // Across the flow: y in landscape, x in portrait. The name sits in the head room.
+    const shift = (p: Point): Point =>
+      dir === "lr" ? { x: p.x, y: p.y + offset + AREA_HEAD } : { x: p.x + offset, y: p.y + AREA_HEAD };
+    for (const [id, p] of l.pos) pos.set(id, shift(p));
+    for (const [k, way] of l.routes) routes.set(k, way.map(([a, b]) => [shift(a), shift(b)] as const));
+    // Each file's columns stay its own entries: a section band never joins two files.
+    for (const col of l.columns) columns.push([...col]);
+    for (const c of l.chains) {
+      const p = shift({ x: c.x, y: c.y });
+      chains.push({ ...c, x: p.x, y: p.y });
+    }
+    for (const id of l.hub ?? []) hub?.add(id);
+    const at = shift({ x: 0, y: 0 });
+    areas.push({ key: piece.key, x: at.x, y: at.y - AREA_HEAD, w: l.width, h: l.height + AREA_HEAD });
+    offset += (dir === "lr" ? l.height + AREA_HEAD : l.width) + gap;
+    along = Math.max(along, dir === "lr" ? l.width : l.height);
+    crossings += l.crossings;
+    crossingsFree += l.crossingsFree;
+    crossingsKept += l.crossingsKept;
+    waypoints += l.waypoints;
+    inOrder &&= l.sectionsInFileOrder;
+  }
+  const across = Math.max(0, offset - gap);
+  return {
+    pos,
+    columns,
+    routes,
+    width: dir === "lr" ? along : across,
+    height: dir === "lr" ? across : along + AREA_HEAD,
+    dir,
+    crossings,
+    crossingsFree,
+    crossingsKept,
+    sectionsInFileOrder: inOrder,
+    waypoints,
+    areas,
+    chains,
+    hub,
   };
 }
 

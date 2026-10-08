@@ -17,8 +17,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import type { ContextItem, PlanNode, WordUsed } from "./api";
 import { IntoHylla } from "./IntoHylla";
-import { Inline, Markdown } from "./Markdown";
+import { Inline, type Known, Markdown } from "./Markdown";
 import { OptionCard } from "./OptionCard";
+import { type HeldPicture, holdPicture, PictureAttach, pastedFile } from "./PictureAttach";
 
 export type BoxMode = "beside" | "sheet" | "panel";
 
@@ -32,8 +33,10 @@ export interface NodeBoxProps {
   preview: string | null;
   pinned: boolean;
   busy: boolean;
-  known: ReadonlySet<string>;
+  known: Known;
   titleOf: (id: string) => string;
+  /** Other md files' names by their key, to say where a touch lands. */
+  sourceLabel: (src: string | null) => string;
   onGo: (id: string) => void;
   onPreview: (label: string | null) => void;
   onChoose: (label: string) => void;
@@ -46,6 +49,57 @@ export interface NodeBoxProps {
   waits: { on: string[]; by: string[] } | null;
   /** "This should be in Hylla" for this item. */
   onBuild: (note: string) => Promise<boolean>;
+  /** Moving up or down from this node (DL-468 item 4): the same as the arrow keys, for a phone or a pointer. */
+  nav: {
+    /** The arrow that goes up and the one that goes down, as the flow runs (DL-470 item 3). */
+    keys: readonly [string, string];
+    /** Immediate neighbours each way. */
+    up: number;
+    down: number;
+    onUp: () => void;
+    onDown: () => void;
+  };
+  /** The decisions this one shapes, immediately: answering it unblocks them. */
+  shapes: readonly string[];
+  /** Saves a held picture beside the md; resolves to its path, or null when refused (the page says why). */
+  onPicture: (pic: HeldPicture) => Promise<string | null>;
+  /** A picture refused before it was sent: the page says why. */
+  onRefuse: (why: string) => void;
+}
+
+/**
+ * Moving one step: the same as the arrow keys. The buttons count only the
+ * NEXT boxes each way; the line above them counts the whole chain, and says so.
+ * Each name starts with the words on the button, so speaking them works.
+ */
+function NavButtons({ nav, about }: { nav: NodeBoxProps["nav"]; about: string }): React.ReactElement {
+  const [upKey, downKey] = nav.keys;
+  const upWords = `Up: ${nav.up} next`;
+  const downWords = `Down: ${nav.down} next`;
+  return (
+    <div role="group" aria-label={`Move one step from ${about}`} className="flex flex-wrap gap-1" data-testid="box-nav">
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={nav.up === 0}
+        onClick={nav.onUp}
+        aria-label={`${upWords}, from ${about}`}
+        aria-keyshortcuts={upKey === "←" ? "ArrowLeft" : "ArrowUp"}
+      >
+        <span aria-hidden="true">{upKey}</span> {upWords}
+      </Button>
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={nav.down === 0}
+        onClick={nav.onDown}
+        aria-label={`${downWords}, from ${about}`}
+        aria-keyshortcuts={downKey === "→" ? "ArrowRight" : "ArrowDown"}
+      >
+        {downWords} <span aria-hidden="true">{downKey}</span>
+      </Button>
+    </div>
+  );
 }
 
 function WaitList({
@@ -82,8 +136,46 @@ function WaitList({
   );
 }
 
+/** Nodes in another md this one meets: a button each, in the touch colour, when the page can show that md. */
+function TouchList({
+  label,
+  items,
+  known,
+  onGo,
+}: {
+  label: string;
+  items: readonly { key: string; name: string; title: string | null }[];
+  known: Known;
+  onGo: (id: string) => void;
+}): React.ReactElement {
+  return (
+    <div role="group" aria-label={label} className="mt-1 flex flex-wrap items-baseline gap-1">
+      <span aria-hidden="true" className="font-medium">
+        {label}:
+      </span>
+      {items.map((t) =>
+        known.has(t.key) ? (
+          <button
+            key={t.key}
+            type="button"
+            title={t.title ?? t.key}
+            onClick={() => onGo(t.key)}
+            className="rounded-lg border-2 border-touch px-1.5 py-0.5 text-left leading-snug hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            {t.name}
+          </button>
+        ) : (
+          <span key={t.key} title={t.key} className="px-1 font-medium">
+            {t.name}
+          </span>
+        ),
+      )}
+    </div>
+  );
+}
+
 /** The small glossary: each insider word, in one plain line. */
-function Words({ words, onGo, known }: { words: readonly WordUsed[]; onGo?: (id: string) => void; known: ReadonlySet<string> }) {
+function Words({ words, onGo, known }: { words: readonly WordUsed[]; onGo?: (id: string) => void; known: Known }) {
   return (
     <dl className="mt-1 flex flex-col gap-1 text-sm leading-snug">
       {words.map((w) => (
@@ -98,7 +190,7 @@ function Words({ words, onGo, known }: { words: readonly WordUsed[]; onGo?: (id:
   );
 }
 
-function Item({ item, onGo, known }: { item: ContextItem; onGo?: (id: string) => void; known: ReadonlySet<string> }) {
+function Item({ item, onGo, known }: { item: ContextItem; onGo?: (id: string) => void; known: Known }) {
   return (
     <details className="rounded-xl border p-2">
       <summary className="cursor-pointer rounded leading-snug font-medium focus-visible:outline-2 focus-visible:outline-ring">
@@ -140,6 +232,7 @@ export function NodeBox(props: NodeBoxProps): React.ReactElement {
   const headingId = useId();
   const commentId = useId();
   const [draft, setDraft] = useState("");
+  const [picture, setPicture] = useState<HeldPicture | null>(null);
   const context = node.kind === "context";
   const about = node.ident ?? node.title;
   const groups = [...new Set(node.items.map((i) => i.group ?? ""))];
@@ -170,7 +263,7 @@ export function NodeBox(props: NodeBoxProps): React.ReactElement {
             {node.title}
           </h2>
           <p className="mt-1 text-muted-foreground" data-testid="box-counts">
-            {up} up · {down} down
+            Whole chain: {up} up · {down} down
           </p>
           {!pinned && (
             <p className="text-muted-foreground">Click the node again to pin it.</p>
@@ -196,6 +289,7 @@ export function NodeBox(props: NodeBoxProps): React.ReactElement {
           )}
           <IntoHylla about={about} busy={busy} onWrite={props.onBuild} />
         </div>
+        <NavButtons nav={props.nav} about={about} />
       </div>
 
       {node.inShort.length > 0 ? (
@@ -220,6 +314,35 @@ export function NodeBox(props: NodeBoxProps): React.ReactElement {
             </p>
           </div>
         )
+      )}
+
+      {!context && (node.kind === "decision" || node.unblocks.length > 0 || node.needsYou) && (
+        <div data-testid="box-unblocks" className="rounded-xl border-2 border-chain/50 p-2">
+          <h3 className={SECTION_HEAD}>Answering this unblocks</h3>
+          {node.unblocks.length > 0 && <Markdown lines={node.unblocks} onGo={onGo} known={known} />}
+          {props.shapes.length > 0 ? (
+            <div className="mt-1">
+              <p className="text-sm text-muted-foreground">
+                {props.shapes.length === 1 ? "The box it shapes:" : `The ${props.shapes.length} boxes it shapes:`}
+              </p>
+              <ul className="flex flex-col gap-0.5">
+                {props.shapes.map((id) => (
+                  <li key={id}>
+                    <button
+                      type="button"
+                      onClick={() => onGo(id)}
+                      className="rounded text-left leading-snug font-medium text-chain underline underline-offset-2 hover:no-underline focus-visible:outline-2 focus-visible:outline-ring"
+                    >
+                      {titleOf(id)}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : (
+            node.unblocks.length === 0 && <p className="text-muted-foreground">No other box here waits on this answer.</p>
+          )}
+        </div>
       )}
 
       {node.words.length > 0 && (
@@ -359,6 +482,29 @@ export function NodeBox(props: NodeBoxProps): React.ReactElement {
         </div>
       )}
 
+      {(node.touches.length > 0 || node.touchedBy.length > 0) && (
+        <div data-testid="box-touches">
+          <h3 className={SECTION_HEAD}>Where it touches another file</h3>
+          {node.touches.length > 0 && (
+            <TouchList
+              label={`Same question in ${props.sourceLabel(node.touches[0].src) || node.touches[0].file}`}
+              items={node.touches.map((t) => ({ key: `${t.file}#${t.id}`, name: t.label, title: t.title }))}
+              known={known}
+              onGo={onGo}
+            />
+          )}
+          {node.touchedBy.length > 0 && (
+            <TouchList
+              label={`Asked again in ${props.sourceLabel(node.touchedBy[0].src) || node.touchedBy[0].file}`}
+              items={node.touchedBy.map((t) => ({ key: `${t.file}#${t.id}`, name: t.label, title: t.title }))}
+              known={known}
+              onGo={onGo}
+            />
+          )}
+          <p className="mt-1 text-sm text-muted-foreground">Answer once, and say which place counts.</p>
+        </div>
+      )}
+
       {mode !== "panel" && node.body.length > 0 && (
         <details data-testid="box-full-text">
           <summary className={cn(SECTION_HEAD, "cursor-pointer rounded focus-visible:outline-2 focus-visible:outline-ring")}>
@@ -375,12 +521,11 @@ export function NodeBox(props: NodeBoxProps): React.ReactElement {
           <h3 className={SECTION_HEAD}>Comments ({node.comments.length})</h3>
           <ul className="flex flex-col gap-1">
             {node.comments.map((c, i) => (
-              <li key={i} className="border-l-4 border-chain/60 pl-2 leading-relaxed whitespace-pre-wrap">
+              <li key={i} className="border-l-4 border-chain/60 pl-2 leading-relaxed">
                 <span className="text-xs text-muted-foreground">
                   {c.author}, {c.time}
                 </span>
-                <br />
-                {c.text}
+                <Markdown lines={c.text.split("\n")} onGo={onGo} known={known} />
               </li>
             ))}
           </ul>
@@ -391,9 +536,18 @@ export function NodeBox(props: NodeBoxProps): React.ReactElement {
         className="flex flex-col gap-2"
         onSubmit={(e) => {
           e.preventDefault();
-          void props.onComment(draft).then((ok) => {
-            if (ok) setDraft("");
-          });
+          void (async () => {
+            let text = draft.trim();
+            if (picture) {
+              const path = await props.onPicture(picture);
+              if (path === null) return;
+              text = `${text}${text ? "\n" : ""}![Screenshot](${path})`;
+            }
+            if (await props.onComment(text)) {
+              setDraft("");
+              setPicture(null);
+            }
+          })();
         }}
       >
         <label htmlFor={commentId} className={SECTION_HEAD}>
@@ -403,12 +557,28 @@ export function NodeBox(props: NodeBoxProps): React.ReactElement {
           id={commentId}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder="Written under this node in PLANNING.md"
+          onPaste={(e) => {
+            const f = pastedFile(e);
+            if (!f) return;
+            e.preventDefault();
+            holdPicture(f).then(setPicture, (err: unknown) => props.onRefuse(err instanceof Error ? err.message : String(err)));
+          }}
+          placeholder={`Written under this node in ${node.file || "the md"}. Paste a screenshot here too.`}
           className="border-muted-foreground/50"
         />
-        <Button type="submit" size="sm" className="self-start" disabled={busy || draft.trim() === ""}>
-          Add comment
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="submit" size="sm" disabled={busy || (draft.trim() === "" && picture === null)}>
+            Add comment
+          </Button>
+          <PictureAttach
+            held={picture}
+            busy={busy}
+            onHold={setPicture}
+            onRefuse={props.onRefuse}
+            onDrop={() => setPicture(null)}
+            where="the comment"
+          />
+        </div>
       </form>
     </section>
   );

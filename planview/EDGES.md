@@ -25,6 +25,7 @@ Check it: `python3 -B edges.py <path to PLANNING.md>`. It prints counts, then `R
   - naming it: `*Means (a, YOUR ANSWER):*`, `*Costs (c, Rec):*`, `*Costs (rec):*`.
   - A shortened label (`*Costs (size on open):*`) goes with the option the run's `*Means (…):*` named.
 - A read-first page's numbered items carry their own lines; the box lists them.
+- `- **Unblocks:**` (sub-bullets allowed): what answering the decision lets start, in plain words. Written on every chain head and every lone decision. The server sends it as `unblocks`; the chain's header and the box's "Answering this unblocks" show it. Never an edge: write work in words, not `#` links.
 
 ## Edge kinds
 
@@ -87,6 +88,18 @@ One optional line under a node:
 
 - Every other `[text](#id)` link inside a node's block, to another tree node, not on a Shapes or changes line.
 - Counted once per pair. The server may draw them faint, or not at all.
+
+### 6. Touches plan (written; crosses files)
+
+```
+- **Touches plan:** [Q1](PLANNING.md#q1), [Q2](PLANNING.md#q2)
+```
+
+- The only edge between two md files. `[text](FILE.md#id)`: FILE sits beside this md.
+- Meaning: this node asks the same question as that node in the other file. Answer once.
+- `edges.py` reads FILE and refuses a link to an anchor it does not hold, or to a file that is not there.
+- Never a column, never part of the chain. The view draws it only in "Both", in teal.
+- A file with no `four-four` hangs its sections straight off its `whole-picture`. `how-to-use` is a look-up, like `map`.
 
 ## Counts (measured on the edited file)
 

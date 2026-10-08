@@ -13,6 +13,21 @@ python3 -B planview/server.py --md /path/to/PLANNING.md --port 8765
 Open http://127.0.0.1:8765. The server listens on 127.0.0.1 only.
 To try writes safely, point `--md` at a copy. `--dist <dir>` serves another build (for testing a build beside a live server).
 
+**Two md files, two graphs:** give `--md` once per file. `Label=PATH` names it on the page; a bare path is named after its file.
+
+```
+python3 -B planview/server.py --md Plan=/path/to/PLANNING.md "--md=Board questions=/path/to/BOARD-QUESTIONS.md" --port 8765
+```
+
+- The header switch shows one file, or **Both**.
+- In Both, each file is laid out on its own, in its own frame. The only lines between frames are **teal**: a `**Touches plan:** [B4](PLANNING.md#b4)` line in one file, pointing at a node in the other.
+  - A teal line never crosses a box. It runs in the gaps between levels and between the files, in a lane of its own. Lines from one node share their lanes (one bundle that branches); lines from two nodes never lie on top of each other.
+- `Fit chain` frames the clicked chain; with nothing clicked it is `Fit start` (the read-first pages and sections of the first file). Names stay readable (zoom 0.55 at least); a chain too long for that starts at its head, the rest a pan away.
+- `Whole file` shows everything: every file's frame, whole, however small that makes it.
+- Click a node: its teal lines light, and the nodes at their far end are outlined in teal. Its box lists them under "Where it touches another file". From one file alone, such a link switches to Both and goes there.
+- Every write (comment, choice, thought, use log, "This should be in Hylla") goes into the md the node belongs to. A thought with nothing selected goes into the file shown, or the first file in Both; the bar says which.
+- `edges.py` checks each Touches plan link against the file beside it. Tests: `python3 -B planview/test_server.py --fresh <new scratch folder>` copies both live files there and tests the copies.
+
 **From your phone, on the same Wi-Fi:** add `--lan`.
 - The server also listens on the Mac's LAN address.
 - It prints ONE line with both URLs and a random token: this Mac's, then the phone's. Open the Mac one.
@@ -31,6 +46,7 @@ Checks:
 
 **Options panel** (top of the right column; `Options` on a phone). Each option is one thing Hylla's graph views may need. Every switch is logged in the md (below). The choice is remembered in this browser.
 - **Layout:** Flow or Knowledge graph.
+- **Flow direction:** Left to right (the default, on every screen, phone too) or Top to bottom. One tap; remembered. The arrow keys follow it.
 - **Highlight depth:** 1 step, 2 steps, or the whole chain. The lit chain, the pin filter and the counts all follow it.
 - **The chain counts:** contains, shapes, changes, blocked by. Each in its stored direction (the node holding the line is up).
   - Default: shapes only, among decisions only. A chain is what really depends on a decision, up and down.
@@ -45,8 +61,16 @@ Checks:
 
 **Theme** (top right): Hylla's default, Catppuccin: Mocha (dark, the default), Latte (light), or System (follows the Mac live). The choice is saved in this browser.
 
+**Chains, apart**: a chain is decisions joined by Shapes. Unrelated chains sit apart, with empty space between them, in both layouts.
+- The read-first pages and the sections come first. Each chain follows in a block of its own; lone decisions sit last, in a grid.
+- Each chain has a header: each head (a decision nothing in the chain shapes) and "→ unblocks: …", from its `**Unblocks:**` line. A lone decision's header is its own Unblocks line.
+- No line runs from a read-first page or a section to a decision (it would cross other boxes). Click the page or section: what it holds and shapes lights up instead.
+- No line crosses a box. Shapes inside a chain run through gaps of their own; a wait, an option's effect (`changes`) and a preview run along the gaps between levels and cross on a corridor no box stands in. Checked on the page: every drawn line against every box, both files, both directions, = 0.
+- Knowledge graph: each chain pulls to a place of its own, each file to its own side.
+
 **Layouts**:
-- **Flow** — runs along the screen's longer side (DL-470): left to right when the screen is wide, top to bottom when it is tall. It re-lays itself when the window or phone turns. The start of the flow is up.
+- **Flow** — runs left to right on every screen unless Options → Flow direction turns it. The start of the flow is up.
+  - This amends DL-470 (flow along the longer side) for the prototype. The developer leaned to left to right on the phone; his answer on board card `ab6b8f47` is still open.
   - **Read first** pages (the whole picture, the 4/4, and the look-ups Map, Build order, Already decided) have a double outline and their place in the name: `1 ·`, `2 ·`, `Look-up ·`. They are context, never a choice.
   - The reading path, whole picture → 4/4 → each section, is one thick line.
   Scroll pans. Pinch or Ctrl+scroll zooms. Drag pans. `+`, `−`, `Fit` sit in their own strip under the drawing, so they never cover a node.
@@ -54,7 +78,9 @@ Checks:
   - A long edge runs through a gap of its own in each column it crosses, so it never cuts across a box.
     Long edges from one node share one line until they branch off.
   - Sections stay in file order where that adds no crossings.
-- **Knowledge graph** — Hylla's cosmos.gl force layout. Scroll zooms, drag pans.
+- **Knowledge graph** — Hylla's cosmos.gl force layout. Scroll zooms, drag pans. It comes to rest within 2 s (measured 2.4 s from reload on a 390×844 page). `+`, `−`, `Fit chain` (when a node is clicked) and `Whole graph` sit in a strip under it.
+  - A chain member whose full name would overlap another is named by its id ("B12").
+  - With both files: a teal ring marks every node with a link to the other file. Click one: its links are drawn, routed round every dot and the clicked name (a grid search), sharing a trunk. A name a line must cross is hidden while the line shows. A link with no free path at this zoom is not drawn, and a note says how many. A link to a node off screen runs to the edge and names it there ("← 37 links").
 
 **Nothing happens on hover** (DL-469). No box, no highlight, no movement. Only the cursor shows a node can be clicked.
 
@@ -81,13 +107,25 @@ Checks:
 
 **Phone width** (700 px and less):
 - Tap = first click. Tap again = pin. One finger pans, two fingers pinch.
-- The box is a sheet at the bottom; it scrolls inside itself. The tapped node is kept above it.
+- The box is a sheet at the bottom, above the zoom strip (so Fit stays in reach); it scrolls inside itself. The tapped node is kept above it.
 - The options and the side list fold into the `Options` button.
 - Knowledge-graph names near the screen edge move inward, so none is cut off.
 - The bottom bar follows the visible screen, so it stays above the keyboard.
 
+**Up and Down buttons** in every box (`← Up: n next`, `Down: n next →`): the same as the arrow keys, for a phone or a pointer. They count the NEXT step of the lit chain; the line above them ("Whole chain: 5 up · 3 down") counts the whole chain, so a button never shows more than the chain. Several ways: the same chooser opens; tap one. Each button's spoken name starts with its visible words.
+
+**Needs you**: the badge shows on an open call only you make: marked so in YOUR ANSWERS or by its own `**Needs you:**` line, and not answered yet. The header counts them ("37 need you"), the same count the md gives. A Rec that only says "Needs you if it fails" marks nothing.
+
+**Screenshots**: paste a picture into the thought bar or a comment box, or use its `Picture` button. It is held until you add the text; then the server saves it beside the md under `.hylla/evidence/planview-images/` and the text gets `![Screenshot](…)`. A comment's picture shows in the box.
+- Only png, jpg, gif and webp, checked by their bytes, not their name. Anything else is refused, with nothing saved.
+- At most 10 MB; a bigger one is refused, naming its size and the limit.
+
+**Answering this unblocks** in every decision's box: its Unblocks line, then each box it shapes, by title, as a button.
+
+**Pictures**: a link to a `.png`, `.jpg`, `.gif` or `.webp` beside the md (`[Picture](.hylla/evidence/…/x.png)`) is a button; it shows the picture large over the page (Esc or Close). `![alt](x.png)` shows it small in the box. The server serves only raster pictures from the md's own folder (`/api/file`); a path that leaves the folder, a symlink out, an SVG or any other file is refused.
+
 **Arrows** (focus the graph first: click a node, or Tab to it). They follow the flow (DL-470 item 3):
-- Wide screen: `←` up, `→` down. Tall screen: `↑` up, `↓` down. Always to the IMMEDIATE neighbours.
+- Left to right: `←` up, `→` down. Top to bottom: `↑` up, `↓` down. Always one step along the lit chain (from a read-first page or a section: what it holds and shapes).
 - One neighbour: you move to it. Several: a list opens. `↑` `↓` or the mouse; `Enter` or click picks. `Esc` closes.
 - Nothing selected: `→` starts at the root.
 
@@ -120,6 +158,7 @@ A write that would make the checker fail is refused (422), with the problems. Th
   - Only the options and values in `OPTIONS` (server.py) pass; anything else is refused (400). The line holds no free text.
 - This should be in Hylla: `- **<date time>** · [B12](#b12) (seen in Flow): <note>` or `- **<date time>** · option **Highlight depth** (`depth`, set to 1 step): <note>` under `## Build into Hylla`, made once at the end. The note is optional.
   - Options have no anchor in the md, so a line names the option by its name and key.
+- Picture (`POST /api/picture`): a new file under `.hylla/evidence/planview-images/` beside the md, named by date and time plus a random part, never overwriting. The md itself changes only through the comment or thought that links it.
 - The three end sections are plain `##` headings, not nodes. Each entry lands in its own section, whichever was made first.
 - Text containing `→ changes`, `**Shapes:**`, `**Blocked by:**` or an anchor is refused: the checker would read it as graph.
 - The page sends one write at a time, each with the hash the last returned, so quick switches never refuse each other.
@@ -130,7 +169,7 @@ A write that would make the checker fail is refused (422), with the problems. Th
 | --- | --- | --- |
 | `web/src/features/graph/toCosmos.ts` | `src/features/graph/toCosmos.ts` | comments shortened; `hexToRgb` exported |
 | `web/src/features/graph/toGraphology.ts` | `src/features/graph/toGraphology.ts` | chunked builder left out |
-| `web/src/features/graph/PlanCosmosCanvas.tsx` | `src/features/graph/GraphCanvas.tsx` | adapted: store, fold, search, HUD, DEV seam left out; hover ring and hover callbacks off; chain colouring, arrows, outlines, framing into the uncovered part, a name filter, names kept inside the canvas, section clusters added; the theme colour is read from the page, not the canvas host (cosmos.gl writes its own colour into the host, so the copied code never saw a theme change — a candidate fix for app/) |
+| `web/src/features/graph/PlanCosmosCanvas.tsx` | `src/features/graph/GraphCanvas.tsx` | adapted: store, fold, search, HUD, DEV seam left out; hover ring and hover callbacks off; chain colouring, arrows, outlines, framing into the uncovered part, a name filter, names kept inside the canvas, section clusters, a zoom strip, short names for crowded chain members, and the routed links between files (`plan/touchRoute.ts`) added; collision padding 12 and a 2 s settle; the theme colour is read from the page, not the canvas host (cosmos.gl writes its own colour into the host, so the copied code never saw a theme change — a candidate fix for app/) |
 | `web/src/plan/NodeBox.tsx` | styled after `src/features/graph/NodeDetailPanel.tsx` | new content |
 | `web/src/styles/globals.css` | `src/styles/globals.css` | theme, base kept; colour tokens hold Catppuccin Latte/Mocha from `src/modules/theme/themes/catppuccin.ts`; shadcn, tw-animate, code-highlight, terminal and editor rules left out; `--chain`, `--preview` and one focus ring added |
 | `web/src/styles/fonts.css` | `src/styles/fonts.css` | none |
@@ -145,12 +184,16 @@ Libraries: the exact versions in `app/package.json` (cosmos.gl 3.3.0, graphology
 plugin-react 6.0.2, Tailwind 4.3.1, TypeScript 7.0.2, clsx, tailwind-merge, cva, fontsource, axe-core 4.13.0 for the a11y scan),
 plus `graphology-types` 0.24.8, the version app's lock resolves. No library app/ does not use.
 
-New here: `server.py`, `test_server.py`, `web/src/plan/*` (App, chain, flowLayout, FlowCanvas, IntoHylla, Markdown, OptionCard, OptionsPanel, api, kinds, options, planCosmos).
+New here: `server.py`, `test_server.py`, `web/src/plan/*` (App, chain, chains, flowLayout, FlowCanvas, IntoHylla, Markdown, OptionCard, OptionsPanel, PictureAttach, api, kinds, options, planCosmos, touchRoute).
 
 ## Not done
 
 - Sections are not fully in file order: on this md, file order costs 1449 crossings against 1300, and no single swap back towards file order is free.
-- A blocked-by wait and an option preview are drawn as free curves; they can pass over boxes.
+- A teal line, and a wait or effect line along a gap, passes under a chain's header (drawn over it, so the words stay readable). The live md has no waits: their routing is proven only through the same router as the 40 `changes` lines.
+- Top to bottom with Both: the two files sit side by side, so `Whole file` on a phone is a very small overview.
+- Knowledge graph: a big chain still sits close; after `Fit chain` a few members of a tight knot stay unnamed (the side list names them all).
+- Knowledge graph, both files: at `Whole graph` zoom many links cannot be routed between dots that touch (measured: 76 of 159 not drawn at whole zoom, every one counted in the note); one or two `+` steps draw them.
+- Flow direction left to right on a phone amends DL-470 until the developer answers card `ab6b8f47`.
 - The phone keyboard was not seen on a real phone. The bottom bar follows `visualViewport`; a 390×450 window (standing for the keyboard) keeps it on screen.
 - The page was not opened on a real phone over the LAN.
 - The "Open on phone" panel was seen with its `/api/phone` answer stubbed to a fake link. That only the Mac gets the real link, with its token, is proven by `test_server.py` over HTTP, not in a browser.
@@ -159,7 +202,7 @@ New here: `server.py`, `test_server.py`, `web/src/plan/*` (App, chain, flowLayou
 - Each arrow-key step through an option's choices is one use-log line.
 - A screen reader was not run; checked instead with axe-core (WCAG 2.2 AA tags: no violations, light and dark, wide and 390 px) and the keyboard.
 - How an option's effects are written in the md (`→ changes`) is a proposal, owed to the developer (DL-468 "Open").
-- Tall screen: each level is one wide row, so the 4/4 and most sections start off screen to the side; pan or `Fit`.
+- Top to bottom: each level is one wide row, so the 4/4 and most sections start off screen to the side; pan or `Fit start`.
 - An option popover closes when the pointer leaves the card in any direction but towards the popover (no delay is added).
 - Option cards and the tall-screen flow were checked headless (Playwright, axe-core, 1440×900 and 390×844), not on a real phone or with a screen reader.
 - An editor that saves in the instant between the server's last hash check and its rename can still lose to it.

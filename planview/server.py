@@ -1,13 +1,20 @@
-"""Plan view server: PLANNING.md is the database. Python standard library only.
+"""Plan view server: the md files are the database. Python standard library only.
 
-Reads the md on every request (no cache), so an edit on disk shows on reload.
-Writes append to the md: a comment under a node, an option choice in YOUR
-ANSWERS, and, each in its own section at the end, a general thought, a
-use-log line for an option switched, and a "This should be in Hylla" line.
-Every write is refused when the file changed since the page read it, and
-refused when it would make the checker in edges.py fail where it passed.
+Reads every md on every request (no cache), so an edit on disk shows on reload.
+Writes append to the md the node belongs to: a comment under a node, an
+option choice in YOUR ANSWERS, and, each in its own section at the end, a
+general thought, a use-log line for an option switched, and a "This should be
+in Hylla" line. A screenshot pasted into a thought or a comment is saved
+beside the md, under .hylla/evidence/planview-images/, and the text links it. Every write is refused when that file changed since the page
+read it, and refused when it would make the checker in edges.py fail where it
+passed.
 
-Run:  python3 -B server.py --md <PLANNING.md> [--port 8765] [--lan]
+Several `--md` files are served as SEPARATE graphs. The page shows one, or
+"Both": the graphs side by side, joined only by their `**Touches plan:**`
+links. `--md Label=PATH` names a file on the page; a bare PATH is named after
+its file.
+
+Run:  python3 -B server.py --md <PLANNING.md> [--md <BOARD-QUESTIONS.md>] [--port 8765] [--lan]
 It listens on 127.0.0.1 only. With --lan it also listens on the Mac's LAN
 address, prints the URLs with a random token on one line, and refuses (403)
 every request, on either address, that does not carry that token. The page
@@ -17,6 +24,8 @@ opened on this Mac shows the phone link; a request over the LAN never gets it.
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import datetime as dt
 import hashlib
 import hmac
@@ -77,6 +86,7 @@ ON_OFF = {"on": "on", "off": "off"}
 # The server writes only these words, so a use-log line holds no free text.
 OPTIONS: dict[str, tuple[str, dict[str, str]]] = {
     "layout": ("Layout", {"flow": "Flow", "graph": "Knowledge graph"}),
+    "direction": ("Flow direction", {"lr": "left to right", "tb": "top to bottom"}),
     "depth": ("Highlight depth", {"1": "1 step", "2": "2 steps", "all": "whole chain"}),
     # No values: named only by "This should be in Hylla", never switched itself.
     "chain": ("Which edge kinds the chain counts", {}),
@@ -300,9 +310,10 @@ def comments_in(body: list[str]) -> list[dict]:
     return out
 
 
-def build(text: str) -> dict:
+def build(text: str, base: Path | None = None) -> dict:
+    """One md as the page draws it. `base`, the md's folder, resolves its Touches plan links."""
     parsed = parse(text)
-    result = check(parsed, text)
+    result = check(parsed, text, base)
     lines = text.splitlines()
     map_rows = parse_map(lines)
     answers = parse_answers(lines)
@@ -337,9 +348,12 @@ def build(text: str) -> dict:
             rec_shown, rec_more, rec_from, rec_fallback = [], [], None, None
         if rec_fallback is not None:
             fallbacks.append({"id": nid, "ident": ident, "reason": rec_fallback, "from": rec_from})
+        unblocks = next((b for b in blocks if b["label"].rstrip(":").strip().lower() == "unblocks"), None)
         nodes_out.append({
             "id": nid,
             "kind": n.kind,
+            # What answering this opens, in the file's own words: the chain's header and the box say it.
+            "unblocks": ([unblocks["rest"]] if unblocks["rest"] else []) + unblocks["sub"] if unblocks else [],
             "ident": ident,
             "title": title,
             "line": n.line,
@@ -361,13 +375,18 @@ def build(text: str) -> dict:
             "missing": plain["missing"],
             "items": plain["items"],
             "short": short,
-            "needsYou": not context and (
-                any("**Needs you" in ln for ln in body) or "**Needs you**" in answers.get(nid, {}).get("prompt", "")
+            # Open calls only you can make: marked so in YOUR ANSWERS or by a `- **Needs you:**` line, and not
+            # answered yet. A Rec that says "Needs you only if it fails" marks nothing, so the badges add up to
+            # the file's own open count.
+            "needsYou": not context and not answer and (
+                any(kind_of(b["label"]) == "needs" for b in blocks)
+                or "**Needs you**" in answers.get(nid, {}).get("prompt", "")
             ),
             "answer": answer,
             "answerPrompt": answers.get(nid, {}).get("prompt"),
             "comments": comments_in(body),
             "body": body,
+            "touches": [dict(t) for t in n.touches],
         })
         if n.parent is not None:
             edges_out.append({"from": n.parent, "to": nid, "kind": "contains"})
@@ -394,7 +413,133 @@ def build(text: str) -> dict:
 
 def fallback_log(fallbacks: list[dict]) -> list[str]:
     """One line per node whose Recommended box does not show the file's own Rec line."""
-    return [f"rec fallback: {f['ident'] or f['id']} ({f['id']}): {f['reason']}" for f in fallbacks]
+    return [
+        f"rec fallback: {(f['src'] + ' ') if f.get('src') else ''}{f['ident'] or f['id']} ({f['id']}): {f['reason']}"
+        for f in fallbacks
+    ]
+
+
+# ---------------------------------------------------------------- several files
+
+
+SLUG = re.compile(r"[^a-z0-9]+")
+
+
+class Source:
+    """One md the server serves: its key in node ids and writes, and its name on the page."""
+
+    def __init__(self, store: "Store", label: str | None = None, key: str | None = None):
+        self.store = store
+        self.label = label or store.md.stem.replace("-", " ").replace("_", " ").capitalize()
+        self.key = key or (SLUG.sub("-", self.label.lower()).strip("-") or "md")
+
+    @property
+    def file(self) -> str:
+        return self.store.md.name
+
+
+def sources_from(store: "Store | list[Source]") -> list[Source]:
+    sources = [Source(store)] if isinstance(store, Store) else list(store)
+    keys = [s.key for s in sources]
+    if not sources or len(set(keys)) != len(keys):
+        raise ValueError(f"each md needs its own name; got {keys}")
+    if "both" in keys:
+        raise ValueError("'both' is the page's name for every file at once; name the md something else")
+    files = [s.store.md for s in sources]
+    if len(set(files)) != len(files):
+        raise ValueError("the same md was given twice")
+    return sources
+
+
+def target_source(sources: list[Source], src: Source, file: str) -> Source | None:
+    """The served md a Touches plan link names: the file of that name beside the linking md."""
+    want = (src.store.md.parent / file).resolve()
+    return next((s for s in sources if s.store.md == want), None)
+
+
+def ident_of(node: dict) -> str:
+    return node["ident"] or node["title"]
+
+
+def build_view(sources: list[Source], view: str) -> dict:
+    """The page's graph: one md as it is, or every md side by side ("both").
+
+    In "both" every id is prefixed `key:` so two files never share one, and
+    the only edges between files are `touches`, from a Touches plan line to
+    the node it names. Every node carries `src` (its md) and `local` (its id
+    in that md); writes name both.
+    """
+    keys = [s.key for s in sources]
+    if view != "both" and view not in keys:
+        raise WriteRefused(HTTPStatus.NOT_FOUND, f"'{view}' is not a served md ({', '.join(keys)}, or both).")
+    built: dict[str, dict] = {}
+    hashes: dict[str, str] = {}
+    for s in sources:
+        data, h = s.store.read()
+        g = build(data.decode("utf-8"), s.store.md.parent)
+        for n in g["nodes"]:
+            n["src"] = s.key
+            n["local"] = n["id"]
+            n["file"] = s.file
+            n["touchedBy"] = []
+        for f in g["recFallbacks"]:
+            f["src"] = s.key
+        built[s.key] = g
+        hashes[s.key] = h
+    # Who touches whom, across every served md, so a box names the far side even when one file is shown.
+    by_local = {s.key: {n["local"]: n for n in built[s.key]["nodes"]} for s in sources}
+    crossing: list[tuple[str, str, str, str]] = []
+    for s in sources:
+        for n in built[s.key]["nodes"]:
+            for t in n["touches"]:
+                far = target_source(sources, s, t["file"])
+                t["src"] = far.key if far is not None else None
+                hit = by_local[far.key].get(t["id"]) if far is not None else None
+                t["title"] = hit["title"] if hit is not None else None
+                if hit is not None:
+                    hit["touchedBy"].append(
+                        {"file": s.file, "id": n["local"], "src": s.key, "label": ident_of(n), "title": n["title"]}
+                    )
+                    crossing.append((s.key, n["local"], far.key, t["id"]))
+    shown = sources if view == "both" else [s for s in sources if s.key == view]
+    nodes: list[dict] = []
+    edges: list[dict] = []
+    fallbacks: list[dict] = []
+    problems: list[str] = []
+    counts: dict[str, int] = {}
+    for s in shown:
+        g = built[s.key]
+        pre = (lambda i, k=s.key: f"{k}:{i}") if view == "both" else (lambda i: i)
+        for n in g["nodes"]:
+            nodes.append({
+                **n,
+                "id": pre(n["id"]),
+                "parent": None if n["parent"] is None else pre(n["parent"]),
+                # An option's `→ changes` targets live in the same md.
+                "options": [{**o, "changes": [pre(c) for c in o["changes"]]} for o in n["options"]],
+            })
+        for e in g["edges"]:
+            edges.append({**e, "from": pre(e["from"]), "to": pre(e["to"])})
+        fallbacks.extend(g["recFallbacks"])
+        problems.extend((f"{s.file}: {p}" if view == "both" else p) for p in g["check"]["problems"])
+        for k, v in g["check"]["counts"].items():
+            counts[k] = counts.get(k, 0) + v
+    if view == "both":
+        for a, an, b, bn in crossing:
+            edges.append({"from": f"{a}:{an}", "to": f"{b}:{bn}", "kind": "touches"})
+        counts["touches_drawn"] = len(crossing)
+    first = shown[0]
+    return {
+        "nodes": nodes,
+        "edges": edges,
+        "check": {"ok": not problems, "counts": counts, "problems": problems},
+        "recFallbacks": fallbacks,
+        "hash": hashes[first.key],
+        "hashes": hashes,
+        "md": " + ".join(str(s.store.md) for s in shown),
+        "view": view,
+        "sources": [{"key": s.key, "label": s.label, "file": s.file, "hash": hashes[s.key]} for s in sources],
+    }
 
 
 # ---------------------------------------------------------------- writing
@@ -432,10 +577,10 @@ def clean_text(text: object) -> str:
         raise WriteRefused(HTTPStatus.BAD_REQUEST, "The text is empty. Nothing was written.")
     if len(t) > MAX_TEXT:
         raise WriteRefused(HTTPStatus.BAD_REQUEST, f"The text is {len(t)} characters; the limit is {MAX_TEXT}. Nothing was written.")
-    if "→ changes" in t or "**Shapes:**" in t or "**Blocked by:**" in t or '<a id="' in t:
+    if any(k in t for k in ("→ changes", "**Shapes:**", "**Blocked by:**", "**Touches plan:**", '<a id="')):
         raise WriteRefused(
             HTTPStatus.BAD_REQUEST,
-            "The text contains '→ changes', '**Shapes:**', '**Blocked by:**' or an anchor. The checker would read it as part of the graph. Reword it. Nothing was written.",
+            "The text contains '→ changes', '**Shapes:**', '**Blocked by:**', '**Touches plan:**' or an anchor. The checker would read it as part of the graph. Reword it. Nothing was written.",
         )
     return t
 
@@ -607,6 +752,102 @@ def build_entry(req: dict, nodes: dict) -> list[str]:
     return build_line(nodes, None, option, value, None, note)
 
 
+# Pictures a box links to: raster images only. An SVG can carry script, and
+# opened on its own it would run with this page's origin.
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
+MAX_IMAGE = 15 * 1024 * 1024
+
+
+def linked_image(md: Path, rel: object) -> tuple[bytes, str]:
+    """A picture an md links to by a path relative to its own folder.
+
+    Refused unless it is a raster image inside that folder (after symlinks), so
+    the page can show a box's pictures and nothing else on disk.
+    """
+    if not isinstance(rel, str) or not rel or rel.startswith(("/", "\\")) or "\x00" in rel:
+        raise WriteRefused(HTTPStatus.BAD_REQUEST, "Name a picture by its path from the md's folder.")
+    base = md.parent.resolve()
+    target = (base / rel).resolve()
+    if base not in target.parents:
+        raise WriteRefused(HTTPStatus.FORBIDDEN, "That path leaves the md's folder.")
+    ctype = IMAGE_TYPES.get(target.suffix.lower())
+    if ctype is None:
+        raise WriteRefused(HTTPStatus.FORBIDDEN, f"Only pictures are served ({', '.join(sorted(IMAGE_TYPES))}).")
+    if not target.is_file():
+        raise WriteRefused(HTTPStatus.NOT_FOUND, f"No picture at {rel}.")
+    if target.stat().st_size > MAX_IMAGE:
+        raise WriteRefused(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, f"{rel} is larger than {MAX_IMAGE} bytes.")
+    return target.read_bytes(), ctype
+
+
+# Screenshots pasted or picked on the page: saved beside the md, linked from it.
+PICTURE_DIR = Path(".hylla") / "evidence" / "planview-images"
+UPLOAD_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
+MAX_UPLOAD = 10 * 1024 * 1024
+# A picture travels as base64 inside JSON: a third larger, plus room for the other fields.
+MAX_BODY = MAX_UPLOAD * 4 // 3 + 64 * 1024
+
+
+def megabytes(n: int) -> str:
+    return f"{n / (1024 * 1024):.1f} MB"
+
+
+def is_picture(raw: bytes, ext: str) -> bool:
+    """True when the bytes start the way that picture type always does; a name or a stated type proves nothing."""
+    if ext == ".png":
+        return raw.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext == ".jpg":
+        return raw.startswith(b"\xff\xd8\xff")
+    if ext == ".gif":
+        return raw.startswith((b"GIF87a", b"GIF89a"))
+    if ext == ".webp":
+        return raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"
+    return False
+
+
+def save_picture(md: Path, req: dict) -> str:
+    """Saves a pasted or picked picture under PICTURE_DIR beside the md; returns its path from the md's folder.
+
+    Refused, with nothing saved, unless it is a png, jpg, gif or webp whose
+    bytes match its type, and no larger than MAX_UPLOAD.
+    """
+    ctype = req.get("type")
+    if not isinstance(ctype, str) or ctype not in UPLOAD_TYPES:
+        raise WriteRefused(
+            HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+            f"Only png, jpg, gif or webp pictures are saved; this one is '{ctype}'. Nothing was saved.",
+        )
+    data = req.get("data")
+    if not isinstance(data, str) or not data:
+        raise WriteRefused(HTTPStatus.BAD_REQUEST, "The picture is missing. Nothing was saved.")
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError):
+        raise WriteRefused(HTTPStatus.BAD_REQUEST, "The picture did not arrive whole (bad base64). Nothing was saved.")
+    if len(raw) > MAX_UPLOAD:
+        raise WriteRefused(
+            HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+            f"The picture is {megabytes(len(raw))}. The limit is {megabytes(MAX_UPLOAD)}. Nothing was saved.",
+        )
+    ext = UPLOAD_TYPES[ctype]
+    if not is_picture(raw, ext):
+        raise WriteRefused(
+            HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+            f"That file is not a {ext[1:]} picture: its bytes say otherwise. Only png, jpg, gif or webp pictures are saved. Nothing was saved.",
+        )
+    base = md.parent.resolve()
+    folder = base / PICTURE_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    if base not in folder.resolve().parents:
+        raise WriteRefused(HTTPStatus.FORBIDDEN, f"{PICTURE_DIR} leaves the md's folder (a symlink). Nothing was saved.")
+    name = f"{dt.datetime.now():%Y-%m-%d-%H%M%S}-{secrets.token_hex(3)}{ext}"
+    with open(folder / name, "xb") as fh:
+        fh.write(raw)
+        fh.flush()
+        os.fsync(fh.fileno())
+    return f"{PICTURE_DIR.as_posix()}/{name}"
+
+
 def phone_link(client_ip: str, token: str | None, lan_host: str | None, port: int) -> str | None:
     """The phone URL, for the page on this Mac only: never sent to a request that came over the LAN."""
     if token is None or lan_host is None or client_ip != HOST:
@@ -616,7 +857,7 @@ def phone_link(client_ip: str, token: str | None, lan_host: str | None, port: in
 
 class Store:
     def __init__(self, md: Path):
-        self.md = md
+        self.md = Path(md).resolve()
         self.lock = threading.Lock()
 
     def read(self) -> tuple[bytes, str]:
@@ -637,12 +878,13 @@ class Store:
             if current != expected_hash:
                 raise WriteRefused(
                     HTTPStatus.CONFLICT,
-                    "PLANNING.md changed on disk since this page loaded it. Nothing was written. Reload, check the change, then try again.",
+                    f"{self.md.name} changed on disk since this page loaded it. Nothing was written. Reload, check the change, then try again.",
                 )
             old = data.decode("utf-8")
             new = change(old)
-            before = {LINE_PREFIX.sub("", p) for p in check(parse(old), old)["problems"]}
-            after = check(parse(new), new)["problems"]
+            base = self.md.parent
+            before = {LINE_PREFIX.sub("", p) for p in check(parse(old), old, base)["problems"]}
+            after = check(parse(new), new, base)["problems"]
             fresh = [p for p in after if LINE_PREFIX.sub("", p) not in before]
             if fresh:
                 raise WriteRefused(
@@ -661,7 +903,7 @@ class Store:
                 os.chmod(tmp, mode)
                 # Last look before the swap: an editor that saved during the check above loses nothing.
                 if sha(self.md.read_bytes()) != current:
-                    raise WriteRefused(HTTPStatus.CONFLICT, "PLANNING.md changed on disk while saving. Nothing was written. Reload and try again.")
+                    raise WriteRefused(HTTPStatus.CONFLICT, f"{self.md.name} changed on disk while saving. Nothing was written. Reload and try again.")
                 os.replace(tmp, self.md)
             finally:
                 if os.path.exists(tmp):
@@ -683,12 +925,15 @@ def lan_address() -> str:
 
 
 def make_handler(
-    store: Store,
+    store: Store | list[Source],
     port: int,
     token: str | None = None,
     lan_host: str | None = None,
     dist: Path = WEB_DIST,
 ):
+    """`store` is one md, or every served md in page order (the first is the default view)."""
+    sources = sources_from(store)
+    by_key = {s.key: s for s in sources}
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     logged: dict[str, list[str] | None] = {"fallbacks": None}
     logged_lock = threading.Lock()
@@ -756,8 +1001,13 @@ def make_handler(
                 return
             path = self.path.split("?", 1)[0]
             if path == "/api/graph":
-                data, h = store.read()
-                payload = build(data.decode("utf-8"))
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                view = (query.get("view") or [sources[0].key])[0]
+                try:
+                    payload = build_view(sources, view)
+                except WriteRefused as exc:
+                    self.send_json(exc.status, {"error": exc.message})
+                    return
                 lines = fallback_log(payload["recFallbacks"])
                 with logged_lock:
                     fresh = lines != logged["fallbacks"]
@@ -767,16 +1017,32 @@ def make_handler(
                     sys.stderr.write(f"planview: {len(lines)} Recommended boxes fall back\n")
                     for ln in lines:
                         sys.stderr.write(f"planview: {ln}\n")
-                payload["hash"] = h
-                payload["md"] = str(store.md)
                 self.send_json(HTTPStatus.OK, payload)
                 return
             if path == "/api/hash":
-                _, h = store.read()
-                self.send_json(HTTPStatus.OK, {"hash": h})
+                hashes = {s.key: s.store.read()[1] for s in sources}
+                self.send_json(HTTPStatus.OK, {"hash": hashes[sources[0].key], "hashes": hashes})
                 return
             if path == "/api/phone":
                 self.send_json(HTTPStatus.OK, {"url": phone_link(self.client_address[0], token, lan_host, port)})
+                return
+            if path == "/api/file":
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                src = (query.get("src") or [sources[0].key])[0]
+                try:
+                    if src not in by_key:
+                        raise WriteRefused(HTTPStatus.NOT_FOUND, f"'{src}' is not a served md.")
+                    raw, ctype = linked_image(by_key[src].store.md, (query.get("path") or [None])[0])
+                except WriteRefused as exc:
+                    self.send_json(exc.status, {"error": exc.message})
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(raw)
                 return
             self.serve_static(path)
 
@@ -814,6 +1080,13 @@ def make_handler(
                 return
             try:
                 length = int(self.headers.get("Content-Length") or "0")
+                if length > MAX_BODY:
+                    self.send_json(
+                        HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                        {"error": f"The request is {megabytes(length)}. The limit is {megabytes(MAX_BODY)} (a picture: {megabytes(MAX_UPLOAD)}). Nothing was saved."},
+                    )
+                    self.close_connection = True
+                    return
                 req = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
                 if not isinstance(req, dict):
                     raise ValueError("body is not an object")
@@ -821,6 +1094,17 @@ def make_handler(
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": f"Bad request body: {exc}"})
                 return
             path = self.path.split("?", 1)[0]
+            if path == "/api/picture":
+                try:
+                    src = req.get("src", sources[0].key)
+                    if not isinstance(src, str) or src not in by_key:
+                        raise WriteRefused(HTTPStatus.NOT_FOUND, f"'{src}' is not a served md. Nothing was saved.")
+                    saved = save_picture(by_key[src].store.md, req)
+                except WriteRefused as exc:
+                    self.send_json(exc.status, {"error": exc.message})
+                    return
+                self.send_json(HTTPStatus.OK, {"ok": True, "path": saved})
+                return
             try:
                 new_hash = self.dispatch(path, req)
             except WriteRefused as exc:
@@ -841,6 +1125,15 @@ def make_handler(
         def dispatch(self, path: str, req: dict) -> str | None:
             if path not in ("/api/comment", "/api/choose", "/api/thought", "/api/use", "/api/build"):
                 return None
+            # Every write goes into the md it names: the node's own file, or for a
+            # thought or a use-log line, the file the page sends. None = the first.
+            src = req.get("src", sources[0].key)
+            if not isinstance(src, str) or src not in by_key:
+                raise WriteRefused(
+                    HTTPStatus.NOT_FOUND,
+                    f"'{src}' is not a served md ({', '.join(by_key)}). Nothing was written.",
+                )
+            store = by_key[src].store
             data, _ = store.read()
             nodes = parse(data.decode("utf-8"))["nodes"]
             if path == "/api/thought":
@@ -871,8 +1164,13 @@ def make_handler(
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(description="Plan view: PLANNING.md as a graph, on 127.0.0.1 only unless --lan.")
-    ap.add_argument("--md", required=True, type=Path, help="the PLANNING.md to read and append to")
+    ap = argparse.ArgumentParser(description="Plan view: md files as graphs, on 127.0.0.1 only unless --lan.")
+    ap.add_argument(
+        "--md",
+        required=True,
+        action="append",
+        help="an md to read and append to, as PATH or Label=PATH; give it again for a second file, served as its own graph",
+    )
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument(
         "--lan",
@@ -881,12 +1179,21 @@ def main(argv: list[str]) -> int:
     )
     ap.add_argument("--dist", type=Path, default=WEB_DIST, help="the built web app to serve (default: web/dist)")
     args = ap.parse_args(argv)
-    md = args.md.resolve()
-    if not md.is_file():
-        print(f"error: {md} is not a file", file=sys.stderr)
+    sources: list[Source] = []
+    for spec in args.md:
+        label, sep, raw = spec.partition("=")
+        if not sep:
+            label, raw = "", spec
+        md = Path(raw).resolve()
+        if not md.is_file():
+            print(f"error: {md} is not a file", file=sys.stderr)
+            return 2
+        sources.append(Source(Store(md), label.strip() or None))
+    try:
+        sources_from(sources)
+    except ValueError as exc:
+        print(f"error: --md: {exc}", file=sys.stderr)
         return 2
-    store = Store(md)
-    _, h = store.read()
     token: str | None = None
     lan_host: str | None = None
     if args.lan:
@@ -896,11 +1203,12 @@ def main(argv: list[str]) -> int:
             print(f"error: --lan: {exc}", file=sys.stderr)
             return 2
         token = secrets.token_urlsafe(24)
-    handler = make_handler(store, args.port, token, lan_host, args.dist.resolve())
+    handler = make_handler(sources, args.port, token, lan_host, args.dist.resolve())
     servers = [ThreadingHTTPServer((HOST, args.port), handler)]
     if lan_host is not None:
         servers.append(ThreadingHTTPServer((lan_host, args.port), handler))
-    print(f"planview: md={md}  sha256={h[:12]}", flush=True)
+    for s in sources:
+        print(f"planview: {s.label} ({s.key}): md={s.store.md}  sha256={s.store.read()[1][:12]}", flush=True)
     if token is None:
         print(f"planview: http://{HOST}:{args.port}  (this Mac only)", flush=True)
     else:

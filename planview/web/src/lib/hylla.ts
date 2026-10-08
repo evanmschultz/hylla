@@ -4,7 +4,7 @@
  * here the Python server's plan graph is projected into this shape.
  */
 
-export type EdgeFamily = "contains" | "shapes" | "blocked_by" | "changes";
+export type EdgeFamily = "contains" | "shapes" | "blocked_by" | "changes" | "touches";
 
 export interface GraphView {
   nodes: {

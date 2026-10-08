@@ -58,6 +58,7 @@
     --color-preview: var(--preview);
     --color-chain: var(--chain);
     --color-wait: var(--wait);
+    --color-touch: var(--touch);
     --radius-sm: calc(var(--radius) * 0.6);
     --radius-md: calc(var(--radius) * 0.8);
     --radius-lg: var(--radius);
@@ -103,6 +104,9 @@
     --preview: #aa3377;
     /* A blocked-by wait (DL-469): its own colour, apart from the chain. */
     --wait: #9a5b00;
+    /* Where two md files touch: Catppuccin teal, apart from chain, wait and preview.
+       Darker than Latte's #179299 so link text on it clears 4.5:1. */
+    --touch: #0e6f75;
 }
 
 .dark {
@@ -133,6 +137,7 @@
     --chain: #66b3ee;
     --preview: #e58fbf;
     --wait: #f0b45a;
+    --touch: #94e2d5;
 }
 
 @layer base {

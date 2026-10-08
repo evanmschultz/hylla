@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { PlanOption } from "./api";
 import { cutPoints, shorten, visible } from "./cardTitle";
-import { Inline } from "./Markdown";
+import { Inline, type Known } from "./Markdown";
 
 /** The card's title: the option's words, else its Means, else a plain notice. */
 function optionTitle(o: PlanOption): string {
@@ -91,7 +91,7 @@ export interface OptionCardProps {
   previewing: boolean;
   busy: boolean;
   about: string;
-  known: ReadonlySet<string>;
+  known: Known;
   titleOf: (id: string) => string;
   onGo?: (id: string) => void;
   onPreview: (label: string | null) => void;
@@ -108,7 +108,7 @@ function Explanation({
   option: PlanOption;
   /** The option's full words, when the card above shows only their first clause. */
   showText: boolean;
-  known: ReadonlySet<string>;
+  known: Known;
   titleOf: (id: string) => string;
   onGo?: (id: string) => void;
 }): React.ReactElement {
@@ -261,7 +261,7 @@ export function OptionCard(props: OptionCardProps): React.ReactElement {
         >
           <span
             aria-hidden="true"
-            className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-foreground/40 bg-background font-semibold text-foreground"
+            className="flex h-7 min-w-7 shrink-0 items-center justify-center rounded-lg border border-foreground/40 bg-background px-1.5 font-semibold whitespace-nowrap text-foreground"
           >
             {letter}
           </span>

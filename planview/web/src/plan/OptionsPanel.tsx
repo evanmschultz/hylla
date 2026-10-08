@@ -125,6 +125,19 @@ export function OptionsPanel({
         />
       </Row>
 
+      <Row title="Flow direction" build={build("direction", "Flow direction", opts.direction)}>
+        <Segmented
+          name="opt-direction"
+          value={opts.direction}
+          choices={[
+            ["lr", "Left to right"],
+            ["tb", "Top to bottom"],
+          ]}
+          onPick={(v) => onChange({ ...opts, direction: v }, { option: "direction", value: v, from: opts.direction })}
+        />
+        <p className="text-xs text-muted-foreground">The start of the flow is up. The arrow keys follow it.</p>
+      </Row>
+
       <Row title="Highlight depth" build={build("depth", "Highlight depth", opts.depth)}>
         <Segmented
           name="opt-depth"

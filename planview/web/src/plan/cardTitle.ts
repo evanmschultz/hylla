@@ -42,6 +42,7 @@ export function visible(md: string): string {
     if (tok.startsWith("`")) return tok.slice(1, -1);
     if (tok.startsWith("**")) return tok.slice(2, -2);
     if (tok.startsWith("[")) return tok.slice(1, tok.indexOf("]"));
+    if (tok.startsWith("![")) return tok.slice(2, tok.indexOf("]"));
     return tok.slice(1, -1);
   });
 }

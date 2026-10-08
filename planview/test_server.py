@@ -1,7 +1,9 @@
 """Write-path tests for server.py. Standard library only.
 
-Run:  python3 -B test_server.py <a COPY of PLANNING.md>
-Every write goes to that copy. Never point it at the live file.
+Run:  python3 -B test_server.py <a COPY of PLANNING.md> [<a COPY of BOARD-QUESTIONS.md>]
+Every write goes to those copies. Never point it at the live files. The board
+copy must sit beside a plan copy named PLANNING.md, so its Touches plan links
+resolve to the copy.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import server  # noqa: E402
 from edges import check, parse  # noqa: E402
 
 LIVE = Path("/Users/evanschultz/Developer/hylla/hylla/main/PLANNING.md").resolve()
+LIVE_BOARD = Path("/Users/evanschultz/Developer/hylla/hylla/main/BOARD-QUESTIONS.md").resolve()
 
 
 def fail(msg: str) -> None:
@@ -22,10 +25,19 @@ def fail(msg: str) -> None:
     sys.exit(1)
 
 
-def main(path: str) -> int:
+def main(path: str, board: str | None = None) -> int:
     md = Path(path).resolve()
     if md == LIVE:
         fail("refusing to write test text into the live PLANNING.md")
+    board_md = Path(board).resolve() if board else None
+    if board_md is not None:
+        if board_md == LIVE_BOARD:
+            fail("refusing to write test text into the live BOARD-QUESTIONS.md")
+        if board_md.parent != md.parent or md.name != "PLANNING.md":
+            fail("the board copy must sit beside a plan copy named PLANNING.md")
+        # Before the plan tests write into the plan copy: the board's links are checked against it as it is.
+        test_live_counts(md, board_md)
+        test_sources(md, board_md)
     store = server.Store(md)
 
     data, h0 = store.read()
@@ -137,6 +149,11 @@ def main(path: str) -> int:
     test_use_and_build(md, store)
     test_http(md, store)
     test_brief()
+    test_images(md)
+    test_pictures(md)
+    test_unblocks()
+    test_direction_option(md)
+    test_needs_you_rule()
 
     print("RESULT: PASS")
     return 0
@@ -160,8 +177,11 @@ def section(text: str, heading: str) -> list[str]:
 
 
 def test_use_and_build(md: Path, store: server.Store) -> None:
-    nodes = parse(md.read_text())["nodes"]
+    start = md.read_text()
+    nodes = parse(start)["nodes"]
     _, h = store.read()
+    # The copy may already hold use lines the developer made: only the new ones are checked.
+    before = len([ln for ln in section(start, server.USE_HEADING) if ln.startswith("- ")]) if server.USE_HEADING in start.split("\n") else 0
 
     # A use-log line: section made once, at the end; later lines append in order.
     e1 = server.use_entry({"option": "depth", "value": "2", "from": "all", "focus": "p1"}, nodes)
@@ -172,7 +192,7 @@ def test_use_and_build(md: Path, store: server.Store) -> None:
     use = section(t, server.USE_HEADING)
     if t.count(server.USE_HEADING) != 1:
         fail("use section made more than once")
-    lines = [ln for ln in use if ln.startswith("- ")]
+    lines = [ln for ln in use if ln.startswith("- ")][before:]
     if len(lines) != 2 or "**Highlight depth** (`depth`): whole chain to 2 steps" not in lines[0]:
         fail(f"use line wrong: {lines}")
     if "in focus: [P1](#p1)" not in lines[0] or "[F · The foundation and the graph](#sec-f)" not in lines[1]:
@@ -399,8 +419,371 @@ def test_rec_box() -> None:
     print("PASS Recommended box: fragments fall back to the Rec card and are logged; Rec cards marked by letter, 'option N', 'a now'")
 
 
+def test_sources(plan: Path, board: Path) -> None:
+    """Two md files: separate graphs, joined only by touches; each write lands in its own file."""
+    import io
+    import json
+    import threading
+    import urllib.error
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+
+    sources = [server.Source(server.Store(plan), "Plan"), server.Source(server.Store(board), "Board questions")]
+    if [s.key for s in sources] != ["plan", "board-questions"]:
+        fail(f"source keys: {[s.key for s in sources]}")
+    btext = board.read_text()
+    bparsed = parse(btext)
+    if not check(bparsed, btext, board.parent)["ok"]:
+        fail(f"the board copy fails its check: {check(bparsed, btext, board.parent)['problems'][:3]}")
+    # A file with no 4/4: its sections hang off its own whole picture.
+    secs = [n for n in bparsed["nodes"].values() if n.kind == "group"]
+    if not secs or any(n.parent != "whole-picture" for n in secs):
+        fail(f"board sections do not hang off its whole picture: {[(n.id, n.parent) for n in secs]}")
+    want_touches = sum(len(n.touches) for n in bparsed["nodes"].values())
+
+    # A touch to an anchor the plan does not hold fails; and without the folder, the check says so.
+    first = next(n for n in bparsed["nodes"].values() if n.touches)
+    t0 = first.touches[0]
+    # Only on its Touches plan line: the same link may also sit in the box's prose.
+    blines = btext.split("\n")
+    at = next(i for i, ln in enumerate(blines) if ln.startswith("- **Touches plan:**") and f"](PLANNING.md#{t0['id']})" in ln)
+    blines[at] = blines[at].replace(f"](PLANNING.md#{t0['id']})", "](PLANNING.md#no-such-anchor)", 1)
+    broken = "\n".join(blines)
+    probs = check(parse(broken), broken, board.parent)["problems"]
+    if not any("no-such-anchor" in p for p in probs):
+        fail(f"a touch to a missing anchor passed: {probs[:3]}")
+    if check(parse(btext), btext)["ok"]:
+        fail("a file with touches passed a check that could not resolve them")
+    elines = btext.split("\n")
+    elines[at] = elines[at].replace("](PLANNING.md#", "](NOT-THERE.md#", 1)
+    elsewhere = "\n".join(elines)
+    if not any("not beside this file" in p for p in check(parse(elsewhere), elsewhere, board.parent)["problems"]):
+        fail("a touch into a file that is not there passed")
+    print("PASS touches: checked against the plan; a missing anchor or file fails")
+
+    one = server.build_view(sources, "plan")
+    ids = [n["id"] for n in one["nodes"]]
+    if any(":" in i for i in ids) or any(e["kind"] == "touches" for e in one["edges"]):
+        fail("one md shown, yet ids are prefixed or touches drawn")
+    q = next((n for n in one["nodes"] if n["id"] == t0["id"]), None)
+    if q is None or not any(t["src"] == "board-questions" and t["id"] == first.id for t in q["touchedBy"]):
+        fail(f"a plan node does not name the board node that touches it: {q and q['touchedBy']}")
+    if one["view"] != "plan" or set(one["hashes"]) != {"plan", "board-questions"}:
+        fail(f"view/hashes: {one['view']} {one['hashes'].keys()}")
+
+    duo = server.build_view(sources, "both")
+    ids = [n["id"] for n in duo["nodes"]]
+    if len(ids) != len(set(ids)):
+        fail("two files share an id in Both")
+    src_of = {n["id"]: n["src"] for n in duo["nodes"]}
+    crossing = [e for e in duo["edges"] if src_of.get(e["from"]) != src_of.get(e["to"])]
+    if any(e["kind"] != "touches" for e in crossing):
+        fail(f"an edge other than touches crosses files: {[e for e in crossing if e['kind'] != 'touches'][:3]}")
+    touches = [e for e in duo["edges"] if e["kind"] == "touches"]
+    if len(touches) != want_touches or any(not (e["from"].startswith("board-questions:") and e["to"].startswith("plan:")) for e in touches):
+        fail(f"touches in Both: {len(touches)} drawn, {want_touches} written")
+    if any(e["from"] not in src_of or e["to"] not in src_of for e in duo["edges"]):
+        fail("an edge in Both names a node that is not drawn")
+    for n in duo["nodes"]:
+        for o in n["options"]:
+            if any(c not in src_of for c in o["changes"]):
+                fail(f"an option's changes target is not prefixed: {n['id']} {o['changes']}")
+    print(f"PASS Both: ids unique, {len(touches)} touches the only edges across files, option targets prefixed")
+    try:
+        server.build_view(sources, "nope")
+        fail("an unknown view was served")
+    except server.WriteRefused as exc:
+        if exc.status != 404:
+            fail(f"unknown view gave {exc.status}")
+
+    # Over HTTP: each write goes into its own md, with its own hash.
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.BaseHTTPRequestHandler)
+    port = httpd.server_address[1]
+    httpd.RequestHandlerClass = server.make_handler(sources, port)
+    log = io.StringIO()
+    real_err = sys.stderr
+    sys.stderr = log
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{port}"
+
+    def call(path: str, body: dict | None = None) -> tuple[int, dict]:
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(base + path, data=data, method="GET" if body is None else "POST")
+        if body is not None:
+            req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=5) as res:
+                return res.status, json.loads(res.read())
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read())
+
+    try:
+        status, g = call("/api/graph?view=both")
+        if status != 200 or g["view"] != "both":
+            fail(f"GET both: {status}")
+        status, _ = call("/api/graph?view=nope")
+        if status != 404:
+            fail(f"GET unknown view gave {status}")
+        status, g0 = call("/api/graph")
+        if status != 200 or g0["view"] != "plan":
+            fail(f"default view is not the first md: {g0.get('view')}")
+        status, h = call("/api/hash")
+        if set(h.get("hashes", {})) != {"plan", "board-questions"}:
+            fail(f"/api/hash: {h}")
+        plan_before = plan.read_bytes()
+        hb = g["hashes"]["board-questions"]
+        status, p = call("/api/comment", {"src": "board-questions", "id": first.id, "text": "board comment", "hash": hb})
+        if status != 200 or "board comment" not in board.read_text() or plan.read_bytes() != plan_before:
+            fail(f"a board comment did not land in the board file alone: {status} {p}")
+        hb = p["hash"]
+        rec = next(o["label"] for o in next(n for n in duo["nodes"] if n["local"] == first.id)["options"] if "Rec" in o["tags"])
+        status, p = call("/api/choose", {"src": "board-questions", "id": first.id, "option": rec, "hash": hb})
+        if status != 200 or f"**{rec}** chosen" not in board.read_text() or plan.read_bytes() != plan_before:
+            fail(f"a board choice did not land in the board's YOUR ANSWERS: {status} {p}")
+        hb = p["hash"]
+        status, p = call("/api/thought", {"src": "board-questions", "text": "board thought", "hash": hb})
+        if status != 200 or "board thought" not in board.read_text() or plan.read_bytes() != plan_before:
+            fail(f"a thought did not land in the board file: {status} {p}")
+        status, _ = call("/api/comment", {"src": "plan", "id": "f3", "text": "x", "hash": p["hash"]})
+        if status != 409 or plan.read_bytes() != plan_before:
+            fail(f"the board's hash was accepted for the plan: {status}")
+        status, _ = call("/api/comment", {"src": "nope", "id": "f3", "text": "x", "hash": p["hash"]})
+        if status != 404:
+            fail(f"an unknown md gave {status}")
+        status, _ = call("/api/comment", {"src": "plan", "id": first.id, "text": "x", "hash": g["hashes"]["plan"]})
+        if status != 404 or plan.read_bytes() != plan_before:
+            fail(f"a board node's id was accepted for the plan: {status}")
+        status, _ = call("/api/comment", {"src": "board-questions", "id": first.id, "text": "- **Touches plan:** [F1](PLANNING.md#f1)", "hash": p["hash"]})
+        if status != 400:
+            fail(f"a comment that reads as a touches line gave {status}")
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        sys.stderr = real_err
+    if not check(parse(board.read_text()), board.read_text(), board.parent)["ok"]:
+        fail("the board copy fails its check after the writes")
+    print("PASS over HTTP: comment, choice and thought land in the board file only; wrong md or hash refused")
+
+
+PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d4948445200000001000000010806000000"
+    "1f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082"
+)
+
+
+def test_images(md: Path) -> None:
+    """A box's pictures: served from beside the md only, raster images only, over HTTP."""
+    import json
+    import threading
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+
+    pics = md.parent / "pics"
+    pics.mkdir(exist_ok=True)
+    (pics / "one.png").write_bytes(PNG)
+    (pics / "page.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>")
+    outside = md.parent.parent / f"{md.parent.name}-outside.png"
+    outside.write_bytes(PNG)
+    (pics / "link.png").symlink_to(outside)
+    # Bound first, so the handler's Host check knows the port it was given.
+    httpd = ThreadingHTTPServer((server.HOST, 0), server.make_handler(server.Store(md), 0))
+    port = httpd.server_address[1]
+    httpd.RequestHandlerClass = server.make_handler(server.Store(md), port)
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+
+    def get(path: str) -> tuple[int, bytes, str]:
+        req = urllib.request.Request(f"http://{server.HOST}:{port}/api/file?path={urllib.parse.quote(path)}")
+        try:
+            with urllib.request.urlopen(req, timeout=10) as res:
+                return res.status, res.read(), res.headers.get("Content-Type", "")
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read(), exc.headers.get("Content-Type", "")
+
+    try:
+        status, body, ctype = get("pics/one.png")
+        if status != 200 or body != PNG or ctype != "image/png":
+            fail(f"a picture beside the md was not served: {status} {ctype}")
+        for path, want, what in (
+            ("../" + outside.name, 403, "a path that climbs out"),
+            ("pics/link.png", 403, "a symlink that points out"),
+            ("pics/page.svg", 403, "an SVG"),
+            (md.name, 403, "the md itself"),
+            ("pics/none.png", 404, "a missing picture"),
+            ("/etc/hosts", 400, "an absolute path"),
+        ):
+            got, payload, _ = get(path)
+            if got != want or b"<svg" in payload or b"PLANNING" in payload[:200]:
+                fail(f"{what}: wanted {want}, got {got} {payload[:80]!r}")
+            json.loads(payload)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        outside.unlink()
+    print("PASS pictures: a png beside the md is served; climbing out, symlinks out, SVG, the md and absolute paths are refused")
+
+
+def test_unblocks() -> None:
+    """An `**Unblocks:**` line reaches the box as its own field, sub-lines included."""
+    text = "\n".join([
+        '<a id="whole-picture"></a>', "## The whole picture", "",
+        '<a id="sec-x"></a>', "## X", "",
+        '<a id="x1"></a>', "### X1 · One", "",
+        "- **In short:** a thing.",
+        "- **Unblocks:** the first lane.",
+        "  - and the release.",
+        "- **Shapes:** none", "",
+    ])
+    n = next(n for n in server.build(text)["nodes"] if n["id"] == "x1")
+    if n["unblocks"] != ["the first lane.", "- and the release."]:
+        fail(f"unblocks not read: {n['unblocks']}")
+    print("PASS an Unblocks line is read into the box")
+
+
+def test_direction_option(md: Path) -> None:
+    """The flow-direction switch is a known option: its use-log line names it; an unknown direction is refused."""
+    nodes = parse(md.read_text())["nodes"]
+    line = server.use_entry({"option": "direction", "value": "tb", "from": "lr"}, nodes)[0]
+    if "**Flow direction** (`direction`): left to right to top to bottom" not in line:
+        fail(f"direction use line wrong: {line}")
+    refused(lambda: server.use_entry({"option": "direction", "value": "diagonal"}, nodes), 400, "unknown direction")
+    print("PASS flow direction is logged by its words; an unknown direction is refused")
+
+
+def test_needs_you_rule() -> None:
+    """A badge means an open call only the developer makes: marked in YOUR ANSWERS or by a Needs-you line, not yet answered."""
+    text = "\n".join([
+        '<a id="whole-picture"></a>', "## The whole picture", "",
+        '<a id="sec-x"></a>', "## X", "",
+        '<a id="x1"></a>', "### X1 · Marked", "", "- **Rec: a.** Do it.", "- **Shapes:** none", "",
+        '<a id="x2"></a>', "### X2 · Only a Rec that mentions it", "", "- **Rec: a.** Test first. **Needs you** only if it fails.", "- **Shapes:** none", "",
+        '<a id="x3"></a>', "### X3 · Marked and answered", "", "- **Rec: a.** Do it.", "- **Shapes:** none", "",
+        '<a id="x4"></a>', "### X4 · Its own line", "", "- **Needs you:** the delete, yes or no.", "- **Shapes:** none", "",
+        '<a id="your-answers"></a>', "## YOUR ANSWERS", "",
+        "[X1](#x1) — **Needs you** · a or b", "> ", "",
+        "[X3](#x3) — **Needs you** · a or b", "> ok", "",
+    ])
+    got = {n["id"]: n["needsYou"] for n in server.build(text)["nodes"] if n["kind"] == "decision"}
+    if got != {"x1": True, "x2": False, "x3": False, "x4": True}:
+        fail(f"needs-you badges wrong: {got}")
+    print("PASS Needs-you badge: marked or its own line, and still open; a Rec that only mentions it marks nothing")
+
+
+def test_live_counts(plan: Path, board: Path) -> None:
+    """On the fresh copies of the live files: every decision has an Unblocks line, and the badges add up to the plan's own count."""
+    for md in (plan, board):
+        text = md.read_text()
+        n = check(parse(text), text, md.parent)["counts"]["decisions_without_unblocks"]
+        if n != 0:
+            fail(f"{md.name}: {n} decisions have no Unblocks line")
+    nodes = server.build(plan.read_text(), plan.parent)["nodes"]
+    badges = sum(1 for x in nodes if x["needsYou"])
+    if "**37 Needs-you lines are still open.**" in board.read_text() and badges != 37:
+        fail(f"the plan shows {badges} Needs-you badges; the board file says 37 are open")
+    print(f"PASS live copies: every decision has an Unblocks line; {badges} Needs-you badges, as the board file says")
+
+
+def test_pictures(md: Path) -> None:
+    """A pasted or picked picture: saved beside the md, linked from a comment, shown; anything else refused, nothing saved."""
+    import base64
+    import json
+    import threading
+    import urllib.error
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+
+    folder = md.parent / server.PICTURE_DIR
+    httpd = ThreadingHTTPServer((server.HOST, 0), server.make_handler(server.Store(md), 0))
+    port = httpd.server_address[1]
+    httpd.RequestHandlerClass = server.make_handler(server.Store(md), port)
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+
+    def post(body: dict | bytes, raw_length: int | None = None) -> tuple[int, dict]:
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        req = urllib.request.Request(f"http://{server.HOST}:{port}/api/picture", data=data, method="POST", headers={"Content-Type": "application/json"})
+        if raw_length is not None:
+            req.add_header("Content-Length", str(raw_length))
+        try:
+            with urllib.request.urlopen(req, timeout=10) as res:
+                return res.status, json.loads(res.read())
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read() or b"{}")
+
+    def saved() -> list[Path]:
+        return sorted(folder.iterdir()) if folder.is_dir() else []
+
+    b64 = lambda raw: base64.b64encode(raw).decode()  # noqa: E731
+    try:
+        status, body = post({"type": "image/png", "data": b64(PNG), "name": "shot.png"})
+        if status != 200 or not body.get("path", "").startswith(".hylla/evidence/planview-images/") or not body["path"].endswith(".png"):
+            fail(f"a png was not saved: {status} {body}")
+        target = md.parent / body["path"]
+        if target.read_bytes() != PNG:
+            fail("the saved picture is not the bytes sent")
+        print(f"PASS a pasted png is saved beside the md: {body['path']}")
+
+        # The comment that carries it passes the checker, and the box reads the link back.
+        store = server.Store(md)
+        _, h = store.read()
+        store.write(h, lambda t: server.add_comment(t, "f3", f"see this\n![Screenshot]({body['path']})"))
+        f3 = next(n for n in server.build(md.read_text())["nodes"] if n["id"] == "f3")
+        if not any(f"![Screenshot]({body['path']})" in c["text"] for c in f3["comments"]):
+            fail(f"the comment's picture link was not read back: {f3['comments']}")
+        with urllib.request.urlopen(f"http://{server.HOST}:{port}/api/file?path={body['path']}", timeout=10) as res:
+            if res.read() != PNG or res.headers.get("Content-Type") != "image/png":
+                fail("the saved picture is not served back")
+        print("PASS the comment links it, the checker passes, and /api/file serves it")
+
+        before = saved()
+        for req, want, what in (
+            ({"type": "image/png", "data": b64(b"%PDF-1.7 not a picture")}, 415, "a PDF sent as a png"),
+            ({"type": "image/svg+xml", "data": b64(b"<svg xmlns='http://www.w3.org/2000/svg'/>")}, 415, "an SVG"),
+            ({"type": "text/plain", "data": b64(b"hello")}, 415, "a text file"),
+            ({"type": "image/png", "data": "not base64!!"}, 400, "bad base64"),
+            ({"type": "image/png"}, 400, "no data"),
+            ({"type": "image/png", "data": b64(PNG), "src": "nope"}, 404, "an unknown md"),
+        ):
+            got, payload = post(req)
+            if got != want or "Nothing was saved" not in payload.get("error", ""):
+                fail(f"{what}: wanted {want} with 'Nothing was saved', got {got} {payload}")
+        big = PNG + b"\0" * (server.MAX_UPLOAD + 1 - len(PNG))
+        got, payload = post({"type": "image/png", "data": b64(big)})
+        if got != 413 or "The limit is 10.0 MB" not in payload.get("error", ""):
+            fail(f"an oversized picture: wanted 413 naming the limit, got {got} {payload}")
+        got, payload = post(b"{}", raw_length=server.MAX_BODY + 1)
+        if got != 413 or "The limit is" not in payload.get("error", ""):
+            fail(f"an oversized request: wanted 413 naming the limit, got {got} {payload}")
+        if saved() != before:
+            fail(f"a refused picture left a file: {set(saved()) - set(before)}")
+        print("PASS refused, nothing saved: a non-image (PDF bytes, SVG, text), bad base64, an unknown md, over 10 MB (limit named)")
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def fresh_copies(folder: str) -> tuple[str, str]:
+    """`--fresh DIR`: copies the live PLANNING.md and BOARD-QUESTIONS.md into a new, empty DIR and tests those."""
+    import shutil
+
+    d = Path(folder).resolve()
+    if d in (LIVE.parent, LIVE_BOARD.parent):
+        fail("--fresh needs a scratch folder, never the live one")
+    d.mkdir(parents=True, exist_ok=False)
+    plan = d / "PLANNING.md"
+    board = d / "BOARD-QUESTIONS.md"
+    shutil.copyfile(LIVE, plan)
+    shutil.copyfile(LIVE_BOARD, board)
+    return str(plan), str(board)
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    if len(sys.argv) == 3 and sys.argv[1] == "--fresh":
+        sys.exit(main(*fresh_copies(sys.argv[2])))
+    if len(sys.argv) not in (2, 3):
         print(__doc__)
         sys.exit(2)
-    sys.exit(main(sys.argv[1]))
+    sys.exit(main(sys.argv[1], sys.argv[2] if len(sys.argv) == 3 else None))

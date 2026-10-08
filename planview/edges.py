@@ -5,6 +5,8 @@ The format is described in EDGES.md beside this file. The server imports
 
 Run:  python3 -B edges.py <PLANNING.md> [--json]
 Exit 0 only when every check passes; any failure is printed and exits 1.
+A `**Touches plan:**` line links into another md beside this one; the check
+reads that file and refuses a link to an anchor it does not hold.
 """
 
 from __future__ import annotations
@@ -13,14 +15,20 @@ import json
 import re
 import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 
 ANCHOR = re.compile(r'^<a id="([^"]+)"></a>\s*$')
 HEADING = re.compile(r"^(#{2,3}) (.+?)\s*$")
 LINK = re.compile(r"\[([^\]]+)\]\(#([^)\s]+)\)")
 SHAPES = re.compile(r"^(?:- )?\*\*Shapes:\*\*\s*(.*)$")
 BLOCKED_BY = re.compile(r"^(?:- )?\*\*Blocked by:\*\*\s*(.*)$")
+# Where a node of one md meets a node of another: the only edge that crosses files.
+TOUCHES = re.compile(r"^(?:- )?\*\*Touches plan:\*\*\s*(.*)$")
+# `[B4](PLANNING.md#b4)`: a file beside this one, never a path that climbs out of its folder.
+FILE_LINK = re.compile(r"\[([^\]]+)\]\(([A-Za-z0-9][A-Za-z0-9._-]*\.md)#([^)\s]+)\)")
 CHANGES = re.compile(r"→ changes ((?:\[[^\]]+\]\(#[^)\s]+\)(?:,\s*)?)+)\s*$")
 OPTION = re.compile(r"\*\*([^*]+)\*\*")
+UNBLOCKS_LINE = re.compile(r"^- \*\*Unblocks:?\*\*")
 
 # The answer store: links, not a node of the tree.
 REFERENCE_GROUPS = {"your-answers"}
@@ -28,7 +36,7 @@ ROOT = "whole-picture"
 SPINE = "four-four"
 # Read-first pages: the goal, the base, and the look-ups. Context, never a choice;
 # the look-ups hang off the whole picture beside the 4/4.
-LOOKUPS = ("map", "build-order", "already-decided")
+LOOKUPS = ("map", "build-order", "already-decided", "how-to-use")
 CONTEXT = {ROOT, SPINE, *LOOKUPS}
 
 
@@ -43,6 +51,8 @@ class Node:
     shapes_lines: int = 0
     # A wait, not a dependency (DL-469): never part of the up/down axis, never a level.
     blocked_by: list[str] = field(default_factory=list)
+    # {"file", "id", "label"}: a node in another md this one meets.
+    touches: list[dict] = field(default_factory=list)
     changes: list[dict] = field(default_factory=list)
     mentions: list[str] = field(default_factory=list)
     body: list[str] = field(default_factory=list)
@@ -114,8 +124,14 @@ def parse(text: str) -> dict:
             current.body.append(raw)
             s = SHAPES.match(raw.strip())
             b = BLOCKED_BY.match(raw.strip())
+            t = TOUCHES.match(raw.strip())
             c = CHANGES.search(raw)
-            if b:
+            if t:
+                found = [{"file": f, "id": a, "label": lab} for lab, f, a in FILE_LINK.findall(t.group(1))]
+                if not found:
+                    problems.append(f"line {lineno}: Touches plan line of '{current.id}' has no [text](FILE.md#id) link")
+                current.touches.extend(found)
+            elif b:
                 targets = [t for _, t in LINK.findall(b.group(1))]
                 if not targets:
                     problems.append(f"line {lineno}: Blocked by line of '{current.id}' has no links")
@@ -140,7 +156,33 @@ def parse(text: str) -> dict:
                 current.mentions.extend(t for _, t in LINK.findall(raw))
         i += 1
 
+    # A file with no 4/4 hangs its sections straight off the whole picture.
+    if SPINE not in nodes:
+        for n in nodes.values():
+            if n.parent == SPINE:
+                n.parent = ROOT if ROOT in nodes else None
     return {"nodes": nodes, "order": order, "anchors": anchors, "links": links, "problems": problems}
+
+
+def anchors_of(path: Path) -> set[str]:
+    return {m.group(1) for m in (ANCHOR.match(ln) for ln in path.read_text(encoding="utf-8").splitlines()) if m}
+
+
+def touch_problems(nodes: dict[str, Node], base: Path) -> list[str]:
+    """Every `Touches plan` link must name a file beside this one and an anchor that file holds."""
+    problems: list[str] = []
+    seen: dict[str, set[str] | None] = {}
+    for n in nodes.values():
+        for t in n.touches:
+            f = t["file"]
+            if f not in seen:
+                p = base / f
+                seen[f] = anchors_of(p) if p.is_file() else None
+            if seen[f] is None:
+                problems.append(f"'{n.id}' touches {f}#{t['id']}, but {f} is not beside this file")
+            elif t["id"] not in seen[f]:
+                problems.append(f"'{n.id}' touches {f}#{t['id']}, which has no anchor there")
+    return problems
 
 
 BRIEF_FIELD = re.compile(r"^- \*\*(.+?)\*\*\s*(.*)$")
@@ -657,10 +699,15 @@ def map_answer_first(text: str) -> list[tuple[str, str]]:
     return pairs
 
 
-def check(parsed: dict, text: str | None = None) -> dict:
+def check(parsed: dict, text: str | None = None, base: Path | None = None) -> dict:
+    """`base` is the md's folder: with it, every Touches plan link is checked against its file."""
     nodes: dict[str, Node] = parsed["nodes"]
     anchors = parsed["anchors"]
     problems = list(parsed["problems"])
+    if base is not None:
+        problems.extend(touch_problems(nodes, base))
+    elif any(n.touches for n in nodes.values()):
+        problems.append("the file has Touches plan links, but the check was given no folder to resolve them in")
     map_pairs = map_answer_first(text) if text is not None else []
     for up, down in map_pairs:
         if up in nodes and down not in nodes[up].shapes:
@@ -704,12 +751,17 @@ def check(parsed: dict, text: str | None = None) -> dict:
         "contains": contains_edges,
         "shapes": shapes_edges,
         "blocked_by": sum(len(n.blocked_by) for n in nodes.values()),
+        "touches": sum(len(n.touches) for n in nodes.values()),
         "changes": changes_edges,
         "changes_lines": sum(len(n.changes) for n in nodes.values()),
         "mentions": mention_edges,
         "links_checked": len(parsed["links"]),
         "anchors": len(anchors),
         "decisions_shaping_nothing": sum(1 for n in nodes.values() if n.kind == "decision" and not n.shapes),
+        # Every decision says what waits on its answer (DL-471): a box without it cannot be weighed.
+        "decisions_without_unblocks": sum(
+            1 for n in nodes.values() if n.kind == "decision" and not any(UNBLOCKS_LINE.match(ln) for ln in n.body)
+        ),
         "map_answer_first_pairs": len(map_pairs),
         "shapes_between_decisions": sum(
             1 for n in nodes.values() if n.kind == "decision" for t in n.shapes
@@ -724,7 +776,7 @@ def to_json(parsed: dict) -> dict:
         n = parsed["nodes"][nid]
         out.append({
             "id": n.id, "kind": n.kind, "title": n.title, "line": n.line, "parent": n.parent,
-            "shapes": n.shapes, "blocked_by": n.blocked_by, "changes": n.changes,
+            "shapes": n.shapes, "blocked_by": n.blocked_by, "touches": n.touches, "changes": n.changes,
             "mentions": sorted({t for t in n.mentions if t != n.id and t in parsed["nodes"]}),
         })
     return {"nodes": out}
@@ -737,7 +789,7 @@ def main(argv: list[str]) -> int:
     with open(argv[1], encoding="utf-8") as fh:
         text = fh.read()
     parsed = parse(text)
-    result = check(parsed, text)
+    result = check(parsed, text, Path(argv[1]).resolve().parent)
     if "--json" in argv:
         print(json.dumps({**to_json(parsed), **result}, indent=1, ensure_ascii=False))
     else:

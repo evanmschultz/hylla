@@ -19,6 +19,7 @@ import {
 } from "react";
 import type { PlanCosmosInput } from "@/plan/planCosmos";
 import { PREVIEW_HEX } from "@/plan/planCosmos";
+import { type Box, type Disc, type RouteEnd, routeLines } from "@/plan/touchRoute";
 import {
   type LabelSite,
   pickLabelSites,
@@ -27,15 +28,25 @@ import {
 } from "./toCosmos";
 import type { HyllaGraph } from "./toGraphology";
 
-const SETTLE_BUDGET_MS = 6000;
+/** The force layout stops by this time at the latest, so a phone shows a still picture in under 3 s. */
+const SETTLE_BUDGET_MS = 2000;
+/** How fast the layout cools: quick enough to come to rest well inside the budget. */
+const SIMULATION_DECAY = 1000;
+/** Lines between files are routed once the picture has been still this long. */
+const ROUTE_AFTER_MS = 120;
+/** A name kept short (its id) when its full name would overlap another, so every chain member is named. */
+const SHORT_GAP_PX = 8;
+const SHORT_GAP_Y = 17;
+const NO_LINES = { paths: [], failed: 0, edges: [] } as const;
 const FIT_PADDING = 0.12;
 /** A framed chain fills the view: room only for the names drawn above points. */
 const CHAIN_FIT_PADDING = 0.06;
 /** The smallest span a framing zooms to, as a share of the whole graph, so one or two points are not blown up. */
-const MIN_FIT_SHARE = 0.15;
+const MIN_FIT_SHARE = 0.05;
 const LAYOUT_SEED = "hylla-graph";
 const COLLISION_STRENGTH = 0.7;
-const COLLISION_PADDING = 1;
+/** Room between two dots, in space units: a line can pass between them, and a framed chain reads. */
+const COLLISION_PADDING = 12;
 const LABEL_OFFSET_PX = 6;
 const LABEL_VIEWPORT_MARGIN_PX = 40;
 /** Chain members outrank hubs for a name. */
@@ -105,14 +116,21 @@ export function resolveCanvasBackground(
   return [r / 255, g / 255, b / 255, a / 255];
 }
 
-function loadProjection(
-  cosmos: Graph,
-  input: PlanCosmosInput,
-  clusters: readonly (number | undefined)[] | null,
-): void {
+function loadProjection(cosmos: Graph, input: PlanCosmosInput, clusters: PlanClusters | null): void {
   cosmos.setPointPositions(input.pointPositions, true);
-  if (clusters !== null) cosmos.setPointClusters([...clusters]);
+  if (clusters !== null) {
+    cosmos.setPointClusters([...clusters.ids]);
+    if (clusters.positions !== null) cosmos.setClusterPositions([...clusters.positions]);
+  }
   updateProjection(cosmos, input);
+}
+
+/** A cluster per point, and where each cluster pulls to (x, y per cluster); null positions = each cluster's own centre. */
+export interface PlanClusters {
+  readonly ids: readonly (number | undefined)[];
+  readonly positions: readonly number[] | null;
+  /** How hard a point pulls to its cluster; the section pull when left out. */
+  readonly strength?: number;
 }
 
 function updateProjection(cosmos: Graph, input: PlanCosmosInput): void {
@@ -121,6 +139,7 @@ function updateProjection(cosmos: Graph, input: PlanCosmosInput): void {
   cosmos.setLinks(input.links);
   cosmos.setLinkColors(input.linkColors);
   cosmos.setLinkStyles(input.linkStyles);
+  cosmos.setLinkStrength(input.linkStrength);
   cosmos.setConfigPartial({ outlinedPointIndices: input.outlined });
   cosmos.render(undefined, 0);
 }
@@ -136,8 +155,16 @@ export interface PlanCosmosCanvasProps {
   labelAllow: ReadonlySet<string> | null;
   /** Names drawn at most, before overlaps are left out. */
   labelBudget: number;
-  /** A section index per point while "group by section" is on; read when the layout starts. */
-  clusters: readonly (number | undefined)[] | null;
+  /** A cluster per point (a chain, or a section while "group by section" is on); read when the layout starts. */
+  clusters: PlanClusters | null;
+  /** Links between two md files (only with both shown). Drawn only for the clicked node, routed round dots and names. */
+  touches: readonly { from: string; to: string }[];
+  /** The clicked node: its links to the other file are drawn; every node with one wears a teal ring. */
+  touchFocus: string | null;
+  /** What `Fit` frames: the chain in focus; null when nothing is clicked (then only the whole graph is offered). */
+  fitIds: readonly string[] | null;
+  /** What covers the canvas now (the box, a sheet, a legend), so the bar's fits frame the part left free. */
+  coveredBy: () => Insets;
   /** `at` is where the pointer was, in page px, for the loading mark. */
   onNodeClick: (id: string, at: { x: number; y: number }) => void;
   onBackgroundClick: () => void;
@@ -156,6 +183,10 @@ export function PlanCosmosCanvas({
   labelAllow,
   labelBudget,
   clusters,
+  touches,
+  touchFocus,
+  fitIds,
+  coveredBy,
   onNodeClick,
   onBackgroundClick,
   onCamera,
@@ -184,6 +215,24 @@ export function PlanCosmosCanvas({
   const labelLoopRef = useRef<number | null>(null);
   const [labels, setLabels] = useState<readonly PlacedLabel[]>([]);
   const [readyGeneration, setReadyGeneration] = useState(0);
+  const touchesRef = useRef(touches);
+  touchesRef.current = touches;
+  const touchFocusRef = useRef(touchFocus);
+  touchFocusRef.current = touchFocus;
+  /** Names as last placed, as screen boxes: lines are routed round them. */
+  const placedRef = useRef<readonly { index: number; pinned: boolean; box: Box }[]>([]);
+  const routeTimerRef = useRef<number | null>(null);
+  const selfRef = useRef<CanvasHandle | null>(null);
+  /** Teal rings on every node with a link to the other file; the clicked node's far ends ringed thicker. */
+  const [rings, setRings] = useState<readonly { index: number; x: number; y: number; r: number; far: boolean }[]>([]);
+  const [routed, setRouted] = useState<{
+    paths: readonly { key: string; d: string }[];
+    failed: number;
+    /** Where a line leaves the screen towards an end off it, and that end's id. */
+    edges: readonly { x: number; y: number; text: string }[];
+  }>(NO_LINES);
+  /** Names hidden while the lines over them show (point indices). */
+  const [giveWay, setGiveWay] = useState<ReadonlySet<number>>(new Set());
 
   const paintLabels = useCallback(() => {
     const cosmos = cosmosRef.current;
@@ -196,6 +245,19 @@ export function PlanCosmosCanvas({
     const bounds = host.getBoundingClientRect();
     const positions = cosmos.getPointPositions();
     const sites: LabelSite[] = [];
+    const pointAt = new Map<number, { x: number; y: number }>();
+    // Where a name sits: over its point, moved inward at the sides so it is
+    // never cut off (a phone is narrow), and under its point near the top.
+    const anchorOf = (index: number, x: number, y: number, text: string) => {
+      const r = cosmos.spaceToScreenRadius((cosmos.getPointRadiusByIndex(index) ?? 0) / 2);
+      const radius = Number.isFinite(r) ? r : 0;
+      const half = labelWidth(text) / 2;
+      const ax = Math.max(half + 2, Math.min(x, bounds.width - half - 2));
+      const above = y - radius - LABEL_OFFSET_PX;
+      // The drawn name is a few px taller than LABEL_H (its padding): keep that room at the top too.
+      const ay = above - LABEL_H - 4 >= 0 ? above : y + radius + LABEL_OFFSET_PX + LABEL_H + 2;
+      return { x: ax, y: Math.min(ay, bounds.height - 2) };
+    };
     for (let index = 0; index < current.total; index += 1) {
       if (!(current.pointSizes[index] > 0)) continue;
       const sx = positions[index * 2];
@@ -212,37 +274,173 @@ export function PlanCosmosCanvas({
       const id = current.indexToId[index];
       const allow = labelAllowRef.current;
       if (allow !== null && !allow.has(id) && !namedRef.current.has(id)) continue;
+      const text = current.pointLabels[index] ?? "";
       sites.push({
         index,
         degree:
           current.pointDegrees[index] +
           (favouredRef.current.has(id) ? CHAIN_LABEL_BOOST : 0),
-        text: current.pointLabels[index] ?? "",
-        x,
-        y,
+        text,
+        ...anchorOf(index, x, y, text),
         pinned: namedRef.current.has(id),
       });
+      pointAt.set(index, { x, y });
     }
-    setLabels(
-      pickLabelSites(sites, labelBudgetRef.current).map((site) => {
-        const radius = cosmos.spaceToScreenRadius(
-          (cosmos.getPointRadiusByIndex(site.index) ?? 0) / 2,
-        );
-        // A name near an edge is moved inward so it is never cut off (a phone
-        // is narrow); it still sits over its point where there is room.
-        const half = labelWidth(site.text) / 2;
-        const x = Math.max(half + 2, Math.min(site.x, bounds.width - half - 2));
-        const y = site.y - (Number.isFinite(radius) ? radius : 0) - LABEL_OFFSET_PX;
-        return {
-          index: site.index,
-          text: site.text,
-          x,
-          y: Math.max(LABEL_H + 2, Math.min(y, bounds.height - 2)),
-          pinned: site.pinned,
-        };
-      }),
+    // Sites are placed where their names will be drawn, so the overlap rule
+    // sees each name where it really sits, never where its point is.
+    const picked = pickLabelSites(sites, labelBudgetRef.current);
+    // A chain member whose full name would overlap another is still named, by
+    // its id alone ("B12"), wherever that fits: a framed chain reads whole.
+    const taken = new Set(picked.map((s) => s.index));
+    const placedShort: LabelSite[] = [];
+    const halfOf = (s: LabelSite) => labelWidth(s.text) / 2;
+    for (const s of sites) {
+      if (taken.has(s.index) || !favouredRef.current.has(current.indexToId[s.index])) continue;
+      const short = s.text.split(" · ")[0];
+      if (short === s.text) continue;
+      const at = pointAt.get(s.index) ?? s;
+      const cand = { ...s, text: short, ...anchorOf(s.index, at.x, at.y, short) };
+      const clash = [...picked, ...placedShort].some(
+        (o) => Math.abs(o.x - cand.x) < halfOf(o) + halfOf(cand) + SHORT_GAP_PX && Math.abs(o.y - cand.y) < SHORT_GAP_Y,
+      );
+      if (!clash) placedShort.push(cand);
+    }
+    const placed = [...picked, ...placedShort].map((site) => ({
+      index: site.index,
+      text: site.text,
+      x: site.x,
+      y: site.y,
+      pinned: site.pinned,
+    }));
+    placedRef.current = placed.map((l) => {
+      const half = labelWidth(l.text) / 2;
+      return { index: l.index, pinned: l.pinned, box: { x0: l.x - half, y0: l.y - LABEL_H, x1: l.x + half, y1: l.y } };
+    });
+    setLabels(placed);
+    // The rings follow the points on every frame; the lines are routed once the picture is still.
+    const links = touchesRef.current;
+    const focus = touchFocusRef.current;
+    const ringed = new Set(links.flatMap((e) => [e.from, e.to]));
+    const far = new Set(
+      focus === null ? [] : links.flatMap((e) => (e.from === focus ? [e.to] : e.to === focus ? [e.from] : [])),
     );
+    const out: { index: number; x: number; y: number; r: number; far: boolean }[] = [];
+    for (const id of ringed) {
+      const index = visiblePointIndex(current, id);
+      if (index === undefined) continue;
+      const sx = positions[index * 2];
+      const sy = positions[index * 2 + 1];
+      if (!Number.isFinite(sx) || !Number.isFinite(sy)) continue;
+      const [x, y] = cosmos.spaceToScreenPosition([sx, sy]);
+      if (x < -20 || y < -20 || x > bounds.width + 20 || y > bounds.height + 20) continue;
+      const r = cosmos.spaceToScreenRadius((cosmos.getPointRadiusByIndex(index) ?? 0) / 2);
+      out.push({ index, x, y, r: (Number.isFinite(r) ? r : 4) + 3, far: far.has(id) });
+    }
+    setRings(out);
   }, []);
+
+  /** Routes the clicked node's links to the other file round every dot and name on screen. */
+  const routeTouches = useCallback(() => {
+    const cosmos = cosmosRef.current;
+    const current = inputRef.current;
+    const host = hostRef.current;
+    const focus = touchFocusRef.current;
+    if (!cosmos?.isReady || !readyRef.current || host === null || focus === null) {
+      setRouted(NO_LINES);
+      return;
+    }
+    const mine = touchesRef.current.filter((e) => e.from === focus || e.to === focus);
+    if (mine.length === 0) {
+      setRouted(NO_LINES);
+      return;
+    }
+    const bounds = host.getBoundingClientRect();
+    const positions = cosmos.getPointPositions();
+    const discOf = new Map<string, Disc>();
+    /** Each on-screen dot's place in `dots`, so a line's own two dots stay open to it. */
+    const dotOf = new Map<string, number>();
+    const dots: Disc[] = [];
+    for (let index = 0; index < current.total; index += 1) {
+      if (!(current.pointSizes[index] > 0)) continue;
+      const sx = positions[index * 2];
+      const sy = positions[index * 2 + 1];
+      if (!Number.isFinite(sx) || !Number.isFinite(sy)) continue;
+      const [x, y] = cosmos.spaceToScreenPosition([sx, sy]);
+      const r = cosmos.spaceToScreenRadius((cosmos.getPointRadiusByIndex(index) ?? 0) / 2);
+      const d = { x, y, r: Number.isFinite(r) ? r : 4 };
+      discOf.set(current.indexToId[index], d);
+      if (x > -40 && y > -40 && x < bounds.width + 40 && y < bounds.height + 40) {
+        dotOf.set(current.indexToId[index], dots.length);
+        dots.push(d);
+      }
+    }
+    // An end off screen: the line runs to the screen's edge, towards it, and names it there.
+    const inset = 10;
+    const onScreen = (d: Disc) => d.x >= inset && d.y >= inset && d.x <= bounds.width - inset && d.y <= bounds.height - inset;
+    const toEdge = (from: Disc, far: Disc): Disc => {
+      let t = 1;
+      const dx = far.x - from.x;
+      const dy = far.y - from.y;
+      if (far.x < inset) t = Math.min(t, (inset - from.x) / dx);
+      if (far.x > bounds.width - inset) t = Math.min(t, (bounds.width - inset - from.x) / dx);
+      if (far.y < inset) t = Math.min(t, (inset - from.y) / dy);
+      if (far.y > bounds.height - inset) t = Math.min(t, (bounds.height - inset - from.y) / dy);
+      return { x: from.x + dx * t, y: from.y + dy * t, r: 0 };
+    };
+    const shortName = (id: string) => {
+      const index = visiblePointIndex(current, id);
+      return ((index === undefined ? id : current.pointLabels[index]) ?? id).split(" · ")[0];
+    };
+    const edges: { x: number; y: number; text: string }[] = [];
+    const ends: RouteEnd[] = [];
+    for (const e of mine) {
+      const a = discOf.get(e.from);
+      const b = discOf.get(e.to);
+      if (!a || !b || (!onScreen(a) && !onScreen(b))) continue;
+      let from: number | Disc = dotOf.get(e.from) ?? a;
+      let to: number | Disc = dotOf.get(e.to) ?? b;
+      if (!onScreen(b)) {
+        to = toEdge(a, b);
+        edges.push({ x: to.x, y: to.y, text: shortName(e.to) });
+      } else if (!onScreen(a)) {
+        from = toEdge(b, a);
+        edges.push({ x: from.x, y: from.y, text: shortName(e.from) });
+      }
+      ends.push({ key: `${e.from}>${e.to}`, from, to });
+    }
+    // The clicked node's name and its far ends' names are kept; any other name a line must cross gives way.
+    const placed = placedRef.current;
+    const hard = placed.filter((l) => l.pinned).map((l) => l.box);
+    const softs = placed.filter((l) => !l.pinned);
+    const result = routeLines(bounds.width, bounds.height, dots, hard, softs.map((l) => l.box), ends);
+    // One name per screen side a bundle leaves by, never a pile of them: "← F2", or "← 37 links".
+    const sideOf = (p: { x: number; y: number }) =>
+      p.x <= inset + 1 ? "left" : p.x >= bounds.width - inset - 1 ? "right" : p.y <= inset + 1 ? "top" : "bottom";
+    const bySide = new Map<string, { x: number; y: number; text: string }[]>();
+    for (const e of edges) bySide.set(sideOf(e), [...(bySide.get(sideOf(e)) ?? []), e]);
+    const grouped = [...bySide.values()].map((list) => ({
+      x: list.reduce((s, e) => s + e.x, 0) / list.length,
+      y: list.reduce((s, e) => s + e.y, 0) / list.length,
+      text: list.length <= 3 ? list.map((e) => e.text).join(", ") : `${list.length} links`,
+    }));
+    setRouted({
+      paths: [...result.paths].map(([key, pts]) => ({ key, d: `M${pts.map((p) => `${p.x},${p.y}`).join(" L")}` })),
+      failed: result.failed.length,
+      edges: grouped,
+    });
+    setGiveWay(new Set([...result.covered].map((k) => softs[k].index)));
+  }, []);
+
+  /** Lines drawn for one picture are wrong for the next: they go while it moves and come back once it is still. */
+  const scheduleRoute = useCallback(() => {
+    if (routeTimerRef.current !== null) window.clearTimeout(routeTimerRef.current);
+    setRouted((r) => (r.paths.length === 0 && r.failed === 0 && r.edges.length === 0 ? r : NO_LINES));
+    setGiveWay((g) => (g.size === 0 ? g : new Set()));
+    routeTimerRef.current = window.setTimeout(() => {
+      routeTimerRef.current = null;
+      routeTouches();
+    }, ROUTE_AFTER_MS);
+  }, [routeTouches]);
 
   const settle = useCallback(() => {
     if (settleTimerRef.current !== null) {
@@ -264,10 +462,11 @@ export function PlanCosmosCanvas({
       callbacks.current.onError(`Failed to settle graph layout: ${String(error)}`);
     } finally {
       paintLabels();
+      scheduleRoute();
       callbacks.current.onCamera();
       callbacks.current.onReady();
     }
-  }, [paintLabels]);
+  }, [paintLabels, scheduleRoute]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -279,11 +478,12 @@ export function PlanCosmosCanvas({
     try {
       cosmos = new Graph(host, {
         ...(background === null ? {} : { backgroundColor: background }),
-        simulationCluster: clustersRef.current === null ? 0 : CLUSTER_STRENGTH,
+        simulationCluster: clustersRef.current === null ? 0 : (clustersRef.current.strength ?? CLUSTER_STRENGTH),
         enableSimulation: true,
         enableSimulationDuringZoom: false,
         spaceSize: SPACE_SIZE,
         randomSeed: LAYOUT_SEED,
+        simulationDecay: SIMULATION_DECAY,
         simulationCollision: COLLISION_STRENGTH,
         simulationCollisionPadding: COLLISION_PADDING,
         rescalePositions: false,
@@ -312,7 +512,10 @@ export function PlanCosmosCanvas({
         },
         onBackgroundClick: () => callbacks.current.onBackgroundClick(),
         onZoom: () => {
-          if (labelLoopRef.current === null) paintLabels();
+          if (labelLoopRef.current === null) {
+            paintLabels();
+            scheduleRoute();
+          }
           callbacks.current.onCamera();
         },
       });
@@ -373,7 +576,7 @@ export function PlanCosmosCanvas({
         cosmos.destroy();
       }
     };
-  }, [graph, paintLabels, settle]);
+  }, [graph, paintLabels, settle, scheduleRoute]);
 
   // Colour, size and filter changes keep the live positions.
   useEffect(() => {
@@ -385,7 +588,15 @@ export function PlanCosmosCanvas({
 
   useEffect(() => {
     paintLabels();
-  }, [named, favoured, labelAllow, labelBudget, paintLabels]);
+    if (labelLoopRef.current === null) scheduleRoute();
+  }, [named, favoured, labelAllow, labelBudget, touches, touchFocus, paintLabels, scheduleRoute]);
+
+  useEffect(
+    () => () => {
+      if (routeTimerRef.current !== null) window.clearTimeout(routeTimerRef.current);
+    },
+    [],
+  );
 
   // The canvas colour follows the theme (adapted from GraphCanvas). It reads
   // the page's background, not the host's: cosmos.gl writes its own colour
@@ -424,9 +635,8 @@ export function PlanCosmosCanvas({
     return { x, y, r: Number.isFinite(r) ? r : 4 };
   }, []);
 
-  useImperativeHandle(
-    ref,
-    () => ({
+  useImperativeHandle(ref, () => {
+    const handle: CanvasHandle = {
       screenPos,
       screenRect(id) {
         const p = screenPos(id);
@@ -468,21 +678,28 @@ export function PlanCosmosCanvas({
           0,
           false,
         );
+        paintLabels();
+        scheduleRoute();
       },
       fit(ids, insets = {}) {
         const cosmos = cosmosRef.current;
         const host = hostRef.current;
         if (!cosmos?.isReady || !readyRef.current || host === null) return;
-        if (ids === null) {
+        const covered = (insets.top ?? 0) + (insets.right ?? 0) + (insets.bottom ?? 0) + (insets.left ?? 0) > 0;
+        if (ids === null && !covered) {
           cosmos.fitView(0, FIT_PADDING);
+          paintLabels();
+          scheduleRoute();
           return;
         }
+        // Everything, in the part the box or a sheet leaves free.
+        const all = ids ?? inputRef.current.indexToId.filter((_, i) => inputRef.current.pointSizes[i] > 0);
         const positions = cosmos.getPointPositions();
         let x0 = Infinity;
         let x1 = -Infinity;
         let y0 = Infinity;
         let y1 = -Infinity;
-        for (const id of ids) {
+        for (const id of all) {
           const index = visiblePointIndex(inputRef.current, id);
           if (index === undefined) continue;
           const x = positions[index * 2];
@@ -533,27 +750,100 @@ export function PlanCosmosCanvas({
         const bottom = (h * bt) / freeH;
         const ey0 = down ? y0 - top : y0 - bottom;
         const ey1 = down ? y1 + bottom : y1 + top;
-        cosmos.fitViewByPointPositions([ex0, ey0, ex1, ey1], 0, CHAIN_FIT_PADDING, false);
+        cosmos.fitViewByPointPositions([ex0, ey0, ex1, ey1], 0, ids === null ? FIT_PADDING : CHAIN_FIT_PADDING, false);
+        paintLabels();
+        scheduleRoute();
       },
-    }),
-    [],
-  );
+    };
+    selfRef.current = handle;
+    return handle;
+  }, [screenPos, paintLabels, scheduleRoute]);
 
+  const zoomBy = (factor: number) => {
+    const cosmos = cosmosRef.current;
+    if (!cosmos?.isReady) return;
+    cosmos.setZoomLevel(cosmos.getZoomLevel() * factor, 0);
+    paintLabels();
+    scheduleRoute();
+  };
+
+  const focusRing = routed.paths.length > 0;
   return (
     <>
       <div
         ref={hostRef}
-        className="absolute inset-0 bg-background"
+        className="absolute inset-x-0 top-0 bottom-14 bg-background"
         data-testid="cosmos-graph"
       />
+      <svg className="pointer-events-none absolute inset-x-0 top-0 bottom-14 z-[4] h-[calc(100%-3.5rem)] w-full" aria-hidden="true" data-testid="touch-overlay">
+        {focusRing && (
+          <defs>
+            <marker id="kg-arrow-touch" viewBox="0 0 10 10" refX={9} refY={5} markerWidth={7} markerHeight={7} orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" fill="var(--touch)" />
+            </marker>
+          </defs>
+        )}
+        {routed.paths.map((p) => (
+          <path
+            key={p.key}
+            data-touch={p.key}
+            d={p.d}
+            fill="none"
+            stroke="var(--touch)"
+            strokeWidth={2.4}
+            strokeLinejoin="round"
+            strokeLinecap="round"
+            markerEnd="url(#kg-arrow-touch)"
+          />
+        ))}
+        {routed.edges.map((e, i) => {
+          // The name sits inside the screen, on the side the line leaves by.
+          const right = e.x > (hostRef.current?.clientWidth ?? 0) / 2;
+          return (
+            <text
+              key={`edge-${i}`}
+              data-touch-edge={e.text}
+              x={right ? e.x - 18 : e.x + 18}
+              y={Math.max(14, e.y - 14)}
+              textAnchor={right ? "end" : "start"}
+              fontSize={12}
+              fontWeight={700}
+              fill="var(--touch)"
+              stroke="var(--background)"
+              strokeWidth={3}
+              paintOrder="stroke"
+            >
+              {right ? `${e.text} →` : `← ${e.text}`}
+            </text>
+          );
+        })}
+        {rings.map((r) => (
+          <circle
+            key={r.index}
+            data-ring={inputRef.current.indexToId[r.index]}
+            cx={r.x}
+            cy={r.y}
+            r={r.r}
+            fill="none"
+            stroke="var(--touch)"
+            strokeWidth={r.far ? 3 : 1.5}
+          />
+        ))}
+      </svg>
+      {routed.failed > 0 && (
+        <p role="status" className="absolute bottom-16 left-3 z-[6] rounded-xl border bg-background/95 px-2 py-1 text-sm" data-testid="touch-failed">
+          {routed.failed} {routed.failed === 1 ? "link" : "links"} to the other file not drawn: no clear path between the dots at this zoom. Zoom in, or see the box.
+        </p>
+      )}
       <div
-        className="pointer-events-none absolute inset-0 z-[5] overflow-hidden"
+        className="pointer-events-none absolute inset-x-0 top-0 bottom-14 z-[5] overflow-hidden"
         aria-hidden="true"
       >
-        {labels.map((label) => (
+        {labels.filter((label) => !giveWay.has(label.index)).map((label) => (
           <span
             key={label.index}
             data-pinned={label.pinned}
+            data-label-for={inputRef.current.indexToId[label.index]}
             className="absolute max-w-[16rem] -translate-x-1/2 -translate-y-full truncate rounded bg-background/85 px-1 text-xs leading-tight text-foreground data-[pinned=true]:font-semibold data-[pinned=true]:ring-1 data-[pinned=true]:ring-chain"
             style={{ left: label.x, top: label.y }}
           >
@@ -561,6 +851,42 @@ export function PlanCosmosCanvas({
           </span>
         ))}
       </div>
+      {/* Its own strip under the drawing, as in the flow, so it never covers a point. */}
+      <div
+        className="absolute inset-x-0 bottom-0 z-10 flex h-14 items-center justify-end border-t bg-background px-3"
+        data-testid="zoom-bar"
+      >
+        <div className="flex gap-1">
+          <button type="button" className={BAR_BUTTON} onClick={() => zoomBy(1.25)} aria-label="Zoom in">
+            +
+          </button>
+          <button type="button" className={BAR_BUTTON} onClick={() => zoomBy(0.8)} aria-label="Zoom out">
+            −
+          </button>
+          {fitIds !== null && (
+            <button
+              type="button"
+              className={cnBar}
+              data-testid="fit-chain"
+              onClick={() => selfRef.current?.fit(fitIds, coveredBy())}
+            >
+              Fit chain
+            </button>
+          )}
+          <button
+            type="button"
+            className={cnBar}
+            data-testid="fit-whole"
+            onClick={() => selfRef.current?.fit(null, coveredBy())}
+          >
+            Whole graph
+          </button>
+        </div>
+      </div>
     </>
   );
 }
+
+const BAR_BUTTON =
+  "h-10 min-w-10 rounded-xl px-2 text-base hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring";
+const cnBar = "h-10 rounded-xl px-3 text-sm hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring";

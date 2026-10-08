@@ -12,9 +12,12 @@ export type ChainKind = "contains" | "shapes" | "changes" | "blocked_by";
 export type LabelMode = "all" | "chain";
 export type ShowMode = "all" | "unanswered" | "answered";
 export type Layout = "graph" | "flow";
+/** Which way the flow runs: left to right, or top to bottom. */
+export type Direction = "lr" | "tb";
 
 export interface ViewOptions {
   readonly layout: Layout;
+  readonly direction: Direction;
   readonly depth: Depth;
   readonly chainKinds: readonly ChainKind[];
   readonly group: boolean;
@@ -34,6 +37,9 @@ export const CHAIN_KIND_NAME: Record<ChainKind, string> = {
 /** Shapes alone: a chain is what really depends on a decision, not what shares a section with it. */
 export const DEFAULT_OPTIONS: ViewOptions = {
   layout: "flow",
+  // Left to right on every screen, phone too: top to bottom spreads too wide
+  // on a phone. The options turn it, and the choice is remembered.
+  direction: "lr",
   depth: "all",
   chainKinds: ["shapes"],
   group: false,
@@ -75,6 +81,7 @@ export function loadOptions(): ViewOptions {
       : DEFAULT_OPTIONS.chainKinds;
   return {
     layout: pick(o.layout, ["graph", "flow"], DEFAULT_OPTIONS.layout),
+    direction: pick(o.direction, ["lr", "tb"], DEFAULT_OPTIONS.direction),
     depth: pick(o.depth, ["1", "2", "all"], DEFAULT_OPTIONS.depth),
     chainKinds: kinds,
     group: o.group === true,
@@ -193,7 +200,8 @@ export function deriveView(data: PlanData, opts: ViewOptions): DerivedView {
 /** The section a node is grouped under: a decision's section, or a section itself. */
 export function sectionOf(n: PlanNode): string | null {
   if (n.kind === "context") return null;
-  if (n.kind === "group") return n.id.startsWith("sec-") ? n.id : null;
+  // `local`: with every md shown, the id carries its file's prefix.
+  if (n.kind === "group") return n.local.startsWith("sec-") ? n.id : null;
   return n.parent;
 }
 

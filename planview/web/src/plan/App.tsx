@@ -23,39 +23,50 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
-import { type CanvasHandle, type Insets, PlanCosmosCanvas } from "@/features/graph/PlanCosmosCanvas";
+import { type CanvasHandle, type Insets, PlanCosmosCanvas, type PlanClusters } from "@/features/graph/PlanCosmosCanvas";
+import { SPACE_SIZE } from "@/features/graph/toCosmos";
 import { toGraphology } from "@/features/graph/toGraphology";
 import { cn } from "@/lib/utils";
 import {
+  BOTH,
   type EdgeKind,
   fetchGraph,
-  fetchHash,
+  fetchHashes,
   fetchPhoneLink,
   type PlanData,
+  type PlanNode,
+  postPicture,
   postWrite,
+  ViewMissing,
   WriteError,
   type WritePath,
 } from "./api";
-import { buildIndex, byDistance, chainOf, neighbours, throughHubs, waitsOf } from "./chain";
+import { buildIndex, byDistance, type Chain, chainOf, throughHubs, waitsOf } from "./chain";
+import { planChains } from "./chains";
 import { FlowCanvas } from "./FlowCanvas";
-import { FlowCycleError, type FlowDir, flowLayout } from "./flowLayout";
+import { AREA_GAP, FlowCycleError, type FlowDir, flowLayoutChains, flowLayoutParts } from "./flowLayout";
 import { nodeKind, planPalette } from "./kinds";
-import { Markdown } from "./Markdown";
+import { FILE_LINK, IMAGE_PATH, type Known, Markdown } from "./Markdown";
 import { NodeBox } from "./NodeBox";
 import { type OptionChange, OptionsPanel } from "./OptionsPanel";
+import { type HeldPicture, holdPicture, PictureAttach, pastedFile } from "./PictureAttach";
 import { deriveView, loadOptions, maxDepth, saveOptions, sectionOf, type ViewOptions } from "./options";
 import { drawnKinds, planCosmos, toView } from "./planCosmos";
 
 const POLL_MS = 2000;
+/** The knowledge graph's room per chain, in cosmos space units: a chain of n takes a disc of this times √n. */
+const CHAIN_DISC = 10;
+/** How hard a point pulls to its chain's place: enough to keep chains apart, little enough to leave each its own shape. */
+const CHAIN_PULL = 0.06;
 const BOX_W = 340;
 /** The box stops this far above the canvas bottom, so the zoom buttons stay in reach. */
-const ZOOM_BAR_H = 64;
+const ZOOM_BAR_H = 72;
 /** Below this width the side list folds away and the box becomes a bottom sheet. */
 const NARROW_QUERY = "(max-width: 700px)";
 const DARK_QUERY = "(prefers-color-scheme: dark)";
-/** Portrait: the view is at least as tall as it is wide (DL-470). */
-const PORTRAIT_QUERY = "(orientation: portrait)";
 const THEME_KEY = "planview-theme";
+/** Which md the page shows: a served md's key, or "both". */
+const VIEW_KEY = "planview-source";
 /** Hylla's own colours: Catppuccin, Mocha when dark, Latte when light (app/src/modules/theme/themes/catppuccin.ts). */
 const THEME_BG = { dark: "#1e1e2e", light: "#eff1f5" } as const;
 
@@ -70,16 +81,9 @@ function subscribeQuery(query: string): (onChange: () => void) => () => void {
 }
 
 const subscribeNarrow = subscribeQuery(NARROW_QUERY);
-const subscribePortrait = subscribeQuery(PORTRAIT_QUERY);
 
 function useNarrow(): boolean {
   return useSyncExternalStore(subscribeNarrow, () => window.matchMedia(NARROW_QUERY).matches);
-}
-
-/** The flow runs along the screen's longer side, and re-lays when it turns or resizes (DL-470). */
-function useFlowDir(): FlowDir {
-  const portrait = useSyncExternalStore(subscribePortrait, () => window.matchMedia(PORTRAIT_QUERY).matches);
-  return portrait ? "tb" : "lr";
 }
 
 /**
@@ -103,6 +107,22 @@ function useVisualViewport(): { height: number | null; top: number } {
     };
   }, []);
   return vv;
+}
+
+function readViewPref(): string | null {
+  try {
+    return localStorage.getItem(VIEW_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveViewPref(view: string): void {
+  try {
+    localStorage.setItem(VIEW_KEY, view);
+  } catch {
+    // A browser that blocks storage keeps the choice for this visit only.
+  }
 }
 
 /** Nothing chosen yet: Hylla's default, Catppuccin Mocha. */
@@ -166,6 +186,7 @@ interface NavList {
 
 const OPTION_WORDS: Record<string, string> = {
   layout: "Layout",
+  direction: "Flow direction",
   depth: "Highlight depth",
   "chain-contains": "Chain counts contains",
   "chain-shapes": "Chain counts shapes",
@@ -181,8 +202,13 @@ export function App(): React.ReactElement {
   const [data, setData] = useState<PlanData | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
-  const [diskChanged, setDiskChanged] = useState(false);
-  const hashRef = useRef<string | null>(null);
+  const [diskChanged, setDiskChanged] = useState<string[] | null>(null);
+  /** Each served md's hash as last read or written; a write sends its own file's. */
+  const hashRef = useRef<Record<string, string> | null>(null);
+  /** The md asked for: a served md's key, "both", or null for the server's first. */
+  const viewRef = useRef<string | null>(readViewPref());
+  /** A link into an md not on screen: shown once "Both" has loaded. */
+  const pendingGoRef = useRef<{ src: string; local: string } | null>(null);
   const writingRef = useRef(false);
   const queueRef = useRef<Promise<unknown>>(Promise.resolve());
   const [busy, setBusy] = useState(false);
@@ -192,7 +218,8 @@ export function App(): React.ReactElement {
   const layout = opts.layout;
   const [themePref, setThemePref] = useTheme();
   const narrow = useNarrow();
-  const flowDir = useFlowDir();
+  /** Which way the flow runs: the options' switch, left to right unless turned. */
+  const flowDir: FlowDir = opts.direction;
   /** The two arrow keys that follow the flow: up first, then down. */
   const keys = flowDir === "lr" ? (["←", "→"] as const) : (["↑", "↓"] as const);
   const upSide = flowDir === "lr" ? "left" : "above";
@@ -212,8 +239,12 @@ export function App(): React.ReactElement {
   const [phoneOpen, setPhoneOpen] = useState(false);
   const [, setCameraTick] = useState(0);
   const [thought, setThought] = useState("");
+  /** A screenshot pasted or picked into the thought bar, saved when the thought is added. */
+  const [thoughtPicture, setThoughtPicture] = useState<HeldPicture | null>(null);
   const [isPending, startTransition] = useTransition();
   const [pendingAt, setPendingAt] = useState<{ x: number; y: number } | null>(null);
+  /** A picture a box links to, shown large over the page. */
+  const [picture, setPicture] = useState<{ url: string; label: string } | null>(null);
 
   const canvasRef = useRef<CanvasHandle>(null);
   const regionRef = useRef<HTMLDivElement>(null);
@@ -228,15 +259,34 @@ export function App(): React.ReactElement {
 
   const load = useCallback(async () => {
     try {
-      const d = await fetchGraph();
-      hashRef.current = d.hash;
+      let d: PlanData;
+      try {
+        d = await fetchGraph(viewRef.current);
+      } catch (err) {
+        // A remembered md this server does not serve: show its first one.
+        if (!(err instanceof ViewMissing)) throw err;
+        viewRef.current = null;
+        d = await fetchGraph(null);
+      }
+      viewRef.current = d.view;
+      hashRef.current = { ...d.hashes };
       setData(d);
       setLoadError(null);
-      setDiskChanged(false);
+      setDiskChanged(null);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err));
     }
   }, []);
+
+  /** Shows one md, or "both"; the choice is remembered for this browser. */
+  const switchView = useCallback(
+    (view: string) => {
+      viewRef.current = view;
+      saveViewPref(view);
+      void load();
+    },
+    [load],
+  );
 
   useEffect(() => {
     void load();
@@ -250,15 +300,18 @@ export function App(): React.ReactElement {
       .catch(() => setPhoneLink(null));
   }, []);
 
-  // The md is the database: an edit on disk shows a reload note.
+  // The md files are the database: an edit on disk shows a reload note naming the file.
   useEffect(() => {
     const timer = window.setInterval(() => {
-      if (writingRef.current || hashRef.current === null) return;
-      fetchHash()
-        .then((h) => {
-          if (!writingRef.current && h !== hashRef.current) setDiskChanged(true);
+      const known = hashRef.current;
+      if (writingRef.current || known === null) return;
+      fetchHashes()
+        .then((now) => {
+          if (writingRef.current) return;
+          const changed = Object.keys(known).filter((k) => now[k] !== undefined && now[k] !== known[k]);
+          if (changed.length > 0) setDiskChanged(changed);
         })
-        .catch(() => setDiskChanged(true));
+        .catch(() => setDiskChanged([]));
     }, POLL_MS);
     return () => window.clearInterval(timer);
   }, []);
@@ -284,10 +337,42 @@ export function App(): React.ReactElement {
   const byId = useMemo(() => new Map((view?.nodes ?? []).map((n) => [n.id, n])), [view]);
   const byIdAll = useMemo(() => new Map((data?.nodes ?? []).map((n) => [n.id, n])), [data]);
   const known = useMemo(() => new Set(byIdAll.keys()), [byIdAll]);
+  const both = data?.view === BOTH;
+  const sources = useMemo(() => data?.sources ?? [], [data]);
+  const sourceLabel = useCallback(
+    (src: string | null) => sources.find((s) => s.key === src)?.label ?? "",
+    [sources],
+  );
+  /** Every node on screen by its md and its anchor there, for `#anchor` links inside that md. */
+  const localKeys = useMemo(
+    () => new Set((data?.nodes ?? []).map((n) => `${n.src}\u0000${n.local}`)),
+    [data],
+  );
+  /** The md files on screen, by file name. */
+  const shownFiles = useMemo(
+    () =>
+      data
+        ? data.sources
+            .filter((s) => data.view === BOTH || s.key === data.view)
+            .map((s) => s.file)
+            .join(" + ") || (data.md.split("/").pop() ?? "")
+        : "",
+    [data],
+  );
   const palette = useMemo(() => (data ? planPalette(data) : new Map<string, string>()), [data]);
   const titleOf = useCallback(
     (id: string) => byIdAll.get(id)?.title ?? byId.get(id)?.title ?? id,
     [byId, byIdAll],
+  );
+  /** A node's Unblocks line as plain words, for a chain's header. */
+  const unblocksOf = useCallback(
+    (id: string) =>
+      (byIdAll.get(id)?.unblocks ?? [])
+        .map((l) => l.replace(/^\s*-\s+/, ""))
+        .join(" ")
+        .replace(/\[([^\]]+)\]\([^)\s]+\)/g, "$1")
+        .replace(/\*\*|`/g, ""),
+    [byIdAll],
   );
   const hasWaits = (view?.edges ?? []).some((e) => e.kind === "blocked_by");
 
@@ -308,18 +393,60 @@ export function App(): React.ReactElement {
     setPreview((p) => (p && resolve(p.id) === p.id ? p : null));
   }, [derived, resolve]);
 
+  /** The separate chains (Shapes among decisions), laid apart in both layouts. */
+  const chains = useMemo(() => (view ? planChains(view) : null), [view]);
+
+  /**
+   * A node's chain. A section is a hub, so the chain among decisions leaves it
+   * alone; clicked, it lights its own decisions instead, one step down (the
+   * lines from a section to its decisions are not drawn between chains).
+   */
+  const chainFor = useCallback(
+    (id: string): Chain | null => {
+      if (!chainIndex || !view) return null;
+      const c = chainOf(chainIndex, id, limit);
+      const n = byId.get(id);
+      if (!index || (n?.kind !== "group" && n?.kind !== "context") || c.up.size > 0 || c.down.size > 0) return c;
+      // A read-first page or a section: what it holds and shapes, one step each way.
+      const down = (index.down.get(id) ?? []).filter((k) => byId.has(k));
+      const up = (index.up.get(id) ?? []).filter((k) => byId.has(k));
+      if (down.length === 0 && up.length === 0) return c;
+      return {
+        focus: id,
+        up: new Map(up.map((k) => [k, 1])),
+        down: new Map(down.map((k) => [k, 1])),
+        all: new Set([id, ...up, ...down]),
+      };
+    },
+    [chainIndex, index, limit, byId],
+  );
+
   const pinnedChain = useMemo(
-    () => (chainIndex && pinned && byId.has(pinned) ? chainOf(chainIndex, pinned, limit) : null),
-    [chainIndex, pinned, limit, byId],
+    () => (pinned && byId.has(pinned) ? chainFor(pinned) : null),
+    [chainFor, pinned, byId],
   );
   const visible = useMemo<ReadonlySet<string>>(
     () => pinnedChain?.all ?? new Set(byId.keys()),
     [pinnedChain, byId],
   );
+  /**
+   * The next boxes one step up or down: the first step of the node's own lit
+   * chain, so the Up and Down buttons, the arrow keys and the chain counts
+   * always agree (a step is part of the whole chain, never more than it).
+   */
+  const stepFrom = useCallback(
+    (id: string, dir: "up" | "down"): string[] => {
+      const c = index ? chainFor(id) : null;
+      if (!c || !index) return [];
+      const m = dir === "up" ? c.up : c.down;
+      return byDistance(index, m).filter((k) => m.get(k) === 1 && visible.has(k));
+    },
+    [chainFor, index, visible],
+  );
   const focusId = pinned ?? selected;
   const chain = useMemo(
-    () => (chainIndex && focusId && byId.has(focusId) ? chainOf(chainIndex, focusId, limit) : null),
-    [chainIndex, focusId, limit, byId],
+    () => (focusId && byId.has(focusId) ? chainFor(focusId) : null),
+    [chainFor, focusId, byId],
   );
   const previewTargets = useMemo<ReadonlySet<string>>(() => {
     if (!preview) return new Set();
@@ -332,14 +459,28 @@ export function App(): React.ReactElement {
   // does not throw away the force layout. Grouping restarts it: the pull
   // towards a section is part of the layout.
   const drawKinds = useMemo(() => drawnKinds(counted), [counted]);
-  const structureKey = view
-    ? `${opts.group}|${view.nodes.map((n) => `${n.id}:${n.title}`).join(",")}|${view.edges
+  // A section's line to each of its decisions would tie every chain to it and
+  // pull them together; the knowledge graph leaves those out, as the flow does.
+  const kgView = useMemo(
+    () =>
+      view && chains
+        ? {
+            ...view,
+            edges: view.edges.filter(
+              (e) => !(e.kind === "contains" && chains.hub.has(e.from) && !chains.hub.has(e.to)),
+            ),
+          }
+        : null,
+    [view, chains],
+  );
+  const structureKey = kgView
+    ? `${opts.group}|${kgView.nodes.map((n) => `${n.id}:${n.title}`).join(",")}|${kgView.edges
         .filter((e) => drawKinds.has(e.kind))
         .map((e) => `${e.kind}:${e.from}>${e.to}`)
         .join(",")}`
     : "";
   // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on structure on purpose
-  const graph = useMemo(() => (view ? toGraphology(toView(view, drawKinds)) : null), [structureKey]);
+  const graph = useMemo(() => (kgView ? toGraphology(toView(kgView, drawKinds)) : null), [structureKey]);
   const hidden = useMemo<ReadonlySet<string>>(
     () => new Set([...byId.keys()].filter((id) => !visible.has(id))),
     [byId, visible],
@@ -360,24 +501,104 @@ export function App(): React.ReactElement {
     },
     [byId, index],
   );
-  const clusters = useMemo(() => {
-    if (!opts.group || !cosmosInput) return null;
+  const clusters = useMemo((): PlanClusters | null => {
+    if (!cosmosInput || !chains) return null;
+    if (!opts.group) {
+      // Each separate chain pulls to a place of its own on a grid, the hubs of
+      // each md to theirs, and every md keeps its own part of the space, so
+      // unrelated chains sit apart and only the touches links cross files.
+      const keys = sources.map((s) => s.key);
+      const fileOf = (id: string) => Math.max(0, keys.indexOf(byIdAll.get(id)?.src ?? ""));
+      const files = both ? keys.length : 1;
+      const perFile: number[][] = Array.from({ length: files }, () => []);
+      chains.chains.forEach((c, i) => perFile[both ? fileOf(c.members[0]) : 0].push(i));
+      const hubCluster = (f: number) => chains.chains.length + f;
+      const sizeOf = (cluster: number) =>
+        cluster < chains.chains.length ? chains.chains[cluster].members.length : 1 + chains.hub.size / files;
+      const positions: number[] = [];
+      const disc = (cluster: number) => 2 * CHAIN_DISC * Math.sqrt(sizeOf(cluster)) + CHAIN_DISC;
+      // Each md: rows of discs, each as wide as its chain is big (shelf
+      // packing), the hub first, then the chains in their order (biggest
+      // first), in a block about as wide as it is tall.
+      const packed = perFile.map((list, f) => {
+        const slots = [hubCluster(f), ...list];
+        const width = Math.max(...slots.map(disc), Math.sqrt(slots.reduce((s, c) => s + disc(c) ** 2, 0)) * 1.2);
+        const rows: { items: number[]; h: number; w: number }[] = [];
+        let row = { items: [] as number[], h: 0, w: 0 };
+        for (const cluster of slots) {
+          const d = disc(cluster);
+          if (row.items.length > 0 && row.w + d > width) {
+            rows.push(row);
+            row = { items: [], h: 0, w: 0 };
+          }
+          row.items.push(cluster);
+          row.w += d;
+          row.h = Math.max(row.h, d);
+        }
+        rows.push(row);
+        return { rows, width, height: rows.reduce((s, r) => s + r.h, 0) };
+      });
+      // The files side by side, apart, the whole centred in the space.
+      const fileGap = CHAIN_DISC * 8;
+      const totalW = packed.reduce((s, p) => s + p.width, 0) + fileGap * (packed.length - 1);
+      let left = (SPACE_SIZE - totalW) / 2;
+      for (const p of packed) {
+        let y = (SPACE_SIZE - p.height) / 2;
+        for (const r of p.rows) {
+          let x = left;
+          for (const cluster of r.items) {
+            const d = disc(cluster);
+            positions[cluster * 2] = x + d / 2;
+            positions[cluster * 2 + 1] = y + r.h / 2;
+            x += d;
+          }
+          y += r.h;
+        }
+        left += p.width + fileGap;
+      }
+      return {
+        ids: cosmosInput.indexToId.map((id) => {
+          if (chains.hub.has(id)) return hubCluster(both ? fileOf(id) : 0);
+          return chains.of.get(id);
+        }),
+        positions,
+        strength: CHAIN_PULL,
+      };
+    }
     const ranks = [...new Set(cosmosInput.indexToId.map(sectionRank).filter((r): r is number => r !== null))].sort(
       (a, b) => a - b,
     );
-    return cosmosInput.indexToId.map((id) => {
-      const r = sectionRank(id);
-      return r === null ? undefined : ranks.indexOf(r);
-    });
-    // Read when the layout starts; the graph's identity already follows `group`.
+    return {
+      ids: cosmosInput.indexToId.map((id) => {
+        const r = sectionRank(id);
+        return r === null ? undefined : ranks.indexOf(r);
+      }),
+      positions: null,
+    };
+    // Read when the layout starts; the graph's identity already follows `group` and the ids.
     // biome-ignore lint/correctness/useExhaustiveDependencies: see above
   }, [graph, opts.group]);
 
+  /** Links between the two files, drawn over the knowledge graph for the clicked node only. */
+  const touchLinks = useMemo(
+    () => (view?.edges ?? []).filter((e) => e.kind === "touches").map((e) => ({ from: e.from, to: e.to })),
+    [view],
+  );
   const named = useMemo<ReadonlySet<string>>(
     () => new Set([focusId].filter((x): x is string => x !== null)),
     [focusId],
   );
-  const favoured = useMemo<ReadonlySet<string>>(() => chain?.all ?? new Set(), [chain]);
+  // The chain, and the far end of each of the clicked node's links to the other file, win a name first.
+  const favoured = useMemo<ReadonlySet<string>>(
+    () =>
+      new Set([
+        ...(chain?.all ?? []),
+        ...(focusId === null
+          ? []
+          : touchLinks.flatMap((e) => (e.from === focusId ? [e.to] : e.to === focusId ? [e.from] : []))),
+      ]),
+    [chain, focusId, touchLinks],
+  );
   const labelAllow = useMemo<ReadonlySet<string> | null>(() => {
     if (opts.labels === "all") return null;
     if (chain) return chain.all;
@@ -385,23 +606,47 @@ export function App(): React.ReactElement {
   }, [opts.labels, chain, view]);
 
   const flow = useMemo(() => {
-    if (!index) return null;
+    if (!index || !chains || !view) return null;
+    const isSection = (id: string) => byId.get(id)?.kind === "group";
+    const rank = opts.group ? sectionRank : null;
+    // The space between two files holds one track per node with a link across, apart from every other.
+    const crossing = new Set(view.edges.filter((e) => e.kind === "touches").map((e) => e.from)).size;
+    const gap = Math.max(AREA_GAP, crossing * 12 + 60);
     try {
       return {
-        layout: flowLayout(
-          index,
-          visible,
-          (id) => byId.get(id)?.kind === "group",
-          opts.group ? sectionRank : null,
-          flowDir,
-        ),
+        // Every md at once: each laid out alone, then placed apart (flowLayoutParts).
+        layout: both
+          ? flowLayoutParts(
+              index,
+              visible,
+              (id) => byId.get(id)?.src ?? "",
+              sources.map((s) => s.key),
+              isSection,
+              rank,
+              flowDir,
+              chains,
+              gap,
+            )
+          : flowLayoutChains(index, visible, chains, isSection, rank, flowDir),
         error: null,
       };
     } catch (err) {
       if (err instanceof FlowCycleError) return { layout: null, error: err.message };
       throw err;
     }
-  }, [index, visible, byId, opts.group, sectionRank, flowDir]);
+  }, [index, visible, byId, opts.group, sectionRank, flowDir, both, sources, chains, view]);
+
+  /**
+   * What the flow's `Fit` frames: the clicked or pinned chain, else the start
+   * of the flow (the read-first pages and sections of the first file shown).
+   * `Whole file` beside it shows everything.
+   */
+  const fitTarget = useMemo(() => {
+    if (chain) return { ids: [...chain.all], label: "chain" };
+    const first = sources[0]?.key;
+    const start = [...(chains?.hub ?? [])].filter((id) => byId.has(id) && (!both || byId.get(id)?.src === first));
+    return { ids: start, label: "start" };
+  }, [chain, chains, byId, both, sources]);
 
   const boxOpen = !navList && !pinned && selected !== null && fullText !== selected;
 
@@ -418,8 +663,8 @@ export function App(): React.ReactElement {
 
   const say = useCallback(
     (id: string) => {
-      if (!chainIndex || !view || !index) return;
-      const c = chainOf(chainIndex, id, limit);
+      const c = chainFor(id);
+      if (!c || !view || !index) return;
       let line = `${titleOf(id)}. ${c.up.size} up, ${c.down.size} down.`;
       if (hasWaits) {
         const w = waitsOf(view, index.order, id);
@@ -427,7 +672,7 @@ export function App(): React.ReactElement {
       }
       setAnnounce(line);
     },
-    [chainIndex, view, index, limit, titleOf, hasWaits],
+    [chainFor, view, index, titleOf, hasWaits],
   );
 
   const pin = useCallback(
@@ -480,6 +725,75 @@ export function App(): React.ReactElement {
     [resolve, titleOf, pinned, visible, say, coveredBy],
   );
 
+  /** Goes to an anchor in one md: here if that md is shown, else after switching to "Both". */
+  const goLocal = useCallback(
+    (src: string, local: string) => {
+      if (!data) return;
+      if (data.view === BOTH) {
+        goTo(`${src}:${local}`);
+        return;
+      }
+      if (data.view === src || data.sources.length <= 1) {
+        goTo(local);
+        return;
+      }
+      pendingGoRef.current = { src, local };
+      setAnnounce(`Showing both files, to reach ${local}.`);
+      switchView(BOTH);
+    },
+    [data, goTo, switchView],
+  );
+
+  // A link followed into an md that was not on screen lands once "Both" has drawn.
+  useEffect(() => {
+    const p = pendingGoRef.current;
+    if (!p || !data || data.view !== BOTH || !derived) return;
+    pendingGoRef.current = null;
+    goTo(`${p.src}:${p.local}`);
+  }, [data, derived, goTo]);
+
+  /**
+   * What a box's links reach, from that box's own md: `#anchor` in the same
+   * md, `FILE.md#anchor` in another served md, or a node already on screen
+   * (its chain, its waits).
+   */
+  const linkFor = useCallback(
+    (n: PlanNode): { known: Known; onGo: (target: string) => void } => {
+      const split = (t: string) => {
+        const i = t.indexOf("#");
+        return { file: t.slice(0, i), anchor: t.slice(i + 1) };
+      };
+      return {
+        known: {
+          has: (t: string) =>
+            FILE_LINK.test(t)
+              ? sources.some((s) => s.file === split(t).file)
+              : localKeys.has(`${n.src}\u0000${t}`) || (both && byIdAll.has(t)),
+          // A picture the box links to, served from beside its own md.
+          asset: (path: string) =>
+            IMAGE_PATH.test(path) && !path.startsWith("/")
+              ? `/api/file?src=${encodeURIComponent(n.src)}&path=${encodeURIComponent(path)}`
+              : null,
+          openImage: (url: string, label: string) => setPicture({ url, label }),
+        },
+        onGo: (t: string) => {
+          if (FILE_LINK.test(t)) {
+            const { file, anchor } = split(t);
+            const far = sources.find((s) => s.file === file);
+            if (far) goLocal(far.key, anchor);
+            return;
+          }
+          if (both && byIdAll.has(t)) {
+            goTo(t);
+            return;
+          }
+          goLocal(n.src, t);
+        },
+      };
+    },
+    [sources, localKeys, both, byIdAll, goLocal, goTo],
+  );
+
   /**
    * First click: the box and the lit chain. Second click on the same node: pin.
    * In a pinned chain a click on another node pins that one. The work runs as
@@ -514,6 +828,7 @@ export function App(): React.ReactElement {
   }, []);
 
   const stepBack = useCallback(() => {
+    if (picture) return setPicture(null);
     if (phoneOpen) return setPhoneOpen(false);
     if (listOpen) return setListOpen(false);
     if (navList) {
@@ -533,7 +848,7 @@ export function App(): React.ReactElement {
       setSelected(null);
       setAnnounce("Nothing selected.");
     }
-  }, [phoneOpen, listOpen, navList, preview, fullText, pinned, selected]);
+  }, [picture, phoneOpen, listOpen, navList, preview, fullText, pinned, selected]);
 
   const togglePin = useCallback(() => {
     if (!selected) return;
@@ -551,7 +866,7 @@ export function App(): React.ReactElement {
         if (index.root) goTo(index.root);
         return;
       }
-      const items = neighbours(index, from, dir, visible);
+      const items = stepFrom(from, dir);
       if (items.length === 0) {
         setAnnounce(`Nothing ${dir} from ${titleOf(from)}.`);
         return;
@@ -565,7 +880,7 @@ export function App(): React.ReactElement {
       setNavList({ dir, from, items, active: 0 });
       setAnnounce(`${items.length} ${dir}. Use up and down arrows, then Enter.`);
     },
-    [index, focusId, visible, pinned, pin, goTo, titleOf, coveredBy],
+    [index, focusId, stepFrom, pinned, pin, goTo, titleOf, coveredBy],
   );
 
   const pick = useCallback(
@@ -599,7 +914,7 @@ export function App(): React.ReactElement {
   // biome-ignore lint/correctness/useExhaustiveDependencies: on selection only
   useLayoutEffect(() => {
     if (!selected || pinned || !index) return;
-    const near = [selected, ...neighbours(index, selected, "up", visible), ...neighbours(index, selected, "down", visible)];
+    const near = [selected, ...stepFrom(selected, "up"), ...stepFrom(selected, "down")];
     canvasRef.current?.fitNear(near, coveredBy());
   }, [selected, pinned]);
 
@@ -676,9 +991,10 @@ export function App(): React.ReactElement {
   // ------------------------------------------------------------ writes
 
   /**
-   * One write at a time, each with the hash the last one returned, so quick
-   * switches in the options panel never refuse each other. `reload` reads the
-   * file back (a comment or a choice shows in the box); the end sections
+   * One write at a time, each with the hash the last one returned for its
+   * file, so quick switches in the options panel never refuse each other.
+   * `src` is the md the write goes into: the node's own file. `reload` reads
+   * the files back (a comment or a choice shows in the box); the end sections
    * change nothing on screen, so they only take the new hash.
    */
   const write = useCallback(
@@ -686,16 +1002,21 @@ export function App(): React.ReactElement {
       path: WritePath,
       body: Record<string, string | undefined>,
       done: string | null,
-      reload = true,
+      reload: boolean,
+      src: string,
     ): Promise<boolean> => {
       const run = async (): Promise<boolean> => {
-        const hash = hashRef.current;
-        if (hash === null) return false;
+        const hash = hashRef.current?.[src];
+        if (hash === undefined) {
+          setNotice({ tone: "error", text: `No file is loaded for “${src}”. Reload the page. Nothing was written.` });
+          return false;
+        }
         writingRef.current = true;
         setBusy(true);
         try {
-          const h = await postWrite(path, { ...body, hash });
-          hashRef.current = h;
+          // An older server serves one md and takes no `src`: it is left out there.
+          const h = await postWrite(path, { ...body, src: src || undefined, hash });
+          hashRef.current = { ...hashRef.current, [src]: h };
           if (reload) await load();
           if (done !== null) setNotice({ tone: "ok", text: done });
           return true;
@@ -723,32 +1044,72 @@ export function App(): React.ReactElement {
     [load],
   );
 
+  /**
+   * Where a write that belongs to no node goes (a thought, a use-log line):
+   * the md of the node in focus, else the md shown, else the first md.
+   */
+  const defaultSrc = useCallback((): string => {
+    const f = focusId ? byIdAll.get(focusId) : undefined;
+    if (f) return f.src;
+    if (data && data.view !== BOTH) return data.view;
+    return data?.sources[0]?.key ?? "";
+  }, [focusId, byIdAll, data]);
+  const fileOfSrc = useCallback(
+    (src: string) => sources.find((s) => s.key === src)?.file || shownFiles,
+    [sources, shownFiles],
+  );
+
   const changeOption = useCallback(
     (next: ViewOptions, change: OptionChange) => {
       setOpts(next);
       saveOptions(next);
       const words = `${OPTION_WORDS[change.option] ?? change.option}${change.item ? ` ${titleOf(change.item).split(" · ")[0]}` : ""}: ${change.value}`;
+      // The line goes into the md of the section it names, else of the node in focus.
+      const item = change.item ? byIdAll.get(change.item) : undefined;
+      const focus = focusId ? byIdAll.get(focusId) : undefined;
+      const src = item?.src ?? defaultSrc();
       void write(
         "/api/use",
-        { option: change.option, value: change.value, from: change.from, item: change.item, focus: focusId ?? undefined },
+        {
+          option: change.option,
+          value: change.value,
+          from: change.from,
+          item: item?.local ?? change.item,
+          focus: focus && focus.src === src ? focus.local : undefined,
+        },
         null,
         false,
+        src,
       ).then((ok) => {
-        if (ok) setLogged(`Logged: ${words}.`);
+        if (ok) setLogged(`Logged in ${fileOfSrc(src)}: ${words}.`);
       });
     },
-    [write, titleOf, focusId],
+    [write, titleOf, focusId, byIdAll, defaultSrc, fileOfSrc],
   );
 
+  /** Saves a held picture beside the md `src`; its path, or null with the reason shown. */
+  const savePicture = useCallback(async (src: string, pic: HeldPicture): Promise<string | null> => {
+    try {
+      return await postPicture(src, pic);
+    } catch (err) {
+      setNotice({ tone: "error", text: err instanceof Error ? err.message : String(err) });
+      return null;
+    }
+  }, []);
+  const refusePicture = useCallback((why: string) => setNotice({ tone: "error", text: why }), []);
+
   const buildOption = useCallback(
-    (option: string, value: string | undefined, note: string) =>
-      write(
+    (option: string, value: string | undefined, note: string) => {
+      const src = defaultSrc();
+      return write(
         "/api/build",
         { option, value, note },
-        `Written under “Build into Hylla”: ${OPTION_WORDS[option] ?? "which edge kinds the chain counts"}.`,
+        `Written under “Build into Hylla” in ${fileOfSrc(src)}: ${OPTION_WORDS[option] ?? "which edge kinds the chain counts"}.`,
         false,
-      ),
-    [write],
+        src,
+      );
+    },
+    [write, defaultSrc, fileOfSrc],
   );
 
   // ------------------------------------------------------------ render
@@ -800,36 +1161,47 @@ export function App(): React.ReactElement {
   const listPlace = navList ? place(navList.from, navList.dir, Math.min(300, (region?.width ?? 300) - 16)) : null;
 
   const boxNode = boxId ? byId.get(boxId) : undefined;
-  const boxChain = boxId ? chainOf(chainIndex, boxId, limit) : null;
+  const boxChain = boxId ? chainFor(boxId) : null;
   const panelId = pinned ?? fullText;
   const panelNode = panelId ? byId.get(panelId) : undefined;
-  const panelChain = panelId ? chainOf(chainIndex, panelId, limit) : null;
+  const panelChain = panelId ? chainFor(panelId) : null;
   const waitsFor = (id: string) => (hasWaits ? waitsOf(view, index.order, id) : null);
 
-  const boxProps = (id: string) => ({
+  // Every write from a box goes into that node's own md, under its own anchor.
+  const boxProps = (id: string) => {
+    const n = byIdAll.get(id) ?? byId.get(id);
+    const src = n?.src ?? "";
+    const local = n?.local ?? id;
+    const file = n?.file || shownFiles;
+    const link = n ? linkFor(n) : { known, onGo: goTo };
+    return {
     preview: preview?.id === id ? preview.option : null,
     busy,
-    known,
+    known: link.known,
     titleOf,
-    onGo: goTo,
+    sourceLabel,
+    onGo: link.onGo,
     waits: waitsFor(id),
     onPreview: (label: string | null) => setPreview(label ? { id, option: label } : null),
     onChoose: (label: string) =>
       void write(
         "/api/choose",
-        { id, option: label },
+        { id: local, option: label },
         label === "ok"
-          ? `Wrote “ok” for ${titleOf(id)} in YOUR ANSWERS.`
-          : `Wrote option ${label} for ${titleOf(id)} in YOUR ANSWERS.`,
+          ? `Wrote “ok” for ${titleOf(id)} in YOUR ANSWERS of ${file}.`
+          : `Wrote option ${label} for ${titleOf(id)} in YOUR ANSWERS of ${file}.`,
+        true,
+        src,
       ),
     onComment: (text: string) =>
-      write("/api/comment", { id, text }, `Comment added under ${titleOf(id)}.`),
+      write("/api/comment", { id: local, text }, `Comment added under ${titleOf(id)} in ${file}.`, true, src),
     onBuild: (note: string) =>
       write(
         "/api/build",
-        { item: id, layout, note },
-        `Written under “Build into Hylla”: ${titleOf(id).split(" · ")[0]}.`,
+        { item: local, layout, note },
+        `Written under “Build into Hylla” in ${file}: ${titleOf(id).split(" · ")[0]}.`,
         false,
+        src,
       ),
     onPin: () => pin(id),
     onUnpin: () => {
@@ -846,13 +1218,31 @@ export function App(): React.ReactElement {
       setSelected(null);
       setPreview(null);
     },
-  });
+    nav: {
+      keys: keys,
+      up: stepFrom(id, "up").length,
+      down: stepFrom(id, "down").length,
+      onUp: () => move("up"),
+      onDown: () => move("down"),
+    },
+    shapes: view.edges.filter((e) => e.kind === "shapes" && e.from === id).map((e) => e.to),
+    onPicture: (pic: HeldPicture) => savePicture(src, pic),
+    onRefuse: refusePicture,
+    };
+  };
 
   const legend = [...palette.entries()];
   const groups = view.nodes.filter((n) => n.kind === "group");
   const readFirst = view.nodes.filter((n) => n.kind === "context");
-  const sections = (data.nodes ?? []).filter((n) => n.kind === "group" && n.id.startsWith("sec-"));
+  const sections = (data.nodes ?? []).filter((n) => n.kind === "group" && n.local.startsWith("sec-"));
+  /** With every md shown, which file a name belongs to. */
+  const fromFile = (n: PlanNode) => (both ? `${sourceLabel(n.src)} · ` : "");
   const focusWaits = chain ? waitsFor(chain.focus) : null;
+  const panelLink = panelNode ? linkFor(panelNode) : { known, onGo: goTo };
+  const thoughtSrc = defaultSrc();
+  const touchCount = view.edges.filter((e) => e.kind === "touches").length;
+  /** Open calls only you can make: the same count the md gives, one per "Needs you" badge. */
+  const needCount = data.nodes.filter((n) => n.needsYou).length;
 
   const sideList = (
     <>
@@ -873,13 +1263,14 @@ export function App(): React.ReactElement {
             <optgroup label="Read first">
               {readFirst.map((n) => (
                 <option key={n.id} value={n.id}>
+                  {fromFile(n)}
                   {n.title}
                 </option>
               ))}
             </optgroup>
           )}
           {groups.map((g) => (
-            <optgroup key={g.id} label={g.title}>
+            <optgroup key={g.id} label={`${fromFile(g)}${g.title}`}>
               <option value={g.id}>{g.title}</option>
               {view.nodes
                 .filter((n) => n.parent === g.id && n.kind === "decision")
@@ -895,7 +1286,7 @@ export function App(): React.ReactElement {
 
       <OptionsPanel
         opts={opts}
-        sections={sections.map((s) => ({ id: s.id, title: s.title }))}
+        sections={sections.map((s) => ({ id: s.id, title: `${fromFile(s)}${s.title}` }))}
         folded={derived.folded}
         loopsDropped={derived.loopsDropped}
         busy={busy}
@@ -1011,6 +1402,10 @@ export function App(): React.ReactElement {
           <span className="font-semibold">Thick line</span> = the reading path: the whole picture → the 4/4 → each section.
         </p>
         <p>Solid arrow = Shapes. Dashed = a section holds it.</p>
+        <p className="text-muted-foreground">
+          No line runs from a read-first page or a section to a decision: it would cross other boxes. Click the page or
+          section, and what it leads to lights up.
+        </p>
         {counted.has("changes") && <p>Dash-dot = an option there changes it (counted in the options).</p>}
         <p>
           <span className="font-semibold text-wait">Dotted amber</span> = blocked by: a wait, not a dependency. It never sets a column.
@@ -1019,6 +1414,13 @@ export function App(): React.ReactElement {
         <p>
           <span className="font-semibold text-preview">Dashed purple</span> = an option you are previewing would change it.
         </p>
+        {both && (
+          <p data-testid="legend-touches">
+            <span className="font-semibold text-touch">Teal line</span> = the only link between the files: the same
+            question in both ({touchCount}). Answer once. Each file is laid out on its own, in its own frame.
+            {layout === "graph" && " In the knowledge graph a teal ring marks a node with such a link; click it to draw its links, routed round the dots and names."}
+          </p>
+        )}
       </section>
 
       <section aria-labelledby="keys-heading" className="flex flex-col gap-1">
@@ -1030,7 +1432,7 @@ export function App(): React.ReactElement {
           <Kbd>{keys[0]}</Kbd> up · <Kbd>{keys[1]}</Kbd> down
         </p>
         <p className="text-muted-foreground">
-          The flow runs along the longer side of the screen: left to right when it is wide, top to bottom when it is tall.
+          The flow runs {flowDir === "lr" ? "left to right" : "top to bottom"}. Turn it under Options, Flow direction.
         </p>
         <p>
           <Kbd>Enter</Kbd> or <Kbd>P</Kbd> pin · <Kbd>Esc</Kbd> step back
@@ -1045,10 +1447,35 @@ export function App(): React.ReactElement {
         <div className="min-w-0 basis-full sm:basis-auto">
           <h1 className="text-base font-semibold">Plan view</h1>
           <p className="truncate text-xs text-muted-foreground" title={data.md}>
-            {data.md.split("/").pop()} · {data.check.counts.nodes} nodes · {data.check.counts.shapes} shapes ·{" "}
+            {shownFiles} · {data.check.counts.nodes} nodes · {data.check.counts.shapes} shapes
+            {both ? ` · ${touchCount} touches` : ""} ·{" "}
+            <span data-testid="needs-count">
+              {needCount} need you
+              {both &&
+                ` (${sources.map((s) => `${data.nodes.filter((n) => n.needsYou && n.src === s.key).length} ${s.label}`).join(" + ")})`}
+            </span>{" "}
+            ·{" "}
             {data.check.ok ? "check passes" : `${data.check.problems.length} check problems`}
           </p>
         </div>
+        {sources.length > 1 && (
+          <div role="group" aria-label="Which file to show" className="flex flex-wrap gap-1" data-testid="view-switch">
+            {[...sources.map((s) => ({ key: s.key, label: s.label })), { key: BOTH, label: "Both" }].map((s) => (
+              <Button
+                key={s.key}
+                size="sm"
+                variant={data.view === s.key ? "default" : "outline"}
+                aria-pressed={data.view === s.key}
+                disabled={busy}
+                onClick={() => {
+                  if (data.view !== s.key) switchView(s.key);
+                }}
+              >
+                {s.label}
+              </Button>
+            ))}
+          </div>
+        )}
         <p className="text-sm">
           <span className="font-medium">{layout === "flow" ? "Flow" : "Knowledge graph"}</span>
           {chain && !narrow && (
@@ -1062,7 +1489,9 @@ export function App(): React.ReactElement {
         <div className="ml-auto flex items-center gap-2">
           {diskChanged && (
             <div role="status" className="flex items-center gap-2 rounded-3xl border border-chain px-3 py-1 text-sm">
-              {narrow ? "Changed on disk." : "PLANNING.md changed on disk."}
+              {narrow || diskChanged.length === 0
+                ? "Changed on disk."
+                : `${diskChanged.map(fileOfSrc).join(" and ")} changed on disk.`}
               <Button size="xs" onClick={() => void load()}>
                 Reload
               </Button>
@@ -1135,7 +1564,9 @@ export function App(): React.ReactElement {
 
       {!data.check.ok && (
         <Alert variant="destructive" data-tone="error" className="rounded-none border-x-0">
-          <AlertTitle>PLANNING.md fails its check ({data.check.problems.length})</AlertTitle>
+          <AlertTitle>
+            {shownFiles} {both ? "fail their" : "fails its"} check ({data.check.problems.length})
+          </AlertTitle>
           <AlertDescription>
             <ul>
               {data.check.problems.slice(0, 5).map((p) => (
@@ -1200,7 +1631,7 @@ export function App(): React.ReactElement {
                     Full text of {panelNode.ident ?? panelNode.title}
                   </summary>
                   <div className="mt-2">
-                    <Markdown lines={panelNode.body} onGo={goTo} known={known} />
+                    <Markdown lines={panelNode.body} onGo={panelLink.onGo} known={panelLink.known} />
                   </div>
                 </details>
               </div>
@@ -1221,7 +1652,7 @@ export function App(): React.ReactElement {
                   </Button>
                 </div>
               </div>
-              <Markdown lines={panelNode.body} onGo={goTo} known={known} />
+              <Markdown lines={panelNode.body} onGo={panelLink.onGo} known={panelLink.known} />
             </div>
           )}
         </section>
@@ -1290,7 +1721,8 @@ export function App(): React.ReactElement {
           {boxNode && boxChain && narrow && (
             <div
               ref={sheetRef}
-              className="absolute inset-x-0 bottom-0 z-30 max-h-[55%] overflow-y-auto overscroll-contain rounded-t-2xl"
+              // Above the zoom strip, so Fit and Whole file stay in reach while the sheet is open.
+              className="absolute inset-x-0 bottom-14 z-30 max-h-[55%] overflow-y-auto overscroll-contain rounded-t-2xl"
               data-testid="box-sheet"
             >
               <NodeBox
@@ -1310,7 +1742,8 @@ export function App(): React.ReactElement {
               style={{ left: listPlace.left, top: listPlace.top, width: Math.min(300, (region?.width ?? 300) - 16) }}
             >
               <p id="nav-list-label" className="px-2 pb-1 text-xs font-medium text-muted-foreground">
-                {navList.items.length} {navList.dir} from {titleOf(navList.from).split(" · ")[0]} — ↑ ↓ then Enter
+                {navList.items.length} {navList.dir} from {titleOf(navList.from).split(" · ")[0]} —{" "}
+                {narrow ? "tap one" : "↑ ↓ then Enter, or click one"}
               </p>
               <ul
                 ref={listRef}
@@ -1367,6 +1800,10 @@ export function App(): React.ReactElement {
               labelAllow={labelAllow}
               labelBudget={Number.POSITIVE_INFINITY}
               clusters={clusters}
+              touches={touchLinks}
+              touchFocus={focusId}
+              fitIds={chain ? [...chain.all] : null}
+              coveredBy={coveredBy}
               onNodeClick={onNodeClick}
               onBackgroundClick={onBackgroundClick}
               onCamera={onCamera}
@@ -1378,6 +1815,7 @@ export function App(): React.ReactElement {
               ref={canvasRef}
               data={view}
               layout={flow.layout}
+              areaLabel={(key) => `${sourceLabel(key) || key} · ${fileOfSrc(key)}`}
               palette={palette}
               chain={chain}
               selected={selected}
@@ -1398,6 +1836,10 @@ export function App(): React.ReactElement {
               onNodeClick={onNodeClick}
               onBackgroundClick={onBackgroundClick}
               onCamera={onCamera}
+              titleOf={titleOf}
+              unblocksOf={unblocksOf}
+              fitTarget={fitTarget}
+              coveredBy={coveredBy}
             />
           ) : (
             <Alert variant="destructive" data-tone="error" className="m-4 max-w-lg">
@@ -1455,11 +1897,25 @@ export function App(): React.ReactElement {
           data-testid="thought-form"
           onSubmit={(e) => {
             e.preventDefault();
-            void write("/api/thought", { text: thought }, "Thought added at the end of PLANNING.md.").then(
-              (ok) => {
-                if (ok) setThought("");
-              },
-            );
+            void (async () => {
+              let text = thought.trim();
+              if (thoughtPicture) {
+                const path = await savePicture(thoughtSrc, thoughtPicture);
+                if (path === null) return;
+                text = `${text}${text ? "\n" : ""}![Screenshot](${path})`;
+              }
+              const ok = await write(
+                "/api/thought",
+                { text },
+                `Thought added at the end of ${fileOfSrc(thoughtSrc)}.`,
+                true,
+                thoughtSrc,
+              );
+              if (ok) {
+                setThought("");
+                setThoughtPicture(null);
+              }
+            })();
           }}
         >
           <label htmlFor={thoughtId} className="sr-only shrink-0 text-sm font-medium sm:not-sr-only">
@@ -1469,10 +1925,28 @@ export function App(): React.ReactElement {
             id={thoughtId}
             value={thought}
             onChange={(e) => setThought(e.target.value)}
-            placeholder={narrow ? "A general thought…" : "Added under “General thoughts” at the end of the file"}
+            onPaste={(e) => {
+              const f = pastedFile(e);
+              if (!f) return;
+              e.preventDefault();
+              holdPicture(f).then(setThoughtPicture, (err: unknown) => refusePicture(err instanceof Error ? err.message : String(err)));
+            }}
+            placeholder={
+              narrow
+                ? `A general thought, into ${fileOfSrc(thoughtSrc)}…`
+                : `Added under “General thoughts” at the end of ${fileOfSrc(thoughtSrc)}. Paste a screenshot here too.`
+            }
             className="h-10 border-muted-foreground/50"
           />
-          <Button type="submit" size="sm" className="h-10" disabled={busy || thought.trim() === ""}>
+          <PictureAttach
+            held={thoughtPicture}
+            busy={busy}
+            onHold={setThoughtPicture}
+            onRefuse={refusePicture}
+            onDrop={() => setThoughtPicture(null)}
+            where="the thought"
+          />
+          <Button type="submit" size="sm" className="h-10" disabled={busy || (thought.trim() === "" && thoughtPicture === null)}>
             Add
           </Button>
         </form>
@@ -1485,6 +1959,30 @@ export function App(): React.ReactElement {
           className="pointer-events-none fixed z-[70] size-4 rounded-full border-2 border-chain border-t-transparent motion-safe:animate-spin"
           style={{ left: pendingAt.x + 10, top: pendingAt.y + 10 }}
         />
+      )}
+
+      {picture && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Picture: ${picture.label}`}
+          data-testid="picture"
+          className="fixed inset-0 z-[80] flex flex-col bg-background p-3"
+          onClick={() => setPicture(null)}
+        >
+          <div className="flex items-center gap-2">
+            <p className="font-medium">{picture.label}</p>
+            <Button size="sm" className="ml-auto" autoFocus onClick={() => setPicture(null)}>
+              Close <Kbd>Esc</Kbd>
+            </Button>
+          </div>
+          <img
+            src={picture.url}
+            alt={picture.label}
+            className="mt-2 min-h-0 flex-1 object-contain"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
       )}
 
       <div aria-live="polite" className="sr-only" data-testid="announce">
