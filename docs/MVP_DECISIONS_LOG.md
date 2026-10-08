@@ -18688,3 +18688,19 @@ side by side; bold draws at a weight the settings did not produce.
 
 Broken if: a fixture's answer key is not checked by any test that a gate runs; a file is committed
 to a fixture repo without its licence checked on its source page.
+
+## DL-591 · BUILDS SHARE THE CACHE AND BUILD AND TEST ONLY WHAT IS NEW; THE PUSH GATE RUNS RUST TESTS ONCE; FRONT-END LANES REUSE ONE BACKEND BUILD (dev-ruled 2026-10-08, card 541a3ac7; amends DL-431's proof line for front-end lanes)
+
+1. **No build starts from fresh**: every lane and gate build starts from the shared warm cache and
+   builds and tests ONLY what is new. Old builds are cleaned by the tooling, automatically, never by
+   memory. A fix to this that later stops being used is the defect: it must be enforced by the
+   tooling and held by a test a gate runs.
+2. **The push gate runs the Rust tests once.** Coverage runs nightly (it already does on GitHub)
+   and before a release, not on every push.
+3. **A front-end-only lane builds no Rust**: it proves itself against one shared desktop build per
+   main commit, still in the real app and on a simulator, seen (DL-431's proof stands; only the
+   per-lane Rust build goes).
+
+Broken if: a lane or gate rebuilds a crate whose inputs did not change; a lane's build dir keeps
+stale builds after a merge of main; a front-end-only lane writes a Rust build dir; the push gate
+runs the Rust tests twice.
