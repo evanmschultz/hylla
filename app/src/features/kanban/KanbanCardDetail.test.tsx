@@ -314,12 +314,87 @@ describe("the header gives its room to the question", () => {
     expect(header.style.position).toBe("");
   });
 
-  it("stays when the box is focused with no keyboard, as on a desktop", async () => {
-    const { head } = opened();
+  /** Lays the card out `height` px tall, as a browser would; jsdom lays out nothing. */
+  function laidOut(panel: HTMLElement, height = 600) {
+    Object.defineProperty(panel, "clientHeight", {
+      value: height,
+      configurable: true,
+    });
+  }
+
+  it("stays when the box is focused with no keyboard, where the card has room, as in a tall desktop window", async () => {
+    const { panel, head } = opened();
+    laidOut(panel);
     const box = screen.getByLabelText(Q_BOX);
     act(() => box.focus());
-    fireEvent.change(box, { target: { value: "Fjord" } });
+    fireEvent.input(box, { target: { value: "Fjord" } });
+    await nextFrame();
     expect(head()).toBe("shown");
+  });
+
+  it("folds while the box is written in where the card leaves the thread too little room, as a short desktop window does, and opens when focus goes back to the card", async () => {
+    const { panel, head } = opened();
+    laidOut(panel);
+    // The header leaves the pinned area too short for the box and its "To"
+    // row, so that area scrolls.
+    const dock = panel.querySelector("[data-card-dock]") as HTMLElement;
+    Object.defineProperty(dock, "scrollHeight", { value: 260 });
+    Object.defineProperty(dock, "clientHeight", { value: 120 });
+    const box = screen.getByLabelText(Q_BOX);
+    act(() => panel.focus());
+    // Focus given without the person's press, as a card gives its box as it
+    // opens: the header they came to read stays.
+    act(() => box.focus());
+    expect(head()).toBe("shown");
+    act(() => panel.focus());
+    // Their own click into the box is them starting to write.
+    fireEvent.pointerDown(box);
+    act(() => box.focus());
+    expect(head()).toBe("hidden");
+    // Still read out, and still one press away.
+    expect(
+      within(panel).getByRole("button", { name: "Show header" }),
+    ).toBeTruthy();
+
+    // The box's own "To" row is part of writing it: the header stays away.
+    act(() =>
+      within(screen.getByTestId("kanban-answer-form"))
+        .getByRole("button", { name: "Add recipient" })
+        .focus(),
+    );
+    expect(head()).toBe("hidden");
+
+    // Back to the thread: the room is the thread's again.
+    act(() =>
+      (
+        panel.querySelector(`[data-question-id="${FIRST_Q}"]`) as HTMLElement
+      ).focus(),
+    );
+    expect(head()).toBe("shown");
+  });
+
+  it("folds as the typed text outgrows the pinned area, where the card has no more room for it", async () => {
+    const { panel, head } = opened();
+    laidOut(panel);
+    const box = screen.getByLabelText(Q_BOX);
+    act(() => box.focus());
+    expect(head()).toBe("shown");
+    // The box has grown past what its pinned area holds, so it scrolls there.
+    const dock = panel.querySelector("[data-card-dock]") as HTMLElement;
+    Object.defineProperty(dock, "scrollHeight", { value: 300 });
+    Object.defineProperty(dock, "clientHeight", { value: 200 });
+    fireEvent.input(box, { target: { value: "Fjord\nor\nLagom\n…" } });
+    await nextFrame();
+    expect(head()).toBe("hidden");
+  });
+
+  it("folded by the reader, it stays folded when focus goes back to the thread", async () => {
+    const { panel, head } = opened();
+    laidOut(panel);
+    fireEvent.click(screen.getByTestId("kanban-card-head-toggle"));
+    expect(head()).toBe("hidden");
+    act(() => panel.focus());
+    expect(head()).toBe("hidden");
   });
 
   it("comes back when the keyboard goes, and when focus reaches Back", async () => {
@@ -1852,7 +1927,7 @@ describe("an answer just sent", () => {
       [...replies.querySelectorAll("[data-delivery-state]")].map(
         (line) => line.textContent,
       ),
-    ).toEqual([`To orchestrator, ${DEFAULT_TO[0]} · Not delivered yet`]);
+    ).toEqual(["Not delivered to orchestrator and 1 more"]);
     // The other open question is still open, and the box moves on to it.
     expect(
       screen

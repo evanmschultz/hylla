@@ -224,6 +224,22 @@ describe.skipIf(!declared)(
         words,
       );
 
+    /** Everyone one entry's delivery lines are about, whatever their state. */
+    const deliveredNames = (words: string) =>
+      wd.run<string[]>(
+        `const e = [...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]')]
+         .find((x) => (x.textContent ?? "").includes(arguments[0]));
+       return e ? [...e.querySelectorAll("[data-delivery-state]")].flatMap((l) => JSON.parse(l.getAttribute("data-delivery-names") ?? "[]")) : [];`,
+        words,
+      );
+
+    /** Polls until one entry's delivery lines name both the orchestrator and the builder. */
+    const bothNamed = (words: string) =>
+      wd.until("both named", async () => {
+        const names = await deliveredNames(words);
+        return names.includes(ORCH) && names.includes(BUILDER) ? true : null;
+      });
+
     async function showBoard(): Promise<void> {
       if (await wd.find('[data-testid="kanban-card-detail"]'))
         await wd.click(
@@ -348,9 +364,9 @@ describe.skipIf(!declared)(
       });
       expect(event.meta.item_id).toBeTruthy();
 
-      await wd.until("Delivered, not yet received", async () =>
+      await wd.until("Delivered", async () =>
         JSON.stringify(await delivery(TEXT)) ===
-        JSON.stringify([`To ${ORCH} · Delivered, not yet received`])
+        JSON.stringify([`Delivered to ${ORCH}`])
           ? true
           : null,
       );
@@ -362,7 +378,7 @@ describe.skipIf(!declared)(
       });
       await wd.until("Received", async () =>
         JSON.stringify(await delivery(TEXT)) ===
-        JSON.stringify([`To ${ORCH} · Received`])
+        JSON.stringify([`Received by ${ORCH}`])
           ? true
           : null,
       );
@@ -546,15 +562,109 @@ describe.skipIf(!declared)(
       );
       timings.respond_all = event.at - pressed;
       expect(event.meta.kind).toBe("comment");
-      // The delivery line names both, and the builder has no session here.
-      await wd.until("both named", async () => {
-        const lines = (await delivery(TEXT)) ?? [];
-        return lines.some((l) => l.includes(ORCH)) &&
-          lines.some((l) => l.includes(BUILDER))
-          ? true
-          : null;
-      });
+      // The delivery lines name both, and the builder has no session here.
+      await bothNamed(TEXT);
       await shot("send-6-respond-all-sent");
+    }, 180_000);
+
+    it("Respond all, then Expand: the board moves to the main area with who it goes to and the text kept", async () => {
+      const card = mint("expand");
+      await openCard(card.id);
+      const built = `[...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]')].find((x) => (x.textContent ?? "").includes("Built it."))`;
+      await mark(
+        "Respond all",
+        `return ${built}?.querySelector('button[aria-label^="Respond all"]');`,
+      );
+      await wd.run(
+        `document.querySelector("[data-realapp-respond-all]").click(); return true;`,
+      );
+      const all = await wd.until("Respond all's names", async () => {
+        const names = await chips("kanban-comment-form");
+        return names !== null && names.length === 2 ? names : null;
+      });
+      expect(all).toEqual(expect.arrayContaining([ORCH, BUILDER]));
+      const TEXT = `Kept through the move ${stamp}`;
+      await wd.type(
+        await wd.until("the comment box", () =>
+          wd.find('[data-testid="kanban-comment-form"] textarea'),
+        ),
+        TEXT,
+      );
+      // Writing in a short window: the header folds so the box and its "To"
+      // row both show, each inside the pinned area and drawn on top.
+      await wd.until("the header folded for writing", async () =>
+        (await wd.run<string | null>(
+          `return document.querySelector('[data-testid="kanban-card-detail"]')?.getAttribute("data-card-head") ?? null;`,
+        )) === "hidden"
+          ? true
+          : null,
+      );
+      const hidden = () =>
+        wd.run<string[]>(
+          `const f = document.querySelector('[data-testid="kanban-comment-form"]');
+           const area = f.closest("[data-card-dock]").getBoundingClientRect();
+           const row = f.querySelector("[data-composer-to]");
+           const parts = [["To", row.querySelector("span")], ...[...row.querySelectorAll("button")].map((b) => [b.getAttribute("aria-label"), b]), ["the box", f.querySelector("textarea")], ["Send", f.querySelector('button[type="submit"]')]];
+           return parts.flatMap(([name, el]) => {
+             const r = el.getBoundingClientRect();
+             const hit = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(r.height / 2, 10));
+             const ok = r.height > 0 && r.top >= area.top - 1 && r.bottom <= Math.min(area.bottom, innerHeight) + 1 && hit !== null && el.contains(hit);
+             return ok ? [] : [name + " at " + Math.round(r.top) + "-" + Math.round(r.bottom) + " in " + Math.round(area.top) + "-" + Math.round(area.bottom)];
+           });`,
+        );
+      let missing: string[] = [];
+      await wd
+        .until(
+          "the To row and the box in sight",
+          async () => {
+            missing = await hidden();
+            return missing.length === 0 ? true : null;
+          },
+          10_000,
+        )
+        .catch(() => undefined);
+      await shot("send-5e-writing-800x600");
+      expect(missing).toEqual([]);
+
+      await wd.click(
+        await wd.until("Expand board", () =>
+          wd.find('aside button[aria-label="Expand board"]'),
+        ),
+      );
+      await wd.until("the board in the main area", () =>
+        wd.find('[data-main-view="board"] [data-testid="kanban-comment-form"]'),
+      );
+      expect(
+        await wd.run<string | null>(
+          `return document.querySelector('[data-testid="kanban-comment-form"] textarea')?.value ?? null;`,
+        ),
+      ).toBe(TEXT);
+      expect(await chips("kanban-comment-form")).toEqual(all);
+      await shot("send-5f-expanded");
+
+      // Sent from the main area, to both.
+      const button = await wd.until("Send", () =>
+        wd.find('[data-testid="kanban-comment-form"] button[type="submit"]'),
+      );
+      const pressed = Date.now();
+      await wd.click(button);
+      const event = await until(
+        "the moved comment's channel event",
+        () =>
+          channel.about(card.key).find((e) => e.content.includes(TEXT)) ?? null,
+      );
+      timings.after_expand = event.at - pressed;
+      await bothNamed(TEXT);
+
+      // Back to the sidebar, where the other cases start.
+      await wd.click(
+        await wd.until("Move board to sidebar", () =>
+          wd.find('button[aria-label="Move board to sidebar"]'),
+        ),
+      );
+      await wd.until("the board back in the sidebar", () =>
+        wd.find('aside [data-feature-surface="kanban"]'),
+      );
     }, 180_000);
 
     it("a new card and a reply each reach the session as their own event", async () => {

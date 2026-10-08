@@ -1,9 +1,14 @@
 /**
  * Under each item that was sent to someone, one line per state saying how
- * far it has got (DL-439 item 7): "To orchestrator · Received". Each state is
- * said in words and shown with its own icon, never by colour alone. The times
- * are on request, behind the one fold arrow (DL-546 item 1), so the thread
- * is not cluttered with them.
+ * far it has got (DL-439 item 7): "Received by orchestrator". Each state is
+ * said in words and shown with its own icon, never by colour alone. The
+ * times, and every name in full, are on request, behind the one fold arrow
+ * (DL-546 item 1), so the thread is not cluttered with them.
+ *
+ * A line takes one or two lines of text however narrow the pane: the state's
+ * words, then the first name and how many more, which go under the words
+ * where they do not fit beside them. A long name is cut short there, never
+ * broken a letter a line; it is said in full under the arrow.
  *
  * An item sent to no one shows nothing: it was never sent.
  */
@@ -16,7 +21,9 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { type ReactElement, useId } from "react";
+import { andMore } from "./Composer";
 import {
+  DELIVERY_LINE,
   DELIVERY_WORDS,
   type Delivery,
   deliveryGroups,
@@ -56,21 +63,33 @@ export function DeliveryLine({ item }: { item: Sent }): ReactElement | null {
         summary={
           <ul
             id={summaryId}
-            className="flex flex-col gap-0.5 text-xs text-muted-foreground"
+            className="flex flex-col gap-1 text-xs text-muted-foreground"
           >
             {groups.map((g) => (
               <li
                 key={g.state}
                 data-delivery-state={g.state}
-                className="flex min-w-0 items-center gap-1.5 wrap-anywhere"
+                data-delivery-names={JSON.stringify(g.names)}
+                className="flex min-w-0 items-start gap-1.5"
               >
-                <HugeiconsIcon
-                  icon={ICON[g.state]}
-                  aria-hidden="true"
-                  className="size-3.5 shrink-0"
-                />
-                <span className="min-w-0">
-                  To {g.names.join(", ")} · {DELIVERY_WORDS[g.state]}
+                {/* Level with the first line of words, however many there are. */}
+                <span className="flex h-4 shrink-0 items-center">
+                  <HugeiconsIcon
+                    icon={ICON[g.state]}
+                    aria-hidden="true"
+                    className="size-3.5"
+                  />
+                </span>
+                <span className="flex min-w-0 flex-1 flex-wrap gap-x-1">
+                  <span className="whitespace-nowrap">
+                    {DELIVERY_LINE[g.state]}
+                  </span>{" "}
+                  <span className="flex min-w-0 max-w-full">
+                    <span className="min-w-0 truncate">{g.names[0]}</span>
+                    <span className="shrink-0 whitespace-pre">
+                      {andMore(g.names)}
+                    </span>
+                  </span>
                 </span>
               </li>
             ))}
@@ -101,11 +120,13 @@ export function DeliveryLine({ item }: { item: Sent }): ReactElement | null {
                         delivered <When at={delivered} />
                       </>
                     )}
-                    {delivered !== null && received !== null && " · "}
-                    {received !== null && (
+                    {delivered !== null && " · "}
+                    {received !== null ? (
                       <>
                         received <When at={received} />
                       </>
+                    ) : (
+                      "not yet received"
                     )}
                   </>
                 )}

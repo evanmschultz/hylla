@@ -139,6 +139,12 @@ import {
 } from "./Composer";
 import { DeliveryLine } from "./Delivery";
 import {
+  answerToKey,
+  commentToKey,
+  keepRecipients,
+  readKeptRecipients,
+} from "./keptRecipients";
+import {
   defaultRecipients,
   pickableRecipients,
   replyRecipients,
@@ -147,13 +153,10 @@ import {
   respondTo,
 } from "./recipients";
 import { othersCommentsOn } from "./seen";
-import { useCardHeader } from "./useCardHeader";
+import { leavesTooLittleRoom, useCardHeader } from "./useCardHeader";
 
 /** Either card the board shows. */
 export type DetailCard = KanbanCard | KanbanFreeCard;
-
-/** About four lines of thread: the least the panel must leave above its box. */
-export const THREAD_MIN_PX = 96;
 
 /** What the way back to the board says, on its button and to a screen reader. */
 export const BACK_TO_BOARD = "Back to board";
@@ -211,14 +214,7 @@ function BackToBoard({
  */
 export function markTightPanel(panel: HTMLElement): void {
   delete panel.dataset.cardTight;
-  const body = panel.querySelector('[data-testid="kanban-card-body"]');
-  const dock = panel.querySelector("[data-card-dock]");
-  if (body === null || dock === null) return;
-  if (
-    body.clientHeight < THREAD_MIN_PX ||
-    dock.scrollHeight > dock.clientHeight + 1
-  )
-    panel.dataset.cardTight = "";
+  if (leavesTooLittleRoom(panel)) panel.dataset.cardTight = "";
 }
 
 /** The surface every kept answer is named under, then its card and question. */
@@ -650,8 +646,16 @@ function AnswerForm({
   const [state, setState] = useState<AnswerState>({ kind: "idle" });
   // Files saved on the desktop for this reply, sent with it.
   const [files, setFiles] = useState<SavedAttachment[]>([]);
-  // Whoever asked and the default recipients, until the person picks others.
-  const [to, setTo] = useState<string[]>(() => [...defaultTo]);
+  // Whoever asked and the default recipients, until the person picks others;
+  // what they pick is kept with the text.
+  const toKey = answerToKey(cardId, question.id);
+  const [to, setToShown] = useState<string[]>(
+    () => readKeptRecipients(toKey) ?? [...defaultTo],
+  );
+  const setTo = (names: string[]): void => {
+    keepRecipients(toKey, names);
+    setToShown(names);
+  };
 
   // The board keeps polling through a slow send, so the counts that matter are
   // the ones when the send gave up, not when it began.
@@ -698,6 +702,7 @@ function AnswerForm({
       // Sent: the one moment the kept copy goes, and the text with it, so
       // the answered question never reads as still holding text to send.
       draftSent();
+      keepRecipients(toKey, null);
       setText("");
       setFiles([]);
       setState({ kind: "answered" });
@@ -1151,8 +1156,10 @@ function QuestionItem({
   const kept = readFieldDraft(keyed);
   const landed = !open && kept.trim() !== "" && !strandedOn(question, kept);
   useEffect(() => {
-    if (landed) clearFieldDraft(keyed);
-  }, [landed, keyed]);
+    if (!landed) return;
+    clearFieldDraft(keyed);
+    keepRecipients(answerToKey(cardId, question.id), null);
+  }, [landed, keyed, cardId, question.id]);
   // The reply takes the box's place, and a long one pushes the line saying
   // it was sent below what shows. That line is brought into view as the send
   // lands, once: a card opened again later is read from its top. A frame
@@ -2411,11 +2418,13 @@ export function KanbanCardDetail({
           };
   });
   // Who the comment box addresses, once the reader or a Respond changed it
-  // from the default; held with its card, so another card starts afresh.
-  const [commentTo, setCommentTo] = useState<{
-    cardId: string;
-    names: string[];
-  } | null>(null);
+  // from the default: kept on the device with its card's comment, so another
+  // card starts afresh and this one keeps it however the board is redrawn.
+  const [, redrawTo] = useState(0);
+  const setCommentTo = (cardId: string, names: string[] | null): void => {
+    keepRecipients(commentToKey(cardId), names);
+    redrawTo((n) => n + 1);
+  };
   /**
    * Puts the pinned box on `questionId`, or on a comment when `null`; `to`
    * addresses that comment, as Respond and Respond all do.
@@ -2426,7 +2435,7 @@ export function KanbanCardDetail({
     // Rendered before focus moves, inside the press: iOS raises the keyboard
     // only for focus given while the finger's press is still being handled.
     flushSync(() => {
-      if (to !== undefined) setCommentTo({ cardId: card.id, names: to });
+      if (to !== undefined) setCommentTo(card.id, to);
       setRedraw((n) => n + 1);
       setFolded(false);
     });
@@ -2435,9 +2444,8 @@ export function KanbanCardDetail({
   const writers = card?.writers ?? NO_NAMES;
   const choices = pickableRecipients(recipientsDefault, writers, person);
   const commentRecipients =
-    card !== null && commentTo !== null && commentTo.cardId === card.id
-      ? commentTo.names
-      : defaultRecipients(recipientsDefault, person);
+    (card === null ? null : readKeptRecipients(commentToKey(card.id))) ??
+    defaultRecipients(recipientsDefault, person);
   // Only on what someone else wrote: the reader does not respond to themself.
   // A desktop that names no reader cannot say which entries are someone
   // else's, nor leave the reader out of Respond all, so it offers neither.
@@ -2917,6 +2925,7 @@ export function KanbanCardDetail({
                 kept={orphaned}
                 onDiscard={(questionId) => {
                   clearFieldDraft(answerDraftKey(card.id, questionId));
+                  keepRecipients(answerToKey(card.id, questionId), null);
                   setDiscarded((was) => [...was, questionId]);
                 }}
               />
@@ -2985,12 +2994,15 @@ export function KanbanCardDetail({
               boxRef={dockBox}
               dock={dock()}
               to={commentRecipients}
-              setTo={(names) => setCommentTo({ cardId: card.id, names })}
+              setTo={(names) => setCommentTo(card.id, names)}
               choices={choices}
               onSaved={(nodeId) => {
                 // The next comment starts from the default again.
-                setCommentTo(null);
+                setCommentTo(card.id, null);
                 setSaved({ cardId: card.id, text: "Comment saved." });
+                // Said in the header, which a short window folded for the
+                // writing.
+                head.sent();
                 keepInView(nodeId);
                 onAnswered();
               }}

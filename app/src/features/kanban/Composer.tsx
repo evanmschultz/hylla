@@ -376,7 +376,9 @@ function ToRow({
             disabled={disabled}
             aria-label={`${toWords(picked)}. Change who gets this`}
             data-testid="composer-to-folded"
-            className="min-w-0 max-w-full justify-start"
+            // It shrinks to the room beside "To", its first name cut short
+            // there; a button keeps its width otherwise and runs off the edge.
+            className="min-w-0 max-w-full shrink justify-start"
           >
             {/* One part of the button, so its gap does not double the space
                 before "and". */}
@@ -718,6 +720,17 @@ export function Composer({
     return () => observer.disconnect();
   }, [top]);
   const stuck = pinned && held !== "none";
+  // What is held at the top changes as the card around it gives or takes
+  // room, as when its header folds for the writing. The box being written in
+  // was brought into view clear of what was held then; it is put clear of
+  // what is held now, never left under the "To" row.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when what is held changes.
+  useLayoutEffect(() => {
+    const b = box.current;
+    if (!pinned || b === null || document.activeElement !== b) return;
+    // jsdom has no scrolling to do.
+    b.scrollIntoView?.({ block: "nearest" });
+  }, [pinned, held, heldHeight]);
 
   const head = (
     <div

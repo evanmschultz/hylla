@@ -35,10 +35,13 @@ import {
   sendFailure,
 } from "./Composer";
 import { BACK_TO_BOARD } from "./KanbanCardDetail";
+import { keepRecipients, readKeptRecipients } from "./keptRecipients";
 import { defaultRecipients } from "./recipients";
 
 /** The surface a new card's kept text is named under. */
 const NEW_CARD_SURFACE = "board-new-card";
+/** Where the new card's recipients are kept, beside its title and details. */
+const NEW_CARD_TO = fieldDraftKey(NEW_CARD_SURFACE, "to");
 
 /** The heading level a card's Details sit under once it is made. */
 const TITLE_LEVEL = 2;
@@ -87,7 +90,14 @@ export function NewCardPanel({
   const [column, setColumn] = useState(declared[0]?.name ?? "");
   const [files, setFiles] = useState<SavedAttachment[]>([]);
   const choices = defaultRecipients(recipientsDefault, person);
-  const [to, setTo] = useState<string[]>(() => choices);
+  // Kept with the title and details, so a kept card goes to whom was picked.
+  const [to, setToShown] = useState<string[]>(
+    () => readKeptRecipients(NEW_CARD_TO) ?? choices,
+  );
+  const setTo = (names: string[]): void => {
+    keepRecipients(NEW_CARD_TO, names);
+    setToShown(names);
+  };
   // Kept until the card is saved, so sending again never makes two.
   const [key] = useState(newKey);
   const [sending, setSending] = useState(false);
@@ -119,6 +129,7 @@ export function NewCardPanel({
       });
       titleSent();
       detailsSent();
+      keepRecipients(NEW_CARD_TO, null);
       onCreated(title.trim(), made.card_id);
     } catch (err) {
       setFailure(sendFailure(err));

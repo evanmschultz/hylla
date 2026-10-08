@@ -34,6 +34,17 @@ export const DELIVERY_WORDS: Readonly<Record<Delivery, string>> = {
   received: "Received",
 };
 
+/**
+ * Each state's words on an item's one line, ahead of whom it is about:
+ * "Received by orchestrator". Short, so the line reads in a narrow pane; the
+ * full words are said per name with the times.
+ */
+export const DELIVERY_LINE: Readonly<Record<Delivery, string>> = {
+  pending: "Not delivered to",
+  delivered: "Delivered to",
+  received: "Received by",
+};
+
 /** The board filter's words for cards still waiting on a receipt. */
 export const NOT_YET_RECEIVED = "Not yet received";
 

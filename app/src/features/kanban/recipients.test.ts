@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  DELIVERY_LINE,
   DELIVERY_WORDS,
   defaultRecipients,
   deliveryGroups,
@@ -96,6 +97,13 @@ describe("how far an item has got (DL-439 item 7)", () => {
       pending: "Not delivered yet",
       delivered: "Delivered, not yet received",
       received: "Received",
+    });
+    // On an item's one line, ahead of the names, short enough for a narrow
+    // pane.
+    expect(DELIVERY_LINE).toEqual({
+      pending: "Not delivered to",
+      delivered: "Delivered to",
+      received: "Received by",
     });
   });
 });

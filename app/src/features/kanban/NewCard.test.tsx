@@ -162,6 +162,37 @@ describe("a new card", () => {
     ).toBe("Plan");
   });
 
+  it("keeps who it goes to with its title, when the form is drawn afresh, until the card is made", async () => {
+    const first = open(client());
+    fireEvent.change(within(first.form).getByLabelText("Title"), {
+      target: { value: "Plan" },
+    });
+    fireEvent.click(
+      within(first.form).getByRole("button", { name: "Remove lead" }),
+    );
+    cleanup();
+
+    const c = client();
+    const { form } = open(c);
+    expect(
+      (within(form).getByLabelText("Title") as HTMLInputElement).value,
+    ).toBe("Plan");
+    fireEvent.click(within(form).getByRole("button", { name: "Create card" }));
+    await waitFor(() =>
+      expect(c.kanbanCardCreate).toHaveBeenCalledWith(
+        expect.objectContaining({ to: ["reviewer"] }),
+      ),
+    );
+    // Made: the next new card starts at the default again.
+    cleanup();
+    const next = open(client());
+    expect(
+      within(within(next.form).getByRole("group", { name: "To" }))
+        .getAllByRole("button", { name: /^Remove / })
+        .map((b) => b.getAttribute("aria-label")),
+    ).toEqual(["Remove lead", "Remove reviewer"]);
+  });
+
   it("starts addressed to the default recipients, each a chip with its own named ×", () => {
     const { form } = open(client(), ["lead", "developer", "reviewer"]);
     const to = within(form).getByRole("group", { name: "To" });

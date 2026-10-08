@@ -22,8 +22,8 @@ import { cliEnv, workWrite, workWrites } from "./work-writes";
  *
  * The last case runs the product's own `hylla serve --board-channel` as a
  * long-running session against the same work graph: the comment the screen
- * sent reaches it, the card then reads "Delivered, not yet received", and its
- * ack turns that into "Received".
+ * sent reaches it, the card then reads "Delivered to …", and its ack turns
+ * that into "Received by …".
  *
  * Each case mints its own card and its own agent names, so no other spec,
  * project or channel session reads them.
@@ -287,7 +287,7 @@ test.describe("who the person's writes go to (live devserver)", () => {
     const mine = entry(detail, respondText);
     await expect(mine).toBeVisible({ timeout: 30_000 });
     await expect(mine.locator("[data-delivery-state]")).toHaveText([
-      `To ${builder} · Not delivered yet`,
+      `Not delivered to ${builder}`,
     ]);
     // Sent: the next comment starts at the default again.
     expect(await chips(form)).toEqual(defaults);
@@ -463,7 +463,7 @@ test.describe("who the person's writes go to (live devserver)", () => {
     expect(await sendComment(page, form, text)).toEqual([builder]);
     const mine = entry(detail, text);
     await expect(mine.locator("[data-delivery-state]")).toHaveText(
-      [`To ${builder} · Not delivered yet`],
+      [`Not delivered to ${builder}`],
       { timeout: 30_000 },
     );
 
@@ -539,7 +539,7 @@ test.describe("who the person's writes go to (live devserver)", () => {
 
       await opener.click();
       await expect(mine.locator("[data-delivery-state]")).toHaveText(
-        [`To ${builder} · Delivered, not yet received`],
+        [`Delivered to ${builder}`],
         { timeout: 30_000 },
       );
       await picture(page, info, "send-9-delivered", mine);
@@ -559,7 +559,7 @@ test.describe("who the person's writes go to (live devserver)", () => {
       const ack = lines.find((l) => l.id === 2) as { error?: unknown };
       expect(ack.error, JSON.stringify(ack)).toBeUndefined();
       await expect(mine.locator("[data-delivery-state]")).toHaveText(
-        [`To ${builder} · Received`],
+        [`Received by ${builder}`],
         { timeout: 30_000 },
       );
       // The times, on request.
