@@ -54,10 +54,12 @@ pub enum WorkNodeKind {
     Branch,
     /// A reference to a file on this machine, never a copy of it.
     Attachment,
+    /// One recipient's word that one item reached it, or that it read it.
+    Receipt,
 }
 
 impl WorkNodeKind {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Run,
         Self::Card,
         Self::Comment,
@@ -66,7 +68,18 @@ impl WorkNodeKind {
         Self::Outcome,
         Self::Branch,
         Self::Attachment,
+        Self::Receipt,
     ];
+
+    /// Whether a node of this kind is something written for someone to read,
+    /// so it may name who it is for and take receipts.
+    #[must_use]
+    pub fn is_item(self) -> bool {
+        matches!(
+            self,
+            Self::Card | Self::Comment | Self::Question | Self::Answer
+        )
+    }
 
     /// Storage `kind` token.
     #[must_use]
@@ -80,6 +93,7 @@ impl WorkNodeKind {
             Self::Outcome => "work.outcome",
             Self::Branch => "work.branch",
             Self::Attachment => "work.attachment",
+            Self::Receipt => "work.receipt",
         }
     }
 
@@ -113,10 +127,12 @@ pub enum WorkEdgeKind {
     ChildOf,
     /// attachment -> card | comment | question | answer | outcome.
     AttachedTo,
+    /// receipt -> card | comment | question | answer.
+    ReceiptOf,
 }
 
 impl WorkEdgeKind {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::StepOf,
         Self::On,
         Self::Answers,
@@ -125,6 +141,7 @@ impl WorkEdgeKind {
         Self::RefersTo,
         Self::ChildOf,
         Self::AttachedTo,
+        Self::ReceiptOf,
     ];
 
     /// Storage `relation_kind` token.
@@ -139,6 +156,7 @@ impl WorkEdgeKind {
             Self::RefersTo => "refers_to",
             Self::ChildOf => "child_of",
             Self::AttachedTo => "attached_to",
+            Self::ReceiptOf => "receipt_of",
         }
     }
 
@@ -163,9 +181,14 @@ impl WorkEdgeKind {
                         K::Card | K::Comment | K::Question | K::Answer | K::Outcome
                     )
             }
+            Self::ReceiptOf => from == K::Receipt && to.is_item(),
         }
     }
 }
+
+/// Edges whose source belongs to the node it points at: a card delete takes
+/// them along with each thread item rather than being held open by them.
+const SATELLITE_EDGES: [WorkEdgeKind; 2] = [WorkEdgeKind::AttachedTo, WorkEdgeKind::ReceiptOf];
 
 /// Who wrote a node. Never blank.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,6 +234,9 @@ pub struct NewWorkNode {
     pub author: Author,
     /// Free text.
     pub body: String,
+    /// Who it is for, by name; empty for no one. Only a card, comment,
+    /// question or answer takes names.
+    pub to: Vec<String>,
 }
 
 /// A work node as read back.
@@ -243,6 +269,73 @@ pub struct WorkNode {
     /// A comment sent as an escalation, which puts its card back on top of
     /// the board. `false` on every other kind.
     pub escalated: bool,
+    /// Who the item is for, by name; empty on every other kind and on an item
+    /// written before recipients were kept, which is never sent.
+    pub to: Vec<String>,
+    /// When the item was written, RFC 3339 in UTC. `work.db` keeps no clock
+    /// time of its own; `None` on every other kind and on an item written
+    /// before the time was kept.
+    pub sent_at: Option<String>,
+    /// What a receipt node records; `None` on every other kind.
+    pub receipt: Option<ReceiptRecord>,
+}
+
+/// How far one item has got with one recipient.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReceiptStage {
+    /// Handed to the recipient's session; it may not have read it.
+    Delivered,
+    /// The recipient said it read it.
+    Received,
+}
+
+impl ReceiptStage {
+    /// The word stored and shown for the stage.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Delivered => "delivered",
+            Self::Received => "received",
+        }
+    }
+}
+
+/// What a receipt node records. The item it is about is its `receipt_of`
+/// edge, and its author is the recipient.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReceiptRecord {
+    /// The recipient.
+    pub to: String,
+    /// How far the item got.
+    pub stage: ReceiptStage,
+    /// When, RFC 3339 in UTC.
+    pub at: String,
+}
+
+/// One receipt, with the item it is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Receipt {
+    /// The receipt node.
+    pub id: NodeId,
+    /// The item it is about.
+    pub item: NodeId,
+    /// The recipient.
+    pub to: String,
+    /// How far the item got.
+    pub stage: ReceiptStage,
+    /// When, RFC 3339 in UTC.
+    pub at: String,
+}
+
+/// What [`WorkGraph::record_receipt`] left in place.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReceiptWrite {
+    /// The receipt node: the one just written, or the one already there.
+    pub node: WorkNode,
+    /// Whether this call wrote it.
+    pub written: bool,
 }
 
 /// A pointer from a work node to one corpus node.
@@ -371,6 +464,9 @@ pub struct NewQuestion {
     pub body: String,
     /// Corpus nodes the question points at.
     pub refs: Vec<CorpusRef>,
+    /// Who it is for, by name. A follow-up given no one goes to whoever
+    /// asked the question it follows up.
+    pub to: Vec<String>,
 }
 
 /// Declared size limits, in characters, on what a board write carries.
@@ -512,6 +608,8 @@ pub struct NewCard {
     pub column: String,
     /// Free text.
     pub body: String,
+    /// Who it is for, by name; empty for no one.
+    pub to: Vec<String>,
 }
 
 /// One stored version of a work node and the window it was current for.
@@ -773,6 +871,28 @@ pub enum WorkError {
         /// Which rule refuses it.
         reason: String,
     },
+    /// A recipient name is blank, padded, or listed twice: stored as given,
+    /// `" x"` and `"x"` would be two people, and a repeat two deliveries.
+    #[error("recipient {name:?} is refused: {reason}")]
+    BadRecipient {
+        /// The refused name.
+        name: String,
+        /// What is wrong with it.
+        reason: &'static str,
+    },
+    /// Recipients were named on a kind nobody is sent: only a card, comment,
+    /// question or answer goes to anyone.
+    #[error("a {kind:?} is not sent to anyone, so it takes no recipients")]
+    RecipientsNotTaken {
+        /// The kind that was given recipients.
+        kind: WorkNodeKind,
+    },
+    /// The clock read as no date RFC 3339 can write.
+    #[error("the clock cannot be written as a date: {reason}")]
+    Clock {
+        /// Why.
+        reason: String,
+    },
     /// The storage write-contention declaration is absent or invalid.
     #[error(transparent)]
     Config(#[from] ConfigError),
@@ -807,6 +927,12 @@ struct Payload {
     attachment: Option<AttachmentFile>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     escalated: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    to: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sent_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt: Option<ReceiptRecord>,
 }
 
 impl Payload {
@@ -822,8 +948,55 @@ impl Payload {
             archived: node.archived,
             attachment: node.attachment.clone(),
             escalated: node.escalated,
+            to: node.to.clone(),
+            sent_at: node.sent_at.clone(),
+            receipt: node.receipt.clone(),
         }
     }
+}
+
+/// Refuses a recipient list a reader could not tell apart from another:
+/// a blank or padded name, or one listed twice.
+///
+/// # Errors
+/// [`WorkError::BadRecipient`] naming the first refused name.
+pub fn check_recipients(to: &[String]) -> Result<(), WorkError> {
+    match hylla_config::recipient_refusal(to) {
+        Some(refused) => Err(WorkError::BadRecipient {
+            name: refused.name,
+            reason: refused.reason,
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Now, as RFC 3339 in UTC: the one clock every time a work row keeps is
+/// read from, so an attachment and an item sent together agree.
+pub(crate) fn now_rfc3339() -> Result<String, String> {
+    time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .map_err(|e| e.to_string())
+}
+
+fn is_rfc3339(at: &str) -> bool {
+    time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339).is_ok()
+}
+
+/// The key of the one receipt for `(item, recipient, stage)`. Each part is
+/// escaped so neither the path separator nor the joiner inside one part can
+/// make two triples read as one.
+fn receipt_key(item: &str, recipient: &str, stage: ReceiptStage) -> String {
+    let part = |s: &str| {
+        s.replace('%', "%25")
+            .replace('/', "%2F")
+            .replace('.', "%2E")
+    };
+    format!(
+        "{}.{}.{}",
+        part(item),
+        part(recipient),
+        part(stage.as_str())
+    )
 }
 
 /// The title and text of the question a board card asks about itself. A card
@@ -929,6 +1102,37 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
     if payload.escalated && kind != WorkNodeKind::Comment {
         return Err(corrupt(format!("{kind:?} node is marked an escalation")));
     }
+    if !kind.is_item() && !payload.to.is_empty() {
+        return Err(corrupt(format!("{kind:?} node names recipients")));
+    }
+    check_recipients(&payload.to).map_err(|e| corrupt(e.to_string()))?;
+    match &payload.sent_at {
+        Some(_) if !kind.is_item() => {
+            return Err(corrupt(format!("{kind:?} node carries a send time")));
+        }
+        Some(at) if !is_rfc3339(at) => {
+            return Err(corrupt(format!("send time {at:?} is not RFC 3339")));
+        }
+        _ => {}
+    }
+    match (&payload.receipt, kind == WorkNodeKind::Receipt) {
+        (Some(r), true) => {
+            check_recipients(std::slice::from_ref(&r.to)).map_err(|e| corrupt(e.to_string()))?;
+            if r.to != author.as_str() {
+                return Err(corrupt(format!(
+                    "receipt for {:?} is written by {:?}; a receipt is its recipient's own",
+                    r.to,
+                    author.as_str()
+                )));
+            }
+            if !is_rfc3339(&r.at) {
+                return Err(corrupt(format!("receipt time {:?} is not RFC 3339", r.at)));
+            }
+        }
+        (None, false) => {}
+        (None, true) => return Err(corrupt("receipt node carries no record".to_owned())),
+        (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries a receipt"))),
+    }
     Ok(WorkNode {
         id: node.core.id.clone(),
         uuid: payload.uuid,
@@ -942,6 +1146,9 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         archived: payload.archived,
         attachment: payload.attachment,
         escalated: payload.escalated,
+        to: payload.to,
+        sent_at: payload.sent_at,
+        receipt: payload.receipt,
     })
 }
 
@@ -1110,6 +1317,9 @@ impl WorkGraph {
             archived: false,
             attachment: None,
             escalated,
+            to: new.to,
+            sent_at: None,
+            receipt: None,
         };
         self.insert(fresh, &new.key, links).await
     }
@@ -1197,6 +1407,9 @@ impl WorkGraph {
             archived: false,
             attachment: None,
             escalated: false,
+            to: new.to,
+            sent_at: None,
+            receipt: None,
         };
         self.insert(fresh, &new.key, &links).await
     }
@@ -1276,6 +1489,7 @@ impl WorkGraph {
             title,
             body,
             refs: Vec::new(),
+            to: Vec::new(),
         };
         let caused_by = vec![(WorkEdgeKind::CausedBy, card.id.clone())];
         self.insert_question(card.id.clone(), caused_by, new, limits, &[])
@@ -1332,11 +1546,16 @@ impl WorkGraph {
     pub async fn follow_up(
         &self,
         question: &NodeId,
-        new: NewQuestion,
+        mut new: NewQuestion,
         limits: &WorkLimits,
         related: &[NodeId],
     ) -> Result<WorkNode, WorkError> {
-        expect_kind(&self.read_node(question).await?, WorkNodeKind::Question)?;
+        let original = self.read_node(question).await?;
+        expect_kind(&original, WorkNodeKind::Question)?;
+        // A reply to a question is for whoever asked it.
+        if new.to.is_empty() {
+            new.to = vec![original.author.as_str().to_owned()];
+        }
         let card = self
             .edges_from(question)
             .await?
@@ -1384,6 +1603,9 @@ impl WorkGraph {
             archived: false,
             attachment: None,
             escalated: false,
+            to: new.to,
+            sent_at: None,
+            receipt: None,
         };
         self.insert(fresh, &new.key, &links).await
     }
@@ -1463,6 +1685,22 @@ impl WorkGraph {
         author: Author,
         body: impl Into<String>,
     ) -> Result<WorkNode, WorkError> {
+        let asker = vec![question.author.as_str().to_owned()];
+        self.answer_addressed(question, author, body, asker).await
+    }
+
+    /// [`answer`](Self::answer), for the people `to` names rather than the
+    /// asker alone.
+    ///
+    /// # Errors
+    /// As [`answer`](Self::answer), plus [`WorkError::BadRecipient`].
+    pub async fn answer_addressed(
+        &self,
+        question: &WorkNode,
+        author: Author,
+        body: impl Into<String>,
+        to: Vec<String>,
+    ) -> Result<WorkNode, WorkError> {
         expect_kind(question, WorkNodeKind::Question)?;
         let row = self.storage.get_node(&self.scope, &question.id).await?;
         if decode(&row)?.uuid != question.uuid {
@@ -1489,6 +1727,7 @@ impl WorkGraph {
                     key: row.core.name.to_string(),
                     author,
                     body: body.into(),
+                    to,
                 },
                 &[(WorkEdgeKind::Answers, question.id.clone())],
             )
@@ -1521,10 +1760,17 @@ impl WorkGraph {
 
     async fn insert(
         &self,
-        fresh: WorkNode,
+        mut fresh: WorkNode,
         key: &str,
         links: &[(WorkEdgeKind, NodeId)],
     ) -> Result<WorkNode, WorkError> {
+        if !fresh.kind.is_item() && !fresh.to.is_empty() {
+            return Err(WorkError::RecipientsNotTaken { kind: fresh.kind });
+        }
+        check_recipients(&fresh.to)?;
+        if fresh.kind.is_item() {
+            fresh.sent_at = Some(now_rfc3339().map_err(|reason| WorkError::Clock { reason })?);
+        }
         let id = fresh.id.clone();
         match self.storage.get_node(&self.scope, &id).await {
             Ok(_) => return Err(WorkError::AlreadyExists { id }),
@@ -1811,7 +2057,6 @@ impl WorkGraph {
             }
             doomed.push(on);
         }
-        let in_thread: std::collections::BTreeSet<&NodeId> = doomed.iter().collect();
         if let Some(seen) = seen {
             let thread: std::collections::BTreeSet<&NodeId> =
                 doomed.iter().filter(|id| **id != expected.id).collect();
@@ -1822,6 +2067,17 @@ impl WorkGraph {
                 });
             }
         }
+        // What hangs on an item belongs to it and has no life of its own, so it
+        // goes with it. The person is shown the items, not these, so they stay
+        // out of the thread compared above.
+        let mut satellites = Vec::new();
+        for id in &doomed {
+            for kind in SATELLITE_EDGES {
+                satellites.extend(self.sources_into(id, kind).await?);
+            }
+        }
+        doomed.extend(satellites);
+        let in_thread: std::collections::BTreeSet<&NodeId> = doomed.iter().collect();
 
         let mut edges = Vec::new();
         for id in &doomed {
@@ -1832,11 +2088,15 @@ impl WorkGraph {
                 .collect();
             // An edge that would have made its source part of the thread — a
             // comment or question on the card, an answer to one of its
-            // questions — landed after the thread was read: the thread changed,
-            // nothing outside it holds the card.
+            // questions, a file or receipt on any of them — landed after the
+            // thread was read: the thread changed, nothing outside it holds the
+            // card.
             let joined = |e: &Edge| match e.relation_kind.as_deref() {
                 Some(kind) if kind == WorkEdgeKind::On.as_str() => e.to == expected.id,
-                Some(kind) => kind == WorkEdgeKind::Answers.as_str(),
+                Some(kind) => {
+                    kind == WorkEdgeKind::Answers.as_str()
+                        || SATELLITE_EDGES.iter().any(|s| s.as_str() == kind)
+                }
                 None => false,
             };
             if outside.iter().any(joined) {
@@ -2029,6 +2289,9 @@ impl WorkGraph {
                     archived: false,
                     attachment: None,
                     escalated: false,
+                    to: Vec::new(),
+                    sent_at: None,
+                    receipt: None,
                 },
                 key,
             }),
@@ -2452,6 +2715,9 @@ impl WorkGraph {
             archived: false,
             attachment: Some(file.added_now()?),
             escalated: false,
+            to: Vec::new(),
+            sent_at: None,
+            receipt: None,
         };
         self.insert(fresh, &key, &[(WorkEdgeKind::AttachedTo, target.clone())])
             .await
@@ -2566,6 +2832,99 @@ impl WorkGraph {
         })??;
         Ok((node, now))
     }
+
+    /// Records that `item` reached `recipient` at `stage`, written by the
+    /// recipient. One node per `(item, recipient, stage)`, never changed: a
+    /// second call writes nothing and returns the first, so a stage is
+    /// recorded once and every stage's history stays.
+    ///
+    /// A receipt is its own node, not an edit of the item, so writing one
+    /// never changes the item's version under a person about to act on it.
+    ///
+    /// # Errors
+    /// [`WorkError::BadRecipient`], [`WorkError::IllegalEdge`] for an item
+    /// that is not a card, comment, question or answer, a missing item, or
+    /// storage failure.
+    pub async fn record_receipt(
+        &self,
+        item: &NodeId,
+        recipient: &Author,
+        stage: ReceiptStage,
+    ) -> Result<ReceiptWrite, WorkError> {
+        let name = recipient.as_str().to_owned();
+        check_recipients(std::slice::from_ref(&name))?;
+        let key = receipt_key(item.as_str(), &name, stage);
+        let fresh = WorkNode {
+            id: self.id_for(WorkNodeKind::Receipt, &key)?,
+            uuid: Uuid::new_v4(),
+            kind: WorkNodeKind::Receipt,
+            author: recipient.clone(),
+            body: stage.as_str().to_owned(),
+            title: None,
+            column: None,
+            branch: None,
+            refs: Vec::new(),
+            archived: false,
+            attachment: None,
+            escalated: false,
+            to: Vec::new(),
+            sent_at: None,
+            receipt: Some(ReceiptRecord {
+                to: name,
+                stage,
+                at: now_rfc3339().map_err(|reason| WorkError::Clock { reason })?,
+            }),
+        };
+        match self
+            .insert(fresh, &key, &[(WorkEdgeKind::ReceiptOf, item.clone())])
+            .await
+        {
+            Ok(node) => Ok(ReceiptWrite {
+                node,
+                written: true,
+            }),
+            Err(WorkError::AlreadyExists { id }) => Ok(ReceiptWrite {
+                node: self.read_node(&id).await?,
+                written: false,
+            }),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// Every receipt on each of `items` at HEAD, by item; an item with none
+    /// maps to an empty list.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn receipts_of(
+        &self,
+        items: &[NodeId],
+    ) -> Result<BTreeMap<NodeId, Vec<Receipt>>, WorkError> {
+        let mut out = BTreeMap::new();
+        for item in items {
+            let mut list = Vec::new();
+            for id in self.sources_into(item, WorkEdgeKind::ReceiptOf).await? {
+                list.push(receipt_from(item, self.read_node(&id).await?)?);
+            }
+            out.insert(item.clone(), list);
+        }
+        Ok(out)
+    }
+}
+
+/// A receipt node read back with the item its edge names.
+pub(crate) fn receipt_from(item: &NodeId, node: WorkNode) -> Result<Receipt, WorkError> {
+    let record = node.receipt.ok_or_else(|| WorkError::Corrupt {
+        id: node.id.clone(),
+        reason: "a receipt_of edge starts at a node that is not a receipt".to_owned(),
+    })?;
+    Ok(Receipt {
+        id: node.id,
+        item: item.clone(),
+        to: record.to,
+        stage: record.stage,
+        at: record.at,
+    })
 }
 
 #[cfg(test)]
@@ -2603,6 +2962,114 @@ mod tests {
         }
         assert!(!WorkEdgeKind::AttachedTo.admits(K::Comment, K::Card));
         assert!(!WorkEdgeKind::On.admits(K::Attachment, K::Card));
+        for to in [K::Card, K::Comment, K::Question, K::Answer] {
+            assert!(WorkEdgeKind::ReceiptOf.admits(K::Receipt, to), "{to:?}");
+        }
+        for to in [K::Run, K::Outcome, K::Branch, K::Attachment, K::Receipt] {
+            assert!(!WorkEdgeKind::ReceiptOf.admits(K::Receipt, to), "{to:?}");
+        }
+        assert!(!WorkEdgeKind::ReceiptOf.admits(K::Comment, K::Card));
+    }
+
+    /// The joiner and the separator inside one part never make two triples
+    /// read as one key.
+    #[test]
+    fn receipt_keys_cannot_collide() {
+        let d = ReceiptStage::Delivered;
+        assert_ne!(receipt_key("a.b", "c", d), receipt_key("a", "b.c", d));
+        assert_ne!(receipt_key("a/b", "c", d), receipt_key("a%2Fb", "c", d));
+        assert_ne!(
+            receipt_key("a", "b", d),
+            receipt_key("a", "b", ReceiptStage::Received)
+        );
+        assert!(!receipt_key("x/y/z", "o", d).contains('/'));
+        assert_eq!(receipt_key("a", "b", d).matches('.').count(), 2);
+    }
+
+    fn row_of(kind: WorkNodeKind, payload: serde_json::Value) -> Node {
+        let artifact = ArtifactRef::new(WORK_ARTIFACT_ID, WORK_BRANCH).expect("artifact");
+        Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(&artifact)
+                    .segment(kind.segment())
+                    .segment("k")
+                    .build(),
+                scope: Scope::Artifact(artifact),
+                kind: kind.as_str().into(),
+                name: "k".into(),
+                locator: None,
+                content: Some(payload.to_string()),
+                veracity: None,
+                embedding_rejected: false,
+                external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
+            },
+            version: SnapshotWindow::open(Snapshot::committed(1).expect("snapshot")),
+            enrichment: None,
+        }
+    }
+
+    /// A stored row no write here makes reads as corruption: recipients or a
+    /// send time on a kind nobody is sent, a bad name, a receipt record on
+    /// anything but a receipt, or a receipt its recipient did not write.
+    #[test]
+    fn a_stored_row_with_misplaced_or_bad_recipients_fails_decode() {
+        let uuid = Uuid::new_v4();
+        let at = "2026-10-07T12:00:00Z";
+        let receipt = serde_json::json!({"to": "o", "stage": "delivered", "at": at});
+        let bad = [
+            (
+                WorkNodeKind::Outcome,
+                serde_json::json!({"uuid": uuid, "author": "a", "body": "b", "to": ["o"]}),
+            ),
+            (
+                WorkNodeKind::Run,
+                serde_json::json!({"uuid": uuid, "author": "a", "body": "b", "sent_at": at}),
+            ),
+            (
+                WorkNodeKind::Comment,
+                serde_json::json!({"uuid": uuid, "author": "a", "body": "b", "to": ["o", "o"]}),
+            ),
+            (
+                WorkNodeKind::Comment,
+                serde_json::json!({"uuid": uuid, "author": "a", "body": "b", "to": [" o"]}),
+            ),
+            (
+                WorkNodeKind::Comment,
+                serde_json::json!({"uuid": uuid, "author": "a", "body": "b", "sent_at": "today"}),
+            ),
+            (
+                WorkNodeKind::Comment,
+                serde_json::json!({"uuid": uuid, "author": "a", "body": "b", "receipt": receipt}),
+            ),
+            (
+                WorkNodeKind::Receipt,
+                serde_json::json!({"uuid": uuid, "author": "a", "body": "delivered", "receipt": receipt}),
+            ),
+            (
+                WorkNodeKind::Receipt,
+                serde_json::json!({"uuid": uuid, "author": "o", "body": "delivered"}),
+            ),
+        ];
+        for (kind, payload) in bad {
+            assert!(
+                matches!(
+                    decode(&row_of(kind, payload.clone())),
+                    Err(WorkError::Corrupt { .. })
+                ),
+                "{kind:?} {payload}"
+            );
+        }
+        let good = serde_json::json!({
+            "uuid": uuid, "author": "a", "body": "b", "to": ["o"], "sent_at": at,
+        });
+        let read = decode(&row_of(WorkNodeKind::Comment, good)).expect("a well-formed item");
+        assert_eq!(read.to, vec!["o".to_owned()]);
+        assert_eq!(read.sent_at.as_deref(), Some(at));
+        let old = serde_json::json!({"uuid": uuid, "author": "a", "body": "b"});
+        let read = decode(&row_of(WorkNodeKind::Comment, old)).expect("an item from before");
+        assert!(read.to.is_empty() && read.sent_at.is_none());
     }
 
     #[test]
@@ -2627,6 +3094,7 @@ mod tests {
             key: key.to_owned(),
             author: Author::new("t").expect("author"),
             body: "b".to_owned(),
+            to: Vec::new(),
         };
         let card = work
             .create(node(WorkNodeKind::Card, "c"), &[])
@@ -2794,6 +3262,7 @@ mod tests {
                     title: "Pick one".into(),
                     column: "todo".into(),
                     body: String::new(),
+                    to: Vec::new(),
                 },
                 &columns,
             )
@@ -2809,6 +3278,7 @@ mod tests {
                     title: "plain".into(),
                     body: "b".into(),
                     refs: Vec::new(),
+                    to: Vec::new(),
                 },
                 &limits(),
                 &[],

@@ -980,7 +980,7 @@ describe("kanbanCardAnswer client seam (offline)", () => {
     run_status: "completed",
   };
 
-  it("http arm POSTs /card_answer with card_id, question_id and text", async () => {
+  it("http arm POSTs /card_answer with card_id, question_id, text and to", async () => {
     let captured: { url: URL; method: string; body: unknown } | undefined;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       captured = {
@@ -998,7 +998,7 @@ describe("kanbanCardAnswer client seam (offline)", () => {
     });
 
     await expect(
-      client.kanbanCardAnswer("card-1", "question-1", "ship it"),
+      client.kanbanCardAnswer("card-1", "question-1", "ship it", ["asker"]),
     ).resolves.toEqual(outcome);
     expect(captured?.url.pathname).toBe("/card_answer");
     expect(captured?.method).toBe("POST");
@@ -1006,6 +1006,7 @@ describe("kanbanCardAnswer client seam (offline)", () => {
       card_id: "card-1",
       question_id: "question-1",
       text: "ship it",
+      to: ["asker"],
     });
   });
 
@@ -1022,7 +1023,7 @@ describe("kanbanCardAnswer client seam (offline)", () => {
     });
 
     const err = await client
-      .kanbanCardAnswer("card-1", "question-1", "again")
+      .kanbanCardAnswer("card-1", "question-1", "again", ["asker"])
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(HyllaClientError);
     expect(err).toMatchObject({ kind: "http", status: 409 });
@@ -1034,13 +1035,14 @@ describe("kanbanCardAnswer client seam (offline)", () => {
     const client = createHyllaClient({ transport: { kind: "tauri" } });
 
     await expect(
-      client.kanbanCardAnswer("card-1", "question-1", "ship it"),
+      client.kanbanCardAnswer("card-1", "question-1", "ship it", ["asker"]),
     ).resolves.toEqual(outcome);
     expect(invokeMock).toHaveBeenCalledWith("hylla_card_answer", {
       request: {
         card_id: "card-1",
         question_id: "question-1",
         text: "ship it",
+        to: ["asker"],
       },
     });
   });

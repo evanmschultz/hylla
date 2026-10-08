@@ -814,6 +814,7 @@ mod tests {
                     title: "Files".into(),
                     column: "todo".into(),
                     body: "b".into(),
+                    to: Vec::new(),
                 },
                 &hylla_fe_api::DeclaredColumns::new(["todo"]).expect("columns"),
             )
@@ -1149,6 +1150,7 @@ mod tests {
             title: key.to_owned(),
             column: "todo".to_owned(),
             body: "b".to_owned(),
+            to: Vec::new(),
         };
         let card = state
             .work()
@@ -1168,6 +1170,7 @@ mod tests {
                     key: "said".to_owned(),
                     author: author(),
                     body: "see the shot".to_owned(),
+                    to: Vec::new(),
                 },
                 &[(WorkEdgeKind::On, card.id.clone())],
             )
@@ -1298,6 +1301,7 @@ mod tests {
                 title: "With a secret".to_owned(),
                 body: String::new(),
                 column: "todo".to_owned(),
+                to: shipped_default(),
                 attachments: vec![s.outside.clone()],
             },
         )
@@ -1324,6 +1328,7 @@ mod tests {
                 title: "With a shot".to_owned(),
                 body: "Details".to_owned(),
                 column: "todo".to_owned(),
+                to: shipped_default(),
                 attachments: vec![s.inside.clone()],
             },
         )
@@ -1340,6 +1345,7 @@ mod tests {
                 card_id: made.card_id.clone(),
                 key: "c-in".to_owned(),
                 text: "and this".to_owned(),
+                to: shipped_default(),
                 attachments: vec![s.inside.clone()],
             },
         )
@@ -1350,6 +1356,64 @@ mod tests {
         assert_eq!(card.comments[0].id, said.node_id);
         assert_eq!(card.comments[0].attachments.len(), 1);
         assert_eq!(card.attachments.len(), 1, "the card keeps only its own");
+    }
+
+    /// The default recipient a fresh desktop `settings.db` is seeded with.
+    fn shipped_default() -> Vec<String> {
+        hylla_settings::shipped_board_recipients()
+            .expect("shipped recipients")
+            .default
+    }
+
+    /// What the desktop's comment box sends over IPC carries who it is for:
+    /// a request naming no recipients field is refused as it is decoded, an
+    /// empty or unknown pick is refused in the person's words writing
+    /// nothing, and a pick from the list is kept on the comment.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_desktop_comment_carries_who_it_is_for() {
+        let s = attach_scene().await;
+        let card_id = s.card.id.as_str().to_owned();
+        let old_client = serde_json::json!({"card_id": card_id, "key": "c-old", "text": "hi"});
+        let err = serde_json::from_value::<CardCommentRequest>(old_client)
+            .expect_err("a request with no recipients");
+        assert!(err.to_string().contains("`to`"), "{err}");
+
+        let comment = |key: &str, to: Vec<String>| CardCommentRequest {
+            card_id: card_id.clone(),
+            key: key.to_owned(),
+            text: "who gets this?".to_owned(),
+            to,
+            attachments: Vec::new(),
+        };
+        for (to, words) in [
+            (Vec::new(), "Pick who gets this.".to_owned()),
+            (
+                vec!["stranger".to_owned()],
+                "stranger cannot get this. Pick from the list.".to_owned(),
+            ),
+        ] {
+            let refused = card_comment_impl(&s.state, &s.registry, comment("c-bad", to))
+                .await
+                .expect_err("refused");
+            assert_eq!(refused.error, words);
+        }
+        assert_eq!(
+            card_read(&s.state, &card_id).await.comments.len(),
+            1,
+            "a refused comment was written"
+        );
+
+        let said = card_comment_impl(&s.state, &s.registry, comment("c-ok", shipped_default()))
+            .await
+            .expect("commented");
+        let card = card_read(&s.state, &card_id).await;
+        let kept = card
+            .comments
+            .iter()
+            .find(|c| c.id == said.node_id)
+            .expect("the comment");
+        assert_eq!(kept.to, shipped_default());
+        assert!(kept.sent_at.is_some(), "the time it was sent is kept");
     }
 
     /// A refusal that names a setting tells the phone reader to change it on

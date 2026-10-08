@@ -37,6 +37,7 @@ fn card(key: &str, by: &str) -> NewCard {
         title: format!("card {key}"),
         column: "todo".to_owned(),
         body: "body".to_owned(),
+        to: Vec::new(),
     }
 }
 
@@ -65,6 +66,7 @@ async fn first_versions_are_the_created_ones_including_deleted_nodes() {
             key: "kept-comment".to_owned(),
             author: who("orch"),
             body: "a comment is not a card".to_owned(),
+            to: Vec::new(),
         },
         &[(WorkEdgeKind::On, kept.id.clone())],
     )

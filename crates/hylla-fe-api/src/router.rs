@@ -488,7 +488,9 @@ async fn workflow_events(
 async fn kanban_board_route(
     State(state): State<RouterState>,
 ) -> Result<Json<KanbanBoard>, SettingsHttpError> {
-    Ok(Json(kanban_board(&state.work, &state.settings).await?))
+    Ok(Json(
+        kanban_board(&state.work, &state.settings, state.board_person.as_ref()).await?,
+    ))
 }
 
 /// `GET /kanban_board_mark`: what a board reader polls; it moves whenever
@@ -738,7 +740,13 @@ async fn card_answer_route(
         }
     };
     match runner
-        .answer_with_files(&req.card_id, &req.question_id, &req.text, req.attachments)
+        .answer_with_files(
+            &req.card_id,
+            &req.question_id,
+            &req.text,
+            req.attachments,
+            req.to,
+        )
         .await
     {
         Ok(outcome) => Json(outcome).into_response(),
@@ -967,6 +975,7 @@ fn write_refused(e: &crate::card_write::CardWriteError) -> Response {
         E::Attachment(inner) => return save_refused(inner),
         E::BlankText
         | E::UndeclaredColumn { .. }
+        | E::Recipients(_)
         | E::Work(
             hylla_work::WorkError::EmptyTitle
             | hylla_work::WorkError::BadTitle { .. }
@@ -1161,6 +1170,10 @@ impl From<CardAnswerError> for SettingsHttpError {
             CardAnswerError::Attachment(inner) => SettingsHttpError::Conflict(
                 crate::attachment_save::attachment_save_refusal(&inner).error,
             ),
+            // The person picked who gets it; the answer was not written.
+            CardAnswerError::Recipients(inner) => {
+                SettingsHttpError::Bad(crate::card_write::recipient_refusal(&inner).error)
+            }
             // Settings here is only the gate read, so none of its 4xx variants is the caller's.
             CardAnswerError::Settings(_)
             | CardAnswerError::Board(_)
@@ -1229,6 +1242,9 @@ impl IntoResponse for SettingsHttpError {
                     // An attachments folder the caller named that is not an
                     // absolute path, or a default that leaves the repository.
                     | SettingsError::InvalidAttachmentFolder { .. }
+                    // A default-recipients list the caller declared that would
+                    // reach no one, or names no one a reader can tell apart.
+                    | SettingsError::InvalidBoardRecipients { .. }
                     | SettingsError::InvalidTimeout { .. }
                     // Client sent a profile carrying resolved env VALUES, which
                     // Hylla refuses to persist by design (HYLLA.md §12) → bad
@@ -2862,6 +2878,7 @@ mod tests {
                         "card_id": "card",
                         "question_id": "question",
                         "text": "This one.",
+                        "to": ["someone"],
                         "attachments": [open.join("src/leads-out/secret.txt")],
                     }),
                 ),
@@ -2871,7 +2888,7 @@ mod tests {
                 post(
                     "/card_create",
                     serde_json::json!({
-                        "key": "k", "title": "T", "column": "todo",
+                        "key": "k", "title": "T", "column": "todo", "to": ["someone"],
                         "attachments": [secret],
                     }),
                 ),
@@ -2881,7 +2898,7 @@ mod tests {
                 post(
                     "/card_comment",
                     serde_json::json!({
-                        "card_id": "card", "key": "c", "text": "Look.",
+                        "card_id": "card", "key": "c", "text": "Look.", "to": ["someone"],
                         "attachments": [open.join("src/leads-out/secret.txt")],
                     }),
                 ),
@@ -2967,6 +2984,7 @@ mod tests {
                     title: "C".into(),
                     column: "todo".into(),
                     body: "b".into(),
+                    to: Vec::new(),
                 },
                 &hylla_work::DeclaredColumns::new(["todo"]).expect("cols"),
             )
@@ -3343,6 +3361,7 @@ mod tests {
                     title: "Kept".into(),
                     column: "todo".into(),
                     body: "b".into(),
+                    to: Vec::new(),
                 },
                 &cols,
             )
@@ -3369,6 +3388,7 @@ mod tests {
                     key: "c".into(),
                     author: hylla_work::Author::new("dev").expect("author"),
                     body: "remark".into(),
+                    to: Vec::new(),
                 },
                 &[(hylla_work::WorkEdgeKind::On, card.id.clone())],
             )
@@ -3410,6 +3430,7 @@ mod tests {
             title: key.into(),
             column: "todo".into(),
             body: "b".into(),
+            to: Vec::new(),
         };
         let gone = work.create_card(new("gone"), &cols).await.expect("card");
         let parent = work.create_card(new("parent"), &cols).await.expect("card");
@@ -3442,6 +3463,7 @@ mod tests {
                     key: "late".into(),
                     author: hylla_work::Author::new("dev").expect("author"),
                     body: "added after the panel opened".into(),
+                    to: Vec::new(),
                 },
                 &[(hylla_work::WorkEdgeKind::On, gone.id.clone())],
             )
@@ -3504,6 +3526,7 @@ mod tests {
                     title: "k".into(),
                     column: "todo".into(),
                     body: "b".into(),
+                    to: Vec::new(),
                 },
                 &cols,
             )
@@ -3616,6 +3639,13 @@ mod tests {
             .await
             .expect("limits");
         settings.vocab_column_declare("todo", 1000).await.unwrap();
+        settings
+            .seed_default_board_recipients()
+            .await
+            .expect("recipients");
+        let to = hylla_settings::shipped_board_recipients()
+            .expect("shipped recipients")
+            .default;
         let root = tempfile::tempdir().expect("root");
         let open = std::fs::canonicalize(root.path()).expect("real");
         let shot = open.join("shot.png");
@@ -3669,7 +3699,7 @@ mod tests {
         }
         let new_card = serde_json::json!({
             "key": "k-1", "title": "From the app", "body": "Details", "column": "todo",
-            "attachments": [shot],
+            "to": to, "attachments": [shot],
         });
 
         let (status, _) = call(&nobody, "/card_create", new_card.clone()).await;
@@ -3690,7 +3720,7 @@ mod tests {
         let (status, blank) = call(
             &hosted,
             "/card_create",
-            serde_json::json!({ "key": "k-2", "title": " ", "column": "todo" }),
+            serde_json::json!({ "key": "k-2", "title": " ", "column": "todo", "to": to }),
         )
         .await;
         assert_eq!(
@@ -3700,7 +3730,8 @@ mod tests {
 
         let comment = |text: &str| {
             serde_json::json!({
-                "card_id": card_id, "key": "c-1", "text": text, "attachments": [shot],
+                "card_id": card_id, "key": "c-1", "text": text, "to": to,
+                "attachments": [shot],
             })
         };
         let (status, blank) = call(&hosted, "/card_comment", comment("")).await;
@@ -3710,7 +3741,9 @@ mod tests {
         let (status, _) = call(
             &hosted,
             "/card_comment",
-            serde_json::json!({ "card_id": "hylla.work@main/card/none", "key": "c-2", "text": "x" }),
+            serde_json::json!({
+                "card_id": "hylla.work@main/card/none", "key": "c-2", "text": "x", "to": to,
+            }),
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
@@ -3914,7 +3947,8 @@ mod tests {
         let request = axum::http::Request::post("/card_answer")
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(
-                serde_json::json!({"card_id": "c", "question_id": "q", "text": "t"}).to_string(),
+                serde_json::json!({"card_id": "c", "question_id": "q", "text": "t", "to": ["o"]})
+                    .to_string(),
             ))
             .expect("request");
         let response = oneshot(app, request).await.expect("infallible");
@@ -3952,7 +3986,8 @@ mod tests {
         let request = axum::http::Request::post("/card_answer")
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(
-                serde_json::json!({"card_id": "c", "question_id": "q", "text": "t"}).to_string(),
+                serde_json::json!({"card_id": "c", "question_id": "q", "text": "t", "to": ["o"]})
+                    .to_string(),
             ))
             .expect("request");
         let response = oneshot(app, request).await.expect("infallible");

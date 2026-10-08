@@ -178,7 +178,7 @@ test.describe("board sort and filter (live devserver)", () => {
     expect(errors, "browser errors").toEqual([]);
   });
 
-  test("search, sort and filters sit above what waits on you and stay at the top while the board scrolls", async ({
+  test("search, sort and filters sit right above the columns and stay at the top while the board scrolls", async ({
     page,
   }, testInfo) => {
     const project = testInfo.project.name;
@@ -189,32 +189,21 @@ test.describe("board sort and filter (live devserver)", () => {
     await page.goto(KANBAN_URL);
     const bar = page.getByTestId("kanban-finder-bar");
     await expect(bar).toBeVisible({ timeout: 30_000 });
-    const waitingList = page.getByTestId("kanban-waiting");
-    await expect(waitingList).toBeVisible();
-
-    // Above what waits on you, and that list folds after three.
+    const strip = page.locator("[data-column-strip]");
+    await expect(strip).toBeVisible();
+    // The seed asks questions, yet nothing lists them apart from their
+    // columns (DL-531 item 1): what waits on you is a column.
+    await expect(
+      page.locator('[data-board-card-id][aria-label*="open question"]').first(),
+    ).toBeVisible();
+    await expect(page.getByTestId("kanban-waiting")).toHaveCount(0);
+    await expect(
+      page.getByRole("heading", { name: "Waiting on you" }),
+    ).toHaveCount(0);
     const barBox = await bar.boundingBox();
-    const waitingBox = await waitingList.boundingBox();
-    if (barBox === null || waitingBox === null) throw new Error("no box");
-    expect(barBox.y + barBox.height).toBeLessThanOrEqual(waitingBox.y + 1);
-    const asking = page.locator("[data-waiting-card-id]");
-    const shown = await asking.count();
-    const more = page.getByTestId("kanban-waiting-more");
-    if ((await more.count()) > 0) {
-      expect(shown, "three before +N more").toBe(3);
-      const said = (await more.textContent()) ?? "";
-      const n = Number(/^\+(\d+) more$/.exec(said)?.[1]);
-      expect(n, said).toBeGreaterThan(0);
-      await more.click();
-      await expect(asking).toHaveCount(3 + n);
-      await expect(
-        page.getByRole("button", { name: "Show fewer" }),
-      ).toHaveAttribute("aria-expanded", "true");
-    } else {
-      expect(shown, "no more than three without +N more").toBeLessThanOrEqual(
-        3,
-      );
-    }
+    const stripBox = await strip.boundingBox();
+    if (barBox === null || stripBox === null) throw new Error("no box");
+    expect(barBox.y + barBox.height).toBeLessThanOrEqual(stripBox.y + 1);
 
     // Scrolled to the end, the bar is still at the top, over the board.
     await page.evaluate(() =>

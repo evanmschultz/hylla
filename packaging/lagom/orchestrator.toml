@@ -51,6 +51,12 @@ description = "Attaches files on this machine to a board card or to something on
 presence = "keep"
 description = "Deletes a board card with its thread: gone from every board read, history kept at earlier snapshots."
 
+# Names its card `card_key`, so it needs no card pin; the serve holds it to items
+# addressed to its own `--board-channel` author.
+[tools.hylla_card_ack]
+presence = "keep"
+description = "Records that you read one board item a channel event brought you: pass the event's card_id as card_key and its item_id."
+
 # --- search / navigation ----------------------------------------------------
 
 [tools.hylla_search]

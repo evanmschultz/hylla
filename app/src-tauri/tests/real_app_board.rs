@@ -69,6 +69,7 @@ async fn real_app_deletes_a_board_card_from_its_panel() {
                 title: TITLE.into(),
                 column: "backlog".into(),
                 body: "A spike that is no longer needed.".into(),
+                to: Vec::new(),
             },
             &DeclaredColumns::new(["backlog"]).expect("columns"),
         )

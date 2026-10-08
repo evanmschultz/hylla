@@ -226,6 +226,55 @@ describe("filters", () => {
     ).toBe(true);
   });
 
+  it("not yet received means something went to someone who has not said they read it", () => {
+    const on = f({ unreceived: true });
+    const at = "2026-10-07T12:00:00Z";
+    const got = (to: string, stage: "delivered" | "received") => ({
+      to,
+      stage,
+      at,
+    });
+    // Nothing sent, or sent before recipients were kept: nothing to wait on.
+    expect(cardMatches(free("n", { created_seq: 1 }), on)).toBe(false);
+    const comment = (receipts: ReturnType<typeof got>[]) =>
+      free("c", {
+        created_seq: 1,
+        comments: [
+          { id: "c1", author: "developer", body: "b", to: ["lead"], receipts },
+        ],
+      });
+    expect(cardMatches(comment([]), on)).toBe(true);
+    // Delivered is not received: the recipient has not said it read it.
+    expect(cardMatches(comment([got("lead", "delivered")]), on)).toBe(true);
+    expect(
+      cardMatches(
+        comment([got("lead", "delivered"), got("lead", "received")]),
+        on,
+      ),
+    ).toBe(false);
+    // A receipt from someone else does not count for the one it was sent to.
+    expect(cardMatches(comment([got("other", "received")]), on)).toBe(true);
+    // The card itself, a question and a reply each count.
+    expect(cardMatches(free("k", { created_seq: 1, to: ["lead"] }), on)).toBe(
+      true,
+    );
+    expect(
+      cardMatches(
+        free("q", {
+          created_seq: 1,
+          questions: [
+            {
+              ...OPEN,
+              answers: [{ id: "a", author: "d", body: "y", to: ["lead"] }],
+            },
+          ],
+        }),
+        on,
+      ),
+    ).toBe(true);
+    expect(filtersOn(on)).toBe(1);
+  });
+
   it("column and author match exactly", () => {
     const card = free("k", {
       created_seq: 1,

@@ -91,6 +91,7 @@ async fn real_app_copies_a_cards_text() {
                 title: title.clone(),
                 column: "backlog".into(),
                 body: body.clone(),
+                to: Vec::new(),
             },
             &DeclaredColumns::new(["backlog"]).expect("columns"),
         )

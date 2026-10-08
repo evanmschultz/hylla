@@ -949,6 +949,27 @@ pub struct KanbanBoard {
     pub cards: Vec<KanbanCard>,
     /// Every card at HEAD tied to no run, ordered by id.
     pub free_cards: Vec<KanbanFreeCard>,
+    /// Who this host writes the person's cards, comments and answers as;
+    /// `None` on a host that writes nothing as anyone.
+    #[serde(default)]
+    pub person: Option<String>,
+    /// Who a new card, comment or answer is addressed to unless the person
+    /// picks otherwise, as `board.recipients` declares; empty when nothing is
+    /// declared, so the person picks every recipient.
+    #[serde(default)]
+    pub recipients_default: Vec<String>,
+}
+
+/// How far one item has got with one of its recipients.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanReceipt {
+    /// The recipient.
+    pub to: String,
+    /// `delivered`: handed to the recipient's session. `received`: the
+    /// recipient said it read it.
+    pub stage: String,
+    /// When, RFC 3339 in UTC.
+    pub at: String,
 }
 
 /// One card tied to no run, at its current column.
@@ -987,6 +1008,19 @@ pub struct KanbanFreeCard {
     pub questions: Vec<KanbanQuestion>,
     /// Outcomes recorded on the card, in the order they were added.
     pub outcomes: Vec<KanbanEntry>,
+    /// Everyone who has written on the card, its maker first, each once, in
+    /// the order they first wrote: who "Respond all" addresses.
+    #[serde(default)]
+    pub writers: Vec<String>,
+    /// Who the card was sent to when it was made; empty when it named no one.
+    #[serde(default)]
+    pub to: Vec<String>,
+    /// When the card was made, RFC 3339 in UTC; `None` when not kept.
+    #[serde(default)]
+    pub sent_at: Option<String>,
+    /// How far the card has got with each recipient, in the order recorded.
+    #[serde(default)]
+    pub receipts: Vec<KanbanReceipt>,
 }
 
 /// A file on the desktop a card or its thread points at. A reference, never a
@@ -1069,6 +1103,9 @@ pub struct KanbanCard {
     pub questions: Vec<KanbanQuestion>,
     /// Outcomes recorded on the card, in the order they were added.
     pub outcomes: Vec<KanbanEntry>,
+    /// As [`KanbanFreeCard::writers`].
+    #[serde(default)]
+    pub writers: Vec<String>,
 }
 
 /// One comment, outcome or answer of the work graph.
@@ -1083,6 +1120,17 @@ pub struct KanbanEntry {
     /// Files attached to it, in the order they were added.
     #[serde(default)]
     pub attachments: Vec<KanbanAttachment>,
+    /// Who it was sent to; empty on an outcome and on anything that named no
+    /// one, which is never sent.
+    #[serde(default)]
+    pub to: Vec<String>,
+    /// When it was written, RFC 3339 in UTC; `None` on an outcome and on
+    /// anything written before the time was kept.
+    #[serde(default)]
+    pub sent_at: Option<String>,
+    /// How far it has got with each recipient, in the order recorded.
+    #[serde(default)]
+    pub receipts: Vec<KanbanReceipt>,
 }
 
 /// One question on a card with the answers that settle it.
@@ -1103,6 +1151,15 @@ pub struct KanbanQuestion {
     /// Files attached to the question, in the order they were added.
     #[serde(default)]
     pub attachments: Vec<KanbanAttachment>,
+    /// As [`KanbanEntry::to`].
+    #[serde(default)]
+    pub to: Vec<String>,
+    /// As [`KanbanEntry::sent_at`].
+    #[serde(default)]
+    pub sent_at: Option<String>,
+    /// As [`KanbanEntry::receipts`].
+    #[serde(default)]
+    pub receipts: Vec<KanbanReceipt>,
 }
 
 /// The developer's answer to one question on one card.
@@ -1114,6 +1171,10 @@ pub struct CardAnswerRequest {
     pub question_id: String,
     /// The answer; on a run's card it is also the value the waiting gate resumes with.
     pub text: String,
+    /// Who the answer goes to, by name, as the person picked them. Required
+    /// with no default: a client that sends none is refused, never guessed
+    /// for.
+    pub to: Vec<String>,
     /// Absolute paths of files on the desktop to attach to the answer, each
     /// checked before the answer is written.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1219,6 +1280,8 @@ pub struct CardCreateRequest {
     pub body: String,
     /// The declared column it starts in, by id.
     pub column: String,
+    /// Who the card goes to, as [`CardAnswerRequest::to`].
+    pub to: Vec<String>,
     /// Absolute paths of files on the desktop, each checked before the card is
     /// written, attached to the card as it is made.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1235,6 +1298,8 @@ pub struct CardCommentRequest {
     pub key: String,
     /// The comment; never blank.
     pub text: String,
+    /// Who the comment goes to, as [`CardAnswerRequest::to`].
+    pub to: Vec<String>,
     /// Absolute paths of files on the desktop, each checked before the comment
     /// is written, attached to the comment.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

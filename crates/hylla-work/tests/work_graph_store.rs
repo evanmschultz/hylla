@@ -46,6 +46,7 @@ async fn comment_on_card_survives_reopen_and_never_reaches_a_corpus_search() {
                     key: "w1-store".to_owned(),
                     author: Author::new("orchestrator").expect("author"),
                     body: "Build the work-graph store".to_owned(),
+                    to: Vec::new(),
                 },
                 &[],
             )
@@ -58,6 +59,7 @@ async fn comment_on_card_survives_reopen_and_never_reaches_a_corpus_search() {
                     key: "w1-store-1".to_owned(),
                     author: Author::new("builder").expect("author"),
                     body: format!("the {NEEDLE} lands in work.db"),
+                    to: Vec::new(),
                 },
                 &[(WorkEdgeKind::On, card.id.clone())],
             )

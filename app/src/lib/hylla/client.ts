@@ -648,6 +648,8 @@ export interface HyllaClient {
     cardId: string,
     questionId: string,
     text: string,
+    /** Who the answer goes to, by name, as the person picked them. */
+    to: string[],
     /** Desktop paths of saved files to attach to the answer. */
     attachments?: string[],
   ): Promise<CardAnswerOutcome>;
@@ -701,17 +703,20 @@ export interface HyllaClient {
     title: string;
     body: string;
     column: string;
+    /** Who the card goes to, by name, as the person picked them. */
+    to: string[];
     attachments: string[];
   }): Promise<CardWriteOutcome>;
   /**
-   * Writes a comment on card `cardId` as the person, with saved files
-   * attached to the comment. `key` names the comment, as in
+   * Writes a comment on card `cardId` as the person, to the names in `to`,
+   * with saved files attached to the comment. `key` names the comment, as in
    * {@link kanbanCardCreate}. Refused as that is.
    */
   kanbanCardComment(
     cardId: string,
     key: string,
     text: string,
+    to: string[],
     attachments: string[],
   ): Promise<CardWriteOutcome>;
   /**
@@ -1406,6 +1411,7 @@ class HyllaTransportClient implements HyllaClient {
     cardId: string,
     questionId: string,
     text: string,
+    to: string[],
     attachments: string[] = [],
   ): Promise<CardAnswerOutcome> {
     const t = this.transport;
@@ -1413,6 +1419,7 @@ class HyllaTransportClient implements HyllaClient {
       card_id: cardId,
       question_id: questionId,
       text,
+      to,
       // Absent rather than empty, as the backend writes it.
       ...(attachments.length > 0 ? { attachments } : {}),
     };
@@ -1535,6 +1542,7 @@ class HyllaTransportClient implements HyllaClient {
     title: string;
     body: string;
     column: string;
+    to: string[];
     attachments: string[];
   }): Promise<CardWriteOutcome> {
     const t = this.transport;
@@ -1557,6 +1565,7 @@ class HyllaTransportClient implements HyllaClient {
     cardId: string,
     key: string,
     text: string,
+    to: string[],
     attachments: string[],
   ): Promise<CardWriteOutcome> {
     const t = this.transport;
@@ -1564,6 +1573,7 @@ class HyllaTransportClient implements HyllaClient {
       card_id: cardId,
       key,
       text,
+      to,
       ...(attachments.length > 0 ? { attachments } : {}),
     };
     return refusedInWords(() =>
