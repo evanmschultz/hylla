@@ -11,7 +11,9 @@
  * is written in: with the phone's keyboard up, or wherever the card leaves
  * the thread and its pinned box too little room, as a short desktop window
  * does, once the person moves into the box or types in it. Focus the card
- * gives its box unasked as it opens leaves the header to be read.
+ * gives its box unasked as it opens leaves the header to be read. A panel too
+ * short for the header at all, as on a phone held sideways, keeps it folded
+ * from the start (`SHORT_PANEL_PX`).
  *
  * The down arrow opens it and keeps it open until the reader folds it again.
  * Folded for writing, it opens when the keyboard goes, or, with no keyboard
@@ -49,6 +51,14 @@ const COMPOSER = "[data-composer]";
 
 /** About four lines of thread: the least the card must leave above its box. */
 export const THREAD_MIN_PX = 96;
+
+/**
+ * A card panel shorter than this, as on an iPhone held sideways, cannot show
+ * its open header, its thread and its reply box together: its header folds to
+ * its one line for as long as the panel stays this short, so the reply box is
+ * in view. The reader can still open it.
+ */
+export const SHORT_PANEL_PX = 320;
 
 /**
  * Whether the card, as laid out now, leaves the thread and its pinned box too
@@ -114,8 +124,11 @@ function writingNeedsRoom(panel: HTMLElement): boolean {
   return keyboardUp() || leavesTooLittleRoom(panel);
 }
 
-/** Why the header is folded: the reader asked, or the typing needs the room. */
-type Folded = "reader" | "typing";
+/**
+ * Why the header is folded: the reader asked, the typing needs the room, or
+ * the panel is too short for it at all.
+ */
+type Folded = "reader" | "typing" | "room";
 
 export interface CardHeader {
   /** Folded to its one line; everything else in it is still read out. */
@@ -194,6 +207,34 @@ export function useCardHeader(
     kept.current = false;
     textTopBefore.current = null;
   }, [cardId]);
+
+  // A panel too short for its open header keeps it folded while it stays
+  // that short; it opens again once there is room, as when the phone is
+  // turned upright. The panel's height does not change as the header folds,
+  // so this never flips back and forth. A new card is measured again.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new card is measured again.
+  useEffect(() => {
+    if (panel === null) return;
+    const check = () => {
+      const height = panel.clientHeight;
+      if (height === 0) return;
+      if (height < SHORT_PANEL_PX) {
+        if (!kept.current) flip("room");
+        return;
+      }
+      setFolded((was) => {
+        if (was !== "room") return was;
+        const body = panel.querySelector<HTMLElement>(BODY);
+        textTopBefore.current = body == null ? null : textTop(body);
+        return null;
+      });
+    };
+    check();
+    const watch =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(check);
+    watch?.observe(panel);
+    return () => watch?.disconnect();
+  }, [panel, flip, cardId]);
 
   /** Gives back the room held above the text, keeping the text where it is. */
   const dropLead = useCallback((body: HTMLElement) => {

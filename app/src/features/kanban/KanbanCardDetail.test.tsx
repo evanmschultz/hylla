@@ -11,6 +11,7 @@ import { HTTP_TIMEOUT_MS } from "@/lib/hylla/transport";
 import { RemoteError } from "@/lib/remote/rpcClient";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import { KeyboardBar } from "@/mobile/KeyboardKeysBar";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -20,7 +21,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { questionText } from "./board";
 import { wordsOf } from "./CardText.test-support";
@@ -43,6 +43,7 @@ import {
   threadIds,
   threadSummary,
 } from "./KanbanCardDetail";
+import { SHORT_PANEL_PX } from "./useCardHeader";
 
 // The panel and Hylla's own client run for real; only the desktop answers,
 // through Tauri's own IPC mock (`desktop.test-support.ts`). Installed before
@@ -232,22 +233,23 @@ describe("KanbanCardDetail with the keyboard up", () => {
   }
 
   // With the keyboard up the card is short, and what scrolls is what goes
-  // under the status bar or off the top: the title and Back must not, and
-  // neither must the box being typed in (DL-546 item 2).
+  // under the status bar or off the top: the title and its header must not,
+  // and neither must the box being typed in (DL-546 item 2).
   it("scrolls the thread between a header and a box that stay put", () => {
     renderPanel(vi.fn());
     const panel = screen.getByRole("region", { name: /draft/ });
     const body = scrollerOf(
       within(panel).getByRole("listitem", { name: "may I publish?" }),
     );
-    const close = within(panel).getByRole("button", { name: "Back to board" });
+    const header = panel.querySelector('[data-slot="card-header"]');
+    if (header === null) throw new Error("the card has no header");
     const box = screen.getByLabelText(BOX);
 
     expect([
       body !== null && panel.contains(body),
       body?.contains(within(panel).getByRole("heading", { name: /draft/ })),
-      body?.contains(close),
-      scrollerOf(close),
+      body?.contains(header),
+      scrollerOf(header),
       body?.contains(box),
       // After the thread, in the pinned area under it.
       body !== null &&
@@ -296,10 +298,12 @@ describe("the header gives its room to the question", () => {
   it("folds when an answer is typed with the keyboard up, and is still read out", async () => {
     const { panel, head, header } = opened();
     const box = screen.getByLabelText(Q_BOX);
-    const back = within(header).getByRole("button", { name: "Back to board" });
-    // Back's row, which the card actions control shares on a board card.
-    const top = back.closest<HTMLElement>("[data-card-head-top]");
-    if (top === null) throw new Error("Back sits in no top row");
+    const actions = within(header).getByRole("button", {
+      name: "Card actions",
+    });
+    // The board card's top row, which holds its card actions control.
+    const top = actions.closest<HTMLElement>("[data-card-head-top]");
+    if (top === null) throw new Error("Card actions sits in no top row");
     // Focused on opening, no keyboard: the header stays.
     await waitFor(() => expect(document.activeElement).toBe(box));
     expect(head()).toBe("shown");
@@ -307,11 +311,11 @@ describe("the header gives its room to the question", () => {
 
     await keyboard("open");
     expect(head()).toBe("hidden");
-    // Back takes no room and is not drawn, but nothing is removed.
+    // The row takes no room and is not drawn, but nothing is removed.
     expect(top.style.position).toBe("absolute");
     expect(top.style.height).toBe("1px");
-    expect(within(top).getByRole("button", { name: "Back to board" })).toBe(
-      back,
+    expect(within(top).getByRole("button", { name: "Card actions" })).toBe(
+      actions,
     );
     expect(header.getAttribute("aria-hidden")).toBeNull();
     expect(within(header).getByText("Release name")).toBeTruthy();
@@ -409,6 +413,57 @@ describe("the header gives its room to the question", () => {
     expect(head()).toBe("hidden");
   });
 
+  // DL-578 item 5: on an iPhone held sideways the open header, the thread's
+  // floor and the reply box did not fit, and the box was cut to its label.
+  it("keeps the header folded while the panel is too short for it, and opens it when there is room again", () => {
+    const watching: { el: Element; tell: () => void }[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        private readonly cb: ResizeObserverCallback;
+        constructor(cb: ResizeObserverCallback) {
+          this.cb = cb;
+        }
+        observe(el: Element) {
+          watching.push({
+            el,
+            tell: () => this.cb([], this as unknown as ResizeObserver),
+          });
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    try {
+      const { panel, head } = opened();
+      const resized = (height: number) => {
+        laidOut(panel, height);
+        act(() => {
+          for (const w of watching) if (w.el === panel) w.tell();
+        });
+      };
+      expect(head()).toBe("shown");
+      resized(SHORT_PANEL_PX - 40);
+      expect(head()).toBe("hidden");
+      // Still read out, and one press away.
+      expect(
+        within(panel).getByRole("button", { name: "Show header" }),
+      ).toBeTruthy();
+      // Turned upright: the room is back, and so is the header.
+      resized(600);
+      expect(head()).toBe("shown");
+      // Opened by its arrow on a short panel, it stays open: the reader's say.
+      resized(SHORT_PANEL_PX - 40);
+      expect(head()).toBe("hidden");
+      fireEvent.click(screen.getByTestId("kanban-card-head-toggle"));
+      expect(head()).toBe("shown");
+      resized(SHORT_PANEL_PX - 60);
+      expect(head()).toBe("shown");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("folded by the reader, it stays folded when focus goes back to the thread", async () => {
     const { panel, head } = opened();
     laidOut(panel);
@@ -418,7 +473,7 @@ describe("the header gives its room to the question", () => {
     expect(head()).toBe("hidden");
   });
 
-  it("comes back when the keyboard goes, and when focus reaches Back", async () => {
+  it("comes back when the keyboard goes, and when focus reaches its controls", async () => {
     const { panel, head } = opened();
     await waitFor(() =>
       expect(document.activeElement).toBe(screen.getByLabelText(Q_BOX)),
@@ -430,10 +485,10 @@ describe("the header gives its room to the question", () => {
 
     await keyboard("open");
     expect(head()).toBe("hidden");
-    // A keyboard or a screen reader reaching Back is never left on a
-    // control that is not drawn.
+    // A keyboard or a screen reader reaching the header's controls is never
+    // left on a control that is not drawn.
     act(() =>
-      within(panel).getByRole("button", { name: "Back to board" }).focus(),
+      within(panel).getByRole("button", { name: "Card actions" }).focus(),
     );
     expect(head()).toBe("shown");
   });
@@ -703,7 +758,7 @@ describe("KanbanCardDetail", () => {
     );
     // Its line stays, with the way back.
     expect(arrow.getAttribute("aria-label")).toBe("Show comment box");
-    expect(screen.getByText(/^Reply to:/)).toBeTruthy();
+    expect(screen.getByText("Your reply")).toBeTruthy();
     fireEvent.click(arrow);
     expect(box.closest("[data-composer-body]")?.hasAttribute("hidden")).toBe(
       false,
@@ -985,16 +1040,31 @@ describe("a card shows its header and its details once", () => {
     ).toBe(FIRST_Q);
   });
 
-  it("says what it asks, pointing at the card rather than copying it, in the thread and the box", async () => {
+  // DL-559 item 3: the question once and one reply box. No block pointing
+  // back at the card, no panel around the question, no "Reply to" header
+  // restating it, and no fold over nothing.
+  it("shows the question once, with one reply box and nothing pointing back at it", async () => {
     renderPanel(vi.fn(), askedInItsOwnWords());
     const panel = screen.getByRole("region", { name: TITLE });
     await within(panel).findByText(BODY);
     const item = screen.getByRole("listitem", { name: TITLE });
-    expect(within(item).getByText(ASKS_THE_CARD)).toBeTruthy();
-    // The pinned box says it replies to the card's question, and is heard
-    // as replying to the card's title.
+    expect(within(item).queryByText(ASKS_THE_CARD)).toBeNull();
+    expect(panel.textContent).not.toContain(ASKS_THE_CARD);
+    // No outlined panel of its own: drawn in a box, it read as the question
+    // a second time.
+    expect(item.className).not.toMatch(/\bborder\b/);
+    // Its line says what it is; with its reply box pinned below and nothing
+    // under the line, there is nothing to fold.
+    expect(item.textContent).toContain("Question · Open · asked by");
+    expect(
+      within(item).queryByRole("button", { name: /question by/ }),
+    ).toBeNull();
+    expect(within(item).queryByTestId("kanban-replying-here")).toBeNull();
+    // One box, which does not restate the question.
     const form = screen.getByTestId("kanban-answer-form");
-    expect(form.textContent).toContain("Reply to: this card's question");
+    expect(form.textContent).not.toMatch(/Reply to/);
+    expect(form.textContent).toContain("Your reply");
+    expect(screen.getAllByRole("textbox")).toHaveLength(1);
     // Still one title and one Details on the card.
     expect(within(panel).getAllByText(TITLE)).toHaveLength(1);
     expect(within(panel).getAllByText(BODY)).toHaveLength(1);
@@ -1316,8 +1386,9 @@ describe("deleting a card", () => {
       '[data-slot="card-header"]',
     );
     if (header === null) throw new Error("no card header");
+    // Back is the board header's arrow, outside the card (DL-557 item 3).
     expect(within(header).getAllByRole("button")).toEqual(
-      ["Back to board", "Card actions", "Hide header"].map((name) =>
+      ["Card actions", "Hide header"].map((name) =>
         within(header).getByRole("button", { name }),
       ),
     );
@@ -2150,7 +2221,7 @@ describe("touching the card's text while an answer is typed, on a phone", () => 
       screen.getByTestId("kanban-card-head-toggle"),
       box,
       within(panel).getAllByRole("button", { name: "Send reply" })[0],
-      screen.getByText(/^Reply to:/),
+      screen.getByText("Your reply"),
     ]) {
       tap(el);
       expect(document.activeElement, el.outerHTML.slice(0, 60)).toBe(box);

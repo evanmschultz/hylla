@@ -9,6 +9,8 @@ import {
   linkNotices,
   onLinkNotices,
   onRedialRequest,
+  setLinkBandShown,
+  setLinkPanel,
 } from "@/lib/remote/linkStatus";
 import type { PhoneLinkError } from "@/lib/remote/nativeLink";
 import type { RpcClient } from "@/lib/remote/rpcClient";
@@ -543,41 +545,90 @@ export function PhoneDesktop({
   const body = bodyOf(state);
   const lost = React.useSyncExternalStore(onLinkNotices, linkNotices);
 
+  const detail = [
+    `Encrypted link to ${desktop.host}`,
+    desktop.fingerprint,
+    ...(state.kind === "held" ? [UNLOCK] : []),
+    ...(why ? [why] : []),
+    ...(blockedLine ? [blockedLine] : []),
+    ...(reason ? [`The link said: ${reason}`] : []),
+  ];
+  // The sidebar shows the link, its key, Pause and Forget (DL-578 item 2).
+  // The lines are compared as text, so a render that changes nothing tells
+  // the sidebar nothing.
+  const latest = React.useRef({ detail, actions });
+  latest.current = { detail, actions };
+  const detailKey = detail.join("\n");
+  const pausedNow = state.kind === "paused";
+  // biome-ignore lint/correctness/useExhaustiveDependencies: detailKey and pausedNow stand for the lines and the actions.
+  React.useEffect(() => {
+    setLinkPanel({
+      tone,
+      label: linkState,
+      detail: latest.current.detail,
+      actions: latest.current.actions,
+    });
+  }, [tone, linkState, detailKey, pausedNow]);
+  React.useEffect(() => () => setLinkPanel(null), []);
+
+  // A stopped link is said once, by its band, which carries the way back;
+  // the dot's row and the terminal's own Reconnect stay quiet meanwhile.
+  const band = state.kind === "lost";
+  React.useEffect(() => {
+    setLinkBandShown(band);
+    return () => setLinkBandShown(false);
+  }, [band]);
+  // Nothing shows while the link is up (DL-578 item 2, B3): the app is the
+  // proof. Every other state keeps its line until the app is up.
+  const rowShown = !band && !(tone === "live" && App !== null);
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div
-        role="status"
-        aria-label="Encrypted link"
-        data-link-row
-        data-link-tone={tone}
-        className="flex shrink-0 items-center justify-center px-3"
-      >
-        <LinkDot
-          tone={tone}
-          label={linkState}
-          detail={[
-            `Encrypted link to ${desktop.host}`,
-            desktop.fingerprint,
-            ...(state.kind === "held" ? [UNLOCK] : []),
-            ...(why ? [why] : []),
-            ...(blockedLine ? [blockedLine] : []),
-            ...(reason ? [`The link said: ${reason}`] : []),
-          ]}
-          actions={actions}
-          touch
-        />
-      </div>
-      {state.kind === "lost" ? (
+      {rowShown ? (
+        <div
+          role="status"
+          aria-label="Encrypted link"
+          data-link-row
+          data-link-place
+          data-link-tone={tone}
+          className="flex shrink-0 items-center justify-center px-3"
+        >
+          <LinkDot
+            tone={tone}
+            label={linkState}
+            detail={detail}
+            actions={actions}
+            touch
+          />
+        </div>
+      ) : null}
+      {band ? (
         <div
           role="alert"
           data-tone="error"
-          className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 bg-destructive/15 px-3 py-1.5 text-xs"
+          data-link-band
+          className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 bg-destructive/15 px-4 py-1.5 text-[0.8125rem]"
         >
-          {/* Its own full line: beside two buttons a phone squeezes it to a
-              word per line. */}
-          <span className="flex min-w-0 basis-full flex-col">
-            <span>{faultTitle(fault) ?? STOPPED_TITLE[state.stopped]}</span>
-            {blockedLine ? <span>{blockedLine}</span> : null}
+          {/* One line with its way back where there is room; where there is
+              not, as at a big text size or beside a second button, the
+              buttons drop under the words rather than squeeze them. */}
+          {/* The band carries the dot and says the drop once: its words are
+              the dot's, and a tap on them opens the same detail, Pause and
+              Forget, in place. */}
+          <span
+            data-link-place
+            className="flex min-w-0 flex-1 basis-[12rem] flex-col items-start"
+          >
+            <LinkDot
+              tone={tone}
+              label={faultTitle(fault) ?? STOPPED_TITLE[state.stopped]}
+              detail={detail}
+              actions={actions}
+              touch
+              align="start"
+              strong
+            />
+            {blockedLine ? <span className="px-1.5">{blockedLine}</span> : null}
           </span>
           <Button size="touch" onClick={dialNow}>
             Try again

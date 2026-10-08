@@ -88,7 +88,6 @@ import type { HeadingLevel } from "@/modules/markdown/MarkdownText";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import {
   Archive02Icon,
-  ArrowLeft01Icon,
   Cancel01Icon,
   Delete02Icon,
   MoreHorizontalIcon,
@@ -160,9 +159,6 @@ export type DetailCard = KanbanCard | KanbanFreeCard;
 
 /** What the way back to the board says, on its button and to a screen reader. */
 export const BACK_TO_BOARD = "Back to board";
-
-/** What a question asked in its card's own words says in its box. */
-const ASKS_THE_CARD = "The card above is the question.";
 
 const NO_COLUMNS: readonly KanbanColumn[] = [];
 const NO_NAMES: readonly string[] = [];
@@ -601,7 +597,6 @@ const DOCK_WHAT = "comment box";
 function AnswerForm({
   cardId,
   question,
-  headline,
   headingId,
   client,
   onAnswered,
@@ -620,8 +615,6 @@ function AnswerForm({
   defaultTo: readonly string[];
   /** Everyone the person may pick. */
   choices: readonly string[];
-  /** The question's first line as the thread shows it. */
-  headline: string;
   /**
    * The question's heading, which names the box: its words as shown, so a
    * screen reader hears rendered Markdown, not its marks.
@@ -796,19 +789,10 @@ function AnswerForm({
     <Composer
       client={client}
       testId="kanban-answer-form"
-      label={
-        <>
-          Reply to:{" "}
-          <span className="font-normal">
-            <CardText
-              inline
-              text={headline}
-              shownAs="rendered"
-              under={QUESTION_LEVEL}
-            />
-          </span>
-        </>
-      }
+      // The question shows once, above; the box does not restate it
+      // (DL-559 item 3). A screen reader still hears which it answers
+      // (`namedBy`).
+      label="Your reply"
       labelExtra={
         // The reply's own ×, as a chat app's reply line has: it leaves the
         // label the line's width on a narrow phone.
@@ -1070,25 +1054,18 @@ function questionHeadingId(index: number): string {
   return `${questionDomId(index)}-heading`;
 }
 
-/** What the pinned box says it replies to, for a question in the card's words. */
-const THE_CARDS_QUESTION = "this card's question";
-
 /**
- * What names a question: its heading's id, and its first line as shown. A
- * question asked in the card's own words is named by the card's title, and
- * the box says only that it replies to the card's question: the title is
- * drawn once (DL-521 item 11).
+ * What names a question: its heading's id. A question asked in the card's own
+ * words is named by the card's title, which is drawn once (DL-521 item 11).
  */
 function questionName(
   question: KanbanQuestion,
   index: number,
   card: { title: string; body: string | null },
   cardTitleId: string,
-): { id: string; headline: string } {
+): { id: string } {
   const { headline } = questionShown(question, card);
-  return headline === null
-    ? { id: cardTitleId, headline: THE_CARDS_QUESTION }
-    : { id: questionHeadingId(index), headline };
+  return { id: headline === null ? cardTitleId : questionHeadingId(index) };
 }
 
 /**
@@ -1180,6 +1157,19 @@ function QuestionItem({
     question.caused_by === null
       ? -1
       : questions.findIndex((q) => q.id === question.caused_by);
+  // Asked in the card's own words, the question is the card's header, shown
+  // once there (DL-559 item 3): this item draws no panel of its own and
+  // nothing pointing back at it, and while it is open with the reply box
+  // pinned below, it has nothing under its line, so no fold either.
+  const asksTheCard = headline === null;
+  const hasBody =
+    !asksTheCard ||
+    question.caused_by !== null ||
+    detail !== null ||
+    (question.attachments?.length ?? 0) > 0 ||
+    !open ||
+    sent !== null ||
+    !replying;
   return (
     <li
       id={questionDomId(index)}
@@ -1188,8 +1178,10 @@ function QuestionItem({
       data-question-id={question.id}
       data-question-open={open}
       data-question-linked={linked || undefined}
-      className={`flex flex-col gap-2 rounded-md border px-4 py-3 focus-visible:outline-2 focus-visible:outline-ring ${
-        linked || replying ? "border-primary" : ""
+      className={`flex flex-col gap-2 focus-visible:outline-2 focus-visible:outline-ring ${
+        asksTheCard
+          ? ""
+          : `rounded-md border px-4 py-3 ${linked || replying ? "border-primary" : ""}`
       }`}
     >
       {headline !== null ? (
@@ -1201,11 +1193,7 @@ function QuestionItem({
             under={QUESTION_LEVEL}
           />
         </h4>
-      ) : (
-        // Asked in the card's words, which the header already shows: the box
-        // points there, so it never stands with no question, and copies none.
-        <p className="text-base font-medium">{ASKS_THE_CARD}</p>
-      )}
+      ) : null}
       <EntryHead
         controls={
           <>
@@ -1213,19 +1201,25 @@ function QuestionItem({
                 of the room between the question and its replies. One drawn
                 in none of its own words has nothing to switch. */}
             {!folded && detail === null && headline !== null && switchToRaw}
-            <FoldToggle
-              folded={folded}
-              onToggle={() => setFolded((was) => !was)}
-              what={`question by ${question.author}`}
-              aria-controls={bodyId}
-            />
+            {hasBody ? (
+              <FoldToggle
+                folded={folded}
+                onToggle={() => setFolded((was) => !was)}
+                what={`question by ${question.author}`}
+                aria-controls={bodyId}
+              />
+            ) : null}
           </>
         }
       >
         Question · {open ? "Open" : "Closed"} · asked by {question.author}
       </EntryHead>
       {/* Folded, as a comment is: what it asks and who asked stay. */}
-      <div id={bodyId} hidden={folded} className="flex flex-col gap-2">
+      <div
+        id={bodyId}
+        hidden={folded || !hasBody}
+        className="flex flex-col gap-2"
+      >
         {question.caused_by !== null && (
           <p className="text-sm" data-follows-up={question.caused_by}>
             {priorIndex === -1 ? (
@@ -1292,12 +1286,16 @@ function QuestionItem({
         )}
         {open &&
           (replying ? (
-            <p
-              data-testid="kanban-replying-here"
-              className="text-sm text-muted-foreground"
-            >
-              Your reply goes in the box below.
-            </p>
+            // One of several questions says which the box answers; the
+            // card's own question needs no pointer to the one box.
+            asksTheCard ? null : (
+              <p
+                data-testid="kanban-replying-here"
+                className="text-sm text-muted-foreground"
+              >
+                Your reply goes in the box below.
+              </p>
+            )
           ) : (
             <div>
               <Button
@@ -2668,8 +2666,10 @@ export function KanbanCardDetail({
         data-readable=""
         data-card-head={head.hidden ? "hidden" : "shown"}
         // Only the body scrolls: with the keyboard up the card is short, and
-        // a scrolling header slides the title and Back out of reach.
-        className="relative flex min-h-0 flex-1 flex-col rounded-lg border bg-card text-sm text-card-foreground outline-none focus-visible:outline-2 focus-visible:outline-ring"
+        // a scrolling header slides the title out of reach. A reading width
+        // at most, centred: a card and its reply box as wide as an iPad are
+        // hard to read across.
+        className="relative mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col rounded-lg border bg-card text-sm text-card-foreground outline-none focus-visible:outline-2 focus-visible:outline-ring"
         onKeyDown={(e) => {
           // A dialog opened from the card (a file, a delete) is drawn
           // elsewhere in the page but still hands its keys up here: its own
@@ -2700,9 +2700,9 @@ export function KanbanCardDetail({
       >
         <BackToBoard onBack={onClose} active={shown} />
         {/* One element, open or folded (DL-495 item 6). Folded, it is one
-            line: the title and the arrow that opens it. Back, the column and
-            the status line take no room and are not drawn, and are still
-            read out; focus on Back opens it. */}
+            line: the title and the arrow that opens it. Card actions, the
+            column and the status line take no room and are not drawn, and
+            are still read out; focus on them opens it. */}
         <div
           data-slot="card-header"
           className={
@@ -2711,33 +2711,25 @@ export function KanbanCardDetail({
               : "relative flex flex-col gap-1.5 p-4"
           }
         >
-          {/* Back, and on a board card the one control that changes its
-              state (DL-434 item 2), share the top row: the header is no
-              taller for it, and the arrow keeps its corner. */}
-          <div
-            data-card-head-top=""
-            className={
-              head.hidden
-                ? undefined
-                : "flex flex-wrap items-center gap-2 pr-12"
-            }
-            // Inline, so no stylesheet outranks it.
-            style={head.hidden ? HEADER_AWAY : undefined}
-          >
-            <Button
-              variant="outline"
-              size={isPhoneBuild() ? "touch" : "default"}
-              onClick={onClose}
-              data-testid="kanban-card-back"
+          {/* On a board card, the one control that changes its state
+              (DL-434 item 2) has the top row, and the arrow keeps its corner.
+              Back is the board header's arrow, above the card (DL-557 item
+              3). A run's card is its run's projection and changes nothing
+              here, so it has no such row. */}
+          {shownCard !== null && isBoardCard(shownCard) && (
+            <div
+              data-card-head-top=""
+              className={
+                head.hidden
+                  ? undefined
+                  : "flex flex-wrap items-center gap-2 pr-12"
+              }
+              // Inline, so no stylesheet outranks it.
+              style={head.hidden ? HEADER_AWAY : undefined}
             >
-              <HugeiconsIcon icon={ArrowLeft01Icon} aria-hidden="true" />
-              {BACK_TO_BOARD}
-            </Button>
-            {/* Only a board card changes state here; a run's card is its
-                run's projection. It stays while an answer is typed: with the
-                keyboard leaving little room it keeps Back's row by showing
-                its mark alone (`phoneInputs.css`). */}
-            {shownCard !== null && isBoardCard(shownCard) && (
+              {/* It stays while an answer is typed: with the keyboard
+                  leaving little room it keeps its row by showing its mark
+                  alone (`phoneInputs.css`). */}
               <span data-card-actions="" className="contents">
                 <CardActions
                   key={shownCard.id}
@@ -2751,8 +2743,8 @@ export function KanbanCardDetail({
                   onFailed={setActionFailure}
                 />
               </span>
-            )}
-          </div>
+            </div>
+          )}
           <h2
             id={titleId}
             data-slot="card-title"
@@ -2968,7 +2960,6 @@ export function KanbanCardDetail({
               cardId={card.id}
               question={replyTo}
               headingId={replyName?.id ?? titleId}
-              headline={replyName?.headline ?? title}
               client={client}
               onAnswered={(outcome, text, to) =>
                 answered(card.id, replyTo.id, outcome, text, to)

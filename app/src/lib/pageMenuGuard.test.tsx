@@ -51,6 +51,7 @@ const { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } =
   await import("@/components/ui/context-menu");
 
 type Tab = import("@/modules/tabs").Tab;
+type SearchInlineHandle = import("@/modules/header").SearchInlineHandle;
 
 let uninstall: () => void = () => {};
 
@@ -77,7 +78,7 @@ const terminalTab: Tab = {
   activeLeafId: 1,
 };
 
-function renderHeader() {
+function renderHeader(searchRef = createRef<SearchInlineHandle>()) {
   return render(
     <Header
       tabs={[terminalTab]}
@@ -96,13 +97,11 @@ function renderHeader() {
       onToggleSidebar={vi.fn()}
       onOpenCommandPalette={vi.fn()}
       onOpenGraph={vi.fn()}
-      onActivateAgent={vi.fn()}
-      onActivateLocalAgent={vi.fn()}
       onOpenSettings={vi.fn()}
       onOpenSpaces={vi.fn()}
       spaceSwitcher={() => null}
       searchTarget={null as never}
-      searchRef={createRef()}
+      searchRef={searchRef}
     />,
   );
 }
@@ -217,7 +216,10 @@ describe("page menu guard: suppressed deep in every surface", () => {
 
 describe("page menu guard: text fields keep Cut/Copy/Paste", () => {
   it("the header search field", () => {
-    const { container } = renderHeader();
+    // The row draws no search until its key opens it (DL-578 item 4).
+    const searchRef = createRef<SearchInlineHandle>();
+    const { container } = renderHeader(searchRef);
+    act(() => searchRef.current?.focus());
     const field = container.querySelector("input");
     expect(field).not.toBeNull();
     expect(nativeMenuOpens(field as Element)).toBe(true);

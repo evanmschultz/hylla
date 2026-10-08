@@ -467,8 +467,13 @@ test.describe("who the person's writes go to (live devserver)", () => {
       { timeout: 30_000 },
     );
 
-    // Not yet received: the filter finds the card.
-    await detail.getByRole("button", { name: "Back to board" }).click();
+    // Not yet received: the filter finds the card. Back is the board
+    // header's arrow; the search, and its filters, open in that row.
+    await page
+      .locator("[data-board-header]")
+      .getByRole("button", { name: "Back" })
+      .click();
+    await page.getByTestId("kanban-search-open").click();
     await page.getByTestId("kanban-filters-toggle").click();
     await page.getByTestId("kanban-filter-unreceived").click();
     const opener = page.locator(`[data-board-card-id="${id}"]`);
@@ -575,7 +580,10 @@ test.describe("who the person's writes go to (live devserver)", () => {
     }
 
     // Received: the filter no longer finds it.
-    await detail.getByRole("button", { name: "Back to board" }).click();
+    await page
+      .locator("[data-board-header]")
+      .getByRole("button", { name: "Back" })
+      .click();
     await expect(opener).toHaveCount(0, { timeout: 30_000 });
     expect(errors, errors.join("\n")).toHaveLength(0);
   });

@@ -223,7 +223,8 @@ test.describe("long board question (live devserver)", () => {
     expect(questionInset).toBeGreaterThanOrEqual(12);
 
     // The card takes the board's own area (DL-460): the board's width is its
-    // width, with no handle of its own.
+    // width up to a reading width, centred there (DL-578 item 5), with no
+    // handle of its own.
     await expect(detail.getByRole("separator")).toHaveCount(0);
     const viewport = page.viewportSize();
     if (viewport === null) throw new Error("no viewport");
@@ -231,7 +232,12 @@ test.describe("long board question (live devserver)", () => {
     if (placed === null) throw new Error("the card is not laid out");
     expect(placed.x).toBeGreaterThanOrEqual(0);
     expect(placed.x + placed.width).toBeLessThanOrEqual(viewport.width);
-    expect(placed.width).toBeGreaterThan(viewport.width - 64);
+    expect(placed.width).toBeGreaterThan(Math.min(viewport.width - 64, 760));
+    expect(placed.width).toBeLessThanOrEqual(768 + 1);
+    expect(
+      Math.abs(placed.x - (viewport.width - placed.x - placed.width)),
+      "centred",
+    ).toBeLessThanOrEqual(2);
 
     const bodyOverflows = await page.evaluate(() => {
       const el = document.scrollingElement ?? document.documentElement;

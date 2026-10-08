@@ -9,6 +9,7 @@ import {
   settleQuestion,
   useOpenBoardOnLinkedQuestion,
 } from "@/lib/questionLink";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -18,7 +19,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pickCardAction } from "./cardActions.test-support";
 import { desktop, type TestDesktop } from "./desktop.test-support";
@@ -524,9 +524,14 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
       Node.DOCUMENT_POSITION_PRECEDING,
     );
 
-    fireEvent.click(
-      within(card).getByRole("button", { name: "Back to board" }),
-    );
+    // Back is the header row's plain arrow above the card (DL-557 item 3),
+    // and the row offers no search while a card is shown.
+    const header = screen.getByRole("banner");
+    expect(
+      within(header).queryByRole("button", { name: "Search cards" }),
+    ).toBeNull();
+    expect(within(card).queryByRole("button", { name: /back/i })).toBeNull();
+    fireEvent.click(within(header).getByRole("button", { name: "Back" }));
     await waitFor(() =>
       expect(screen.queryByTestId("kanban-card-detail")).toBeNull(),
     );
@@ -571,9 +576,7 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
     expect(unread.querySelector("[data-unseen]")).not.toBeNull();
 
     fireEvent.click(unread);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Back to board" }),
-    );
+    fireEvent.click(await screen.findByRole("button", { name: "Back" }));
     const opened = await screen.findByRole("button", {
       name: "Open Release name, 1 open question",
     });
@@ -644,9 +647,7 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
     expect(fresh.querySelector("[data-unseen]")).not.toBeNull();
 
     fireEvent.click(fresh);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Back to board" }),
-    );
+    fireEvent.click(await screen.findByRole("button", { name: "Back" }));
     const opened = await screen.findByRole("button", {
       name: "Open Release name",
     });
@@ -970,11 +971,17 @@ describe("KanbanPage finding cards", () => {
       e.getAttribute("data-board-card-id")?.split("/").pop(),
     );
 
+  /** The header row's magnifier, then the field it opens in that row. */
+  async function openSearch(): Promise<HTMLElement> {
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Search cards" }),
+    );
+    return screen.getByRole("searchbox", { name: "Search cards" });
+  }
+
   it("lists newest first, narrows by search and by a filter, counts, and clears", async () => {
     render(<KanbanPage client={client(three())} />);
-    const search = await screen.findByRole("searchbox", {
-      name: "Search cards",
-    });
+    const search = await openSearch();
     expect(order()).toEqual(["a", "c", "b"]);
     const shown = screen.getByTestId("kanban-shown");
     expect(shown.getAttribute("role")).toBe("status");
@@ -1017,18 +1024,68 @@ describe("KanbanPage finding cards", () => {
     ).toBe("false");
   });
 
-  it("Escape in the search box empties it, and the clear mark is a named button", async () => {
+  it("Escape in the search box empties it, then closes it; its one × closes it and clears what it held", async () => {
     render(<KanbanPage client={client(three())} />);
-    const search = await screen.findByRole("searchbox", {
-      name: "Search cards",
-    });
+    const search = await openSearch();
+    // Opened by a tap that asked to type.
+    expect(document.activeElement).toBe(search);
     fireEvent.change(search, { target: { value: "phone" } });
     expect(order()).toEqual(["c"]);
-    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
-    expect(order()).toEqual(["a", "c", "b"]);
-    fireEvent.change(search, { target: { value: "phone" } });
+    // One ×, the one that closes: no second mark that only clears.
+    expect(screen.queryByRole("button", { name: "Clear search" })).toBeNull();
     fireEvent.keyDown(search, { key: "Escape" });
     expect((search as HTMLInputElement).value).toBe("");
+    expect(order()).toEqual(["a", "c", "b"]);
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    // Focus goes back to the magnifier that opened it.
+    const magnifier = screen.getByRole("button", { name: "Search cards" });
+    expect(document.activeElement).toBe(magnifier);
+
+    const again = await openSearch();
+    fireEvent.change(again, { target: { value: "phone" } });
+    fireEvent.click(screen.getByRole("button", { name: "Close search" }));
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    // A filter left on with no search in sight would hide cards unseen.
+    expect(order()).toEqual(["a", "c", "b"]);
+  });
+
+  // DL-557 / DL-578 item 1 (C2): one sticky header row holds "Board", New
+  // card and a magnifier; the search opens in that row beside a small
+  // "Board", which stays in view.
+  it("opens the search in the header row beside a small Board that stays in view", async () => {
+    render(<KanbanPage client={client(three())} />);
+    const magnifier = await screen.findByRole("button", {
+      name: "Search cards",
+    });
+    const header = screen.getByRole("banner");
+    expect(header.hasAttribute("data-board-header")).toBe(true);
+    expect(header.className).toMatch(/\bsticky\b/);
+    expect(header.contains(magnifier)).toBe(true);
+    expect(within(header).getByRole("heading", { name: "Board" })).toBeTruthy();
+    expect(
+      within(header).getByRole("button", { name: "New card" }),
+    ).toBeTruthy();
+    // Folded: no field anywhere on the board yet.
+    expect(screen.queryByRole("searchbox")).toBeNull();
+
+    fireEvent.click(magnifier);
+    const field = within(header).getByRole("searchbox", {
+      name: "Search cards",
+    });
+    const name = within(header).getByRole("heading", { name: "Board" });
+    // Small, beside the field, in the same row.
+    expect(name.className).toMatch(/\btext-base\b/);
+    expect(
+      name.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      within(header).queryByRole("button", { name: "New card" }),
+    ).toBeNull();
+    // Sort and filters open with it, in the row too.
+    expect(within(header).getByTestId("kanban-sort")).toBeTruthy();
+    // One search on the board.
+    expect(screen.getAllByRole("searchbox")).toHaveLength(1);
   });
 
   it("has no finder when there are no cards to find", async () => {

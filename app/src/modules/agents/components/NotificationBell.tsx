@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button";
+import { CountBubble, newWords } from "@/components/ui/count-bubble";
 import {
   Popover,
   PopoverContent,
@@ -19,12 +20,11 @@ import { AgentIcon } from "../lib/agentIcon";
 import { displayAgent } from "../lib/format";
 import type { AgentNotification, AgentStatus } from "../lib/types";
 import { useAgentStore } from "../store/agentStore";
+import { useAgentAttention } from "../store/attention";
 
 type Props = {
   onActivate: (tabId: number, leafId: number) => void;
   onActivateLocal: () => void;
-  /** A finger, not a pointer, taps it: the bell takes 44 pt. */
-  touch?: boolean;
 };
 
 function relativeTime(ts: number): string {
@@ -209,11 +209,7 @@ function NotificationRow({
   );
 }
 
-export function NotificationBell({
-  onActivate,
-  onActivateLocal,
-  touch = false,
-}: Props) {
+export function NotificationBell({ onActivate, onActivateLocal }: Props) {
   const [open, setOpen] = useState(false);
   const [hooks, setHooks] = useState<Record<string, boolean>>({});
   const [installing, setInstalling] = useState<string | null>(null);
@@ -226,15 +222,7 @@ export function NotificationBell({
 
   const active = useMemo(() => Object.values(sessions), [sessions]);
   const activeCount = active.length + (localAgent ? 1 : 0);
-  const waitingCount =
-    active.filter((s) => s.status === "waiting").length +
-    (localAgent?.status === "waiting" ? 1 : 0);
-  // attention maps to an active waiting session, so only completed events add
-  // to the badge to avoid double-counting.
-  const unreadDone = notifications.filter(
-    (n) => !n.read && n.kind !== "attention",
-  ).length;
-  const badge = waitingCount + unreadDone;
+  const badge = useAgentAttention();
 
   const refreshHooks = () => {
     for (const id of HOOK_AGENTS) {
@@ -299,29 +287,17 @@ export function NotificationBell({
       <PopoverTrigger asChild>
         <Button
           variant="ghost"
-          size={touch ? "icon-touch" : "icon"}
-          className={cn(
-            "relative shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground",
-            !touch && "size-7",
-          )}
+          size="icon"
+          className="relative size-7 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
           title="Agent notifications"
+          aria-label={`Agent notifications${newWords(badge)}`}
         >
           <HugeiconsIcon
             icon={Notification01Icon}
             size={16}
             strokeWidth={1.75}
           />
-          {badge > 0 ? (
-            <span
-              className={cn(
-                "absolute flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 text-[0.5625rem] font-semibold leading-none text-primary-foreground",
-                // On the bell, not out at the corner of a finger's target.
-                touch ? "top-2 right-2" : "-top-0.5 -right-0.5",
-              )}
-            >
-              {badge > 9 ? "9+" : badge}
-            </span>
-          ) : null}
+          <CountBubble count={badge} className="absolute -top-1 -right-1.5" />
         </Button>
       </PopoverTrigger>
       <PopoverContent

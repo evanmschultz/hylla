@@ -133,6 +133,14 @@ async function freshMobileApp() {
   return (await import("./MobileApp")).MobileApp;
 }
 
+/**
+ * What the link says in the sidebar now, read from the same fresh module the
+ * app just loaded.
+ */
+async function linkLabel(): Promise<string | undefined> {
+  return (await import("@/lib/remote/linkStatus")).linkPanel()?.label;
+}
+
 /** Pastes under More, as a phone with no camera does. */
 async function pairWith(value: string, label?: string): Promise<void> {
   const more = (await screen.findByText("More")).closest("details");
@@ -1113,42 +1121,55 @@ describe("phone boot", () => {
     expect(document.querySelector("[data-phone-frame]")).toBe(null);
   });
 
-  it("names the link's state on the indicator, with the fingerprint one tap in", async () => {
-    const socket = await bootPaired();
-    const link = () =>
-      screen.getByLabelText("Encrypted link").textContent ?? "";
-    expect(link()).toContain("Connected");
-    // The address belongs in the detail, not in the line the dot is for.
-    expect(link()).not.toContain(PINNED.host);
+  /**
+   * The link as the sidebar shows it (DL-578 item 2): the bar's Sidebar item
+   * opens the drawer, whose foot holds the link's dot.
+   */
+  async function sidebarLink(): Promise<HTMLElement> {
+    const bar = await screen.findByRole("navigation", { name: "Main" });
+    if (screen.queryByRole("dialog", { name: "Sidebar" }) === null) {
+      fireEvent.click(within(bar).getByRole("button", { name: /^Sidebar/ }));
+    }
+    const drawer = await screen.findByRole("dialog", { name: "Sidebar" });
+    return within(drawer).getByTestId("phone-drawer-link");
+  }
 
-    fireEvent.click(screen.getByRole("button", { name: /^connected$/i }));
-    const detail = screen.getByRole("dialog").textContent ?? "";
+  it("shows nothing over the screen while connected, and names the link in the sidebar with the fingerprint one tap in", async () => {
+    const socket = await bootPaired();
+    // B3: no Connected strip while the link is up.
+    expect(document.querySelector("[data-link-row]")).toBe(null);
+    const link = await sidebarLink();
+    expect(link.textContent).toContain("Connected");
+    // The address belongs in the detail, not in the line the dot is for.
+    expect(link.textContent).not.toContain(PINNED.host);
+
+    fireEvent.click(within(link).getByRole("button", { name: /^connected$/i }));
+    const detail =
+      within(link).getByRole("dialog", { name: /detail/ }).textContent ?? "";
     expect(detail).toContain(PINNED.fingerprint);
     expect(detail).toContain(PINNED.host);
-    fireEvent.click(screen.getByRole("button", { name: /^connected$/i }));
 
     act(() => socket.link.end({ kind: "error", message: "desktop went away" }));
     await waitFor(
       () => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]),
       REDIAL,
     );
-    await waitFor(() => expect(link()).toContain("Connected"));
+    await waitFor(async () => expect(await linkLabel()).toBe("Connected"));
+    expect(document.querySelector("[data-link-row]")).toBe(null);
   }, 90_000);
 
-  // The indicator's own controls: hold the link now, and let it back.
-  it("pauses the link from the indicator and resumes it from the same place", async () => {
+  // The link's own controls, in the sidebar: hold the link now, and let it
+  // back from the same place.
+  it("pauses the link from the sidebar and resumes it from the same place", async () => {
     const socket = await bootPaired();
-    fireEvent.click(screen.getByRole("button", { name: /^connected$/i }));
-    fireEvent.click(screen.getByRole("button", { name: /^pause$/i }));
+    const link = await sidebarLink();
+    fireEvent.click(within(link).getByRole("button", { name: /^connected$/i }));
+    fireEvent.click(within(link).getByRole("button", { name: /^pause$/i }));
 
-    await waitFor(() =>
-      expect(screen.getByLabelText("Encrypted link").textContent).toContain(
-        "Paused",
-      ),
-    );
+    await waitFor(() => expect(link.textContent).toContain("Paused"));
 
-    fireEvent.click(screen.getByRole("button", { name: /^paused$/i }));
-    fireEvent.click(screen.getByRole("button", { name: /^resume$/i }));
+    fireEvent.click(within(link).getByRole("button", { name: /^paused$/i }));
+    fireEvent.click(within(link).getByRole("button", { name: /^resume$/i }));
 
     await waitFor(() => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]));
   }, 90_000);
@@ -1190,11 +1211,7 @@ describe("phone boot", () => {
       () => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]),
       REDIAL,
     );
-    await waitFor(() =>
-      expect(screen.getByLabelText("Encrypted link").textContent).toContain(
-        "Connected",
-      ),
-    );
+    await waitFor(async () => expect(await linkLabel()).toBe("Connected"));
     expect(screen.queryByRole("button", { name: /try again/i })).toBe(null);
   }, 90_000);
 
@@ -1272,10 +1289,14 @@ describe("phone boot", () => {
       timeout: 20_000,
     });
     expect(socket.calls.map((c) => c.cmd)).toContain("remote_sessions");
-    // The header and the status bar both name it, by the one name it has.
-    expect((await screen.findAllByText(/Terminal 11/)).length).toBeGreaterThan(
-      0,
-    );
+    // The terminal list names it, on screen, by the one name it has.
+    const bar = await screen.findByRole("navigation", { name: "Main" });
+    fireEvent.click(within(bar).getByRole("button", { name: /^Terminals/ }));
+    const drawer = await screen.findByRole("dialog", { name: "Sidebar" });
+    const onScreen = await within(drawer).findByRole("button", {
+      current: "page",
+    });
+    expect(onScreen.textContent).toMatch(/Terminal 11/);
   }, 90_000);
 
   // A drop and its redial through a REAL RpcClient: its close is what marks

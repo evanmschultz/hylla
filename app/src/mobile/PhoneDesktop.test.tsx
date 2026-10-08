@@ -3,6 +3,7 @@
 import { CLOSE } from "@/lib/remote/frames";
 import {
   clearLinkNotices,
+  linkBandShown,
   linkNotices,
   linkStatus,
   onLinkStatus,
@@ -10,6 +11,7 @@ import {
   sayLinkNotice,
 } from "@/lib/remote/linkStatus";
 import { FakeNativeLink } from "@/lib/remote/nativeLinkFake.test-support";
+import { PhoneLinkSection } from "@/lib/remote/PhoneLinkSection";
 import {
   type DesktopFrame,
   decodePhoneFrame,
@@ -110,8 +112,17 @@ class Desktop {
 
 let desktop: Desktop;
 
+/**
+ * The desktop's App, standing in for the whole app: the one part of it these
+ * specs read is the link's own section, which its sidebar draws and which
+ * is the place the link is shown while it is up (DL-578 item 2).
+ */
 function Stub() {
-  return <div data-testid="desktop-app" />;
+  return (
+    <div data-testid="desktop-app">
+      <PhoneLinkSection />
+    </div>
+  );
 }
 
 const phone = (declared: LinkDeclaration, locked: boolean) => (
@@ -127,9 +138,30 @@ function boot(declared: LinkDeclaration = DECLARED) {
   return render(phone(declared, false));
 }
 
-const dot = () => screen.getByLabelText("Encrypted link").textContent ?? "";
-const dotTone = () => screen.getByTestId("link-dot").getAttribute("data-tone");
+/**
+ * Where the link is shown now, first on the screen: the row over the app
+ * while the link is not up, the band once it has stopped, and while it is
+ * up, nothing over the screen and only the sidebar's section.
+ */
+const place = (): HTMLElement => {
+  const at = document.querySelector<HTMLElement>("[data-link-place]");
+  if (at === null) throw new Error("the link is shown nowhere");
+  return at;
+};
+const dot = () => place().textContent ?? "";
+const dotTone = () =>
+  within(place()).getByTestId("link-dot").getAttribute("data-tone");
 const button = (name: RegExp) => screen.queryByRole("button", { name });
+
+/**
+ * The link has stopped and the phone is not dialling: said once, by the
+ * band, whose dot is at rest. No row over it says it a second time.
+ */
+function expectStopped(): void {
+  expect(place().closest("[data-link-band]")).not.toBeNull();
+  expect(dotTone()).toBe("off");
+  expect(document.querySelector("[data-link-row]")).toBeNull();
+}
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Every band on screen at once: a second one must not contradict the first. */
@@ -148,9 +180,7 @@ const touchSized = (el: Element) =>
 /** The status detail, as a tap on the dot opens it. */
 function detail(): string {
   if (screen.queryByRole("dialog") === null) {
-    fireEvent.click(
-      within(screen.getByLabelText("Encrypted link")).getAllByRole("button")[0],
-    );
+    fireEvent.click(within(place()).getAllByRole("button")[0]);
   }
   return screen.getByRole("dialog").textContent ?? "";
 }
@@ -183,9 +213,7 @@ async function unverified(): Promise<void> {
 
 /** The dot's own panel, where Pause and Resume live. */
 function tapDot(): void {
-  fireEvent.click(
-    within(screen.getByLabelText("Encrypted link")).getAllByRole("button")[0],
-  );
+  fireEvent.click(within(place()).getAllByRole("button")[0]);
 }
 
 beforeEach(() => {
@@ -635,15 +663,16 @@ describe("the phone reconnects by itself", () => {
     desktop.link.unreachable = true;
     act(() => desktop.link.end({ kind: "error", message: "no signal" }));
     await waitFor(() => expect(button(/try again/i)).not.toBe(null));
-    expect(dot()).toContain("Disconnected");
+    expectStopped();
     dialMs = 200;
 
     act(() => {
       window.dispatchEvent(new Event("online"));
     });
 
-    // The dot alone says a try is running; the banner is not its to take.
-    expect(dot()).toContain("Reconnecting");
+    // The band's dot alone says a try is running; the banner is not its to
+    // take.
+    expect(dotTone()).toBe("waiting");
     // Sampled right through the dial, not only once it has settled.
     for (let i = 0; i < 5; i += 1) {
       expect(screen.getByRole("alert").textContent).toContain(
@@ -653,7 +682,7 @@ describe("the phone reconnects by itself", () => {
       await sleep(50);
     }
     // And the try that ran behind it hands the dot back, banner still in place.
-    await waitFor(() => expect(dot()).toContain("Disconnected"));
+    await waitFor(expectStopped);
     expect(button(/try again/i)).not.toBe(null);
   });
 
@@ -710,7 +739,7 @@ describe("the phone reconnects by itself", () => {
         reason: "desktop_paused",
       }),
     );
-    await waitFor(() => expect(dot()).toContain("Disconnected"));
+    await waitFor(expectStopped);
     expect(detail()).toContain("holding every phone off");
   });
 
@@ -722,7 +751,7 @@ describe("the phone reconnects by itself", () => {
       reason: "rejected",
     };
     boot();
-    await waitFor(() => expect(dot()).toContain("Disconnected"));
+    await waitFor(expectStopped);
     expect(detail()).toContain(
       "Why: the desktop refused this phone. Check its settings.",
     );
@@ -939,7 +968,11 @@ describe("the phone reconnects by itself", () => {
       "Auto-reconnect is off: the number of retries is not set.",
     );
     expect(within(settings).queryAllByRole("button")).toEqual([]);
-    expect(within(lost).getAllByRole("button")).toHaveLength(1);
+    // Its one way back; the band's other control is its dot, which opens
+    // the detail and dials nothing.
+    expect(
+      within(lost).getAllByRole("button", { name: /try again|reconnect/i }),
+    ).toHaveLength(1);
   });
 
   // A terminal keeps a link failure out of its grid because this screen says
@@ -958,7 +991,7 @@ describe("the phone reconnects by itself", () => {
     );
 
     await waitFor(() => expect(button(/try again/i)).not.toBe(null));
-    expect(dot()).toContain("Disconnected");
+    expectStopped();
     expect(bands()).toContain("Lost the desktop");
     expect(detail()).toContain(
       "The link said: desktop sent OK_JSON for id 999, which has no call in flight",
@@ -1380,9 +1413,7 @@ describe("the phone reconnects by itself", () => {
       />,
     );
     await live();
-    const trigger = within(
-      screen.getByLabelText("Encrypted link"),
-    ).getAllByRole("button")[0];
+    const trigger = within(place()).getAllByRole("button")[0];
     tapDot();
     const pause = screen.getByRole("button", { name: /^pause$/i });
     const forget = screen.getByRole("button", { name: /forget desktop/i });
@@ -1539,7 +1570,7 @@ describe("a terminal's Reconnect", () => {
     await live();
     desktop.link.unreachable = true;
     act(() => desktop.link.end({ kind: "error", message: "no signal" }));
-    await waitFor(() => expect(dot()).toContain("Disconnected"), {
+    await waitFor(expectStopped, {
       timeout: 2000,
     });
     expect(desktop.dials).toBe(1 + POLICY.attempts);
@@ -1582,5 +1613,61 @@ describe("a terminal's Reconnect", () => {
     expect(desktop.dials).toBe(spent);
     // Nothing on screen moved either: the ask was not taken up at all.
     expect([dot(), bands()]).toEqual(before);
+  });
+});
+
+// DL-578 item 2 (B3): a connected phone shows no Connected strip; the link,
+// its key, Pause and Forget are in the sidebar; a drop is one band with Try
+// again, said once.
+describe("nothing over the screen while connected (B3)", () => {
+  it("shows no strip over the app while the link is up; the sidebar holds its key, Pause and Forget", async () => {
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        loadDeclared={async () => DECLARED}
+        loadApp={async () => Stub}
+        onForget={() => {}}
+      />,
+    );
+    await live();
+    expect(await screen.findByTestId("desktop-app")).toBeTruthy();
+    expect(document.querySelector("[data-link-row]")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    // The one place that says it is the sidebar's section, inside the app.
+    const section = screen.getByTestId("phone-drawer-link");
+    expect(section.closest('[data-testid="desktop-app"]')).not.toBeNull();
+    expect(section.textContent).toContain("Connected");
+    const panel = detail();
+    expect(panel).toContain(PINNED.fingerprint);
+    expect(screen.getByRole("button", { name: /^pause$/i })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: /forget desktop/i }),
+    ).toBeTruthy();
+  });
+
+  it("says a drop once, in one band that carries the dot and Try again, and the terminal stays quiet meanwhile", async () => {
+    boot();
+    await live();
+    expect(linkBandShown()).toBe(false);
+    desktop.link.unreachable = true;
+    act(() => desktop.link.end({ kind: "error", message: "no signal" }));
+    await waitFor(() => expect(button(/try again/i)).not.toBe(null));
+
+    const alerts = screen.getAllByRole("alert");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].textContent).toContain("Can't reach the desktop");
+    // Said once: no row over the band saying Disconnected as well.
+    expect(document.querySelector("[data-link-row]")).toBeNull();
+    // A terminal's own Reconnect stands down while the band shows.
+    expect(linkBandShown()).toBe(true);
+    // The band's words are its dot: a tap opens the same detail in place.
+    expect(detail()).toContain("Why: this phone could not reach the desktop.");
+
+    desktop.link.unreachable = false;
+    fireEvent.click(button(/try again/i) as HTMLElement);
+    await live();
+    expect(linkBandShown()).toBe(false);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(document.querySelector("[data-link-row]")).toBeNull();
   });
 });

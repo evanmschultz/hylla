@@ -75,8 +75,6 @@ const props = () => ({
   onToggleSidebar: vi.fn(),
   onOpenCommandPalette: vi.fn(),
   onOpenGraph: vi.fn(),
-  onActivateAgent: vi.fn(),
-  onActivateLocalAgent: vi.fn(),
   onOpenSettings: vi.fn(),
   onOpenSpaces: vi.fn(),
   spaceSwitcher: (slot: SpaceSwitcherSlot) => {
@@ -91,15 +89,17 @@ const props = () => ({
   searchRef: createRef<SearchInlineHandle>(),
 });
 
-/** Every control the header has, by the name a person finds it by. */
+/**
+ * Every control the header draws, by the name a person finds it by. Search
+ * is drawn by none of the row (DL-578 item 4): its key opens it, and More
+ * offers it where the row is tight. The bell is in the sidebar.
+ */
 const CONTROLS = [
   "Toggle sidebar",
   "Command palette",
   "Open the graph",
-  "Search",
   "Spaces",
   "New tab",
-  "Agent notifications",
   "Settings",
 ];
 
@@ -273,7 +273,49 @@ describe("the desktop header under page zoom", () => {
     setHeaderWidth(800);
     render(<Header {...props()} />);
     expect(screen.getByTitle("Command palette")).toBeTruthy();
-    expect(screen.getByPlaceholderText(/^Search/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+  });
+});
+
+describe("the desktop row without its second search and bell (DL-578 item 4)", () => {
+  for (const width of [1200, 800]) {
+    it(`draws no search and no bell at ${width}px, and the search's key still opens it`, () => {
+      setHeaderWidth(width);
+      const p = props();
+      render(<Header {...p} />);
+      expect(screen.queryByRole("textbox")).toBeNull();
+      expect(screen.queryByPlaceholderText(/^Search/)).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: /Agent notifications/ }),
+      ).toBeNull();
+      expect(screen.queryByTitle("Search")).toBeNull();
+      // The key opens it, and the open field takes the row until it closes.
+      act(() => p.searchRef.current?.focus());
+      const field = screen.getByPlaceholderText(/^Search/);
+      expect(document.activeElement).toBe(field);
+      expect(screen.queryByTitle("Settings")).toBeNull();
+      act(() => {
+        fireEvent.keyDown(field, { key: "Escape" });
+      });
+      expect(screen.queryByRole("textbox")).toBeNull();
+      expect(screen.getByTitle("Settings")).toBeTruthy();
+    });
+  }
+
+  it("carries the count on the sidebar button, said in its name", () => {
+    setHeaderWidth(1200);
+    const { rerender } = render(<Header {...props()} notices={3} />);
+    const button = screen.getByRole("button", {
+      name: "Toggle sidebar, 3 new",
+    });
+    expect(button.querySelector("[data-count-bubble]")?.textContent).toBe("3");
+    rerender(<Header {...props()} notices={0} />);
+    const plain = screen.getByRole("button", { name: "Toggle sidebar" });
+    expect(plain.querySelector("[data-count-bubble]")).toBeNull();
+  });
+
+  it("draws no row at all on the phone (DL-556 item 1)", () => {
+    const { container } = render(<Header {...props()} touch />);
+    expect(container.innerHTML).toBe("");
   });
 });

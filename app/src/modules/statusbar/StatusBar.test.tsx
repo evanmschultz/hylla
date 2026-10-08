@@ -46,7 +46,7 @@ vi.mock("@/components/ui/tooltip", () => ({
   TooltipTrigger: ({ children }: { children: ReactNode }) => children,
 }));
 
-import { COMPACT_MENU_POSITION, StatusBar } from "./StatusBar";
+import { StatusBar } from "./StatusBar";
 
 const base = {
   cwd: "/w",
@@ -82,17 +82,16 @@ describe("compact status bar", () => {
     expect(screen.queryByRole("button", { name: "Save file" })).toBeNull();
   });
 
-  // The phone names the terminal and the file at the top; a path squeezed in
-  // beside Keys and Compose was clipped and said nothing new.
-  it("draws no path line when told the screen already names the place", () => {
-    render(<StatusBar {...base} compact showPath={false} />);
-    expect(screen.queryByTestId("path-line")).toBeNull();
-    expect(screen.getByRole("button", { name: "Status" })).toBeTruthy();
-  });
-
-  it("a narrow desktop window keeps its path line", () => {
+  // DL-559 item 2: the phone's status strip is gone. What stays is the
+  // terminal's own row: who holds it, its keys, and an editor's Save. The
+  // status its menu held is in the sidebar.
+  it("is the terminal's own row on the phone: no path, no status menu", () => {
     render(<StatusBar {...base} compact />);
-    expect(screen.getByTestId("path-line")).toBeTruthy();
+    expect(screen.queryByTestId("path-line")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Status" })).toBeNull();
+    expect(screen.queryByTestId("status-more")).toBeNull();
+    const row = screen.getByTestId("phone-status-strip");
+    expect(row.querySelector("[data-keys-slot]")).not.toBeNull();
   });
 
   it("desktop layout never renders the phone Save button", () => {
@@ -142,35 +141,5 @@ describe("compact status bar", () => {
       render(<StatusBar {...base} compact />);
     });
     expect(screen.queryByTestId("phone-link")).toBeNull();
-  });
-
-  it("overflow menu collides inside the viewport", () => {
-    expect(COMPACT_MENU_POSITION).toMatchObject({
-      side: "top",
-      align: "end",
-      avoidCollisions: true,
-      collisionPadding: 8,
-      sticky: "always",
-    });
-  });
-
-  it("overflow menu content is capped to the space Radix measured", () => {
-    render(<StatusBar {...base} compact />);
-    fireEvent.click(screen.getByRole("button", { name: "Status" }));
-    const content = document.querySelector('[data-slot="popover-content"]');
-    expect(content).not.toBeNull();
-    const cls = content?.getAttribute("class") ?? "";
-    expect(cls).toContain("max-h-(--radix-popover-content-available-height)");
-    expect(cls).toContain("max-w-(--radix-popover-content-available-width)");
-    expect(cls).toContain("overflow-y-auto");
-  });
-
-  it("overflow menu never opens as an empty bubble when every pill is idle", () => {
-    render(<StatusBar {...base} compact />);
-    fireEvent.click(screen.getByRole("button", { name: "Status" }));
-    const note = screen.getByText("No status to report");
-    // Shown by `only:` exactly when every sibling rendered nothing.
-    expect(note.className).toContain("only:block");
-    expect(note.parentElement?.children.length).toBe(1);
   });
 });

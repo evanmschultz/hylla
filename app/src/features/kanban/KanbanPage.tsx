@@ -13,6 +13,7 @@
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { BackArrow } from "@/components/ui/back-arrow";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -33,14 +34,16 @@ import {
   settleQuestion,
   useLinkedQuestion,
 } from "@/lib/questionLink";
+import { linkStatus, onLinkStatus } from "@/lib/remote/linkStatus";
 import { VIEW_NAME } from "@/lib/viewNames";
+import { ViewRowCrowded } from "@/lib/viewRow";
 import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import {
   dropAnsweredQuestions,
   dropOpenedQuestions,
 } from "@/modules/notices/bell";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
-import { Add01Icon } from "@hugeicons/core-free-icons";
+import { Add01Icon, Search01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ReactElement,
@@ -51,6 +54,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { BoardFinder } from "./BoardFinder";
 import { isBoardCard, type RunStatus, type RunSummary } from "./board";
@@ -202,6 +206,12 @@ export default function KanbanPage({
     refresh,
   } = useKanbanBoard(client);
   const loading = board === null && boardError === null;
+  // On the phone a read fails because the link to the computer is down, and
+  // the link's own band already says so: the board says nothing more.
+  const linkDown = useSyncExternalStore(
+    onLinkStatus,
+    () => linkStatus() === "lost",
+  );
 
   // By id, so each poll's fresh card replaces the one shown.
   const [openCardId, setOpenCardId] = useState<string | null>(null);
@@ -414,6 +424,32 @@ export default function KanbanPage({
     backFromNew.current = then;
     setCreating(false);
   };
+  const closeCard = (): void => {
+    setOpenCardId(null);
+    setFocusQuestionId(null);
+    // A tap brought the reader here from another screen; closing what it
+    // opened is going back, as a back swipe says.
+    if (focusQuestionId !== null) leaveLinkedQuestion();
+  };
+
+  // The search sits folded behind a magnifier in the header row and opens in
+  // that row (DL-557 item 1). Closing it clears what it held: a filter left
+  // on with no search in sight would hide cards for no reason anyone sees.
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchButton = useRef<HTMLButtonElement | null>(null);
+  const backToSearchButton = useRef(false);
+  const canSearch = board !== null && view !== null && view.total > 0 && !away;
+  const searching = canSearch && searchOpen;
+  const closeSearch = (): void => {
+    setFilter(NO_FILTER);
+    setSearchOpen(false);
+    backToSearchButton.current = true;
+  };
+  useLayoutEffect(() => {
+    if (searching || !backToSearchButton.current) return;
+    backToSearchButton.current = false;
+    searchButton.current?.focus();
+  }, [searching]);
   const newCard =
     board !== null && !away ? (
       <Button
@@ -448,91 +484,119 @@ export default function KanbanPage({
       // and leave a gap under the card.
       className={`flex ${away ? "h-dvh overflow-clip" : "min-h-dvh overflow-x-clip"} flex-col gap-4 p-4 @min-[48rem]:p-6`}
     >
-      <header className="flex flex-wrap items-center gap-3">
-        {actions ? (
-          // Wraps rather than shrinks: in a narrow place the controls drop
-          // below the heading, and the heading is never squeezed away.
-          <div className="flex w-full flex-wrap items-center gap-x-2 gap-y-1">
-            <h1 className="text-2xl font-semibold tracking-tight">
-              {VIEW_NAME.kanban}
-            </h1>
-            {newCard}
-            <div className="ml-auto flex flex-wrap items-center gap-1">
-              {actions}
+      {/* The board's one header row (DL-557): "Board", New card and a
+          magnifier that opens the search in this row, with "Board" kept
+          small beside it (DL-578 item 1); with a card shown or being made,
+          a back arrow and no search. Held at the top while the board
+          scrolls under it, on every size. Opaque, so no card shows through
+          it. */}
+      <header
+        data-board-header=""
+        className="sticky top-0 z-10 -mx-4 -mt-4 border-b bg-background px-4 py-2 @min-[48rem]:-mx-6 @min-[48rem]:-mt-6 @min-[48rem]:px-6"
+      >
+        {/* Wraps rather than squeezes: in a narrow place the view's actions
+            drop below, and the board's name is never squeezed away. */}
+        <div className="flex min-h-11 flex-wrap items-start gap-x-2 gap-y-1">
+          {away ? (
+            <BackArrow
+              data-testid="kanban-card-back"
+              onBack={creating ? () => closeNew("button") : closeCard}
+              className="ml-0"
+            />
+          ) : null}
+          {searching && board !== null && view !== null ? (
+            <div className="min-w-0 flex-[1_1_16rem]">
+              <BoardFinder
+                sort={sort}
+                onSort={setSort}
+                filter={filter}
+                onFilter={setFilter}
+                columns={board.columns}
+                authors={authors}
+                shown={view.shown}
+                total={view.total}
+                lead={
+                  <h1 className="shrink-0 text-base font-semibold">
+                    {VIEW_NAME.kanban}
+                  </h1>
+                }
+                onClose={closeSearch}
+              />
             </div>
-          </div>
-        ) : (
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <h1 className="text-2xl font-semibold tracking-tight">
-              {VIEW_NAME.kanban}
-            </h1>
-            {newCard}
-          </div>
-        )}
-        {sortedRuns.length > 0 && (
-          <>
-            <Select
-              value={selectedRunId ?? undefined}
-              onValueChange={setSelectedRunId}
-            >
-              <SelectTrigger
-                aria-label="Select run"
-                className="w-full @min-[40rem]:w-80"
-                data-testid="kanban-run-select"
+          ) : (
+            <div className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              <h1 className="text-2xl font-semibold tracking-tight">
+                {VIEW_NAME.kanban}
+              </h1>
+              {newCard}
+            </div>
+          )}
+          {/* Wraps inside itself where even its own line is too narrow, as
+              a board in a narrow main area is: no button runs past the
+              view's edge, under whatever stands beside it. */}
+          <div className="ml-auto flex min-h-11 min-w-0 flex-wrap items-center justify-end gap-1">
+            {canSearch && !searching ? (
+              <Button
+                ref={searchButton}
+                variant="ghost"
+                size="icon-touch"
+                aria-label="Search cards"
+                aria-expanded={false}
+                data-testid="kanban-search-open"
+                onClick={() => setSearchOpen(true)}
               >
-                <SelectValue placeholder="Select a run" />
-              </SelectTrigger>
-              <SelectContent>
-                {sortedRuns.map((run) => {
-                  const started = startedAtLabel(run.startedTsMs);
-                  return (
-                    <SelectItem
-                      key={run.runId}
-                      value={run.runId}
-                      data-run-status={run.status ?? undefined}
-                    >
-                      <span className="mr-2">{run.workflow ?? run.runId}</span>
-                      {run.workflow !== null && (
-                        <span className="mr-2 font-mono text-muted-foreground">
-                          {shortRunId(run.runId)}
-                        </span>
-                      )}
-                      <span className="mr-2 text-muted-foreground">
-                        {run.status ?? "status unknown"}
-                      </span>
-                      {started !== "" && (
-                        <span className="text-muted-foreground">{started}</span>
-                      )}
-                    </SelectItem>
-                  );
-                })}
-              </SelectContent>
-            </Select>
-            {selectedRun?.status != null && (
-              <StatusBadge status={selectedRun.status} />
-            )}
-          </>
-        )}
+                <HugeiconsIcon icon={Search01Icon} aria-hidden="true" />
+              </Button>
+            ) : null}
+            <ViewRowCrowded.Provider value={searching}>
+              {actions}
+            </ViewRowCrowded.Provider>
+          </div>
+        </div>
       </header>
 
-      {/* Under the heading and held at the top while the board scrolls under
-          it (DL-517). Opaque, so no card shows through it. */}
-      {board !== null && view !== null && view.total > 0 && (
-        <div
-          hidden={away}
-          data-testid="kanban-finder-bar"
-          className="sticky top-0 z-10 -mx-4 border-b bg-background px-4 py-2 @min-[48rem]:-mx-6 @min-[48rem]:px-6"
-        >
-          <BoardFinder
-            sort={sort}
-            onSort={setSort}
-            filter={filter}
-            onFilter={setFilter}
-            columns={board.columns}
-            authors={authors}
-            shown={view.shown}
-            total={view.total}
-          />
+      {sortedRuns.length > 0 && (
+        <div hidden={away} className="flex flex-wrap items-center gap-3">
+          <Select
+            value={selectedRunId ?? undefined}
+            onValueChange={setSelectedRunId}
+          >
+            <SelectTrigger
+              aria-label="Select run"
+              className="w-full @min-[40rem]:w-80"
+              data-testid="kanban-run-select"
+            >
+              <SelectValue placeholder="Select a run" />
+            </SelectTrigger>
+            <SelectContent>
+              {sortedRuns.map((run) => {
+                const started = startedAtLabel(run.startedTsMs);
+                return (
+                  <SelectItem
+                    key={run.runId}
+                    value={run.runId}
+                    data-run-status={run.status ?? undefined}
+                  >
+                    <span className="mr-2">{run.workflow ?? run.runId}</span>
+                    {run.workflow !== null && (
+                      <span className="mr-2 font-mono text-muted-foreground">
+                        {shortRunId(run.runId)}
+                      </span>
+                    )}
+                    <span className="mr-2 text-muted-foreground">
+                      {run.status ?? "status unknown"}
+                    </span>
+                    {started !== "" && (
+                      <span className="text-muted-foreground">{started}</span>
+                    )}
+                  </SelectItem>
+                );
+              })}
+            </SelectContent>
+          </Select>
+          {selectedRun?.status != null && (
+            <StatusBadge status={selectedRun.status} />
+          )}
         </div>
       )}
 
@@ -565,7 +629,7 @@ export default function KanbanPage({
         </p>
       )}
 
-      {boardError !== null && (
+      {boardError !== null && !linkDown && (
         <Alert
           variant="destructive"
           data-tone="error"
@@ -596,7 +660,7 @@ export default function KanbanPage({
         </Alert>
       )}
 
-      {feedError !== null && (
+      {feedError !== null && !linkDown && (
         <Alert
           variant="destructive"
           data-tone="error"
@@ -697,13 +761,7 @@ export default function KanbanPage({
         recipientsDefault={board?.recipients_default}
         client={seam}
         focusQuestionId={focusQuestionId}
-        onClose={() => {
-          setOpenCardId(null);
-          setFocusQuestionId(null);
-          // A tap brought the reader here from another screen; closing
-          // what it opened is going back, as a back swipe says.
-          if (focusQuestionId !== null) leaveLinkedQuestion();
-        }}
+        onClose={closeCard}
         onAnswered={refresh}
         onDeleted={(title) => {
           closedOnTakeOff.current = true;

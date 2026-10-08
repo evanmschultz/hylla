@@ -1,4 +1,11 @@
 // @vitest-environment jsdom
+
+import type { RemoteConnection } from "@/lib/remote/connection";
+import {
+  onRedialRequest,
+  setLinkBandShown,
+  setLinkStatus,
+} from "@/lib/remote/linkStatus";
 import {
   act,
   cleanup,
@@ -7,8 +14,6 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { RemoteConnection } from "@/lib/remote/connection";
-import { onRedialRequest, setLinkStatus } from "@/lib/remote/linkStatus";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: async (cmd: string) =>
@@ -152,6 +157,28 @@ describe("a mirrored terminal whose stream is away", () => {
     expect(cover()).toBeNull();
     await pass(NOT_LIVE_AFTER_MS * 2);
     expect(cover()).toBeNull();
+  });
+});
+
+// DL-578 item 2: a drop is said once. While the phone's band says the link
+// stopped, with its Try again, the cover says what this screen is and offers
+// no second button for the same dial.
+describe("the cover under the phone's lost-link band", () => {
+  afterEach(() => setLinkBandShown(false));
+
+  it("leaves the way back to the band while the band shows, and offers it again once the band goes", async () => {
+    const v = view();
+    render(<MirrorLiveCover connection={v.connection} />);
+    await pass(NOT_LIVE_AFTER_MS + 1);
+    expect(screen.getByRole("button", { name: "Reconnect" })).toBeTruthy();
+
+    act(() => setLinkBandShown(true));
+    expect(cover()).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
+    expect(cover()?.textContent).toContain("Not live.");
+
+    act(() => setLinkBandShown(false));
+    expect(screen.getByRole("button", { name: "Reconnect" })).toBeTruthy();
   });
 });
 

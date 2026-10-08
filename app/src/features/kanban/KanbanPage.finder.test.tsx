@@ -7,6 +7,7 @@ import {
   type KanbanFreeCard,
 } from "@/lib/hylla";
 import { loadAppDesign } from "@/styles/tailwindDesign";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   cleanup,
   fireEvent,
@@ -15,7 +16,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import KanbanPage from "./KanbanPage";
 
@@ -103,19 +103,26 @@ function page() {
   );
 }
 
-describe("the board's finder (DL-517)", () => {
-  it("sits under the heading and above the columns, in a bar that holds at the top", async () => {
+/** The header row's magnifier opens the finder in that row (DL-557). */
+async function openFinder(): Promise<void> {
+  fireEvent.click(await screen.findByRole("button", { name: "Search cards" }));
+}
+
+describe("the board's finder (DL-517, DL-557)", () => {
+  it("opens in the board's one header row, above the columns, in a row that holds at the top", async () => {
     const { container } = page();
-    const bar = await screen.findByTestId("kanban-finder-bar");
+    await openFinder();
+    const bar = container.querySelector<HTMLElement>("[data-board-header]");
+    if (bar === null) throw new Error("the board has no header row");
     const heading = screen.getByRole("heading", { level: 1 });
     const columns = screen.getByTestId("kanban-board");
-    expect(
-      heading.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    // "Board" stays in view, in the row, ahead of the finder.
+    expect(bar.contains(heading)).toBe(true);
+    const finder = within(bar).getByTestId("kanban-finder");
     expect(
       bar.compareDocumentPosition(columns) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(within(bar).getByTestId("kanban-finder")).toBeTruthy();
+    expect(finder.contains(heading)).toBe(true);
 
     // Held at the top while the board scrolls, and opaque over what passes
     // under it. Read through Tailwind's own compiler.
@@ -135,6 +142,7 @@ describe("the board's finder (DL-517)", () => {
 
   it("says what it sorts by, with an icon, under the order's own words", async () => {
     page();
+    await openFinder();
     const sort = await screen.findByTestId("kanban-sort");
     await waitFor(() =>
       expect(sort.textContent?.replace(/\s+/g, " ").trim()).toBe(
@@ -149,6 +157,7 @@ describe("the board's finder (DL-517)", () => {
 
   it("looks pressed while the filters are open, and shows each one on as a chip that takes it off", async () => {
     page();
+    await openFinder();
     const toggle = await screen.findByRole("button", { name: "Filters" });
     expect(toggle.querySelector("svg[aria-hidden='true']")).toBeTruthy();
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
@@ -223,7 +232,7 @@ describe("what waits on you is a column, not a section (DL-531 item 1)", () => {
     // the column, and it is the first, furthest left.
     const waiting = screen
       .getAllByText("Waiting on you")
-      .filter((el) => !el.closest("[data-testid='kanban-finder-bar']"));
+      .filter((el) => !el.closest("[data-board-header]"));
     expect(waiting).toHaveLength(1);
     const first = strip.querySelector("[data-column]");
     expect(first?.getAttribute("data-column")).toBe("waiting_on_human");

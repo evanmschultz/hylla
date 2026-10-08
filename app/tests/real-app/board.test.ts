@@ -74,8 +74,22 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
          .filter((t) => t.startsWith("Question · "));`,
     );
 
-  /** Picks a sort as a person does: the control, then the option. */
+  /**
+   * Picks a sort as a person does: the board's search opened from its header
+   * row's magnifier (DL-557), then the control, then the option.
+   */
   async function pickSort(name: string): Promise<void> {
+    if (
+      await wd.run<boolean>(
+        `return document.querySelector('[data-testid="kanban-sort"]') === null;`,
+      )
+    ) {
+      await wd.click(
+        await wd.until("the search's magnifier", () =>
+          wd.find('[data-testid="kanban-search-open"]'),
+        ),
+      );
+    }
     await wd.click(
       await wd.until("the sort control", () =>
         wd.find('[data-testid="kanban-sort"]'),
@@ -952,7 +966,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       strip: number;
       waitingList: boolean;
     } | null>(
-      `const bar = document.querySelector('[data-testid="kanban-finder-bar"]');
+      `const bar = document.querySelector('[data-board-header]');
        const strip = document.querySelector('[data-column-strip]');
        if (!bar || !strip) return null;
        return {
