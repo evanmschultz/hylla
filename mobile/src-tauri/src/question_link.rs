@@ -1,7 +1,8 @@
 //! A tapped push: iOS opens the app with `<scheme>://question?id=<node id>` or
 //! `<scheme>://terminal?id=<desktop session>&pid=<its shell's process id>`
-//! (`crates/hylla-mcp/src/notify.rs` builds both), and the webview opens that
-//! question on the board or that desktop terminal.
+//! (`crates/hylla-mcp/src/notify.rs` builds both), or an Apple push carries one
+//! of the two as its `link`, and the webview opens that question on the board
+//! or that desktop terminal.
 //!
 //! The scheme is this BUILD's, read from its Tauri config (`plugins.hylla-link`,
 //! overridden by `tauri.dev.conf.json`) — the same build config that registers it
@@ -102,10 +103,24 @@ pub struct Pending(Mutex<Option<OpenedLink>>);
 /// announces it. A build with no declared scheme reads every link as unknown.
 pub fn on_opened<R: Runtime>(app: &tauri::AppHandle<R>, urls: &[Url]) {
     let Some(url) = urls.last() else { return };
-    let link = match scheme_of(app.config()) {
+    hold(app, read(app, url));
+}
+
+/// A tapped Apple push: the link it carried is read exactly as a link iOS
+/// opened the app with, so both open the same question or terminal.
+pub fn on_tapped<R: Runtime>(app: &tauri::AppHandle<R>, link: &str) {
+    let opened = Url::parse(link).map_or(OpenedLink::Unknown, |url| read(app, &url));
+    hold(app, opened);
+}
+
+fn read<R: Runtime>(app: &tauri::AppHandle<R>, url: &Url) -> OpenedLink {
+    match scheme_of(app.config()) {
         Some(scheme) => parse(url, &scheme),
         None => OpenedLink::Unknown,
-    };
+    }
+}
+
+fn hold<R: Runtime>(app: &tauri::AppHandle<R>, link: OpenedLink) {
     *app.state::<Pending>()
         .0
         .lock()

@@ -26,6 +26,9 @@ import type {
   ArtifactSummary,
   AttachmentPlace,
   AttachmentTrust,
+  BoardSearchAnswer,
+  BoardSearchRequest,
+  BoardSearchSettings,
   CardAnswerOutcome,
   CardChangeOutcome,
   CardDeleteOutcome,
@@ -141,6 +144,18 @@ function expectList<T>(what: string, raw: unknown): T[] {
     "decode",
     `${what} came back as ${JSON.stringify(raw) ?? String(raw)}, not a list`,
   );
+}
+
+/**
+ * A board search answer must carry its cards and modes as lists. An IPC
+ * bridge can answer `null` for a command it does not know, which would
+ * otherwise surface as a TypeError naming nothing.
+ */
+function parseBoardSearchAnswer(raw: unknown): BoardSearchAnswer {
+  const answer = raw as Partial<BoardSearchAnswer> | null;
+  expectList("the board search's cards", answer?.cards);
+  expectList("the board search's modes", answer?.modes);
+  return raw as BoardSearchAnswer;
 }
 
 /**
@@ -601,6 +616,23 @@ export interface HyllaClient {
    */
   kanbanCard(cardId: string): Promise<KanbanCardRead>;
   /**
+   * The one board search the MCP runs too: words matched by keyword, or by
+   * meaning while board embeddings are on, over every card's text and its
+   * comments, questions and answers. `modes` says what this host offers now;
+   * a mode it does not offer is refused naming the `board.search` setting.
+   */
+  boardSearch(request: BoardSearchRequest): Promise<BoardSearchAnswer>;
+  /** The declared `board.search` setting; `null` when none is declared. */
+  boardSearchSettingsGet(): Promise<BoardSearchSettings | null>;
+  /**
+   * Declares the `board.search` setting, resolving to the row read back.
+   * Turning embeddings on checks the named model first; a refusal names the
+   * field or the model, and nothing is written.
+   */
+  boardSearchSettingsSet(
+    settings: BoardSearchSettings,
+  ): Promise<BoardSearchSettings>;
+  /**
    * One board attachment's bytes, by its id alone, size-checked against the
    * declared limit and verified against the hash recorded when it was
    * attached. `size` is the size recorded when it was attached, which the
@@ -648,6 +680,8 @@ export interface HyllaClient {
     cardId: string,
     questionId: string,
     text: string,
+    /** Who the answer goes to, by name, as the person picked them. */
+    to: string[],
     /** Desktop paths of saved files to attach to the answer. */
     attachments?: string[],
   ): Promise<CardAnswerOutcome>;
@@ -701,17 +735,20 @@ export interface HyllaClient {
     title: string;
     body: string;
     column: string;
+    /** Who the card goes to, by name, as the person picked them. */
+    to: string[];
     attachments: string[];
   }): Promise<CardWriteOutcome>;
   /**
-   * Writes a comment on card `cardId` as the person, with saved files
-   * attached to the comment. `key` names the comment, as in
+   * Writes a comment on card `cardId` as the person, to the names in `to`,
+   * with saved files attached to the comment. `key` names the comment, as in
    * {@link kanbanCardCreate}. Refused as that is.
    */
   kanbanCardComment(
     cardId: string,
     key: string,
     text: string,
+    to: string[],
     attachments: string[],
   ): Promise<CardWriteOutcome>;
   /**
@@ -1249,6 +1286,52 @@ class HyllaTransportClient implements HyllaClient {
       : httpRequest(t.baseUrl, "/kanban_card", { query: { id: cardId } });
   }
 
+  // A refusal carries the desktop's words as the message and its typed kind
+  // on `body`, on either leg (`boardSearchWords`).
+  async boardSearch(request: BoardSearchRequest): Promise<BoardSearchAnswer> {
+    const t = this.transport;
+    return parseBoardSearchAnswer(
+      await refusedInWords(() =>
+        t.kind === "tauri"
+          ? tauriInvoke("hylla_board_search", { request })
+          : httpRequest(t.baseUrl, "/board_search", { body: request }),
+      ),
+    );
+  }
+
+  async boardSearchSettingsGet(): Promise<BoardSearchSettings | null> {
+    const t = this.transport;
+    return refusedInWords(async () =>
+      t.kind === "tauri"
+        ? await tauriInvoke<BoardSearchSettings | null>(
+            "hylla_board_search_settings_get",
+          )
+        : (
+            await httpRequest<{ settings: BoardSearchSettings | null }>(
+              t.baseUrl,
+              "/board_search_settings",
+            )
+          ).settings,
+    );
+  }
+
+  async boardSearchSettingsSet(
+    settings: BoardSearchSettings,
+  ): Promise<BoardSearchSettings> {
+    const t = this.transport;
+    return refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<BoardSearchSettings>("hylla_board_search_settings_set", {
+            settings,
+          })
+        : httpRequest<BoardSearchSettings>(
+            t.baseUrl,
+            "/board_search_settings",
+            { body: settings },
+          ),
+    );
+  }
+
   async attachmentRead(
     attachmentId: string,
     size: number,
@@ -1406,6 +1489,7 @@ class HyllaTransportClient implements HyllaClient {
     cardId: string,
     questionId: string,
     text: string,
+    to: string[],
     attachments: string[] = [],
   ): Promise<CardAnswerOutcome> {
     const t = this.transport;
@@ -1413,6 +1497,7 @@ class HyllaTransportClient implements HyllaClient {
       card_id: cardId,
       question_id: questionId,
       text,
+      to,
       // Absent rather than empty, as the backend writes it.
       ...(attachments.length > 0 ? { attachments } : {}),
     };
@@ -1535,6 +1620,7 @@ class HyllaTransportClient implements HyllaClient {
     title: string;
     body: string;
     column: string;
+    to: string[];
     attachments: string[];
   }): Promise<CardWriteOutcome> {
     const t = this.transport;
@@ -1557,6 +1643,7 @@ class HyllaTransportClient implements HyllaClient {
     cardId: string,
     key: string,
     text: string,
+    to: string[],
     attachments: string[],
   ): Promise<CardWriteOutcome> {
     const t = this.transport;
@@ -1564,6 +1651,7 @@ class HyllaTransportClient implements HyllaClient {
       card_id: cardId,
       key,
       text,
+      to,
       ...(attachments.length > 0 ? { attachments } : {}),
     };
     return refusedInWords(() =>

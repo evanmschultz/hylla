@@ -300,6 +300,24 @@ jobs:
                   tool: cargo-nextest@0.9.146
                   fallback: none
 
+            # app/node_modules: one Tauri test runs the phone's TypeScript link
+            # client against the real desktop it serves.
+            - name: Install pnpm
+              uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+              with:
+                  package_json_file: app/package.json
+
+            - name: Install Node
+              uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+              with:
+                  node-version: 26.8.2
+                  cache: pnpm
+                  cache-dependency-path: app/pnpm-lock.yaml
+
+            - name: Install app dependencies
+              working-directory: app
+              run: pnpm install --frozen-lockfile
+
             - name: Checks
               run: cargo xtask ci-job tauri-suites
 
@@ -308,7 +326,7 @@ jobs:
     # runtime step reaches it: a module no e2e spec imports is otherwise
     # type-checked by nothing. Deliberately STATIC: no Playwright, no devserver, no
     # corpus, no secret — those need three processes and a fixture and are a
-    # separate decision (§2.1 GATE_BLIND_SURFACES).
+    # separate decision (the §2.1 recipe's e2e tier).
     #
     # `ci-job frontend-static` invokes the binaries from app/node_modules/.bin
     # rather than through `pnpm <script>`: the script indirection has been

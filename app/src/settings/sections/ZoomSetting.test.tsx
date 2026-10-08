@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { applyWebviewZoom, useWebviewZoom } from "@/lib/useZoom";
+import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
   act,
   cleanup,
@@ -7,69 +9,56 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type Call, settingsHost } from "./settingsHost.test-support";
+import { ZoomSetting } from "./ZoomSetting";
 
-// jsdom ships no ResizeObserver; the slider measures its thumb.
-vi.hoisted(() => {
+// The card, the zoom loop, the settings store and Tauri's own webview API run
+// for real; only the native side answers, through Tauri's own IPC mock.
+// Installed before any module loads: some ask the host as they import.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("settings");
+  mocks.mockIPC(() => null);
+  // jsdom ships no ResizeObserver; the slider measures its thumb.
   (globalThis as Record<string, unknown>).ResizeObserver = class {
     observe() {}
     unobserve() {}
     disconnect() {}
   };
 });
-const webview = vi.hoisted(() => ({
-  fail: null as Error | null,
-  calls: [] as number[],
-}));
-const emitted = vi.hoisted(() => ({ prefs: [] as unknown[] }));
 
-vi.mock("@tauri-apps/api/webview", () => ({
-  getCurrentWebview: () => ({
-    async setZoom(z: number) {
-      webview.calls.push(z);
-      if (webview.fail) throw webview.fail;
-    },
-  }),
-}));
-vi.mock("@/lib/hylla/transport", () => ({ isTauriRuntime: () => true }));
-vi.mock("@/modules/settings/settingsSheet", () => ({
-  isPhoneBuild: () => false,
-}));
-vi.mock("@/lib/appStore", () => ({
-  appStore: () => ({
-    async set() {},
-    async save() {},
-    async entries() {
-      return [];
-    },
-  }),
-}));
-vi.mock("@tauri-apps/api/event", () => ({
-  emit: async (_event: string, payload: unknown) => {
-    emitted.prefs.push(payload);
-  },
-  listen: async () => () => {},
-}));
-
-const { usePreferencesStore } = await import("@/modules/settings/preferences");
-const { applyWebviewZoom, useWebviewZoom } = await import("@/lib/useZoom");
-const { ZoomSetting } = await import("./ZoomSetting");
+/** The webview's zoom command: what it was asked, and why it refuses. */
+const webview = { fail: null as string | null, asked: [] as number[] };
+let calls: Call[];
 
 const zoomWrites = () =>
-  (emitted.prefs as { key: string; value: unknown }[])
-    .filter((p) => p.key === "zoomLevel")
-    .map((p) => p.value);
+  calls
+    .filter(
+      (c) => c.cmd === "hylla_app_store_set" && c.args.key === "zoomLevel",
+    )
+    .map((c) => c.args.value);
 const button = (name: string) =>
   screen.getByRole("button", { name }) as HTMLButtonElement;
 
 beforeEach(() => {
   webview.fail = null;
-  webview.calls = [];
-  emitted.prefs = [];
+  webview.asked = [];
+  ({ calls } = settingsHost({
+    "plugin:webview|set_webview_zoom": ({ value }) => {
+      webview.asked.push(value as number);
+      // A refused command crosses the IPC boundary as its words.
+      if (webview.fail !== null) throw webview.fail;
+      return null;
+    },
+  }));
   useWebviewZoom.setState({ applied: 1, error: null });
 });
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  await new Promise((r) => setTimeout(r, 0));
+  clearMocks();
   vi.restoreAllMocks();
 });
 
@@ -107,7 +96,7 @@ describe("the zoom card", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     usePreferencesStore.setState({ zoomLevel: 1.5, hydrated: true });
     render(<ZoomSetting phone={false} />);
-    webview.fail = new Error("not allowed");
+    webview.fail = "not allowed";
     await act(async () => {
       await applyWebviewZoom(1.5).catch(() => undefined);
     });
@@ -126,12 +115,12 @@ describe("the zoom card", () => {
     // Try again asks the webview for the STORED zoom again; once it takes it
     // the alert goes.
     webview.fail = null;
-    webview.calls = [];
+    webview.asked = [];
     await act(async () => {
       fireEvent.click(button("Try again"));
     });
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-    expect(webview.calls).toEqual([1.5]);
+    expect(webview.asked).toEqual([1.5]);
     expect(useWebviewZoom.getState().applied).toBe(1.5);
     expect(screen.getByTestId("zoom-percent").textContent).toBe("150%");
   });
@@ -163,7 +152,7 @@ describe("the zoom card", () => {
     fireEvent.pointerDown(root, at(50));
     fireEvent.pointerMove(root, at(80));
     fireEvent.pointerMove(root, at(100));
-    // Long enough for a write the moves started to reach the emitter.
+    // Long enough for a write the moves started to reach the host.
     await act(() => new Promise((r) => setTimeout(r, 20)));
 
     expect(zoomWrites()).toEqual([]);

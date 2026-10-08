@@ -66,6 +66,10 @@ pub mod tools {
     /// `hylla_audit_query_{workflow,agent,run}` — read-only projections over
     /// the `audit.db` promoted tool-call stream.
     pub mod audit;
+    /// `hylla_board_search` — one orch-only search over the board — plus the
+    /// orch-only `hylla_settings_board_search_get` /
+    /// `hylla_settings_board_search_set` that turn board embeddings on or off.
+    pub mod board_search;
     /// `hylla_card_{get,comment,ask,outcome}` for a card-pinned agent and the
     /// orch-only `hylla_board_get`, over the work graph in `work.db`.
     pub mod card;
@@ -424,9 +428,16 @@ pub struct HyllaServer {
     /// Declared size limits on orchestrator board writes. `None` = those
     /// writes refuse by name rather than run unbounded.
     work_limits: Option<hylla_work::WorkLimits>,
+    /// The resolved declarations a board embedding model is read from when the
+    /// board search setting turns embeddings on. `None` = vector and mixed
+    /// board search refuse by name.
+    board_cascade: Option<std::sync::Arc<hylla_config::Cascade>>,
     /// Where a question to the developer is pushed. `None` = questions refuse
     /// by name, so an unwired push is never mistaken for a disabled one.
     notify: Option<hylla_config::NotifyConfig>,
+    /// Where Apple push goes: Apple's own hosts, sharing the process's one
+    /// provider token, unless a test points it at a stand-in.
+    apns: std::sync::Arc<notify::apns::ApnsSender>,
     /// The phone app a push opens, read from this root's settings. `None` =
     /// pushes carry no tap target rather than a guessed one.
     question_link: Option<hylla_settings::QuestionLink>,
@@ -691,7 +702,9 @@ impl HyllaServer {
             pairing_units: None,
             work: None,
             work_limits: None,
+            board_cascade: None,
             notify: None,
+            apns: notify::apns::ApnsSender::apple(),
             question_link: None,
             card_pin: None,
             board_channel: None,
@@ -889,6 +902,19 @@ impl HyllaServer {
         self.work_limits.as_ref()
     }
 
+    /// Wires the declarations a board embedding model resolves from: the
+    /// same cascade the serve opened its stores under, settings.db model rows
+    /// included.
+    #[must_use]
+    pub fn with_board_cascade(mut self, cascade: hylla_config::Cascade) -> Self {
+        self.board_cascade = Some(std::sync::Arc::new(cascade));
+        self
+    }
+
+    pub(crate) fn board_cascade(&self) -> Option<&hylla_config::Cascade> {
+        self.board_cascade.as_deref()
+    }
+
     /// Wires the declared sink questions to the developer are pushed to.
     #[must_use]
     pub fn with_notify(mut self, notify: hylla_config::NotifyConfig) -> Self {
@@ -898,6 +924,18 @@ impl HyllaServer {
 
     pub(crate) fn notify(&self) -> Option<&hylla_config::NotifyConfig> {
         self.notify.as_ref()
+    }
+
+    /// Sends Apple push through `apns` instead of Apple's own hosts: a test
+    /// points it at a stand-in at the network boundary.
+    #[must_use]
+    pub fn with_apns(mut self, apns: std::sync::Arc<notify::apns::ApnsSender>) -> Self {
+        self.apns = apns;
+        self
+    }
+
+    pub(crate) fn apns(&self) -> &notify::apns::ApnsSender {
+        &self.apns
     }
 
     /// Wires the phone app a question push opens when tapped; `None`, the
@@ -1080,6 +1118,7 @@ impl HyllaServer {
             + Self::admin_routes_tool_router()
             + Self::admin_phone_link_tool_router()
             + Self::card_tool_router()
+            + Self::board_search_tool_router()
             + Self::workflow_run_tool_router()
     }
 
@@ -1358,8 +1397,10 @@ impl rmcp::ServerHandler for HyllaServer {
         _request: Option<rmcp::model::PaginatedRequestParams>,
         _context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
+        let mut tools = self.visible_router_tools();
+        self.advertise_board_search_modes(&mut tools).await;
         Ok(rmcp::model::ListToolsResult {
-            tools: self.visible_router_tools(),
+            tools,
             next_cursor: None,
             meta: None,
         })
@@ -1489,9 +1530,10 @@ async fn serve_session(server: HyllaServer) -> Result<(), ServeStdioError> {
     let watcher = match (&server.board_channel, &server.work) {
         (None, _) => None,
         (Some(_), None) => return Err(board_channel::BoardChannelError::NoWorkGraph.into()),
-        (Some(channel), Some(work)) => {
-            Some(board_channel::Watcher::start(channel.clone(), std::sync::Arc::clone(work)).await?)
-        }
+        (Some(channel), Some(work)) => Some(board_channel::Watcher::start(
+            channel.clone(),
+            std::sync::Arc::clone(work),
+        )),
     };
     let running = server
         .serve(rmcp::transport::io::stdio())
@@ -1781,50 +1823,18 @@ mod tests {
     /// Width of [`caller_runtime`], distinct from the crate fixture's.
     const CALLER_DIMENSION: u32 = 3;
 
-    /// Component value of [`caller_runtime`]'s vector, distinct from the crate
-    /// fixture's.
-    const CALLER_COMPONENT: f32 = 0.75;
-
-    /// In-process fixed-vector embedder for [`caller_runtime`]. No client, so
-    /// "reaches no network" is a property of the type.
-    struct CallerEmbedder;
-
-    #[async_trait::async_trait]
-    impl hylla_llm::Embedder for CallerEmbedder {
-        async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, hylla_llm::LlmError> {
-            Ok(inputs
-                .iter()
-                .map(|_| vec![CALLER_COMPONENT; CALLER_DIMENSION as usize])
-                .collect())
-        }
-
-        fn model_id(&self) -> &str {
-            CALLER_MODEL
-        }
-    }
-
     /// A runtime differing from [`crate::testing::content_embedding_runtime`] in
-    /// EVERY value the argument-identity test reads. Minting the expectation
-    /// from the same constructor the code under test could itself call would
-    /// leave a parameter-ignoring `with_gdd_wal` green; this one cannot be
-    /// produced by any constructor `with_gdd_wal` has access to.
+    /// EVERY value the argument-identity test reads: Hylla's own client, its
+    /// own model, width and vector. Minting the expectation from the same
+    /// constructor the code under test could itself call would leave a
+    /// parameter-ignoring `with_gdd_wal` green; this one cannot be produced by
+    /// any constructor `with_gdd_wal` has access to.
     fn caller_runtime() -> hylla_ingest::embedding::ContentEmbeddingRuntime {
-        hylla_ingest::embedding::ContentEmbeddingRuntime::new(
-            hylla_llm::BoundedEmbedder::from_double_for_tests(
-                Arc::new(CallerEmbedder),
-                std::time::Duration::from_secs(5),
-            ),
-            hylla_llm::GuardConfig {
-                max_input_tokens: 4_096,
-                margin: 0,
-                batch: crate::testing::one_request_limits(),
-            },
-            hylla_llm::TokenCounter::resolve(hylla_llm::CL100K_BASE).expect("wired tokenizer"),
+        crate::testing::loopback_runtime(
             CALLER_MODEL,
             std::num::NonZeroU32::new(CALLER_DIMENSION).expect("nonzero caller dimension"),
-            hylla_llm::FallbackPolicy::Reject,
         )
-        .expect("caller runtime values are self-consistent")
+        .0
     }
 
     /// The runtime the CALLER passed is the one the server holds, and it is
@@ -1856,7 +1866,15 @@ mod tests {
             .expect("the held runtime embeds");
         assert_eq!(
             vectors,
-            vec![vec![CALLER_COMPONENT; CALLER_DIMENSION as usize]]
+            vec![vec![
+                crate::testing::LOOPBACK_COMPONENT;
+                CALLER_DIMENSION as usize
+            ]]
+        );
+        assert_ne!(
+            vectors[0],
+            crate::testing::expected_vector(),
+            "the held vector must be distinguishable from the crate fixture's"
         );
     }
 
@@ -3892,6 +3910,10 @@ mod tests {
             ),
             ("tools/analytics.rs", include_str!("tools/analytics.rs")),
             ("tools/audit.rs", include_str!("tools/audit.rs")),
+            (
+                "tools/board_search.rs",
+                include_str!("tools/board_search.rs"),
+            ),
             ("tools/card.rs", include_str!("tools/card.rs")),
             (
                 "tools/concept_flow.rs",

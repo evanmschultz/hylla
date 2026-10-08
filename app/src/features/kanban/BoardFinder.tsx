@@ -6,6 +6,12 @@
  * takes it off again, so what narrows the board is always on screen. The
  * count says how many cards show.
  *
+ * Cards whose own text holds the words show as they are typed; the board
+ * search the MCP runs too (DL-531) then adds those it finds in comments,
+ * questions and answers, or by meaning (DL-560). "Search by" appears only
+ * when the host offers more than words, that is while board embeddings are
+ * on.
+ *
  * Select values carry a prefix because Radix keeps "" for "nothing chosen",
  * and a declared column or author may be named anything.
  */
@@ -13,6 +19,7 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { RemovableChip } from "@/components/ui/removable-chip";
 import {
   Select,
   SelectContent,
@@ -21,10 +28,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { TickToggle } from "@/components/ui/tick-toggle";
-import type { KanbanColumn } from "@/lib/hylla";
+import type { BoardSearchMode, KanbanColumn } from "@/lib/hylla";
+import type { PlainWords } from "@/lib/hylla/boardSearchWords";
 import {
   Cancel01Icon,
   FilterHorizontalIcon,
+  Search01Icon,
   Sorting05Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -33,13 +42,13 @@ import { columnLabel } from "./board";
 import {
   BOARD_SORTS,
   type BoardFilter,
-  type BoardSort,
   filtersOn,
-  isBoardSort,
   isFiltered,
   NO_FILTER,
-  SORT_LABEL,
+  type ShownSort,
+  sortLabel,
 } from "./boardView";
+import { NOT_YET_RECEIVED } from "./recipients";
 
 const ALL = "all";
 const COLUMN = "column:";
@@ -48,8 +57,42 @@ const AUTHOR = "author:";
 /** A control's height: one touch target, the size every board button has. */
 const TALL = "h-(--touch-target)";
 
-/** The same for a select, whose own height is keyed to its `data-size`. */
-const TALL_SELECT = "data-[size=default]:h-(--touch-target)";
+/**
+ * A control in a narrow panel: its words wrap instead of running past the
+ * panel's edge, it is never wider than the row, and it stays at least one
+ * touch target tall. A word longer than the row breaks rather than hides.
+ */
+const WRAPS =
+  "h-auto min-h-(--touch-target) max-w-full whitespace-normal text-left [overflow-wrap:anywhere]";
+
+/**
+ * A row this narrow gives its words the room an icon and side padding would
+ * take, so each word fits a line whole. The words still say what the icon
+ * did. Keyed to the finder's own width, since a panel of any size holds it.
+ */
+const NARROW_ICON = "@max-[10rem]:hidden";
+const NARROW_PAD = "@max-[10rem]:px-1.5";
+
+/** A toggle's words: its tick drops above them before a word would break. */
+const TOGGLE = `${WRAPS} ${NARROW_PAD} flex-wrap`;
+
+/** The same for a select, whose own height and one-line value are keyed to
+ * its `data-size` and its value slot. */
+const TALL_SELECT = `${WRAPS} ${NARROW_PAD} @max-[10rem]:gap-0.5 @max-[10rem]:pr-1 data-[size=default]:h-auto data-[size=default]:min-h-(--touch-target) *:data-[slot=select-value]:line-clamp-none`;
+
+/** The words each search mode is offered by. */
+export const MODE_LABEL: Readonly<Record<BoardSearchMode, string>> = {
+  keyword: "Words",
+  vector: "Meaning",
+  mixed: "Words and meaning",
+};
+
+function isMode(
+  value: string,
+  modes: readonly BoardSearchMode[],
+): value is BoardSearchMode {
+  return (modes as readonly string[]).includes(value);
+}
 
 /** One filter that is on, as the chip that takes it off. */
 interface OnFilter {
@@ -84,6 +127,12 @@ function onFilters(
     });
   if (filter.files)
     on.push({ key: "files", words: "Has files", off: { files: false } });
+  if (filter.unreceived)
+    on.push({
+      key: "unreceived",
+      words: NOT_YET_RECEIVED,
+      off: { unreceived: false },
+    });
   return on;
 }
 
@@ -96,9 +145,16 @@ export function BoardFinder({
   authors,
   shown,
   total,
+  mode = "keyword",
+  modes = ["keyword"],
+  onMode,
+  modeNotice = null,
+  searching = false,
+  searchError = null,
 }: {
-  sort: BoardSort;
-  onSort: (sort: BoardSort) => void;
+  /** The order shown; "best" only while a search is on. */
+  sort: ShownSort;
+  onSort: (sort: ShownSort) => void;
   filter: BoardFilter;
   onFilter: (filter: BoardFilter) => void;
   /** The declared columns, in declared order. */
@@ -107,10 +163,26 @@ export function BoardFinder({
   authors: readonly string[];
   shown: number;
   total: number;
+  /** How the search box matches. */
+  mode?: BoardSearchMode;
+  /** The modes the host offers; "Search by" shows only for more than one. */
+  modes?: readonly BoardSearchMode[];
+  onMode?: (mode: BoardSearchMode) => void;
+  /** Why the mode chosen is no longer the one searched by. */
+  modeNotice?: string | null;
+  /** A search for the box's words is on its way. */
+  searching?: boolean;
+  /** Why the last search failed, in the person's words. */
+  searchError?: PlainWords | null;
 }): ReactElement {
   const [open, setOpen] = useState(false);
   const filtersId = useId();
   const sortId = useId();
+  const modeId = useId();
+  // "Best match" means nothing without words to match, so it is offered
+  // only while the search box holds some.
+  const sorts: readonly ShownSort[] =
+    filter.text.trim() === "" ? BOARD_SORTS : ["best", ...BOARD_SORTS];
   const on = filtersOn(filter);
   const chips = onFilters(filter, columns);
   const set = (part: Partial<BoardFilter>) => onFilter({ ...filter, ...part });
@@ -119,7 +191,7 @@ export function BoardFinder({
     <section
       aria-label="Find cards"
       data-testid="kanban-finder"
-      className="flex flex-col gap-2"
+      className="@container flex flex-col gap-2"
     >
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-0 max-w-md flex-[1_1_14rem]">
@@ -135,13 +207,16 @@ export function BoardFinder({
               }
             }}
             aria-label="Search cards"
-            placeholder="Search cards"
+            // One short word, so it fits the narrowest panel; the box's name
+            // says the rest.
+            placeholder="Search"
             autoCapitalize="off"
             autoCorrect="off"
             spellCheck={false}
             data-testid="kanban-search"
-            // The browser's own clear mark would sit beside ours.
-            className={`${TALL} pr-(--touch-target) [&::-webkit-search-cancel-button]:hidden`}
+            // The browser's own clear mark would sit beside ours. Room is
+            // kept for ours only while it shows.
+            className={`${TALL} ${filter.text === "" ? "" : "pr-(--touch-target)"} [&::-webkit-search-cancel-button]:hidden`}
           />
           {filter.text !== "" && (
             <button
@@ -154,10 +229,42 @@ export function BoardFinder({
             </button>
           )}
         </div>
+        {modes.length > 1 && onMode !== undefined && (
+          <Select
+            value={mode}
+            onValueChange={(v) => {
+              if (isMode(v, modes)) onMode(v);
+            }}
+          >
+            {/* Named by the words it shows, as the sort is. */}
+            <SelectTrigger
+              data-testid="kanban-search-mode"
+              aria-labelledby={modeId}
+              className={TALL_SELECT}
+            >
+              <HugeiconsIcon
+                icon={Search01Icon}
+                aria-hidden="true"
+                className={NARROW_ICON}
+              />
+              <span className="min-w-0">
+                <span id={modeId}>Search by:</span> <SelectValue />
+              </span>
+            </SelectTrigger>
+            <SelectContent>
+              {modes.map((m) => (
+                <SelectItem key={m} value={m}>
+                  {MODE_LABEL[m]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
         <Select
           value={sort}
           onValueChange={(v) => {
-            if (isBoardSort(v)) onSort(v);
+            const chosen = sorts.find((s) => s === v);
+            if (chosen !== undefined) onSort(chosen);
           }}
         >
           {/* Named by the word it shows, so the words seen are the words
@@ -168,15 +275,19 @@ export function BoardFinder({
             aria-labelledby={sortId}
             className={TALL_SELECT}
           >
-            <HugeiconsIcon icon={Sorting05Icon} aria-hidden="true" />
-            <span className="truncate">
+            <HugeiconsIcon
+              icon={Sorting05Icon}
+              aria-hidden="true"
+              className={NARROW_ICON}
+            />
+            <span className="min-w-0">
               <span id={sortId}>Sort:</span> <SelectValue />
             </span>
           </SelectTrigger>
           <SelectContent>
-            {BOARD_SORTS.map((s) => (
+            {sorts.map((s) => (
               <SelectItem key={s} value={s}>
-                {SORT_LABEL[s]}
+                {sortLabel(s)}
               </SelectItem>
             ))}
           </SelectContent>
@@ -189,7 +300,8 @@ export function BoardFinder({
           data-testid="kanban-filters-toggle"
           onClick={() => setOpen((v) => !v)}
           // Pressed while open: filled and bordered, never by shade alone.
-          className="aria-expanded:border-primary aria-expanded:bg-accent aria-expanded:text-accent-foreground"
+          // In a narrow panel the count drops under the word.
+          className={`${WRAPS} flex-wrap aria-expanded:border-primary aria-expanded:bg-accent aria-expanded:text-accent-foreground`}
         >
           <HugeiconsIcon icon={FilterHorizontalIcon} aria-hidden="true" />
           Filters
@@ -260,6 +372,7 @@ export function BoardFinder({
           pressed={filter.waiting}
           onPressedChange={(waiting) => set({ waiting })}
           data-testid="kanban-filter-waiting"
+          className={TOGGLE}
         >
           Waiting on you
         </TickToggle>
@@ -267,8 +380,17 @@ export function BoardFinder({
           pressed={filter.files}
           onPressedChange={(files) => set({ files })}
           data-testid="kanban-filter-files"
+          className={TOGGLE}
         >
           Has files
+        </TickToggle>
+        <TickToggle
+          pressed={filter.unreceived}
+          onPressedChange={(unreceived) => set({ unreceived })}
+          data-testid="kanban-filter-unreceived"
+          className={TOGGLE}
+        >
+          {NOT_YET_RECEIVED}
         </TickToggle>
       </fieldset>
 
@@ -281,22 +403,15 @@ export function BoardFinder({
           >
             {chips.map((chip) => (
               <li key={chip.key}>
-                <button
-                  type="button"
+                <RemovableChip
                   data-filter-chip={chip.key}
-                  aria-label={`Remove filter ${chip.words}`}
-                  onClick={() => set(chip.off)}
-                  className={`${TALL} flex max-w-full items-center gap-1.5 rounded-full border border-primary/60 bg-secondary px-3 text-sm text-secondary-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring`}
+                  removeLabel={`Remove filter ${chip.words}`}
+                  onRemove={() => set(chip.off)}
+                  wrap
+                  className={`${NARROW_PAD} @max-[10rem]:gap-1 @max-[10rem]:pr-1`}
                 >
-                  <span className="truncate">{chip.words}</span>
-                  <HugeiconsIcon
-                    icon={Cancel01Icon}
-                    size={14}
-                    strokeWidth={2}
-                    aria-hidden="true"
-                    className="shrink-0"
-                  />
-                </button>
+                  {chip.words}
+                </RemovableChip>
               </li>
             ))}
           </ul>
@@ -305,26 +420,62 @@ export function BoardFinder({
           role="status"
           data-testid="kanban-shown"
           data-empty={shown === 0 ? "" : undefined}
+          aria-busy={searching}
           className={
             shown === 0
               ? "text-sm font-medium text-foreground"
               : "text-sm text-muted-foreground"
           }
         >
-          {shown === 0 && "No cards match. "}
-          {shown} of {total} card{total === 1 ? "" : "s"}
+          {/* The count is the cards on screen now, never held for the
+              deeper search (DL-560), which only adds to it. */}
+          {`${shown === 0 && !searching ? "No cards match. " : ""}${shown} of ${total} card${total === 1 ? "" : "s"}${searching ? ". Searching more…" : ""}`}
         </p>
         {isFiltered(filter) && (
           <Button
             variant="ghost"
             size="touch"
             data-testid="kanban-filters-clear"
+            className={WRAPS}
             onClick={() => onFilter({ ...NO_FILTER })}
           >
             Clear filters
           </Button>
         )}
       </div>
+      {/* Always mounted: a live region inserted with its text is not
+          announced. */}
+      <p
+        role="status"
+        data-testid="kanban-search-notice"
+        className={
+          modeNotice === null
+            ? "sr-only"
+            : "text-sm font-medium [overflow-wrap:anywhere]"
+        }
+      >
+        {modeNotice}
+      </p>
+      {searchError !== null && (
+        <div
+          role="alert"
+          data-tone="error"
+          data-testid="kanban-search-error"
+          // The host's own words can hold one long name; it breaks rather
+          // than runs past a narrow panel.
+          className="flex flex-col gap-1 text-sm font-medium text-destructive [overflow-wrap:anywhere]"
+        >
+          <p>{searchError.said}</p>
+          {searchError.detail !== null && (
+            <details className="font-normal">
+              <summary className="cursor-pointer py-1 focus-visible:outline-2 focus-visible:outline-ring">
+                What Hylla said
+              </summary>
+              <p>{searchError.detail}</p>
+            </details>
+          )}
+        </div>
+      )}
     </section>
   );
 }

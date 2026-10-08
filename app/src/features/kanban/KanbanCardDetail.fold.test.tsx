@@ -2,12 +2,7 @@
 
 import { NO_FOLDER } from "@/features/attachments/AddFiles";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
-import {
-  type AttachmentPlace,
-  type HyllaClient,
-  HyllaClientError,
-  type KanbanFreeCard,
-} from "@/lib/hylla";
+import type { AttachmentPlace, HyllaClient, KanbanFreeCard } from "@/lib/hylla";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import {
   cleanup,
@@ -17,6 +12,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   afterEach,
   beforeEach,
@@ -27,7 +23,17 @@ import {
   vi,
 } from "vitest";
 import { LINK_NOTE } from "./Attachments";
+import { type Answer, desktop, type TestDesktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
+
+// The card and Hylla's own client run for real; only the desktop answers,
+// through Tauri's own IPC mock (`desktop.test-support.ts`). Installed before
+// any module loads: some ask the desktop as they import.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  mocks.mockIPC(() => null);
+});
 
 /**
  * Every native disclosure drawn on a card while a test runs, error boxes
@@ -62,6 +68,7 @@ afterEach(() => {
   watching?.disconnect();
   watching = null;
   cleanup();
+  clearMocks();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   useWorkingFolder.getState().set(null);
@@ -98,24 +105,32 @@ const PLACE: AttachmentPlace = {
   in_repo: true,
   folder: "/work/hylla/.hylla/attachments",
   chosen: false,
+  choose_in: "/work/hylla/.hylla/attachments",
 };
 
-function client(over: Partial<HyllaClient> = {}): HyllaClient {
-  return {
-    attachmentPlace: vi.fn(async () => PLACE),
-    attachmentSave: vi.fn(),
-    kanbanCardComment: vi.fn(async () => ({
+/**
+ * The desktop: files go to PLACE, and a comment is saved; `over` answers a
+ * command differently.
+ */
+function desk(over: Record<string, Answer> = {}): TestDesktop {
+  return desktop({
+    hylla_attachment_place: () => PLACE,
+    hylla_card_comment: () => ({
       node_id: "c-new",
       card_id: CARD,
       attached: 0,
-    })),
-    kanbanCardAnswer: vi.fn(),
-    kanbanCardDelete: vi.fn(),
+    }),
     ...over,
-  } as unknown as HyllaClient;
+  });
+}
+
+function client(over: Record<string, Answer> = {}): HyllaClient {
+  return desk(over).client;
 }
 
 const props = {
+  person: "developer",
+  recipientsDefault: ["lead"],
   onAnswered: vi.fn(),
   onClose: vi.fn(),
   onDeleted: vi.fn(),
@@ -275,15 +290,12 @@ function opensMore(alert: HTMLElement, words: string): void {
 describe("an error box's More on a card is the same arrow (DL-546 item 1)", () => {
   it("a refused comment folds its full reason with the shared arrow", async () => {
     const c = client({
-      kanbanCardComment: vi.fn(async () => {
-        throw new HyllaClientError("http", "The comment was refused.", {
-          status: 422,
-          body: {
-            error: "The comment was refused.",
-            detail: "Why: the card was archived.",
-          },
-        });
-      }),
+      hylla_card_comment: () => {
+        throw {
+          error: "The comment was refused.",
+          detail: "Why: the card was archived.",
+        };
+      },
     });
     render(<KanbanCardDetail card={boardCard()} client={c} {...props} />);
     const form = screen.getByTestId("kanban-comment-form");
@@ -300,14 +312,12 @@ describe("an error box's More on a card is the same arrow (DL-546 item 1)", () =
 
   it("a refused file folds its full reason with the shared arrow", async () => {
     const c = client({
-      attachmentSave: vi.fn(async () => {
-        throw new HyllaClientError("tauri", "big.mov is over the limit.", {
-          body: {
-            error: "big.mov is over the limit.",
-            detail: "File: /work/big.mov\nLimit: 10 MB",
-          },
-        });
-      }),
+      hylla_attachment_save: () => {
+        throw {
+          error: "big.mov is over the limit.",
+          detail: "File: /work/big.mov\nLimit: 10 MB",
+        };
+      },
     });
     render(<KanbanCardDetail card={boardCard()} client={c} {...props} />);
     const form = screen.getByTestId("kanban-comment-form");
@@ -364,9 +374,9 @@ describe("the pinned box's +", () => {
 
   it("shows a refused file above the box it was added to, inside the box's own area", async () => {
     const c = client({
-      attachmentSave: vi.fn(async () => {
-        throw new HyllaClientError("tauri", "big.mov is over the limit.");
-      }),
+      hylla_attachment_save: () => {
+        throw "big.mov is over the limit.";
+      },
     });
     render(<KanbanCardDetail card={boardCard()} client={c} {...props} />);
     const form = screen.getByTestId("kanban-comment-form");
@@ -405,7 +415,8 @@ describe("a comment this reader sends", () => {
     onTestFinished(() => {
       delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
     });
-    const c = client();
+    const d = desk();
+    const c = d.client;
     const { rerender } = render(
       <KanbanCardDetail card={boardCard()} client={c} {...props} />,
     );
@@ -414,7 +425,7 @@ describe("a comment this reader sends", () => {
       target: { value: "Mine." },
     });
     fireEvent.click(within(form).getByRole("button", { name: "Send comment" }));
-    await waitFor(() => expect(c.kanbanCardComment).toHaveBeenCalled());
+    await waitFor(() => expect(d.calls("hylla_card_comment")).toHaveLength(1));
     await waitFor(() =>
       expect(screen.getByTestId("kanban-answer-status").textContent).toBe(
         "Comment saved.",

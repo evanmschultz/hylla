@@ -281,7 +281,7 @@ function renderInputPreview(
             {cwd}
           </div>
         ) : null}
-        <pre className="overflow-auto rounded bg-muted/40 p-2 font-mono text-[0.6875rem] leading-relaxed">
+        <pre className="overflow-auto rounded-sm bg-muted/40 p-2 font-mono text-[0.6875rem] leading-relaxed">
           {cmd}
         </pre>
       </div>
@@ -330,7 +330,7 @@ function ToolOutput({
         <div className="text-[0.625rem] font-medium text-destructive">
           Error
         </div>
-        <div className="rounded bg-destructive/10 px-2 py-1.5 font-mono text-[0.6875rem] text-destructive whitespace-pre-wrap">
+        <div className="rounded-sm bg-destructive/10 px-2 py-1.5 font-mono text-[0.6875rem] text-destructive whitespace-pre-wrap">
           {errorText}
         </div>
       </div>
@@ -474,7 +474,7 @@ function renderToolOutput(toolName: string, output: unknown): ReactNode | null {
 
     return (
       <div className="space-y-1">
-        <div className="max-h-72 overflow-auto rounded bg-muted/30 font-mono text-[0.6875rem]">
+        <div className="max-h-72 overflow-auto rounded-sm bg-muted/30 font-mono text-[0.6875rem]">
           {hits.slice(0, 200).map((h, idx) => (
             <div
               key={`${h.rel ?? h.path}-${h.line}-${idx}`}
@@ -495,7 +495,7 @@ function renderToolOutput(toolName: string, output: unknown): ReactNode | null {
             {filesScanned != null ? ` · ${filesScanned} files` : ""}
           </span>
           {truncated ? (
-            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-700 dark:text-amber-400">
+            <span className="rounded-sm bg-amber-500/15 px-1.5 py-0.5 text-amber-700 dark:text-amber-400">
               truncated
             </span>
           ) : null}
@@ -518,7 +518,7 @@ function renderToolOutput(toolName: string, output: unknown): ReactNode | null {
       );
     }
     return (
-      <div className="max-h-60 overflow-auto rounded bg-muted/30 px-2 py-1 font-mono text-[0.6875rem]">
+      <div className="max-h-60 overflow-auto rounded-sm bg-muted/30 px-2 py-1 font-mono text-[0.6875rem]">
         {matches.slice(0, 300).map((p) => (
           <div key={p} className="truncate text-muted-foreground">
             {p}
@@ -617,7 +617,7 @@ function BashRunOutput({ data }: { data: Record<string, unknown> }) {
             type="button"
             onClick={() => setTab(t.key)}
             className={cn(
-              "rounded px-1.5 py-0.5 font-mono text-[0.625rem] transition-colors",
+              "rounded-sm px-1.5 py-0.5 font-mono text-[0.625rem] transition-colors",
               tab === t.key
                 ? "bg-foreground/10 text-foreground"
                 : "text-muted-foreground hover:text-foreground",
@@ -635,7 +635,7 @@ function BashRunOutput({ data }: { data: Record<string, unknown> }) {
         {exit != null ? (
           <span
             className={cn(
-              "rounded px-1.5 py-0.5 font-mono text-[0.625rem]",
+              "rounded-sm px-1.5 py-0.5 font-mono text-[0.625rem]",
               exit === 0
                 ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
                 : "bg-destructive/15 text-destructive",
@@ -645,17 +645,17 @@ function BashRunOutput({ data }: { data: Record<string, unknown> }) {
           </span>
         ) : null}
         {timedOut ? (
-          <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[0.625rem] text-amber-700 dark:text-amber-400">
+          <span className="rounded-sm bg-amber-500/15 px-1.5 py-0.5 font-mono text-[0.625rem] text-amber-700 dark:text-amber-400">
             timed out
           </span>
         ) : null}
         {truncated ? (
-          <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[0.625rem] text-amber-700 dark:text-amber-400">
+          <span className="rounded-sm bg-amber-500/15 px-1.5 py-0.5 font-mono text-[0.625rem] text-amber-700 dark:text-amber-400">
             truncated
           </span>
         ) : null}
       </div>
-      <pre className="max-h-72 overflow-auto rounded bg-muted/40 p-2 font-mono text-[0.6875rem] leading-relaxed whitespace-pre-wrap">
+      <pre className="max-h-72 overflow-auto rounded-sm bg-muted/40 p-2 font-mono text-[0.6875rem] leading-relaxed whitespace-pre-wrap">
         {tab === "stdout" ? stdout || " " : stderr || " "}
       </pre>
       {cwdAfter ? (
@@ -681,7 +681,10 @@ function highlightMatch(text: string, pattern: string): ReactNode {
   const parts = text.split(re);
   return parts.map((p, i) =>
     i % 2 === 1 ? (
-      <mark key={i} className="rounded bg-amber-500/30 px-0.5 text-foreground">
+      <mark
+        key={i}
+        className="rounded-sm bg-amber-500/30 px-0.5 text-foreground"
+      >
         {p}
       </mark>
     ) : (
@@ -701,7 +704,7 @@ function CodeBlockMini({ code }: { code: string; language: string }) {
   // file content is shown in the editor diff tab. Highlighting here is not
   // worth the parser hop.
   return (
-    <pre className="max-h-60 overflow-auto rounded bg-muted/40 p-2 font-mono text-[0.6875rem] leading-relaxed text-foreground whitespace-pre-wrap">
+    <pre className="max-h-60 overflow-auto rounded-sm bg-muted/40 p-2 font-mono text-[0.6875rem] leading-relaxed text-foreground whitespace-pre-wrap">
       {code}
     </pre>
   );
@@ -726,7 +729,7 @@ function SuggestCommandCard({
           {explanation}
         </div>
       ) : null}
-      <div className="flex items-stretch gap-1.5 rounded bg-muted/40 overflow-hidden">
+      <div className="flex items-stretch gap-1.5 rounded-sm bg-muted/40 overflow-hidden">
         <pre className="flex-1 overflow-auto p-2 font-mono text-[0.6875rem] leading-relaxed">
           {command}
         </pre>

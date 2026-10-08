@@ -1,143 +1,104 @@
 // @vitest-environment jsdom
 
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { cleanup } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  bufferText,
+  DesktopIpc,
+  DesktopMirror,
+  DesktopShells,
+  installTerminalHost,
+  mountSession,
+  parsed,
+} from "../terminalBoundary.test-support";
 
-/** Everything written to any terminal, in order. */
-const written: string[] = [];
-const kicks: number[] = [];
+vi.mock("@xterm/addon-webgl", () => import("../terminalBoundary.test-support"));
 
-vi.mock("@xterm/xterm", () => ({
-  Terminal: class {
-    options: Record<string, unknown>;
-    cols = 80;
-    rows = 24;
-    buffer = { active: { type: "normal", length: 0 } };
-    _core = {
-      _charSizeService: {
-        _measureStrategy: { measure: () => ({ width: 7, height: 16 }) },
-        measure() {},
-      },
-    };
-    constructor(options: Record<string, unknown>) {
-      this.options = { ...options };
-    }
-    open() {}
-    loadAddon() {}
-    attachCustomKeyEventHandler() {}
-    onData() {
-      return { dispose() {} };
-    }
-    clear() {}
-    reset() {}
-    resize() {}
-    write(data: string | Uint8Array) {
-      written.push(
-        typeof data === "string" ? data : new TextDecoder().decode(data),
-      );
-    }
-    focus() {}
-    refresh() {}
-    hasSelection() {
-      return false;
-    }
-  },
-}));
-vi.mock("@xterm/addon-fit", () => ({
-  FitAddon: class {
-    fit() {}
-  },
-}));
-vi.mock("@xterm/addon-search", () => ({
-  SearchAddon: class {
-    findNext() {}
-  },
-}));
-vi.mock("@xterm/addon-serialize", () => ({ SerializeAddon: class {} }));
-vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
-vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class {} }));
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: async () => {} }));
-vi.mock("@/lib/fonts", () => ({ resolveFontFamily: (f: string) => f }));
-vi.mock("@/styles/terminalTheme", () => ({ buildTerminalTheme: () => ({}) }));
-vi.mock("@/modules/settings/preferences", () => {
-  const prefs = {
-    fontSize: 14,
-    codeFontFamily: "",
-    codeFontWeight: "normal",
-    terminalFontOverride: false,
-    terminalFontFamily: "",
-    terminalFontWeight: "normal",
-    terminalLetterSpacing: 0,
-    zoomLevel: 1,
-    terminalScrollback: 1000,
-    backgroundKind: "none",
-    backgroundImageId: null,
-  };
-  return {
-    usePreferencesStore: { getState: () => prefs, subscribe: () => () => {} },
-  };
+// Before the session module loads: it subscribes to the desktop as it does.
+const ipc = new DesktopIpc().install();
+const shells = new DesktopShells(ipc);
+ipc.reset(shells.answering());
+
+installTerminalHost();
+const session = await import("./useTerminalSession");
+const { POOL_MAX_SIZE, getSlotForLeaf } = await import("./rendererPool");
+
+beforeEach(() => ipc.reset(shells.answering()));
+afterEach(() => {
+  cleanup();
+  for (const s of session.terminalDebugStats().sessions)
+    session.disposeSession(s.leafId);
 });
 
-const { acquireSlot, configureRendererPool } = await import("./rendererPool");
-
-beforeAll(() => {
-  globalThis.ResizeObserver = class {
-    observe() {}
-    disconnect() {}
-    unobserve() {}
-  };
-  configureRendererPool({
-    resolveLeaf: (leafId) => ({
-      writeToPty() {},
-      resizePty() {},
-      kickPty: () => {
-        kicks.push(leafId);
-      },
-    }),
-    evictLeaf() {},
-    isLeafFocused: () => false,
-    isLeafBlocks: () => false,
-    isLeafBusy: () => false,
-    isLeafVisible: () => true,
-    storeSnapshot() {},
-  });
-});
+let nextLeaf = 1;
 
 /**
- * A leaf coming back on screen after its slot was taken: the screen it had
- * then, and what arrived for it since.
+ * A full-screen program's tab put out of sight, its grid then taken by the
+ * tabs opened after it, and brought back. `print` is the program printing,
+ * on whatever carries its output; the screen it had is "SCREEN-AT-9AM", and
+ * what it printed while the tab had no grid is "OUTPUT-SINCE-9AM". Returns
+ * what the terminal shows once it is back.
  */
-function comeBack(leafId: number, ownsSize: boolean) {
-  written.length = 0;
-  kicks.length = 0;
-  acquireSlot({
-    leafId,
-    container: document.createElement("div"),
-    snapshot: "SCREEN-AT-9AM",
-    altScreen: true,
-    drainRing: (write) => write(new TextEncoder().encode("OUTPUT-SINCE-9AM")),
-    shellExited: false,
-    searchQuery: null,
-    cols: 80,
-    rows: 24,
-    ownsSize,
-    registerOsc: () => [],
-    onSearchReady: () => {},
-  });
+async function comeBack(
+  tab: Awaited<ReturnType<typeof mountSession>>,
+  leafId: number,
+  print: (text: string) => void,
+): Promise<string> {
+  print("\x1b[?1049hSCREEN-AT-9AM");
+  await parsed(tab.term);
+  // Out of sight, a full-screen program keeps its grid until one is wanted.
+  tab.show(false);
+  const others = [];
+  for (let i = 0; i < POOL_MAX_SIZE; i++) {
+    others.push(await mountSession(nextLeaf++));
+  }
+  expect(getSlotForLeaf(leafId)).toBeNull();
+  print("OUTPUT-SINCE-9AM");
+  // One of the newer tabs closes, so a grid is free again.
+  others[0]?.close();
+  tab.show(true);
+  await vi.waitFor(() => expect(getSlotForLeaf(leafId)).not.toBeNull());
+  await parsed(tab.term);
+  return bufferText(tab.term);
 }
 
-describe("a full-screen program's leaf coming back on screen", () => {
-  it("a mirrored leaf draws everything that arrived while it had no slot", () => {
+describe("a full-screen program's tab coming back on screen", () => {
+  it("a mirrored tab draws everything that arrived while it had no grid", async () => {
     // It cannot make the program redraw: the computer owns the terminal's
-    // size. Dropping what arrived leaves the screen from when the slot was
+    // size. Dropping what arrived leaves the screen from when the grid was
     // taken, hours old, under a terminal that still takes typing.
-    comeBack(41, false);
-    expect(written.join("|")).toContain("SCREEN-AT-9AM|OUTPUT-SINCE-9AM");
-    expect(kicks).toEqual([]);
+    const desktop = new DesktopMirror(ipc, shells.answering());
+    const connection = await desktop.connection();
+    const leafId = nextLeaf++;
+    const tab = await mountSession(leafId, {
+      remote: { connection, sessionId: 3 },
+    });
+    await vi.waitFor(() => expect(connection.streaming).toBe(true));
+    const shown = await comeBack(tab, leafId, (text) =>
+      desktop.send({ kind: "output", data: new TextEncoder().encode(text) }),
+    );
+    expect(shown).toContain("SCREEN-AT-9AMOUTPUT-SINCE-9AM");
+    // Nor was it asked to redraw: the desktop's session was never resized.
+    expect(shells.sizes(3)).toEqual([]);
   });
 
-  it("a leaf that owns its size drops it and makes the program redraw", () => {
-    comeBack(42, true);
-    expect(written.join("|")).not.toContain("OUTPUT-SINCE-9AM");
-    expect(kicks).toEqual([42]);
+  it("a tab that owns its size drops it and makes the program redraw", async () => {
+    const leafId = nextLeaf++;
+    const tab = await mountSession(leafId);
+    const pty = tab.pty;
+    const shown = await comeBack(tab, leafId, (text) =>
+      shells.output(pty, text),
+    );
+    // Control: the screen it had is drawn, so the missing output is dropped.
+    expect(shown).toContain("SCREEN-AT-9AM");
+    expect(shown).not.toContain("OUTPUT-SINCE-9AM");
+    // The redraw: one row taller and back, so the kernel signals the change.
+    const { cols, rows } = tab.term;
+    await vi.waitFor(() =>
+      expect(shells.sizes(pty).slice(-2)).toEqual([
+        [cols, rows + 1],
+        [cols, rows],
+      ]),
+    );
   });
 });

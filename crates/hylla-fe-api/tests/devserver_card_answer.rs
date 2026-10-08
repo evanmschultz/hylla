@@ -103,8 +103,146 @@ fn start_devserver(extra: &[(&str, &Path)]) -> (ServerGuard, SocketAddr) {
     panic!("devserver never bound {addr}");
 }
 
+/// The default recipient every devserver seeds into a fresh `settings.db`.
+fn shipped_default() -> String {
+    hylla_settings::shipped_board_recipients()
+        .expect("shipped recipients")
+        .default
+        .remove(0)
+}
+
 fn answer(card: &str, question: &str, text: &str) -> Value {
-    json!({"card_id": card, "question_id": question, "text": text})
+    json!({"card_id": card, "question_id": question, "text": text, "to": [shipped_default()]})
+}
+
+/// The devserver refuses a card, a comment or an answer that names no one, or
+/// names someone nobody can pick, each 400 before anything is written; the
+/// error a refused pick carries is the person's own words. One that names a
+/// pickable recipient lands with exactly those names, and one with no
+/// recipients field at all (an older client) lands addressed as the composer
+/// addresses it untouched.
+#[tokio::test(flavor = "multi_thread")]
+async fn devserver_refuses_an_empty_or_unknown_recipient_and_defaults_a_missing_one() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    let work = fixture.work().await;
+    let author = || Author::new("orchestrator").expect("author");
+    let card = work
+        .create_card(
+            NewCard {
+                key: "to-http".to_owned(),
+                author: author(),
+                title: "who gets it".to_owned(),
+                column: "todo".to_owned(),
+                body: String::new(),
+                to: Vec::new(),
+            },
+            &DeclaredColumns::new(["todo"]).expect("columns"),
+        )
+        .await
+        .expect("board card");
+    let mut questions = Vec::new();
+    for key in ["q-to-http", "q-to-http-old"] {
+        let question = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Question,
+                    key: key.to_owned(),
+                    author: author(),
+                    body: "which?".to_owned(),
+                    to: Vec::new(),
+                },
+                &[(WorkEdgeKind::On, card.id.clone())],
+            )
+            .await
+            .expect("a question on it");
+        questions.push(question.id.to_string());
+    }
+    let card_id = card.id.to_string();
+    drop(work);
+    let (_server, addr) = start_devserver(&[("HYLLA_DATA_DIR", &data_dir(fixture.tmp.path()))]);
+    // A column every settings.db declares from its first migration.
+    let column = "backlog";
+
+    let routes = |to: Option<Value>, tag: &str, question_id: &str| {
+        let mut bodies = [
+            (
+                "/card_create",
+                json!({"key": format!("new-card{tag}"), "title": "New", "column": column}),
+            ),
+            (
+                "/card_comment",
+                json!({"card_id": card_id, "key": format!("c-to{tag}"), "text": "see this"}),
+            ),
+            (
+                "/card_answer",
+                json!({"card_id": card_id, "question_id": question_id, "text": "this one"}),
+            ),
+        ];
+        if let Some(to) = to {
+            for (_, body) in &mut bodies {
+                body["to"] = to.clone();
+            }
+        }
+        bodies
+    };
+    for (what, to, words) in [
+        ("empty", json!([]), "Pick who gets this."),
+        (
+            "unknown",
+            json!(["stranger"]),
+            "stranger cannot get this. Pick from the list.",
+        ),
+    ] {
+        for (route, body) in routes(Some(to), "", &questions[0]) {
+            let (status, reply) = post(addr, route, &body);
+            assert_eq!(status, 400, "{what} {route}: {reply}");
+            let error = reply["error"].as_str().expect("typed body");
+            assert_eq!(error, words, "{what} {route}");
+        }
+    }
+    let work = fixture.work().await;
+    assert!(
+        work.nodes_of(WorkNodeKind::Comment)
+            .await
+            .expect("comments")
+            .is_empty()
+            && work
+                .nodes_of(WorkNodeKind::Answer)
+                .await
+                .expect("answers")
+                .is_empty()
+            && work
+                .nodes_of(WorkNodeKind::Card)
+                .await
+                .expect("cards")
+                .len()
+                == 1,
+        "a refused write landed"
+    );
+
+    let to = json!([shipped_default()]);
+    for (route, body) in routes(Some(to), "", &questions[0]) {
+        let (status, reply) = post(addr, route, &body);
+        assert_eq!(status, 200, "{route}: {reply}");
+    }
+    for (route, body) in routes(None, "-old", &questions[1]) {
+        let (status, reply) = post(addr, route, &body);
+        assert_eq!(status, 200, "missing {route}: {reply}");
+    }
+    let mut landed: Vec<Vec<String>> = Vec::new();
+    for kind in [WorkNodeKind::Comment, WorkNodeKind::Answer] {
+        for node in work.nodes_of(kind).await.expect("nodes") {
+            landed.push(node.to);
+        }
+    }
+    for key in ["new-card", "new-card-old"] {
+        let made = work
+            .node(&work.id_for(WorkNodeKind::Card, key).expect("id"))
+            .await
+            .expect("the new card");
+        landed.push(made.to);
+    }
+    assert_eq!(landed, vec![vec![shipped_default()]; 6]);
 }
 
 /// THE NAMED TEST. Over a declared data dir the devserver resumes the suspended run to
@@ -171,6 +309,7 @@ async fn devserver_answers_a_board_card_question() {
                 title: "pick a name".to_owned(),
                 column: "todo".to_owned(),
                 body: String::new(),
+                to: Vec::new(),
             },
             &DeclaredColumns::new(["todo"]).expect("columns"),
         )
@@ -183,6 +322,7 @@ async fn devserver_answers_a_board_card_question() {
                 key: "q-board-http".to_owned(),
                 author: author(),
                 body: "which name?".to_owned(),
+                to: Vec::new(),
             },
             &[(WorkEdgeKind::On, card.id.clone())],
         )

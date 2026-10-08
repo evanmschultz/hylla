@@ -243,7 +243,7 @@ fn declared_upstream(
                 .map_or(true, |(name, _)| !server_env.contains_key(name))
         })
         .collect::<Result<Vec<_>, RuntimeError>>()?;
-    // A declared NAME is never the root (the reserved prefix is refused above); one naming the
+    // A declared NAME is never the root (`RESERVED_ENV_NAMES` is refused above); one naming the
     // embedding key the run already passes would only repeat it.
     env.extend(server_env);
     let mut args = row.upstream_args.clone();

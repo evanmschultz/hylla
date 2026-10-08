@@ -1,0 +1,216 @@
+import { randomUUID } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  DEFAULT_MAX_BYTES,
+  FakeAttachments,
+} from "../../src/features/attachments/attachmentBoundary.test-support";
+import { WebDriver } from "./webdriver";
+
+/**
+ * THE ATTACHMENT COMMANDS ON THE REAL DESKTOP APP, against what the app's
+ * tests answer for them (`attachmentBoundary.test-support.ts`): where a new
+ * file goes, choosing a folder for it, saving it, and copying in one dropped
+ * from this computer. Each call is made on
+ * the real desktop and on the fake, and the answers must be the same.
+ *
+ * Opt-in, as every test that opens a window is: it needs a desktop built with
+ * the `wdio` feature, running in the background with its HOME set to a folder
+ * this test may write in. Without that it reports SKIP.
+ *
+ *   HYLLA_REALAPP_WEBDRIVER  the app's WebDriver, http://127.0.0.1:<port>
+ *   HYLLA_REALAPP_HOME       the app's HOME, a folder open in it
+ */
+
+const WEBDRIVER = process.env.HYLLA_REALAPP_WEBDRIVER;
+const HOME = process.env.HYLLA_REALAPP_HOME;
+const declared = WEBDRIVER !== undefined && HOME !== undefined;
+
+const PNG = new Uint8Array([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01, 0x02,
+]);
+
+describe.skipIf(!declared)("the real desktop app's attachment commands", () => {
+  let wd: WebDriver;
+  const made: string[] = [];
+
+  /** A new folder under the app's HOME, by its real path, as the desktop names it. */
+  function folder(kind: string, git = false): string {
+    const dir = path.join(
+      HOME as string,
+      `${kind}-${randomUUID().slice(0, 8)}`,
+    );
+    mkdirSync(git ? path.join(dir, ".git") : dir, { recursive: true });
+    made.push(dir);
+    return realpathSync(dir);
+  }
+
+  /** What the real command answered, or rejected with, as the fake says it. */
+  function fakeSays(call: () => unknown): { ok: unknown } | { err: unknown } {
+    try {
+      return { ok: call() };
+    } catch (err) {
+      return { err };
+    }
+  }
+
+  /** One file sent whole, as the client sends it, on the desktop. */
+  function save(dir: string, name: string, bytes: Uint8Array, total?: number) {
+    const part = {
+      upload: randomUUID().replaceAll("-", ""),
+      dir,
+      name,
+      offset: 0,
+      total: total ?? bytes.byteLength,
+    };
+    return {
+      part,
+      real: () =>
+        wd.invokeRaw("hylla_attachment_save", bytes, {
+          "x-hylla-part": JSON.stringify(part),
+        }),
+    };
+  }
+
+  beforeAll(async () => {
+    wd = await WebDriver.open(WEBDRIVER as string);
+    await wd.until("the IPC bridge in the page", async () =>
+      (await wd.run<boolean>(
+        "return typeof window.__TAURI_INTERNALS__?.invoke === 'function'",
+      ))
+        ? true
+        : null,
+    );
+  }, 60_000);
+
+  afterAll(async () => {
+    await wd?.close();
+    for (const dir of made) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("outside a repository: asks for a folder, takes one in .hylla, and saves there", async () => {
+    const project = folder("notes");
+    const fake = new FakeAttachments(project, false);
+    const same = async (
+      real: Promise<{ ok: unknown } | { err: unknown }>,
+      assumed: () => unknown,
+      what: string,
+    ) => {
+      const got = await real;
+      expect(got, what).toEqual(fakeSays(assumed));
+      return got;
+    };
+
+    await same(
+      wd.invoke("hylla_attachment_place", { dir: project }),
+      () => fake.place(),
+      "where files go before any choice",
+    );
+
+    const first = save(project, "shot.png", PNG);
+    await same(
+      first.real(),
+      () => fake.save(first.part, PNG),
+      "a save with nowhere to go",
+    );
+
+    // A folder outside the project's .hylla folder is refused.
+    await same(
+      wd.invoke("hylla_attachment_place_choose", { project, folder: project }),
+      () => fake.choose(project, project),
+      "the project's root, refused",
+    );
+
+    const own = `${project}/.hylla/attachments`;
+    await same(
+      wd.invoke("hylla_attachment_place_choose", { project, folder: own }),
+      () => fake.choose(project, own),
+      "the attachments folder, chosen",
+    );
+
+    const second = save(project, "shot.png", PNG);
+    const saved = await same(
+      second.real(),
+      () => fake.save(second.part, PNG),
+      "a save into the chosen folder",
+    );
+    expect(Array.from(readFileSync(`${own}/shot.png`))).toEqual(
+      Array.from(PNG),
+    );
+    expect(saved).toMatchObject({ ok: { saved: { media_type: "image/png" } } });
+
+    // A second file of the same name is numbered, never replaces the first.
+    const text = new TextEncoder().encode("notes\n");
+    const third = save(project, "shot.png", text);
+    await same(
+      third.real(),
+      () => fake.save(third.part, text),
+      "a second file of one name",
+    );
+    expect(existsSync(`${own}/shot (2).png`)).toBe(true);
+
+    // Over the declared limit: refused before a byte is kept.
+    const big = save(project, "big.mov", PNG, DEFAULT_MAX_BYTES + 1);
+    await same(
+      big.real(),
+      () => fake.save(big.part, PNG),
+      "a file over the limit",
+    );
+    expect(existsSync(`${own}/big.mov`)).toBe(false);
+
+    // Back to the default: in no repository, that is no folder at all.
+    await same(
+      wd.invoke("hylla_attachment_place_choose", { project, folder: null }),
+      () => fake.choose(project, null),
+      "the choice removed",
+    );
+  });
+
+  it("in a repository: the project's attachments folder, from any folder in it", async () => {
+    const project = folder("repo", true);
+    const inner = path.join(project, "src");
+    mkdirSync(inner);
+    const fake = new FakeAttachments(project, true);
+    expect(await wd.invoke("hylla_attachment_place", { dir: inner })).toEqual(
+      fakeSays(() => fake.place()),
+    );
+  });
+
+  it("a file dropped from this computer is copied in as a save of it would be", async () => {
+    const dropped = path.join(folder("finder"), "drop me.png");
+    writeFileSync(dropped, PNG);
+    const source = realpathSync(dropped);
+
+    const loose = folder("loose");
+    const nowhere = new FakeAttachments(loose, false);
+    nowhere.offer(source, PNG);
+    expect(
+      await wd.invoke("hylla_attachment_copy_in", { dir: loose, source }),
+      "a copy-in with nowhere to go",
+    ).toEqual(fakeSays(() => nowhere.copyIn(source)));
+
+    const project = folder("repo", true);
+    const fake = new FakeAttachments(project, true);
+    fake.offer(source, PNG);
+    for (const what of ["the first copy", "a second copy, numbered"]) {
+      expect(
+        await wd.invoke("hylla_attachment_copy_in", { dir: project, source }),
+        what,
+      ).toEqual(fakeSays(() => fake.copyIn(source)));
+    }
+    expect(
+      Array.from(readFileSync(`${project}/.hylla/attachments/drop me (2).png`)),
+    ).toEqual(Array.from(PNG));
+    expect(existsSync(source), "the dropped file is left where it was").toBe(
+      true,
+    );
+  });
+});

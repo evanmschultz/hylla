@@ -639,6 +639,22 @@ ensureAgentActivityListener((ptyId) => {
   if (s) scheduleHiddenRelease(leafId, s);
 });
 
+/**
+ * Why typing sent now would reach no shell, or null when it would. The
+ * bridge below and xterm's disabled stdin both drop typing without a word, so
+ * a paste asks first and is never shown as done when it went nowhere.
+ */
+function typingRefusal(s: Session): string | null {
+  if (s.replyMute > 0)
+    return "it is redrawing its screen; try again in a moment";
+  if (s.spawnFailed)
+    return "its shell is not running; press Enter in it for a new shell";
+  if (s.shellExited) return "its shell has ended";
+  if (s.blocks && s.blockMode === "prompt")
+    return "at a prompt it takes typing in the input bar below";
+  return null;
+}
+
 configureRendererPool({
   resolveLeaf(leafId) {
     const s = sessions.get(leafId);
@@ -655,6 +671,7 @@ configureRendererPool({
         if (s.pty) writePty(leafId, s, s.pty, data);
         else queuePendingInput(s, data);
       },
+      inputRefusal: () => typingRefusal(s),
       resizePty: (cols, rows) => {
         // The desktop owns a remote session's size; only its Size frames set
         // it. A terminal another device took is theirs on the same terms, and
@@ -957,6 +974,17 @@ function sayGone(leafId: number, s: Session, why: string): void {
 
 const QUEUE_MARK = new Uint8Array(0);
 
+/**
+ * Whether `term` is still this leaf's grid. A reset queued behind a write runs
+ * from xterm's parse timer, which outlives the terminal's dispose (a closed
+ * pane, an idle reap); there it asks for a frame that reads a renderer that is
+ * gone. A snap queued outside the write queue may run after the grid has
+ * passed to another leaf.
+ */
+function isLeafGrid(leafId: number, term: Terminal): boolean {
+  return getLiveSlotForLeaf(leafId)?.term === term;
+}
+
 // The reset rides the write queue: a bare reset() runs before output already
 // queued is parsed, and that stale output would land on the fresh screen.
 function resetForReplay(leafId: number, s: Session): void {
@@ -964,7 +992,9 @@ function resetForReplay(leafId: number, s: Session): void {
   s.dormantRing = new DormantRing();
   s.altScreenAtRelease = false;
   const term = getLiveSlotForLeaf(leafId)?.term;
-  term?.write(QUEUE_MARK, () => term.reset());
+  term?.write(QUEUE_MARK, () => {
+    if (isLeafGrid(leafId, term)) term.reset();
+  });
 }
 
 /**
@@ -1466,7 +1496,7 @@ function lockRemoteGrid(leafId: number, s: Session): void {
   if (!s.remote || !term) return;
   const sub = term.onResize(() => {
     queueMicrotask(() => {
-      if (s.disposed || getLiveSlotForLeaf(leafId)?.term !== term) return;
+      if (s.disposed || !isLeafGrid(leafId, term)) return;
       snapToDesktopSize(s, term);
     });
   });

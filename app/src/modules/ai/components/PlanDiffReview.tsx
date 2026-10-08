@@ -248,7 +248,7 @@ function UnifiedDiffPreview({
   const rest = lines.length - shown.length;
 
   return (
-    <div className="overflow-hidden rounded border border-border/40 font-mono text-[0.6875rem] leading-relaxed">
+    <div className="overflow-hidden rounded-sm border border-border/40 font-mono text-[0.6875rem] leading-relaxed">
       <div className="max-h-72 overflow-auto">
         {shown.map((l) => (
           <div

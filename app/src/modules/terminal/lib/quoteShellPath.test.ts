@@ -1,20 +1,22 @@
+// @vitest-environment jsdom
+
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { setOsPlatform } from "../terminalBoundary.test-support";
 
-const platform = vi.hoisted(() => ({ windows: false }));
-vi.mock("@/lib/platform", () => ({
-  get IS_WINDOWS() {
-    return platform.windows;
-  },
-}));
+let quoteShellPath: (p: string) => string;
+let formatDroppedPaths: (paths: string[]) => string;
 
-import { formatDroppedPaths, quoteShellPath } from "./quoteShellPath";
+/** The platform is read once, as the app loads, from what Tauri's OS plugin says. */
+async function loadOn(os: "macos" | "windows") {
+  setOsPlatform(os);
+  vi.resetModules();
+  ({ quoteShellPath, formatDroppedPaths } = await import("./quoteShellPath"));
+}
 
 describe("quoteShellPath on macOS and Linux", () => {
-  beforeEach(() => {
-    platform.windows = false;
-  });
+  beforeEach(() => loadOn("macos"));
 
   it("passes a clean path through unquoted so apps can resolve it", () => {
     expect(quoteShellPath("/Users/me/img.png")).toBe("/Users/me/img.png");
@@ -58,9 +60,7 @@ describe("quoteShellPath on macOS and Linux", () => {
 });
 
 describe("quoteShellPath on Windows", () => {
-  beforeEach(() => {
-    platform.windows = true;
-  });
+  beforeEach(() => loadOn("windows"));
 
   it("leaves a clean drive path unquoted", () => {
     expect(quoteShellPath("C:\\Users\\me\\img.png")).toBe(
@@ -91,9 +91,7 @@ const HOSTILE = [
 describe.skipIf(process.platform === "win32" || SHELLS.length === 0)(
   "a dropped path read back by a real shell",
   () => {
-    beforeEach(() => {
-      platform.windows = false;
-    });
+    beforeEach(() => loadOn("macos"));
 
     for (const shell of SHELLS) {
       it(`${shell} gets every path back exactly`, () => {

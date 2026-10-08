@@ -265,8 +265,7 @@ mod tests {
             base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
             args: vec!["-p".to_owned()],
-            // Synthetic NAME outside the reserved `HYLLA_` prefix; no real
-            // credential appears here.
+            // Synthetic NAME; no real credential appears here.
             env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
             deny_set_ref: Some("claude-default".to_owned()),
             effort: Some("low".to_owned()),

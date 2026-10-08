@@ -208,7 +208,7 @@ export const PreviewAddressBar = forwardRef<PreviewAddressBarHandle, Props>(
             <button
               type="button"
               onClick={() => setNotice(null)}
-              className="ml-auto rounded px-1 text-[0.625rem] opacity-80 hover:bg-accent hover:opacity-100"
+              className="ml-auto rounded-sm px-1 text-[0.625rem] opacity-80 hover:bg-accent hover:opacity-100"
             >
               Dismiss
             </button>

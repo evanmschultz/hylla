@@ -851,9 +851,9 @@ function textReach(line: Locator) {
 }
 
 /**
- * The General font size moves text and nothing else (`globals.css`), so a
- * line held to a fixed height in px kept 14 px text's height at 24 px: the
- * line under the keys lost the bottoms of its letters on the phone.
+ * The General font size moves every rem size (`globals.css`), so a line held
+ * to a fixed height in px kept 14 px text's height at 24 px: the line under
+ * the keys lost the bottoms of its letters on the phone.
  */
 test("at the largest font size, the lines under the keys show their letters whole", async ({
   page,

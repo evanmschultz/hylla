@@ -4,6 +4,7 @@ Nothing here launches an app or reads the real front app. The lsappinfo replies 
 measured output, byte for byte, so a parser change that stops reading them fails here first.
 """
 
+import json
 import os
 import plistlib
 import shutil
@@ -200,97 +201,328 @@ v = w.stop()
 check("watch: the polling thread sees a change made while the caller sleeps", focus.failed(v),
       str(v))
 
-# ---------------------------------------------------------------- parking off AeroSpace's workspace
+# ---------------------------------------------------------------- parking through the declared hook
+
+LANE_ID = "app.hylla.test.nopills"
+LANE_PID = 94376
+BG_ID = "app.hylla.test.bg-52311"
+BG_PID = 95001
+OTHER_ID = "app.hylla.test.other"
+OTHER_PID = 95002
+PARKED = "P"
+
+# The machine's window manager sits behind the hook, outside this repository, so the hook is the
+# true boundary and the stand-in is a real executable behind it: it keeps each pid's windows in
+# state.json, parks each on PARKED, says each move, and logs every call it is given.
+HOOK_SRC = '''import json, os, sys, time
+d = os.path.dirname(os.path.abspath(__file__))
+path = os.path.join(d, "state.json")
+with open(path) as fh:
+    state = json.load(fh)
+with open(os.path.join(d, "calls.log"), "a") as fh:
+    fh.write(" ".join(sys.argv[1:]) + "\\n")
+state["calls"] = state.get("calls", 0) + 1
+time.sleep(state.get("sleep", 0))
+pid = sys.argv[1]
+if pid in state.get("fail", []):
+    print("cannot reach the window manager", file=sys.stderr)
+    sys.exit(1)
+shown = state["calls"] > state.get("no_window_calls", 0)
+wins = state["windows"].get(pid, []) if shown else []
+for w in wins:
+    if w[1] != "P":
+        print(f"moved window {w[0]} from {w[1]} to P")
+        w[1] = "P"
+with open(path, "w") as fh:
+    json.dump(state, fh)
+sys.exit(0 if wins else 75)
+'''
+HOOK_DIRS = []
 
 
-class FakeAero:
-    """lsappinfo for AeroSpace's own app, and the `aerospace` CLI over a table of windows."""
+class Hook:
+    """The stand-in hook in a folder of its own, declared through `env()`."""
 
-    def __init__(self, running=True, windows=None, appear_after=0, move_fails=False,
-                 move_noop=False):
-        self.running, self.calls = running, []
-        self.windows = dict(windows or {})  # id -> [pid, workspace]
-        self.appear_after, self.lists = appear_after, 0
-        self.move_fails, self.move_noop = move_fails, move_noop
+    def __init__(self, windows=None, **state):
+        self.dir = tempfile.mkdtemp(prefix="focus-hook-")
+        HOOK_DIRS.append(self.dir)
+        self.path = os.path.join(self.dir, "park-test-window")
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write(f"#!{sys.executable} -B\n{HOOK_SRC}")
+        os.chmod(self.path, 0o755)
+        self._save({"windows": {str(p): [list(w) for w in ws]
+                                for p, ws in (windows or {}).items()}, **state})
+
+    def _file(self):
+        return os.path.join(self.dir, "state.json")
+
+    def _save(self, state):
+        with open(self._file(), "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+
+    def _load(self):
+        with open(self._file(), encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def env(self):
+        return {focus.PARK_HOOK_VAR: self.path}
+
+    def calls(self):
+        log = os.path.join(self.dir, "calls.log")
+        if not os.path.exists(log):
+            return []
+        with open(log, encoding="utf-8") as fh:
+            return [line.split() for line in fh if line.strip()]
+
+    def ws(self, pid, window):
+        return {w: ws for w, ws in self._load()["windows"].get(str(pid), [])}.get(window)
+
+    def open(self, pid, window, ws="S"):
+        """The app opens another window, which the window manager places on `ws`."""
+        state = self._load()
+        state["windows"].setdefault(str(pid), []).append([window, ws])
+        self._save(state)
+
+
+def do_park(hook, wait_s=focus.PARK_WAIT_S):
+    ticks = iter(range(0, 1000))
+    return attempt(lambda: focus.park(LANE_PID, LANE_ID, sleep=lambda s: None,
+                                      clock=ticks.__next__, wait_s=wait_s,
+                                      environ=hook.env() if hook else {}))
+
+
+got, err = do_park(None)
+check("park: no hook declared parks nothing and says so",
+      err is None and focus.PARK_HOOK_VAR in got and "nothing to park" in got, f"{got} {err}")
+
+hook = Hook({LANE_PID: [(15195, "S")], 98446: [(14777, "S")]})
+got, err = do_park(hook)
+check("park: the hook is given the app's pid and bundle id, and only that app's window moves",
+      err is None and hook.calls() == [[str(LANE_PID), LANE_ID]]
+      and hook.ws(LANE_PID, 15195) == PARKED and hook.ws(98446, 14777) == "S",
+      f"{got} {err} {hook.calls()}")
+check("park: what the hook did is said", "moved window 15195 from S to P" in (got or ""), str(got))
+
+hook = Hook({LANE_PID: [(15195, "S")]}, no_window_calls=3)
+got, err = do_park(hook)
+check("park: waits for a window that appears after launch",
+      err is None and len(hook.calls()) == 4 and hook.ws(LANE_PID, 15195) == PARKED,
+      f"{got} {err} {hook.calls()}")
+
+hook = Hook({98446: [(14777, "S")]})
+got, err = do_park(hook, wait_s=5)
+check("park FIRES: an app the hook never finds a window of is a failure, not a pass",
+      isinstance(err, focus.FocusError) and "no window" in str(err), f"{got} {err}")
+
+hook = Hook({LANE_PID: [(15195, "S")]}, fail=[str(LANE_PID)])
+got, err = do_park(hook)
+check("park FIRES: a hook that fails is a failure, and its own words are said",
+      isinstance(err, focus.FocusError) and "cannot reach the window manager" in str(err),
+      f"{got} {err}")
+
+noexec = Hook()
+os.chmod(noexec.path, 0o644)
+for declared, why in (("park-test-window", "a relative path"),
+                      (os.path.join(noexec.dir, "missing"), "a file that does not exist"),
+                      (noexec.dir, "a folder"), (noexec.path, "a file that cannot run")):
+    got, err = attempt(lambda: focus.park(LANE_PID, LANE_ID, sleep=lambda s: None,
+                                          environ={focus.PARK_HOOK_VAR: declared}))
+    check(f"park FIRES: a hook declared as {why} is an error, never 'none declared'",
+          isinstance(err, focus.FocusError) and focus.PARK_HOOK_VAR in str(err), f"{got} {err}")
+
+hook = Hook({LANE_PID: [(15195, "S")]}, sleep=5)
+started = time.monotonic()
+code, lines, why = focus.call_hook(hook.path, LANE_PID, LANE_ID, timeout=0.5)
+check("park FIRES: a hook that runs past its timeout is a failure, and the wait is bounded",
+      why is not None and "ran past" in why and time.monotonic() - started < 4, f"{code} {why}")
+
+# ---------------------------------------------------------------- keeping later windows parked
+
+def app_record(n, bundle, pid):
+    """One app's record in `lsappinfo list`, laid out as macOS 27.0.1 prints it on this host."""
+    name = bundle or "universalaccessd"
+    ident = f'"{bundle}"' if bundle else "[ NULL ] "
+    return (f' {n}) "{name}" ASN:0x0-0x{n:x}0{n:x}: \n    bundleID={ident}\n'
+            f'    bundle path="/x/{name}.app"\n'
+            f'    executable path="/x/{name}.app/Contents/MacOS/{name}"\n'
+            f"    pid = {pid} token=[sess=100016 pid={pid} uid:501,501,501 g:20,20 pV:2266] "
+            'type="Foreground" flavor=3 Version="1" fileType="APPL" creator="????" Arch=ARM64 \n'
+            "    coalition: 708\n"
+            "    checkin time = 2026/10/04 09:42:12 ( 3 days, 8 hours, 42 minutes, 42.9544 "
+            "seconds ago )\n")
+
+
+# The developer's own Hylla and Terax, an app with no bundle id, and ids that only LOOK like a test
+# app's (another vendor's, or the developer's), beside one lane app.
+DEV_APPS = {98446: "app.hylla", 62377: "app.crynta.terax", 964: None, 25500: "app.hylla.test",
+            25501: "app.hylla.testing.x", 25502: "com.vendor.app.hylla.test.x",
+            LANE_PID: LANE_ID}
+# Every app's windows sit where the developer works, except the lane app's main window.
+DEV_WINDOWS = {98446: [(14777, "S")], 62377: [(25178, "S")], 25500: [(25500, "S")],
+               25501: [(25501, "S")], 25502: [(25502, "S")], LANE_PID: [(25465, PARKED)],
+               BG_PID: [(26001, "S")], OTHER_PID: [(26002, "B")]}
+
+
+class FakeApps:
+    """`lsappinfo list` over a table of running apps. `opens` maps a list call's number to apps
+    started just before it; `windows_at` to windows an app opens just before it; `fail_lists` are
+    list calls LaunchServices refuses."""
+
+    def __init__(self, hook, opens=None, windows_at=None, fail_lists=()):
+        self.hook, self.apps, self.calls, self.lists = hook, dict(DEV_APPS), [], 0
+        self.opens, self.windows_at = opens or {}, windows_at or {}
+        self.fail_lists = set(fail_lists)
 
     def __call__(self, argv):
         self.calls.append(list(argv))
-        if argv[:2] == ["lsappinfo", "find"]:
-            if argv[2] == f"bundleid={focus.AEROSPACE_ID}" and self.running:
-                return (0, 'ASN:0x0-0x8c8:-"AeroSpace":\n', "")
-            return (0, "", "")
-        if argv[:2] == ["lsappinfo", "info"]:
-            return (0, '"pid"=2248\n', "")
-        if argv[0] == "/x/aerospace" and argv[1] == "list-windows":
-            self.lists += 1
-            if argv[2:] != ["--all", "--format", "%{window-id}|%{app-pid}|%{workspace}"]:
-                return (1, "", f"unexpected {argv}")
-            rows = [(w, p, ws) for w, (p, ws) in self.windows.items()
-                    if self.lists > self.appear_after or p != 7067]
-            return (0, "".join(f"{w}|{p}|{ws}\n" for w, p, ws in rows), "")
-        if argv[0] == "/x/aerospace" and argv[1] == "move-node-to-workspace":
-            if self.move_fails:
-                return (1, "", "Can't connect to AeroSpace server")
-            if not self.move_noop:
-                self.windows[int(argv[3])][1] = argv[4]
-            return (0, "", "")
-        return (1, "", f"unexpected {argv}")
-
-    def moves(self):
-        return [c for c in self.calls if c[1:2] == ["move-node-to-workspace"]]
+        if argv != ["lsappinfo", "list"]:
+            return (1, "", f"unexpected {argv}")
+        self.lists += 1
+        self.apps.update(self.opens.get(self.lists, {}))
+        for pid, window in self.windows_at.get(self.lists, []):
+            self.hook.open(pid, window)
+        if self.lists in self.fail_lists:
+            return (1, "", "lsappinfo: kLSServerCommunicationErr")
+        return (0, "".join(app_record(n, b, p) for n, (p, b) in
+                           enumerate(self.apps.items(), start=1)), "")
 
 
-def do_park(fake, **kw):
-    ticks = iter(range(0, 1000))
-    return attempt(lambda: focus.park(7067, runner=fake, cli="/x/aerospace", sleep=lambda s: None,
-                                      clock=ticks.__next__, **kw))
+def run_keep(hook, fake, polls=6, alive_s=0.0):
+    """keep_parked for `polls` sweeps on a fake clock, the app alive throughout, then gone."""
+    said, clock, asked = [], [0.0], [0]
+
+    def alive():
+        asked[0] += 1
+        return clock[0] < polls * focus.PARK_POLL_S
+
+    def sleep(s):
+        clock[0] += s
+    got, err = attempt(lambda: focus.keep_parked(
+        alive, hook.path, fake, lambda m, **kw: said.append(m), sleep=sleep,
+        clock=lambda: clock[0], alive_s=alive_s))
+    return got, err, said, asked[0]
 
 
-DEV_WINDOWS = {14777: [98446, "S"], 15185: [62377, "S"], 15195: [7067, "S"]}
+def called_pids(hook):
+    return {int(pid) for pid, _ in hook.calls()}
 
-fake = FakeAero(windows={k: list(v) for k, v in DEV_WINDOWS.items()})
-got, err = do_park(fake)
-check("park: moves the lane's window out of the developer's workspace, and only it",
-      err is None and fake.moves() == [["/x/aerospace", "move-node-to-workspace", "--window-id",
-                                        "15195", focus.LANE_WORKSPACE]]
-      and fake.windows[14777] == [98446, "S"] and fake.windows[15185] == [62377, "S"],
-      f"{got} {err} {fake.calls}")
-check("park: never moves focus with the window",
-      not any("--focus-follows-window" in c for c in fake.calls), str(fake.calls))
 
-fake = FakeAero(windows={k: list(v) for k, v in DEV_WINDOWS.items()}, appear_after=3)
-got, err = do_park(fake)
-check("park: waits for a window that appears after launch",
-      err is None and fake.windows[15195][1] == focus.LANE_WORKSPACE, f"{got} {err}")
+# The defect, reproduced: park acts on what exists at launch; Settings opened later stays on S.
+hook = Hook({LANE_PID: [(25465, "S")]})
+do_park(hook)
+hook.open(LANE_PID, 25602)
+check("park alone FIRES: a window the app opens after park is left where the developer works",
+      hook.ws(LANE_PID, 25602) == "S" and hook.ws(LANE_PID, 25465) == PARKED, str(hook.calls()))
 
-fake = FakeAero(running=False, windows={k: list(v) for k, v in DEV_WINDOWS.items()})
-got, err = do_park(fake)
-check("park: no AeroSpace running moves nothing and says so",
-      err is None and "no AeroSpace" in got and not fake.moves(), f"{got} {err}")
+hook = Hook(DEV_WINDOWS)
+fake = FakeApps(hook, windows_at={3: [(LANE_PID, 25602)]})
+got, err, said, _ = run_keep(hook, fake)
+check("keep: a Settings window the lane app opens later is parked",
+      err is None and got == 1 and hook.ws(LANE_PID, 25602) == PARKED, f"{got} {err} {said}")
+check("keep: each thing the hook did is logged with the app's pid and bundle id",
+      any(f"pid {LANE_PID} ({LANE_ID}): moved window 25602 from S to P" in s for s in said),
+      str(said))
+check("keep: the developer's own apps, and ids that only look like a test app's, are never given "
+      "to the hook", called_pids(hook) == {LANE_PID}
+      and all(hook.ws(p, w) == "S" for p, w in ((98446, 14777), (62377, 25178), (25500, 25500),
+                                                 (25501, 25501), (25502, 25502))),
+      str(hook.calls()))
+check("keep: the hook is given each test app's pid and its bundle id",
+      all(c == [str(LANE_PID), LANE_ID] for c in hook.calls()) and hook.calls(), str(hook.calls()))
 
-fake = FakeAero(windows={14777: [98446, "S"]})
-got, err = do_park(fake, wait_s=5)
-check("park FIRES: a lane window AeroSpace never shows is a failure, not a pass",
-      isinstance(err, focus.FocusError), f"{got} {err}")
+hook = Hook(DEV_WINDOWS)
+got, err, said, _ = run_keep(hook, FakeApps(hook, opens={2: {BG_PID: BG_ID}}))
+check("keep: a Tauri suite's background launch (app.hylla.test.bg-<port>) is parked too",
+      err is None and hook.ws(BG_PID, 26001) == PARKED, f"{got} {err} {said}")
 
-fake = FakeAero(windows={k: list(v) for k, v in DEV_WINDOWS.items()}, move_fails=True)
-got, err = do_park(fake)
-check("park FIRES: a refused move is a failure", isinstance(err, focus.FocusError),
-      f"{got} {err}")
+hook = Hook({**DEV_WINDOWS, LANE_PID: [(25465, PARKED), (25602, "S")]})
+got, err, said, _ = run_keep(hook, FakeApps(hook), polls=1)
+check("keep: a window already outside when the watcher starts is parked on its first sweep",
+      err is None and got == 1 and hook.ws(LANE_PID, 25602) == PARKED, f"{got} {err} {said}")
 
-fake = FakeAero(windows={k: list(v) for k, v in DEV_WINDOWS.items()}, move_noop=True)
-got, err = do_park(fake)
-check("park FIRES: a move that reports success but left the window in place is a failure",
-      isinstance(err, focus.FocusError), f"{got} {err}")
+hook = Hook(DEV_WINDOWS)
+got, err, said, _ = run_keep(hook, FakeApps(hook, opens={4: {OTHER_PID: OTHER_ID}}))
+check("keep: ANOTHER lane's test app is parked too",
+      err is None and hook.ws(OTHER_PID, 26002) == PARKED, f"{got} {err} {said}")
 
-got, err = attempt(lambda: focus.park(7067, runner=FakeAero(), sleep=lambda s: None,
-                                      which=lambda name: None))
-check("park FIRES: AeroSpace running with no CLI cannot park, and says so",
-      isinstance(err, focus.FocusError) and "CLI" in str(err), f"{got} {err}")
+hook = Hook(DEV_WINDOWS, fail=[str(BG_PID)])
+fake = FakeApps(hook, opens={2: {BG_PID: BG_ID}}, windows_at={5: [(LANE_PID, 25603)]})
+got, err, said, _ = run_keep(hook, fake, polls=8)
+failures = [s for s in said if f"NOT PARKED: pid {BG_PID}" in s]
+check("keep FIRES: a hook call that fails is said loudly, once, and other apps are still parked",
+      err is None and len(failures) == 1 and "cannot reach the window manager" in failures[0]
+      and hook.ws(LANE_PID, 25603) == PARKED, f"{err} {said}")
 
-_, err = attempt(lambda: focus._windows("/x/aerospace", lambda a: (0, "garbage line\n", "")))
-check("park: an unreadable window list raises, never guesses", isinstance(err, focus.FocusError),
-      str(err))
+hook = Hook(DEV_WINDOWS)
+fake = FakeApps(hook, fail_lists={1, 2, 3}, windows_at={2: [(LANE_PID, 25602)]})
+got, err, said, _ = run_keep(hook, fake)
+refusals = [s for s in said if "NOT PARKED" in s]
+check("keep FIRES: LaunchServices refusing the list is said loudly, once, and the watch goes on",
+      err is None and len(refusals) == 1 and any("recovered" in s for s in said)
+      and hook.ws(LANE_PID, 25602) == PARKED, f"{err} {said}")
+
+no_pid = app_record(1, LANE_ID, LANE_PID).replace(f"    pid = {LANE_PID} ", "    ")
+_, err = attempt(lambda: focus.running_test_apps(lambda a: (0, no_pid, "")))
+check("keep: a test app whose pid cannot be read raises inside a sweep, never guesses",
+      isinstance(err, focus.FocusError), repr(err))
+got, err = attempt(lambda: focus.running_test_apps(FakeApps(None)))
+check("keep: reads this host's `lsappinfo list` records: the test app and nothing else",
+      err is None and got == {LANE_PID: LANE_ID}, f"{got} {err}")
+
+hook = Hook(DEV_WINDOWS)
+fake = FakeApps(hook)
+got, err, said, asked = run_keep(hook, fake, polls=12, alive_s=1.0)
+check("keep: ends when what it serves ends, asking about that at most once a second",
+      err is None and got == 0 and 3 <= asked <= 5 and fake.lists == 12,
+      f"{got} {err} asked={asked} lists={fake.lists}")
+
+
+def run_watch_parked(environ, alive_for=2):
+    """watch_parked over FakeApps, alive for `alive_for` checks."""
+    said, ticks = [], iter(range(10_000))
+    fake = FakeApps(None)
+    got, err = attempt(lambda: focus.watch_parked(
+        lambda: next(ticks) < alive_for, "pid 1234", runner=fake, environ=environ,
+        say=lambda m, **kw: said.append(m), sleep=lambda s: None, alive_s=0.0))
+    return got, err, said, fake
+
+
+hook = Hook(DEV_WINDOWS)
+got, err, said, fake = run_watch_parked(hook.env())
+check("watcher: says what it calls and how often, and returns when what it serves ends",
+      err is None and "ended" in (got or "") and any(
+          hook.path in s and f"every {focus.PARK_POLL_S:g}s" in s for s in said)
+      and fake.lists >= 1, f"{got} {err} {said}")
+
+got, err, said, fake = run_watch_parked({})
+check("watcher: no hook declared lists nothing, calls nothing, and says so once",
+      err is None and "nothing to keep parked" in (got or "") and not fake.calls and not said,
+      f"{got} {err} {said}")
+
+got, err, said, fake = run_watch_parked({focus.PARK_HOOK_VAR: noexec.path})
+check("watcher FIRES: a declared hook that cannot run is a failure, not a silent watcher",
+      isinstance(err, focus.FocusError) and not fake.calls, repr(err))
+
+for d in HOOK_DIRS:
+    shutil.rmtree(d, ignore_errors=True)
+
+check("watcher: polls at most every 0.25 s", focus.PARK_POLL_S <= 0.25, str(focus.PARK_POLL_S))
+
+for argv, why in ((["keep-parked"], "names neither a lane nor a pid"),
+                  (["keep-parked", "--job", "x", "--pid", "1"], "names both"),
+                  (["keep-parked", "--job", "Not_A_Job"], "names an invalid lane")):
+    try:
+        focus.main(argv)
+        err = None
+    except SystemExit as e:  # argparse's refusal
+        err = e if e.code else None
+    except Exception as e:  # noqa: BLE001 - the check asserts a refusal of any kind
+        err = e
+    check(f"keep-parked REFUSES a call that {why}", err is not None, repr(err))
+
+got, err = attempt(lambda: focus.parker_argv("parkwin", "/r"))
+check("spawn_parker: the watcher serves the lane, under the lane's own scratch root",
+      got[-5:] == ["keep-parked", "--job", "parkwin", "--root", "/r"], str(got))
 
 # ---------------------------------------------------------------- the background launch
 
@@ -417,6 +649,17 @@ try:
     check("home: `open` runs with the system PATH and none of this shell's other variables",
           env.get("PATH") == focus.OPEN_PATH and "FOCUS_TEST_LEAK" not in env, str(env))
     os.environ.pop("FOCUS_TEST_LEAK")
+
+    _, err = attempt(lambda: focus.check_inherited(home(), {"FOCUS_TEST_INHERITED": "made-up"},
+                                                   real=REAL))
+    check("inherit: a variable the app is not otherwise given passes (control)", err is None,
+          str(err))
+    _, err = attempt(lambda: focus.check_inherited(
+        home(FOCUS_TEST_GIVEN="declared-value"), {"FOCUS_TEST_GIVEN": "made-up-inherited"},
+        real=REAL))
+    check("inherit FIRES: a variable already given to the app is refused, naming it only",
+          isinstance(err, focus.FocusError) and "FOCUS_TEST_GIVEN" in str(err)
+          and "already given" in str(err) and "made-up-inherited" not in str(err), str(err))
 
     real_cargo = os.path.join(REAL, ".cargo", "bin")
     # The developer's home in another letter case: the same folder on a volume that ignores case.

@@ -4681,8 +4681,7 @@ mod tests {
         );
     }
 
-    /// NOT `HYLLA_`-prefixed: that namespace rejects as an invalid NAME before
-    /// the unset-variable path is reached.
+    /// A name nothing sets, so the unset-variable path is the one reached.
     const ABSENT: &str = "FE_API_TEST_ABSENT_EMBED_KEY";
 
     /// The refusal is produced by the SHARED resolver over a real cascade whose

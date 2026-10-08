@@ -3,6 +3,7 @@
 import { fireEvent } from "@testing-library/dom";
 import { Terminal } from "@xterm/xterm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { installTerminalHost } from "../terminalBoundary.test-support";
 import { trackTouchScroll } from "./touchScroll";
 
 /**
@@ -38,19 +39,7 @@ function stub<K extends keyof HTMLElement>(
 }
 
 beforeAll(() => {
-  // jsdom has neither; xterm's open() reaches for both.
-  globalThis.ResizeObserver ??= class {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  } as unknown as typeof ResizeObserver;
-  window.matchMedia ??= (() => ({
-    matches: false,
-    addListener() {},
-    removeListener() {},
-    addEventListener() {},
-    removeEventListener() {},
-  })) as unknown as typeof window.matchMedia;
+  installTerminalHost();
   // jsdom lays nothing out, so xterm measures a 0x0 cell and will not name a
   // cell in a mouse report. A cell the size a phone draws makes it.
   const measuring = (el: HTMLElement) =>

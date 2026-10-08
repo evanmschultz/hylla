@@ -10,8 +10,7 @@
       "Bash(git status *)",
       "Bash(git log *)",
       "Bash(git show *)",
-      "Bash(gh run *)",
-      "Edit(//Users/evanschultz/Developer/hylla/hylla/lanes/wt-*/**)"
+      "Bash(gh run *)"
     ],
     "deny": [
       "Bash(git push --force:*)",
@@ -56,13 +55,12 @@
   },
   "statusLine": {
     "type": "command",
-    "command": "python3 -B \"${CLAUDE_PROJECT_DIR:-/Users/evanschultz/Developer/hylla/hylla/main}/.claude/tools/statusline.py\"",
+    "command": "python3 -B \"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/.claude/tools/statusline.py\"",
     "padding": 0,
     "refreshInterval": 30
   },
   "enableAllProjectMcpServers": true,
   "enabledMcpjsonServers": [
-    "hylla_researcher",
     "graphify",
     "playwright"
   ],

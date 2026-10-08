@@ -725,7 +725,7 @@ second read-category tool acquiring a side effect.
 ## AF49 — a lagom description override silently discards the tool's refusal contract
 
 **Verified 2026-08-27 against the readable sibling worktree** at
-`/Users/evanschultz/Developer/hylla/lagom/main`. `crates/lagom-core/src/project.rs:129-131` implements
+the lagom repository's own `main` checkout. `crates/lagom-core/src/project.rs:129-131` implements
 `DescriptionPolicy::Override(text) => Some(text.clone())` — the profile's text REPLACES the tool's
 own description verbatim, with no addendum, and the tool's `restrictions` are dropped.
 
@@ -931,8 +931,8 @@ error surfaces.
 specs share mutable corpus state. `artifacts.spec.ts` no longer contributes: it provisions its own
 literal scope and asserts identity rather than a count (`585dbc67`, `dfc9e138`).
 
-**Why deferred:** each needs its own droplet against the FE, and the tier stays behind
-`GATE_BLIND_SURFACES` until they close (see AF55 for the blocker that gates the rest).
+**Why deferred:** each needs its own droplet against the FE, and the §2.1 recipe's `e2e` tier
+carries them until they close (see AF55 for the blocker that gates the rest).
 
 **Falsifiable:** loading the app shell with no error alert present; a recovered transport error whose
 alert clears.

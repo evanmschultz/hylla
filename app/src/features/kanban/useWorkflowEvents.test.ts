@@ -1,9 +1,14 @@
-import type {
-  HyllaClient,
-  WorkflowEvent,
-  WorkflowEventPage,
+// @vitest-environment jsdom
+
+import {
+  createHyllaClient,
+  type HyllaClient,
+  type WorkflowEvent,
+  type WorkflowEventPage,
 } from "@/lib/hylla";
 import type { WorkflowEventName } from "@/lib/hylla/types";
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   INITIAL_WORKFLOW_EVENTS_STATE,
@@ -13,125 +18,20 @@ import {
 } from "./useWorkflowEvents";
 
 /**
- * Minimal deterministic hook runner for this node-environment unit suite. It
- * models only the React primitives used by `useWorkflowEvents`, letting the
- * regression exercise the real hook without adding a DOM-only test dependency.
- */
-const hookHarness = vi.hoisted(() => {
-  let cursor = 0;
-  let slots: unknown[] = [];
-  let pendingEffects: Array<{
-    slot: { cleanup?: () => void };
-    effect: () => undefined | (() => void);
-  }> = [];
-
-  function sameDeps(
-    left: readonly unknown[] | undefined,
-    right: readonly unknown[] | undefined,
-  ): boolean {
-    return (
-      left !== undefined &&
-      right !== undefined &&
-      left.length === right.length &&
-      left.every((value, index) => Object.is(value, right[index]))
-    );
-  }
-
-  return {
-    beginRender(): void {
-      cursor = 0;
-    },
-    cleanup(): void {
-      for (const value of slots) {
-        const slot = value as { cleanup?: () => void };
-        slot.cleanup?.();
-      }
-      cursor = 0;
-      slots = [];
-      pendingEffects = [];
-    },
-    flushEffects(): void {
-      for (const { slot, effect } of pendingEffects.splice(0)) {
-        slot.cleanup?.();
-        const cleanup = effect();
-        slot.cleanup = typeof cleanup === "function" ? cleanup : undefined;
-      }
-    },
-    useCallback<T>(callback: T, deps: readonly unknown[]): T {
-      const index = cursor++;
-      const prior = slots[index] as
-        | { callback: T; deps: readonly unknown[] }
-        | undefined;
-      if (prior && sameDeps(prior.deps, deps)) return prior.callback;
-      slots[index] = { callback, deps };
-      return callback;
-    },
-    useEffect(
-      effect: () => undefined | (() => void),
-      deps?: readonly unknown[],
-    ): void {
-      const index = cursor++;
-      const prior = slots[index] as
-        | { deps?: readonly unknown[]; cleanup?: () => void }
-        | undefined;
-      if (prior && sameDeps(prior.deps, deps)) return;
-      const slot = prior ?? {};
-      slot.deps = deps;
-      slots[index] = slot;
-      pendingEffects.push({ slot, effect });
-    },
-    useRef<T>(initial: T): { current: T } {
-      const index = cursor++;
-      const prior = slots[index] as { current: T } | undefined;
-      if (prior) return prior;
-      const ref = { current: initial };
-      slots[index] = ref;
-      return ref;
-    },
-    useState<T>(
-      initial: T | (() => T),
-    ): [T, (next: T | ((previous: T) => T)) => void] {
-      const index = cursor++;
-      let slot = slots[index] as { value: T } | undefined;
-      if (!slot) {
-        slot = {
-          value:
-            typeof initial === "function" ? (initial as () => T)() : initial,
-        };
-        slots[index] = slot;
-      }
-      const setState = (next: T | ((previous: T) => T)): void => {
-        slot.value =
-          typeof next === "function"
-            ? (next as (previous: T) => T)(slot.value)
-            : next;
-      };
-      return [slot.value, setState];
-    },
-  };
-});
-
-vi.mock("react", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("react")>();
-  return {
-    ...actual,
-    useCallback: hookHarness.useCallback,
-    useEffect: hookHarness.useEffect,
-    useRef: hookHarness.useRef,
-    useState: hookHarness.useState,
-  };
-});
-
-/**
- * Locks the framework-free {@link WorkflowEventPoller} core (node env; no DOM) —
- * the cursor poll loop, single-in-flight guard, and error retention the kanban
- * run selector rests on. A stub {@link HyllaClient.workflowEvents} at
- * the FE seam (legit FE mock policy — swappable API seam) lets fake timers +
- * deferred promises drive every ordering deterministically.
+ * Locks the {@link WorkflowEventPoller} core — the cursor poll loop,
+ * single-in-flight guard, and error retention the kanban run selector rests
+ * on — and the hook over it. Hylla's own client runs for real; only the
+ * desktop answers, through Tauri's own IPC mock, each page held until the
+ * test lets it land, so fake timers drive every ordering deterministically.
  *
  * Falsifier targets: duplicate-event double-count, cursor reset on error, leaked
  * interval, concurrent double-fetch on strict mount.
  */
+
+afterEach(() => {
+  cleanup();
+  clearMocks();
+});
 
 const INTERVAL = 1000;
 
@@ -155,15 +55,15 @@ function pageOf(items: WorkflowEvent[], truncated = false): WorkflowEventPage {
   return { items, truncated };
 }
 
-/** Drain the microtask queue so a deferred `workflowEvents` stub's resolution +
- * the poller's post-await setState settle (fake timers don't fake microtasks). */
+/** Drain the microtask queue so a page's landing, through the client and the
+ * poller's post-await state write, settles (fake timers don't fake microtasks). */
 async function flush(): Promise<void> {
-  for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  for (let i = 0; i < 20; i += 1) await Promise.resolve();
 }
 
-/** A `workflowEvents` stub: each call records its opts + resolves with the next
- * queued page (or a caller-controlled deferred resolve/reject). */
-function stubClient(): {
+/** The desktop's `hylla_workflow_events`: each call records what the client
+ * sent and is answered when the test resolves or rejects it. */
+function desk(): {
   client: HyllaClient;
   calls: Array<{ after?: string; runId?: string; limit?: number }>;
   resolveNext: (p: WorkflowEventPage) => void;
@@ -176,20 +76,22 @@ function stubClient(): {
     resolve: (p: WorkflowEventPage) => void;
     reject: (e: unknown) => void;
   }> = [];
-  const workflowEvents = vi.fn(
-    async (opts?: {
+  mockWindows("main");
+  mockIPC((cmd, raw) => {
+    if (cmd !== "hylla_workflow_events")
+      throw `the test's desktop has no ${cmd}`;
+    const args = (raw ?? {}) as {
       after?: string;
       runId?: string;
       limit?: number;
-    }): Promise<WorkflowEventPage> => {
-      calls.push(opts ?? {});
-      return new Promise<WorkflowEventPage>((resolve, reject) =>
-        queue.push({ resolve, reject }),
-      );
-    },
-  );
+    };
+    calls.push({ after: args.after, runId: args.runId, limit: args.limit });
+    return new Promise<WorkflowEventPage>((resolve, reject) =>
+      queue.push({ resolve, reject }),
+    );
+  });
   return {
-    client: { workflowEvents } as unknown as HyllaClient,
+    client: createHyllaClient({ transport: { kind: "tauri" } }),
     calls,
     resolveNext: (p) => queue.shift()?.resolve(p),
     rejectNext: (e) => queue.shift()?.reject(e),
@@ -201,7 +103,7 @@ describe("WorkflowEventPoller cursor drain (no silent caps)", () => {
   afterEach(() => vi.useRealTimers());
 
   it("advances the cursor to the last seen id and never refetches seen events", async () => {
-    const { client, calls, resolveNext } = stubClient();
+    const { client, calls, resolveNext } = desk();
     let last: WorkflowEventsState = INITIAL_WORKFLOW_EVENTS_STATE;
     const poller = new WorkflowEventPoller(client, (s) => (last = s), INTERVAL);
 
@@ -220,10 +122,11 @@ describe("WorkflowEventPoller cursor drain (no silent caps)", () => {
     resolveNext(pageOf([ev("3")]));
     await flush();
     expect(last.events.map((e) => e.id)).toEqual(["1", "2", "3"]);
+    poller.stop();
   });
 
   it("drains a defensively-truncated page within one tick (no stranded tail)", async () => {
-    const { client, calls, resolveNext } = stubClient();
+    const { client, calls, resolveNext } = desk();
     let last: WorkflowEventsState = INITIAL_WORKFLOW_EVENTS_STATE;
     const poller = new WorkflowEventPoller(client, (s) => (last = s), INTERVAL);
 
@@ -234,6 +137,7 @@ describe("WorkflowEventPoller cursor drain (no silent caps)", () => {
     resolveNext(pageOf([ev("2")], false));
     await flush();
     expect(last.events.map((e) => e.id)).toEqual(["1", "2"]);
+    poller.stop();
   });
 });
 
@@ -242,7 +146,7 @@ describe("WorkflowEventPoller error retention", () => {
   afterEach(() => vi.useRealTimers());
 
   it("sets error on reject, retains accumulated events + cursor, clears on recovery", async () => {
-    const { client, calls, resolveNext, rejectNext } = stubClient();
+    const { client, calls, resolveNext, rejectNext } = desk();
     let last: WorkflowEventsState = INITIAL_WORKFLOW_EVENTS_STATE;
     const poller = new WorkflowEventPoller(client, (s) => (last = s), INTERVAL);
 
@@ -252,7 +156,8 @@ describe("WorkflowEventPoller error retention", () => {
     expect(last.events.map((e) => e.id)).toEqual(["1"]);
 
     vi.advanceTimersByTime(INTERVAL);
-    rejectNext(new Error("backend down"));
+    // The desktop's own refusal: a command rejects with its words.
+    rejectNext("backend down");
     await flush();
     expect(last.error).toBe("backend down");
     expect(last.events.map((e) => e.id)).toEqual(["1"]); // events retained, not wiped
@@ -263,6 +168,7 @@ describe("WorkflowEventPoller error retention", () => {
     await flush();
     expect(last.error).toBeNull(); // cleared on next success
     expect(last.events.map((e) => e.id)).toEqual(["1", "2"]);
+    poller.stop();
   });
 });
 
@@ -271,17 +177,18 @@ describe("WorkflowEventPoller StrictMode double-mount", () => {
   afterEach(() => vi.useRealTimers());
 
   it("start→stop→start spawns exactly ONE concurrent poll loop", () => {
-    const { client, calls } = stubClient(); // never resolve: keep the first fetch pending
+    const { client, calls } = desk(); // never resolve: keep the first fetch pending
     const poller = new WorkflowEventPoller(client, () => {}, INTERVAL);
 
     poller.start(); // first poll dispatched, in flight
     poller.stop();
     poller.start(); // reuses instance; immediate poll skipped (in-flight guard)
     expect(calls).toHaveLength(1);
+    poller.stop();
   });
 
   it("stop cancels the interval (no polls after unmount)", async () => {
-    const { client, calls, resolveNext } = stubClient();
+    const { client, calls, resolveNext } = desk();
     const poller = new WorkflowEventPoller(client, () => {}, INTERVAL);
 
     poller.start();
@@ -294,7 +201,7 @@ describe("WorkflowEventPoller StrictMode double-mount", () => {
   });
 
   it("a fetch resolving after stop performs no state write (no post-unmount setState)", async () => {
-    const { client, resolveNext } = stubClient();
+    const { client, resolveNext } = desk();
     const states: WorkflowEventsState[] = [];
     const poller = new WorkflowEventPoller(
       client,
@@ -311,40 +218,35 @@ describe("WorkflowEventPoller StrictMode double-mount", () => {
 });
 
 describe("useWorkflowEvents run status snapshot", () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-    hookHarness.cleanup();
-  });
-  afterEach(() => {
-    hookHarness.cleanup();
-    vi.useRealTimers();
-  });
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
 
   it("updates an already-selected run after a later poll without a run-id change", async () => {
-    const { client, resolveNext } = stubClient();
+    const { client, resolveNext } = desk();
     const selectedRunId = "r";
-    const render = () => {
-      hookHarness.beginRender();
-      return useWorkflowEvents(client, INTERVAL);
-    };
+    const { result } = renderHook(() => useWorkflowEvents(client, INTERVAL));
 
-    let feed = render();
-    hookHarness.flushEffects();
-    resolveNext(pageOf([ev("1", { name: "step_started" })]));
-    await flush();
+    await act(async () => {
+      resolveNext(pageOf([ev("1", { name: "step_started" })]));
+      await flush();
+    });
+    expect(result.current.runs.map((run) => run.status)).toEqual(["running"]);
 
-    feed = render();
-    expect(feed.runs.map((run) => run.status)).toEqual(["running"]);
+    await act(async () => {
+      vi.advanceTimersByTime(INTERVAL);
+      resolveNext(
+        pageOf([
+          ev("2", {
+            name: "workflow_completed",
+            step_key: null,
+            caused_by: "1",
+          }),
+        ]),
+      );
+      await flush();
+    });
 
-    vi.advanceTimersByTime(INTERVAL);
-    resolveNext(
-      pageOf([
-        ev("2", { name: "workflow_completed", step_key: null, caused_by: "1" }),
-      ]),
-    );
-    await flush();
-
-    feed = render();
+    const feed = result.current;
     expect(feed.runs.map((run) => run.runId)).toEqual([selectedRunId]);
     expect(feed.runs.map((run) => run.status)).toEqual(["completed"]);
     expect(feed.events.map((e) => e.caused_by)).toEqual([null, "1"]);

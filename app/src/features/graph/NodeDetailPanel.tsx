@@ -50,7 +50,7 @@ function EdgeRow({ edge, self, onSelect }: EdgeRowProps): React.ReactElement {
     <li>
       <button
         type="button"
-        className="w-full truncate rounded px-2 py-1 text-left text-xs hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+        className="w-full truncate rounded-sm px-2 py-1 text-left text-xs hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
         onClick={() => onSelect(peer)}
         title={peer}
       >
@@ -149,7 +149,7 @@ export function NodeDetailPanel({
             type="button"
             onClick={() => select(null)}
             aria-label="Close node detail"
-            className="rounded px-2 py-1 text-xs hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+            className="rounded-sm px-2 py-1 text-xs hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
           >
             Close
           </button>
@@ -160,7 +160,7 @@ export function NodeDetailPanel({
           disabled={!selectedFold.canFold}
           aria-pressed={selectedFold.isFolded}
           aria-label={selectedFoldLabel(selectedFold.isFolded)}
-          className="self-start rounded px-2 py-1 text-xs hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60 md:hidden"
+          className="self-start rounded-sm px-2 py-1 text-xs hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60 md:hidden"
           data-testid="node-detail-fold-selected"
         >
           {selectedFoldLabel(selectedFold.isFolded)}

@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
-<dict/>
+<dict>
+	<!-- Apple push. "development" is what a development-signed build runs with; exporting for
+	     App Store Connect (TestFlight) signs with the distribution profile, which sets it to
+	     "production". The phone reads which one it got from its own profile at run time. -->
+	<key>aps-environment</key>
+	<string>development</string>
+</dict>
 </plist>

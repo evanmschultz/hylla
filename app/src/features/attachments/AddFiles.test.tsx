@@ -1,11 +1,17 @@
 // @vitest-environment jsdom
 
+import { createHash } from "node:crypto";
 import {
-  type AttachmentPlace,
+  createHyllaClient,
   type HyllaClient,
   HyllaClientError,
-  type SavedAttachment,
 } from "@/lib/hylla";
+import {
+  FakeDisk,
+  type FakeEntry,
+} from "@/modules/explorer/fsBoundary.test-support";
+import { emit } from "@tauri-apps/api/event";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -13,79 +19,103 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
-import { createRef, StrictMode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { createRef, StrictMode, useState } from "react";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   AddFiles,
   folderLabel,
+  HELD_UNTIL_SENT,
   NO_FOLDER,
+  NOT_IN_OWN,
+  NOT_IN_REPO,
   pastedName,
   placeLabel,
 } from "./AddFiles";
+import {
+  answerAttachments,
+  FakeAttachments,
+} from "./attachmentBoundary.test-support";
 
-// The folder browser is the app's file explorer, which reads the desktop's
-// folders over IPC; here a stand-in says which folder the person chose.
-vi.mock("./FolderPicker", () => ({
-  default: ({
-    project,
-    onChosen,
-    onCancel,
-  }: {
-    project: string;
-    onChosen: (p: AttachmentPlace) => void;
-    onCancel: () => void;
-  }) => (
-    <div data-testid="folder-picker" data-project={project}>
-      <button
-        type="button"
-        onClick={() =>
-          onChosen({
-            project,
-            in_repo: false,
-            folder: `${project}/files`,
-            chosen: true,
-          })
-        }
-      >
-        Use this folder
-      </button>
-      <button type="button" onClick={onCancel}>
-        Cancel
-      </button>
-    </div>
-  ),
+/**
+ * The "+" that adds a file, in the app: the real component, the real client
+ * and the real folder browser, with the desktop's commands answered at the
+ * Tauri boundary (`mockIPC`). `FakeAttachments` and `FakeDisk` answer as the
+ * desktop does; the real-app tier holds both to the real commands.
+ */
+
+// jsdom lays nothing out, so the real virtualizer would mount no rows at all.
+vi.mock("@tanstack/react-virtual", () => ({
+  defaultRangeExtractor: () => [],
+  useVirtualizer: ({ count }: { count: number }) => ({
+    getTotalSize: () => count * 24,
+    getVirtualItems: () =>
+      Array.from({ length: count }, (_, index) => ({
+        index,
+        key: index,
+        size: 24,
+        start: index * 24,
+      })),
+    scrollToIndex: () => {},
+    measure: () => {},
+  }),
 }));
 
-afterEach(cleanup);
+beforeAll(async () => {
+  // The folder browser is loaded lazily. Its first load is the module's
+  // first transform, which under a busy machine outlasts a `findBy` wait.
+  await import("./FolderPicker");
+  globalThis.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+  Element.prototype.scrollIntoView ??= () => {};
+});
 
-const REPO: AttachmentPlace = {
-  project: "/work/hylla",
-  in_repo: true,
-  folder: "/work/hylla/.hylla/attachments",
-  chosen: false,
-};
+afterEach(() => {
+  cleanup();
+  clearMocks();
+});
 
-function savedAs(name: string, folder = REPO.folder): SavedAttachment {
+const dir = (name: string): FakeEntry => ({ name, kind: "dir" });
+
+/**
+ * The desktop for one project: its attachment commands from `place`, and
+ * its folders, where no attachments folder has been made yet.
+ */
+function desktop(place: FakeAttachments): HyllaClient {
+  const disk = new FakeDisk({
+    [place.project]: [dir(".hylla"), dir("src")],
+    [`${place.project}/.hylla`]: [],
+    [`${place.project}/src`]: [],
+  });
+  mockWindows("main");
+  mockIPC(
+    (cmd, args) => {
+      const answer = disk.handle(cmd, args);
+      if (answer === undefined) throw new Error(`unexpected command ${cmd}`);
+      return answer;
+    },
+    { shouldMockEvents: true },
+  );
+  answerAttachments(place);
+  return createHyllaClient({ transport: { kind: "tauri" } });
+}
+
+const repo = (options?: ConstructorParameters<typeof FakeAttachments>[2]) =>
+  new FakeAttachments("/work/hylla", true, options);
+
+/** What the desktop answers for a file saved whole in `folder`. */
+function savedAs(name: string, bytes: string, folder: string) {
   return {
     path: `${folder}/${name}`,
     file_name: name,
-    size: 3,
-    sha256: "b".repeat(64),
-    media_type: "image/png",
+    size: bytes.length,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+    media_type: "text/plain",
   };
-}
-
-function fakeClient(over: Partial<HyllaClient> = {}): HyllaClient {
-  return {
-    attachmentPlace: vi.fn(async () => REPO),
-    attachmentSave: vi.fn(async (_dir: string, _blob: Blob, name: string) =>
-      savedAs(name),
-    ),
-    attachmentCopyIn: vi.fn(),
-    attachmentPlaceChoose: vi.fn(),
-    ...over,
-  } as unknown as HyllaClient;
 }
 
 function pick(files: File[]): void {
@@ -99,7 +129,7 @@ describe("AddFiles", () => {
     render(
       <StrictMode>
         <AddFiles
-          client={fakeClient()}
+          client={desktop(repo())}
           dir="/work/hylla/src"
           onSaved={vi.fn()}
         />
@@ -111,35 +141,45 @@ describe("AddFiles", () => {
   });
 
   it("saves a picked file on the desktop, then hands it on", async () => {
-    const client = fakeClient();
+    const place = repo();
     const onSaved = vi.fn();
     render(
-      <AddFiles client={client} dir="/work/hylla/src" onSaved={onSaved} />,
+      <AddFiles
+        client={desktop(place)}
+        dir="/work/hylla/src"
+        onSaved={onSaved}
+      />,
     );
     await screen.findByText(/Saves to/);
     pick([new File(["png"], "shot.png", { type: "image/png" })]);
     await waitFor(() =>
-      expect(onSaved).toHaveBeenCalledWith(savedAs("shot.png")),
+      expect(onSaved).toHaveBeenCalledWith(
+        savedAs("shot.png", "png", "/work/hylla/.hylla/attachments"),
+      ),
     );
-    expect(client.attachmentSave).toHaveBeenCalledWith(
-      "/work/hylla/src",
-      expect.any(File),
-      "shot.png",
-    );
+    // Sent as from the folder the person works in, which names the project.
+    expect(place.parts).toEqual([
+      expect.objectContaining({
+        dir: "/work/hylla/src",
+        name: "shot.png",
+        offset: 0,
+        total: 3,
+      }),
+    ]);
     expect(screen.getByTestId("add-files-status").textContent).toBe(
       "Added shot.png.",
     );
   });
 
   it("takes files pasted into the text box beside it, and leaves text alone", async () => {
-    const client = fakeClient();
+    const place = repo();
     const onSaved = vi.fn();
     const box = createRef<HTMLTextAreaElement>();
     render(
       <>
         <textarea ref={box} aria-label="Answer" />
         <AddFiles
-          client={client}
+          client={desktop(place)}
           dir="/work/hylla"
           onSaved={onSaved}
           pasteFrom={box}
@@ -157,8 +197,9 @@ describe("AddFiles", () => {
     });
     expect(withFile.defaultPrevented).toBe(true);
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
-    const name = vi.mocked(client.attachmentSave).mock.calls[0][2];
-    expect(name).toMatch(/^Pasted \d{4}-\d\d-\d\d \d\d\.\d\d\.\d\d\.png$/);
+    expect(place.saved[0].file_name).toMatch(
+      /^Pasted \d{4}-\d\d-\d\d \d\d\.\d\d\.\d\d\.png$/,
+    );
 
     const textOnly = new Event("paste", { bubbles: true, cancelable: true });
     Object.defineProperty(textOnly, "clipboardData", { value: { files: [] } });
@@ -170,23 +211,20 @@ describe("AddFiles", () => {
   });
 
   it("says a refusal in words and hands nothing on", async () => {
-    const refusal = {
-      error:
-        'big.mov is 30.0 MB, over the 25.0 MB limit. To add it, raise "Largest attachment" in Settings.',
-    };
-    const client = fakeClient({
-      attachmentSave: vi.fn(async () => {
-        throw new HyllaClientError("tauri", refusal.error, { body: refusal });
-      }),
-    });
+    const place = repo({ maxBytes: 1024 });
     const onSaved = vi.fn();
-    render(<AddFiles client={client} dir="/work/hylla" onSaved={onSaved} />);
+    render(
+      <AddFiles client={desktop(place)} dir="/work/hylla" onSaved={onSaved} />,
+    );
     await screen.findByText(/Saves to/);
-    pick([new File(["x"], "big.mov")]);
+    pick([new File(["x".repeat(2048)], "big.mov")]);
     const alert = await screen.findByRole("alert");
     expect(alert.getAttribute("data-tone")).toBe("error");
-    expect(alert.textContent).toContain(refusal.error);
+    expect(alert.textContent).toContain(
+      'big.mov is 2.0 KB, over the 1.0 KB limit. To add it, raise "Largest attachment" in Settings.',
+    );
     expect(onSaved).not.toHaveBeenCalled();
+    expect(place.saved).toEqual([]);
   });
 
   it("shows a refusal from what the file was for, too", async () => {
@@ -197,7 +235,7 @@ describe("AddFiles", () => {
       );
     });
     render(
-      <AddFiles client={fakeClient()} dir="/work/hylla" onSaved={onSaved} />,
+      <AddFiles client={desktop(repo())} dir="/work/hylla" onSaved={onSaved} />,
     );
     await screen.findByText(/Saves to/);
     pick([new File(["x"], "a.png")]);
@@ -207,82 +245,79 @@ describe("AddFiles", () => {
   });
 
   it("outside a repository, asks for a folder, then saves the waiting file there", async () => {
-    const plain: AttachmentPlace = {
-      project: "/work/notes",
-      in_repo: false,
-      folder: null,
-      chosen: false,
-    };
-    let chosen = false;
-    const client = fakeClient({
-      attachmentPlace: vi.fn(async () => plain),
-      attachmentSave: vi.fn(async (_d: string, _b: Blob, name: string) => {
-        if (!chosen) {
-          throw new HyllaClientError(
-            "tauri",
-            "This folder is not in a git repository.",
-            {
-              body: {
-                error: "This folder is not in a git repository.",
-                choose_folder_for: "/work/notes",
-              },
-            },
-          );
-        }
-        return savedAs(name, "/work/notes/files");
-      }),
-    });
+    const place = new FakeAttachments("/work/notes", false);
     const onSaved = vi.fn();
-    render(<AddFiles client={client} dir="/work/notes" onSaved={onSaved} />);
-    expect(
-      await screen.findByText(
-        "Not in a git repository. You choose where files go.",
-      ),
-    ).toBeTruthy();
+    render(
+      <AddFiles client={desktop(place)} dir="/work/notes" onSaved={onSaved} />,
+    );
+    expect(await screen.findByText(NOT_IN_REPO)).toBeTruthy();
     pick([new File(["x"], "a.png")]);
-    const picker = await screen.findByTestId("folder-picker");
-    expect(picker.getAttribute("data-project")).toBe("/work/notes");
+    const picker = await screen.findByTestId("attachment-folder-picker");
+    // The browser opens at the project's attachments folder, not its root.
+    expect(
+      within(picker).getByTestId("attachment-folder-chosen").textContent,
+    ).toBe("Files will go to notes/.hylla/attachments");
     expect(onSaved).not.toHaveBeenCalled();
-    chosen = true;
-    fireEvent.click(screen.getByText("Use this folder"));
+    fireEvent.click(
+      within(picker).getByRole("button", { name: "Use this folder" }),
+    );
     await waitFor(() =>
       expect(onSaved).toHaveBeenCalledWith(
-        savedAs("a.png", "/work/notes/files"),
+        savedAs("a.png", "x", "/work/notes/.hylla/attachments"),
       ),
     );
-    expect(screen.queryByTestId("folder-picker")).toBeNull();
+    expect(place.choices).toEqual(["/work/notes/.hylla/attachments"]);
+    expect(screen.queryByTestId("attachment-folder-picker")).toBeNull();
     expect(screen.getByTestId("add-files-place").textContent).toBe(
-      "Saves to notes/files",
+      "Saves to notes/.hylla/attachments",
     );
   });
 
+  it("a folder set outside the project's .hylla folder is never shown as where files go", async () => {
+    // A row the desktop keeps but will not save into: the project's root.
+    const place = repo({ chosen: "/work/hylla" });
+    render(
+      <AddFiles
+        client={desktop(place)}
+        dir="/work/hylla/src"
+        onSaved={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText(NOT_IN_OWN)).toBeTruthy();
+    expect(screen.queryByText(/Saves to/)).toBeNull();
+    pick([new File(["x"], "a.png")]);
+    const picker = await screen.findByTestId("attachment-folder-picker");
+    expect(
+      within(picker).getByTestId("attachment-folder-chosen").textContent,
+    ).toBe("Files will go to hylla/.hylla/attachments");
+    expect(place.saved).toEqual([]);
+  });
+
   it("saves nothing when the folder choice is cancelled, and says so", async () => {
-    const client = fakeClient({
-      attachmentSave: vi.fn(async () => {
-        throw new HyllaClientError("tauri", "x", {
-          body: { error: "x", choose_folder_for: "/work/notes" },
-        });
-      }),
-    });
+    const place = new FakeAttachments("/work/notes", false);
     const onSaved = vi.fn();
-    render(<AddFiles client={client} dir="/work/notes" onSaved={onSaved} />);
+    render(
+      <AddFiles client={desktop(place)} dir="/work/notes" onSaved={onSaved} />,
+    );
+    await screen.findByText(NOT_IN_REPO);
     pick([new File(["x"], "a.png"), new File(["y"], "b.png")]);
-    await screen.findByTestId("folder-picker");
-    fireEvent.click(screen.getByText("Cancel"));
+    const picker = await screen.findByTestId("attachment-folder-picker");
+    fireEvent.click(within(picker).getByRole("button", { name: "Cancel" }));
     expect((await screen.findByRole("alert")).textContent).toContain(
       "Not added: a.png, b.png. Hylla saves nothing until you choose a folder.",
     );
     expect(onSaved).not.toHaveBeenCalled();
+    expect(place.saved).toEqual([]);
+    expect(place.choices).toEqual([]);
   });
 
   it.each([
     [false],
     [true],
   ])("with no folder open (compact %s), holds the + back and says why before anything is picked", (compact) => {
-    const client = fakeClient();
     render(
       <AddFiles
-        client={client}
+        client={desktop(repo())}
         dir={null}
         compact={compact}
         onSaved={vi.fn()}
@@ -304,13 +339,13 @@ describe("AddFiles", () => {
   });
 
   it("refuses a pasted file when no folder is open, in the same words", async () => {
-    const client = fakeClient();
+    const place = repo();
     const box = createRef<HTMLTextAreaElement>();
     render(
       <>
         <textarea ref={box} aria-label="Answer" />
         <AddFiles
-          client={client}
+          client={desktop(place)}
           dir={null}
           pasteFrom={box}
           onSaved={vi.fn()}
@@ -326,21 +361,16 @@ describe("AddFiles", () => {
     });
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe(`File not added${NO_FOLDER}`);
-    expect(client.attachmentSave).not.toHaveBeenCalled();
+    expect(place.parts).toEqual([]);
   });
 
   it("draws a refusal where its caller says, and never moves the + for it", async () => {
-    const client = fakeClient({
-      attachmentSave: vi.fn(async () => {
-        throw new HyllaClientError("tauri", "Too big.");
-      }),
-    });
     const slot = document.createElement("div");
     document.body.append(slot);
     try {
       render(
         <AddFiles
-          client={client}
+          client={desktop(repo({ maxBytes: 1 }))}
           dir="/work/hylla"
           compact
           alertsIn={slot}
@@ -348,7 +378,7 @@ describe("AddFiles", () => {
         />,
       );
       await screen.findByText(/Saves to/);
-      pick([new File(["x"], "a.png")]);
+      pick([new File(["xx"], "a.png")]);
       const alert = await screen.findByRole("alert");
       expect(slot.contains(alert)).toBe(true);
       expect(screen.getByTestId("add-files").contains(alert)).toBe(false);
@@ -359,6 +389,296 @@ describe("AddFiles", () => {
     } finally {
       slot.remove();
     }
+  });
+});
+
+/**
+ * The app's answer to `file_drop_kept`, in front of the desktop already
+ * mocked: what the drop's catcher kept, or `null` where it kept nothing, as
+ * for files that stay where they are.
+ */
+function keeps(kept: { paths: string[]; problems: string[] } | null): void {
+  const internals = (
+    window as unknown as {
+      __TAURI_INTERNALS__: {
+        invoke: (cmd: string, args?: unknown, options?: unknown) => unknown;
+      };
+    }
+  ).__TAURI_INTERNALS__;
+  const inner = internals.invoke;
+  internals.invoke = async (cmd, args, options) =>
+    cmd === "file_drop_kept" ? kept : inner(cmd, args, options);
+}
+
+const SAYS = "Drop files to send with your comment";
+
+/**
+ * A card: a thread and a box to write in, with the "+" beside Send, whose
+ * drops are taken anywhere on the card.
+ */
+function Card({
+  client,
+  onSaved,
+  inner,
+  disabled = false,
+}: {
+  client: HyllaClient;
+  onSaved: (s: unknown) => void;
+  /** A second "+" with its own drop region inside the card. */
+  inner?: (s: unknown) => void;
+  /** Held back, as while the comment it adds to is sending. */
+  disabled?: boolean;
+}) {
+  const [region, setRegion] = useState<HTMLElement | null>(null);
+  return (
+    <>
+      <p data-testid="beside">Outside the card</p>
+      <section ref={setRegion} data-testid="card" className="relative">
+        <p data-testid="thread">The thread</p>
+        {inner !== undefined && (
+          <div data-testid="inner">
+            <AddFiles
+              client={client}
+              dir="/work/hylla/src"
+              label="Add to the inner box"
+              onSaved={inner}
+            />
+          </div>
+        )}
+        <textarea aria-label="Comment" />
+        <AddFiles
+          client={client}
+          dir="/work/hylla/src"
+          compact
+          disabled={disabled}
+          dropRegion={region}
+          dropSays={SAYS}
+          onSaved={onSaved}
+        />
+      </section>
+    </>
+  );
+}
+
+/** Points every drop at `el`, as a drop over it would land. */
+function over(el: Element): void {
+  document.elementFromPoint = () => el;
+}
+
+async function native(
+  kind: "enter" | "over" | "drop" | "leave",
+  paths: string[] = [],
+): Promise<void> {
+  const position = { x: 10, y: 10 };
+  const payload =
+    kind === "leave"
+      ? null
+      : kind === "over"
+        ? { position }
+        : { paths, position };
+  await act(async () => {
+    await emit(`tauri://drag-${kind}`, payload);
+  });
+}
+
+describe("files dropped from Finder", () => {
+  const unlaid = document.elementFromPoint;
+  afterEach(() => {
+    document.elementFromPoint = unlaid;
+  });
+  const SOURCE = "/Users/me/Desktop/notes.md";
+  const NOTES = new TextEncoder().encode("# notes");
+
+  it("are added from anywhere on the card, with a sign while they are over it", async () => {
+    const place = repo();
+    place.offer(SOURCE, NOTES);
+    const client = desktop(place);
+    keeps(null);
+    const onSaved = vi.fn();
+    render(<Card client={client} onSaved={onSaved} />);
+    await screen.findByText(/Saves to/);
+    const card = screen.getByTestId("card");
+
+    over(screen.getByTestId("thread"));
+    await native("enter", [SOURCE]);
+    expect(within(card).getByText(SAYS)).toBeTruthy();
+    await native("drop", [SOURCE]);
+    expect(screen.queryByText(SAYS)).toBeNull();
+    await waitFor(() =>
+      expect(onSaved).toHaveBeenCalledWith({
+        ...savedAs("notes.md", "# notes", "/work/hylla/.hylla/attachments"),
+        media_type: "text/markdown",
+      }),
+    );
+
+    // On the box being written in, too.
+    over(screen.getByRole("textbox", { name: "Comment" }));
+    await native("drop", [SOURCE]);
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(2));
+    expect(place.saved.map((s) => s.file_name)).toEqual([
+      "notes.md",
+      "notes (2).md",
+    ]);
+  });
+
+  it("leave the sign off once the drag leaves the card", async () => {
+    const client = desktop(repo());
+    keeps(null);
+    render(<Card client={client} onSaved={vi.fn()} />);
+    await screen.findByText(/Saves to/);
+    over(screen.getByTestId("thread"));
+    await native("enter", [SOURCE]);
+    expect(screen.getByText(SAYS)).toBeTruthy();
+    over(screen.getByTestId("beside"));
+    await native("over");
+    expect(screen.queryByText(SAYS)).toBeNull();
+    over(screen.getByTestId("thread"));
+    await native("over");
+    expect(screen.getByText(SAYS)).toBeTruthy();
+    await native("leave");
+    expect(screen.queryByText(SAYS)).toBeNull();
+  });
+
+  it("go nowhere when dropped off the card, and to the inner box when dropped on it", async () => {
+    const place = repo();
+    place.offer(SOURCE, NOTES);
+    const client = desktop(place);
+    keeps(null);
+    const card = vi.fn();
+    const inner = vi.fn();
+    render(<Card client={client} onSaved={card} inner={inner} />);
+    await waitFor(() =>
+      expect(screen.getAllByText(/Saves to/)).toHaveLength(2),
+    );
+
+    over(screen.getByTestId("beside"));
+    await native("drop", [SOURCE]);
+
+    over(within(screen.getByTestId("inner")).getByTestId("add-files-button"));
+    await native("enter", [SOURCE]);
+    expect(screen.queryByText(SAYS)).toBeNull();
+    await native("drop", [SOURCE]);
+    await waitFor(() => expect(inner).toHaveBeenCalledTimes(1));
+    expect(card).not.toHaveBeenCalled();
+    expect(place.saved).toHaveLength(1);
+  });
+
+  it("dropped while the comment sends are held, said, and added once it is sent", async () => {
+    const place = repo();
+    place.offer(SOURCE, NOTES);
+    const client = desktop(place);
+    keeps(null);
+    const onSaved = vi.fn();
+    const { rerender } = render(
+      <Card client={client} onSaved={onSaved} disabled />,
+    );
+    await screen.findByText(/Saves to/);
+    over(screen.getByTestId("thread"));
+    await native("enter", [SOURCE]);
+    expect(screen.getByText(SAYS)).toBeTruthy();
+    await native("drop", [SOURCE]);
+    expect(screen.queryByText(SAYS)).toBeNull();
+    // Said in sight and heard, never saved into a comment already going.
+    const held = await screen.findByTestId("add-files-held");
+    expect(held.textContent).toBe(`${HELD_UNTIL_SENT} notes.md`);
+    expect(screen.getByTestId("add-files-status").textContent).toBe(
+      `${HELD_UNTIL_SENT} notes.md`,
+    );
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(place.saved).toEqual([]);
+
+    rerender(<Card client={client} onSaved={onSaved} />);
+    await waitFor(() =>
+      expect(onSaved).toHaveBeenCalledWith({
+        ...savedAs("notes.md", "# notes", "/work/hylla/.hylla/attachments"),
+        media_type: "text/markdown",
+      }),
+    );
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("add-files-held")).toBeNull();
+  });
+
+  it("dropped as bytes while the comment sends are held too", async () => {
+    const place = repo();
+    const client = desktop(place);
+    const onSaved = vi.fn();
+    const { rerender } = render(
+      <Card client={client} onSaved={onSaved} disabled />,
+    );
+    await screen.findByText(/Saves to/);
+    const thread = screen.getByTestId("thread");
+    const file = new File(["png"], "shot.png", { type: "image/png" });
+    const dataTransfer = { files: [file], types: ["Files"], dropEffect: "" };
+    fireEvent.dragOver(thread, { dataTransfer });
+    fireEvent.drop(thread, { dataTransfer });
+    expect((await screen.findByTestId("add-files-held")).textContent).toBe(
+      `${HELD_UNTIL_SENT} shot.png`,
+    );
+    expect(onSaved).not.toHaveBeenCalled();
+    rerender(<Card client={client} onSaved={onSaved} />);
+    await waitFor(() =>
+      expect(onSaved).toHaveBeenCalledWith(
+        savedAs("shot.png", "png", "/work/hylla/.hylla/attachments"),
+      ),
+    );
+  });
+
+  it("take the copy the app kept of a file macOS removes after the drag", async () => {
+    const place = repo();
+    const kept = "/data/drops/1-ab/Screenshot.png";
+    place.offer(kept, NOTES);
+    const client = desktop(place);
+    keeps({ paths: [kept], problems: [] });
+    const onSaved = vi.fn();
+    render(<Card client={client} onSaved={onSaved} />);
+    await screen.findByText(/Saves to/);
+    over(screen.getByTestId("thread"));
+    await native("drop", [
+      "/private/var/folders/x/TemporaryItems/Screenshot.png",
+    ]);
+    await waitFor(() =>
+      expect(onSaved).toHaveBeenCalledWith(
+        expect.objectContaining({ file_name: "Screenshot.png" }),
+      ),
+    );
+  });
+
+  it("say in words what the app could not keep, and add nothing", async () => {
+    const place = repo();
+    const client = desktop(place);
+    const gone =
+      "The dropped file was deleted before Hylla could save it: a.png.";
+    keeps({ paths: [], problems: [gone] });
+    const onSaved = vi.fn();
+    render(<Card client={client} onSaved={onSaved} />);
+    await screen.findByText(/Saves to/);
+    over(screen.getByTestId("thread"));
+    await native("drop", ["/private/var/folders/x/a.png"]);
+    const alert = await screen.findByRole("alert");
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(alert.textContent).toBe(`File not added${gone}`);
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(place.saved).toEqual([]);
+  });
+
+  it("in a browser page, are taken from anywhere on the card as their bytes", async () => {
+    const place = repo();
+    const client = desktop(place);
+    const onSaved = vi.fn();
+    render(<Card client={client} onSaved={onSaved} />);
+    await screen.findByText(/Saves to/);
+    const thread = screen.getByTestId("thread");
+    const file = new File(["png"], "shot.png", { type: "image/png" });
+    const dataTransfer = { files: [file], types: ["Files"], dropEffect: "" };
+    fireEvent.dragOver(thread, { dataTransfer });
+    expect(screen.getByText(SAYS)).toBeTruthy();
+    fireEvent.drop(thread, { dataTransfer });
+    expect(screen.queryByText(SAYS)).toBeNull();
+    await waitFor(() =>
+      expect(onSaved).toHaveBeenCalledWith(
+        savedAs("shot.png", "png", "/work/hylla/.hylla/attachments"),
+      ),
+    );
   });
 });
 
@@ -375,6 +695,7 @@ describe("names and places", () => {
   });
 
   it("says a folder inside the project from the project's name, and one outside in full", () => {
+    const REPO = repo().place();
     expect(placeLabel(REPO)).toBe("hylla/.hylla/attachments");
     expect(placeLabel({ ...REPO, folder: "/elsewhere/files" })).toBe(
       "/elsewhere/files",

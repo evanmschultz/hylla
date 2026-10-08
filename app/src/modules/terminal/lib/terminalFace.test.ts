@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DesktopIpc } from "../terminalBoundary.test-support";
 
 /** The developer's terminal font, as Core Text names it (`fonts.rs`). */
 const IOSEVKA = "IosevkaTerm Nerd Font Mono";
@@ -19,7 +20,7 @@ const FACE_BYTES: Record<number, ArrayBuffer> = {
 const REGULAR_ONLY = "Plain Mono";
 
 /** What the host is asked, in order, and what it answers. */
-const host = vi.hoisted(() => ({
+const host = {
   asked: [] as { cmd: string; args: Record<string, unknown> }[],
   /** Typed names the host knows only as system fonts. */
   system: new Set<string>(),
@@ -27,42 +28,41 @@ const host = vi.hoisted(() => ({
   unreadable: new Set<string>(),
   /** Typed names the host answers only once their gate opens. */
   gates: new Map<string, Promise<void>>(),
-}));
+};
 
 // The desktop host is the boundary: its lookup has its own tests against Core
 // Text and real font files (src-tauri/src/modules/fonts.rs).
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: async (cmd: string, args: Record<string, unknown>) => {
-    host.asked.push({ cmd, args });
-    if (cmd === "installed_font_family") {
-      const name = String(args.name);
-      await host.gates.get(name);
-      if (host.system.has(name)) {
-        return { family: name, system: true, bold: true };
-      }
-      const known = IOSEVKA_NAMES.some(
-        (n) => n.toLowerCase() === name.trim().toLowerCase(),
-      );
-      if (known) return { family: IOSEVKA, system: false, bold: true };
-      if (name === REGULAR_ONLY) {
-        return { family: REGULAR_ONLY, system: false, bold: false };
-      }
-      throw { kind: "not_installed", family: name };
+new DesktopIpc().install().answer = async (cmd, raw) => {
+  const args = raw as Record<string, unknown>;
+  host.asked.push({ cmd, args });
+  if (cmd === "installed_font_family") {
+    const name = String(args.name);
+    await host.gates.get(name);
+    if (host.system.has(name)) {
+      return { family: name, system: true, bold: true };
     }
-    if (cmd === "installed_font_face") {
-      const family = String(args.family);
-      const bytes = FACE_BYTES[Number(args.weight)];
-      if (host.unreadable.has(family)) {
-        throw { kind: "read", path: `/fonts/${family}.ttf`, error: "denied" };
-      }
-      if (family === IOSEVKA && bytes) return bytes;
-      // The host answers any weight with the nearest face: here, the regular.
-      if (family === REGULAR_ONLY) return FACE_BYTES[400];
-      throw { kind: "not_installed", family };
+    const known = IOSEVKA_NAMES.some(
+      (n) => n.toLowerCase() === name.trim().toLowerCase(),
+    );
+    if (known) return { family: IOSEVKA, system: false, bold: true };
+    if (name === REGULAR_ONLY) {
+      return { family: REGULAR_ONLY, system: false, bold: false };
     }
-    throw new Error(`unexpected ${cmd}`);
-  },
-}));
+    throw { kind: "not_installed", family: name };
+  }
+  if (cmd === "installed_font_face") {
+    const family = String(args.family);
+    const bytes = FACE_BYTES[Number(args.weight)];
+    if (host.unreadable.has(family)) {
+      throw { kind: "read", path: `/fonts/${family}.ttf`, error: "denied" };
+    }
+    if (family === IOSEVKA && bytes) return bytes;
+    // The host answers any weight with the nearest face: here, the regular.
+    if (family === REGULAR_ONLY) return FACE_BYTES[400];
+    throw { kind: "not_installed", family };
+  }
+  throw new Error(`unexpected ${cmd}`);
+};
 
 /** Every face the page registered, in order. */
 const added: { family: string; source: unknown; weight: string }[] = [];

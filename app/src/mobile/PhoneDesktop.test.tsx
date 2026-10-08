@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { FakeDesktop } from "@/lib/remote/fakeDesktop.test-support";
 import { CLOSE } from "@/lib/remote/frames";
 import {
   clearLinkNotices,
@@ -9,13 +10,8 @@ import {
   requestRedial,
   sayLinkNotice,
 } from "@/lib/remote/linkStatus";
-import { FakeNativeLink } from "@/lib/remote/nativeLinkFake.test-support";
-import {
-  type DesktopFrame,
-  decodePhoneFrame,
-  encodeDesktopFrame,
-} from "@/lib/remote/rpcFrames";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { encodeDesktopFrame } from "@/lib/remote/rpcFrames";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -27,31 +23,16 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PhoneDesktop } from "./PhoneDesktop";
-import {
-  ALIVE_KEY,
-  type LinkDeclaration,
-  RETRY_KEYS,
-  type RetryPolicy,
-  readAliveCheck,
-  readRetryPolicy,
-} from "./reconnect";
+import { mockPhoneShell, PHONE_STORE } from "./phoneShell.test-support";
+import { ALIVE_KEY, RETRY_KEYS, type RetryPolicy } from "./reconnect";
 
 const PINNED = { host: "127.0.0.1:4953", fingerprint: "ab12-cd34" };
 
 /** Small, so a whole backoff runs in real time inside one spec. */
 const POLICY: RetryPolicy = { firstMs: 20, maxMs: 40, attempts: 3 };
 const ALIVE_MS = 150;
-const DECLARED: LinkDeclaration = {
-  retry: { ok: true, policy: POLICY },
-  alive: { ok: true, ms: ALIVE_MS },
-};
 
-/** A store holding these values, as the phone's own readers see it. */
-const storeOf =
-  (values: Record<string, unknown>) =>
-  (key: string): unknown =>
-    values[key];
-
+/** The phone's own store holding both halves of the link declaration. */
 const WHOLE_STORE: Record<string, unknown> = {
   [RETRY_KEYS.firstMs]: POLICY.firstMs,
   [RETRY_KEYS.maxMs]: POLICY.maxMs,
@@ -59,11 +40,26 @@ const WHOLE_STORE: Record<string, unknown> = {
   [ALIVE_KEY]: ALIVE_MS,
 };
 
-/** What the phone's own readers say with no alive-check bound, and with no retry count. */
-const NO_ALIVE = readAliveCheck(storeOf({}));
-const NO_RETRY = readRetryPolicy(
-  storeOf({ ...WHOLE_STORE, [RETRY_KEYS.attempts]: undefined }),
-);
+/** `WHOLE_STORE` with `changes` laid over it; a key set to undefined is not held. */
+function stored(
+  changes: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries({ ...WHOLE_STORE, ...changes }).filter(
+      ([, v]) => v !== undefined,
+    ),
+  );
+}
+
+/** No alive-check bound held, and no retry count held. */
+const NO_ALIVE = { [ALIVE_KEY]: undefined };
+const NO_RETRY = { [RETRY_KEYS.attempts]: undefined };
+
+/** The store the phone reads its declaration from in this spec. */
+const phoneFile: Record<string, unknown> = {};
+/** Every read of the phone's store fails, as an unreadable store does. */
+let storeDown = false;
+const STORE_DOWN = "the phone's settings could not be read: store unavailable";
 
 /** A dotted identifier (`link.retry_attempts`) or a code quote: a key, not words. */
 const RAW_KEY = /[A-Za-z0-9_]\.[A-Za-z_]|`/;
@@ -80,51 +76,27 @@ function bandTexts(): string[] {
   });
 }
 
-/** The desktop's `/rpc` behind the fake native link. `silent` is a link that looks up and answers nothing. */
-class Desktop {
-  readonly link = new FakeNativeLink();
-  silent = false;
-  /** Every command the phone put on the link, silent or not. */
-  readonly asked: string[] = [];
+let desktop: FakeDesktop;
 
-  constructor() {
-    this.link.onSend = (frame) => {
-      const call = decodePhoneFrame(frame);
-      this.asked.push(call.cmd);
-      if (this.silent) return;
-      const reply: DesktopFrame =
-        call.cmd === "remote_sessions"
-          ? { kind: "OK_JSON", id: call.id, value: [] }
-          : { kind: "ERR", id: call.id, message: `${call.cmd} undeclared` };
-      queueMicrotask(() => {
-        if (this.link.live) this.link.deliver(encodeDesktopFrame(reply));
-      });
-    };
-  }
-
-  /** Every `link_open`, answered or refused. */
-  get dials(): number {
-    return this.link.calls.filter((c) => c === "link_open").length;
-  }
-}
-
-let desktop: Desktop;
-
+/** Stands in for the mounted App so these specs count only the link's own frames; the real App through this screen is `MobileApp.test.tsx`'s "phone boot". */
 function Stub() {
   return <div data-testid="desktop-app" />;
 }
 
-const phone = (declared: LinkDeclaration, locked: boolean) => (
-  <PhoneDesktop
-    desktop={PINNED}
-    locked={locked}
-    loadDeclared={async () => declared}
-    loadApp={async () => Stub}
-  />
+/** The phone's store holds `values` (default: both halves declared). */
+function declare(values: Record<string, unknown> = stored()): void {
+  for (const k of Object.keys(phoneFile)) delete phoneFile[k];
+  Object.assign(phoneFile, values);
+}
+
+const phone = (locked: boolean) => (
+  <PhoneDesktop desktop={PINNED} locked={locked} loadApp={async () => Stub} />
 );
 
-function boot(declared: LinkDeclaration = DECLARED) {
-  return render(phone(declared, false));
+/** Mounts the screen over a store holding `values`. */
+function boot(values: Record<string, unknown> = stored()) {
+  declare(values);
+  return render(phone(false));
 }
 
 const dot = () => screen.getByLabelText("Encrypted link").textContent ?? "";
@@ -164,6 +136,13 @@ function detail(): string {
  */
 let dialMs = 0;
 
+/**
+ * What the phone shell answers for its Apple push token. By default a shell
+ * with no native push side, which the phone stays quiet about.
+ */
+let pushToken: () => Promise<unknown> = () =>
+  Promise.reject({ kind: "unsupported", message: "not an iPhone" });
+
 function setVisibility(state: DocumentVisibilityState): void {
   Object.defineProperty(document, "visibilityState", {
     configurable: true,
@@ -189,13 +168,23 @@ function tapDot(): void {
 }
 
 beforeEach(() => {
-  desktop = new Desktop();
+  desktop = new FakeDesktop();
   dialMs = 0;
-  mockIPC(async (cmd, args) => {
-    if (cmd === "link_open" && dialMs > 0) await sleep(dialMs);
-    const answered = desktop.link.handle(cmd, args);
-    if (answered === undefined) throw `unexpected IPC command: ${cmd}`;
-    return answered;
+  storeDown = false;
+  declare();
+  pushToken = () =>
+    Promise.reject({ kind: "unsupported", message: "not an iPhone" });
+  mockPhoneShell({
+    files: { [PHONE_STORE]: phoneFile },
+    delayMs: (cmd) => (cmd === "link_open" ? dialMs : 0),
+    answer: (cmd, args) => {
+      if (cmd === "push_device_token") return pushToken();
+      if (storeDown && cmd === "plugin:store|get") {
+        throw new Error("store unavailable");
+      }
+      // Read per call: a spec may swap the desktop under the installed shell.
+      return desktop.link.handle(cmd, args);
+    },
   });
 });
 
@@ -205,6 +194,48 @@ afterEach(async () => {
   await sleep(20);
   clearMocks();
   delete (document as { visibilityState?: unknown }).visibilityState;
+});
+
+describe("Apple push registration", () => {
+  it("every link the phone opens carries this phone's token to the desktop, as the shell gave it", async () => {
+    const registration = {
+      token: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+      environment: "production",
+      topic: "io.hylla.mobile",
+    };
+    pushToken = async () => registration;
+    boot();
+    await live();
+    await waitFor(() =>
+      expect(desktop.args).toContainEqual([
+        "phone_push_register",
+        registration,
+      ]),
+    );
+
+    act(() =>
+      desktop.link.end({ kind: "error", message: "desktop went away" }),
+    );
+    await waitFor(() => expect(desktop.dials).toBe(2));
+    await live();
+
+    await waitFor(() =>
+      expect(
+        desktop.args.filter(([cmd]) => cmd === "phone_push_register"),
+      ).toEqual([
+        ["phone_push_register", registration],
+        ["phone_push_register", registration],
+      ]),
+    );
+  });
+
+  it("a shell with no push side sends the desktop nothing and leaves the link up", async () => {
+    boot();
+    await live();
+    await sleep(20);
+    expect(desktop.asked).not.toContain("phone_push_register");
+    expect(screen.queryByRole("alert")).toBe(null);
+  });
 });
 
 describe("the phone reconnects by itself", () => {
@@ -276,10 +307,7 @@ describe("the phone reconnects by itself", () => {
   });
 
   it("while redialling within the bounds there is no button to press", async () => {
-    boot({
-      ...DECLARED,
-      retry: { ok: true, policy: { ...POLICY, firstMs: 400, maxMs: 400 } },
-    });
+    boot(stored({ [RETRY_KEYS.firstMs]: 400, [RETRY_KEYS.maxMs]: 400 }));
     await live();
     desktop.link.unreachable = true;
     act(() => desktop.link.end({ kind: "error", message: "wifi dropped" }));
@@ -430,7 +458,7 @@ describe("the phone reconnects by itself", () => {
     const probes = () =>
       desktop.asked.filter((c) => c === "remote_sessions").length;
     const before = probes();
-    act(() => view.rerender(phone(DECLARED, true)));
+    act(() => view.rerender(phone(true)));
     setVisibility("hidden");
     // The iOS suspend case: a socket that looks up and answers nothing, so an
     // unguarded probe reaches the redial rather than stopping at the ask.
@@ -603,7 +631,13 @@ describe("the phone reconnects by itself", () => {
   // declared ceiling bounds nothing at all.
   it("blips arriving faster than a dial settles stop at the declared ceiling", async () => {
     const policy = { firstMs: 100, maxMs: 100, attempts: 3 };
-    boot({ ...DECLARED, retry: { ok: true, policy } });
+    boot(
+      stored({
+        [RETRY_KEYS.firstMs]: policy.firstMs,
+        [RETRY_KEYS.maxMs]: policy.maxMs,
+        [RETRY_KEYS.attempts]: policy.attempts,
+      }),
+    );
     await live();
     const booted = desktop.dials;
     desktop.link.unreachable = true;
@@ -661,10 +695,7 @@ describe("the phone reconnects by itself", () => {
   // then answers again on the same pin. Nobody is holding the phone at that
   // moment, so no tap may be part of getting back.
   it("comes back by itself after the desktop was restarted", async () => {
-    boot({
-      ...DECLARED,
-      retry: { ok: true, policy: { ...POLICY, attempts: 8 } },
-    });
+    boot(stored({ [RETRY_KEYS.attempts]: 8 }));
     await live();
     desktop.link.unreachable = true;
 
@@ -810,10 +841,7 @@ describe("the phone reconnects by itself", () => {
   // every mirrored session a reattach to escape a link that may be perfectly
   // fine, so the phone labels what it cannot verify instead.
   it("with no alive-check bound it asks nothing, leaves the link up, and says it cannot check", async () => {
-    boot({
-      ...DECLARED,
-      alive: NO_ALIVE,
-    });
+    boot(stored(NO_ALIVE));
     await unverified();
     setVisibility("hidden");
     // The iOS suspend case: the socket looks up and answers nothing.
@@ -835,10 +863,7 @@ describe("the phone reconnects by itself", () => {
   // A dot reading Connected over a socket the phone has just said it cannot
   // check is the screen contradicting itself two lines apart.
   it("a live link nobody can check is labelled on the dot, not called connected", async () => {
-    boot({
-      ...DECLARED,
-      alive: NO_ALIVE,
-    });
+    boot(stored(NO_ALIVE));
 
     await unverified();
     expect(dot()).not.toContain("Connected");
@@ -848,10 +873,7 @@ describe("the phone reconnects by itself", () => {
   // Nothing is wrong with a link the user stopped on purpose, and a band under
   // it saying the phone cannot tell has no next action behind it.
   it("a paused link carries no alive-check band", async () => {
-    boot({
-      ...DECLARED,
-      alive: NO_ALIVE,
-    });
+    boot(stored(NO_ALIVE));
     await unverified();
 
     tapDot();
@@ -866,10 +888,7 @@ describe("the phone reconnects by itself", () => {
   // nothing, and its button's only act is the dial already running.
   it("a dial still in flight carries no alive-check band and no reconnect button", async () => {
     dialMs = 300;
-    boot({
-      ...DECLARED,
-      alive: NO_ALIVE,
-    });
+    boot(stored(NO_ALIVE));
     // Long enough for the declaration to land, far short of the dial.
     await sleep(60);
 
@@ -889,10 +908,13 @@ describe("the phone reconnects by itself", () => {
   // beside a dot reading Reconnecting is the screen asking for what it is
   // already doing.
   it("a scheduled redial carries no alive-check band and no reconnect button", async () => {
-    boot({
-      retry: { ok: true, policy: { ...POLICY, firstMs: 400, maxMs: 400 } },
-      alive: NO_ALIVE,
-    });
+    boot(
+      stored({
+        [RETRY_KEYS.firstMs]: 400,
+        [RETRY_KEYS.maxMs]: 400,
+        ...NO_ALIVE,
+      }),
+    );
     await unverified();
     expect(bands()).toContain("Link checks are off:");
 
@@ -907,8 +929,9 @@ describe("the phone reconnects by itself", () => {
   // The band above has already declared the link lost; a second one hedging
   // about checks on a link that is gone is red the user cannot act on.
   it("a lost link names the setting that stopped the redials and hedges nothing", async () => {
-    const problem = "the phone's settings could not be read: store unavailable";
-    boot({ retry: { ok: false, problem }, alive: { ok: false, problem } });
+    const problem = STORE_DOWN;
+    storeDown = true;
+    boot();
     await unverified();
 
     act(() =>
@@ -924,10 +947,7 @@ describe("the phone reconnects by itself", () => {
   // Two red bands stacked, each carrying a button on the same dial, is the
   // screen asking the user to choose between one thing and itself.
   it("a lost link under a settings band offers one way back, not two", async () => {
-    boot({
-      ...DECLARED,
-      retry: NO_RETRY,
-    });
+    boot(stored(NO_RETRY));
     await live();
     act(() =>
       desktop.link.end({ kind: "error", message: "desktop went away" }),
@@ -945,10 +965,7 @@ describe("the phone reconnects by itself", () => {
   // A terminal keeps a link failure out of its grid because this screen says
   // it; a desktop that breaks the protocol has to land here like a drop does.
   it("a desktop that breaks the protocol is said on the link, with its words", async () => {
-    boot({
-      ...DECLARED,
-      retry: NO_RETRY,
-    });
+    boot(stored(NO_RETRY));
     await live();
 
     act(() =>
@@ -986,10 +1003,7 @@ describe("the phone reconnects by itself", () => {
       RAW_KEY.test("`link.retry_attempts` is not set"),
       RAW_KEY.test("link.alive_check_ms is not set"),
     ]).toEqual([true, true]);
-    boot({
-      retry: readRetryPolicy(storeOf(values)),
-      alive: readAliveCheck(storeOf(values)),
-    });
+    boot(stored(values));
     await waitFor(() => expect(dot()).toMatch(/Connected|Unverified/));
     await waitFor(() => expect(bands()).toMatch(/ are off: | is off: /));
 
@@ -1071,10 +1085,7 @@ describe("the phone reconnects by itself", () => {
   // app makes hanging silently behind it. The band names it and its button is
   // the route out, standing the whole time the phone cannot check.
   it("with no alive-check bound the reconnect action recovers a desktop that went silent", async () => {
-    boot({
-      ...DECLARED,
-      alive: NO_ALIVE,
-    });
+    boot(stored(NO_ALIVE));
     await unverified();
     setVisibility("hidden");
     // Suspended with the socket up, and the desktop gone behind it.
@@ -1096,8 +1107,9 @@ describe("the phone reconnects by itself", () => {
   // worst case for a redial the phone cannot justify: a healthy link torn down
   // on one foreground, landing on Disconnected with no budget to come back.
   it("with neither bound declared a hint leaves a healthy link connected", async () => {
-    const problem = "the phone's settings could not be read: store unavailable";
-    boot({ retry: { ok: false, problem }, alive: { ok: false, problem } });
+    const problem = STORE_DOWN;
+    storeDown = true;
+    boot();
     await unverified();
     const seen: string[] = [];
     const off = onLinkStatus((s) => seen.push(s));
@@ -1124,10 +1136,7 @@ describe("the phone reconnects by itself", () => {
   // The two halves are declared apart because they fail apart: one unusable
   // redial key must not also stop the phone noticing a link that went silent.
   it("an unusable redial key does not disarm a declared alive check", async () => {
-    boot({
-      retry: NO_RETRY,
-      alive: { ok: true, ms: ALIVE_MS },
-    });
+    boot(stored(NO_RETRY));
     await live();
     setVisibility("hidden");
     desktop.silent = true;
@@ -1164,10 +1173,7 @@ describe("the phone reconnects by itself", () => {
   });
 
   it("with no declared bounds it says so up front and redials only when asked", async () => {
-    boot({
-      ...DECLARED,
-      retry: NO_RETRY,
-    });
+    boot(stored(NO_RETRY));
     await live();
     expect(screen.getByRole("alert").textContent).toContain(
       "Auto-reconnect is off: the number of retries is not set.",
@@ -1187,10 +1193,7 @@ describe("the phone reconnects by itself", () => {
   // Dialling here would be the phone doing the one thing the banner beside it
   // says it is not doing, on a key the user is the only one who may set.
   it("with auto-reconnect declared off, the network coming back does not dial", async () => {
-    boot({
-      ...DECLARED,
-      retry: NO_RETRY,
-    });
+    boot(stored(NO_RETRY));
     await live();
     act(() =>
       desktop.link.end({ kind: "error", message: "desktop went away" }),
@@ -1222,10 +1225,7 @@ describe("the phone reconnects by itself", () => {
       kind: "unknown",
       message: "sealed record failed: record failed to open",
     };
-    boot({
-      ...DECLARED,
-      retry: NO_RETRY,
-    });
+    boot(stored(NO_RETRY));
     const banners = () =>
       screen
         .getAllByRole("alert")
@@ -1250,10 +1250,7 @@ describe("the phone reconnects by itself", () => {
   // beside it says it is not doing, on a key the user is the only one who may
   // set. The tap is the person asking, and it is one tap away.
   it("with auto-reconnect declared off, coming back to the front does not dial either", async () => {
-    boot({
-      ...DECLARED,
-      retry: NO_RETRY,
-    });
+    boot(stored(NO_RETRY));
     await live();
     act(() =>
       desktop.link.end({ kind: "error", message: "desktop went away" }),
@@ -1312,13 +1309,7 @@ describe("the phone reconnects by itself", () => {
     // React logs the caught error through console.error; the boundary is what
     // this asserts, not the console.
     const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
-    render(
-      <PhoneDesktop
-        desktop={PINNED}
-        loadDeclared={async () => DECLARED}
-        loadApp={async () => Exploding}
-      />,
-    );
+    render(<PhoneDesktop desktop={PINNED} loadApp={async () => Exploding} />);
 
     const alert = await screen.findByText(/failed on the phone/i);
     expect(alert.closest('[data-tone="error"]')).not.toBe(null);
@@ -1331,13 +1322,10 @@ describe("the phone reconnects by itself", () => {
   // App on screen the banner sits over live tabs, and a destructive button
   // beside "Try again" is the wrong one to reach for.
   it("offers pairing elsewhere only while no desktop app is mounted", async () => {
+    declare(stored(NO_RETRY));
     render(
       <PhoneDesktop
         desktop={PINNED}
-        loadDeclared={async () => ({
-          retry: { ok: false, problem: "no budget declared" },
-          alive: DECLARED.alive,
-        })}
         loadApp={async () => Stub}
         onForget={() => {}}
       />,
@@ -1358,7 +1346,6 @@ describe("the phone reconnects by itself", () => {
     render(
       <PhoneDesktop
         desktop={PINNED}
-        loadDeclared={async () => DECLARED}
         loadApp={async () => Stub}
         onForget={() => {}}
       />,
@@ -1374,7 +1361,6 @@ describe("the phone reconnects by itself", () => {
     render(
       <PhoneDesktop
         desktop={PINNED}
-        loadDeclared={async () => DECLARED}
         loadApp={async () => Stub}
         onForget={() => {}}
       />,
@@ -1409,7 +1395,6 @@ describe("the phone reconnects by itself", () => {
     render(
       <PhoneDesktop
         desktop={PINNED}
-        loadDeclared={async () => DECLARED}
         loadApp={async () => Stub}
         onForget={() => {}}
       />,
@@ -1434,11 +1419,15 @@ describe("the phone reconnects by itself", () => {
   // dial per blip.
   it("a drop does not let the check it cancelled redial ahead of the declared wait", async () => {
     const SLOW = { firstMs: 400, maxMs: 400, attempts: 3 };
-    boot({
-      retry: { ok: true, policy: SLOW },
-      // Long enough that only the drop can settle the check.
-      alive: { ok: true, ms: 2000 },
-    });
+    boot(
+      stored({
+        [RETRY_KEYS.firstMs]: SLOW.firstMs,
+        [RETRY_KEYS.maxMs]: SLOW.maxMs,
+        [RETRY_KEYS.attempts]: SLOW.attempts,
+        // Long enough that only the drop can settle the check.
+        [ALIVE_KEY]: 2000,
+      }),
+    );
     await live();
     const first = desktop.dials;
     const checks = () =>
@@ -1472,7 +1461,7 @@ describe("a held link says what is true, and what to do about it", () => {
   const DIALLING = "Connecting to desktop...";
 
   it("a phone held by its lock says it is locked, not that it is connecting", async () => {
-    render(phone(DECLARED, true));
+    render(phone(true));
 
     await waitFor(() => expect(dot()).toContain("Locked"));
     expect(dot()).not.toContain("Connecting");
@@ -1490,7 +1479,7 @@ describe("a held link says what is true, and what to do about it", () => {
   it("a lock landing under a live link claims no reconnection", async () => {
     const view = boot();
     await live();
-    act(() => view.rerender(phone(DECLARED, true)));
+    act(() => view.rerender(phone(true)));
     act(() => desktop.link.end({ kind: "error", message: "no signal" }));
 
     await waitFor(() => expect(dot()).toContain("Locked"));
@@ -1531,7 +1520,7 @@ describe("a terminal's Reconnect", () => {
   // a link on this spec's desktop. It is let land first, on one thrown away.
   beforeEach(async () => {
     await sleep(250);
-    desktop = new Desktop();
+    desktop = new FakeDesktop();
   });
 
   /** A link the phone has given up on: every declared attempt spent. */
@@ -1574,7 +1563,7 @@ describe("a terminal's Reconnect", () => {
   it("dials nothing while the phone is locked", async () => {
     const view = boot();
     const spent = await givenUp();
-    act(() => view.rerender(phone(DECLARED, true)));
+    act(() => view.rerender(phone(true)));
     const before = [dot(), bands()];
 
     act(() => requestRedial());

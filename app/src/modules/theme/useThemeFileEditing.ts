@@ -75,7 +75,10 @@ export function useThemeFileEditing({ tabsRef, openFileTab }: Params) {
       if (!open) await writeThemeFile(theme);
       void persistThemeId(theme.id);
       openFileTab(path);
-      void getCurrentWebviewWindow().setFocus();
+      // Through the desktop, which never brings a test build forward.
+      invoke("focus_this_window").catch((e: unknown) =>
+        console.warn("[hylla] theme editor window not focused:", e),
+      );
     }).then((fn) => {
       if (alive) unsub = fn;
       else fn();

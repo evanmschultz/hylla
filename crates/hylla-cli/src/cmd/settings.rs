@@ -17,11 +17,12 @@ use hylla_config::{
     AlgoModelSetting, Cascade, Component, Provenance, ProviderSetting, ResolvedField,
 };
 use hylla_settings::{
-    ATTACHMENT_LIMITS_KEY, AssetOrigin, AttachmentLimits, CorruptAsset, DENY_SET_PREFIX,
-    LAGOM_POLICY_PREFIX, LSP_SESSION_BOUNDS_KEY, LSP_SESSION_POOL_KEY, LagomAsset,
-    LspSessionBounds, LspSessionPoolPolicy, MODEL_SETTING_PREFIX, PROVIDER_SETTING_PREFIX,
-    SettingsDb, ShippedDifference, model_setting_key, provider_setting_key,
-    shipped_attachment_limits, shipped_lsp_session_bounds, shipped_lsp_session_pool,
+    ATTACHMENT_LIMITS_KEY, AssetOrigin, AttachmentLimits, BOARD_RECIPIENTS_KEY, BoardRecipients,
+    CorruptAsset, DENY_SET_PREFIX, LAGOM_POLICY_PREFIX, LSP_SESSION_BOUNDS_KEY,
+    LSP_SESSION_POOL_KEY, LagomAsset, LspSessionBounds, LspSessionPoolPolicy, MODEL_SETTING_PREFIX,
+    PROVIDER_SETTING_PREFIX, SettingsDb, ShippedDifference, model_setting_key,
+    provider_setting_key, shipped_attachment_limits, shipped_board_recipients,
+    shipped_lsp_session_bounds, shipped_lsp_session_pool,
 };
 use serde::Serialize;
 use serde_json::Value as Json;
@@ -41,14 +42,14 @@ pub struct SettingsArgs {
 pub enum SettingsAction {
     /// Stores a row. `notify`, `board.channel`, `doc.pdf_gate`, `ingest.wait`,
     /// `lsp.session_bounds` and `lsp.session_pool` merge the given fields over
-    /// the stored row; `board.attachment_limits`, `models.<algo>`,
-    /// `providers.<id>`, `lagom.policy.<name>` and `deny_set.<name>` replace
-    /// it whole.
+    /// the stored row; `board.attachment_limits`, `board.recipients`,
+    /// `models.<algo>`, `providers.<id>`, `lagom.policy.<name>` and
+    /// `deny_set.<name>` replace it whole.
     Set {
-        /// `notify`, `board.channel`, `board.attachment_limits`, `doc.pdf_gate`,
-        /// `ingest.wait`, `lsp.session_bounds`, `lsp.session_pool`,
-        /// `models.<algo>`, `providers.<id>`, `lagom.policy.<name>` or
-        /// `deny_set.<name>`.
+        /// `notify`, `board.channel`, `board.attachment_limits`,
+        /// `board.recipients`, `doc.pdf_gate`, `ingest.wait`,
+        /// `lsp.session_bounds`, `lsp.session_pool`, `models.<algo>`,
+        /// `providers.<id>`, `lagom.policy.<name>` or `deny_set.<name>`.
         key: String,
         /// A JSON object. In a merge, `null` removes a field.
         value: String,
@@ -237,8 +238,8 @@ fn classify(key: &str) -> anyhow::Result<RowKey<'_>> {
     let components: Vec<&str> = hylla_config::COMPONENTS.iter().map(|c| c.key).collect();
     bail!(
         "`{key}` is not a settings row; use one of {}, {ATTACHMENT_LIMITS_KEY}, \
-         {LSP_SESSION_BOUNDS_KEY}, {LSP_SESSION_POOL_KEY}, models.<algo>, providers.<id>, \
-         lagom.policy.<name> or deny_set.<name>",
+         {BOARD_RECIPIENTS_KEY}, {LSP_SESSION_BOUNDS_KEY}, {LSP_SESSION_POOL_KEY}, \
+         models.<algo>, providers.<id>, lagom.policy.<name> or deny_set.<name>",
         components.join(", ")
     )
 }
@@ -414,6 +415,13 @@ pub async fn run(
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::Set { key, stored });
             }
+            if key == BOARD_RECIPIENTS_KEY {
+                let db = common::open_settings_db(config_path).await?;
+                let stored = set_board_recipients(&db, &value)
+                    .await
+                    .with_context(|| format!("refused `{key}`; nothing was written"))?;
+                return Ok(SettingsReport::Set { key, stored });
+            }
             if let Some((kind, name)) = lagom_key(&key) {
                 // The raw text goes to the document reader, never through a generic JSON
                 // parse first, so what is checked is exactly what the user wrote.
@@ -440,6 +448,11 @@ pub async fn run(
                     get_attachment_limits(config_path).await?,
                 ));
             }
+            if key == BOARD_RECIPIENTS_KEY {
+                return Ok(SettingsReport::Get(
+                    get_board_recipients(config_path).await?,
+                ));
+            }
             if let Some((kind, name)) = lagom_key(&key) {
                 let db = common::settings_for_read(config_path).await?;
                 return Ok(SettingsReport::Get(get_asset(&db, kind, name).await?));
@@ -451,6 +464,7 @@ pub async fn run(
             let cascade = common::build_cascade_with_settings(config_path).await?;
             let mut rows = list(&cascade)?;
             rows.push(get_attachment_limits(config_path).await?);
+            rows.push(get_board_recipients(config_path).await?);
             for row in [SessionRow::Bounds, SessionRow::Pool] {
                 rows.push(row.get(config_path).await?);
             }
@@ -500,6 +514,18 @@ pub async fn run(
                 // Back to the shipped limit, never to no row: with no limit
                 // declared, every attach is refused.
                 db.attachment_limits_set(&shipped_attachment_limits()?)
+                    .await
+                    .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
+                return Ok(SettingsReport::ResetToShipped { id: key });
+            }
+            if key == BOARD_RECIPIENTS_KEY {
+                if let Some(field) = field {
+                    bail!("`{key}` is replaced whole; reset takes no field, not `{field}`");
+                }
+                let db = common::open_settings_db(config_path).await?;
+                // Back to the shipped list, never to no row: with none declared,
+                // nothing the person writes starts addressed to anyone.
+                db.board_recipients_set(&shipped_board_recipients()?)
                     .await
                     .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::ResetToShipped { id: key });
@@ -774,6 +800,47 @@ async fn get_attachment_limits(config_path: Option<&Utf8Path>) -> anyhow::Result
         key: ATTACHMENT_LIMITS_KEY.to_owned(),
         fields: vec![FieldEntry {
             key: format!("{ATTACHMENT_LIMITS_KEY}.max_bytes"),
+            value: value.map(Json::from),
+            source,
+        }],
+    })
+}
+
+/// Stores the default board recipients, a whole row, after the same check
+/// every board write uses accepts them: an empty list, or a blank, padded or
+/// repeated name, writes nothing.
+async fn set_board_recipients(db: &SettingsDb, value: &str) -> anyhow::Result<Json> {
+    let recipients: BoardRecipients = serde_json::from_str(value).with_context(|| {
+        format!("`{BOARD_RECIPIENTS_KEY}` takes {{\"default\": [\"<name>\", ...]}}")
+    })?;
+    db.board_recipients_set(&recipients).await?;
+    let stored = db
+        .board_recipients()
+        .await?
+        .context("the board recipients are absent after they were saved")?;
+    Ok(serde_json::to_value(stored)?)
+}
+
+/// The default board recipients and where they come from. A root with no
+/// `settings.db` yet reads the shipped list, which its first open seeds; a
+/// removed row reads as unset.
+async fn get_board_recipients(config_path: Option<&Utf8Path>) -> anyhow::Result<RowEntry> {
+    let db = common::settings_for_read(config_path).await?;
+    let (value, source) = match db.board_recipients().await? {
+        Some(recipients) => (
+            Some(recipients.default),
+            Some(format!("settings:{BOARD_RECIPIENTS_KEY}")),
+        ),
+        None if !common::settings_db_exists(config_path)? => (
+            Some(shipped_board_recipients()?.default),
+            Some("shipped".to_owned()),
+        ),
+        None => (None, None),
+    };
+    Ok(RowEntry {
+        key: BOARD_RECIPIENTS_KEY.to_owned(),
+        fields: vec![FieldEntry {
+            key: format!("{BOARD_RECIPIENTS_KEY}.default"),
             value: value.map(Json::from),
             source,
         }],

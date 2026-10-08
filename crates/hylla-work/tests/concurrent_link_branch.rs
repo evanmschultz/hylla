@@ -97,6 +97,7 @@ async fn cards_racing_onto_one_new_branch_all_land_on_one_node() {
                         title: "shared branch".to_owned(),
                         column: "todo".to_owned(),
                         body: "many cards, one branch".to_owned(),
+                        to: Vec::new(),
                     },
                     &columns,
                 )
@@ -203,6 +204,7 @@ async fn linking_a_branch_that_already_exists_adds_no_version() {
                     title: "settled branch".to_owned(),
                     column: "todo".to_owned(),
                     body: "one at a time".to_owned(),
+                    to: Vec::new(),
                 },
                 &columns,
             )
@@ -420,6 +422,7 @@ async fn staged(path: &Utf8PathBuf, keys: &[&str]) -> (Arc<StaleOnce>, WorkGraph
                     title: "forced collision".to_owned(),
                     column: "todo".to_owned(),
                     body: "one branch, one stale reader".to_owned(),
+                    to: Vec::new(),
                 },
                 &columns,
             )
@@ -524,6 +527,7 @@ async fn a_delete_aimed_below_rival_writes_closes_above_them() {
                 title: key.to_owned(),
                 column: "todo".to_owned(),
                 body: "a rival write".to_owned(),
+                to: Vec::new(),
             },
             &columns,
         )
@@ -594,6 +598,7 @@ async fn a_create_aimed_below_a_rival_write_lands_above_it() {
                 title: "rival".to_owned(),
                 column: "todo".to_owned(),
                 body: "lands first".to_owned(),
+                to: Vec::new(),
             },
             &columns,
         )
@@ -616,6 +621,7 @@ async fn a_create_aimed_below_a_rival_write_lands_above_it() {
                 title: "late".to_owned(),
                 column: "todo".to_owned(),
                 body: "aimed at the rival's snapshot".to_owned(),
+                to: Vec::new(),
             },
             &columns,
         )
@@ -694,6 +700,7 @@ async fn racing_links_leave_exactly_one_branch_node_per_card() {
                     title: "contested".to_owned(),
                     column: "todo".to_owned(),
                     body: "one branch, many askers".to_owned(),
+                    to: Vec::new(),
                 },
                 &columns,
             )

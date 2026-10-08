@@ -38,6 +38,9 @@ SECRETS = (LINK, "SECRETKEYMATERIAL0123", "PINSECRET987")
 RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-26-4"
 LANE_UDID = "AAAAAAAA-1111-2222-3333-444444444444"
 PRO_UDID = "BBBBBBBB-1111-2222-3333-444444444444"
+# A developer's own simulators, made up: no list of them is declared, so pair refuses them for
+# their names alone.
+OWN_PHONES = ("Dev Phone", "Dev Phone Small")
 # Where each label sits on the stand-in phone's centre column.
 LABELS = {"More": 24, "No camera? Paste the pairing link": 60, "Pair": 120, "Unlock": 180}
 SCREEN = {"width": 200, "height": 240}
@@ -306,8 +309,8 @@ def refuses_a_simulator_whose_recorded_keeper_no_longer_runs_as_recorded():
 
 @case
 def refuses_the_developers_own_phones():
-    """His booted iPhone 17 Pro and iPhone 17e: never chosen, and refused when named."""
-    for name in ("iPhone 17 Pro", "iPhone 17e"):
+    """His own booted simulators: never chosen, and refused when named."""
+    for name in OWN_PHONES:
         with rig(devices=[(name, PRO_UDID, "Booted")]) as r:
             expect(f"only {name} booted", pair(r), 3, "no booted simulator")
             expect_untouched(f"only {name} booted", r, asked=False)
@@ -333,6 +336,10 @@ def refuses_a_list_that_does_not_ship_before_anything_else():
         expect("--declare board", pair(r, "--declare", "board"), 3,
                "the one that ships is full-app")
         expect_untouched("--declare board", r, asked=False)
+    with rig() as r:
+        expect("--declare with no lane checkout", pair(r, "--declare", "full-app"), 3,
+               "no lane checkout", f"{os.sep}wt-x")
+        expect_untouched("--declare with no lane checkout", r, asked=False)
 
 
 def steps_of(r):
@@ -374,7 +381,7 @@ PAIR_STEPS = [
 @case
 def pairs_in_order_on_the_lane_simulator_and_never_prints_the_link():
     with rig(devices=[("cas-sim-x-{keeper}", LANE_UDID, "Booted"),
-                      ("iPhone 17 Pro", PRO_UDID, "Booted")]) as r:
+                      (OWN_PHONES[0], PRO_UDID, "Booted")]) as r:
         shot = os.path.join(r["work"], "terminal.png")
         got = pair(r, "--shot", shot)
         expect("pair", got, 0)
@@ -426,7 +433,7 @@ def a_failing_phone_step_fails_loud_without_the_link():
 @case
 def declare_runs_after_pairing_through_the_declare_verb():
     with rig() as r:
-        got = pair(r, "--declare", "full-app")
+        got = pair(r, "--declare", "full-app", "--lane", dt.LANE)
         expect("pair --declare full-app", got, 0)
         code, out, _ = got
         if code:

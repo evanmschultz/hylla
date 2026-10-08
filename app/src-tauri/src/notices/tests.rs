@@ -399,6 +399,209 @@ async fn a_sink_declared_off_sends_nothing_and_a_refusing_one_is_a_loud_failure(
     );
 }
 
+#[cfg(unix)]
+mod apple_push {
+    //! Apple push from the desktop app, observed on the wire: a loopback HTTPS + HTTP/2 server
+    //! stands in for Apple's, and everything on this side of it is the real sender, the real
+    //! settings store and a real signing key. A script stands in for the person's login shell.
+    //! The lookup itself (`hylla_config::login_shell`) is proven where it lives; these prove the
+    //! app sends with it.
+
+    use std::path::{Path, PathBuf};
+
+    use hylla_config::EnvThenLoginShell;
+    use hylla_mcp::notify::apns::{ApnsEndpoints, ApnsSender};
+    use hylla_test_support::apns_server::{self, CA_PEM, SIGNING_KEY_P8};
+
+    use super::*;
+
+    const TOKEN: &str = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
+
+    /// Three variable names no other test declares, so nextest's one process per test is the
+    /// only thing that ever sets them.
+    struct Names {
+        team: String,
+        kid: String,
+        key: String,
+    }
+
+    impl Names {
+        fn new(tag: &str) -> Self {
+            let names = Self {
+                team: format!("NOTICE_{tag}_TEAM"),
+                kid: format!("NOTICE_{tag}_KID"),
+                key: format!("NOTICE_{tag}_KEY"),
+            };
+            for name in [&names.team, &names.kid, &names.key] {
+                assert!(std::env::var_os(name).is_none(), "{name} must start unset");
+            }
+            names
+        }
+    }
+
+    /// A stand-in for the person's login shell, written into `dir`. It records the arguments it
+    /// was started with, one per line, in `shell-ran`; exports `exports` as their startup files
+    /// would; then runs the command it was given with `/bin/sh`.
+    fn fake_login_shell(dir: &Path, exports: &[(&str, &str)]) -> (String, PathBuf) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let ran = dir.join("shell-ran");
+        let mut script = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", ran.display());
+        for (name, value) in exports {
+            script.push_str(&format!("export {name}='{value}'\n"));
+        }
+        script.push_str("while [ \"$#\" -gt 0 ] && [ \"$1\" != -c ]; do shift; done\n");
+        script.push_str("exec /bin/sh \"$@\"\n");
+        let path = dir.join("fake-login-shell");
+        std::fs::write(&path, script).expect("write the shell");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        (path.to_str().expect("utf-8").to_owned(), ran)
+    }
+
+    /// The notify row declaring Apple push with `names`, one phone registered, and the tap
+    /// link seeded, in a real settings store.
+    async fn store(names: &Names) -> SettingsDb {
+        let db = SettingsDb::open_in_memory().await.expect("settings");
+        db.setting_set(
+            hylla_config::NOTIFY_ROW,
+            &serde_json::json!({"enabled": true, "kind": "apns", "apns_topic": "io.hylla.mobile",
+                                "apns_team_id_env_var": names.team, "apns_key_id_env_var": names.kid,
+                                "apns_key_path_env_var": names.key,
+                                "timeout_ms": 5000, "connect_timeout_ms": 5000}),
+        )
+        .await
+        .expect("notify row");
+        db.seed_question_link(DataFlavor::Dev).await.expect("link");
+        db.apns_device_set(
+            "phone-1",
+            TOKEN,
+            hylla_settings::ApnsEnvironment::Sandbox,
+            Some(DEV_TOPIC),
+        )
+        .await
+        .expect("register");
+        db
+    }
+
+    /// The development build's bundle id, which the phone registered under; the declared topic
+    /// is the TestFlight build's.
+    const DEV_TOPIC: &str = "io.hylla.mobile.dev";
+
+    fn sender_to(base: &str, vars: EnvThenLoginShell) -> ApnsSender {
+        let base = reqwest::Url::parse(base).expect("a URL");
+        desktop_sender(
+            ApnsEndpoints::trusting(base.clone(), base, CA_PEM).expect("roots"),
+            vars,
+        )
+    }
+
+    /// A terminal notice reaches every phone registered in the app's settings store, through
+    /// Apple's HTTP/2 interface, with this app's own environment holding the credentials.
+    #[tokio::test]
+    async fn a_phone_notice_is_sent_to_the_phones_registered_in_the_apps_settings_store() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let key_path = dir.path().join("AuthKey_TEST.p8");
+        std::fs::write(&key_path, SIGNING_KEY_P8).expect("key");
+        let names = Names::new("PUSH");
+        let (shell, ran) = fake_login_shell(dir.path(), &[]);
+        std::env::set_var(&names.team, "TEAMID1234");
+        std::env::set_var(&names.kid, "KEYID56789");
+        std::env::set_var(&names.key, &key_path);
+        let db = store(&names).await;
+        let (base, log) = apns_server::spawn_apns(apns_server::accept_all());
+
+        let pushed = push_to_phone_via(
+            &sender_to(&base, EnvThenLoginShell::shell(shell)),
+            &db,
+            &request(NoticeKind::Attention),
+            |_| None,
+        )
+        .await;
+
+        assert_eq!(pushed, (PhoneRoute::Sent, None));
+        let seen = log.lock().expect("log").clone();
+        assert_eq!(seen.len(), 1, "one push, to the one registered phone");
+        assert_eq!(
+            (
+                seen[0].method.as_str(),
+                seen[0].path.clone(),
+                seen[0].version.as_str()
+            ),
+            ("POST", format!("/3/device/{TOKEN}"), "HTTP/2.0")
+        );
+        assert_eq!(
+            seen[0].header("apns-topic"),
+            Some(DEV_TOPIC),
+            "the phone's own topic, not the declared one"
+        );
+        let payload: serde_json::Value = serde_json::from_slice(&seen[0].body).expect("json");
+        assert_eq!(
+            payload,
+            serde_json::json!({"aps": {"alert": {"title": "Hylla", "body": "A terminal needs you"}}})
+        );
+        assert!(
+            !ran.exists(),
+            "the app's own environment answered; no shell started"
+        );
+    }
+
+    /// The same notice from an app opened from Finder or the Dock: none of the variables are in
+    /// its environment, and the push still goes, with what a new terminal holds.
+    #[tokio::test]
+    async fn an_app_without_the_variables_pushes_with_a_new_terminals() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let key_path = dir.path().join("AuthKey_TEST.p8");
+        std::fs::write(&key_path, SIGNING_KEY_P8).expect("key");
+        let names = Names::new("FINDER");
+        let key = key_path.to_str().expect("utf-8");
+        let (shell, ran) = fake_login_shell(
+            dir.path(),
+            &[
+                (&names.team, "TEAMID1234"),
+                (&names.kid, "KEYID56789"),
+                (&names.key, key),
+            ],
+        );
+        let db = store(&names).await;
+        let (base, log) = apns_server::spawn_apns(apns_server::accept_all());
+
+        let pushed = push_to_phone_via(
+            &sender_to(&base, EnvThenLoginShell::shell(shell)),
+            &db,
+            &request(NoticeKind::Attention),
+            |_| None,
+        )
+        .await;
+
+        assert_eq!(pushed, (PhoneRoute::Sent, None));
+        assert_eq!(log.lock().expect("log").len(), 1);
+        assert!(ran.exists(), "the terminal's environment was read");
+
+        // And with the key path in neither place, the notice fails naming it, sending nothing.
+        let names = Names::new("FINDER_NO_KEY");
+        let (shell, _) = fake_login_shell(
+            dir.path(),
+            &[(&names.team, "TEAMID1234"), (&names.kid, "KEYID56789")],
+        );
+        let db = store(&names).await;
+        let (base, log) = apns_server::spawn_apns(apns_server::accept_all());
+        let (route, error) = push_to_phone_via(
+            &sender_to(&base, EnvThenLoginShell::shell(shell)),
+            &db,
+            &request(NoticeKind::Attention),
+            |_| None,
+        )
+        .await;
+        assert_eq!(route, PhoneRoute::Failed);
+        let error = error.expect("a failure says why");
+        assert!(error.contains(&format!("`{}`", names.key)), "{error}");
+        assert!(
+            !error.contains("KEYID56789") && !error.contains("TEAMID1234"),
+            "{error}"
+        );
+        assert!(log.lock().expect("log").is_empty(), "nothing was sent");
+    }
+}
+
 /// Either a locked screen or enough idle time is away; neither alone is needed.
 #[test]
 fn a_locked_screen_is_away_at_once_and_so_is_enough_idle_time() {

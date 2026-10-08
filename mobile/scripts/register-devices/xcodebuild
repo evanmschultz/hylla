@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Stands first on PATH, as `xcodebuild`, only for a device build run with
+# --register-devices (see ios-build-sim-signed.sh).
+#
+# tauri ios build reaches xcodebuild through cargo-mobile2, whose argv is fixed:
+# it passes -allowProvisioningUpdates and has no way to add another flag. A team
+# with no registered device cannot get a development profile, so its archive
+# fails with "Your team has no devices from which to generate a provisioning
+# profile". -allowProvisioningDeviceRegistration lets xcodebuild register the
+# connected device, and xcodebuild documents that it takes effect only beside
+# -allowProvisioningUpdates. So it is added to exactly the calls that already
+# talk to the developer portal, and every other call passes through untouched.
+#
+# The real xcodebuild is whichever comes next on PATH once this dir is removed.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+kept=()
+IFS=: read -r -a parts <<<"$PATH"
+for dir in "${parts[@]}"; do
+  if [[ $dir != "$here" ]]; then
+    kept+=("$dir")
+  fi
+done
+PATH=$(IFS=:; printf '%s' "${kept[*]}")
+export PATH
+
+real=$(command -v xcodebuild) || {
+  echo "register-devices: no xcodebuild on PATH besides this shim" >&2
+  exit 127
+}
+if [[ $(cd "$(dirname "$real")" && pwd) == "$here" ]]; then
+  echo "register-devices: PATH still resolves xcodebuild to this shim; refusing to call itself" >&2
+  exit 2
+fi
+
+for arg in "$@"; do
+  if [[ $arg == -allowProvisioningUpdates ]]; then
+    exec "$real" -allowProvisioningDeviceRegistration "$@"
+  fi
+done
+exec "$real" "$@"

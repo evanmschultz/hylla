@@ -9,6 +9,7 @@ with "would be overwritten". This refuses that case up front instead.
     python3 -B land.py <lane> -m "type(scope): subject"
     python3 -B land.py <lane> --check      # report readiness, change nothing
     python3 -B land.py <lane> --reap       # already-merged lane: delete it only
+    python3 -B land.py <lane> --discard    # UNMERGED lane whose tip tag archive/<lane> holds
     python3 -B land.py --repo <bage> <lane> --reap [--base origin/main]
                                            # another repository's lane (`lanes.py --repo`)
 
@@ -38,7 +39,12 @@ detached and by absolute path, so it recreated the deleted lane's folder.
 A LANDING ENDS BY REBUILDING MAIN'S GRAPH (`lanegraph.rebuild`), waited for and bounded; a failed
 rebuild exits 1 after the merge and reap, naming the step.
 
-REAPING a lane, on either path, removes everything the lane minted: its
+DISCARDING a superseded lane is a reap without the merged check, and the tag replaces it: the
+branch goes only when tag `archive/<lane>` points at exactly its tip, so every discarded commit stays
+reachable and the branch comes back with `git branch work/<lane> archive/<lane>`. It refuses
+uncommitted changes, which no tag keeps, and a live owner, as --reap does. Hylla's own lanes only.
+
+REAPING a lane, on every path, removes everything the lane minted: its
 worktree and branch, its six build dirs (`cargo clean`), and its test runtime
 (`lanetest.release`: recorded processes stopped by exact pid + identity, its
 `cas-sim-<job>-*` simulators, its data dir). A graphify rebuild still working in
@@ -63,7 +69,7 @@ import lanegraph  # noqa: E402
 import lanetest  # noqa: E402
 import worktrees  # noqa: E402
 
-REPO = Path("/Users/evanschultz/Developer/hylla/hylla/main")
+REPO = worktrees.main_checkout(Path(__file__).resolve().parents[2])
 LANES = REPO.parent / "lanes"
 SUBJECT_MAX = 72
 TYPES = ("feat", "fix", "refactor", "chore", "docs", "test", "ci", "style", "perf")
@@ -382,8 +388,9 @@ def delete_branch(branch: str, tip: str | None) -> int:
 
 
 def reap(lane: Path, branch: str, prefix: str | None = None, tip: str | None = None) -> int:
-    """`prefix` and `tip` are set for another repository's lane: its build-dir prefix, and the
-    branch tip the merge check passed."""
+    """`prefix` is set for another repository's lane: its build-dir prefix. `tip` is set wherever
+    `branch -d` cannot decide: the branch goes only while it still points at the tip that was
+    checked (another repository's merge, or the archive tag of a discard)."""
     running = settle(lane)
     generated = lane / GENERATED
     if generated.is_dir():
@@ -392,7 +399,7 @@ def reap(lane: Path, branch: str, prefix: str | None = None, tip: str | None = N
 
     if rc := remove_worktree(lane):
         return rc
-    if rc := delete_branch(branch, tip if prefix else None):
+    if rc := delete_branch(branch, tip):
         return rc
 
     # A writer that outlived the settle bound can recreate the folder after the remove.
@@ -418,6 +425,55 @@ def reap(lane: Path, branch: str, prefix: str | None = None, tip: str | None = N
         # Hylla lane's.
         return clean_build_dirs(job, root, prefix)
     return clean_build_dirs(job, root) or release_test_runtime(job, root)
+
+
+ARCHIVE_PREFIX = "archive/"
+
+
+def commit_of(ref: str) -> str | None:
+    """The commit `ref` names, peeled through an annotated tag; None when it names none."""
+    done = run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], REPO)
+    if done.returncode != 0:
+        return None
+    return done.stdout.strip() or None
+
+
+def discard(job: str, lane: Path, branch: str) -> int:
+    """Reap an unmerged lane once its archive tag holds exactly the branch tip.
+
+    The tag is the only ref left holding those commits once the branch goes, so a tag at any other
+    commit would leave some of them to git's gc. The delete is a compare-and-delete at the tip
+    checked here: a commit landing after the check fails it instead of going unarchived.
+    """
+    tag = f"{ARCHIVE_PREFIX}{job}"
+    refusals = []
+    # A checkout must prove itself clean; a folder git already deregistered is left to
+    # `remove_worktree`, which deletes it only when it holds nothing but regenerated output.
+    if os.path.lexists(lane / ".git") and (dirty := changed_paths(lane)):
+        refusals.append("lane holds uncommitted changes, which no tag keeps; commit them and "
+                        "re-tag, or remove them: " + ", ".join(sorted(dirty)))
+    if owned := owner_refusal(lane):
+        refusals.append(owned)
+    tip = commit_of(f"refs/heads/{branch}")
+    archived = commit_of(f"refs/tags/{tag}")
+    if tip is None:
+        refusals.append(f"no branch {branch}: nothing to discard (a lane folder left without its "
+                        "branch is --reap's)")
+    elif archived is None:
+        refusals.append(f"no tag {tag}: tag the tip first (`git tag {tag} {branch}`) so the work "
+                        "stays recoverable")
+    elif archived != tip:
+        refusals.append(f"tag {tag} is at {archived[:12]}, not at {branch}'s tip {tip[:12]}: "
+                        "re-tag the tip, or some of the lane's commits would be unreachable")
+    if refusals:
+        for r in refusals:
+            print(f"REFUSE: {r}", file=sys.stderr)
+        return 1
+    if rc := reap(lane, branch, tip=tip):
+        return rc
+    print(f"discarded {branch} (unmerged, tip {tip[:12]}); tag {tag} keeps it: recover with "
+          f"`git branch {branch} {tag}`")
+    return 0
 
 
 def scratch_root() -> Path | None:
@@ -505,11 +561,16 @@ def main() -> int:
     ap.add_argument("-m", "--message")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--reap", action="store_true", help="delete an already-merged lane")
+    ap.add_argument("--discard", action="store_true",
+                    help=f"delete an UNMERGED lane whose tip tag {ARCHIVE_PREFIX}<lane> holds")
     ap.add_argument("--repo", help="another repository whose lane this is (`lanes.py --repo`); "
                                    "only --reap is offered for it")
     ap.add_argument("--base", help="the branch --reap requires the lane merged into: main here, "
                                    "origin/main for another repository")
     args = ap.parse_args()
+    if args.discard and (args.reap or args.check or args.message):
+        print("REFUSE: --discard takes no --reap, --check or -m: it lands nothing", file=sys.stderr)
+        return 2
 
     global REPO, LANES
     prefix = None
@@ -567,7 +628,11 @@ def _main(args, lane_dir: Path, branch_name: str, base: str = "main",
             for r in refusals:
                 print(f"REFUSE: {r}", file=sys.stderr)
             return 1
-        return reap(lane_dir, branch_name, prefix, tip)
+        # Here `branch -d` re-checks the merge against HEAD; another repository's lags its remote.
+        return reap(lane_dir, branch_name, prefix, tip if prefix else None)
+
+    if args.discard:
+        return discard(args.lane, lane_dir, branch_name)
 
     problems, _ = readiness(args.lane)
     if args.check:

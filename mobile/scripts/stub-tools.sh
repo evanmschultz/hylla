@@ -1,8 +1,8 @@
 #!/bin/sh
 # Stands in for the tools the scripts here call, chosen by the name it is run
-# as. keychainFixture.ts links it into place as `security`, `codesign`, `xcrun`
-# or `tauri`; it is never run under its own name, so it needs no executable bit
-# here.
+# as. keychainFixture.ts links it into place as `security`, `codesign`, `xcrun`,
+# `xcodebuild` or `tauri`; it is never run under its own name, so it needs no
+# executable bit here.
 #
 # One file that tests LINK to, never a script each test writes for itself: macOS
 # charges the first exec of every newly created executable file, and serves
@@ -12,15 +12,28 @@
 # script became 120 ms alone, and 2.1 s became 0.4 s with six copies at once.
 #
 # `security` and `codesign` answer from, and log to, the parent of the bin dir
-# they are linked into. `xcrun` serves the `simctl list` JSON in the file
-# FAKE_DEVICES names and reports an install by name. `tauri` runs inside a
-# fixture repo that a test commits and then compares against, so it takes its
-# orders from the environment and writes its record outside the repo:
-#   SEEN         a dir to record the args, team and debug setting it was handed, and the
-#                signal to leave a simulator app behind as a real build does
+# they are linked into; `codesign -d --entitlements` also prints the file
+# FAKE_ENTITLEMENTS names. `xcrun` serves the `simctl list` JSON in the file
+# FAKE_DEVICES names, reports an install by name, and records an `altool` call
+# in SEEN/altool, exiting with ALTOOL_EXIT. `tauri` runs inside a fixture repo
+# that a test commits and then compares against, so it takes its orders from
+# the environment and writes its record outside the repo:
+#   SEEN         a dir to record the args, team, debug setting and App Store
+#                Connect key variables it was handed, and the signal to leave a
+#                simulator app behind as a real build does
 #   TAURI_STAGES non-empty: also stage everything, as a concurrent actor might
+#   TAURI_IPA_ID non-empty: also export an IPA, as a device build does, whose
+#                app has this bundle id and the bundleVersion its --config set
+#   TAURI_RUNS_XCODEBUILD non-empty: also run `xcodebuild` from PATH twice, once
+#                as tauri's platform download and once as its archive step,
+#                which is the call that reaches the developer portal
+# `xcodebuild` appends each argv it is handed, one line per call, to
+# SEEN/xcodebuild.
 
 case ${0##*/} in
+  xcodebuild)
+    printf '%s\n' "$*" >>"$SEEN/xcodebuild"
+    ;;
   security)
     d=${0%/*}/..
     echo "$*" >>"$d/calls"
@@ -37,6 +50,13 @@ case ${0##*/} in
     ;;
   codesign)
     echo "$*" >>"${0%/*}/../codesign-calls"
+    case " $* " in
+      *" --entitlements "*)
+        if [ -n "${FAKE_ENTITLEMENTS:-}" ]; then
+          cat "$FAKE_ENTITLEMENTS"
+        fi
+        ;;
+    esac
     ;;
   xcrun)
     if [ "${1:-} ${2:-}" = "simctl list" ]; then
@@ -44,6 +64,9 @@ case ${0##*/} in
     elif [ "${1:-} ${2:-}" = "simctl install" ]; then
       echo "fake-xcrun: install reached" >&2
       exit 9
+    elif [ "${1:-}" = altool ]; then
+      printf '%s' "$*" >"$SEEN/altool"
+      exit "${ALTOOL_EXIT:-0}"
     fi
     ;;
   tauri)
@@ -51,7 +74,23 @@ case ${0##*/} in
       printf '%s' "$*" >"$SEEN/args"
       printf '%s' "$APPLE_DEVELOPMENT_TEAM" >"$SEEN/team"
       printf '%s' "${CARGO_PROFILE_RELEASE_DEBUG-unset}" >"$SEEN/release-debug"
+      printf '%s %s %s' "${APPLE_API_KEY-unset}" "${APPLE_API_ISSUER-unset}" "${APPLE_API_KEY_PATH-unset}" >"$SEEN/api-env"
       mkdir -p "src-tauri/gen/apple/build/arm64-sim/Hylla Dev.app"
+    fi
+    if [ -n "${TAURI_RUNS_XCODEBUILD:-}" ]; then
+      xcodebuild -downloadPlatform iOS || exit
+      xcodebuild -allowProvisioningUpdates -scheme hylla-mobile_iOS -sdk iphoneos archive || exit
+    fi
+    if [ -n "${TAURI_IPA_ID:-}" ]; then
+      version=$(printf '%s\n' "$*" | sed -n 's/.*"bundleVersion":"\([^"]*\)".*/\1/p')
+      stage=$(mktemp -d)
+      mkdir -p "$stage/Payload/Hylla.app" src-tauri/gen/apple/build/arm64
+      plutil -create xml1 "$stage/Payload/Hylla.app/Info.plist"
+      plutil -insert CFBundleIdentifier -string "$TAURI_IPA_ID" "$stage/Payload/Hylla.app/Info.plist"
+      plutil -insert CFBundleVersion -string "$version" "$stage/Payload/Hylla.app/Info.plist"
+      ipa=$PWD/src-tauri/gen/apple/build/arm64/Hylla.ipa
+      (cd "$stage" && zip -qr "$ipa" Payload)
+      rm -rf "$stage"
     fi
     # Where tauri writes the id: the tracked project file.
     printf 'DEVELOPMENT_TEAM = %s;\n' "$APPLE_DEVELOPMENT_TEAM" >>src-tauri/gen/apple/hylla-mobile.xcodeproj/project.pbxproj

@@ -139,7 +139,7 @@ export default function ArtifactPane({
           </h2>
           <button
             type="button"
-            className="rounded px-2 py-1 text-xs hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring sm:hidden"
+            className="rounded-sm px-2 py-1 text-xs hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring sm:hidden"
             onClick={() => setMobileOpen(false)}
             data-testid="artifact-pane-mobile-close"
           >

@@ -457,6 +457,24 @@ def _stop(rec, report, dry_run):
         report["killed"].append(label)
 
 
+def stop_role(job, role, root=None):
+    """Stop every process recorded for `job` under `role`, each only while it is still the process
+    recorded (`_stop`). Returns the release-shaped report; nothing recorded is an empty one."""
+    report = {"killed": [], "gone": [], "kept": [], "failed": []}
+    root = reap._root(root)
+    path = testdir(job, root)
+    if not os.path.lexists(path):
+        return report
+    why = refusal(path, job, root)
+    if why:
+        report["failed"].append((path, why))
+        return report
+    for rec in records(path):
+        if rec.get("role") == role:
+            _stop(rec, report, False)
+    return report
+
+
 def _holders(text, path):
     """The pids an `lsof -Fn` listing shows holding an open file or cwd at or inside `path`."""
     real = os.path.realpath(path)
