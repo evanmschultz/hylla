@@ -5,7 +5,7 @@
  * behind it is the desktop. Its frames are pinned to the desktop's codec by
  * `rpc-vectors.json`, which both sides test against, and its answers are held to
  * the real desktop's by `desktopContract.test.ts`, whose gated twin runs the same
- * calls against the real `/rpc` (`app/src-tauri/tests/phone_link_client.rs`).
+ * calls against the real `/rpc` (`app/src-tauri/src/modules/remote/link_contract.rs`).
  */
 
 import { FakeNativeLink } from "./nativeLinkFake.test-support";
@@ -44,6 +44,13 @@ export class FakeDesktop {
   /** The phone's listeners this desktop holds, by the id it handed out. */
   readonly listeners = new Map<number, string>();
   private nextListener = 1;
+  /**
+   * The number the desktop gives this phone's connection, which an attach
+   * answers so the phone can tell its own hold from the other end's.
+   */
+  connection = 1;
+  /** The size of each of the phone's own terminals, as opened or last resized. */
+  private readonly sizes = new Map<number, { cols: number; rows: number }>();
 
   constructor() {
     this.link.onSend = (frame) => {
@@ -112,19 +119,45 @@ export class FakeDesktop {
       // `cmd_push.rs`: the desktop keeps the token and answers nothing more.
       case "phone_push_register":
         return { kind: "OK_JSON", id, value: null };
-      case "remote_pty_attach":
-        // The desktop's size and its declared resend bound, as `attach` in
-        // `src-tauri/src/modules/remote/rpc/pty.rs` answers.
-        return {
-          kind: "OK_JSON",
-          id,
-          value: { cols: 80, rows: 24, typingWaitLimitMs: 10_000 },
-        };
+      case "remote_pty_attach": {
+        if (call.kind !== "CALL") break;
+        const pty = Number(call.args.id);
+        const session = this.sessions.find((s) => s.id === pty);
+        // The session's size, the declared resend bound and the connection's
+        // number, as `attach` in `src-tauri/src/modules/remote/rpc/pty.rs`
+        // answers; a terminal it does not list is refused in its words.
+        return session === undefined
+          ? {
+              kind: "ERR",
+              id,
+              message: `remote_pty_attach: pty ${pty} is not a shared live desktop session`,
+            }
+          : {
+              kind: "OK_JSON",
+              id,
+              value: {
+                cols: session.cols,
+                rows: session.rows,
+                typingWaitLimitMs: 10_000,
+                connection: this.connection,
+              },
+            };
+      }
       case "pty_open":
-        if (this.ownShell === null) break;
+        if (this.ownShell === null || call.kind !== "CALL") break;
+        this.sizes.set(this.ownShell, {
+          cols: Number(call.args.cols),
+          rows: Number(call.args.rows),
+        });
         return { kind: "OK_JSON", id, value: this.ownShell };
-      // A close of a terminal already gone answers Ok, as `remote_close` does.
       case "pty_resize":
+        if (this.ownShell === null || call.kind !== "CALL") break;
+        this.sizes.set(Number(call.args.id), {
+          cols: Number(call.args.cols),
+          rows: Number(call.args.rows),
+        });
+        return { kind: "OK_JSON", id, value: null };
+      // A close of a terminal already gone answers Ok, as `remote_close` does.
       case "pty_close":
         if (this.ownShell === null) break;
         return { kind: "OK_JSON", id, value: null };
@@ -154,8 +187,7 @@ export class FakeDesktop {
               kind: "OK_JSON",
               id,
               value: {
-                cols: 80,
-                rows: 24,
+                ...(this.sizes.get(pty) ?? { cols: 80, rows: 24 }),
                 replayed: "full",
                 replayBytes: 0,
                 exited: null,

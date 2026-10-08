@@ -59,10 +59,6 @@ time = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-# Dev-only gate on the in-process embedder the test runtime mints. `testing` is
-# cfg(test), so only the lib-test target compiles it and no crate-level feature
-# is needed — a shipped binary never sees this edge.
-hylla-llm = { path = "../hylla-llm", features = ["test-doubles"] }
 # `apns`: the loopback server standing in for Apple's push service.
 hylla-test-support = { path = "../hylla-test-support", features = ["apns"] }
 # the real adapter every tool suite runs against; no production edge needs it.

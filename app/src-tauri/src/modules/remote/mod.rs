@@ -6,6 +6,8 @@
 mod auth;
 mod awake;
 mod link;
+#[cfg(all(test, unix))]
+mod link_contract;
 mod link_store;
 mod pairing;
 mod presence;

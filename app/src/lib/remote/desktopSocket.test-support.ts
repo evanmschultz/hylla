@@ -3,7 +3,7 @@
  * frame the phone sends arrives decoded in `sent`, and the desktop's replies
  * and closes go back through the socket's own events. The socket is the
  * boundary; the client, its framing and everything above it are the real code.
- * The same client against the real desktop is `app/src-tauri/tests/phone_link_client.rs`.
+ * The same client against the real desktop is `app/src-tauri/src/modules/remote/link_contract.rs`.
  */
 
 import type { SocketEventMap, WebSocketLike } from "./connection";

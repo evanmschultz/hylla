@@ -2,7 +2,7 @@
 
 /**
  * The phone's link client against the REAL desktop `/rpc`. Run only by
- * `app/src-tauri/tests/phone_link_client.rs`, which starts the desktop, pairs a
+ * `app/src-tauri/src/modules/remote/link_contract.rs`, which starts the desktop, pairs a
  * phone and names the bridge to it in `HYLLA_DESKTOP_RPC_BRIDGE`.
  */
 
@@ -25,7 +25,7 @@ describe("the real desktop against the desktop's contract", () => {
   it("answers the phone's link client as the contract says", async () => {
     if (bridge === undefined) {
       throw new Error(
-        "HYLLA_DESKTOP_RPC_BRIDGE is unset: this spec is run by app/src-tauri/tests/phone_link_client.rs",
+        "HYLLA_DESKTOP_RPC_BRIDGE is unset: this spec is run by app/src-tauri/src/modules/remote/link_contract.rs",
       );
     }
     const link = new BridgedNativeLink(bridge);

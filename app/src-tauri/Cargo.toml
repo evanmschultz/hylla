@@ -111,9 +111,9 @@ rqrr = { version = "=0.11.0", default-features = false }
 hylla-test-support = { path = "../../crates/hylla-test-support", features = ["apns"] }
 # The app-serve proof mints the capability a developer presents, as `hylla capability mint` does.
 hylla-runtime = { path = "../../crates/hylla-runtime" }
-# DEV-only: pulls fe-api's `test-doubles` re-export so the test helper can
-# attach a real in-process embedding runtime. Not in the shipped dep graph.
-hylla-fe-api = { path = "../../crates/hylla-fe-api", features = ["test-doubles"] }
+# The test state embeds through Hylla's own embedding client, aimed at a loopback model, so no
+# test stands in for the client the app holds.
+hylla-llm = { path = "../../crates/hylla-llm" }
 # The real-app board proof seeds a card in the app's own work.db before launch.
 hylla-work = { path = "../../crates/hylla-work" }
 proptest = "=1.11.0"

@@ -16,13 +16,15 @@ afterEach(() => {
 
 /**
  * The same run and the same answers the gated tier holds the real desktop to
- * (`app/src-tauri/tests/phone_link_client.rs`), so a fake that drifts from the
+ * (`app/src-tauri/src/modules/remote/link_contract.rs`), so a fake that drifts from the
  * desktop fails here rather than passing every spec built on it.
  */
 describe("FakeDesktop against the desktop's contract", () => {
   it("answers the phone's link client as the real desktop does", async () => {
     const desktop = new FakeDesktop();
-    // A desktop that hands the phone shells, none of them GONE_PTY.
+    // A desktop with one terminal of its own to attach, that hands the phone
+    // shells, none of them GONE_PTY.
+    desktop.sessions = [{ id: 9301, cols: 80, rows: 24, shell_pid: 4321 }];
     desktop.ownShell = 1;
     desktop.goneShells.add(GONE_PTY);
     mockIPC((cmd, args) => desktop.link.handle(cmd, args));
