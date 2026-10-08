@@ -87,8 +87,9 @@ describe("the language server's offer", () => {
     serverFound(true);
     usePreferencesStore.setState({ lspActivation: { typescript: "enabled" } });
     const why =
-      "The TypeScript language server did not start in /w: cwd is outside the authorized workspace: /w";
-    useLspRuntimeStore.getState().setUnserved("/w/a.ts", why);
+      "Hylla can't start the TypeScript language server for this file because its project folder isn't open: /w. Open a terminal in that folder, then press Restart.";
+    const details = "cwd is outside the authorized workspace: /w";
+    useLspRuntimeStore.getState().setUnserved("/w/a.ts", why, details);
     render(<LspStatusPill filePath="/w/a.ts" />);
     fireEvent.click(
       await screen.findByRole("button", { name: /typescript lsp/i }),
@@ -98,6 +99,27 @@ describe("the language server's offer", () => {
       /^No TypeScript language server for this file/,
     );
     expect(screen.getByRole("button", { name: /restart/i })).toBeTruthy();
+    // The desktop's own words wait, folded, under Details.
+    const fold = screen.getByText("Details").closest("details");
+    expect({
+      open: fold?.open,
+      raw: fold?.textContent?.includes(details),
+    }).toEqual({ open: false, raw: true });
+  });
+
+  it("shows no Details fold when there is nothing more to say", async () => {
+    vi.stubEnv("MODE", "development");
+    serverFound(true);
+    usePreferencesStore.setState({ lspActivation: { typescript: "enabled" } });
+    useLspRuntimeStore
+      .getState()
+      .setUnserved("/w/a.ts", "Hylla found no tsc on your PATH.");
+    render(<LspStatusPill filePath="/w/a.ts" />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /typescript lsp/i }),
+    );
+    await screen.findByText("Hylla found no tsc on your PATH.");
+    expect(screen.queryByText("Details")).toBeNull();
   });
 
   it("keeps the desktop's size where a pointer uses it", async () => {

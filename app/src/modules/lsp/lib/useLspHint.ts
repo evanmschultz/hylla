@@ -12,7 +12,7 @@ export type LspHint =
   | { kind: "active"; preset: LspPreset; status: LspSessionStatus }
   | { kind: "error"; preset: LspPreset; reason: string }
   /** Turned on, yet this file has no server; `reason` says why. */
-  | { kind: "unserved"; preset: LspPreset; reason: string };
+  | { kind: "unserved"; preset: LspPreset; reason: string; details?: string };
 
 export function useLspHint(filePath: string | null): LspHint | null {
   const [langId, setLangId] = useState<string | null>(null);
@@ -64,7 +64,14 @@ export function useLspHint(filePath: string | null): LspHint | null {
   if (activation === "enabled") {
     if (session) return { kind: "active", preset, status: session.status };
     if (failure) return { kind: "error", preset, reason: failure };
-    if (unserved) return { kind: "unserved", preset, reason: unserved };
+    if (unserved) {
+      return {
+        kind: "unserved",
+        preset,
+        reason: unserved.why,
+        details: unserved.details,
+      };
+    }
     return null;
   }
   if (detected === undefined) return null;

@@ -169,19 +169,31 @@ describe("language servers across a reload", () => {
     desktop({ refuse: () => refuse });
     const mod = await page();
     const { useLspRuntimeStore } = await import("./runtimeStore");
+    const { toast } = await import("sonner");
+    const toasted = vi.spyOn(toast, "error");
     const why = () => useLspRuntimeStore.getState().unserved["/proj/a.ts"];
     vi.spyOn(console, "warn").mockImplementation(() => {});
 
-    const said: (string | undefined)[] = [];
+    const said: unknown[] = [];
     for (let i = 0; i < 4; i++) {
       expect(await mod.acquireDocExtension("/proj/a.ts", "ts")).toBeNull();
       said.push(why());
     }
+    // The person is told the one step that works; the desktop's own words
+    // stay behind Details.
     expect(said).toEqual(
-      Array(4).fill(
-        `The TypeScript language server did not start in /proj: ${REFUSAL}. Restart tries again.`,
-      ),
+      Array(4).fill({
+        why: "Hylla can't start the TypeScript language server for this file because its project folder isn't open: /proj. Open a terminal in that folder, then press Restart.",
+        details: REFUSAL,
+      }),
     );
+    expect(toasted.mock.calls[0]).toEqual([
+      "Can't start the TypeScript language server",
+      {
+        description:
+          "Its project folder isn't open: /proj. Open a terminal in that folder, then press Restart.",
+      },
+    ]);
     // A refusal is not retried by itself, so it never spins.
     expect(useLspRuntimeStore.getState().generations.typescript ?? 0).toBe(0);
 
@@ -223,6 +235,12 @@ describe("language servers across a reload", () => {
         "ts",
         "Hylla could not look for this file's project folder: permission denied",
       ],
+      [
+        "the server failed to start",
+        { refuse: () => "spawn failed: boom" },
+        "ts",
+        "Hylla could not start the TypeScript language server in /proj. Press Restart to try again.",
+      ],
     ];
     const got: string[] = [];
     for (const [, desk, lang] of cases) {
@@ -230,7 +248,7 @@ describe("language servers across a reload", () => {
       const mod = await page();
       const { useLspRuntimeStore } = await import("./runtimeStore");
       expect(await mod.acquireDocExtension("/proj/x.ts", lang)).toBeNull();
-      got.push(useLspRuntimeStore.getState().unserved["/proj/x.ts"] ?? "");
+      got.push(useLspRuntimeStore.getState().unserved["/proj/x.ts"]?.why ?? "");
     }
     expect(got).toEqual(cases.map((c) => c[3]));
   });

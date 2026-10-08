@@ -92,6 +92,7 @@ export function LspStatusPill({ filePath }: Props) {
         key={`unserved-${hint.preset.id}`}
         preset={hint.preset}
         reason={hint.reason}
+        details={hint.details}
         heading={`No ${hint.preset.name} language server for this file`}
       />
     );
@@ -109,10 +110,12 @@ export function LspStatusPill({ filePath }: Props) {
 function ErrorPill({
   preset,
   reason,
+  details,
   heading,
 }: {
   preset: LspPreset;
   reason: string;
+  details?: string;
   heading: string;
 }) {
   return (
@@ -130,6 +133,16 @@ function ErrorPill({
       >
         <div className="mb-1 font-medium text-foreground">{heading}</div>
         <p className="mb-2 text-muted-foreground">{reason}</p>
+        {details ? (
+          <details className="mb-2 text-muted-foreground">
+            <summary className="cursor-pointer rounded-sm hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+              Details
+            </summary>
+            <p className="mt-1 font-mono text-[0.6875rem] break-words select-text">
+              {details}
+            </p>
+          </details>
+        ) : null}
         <div className="flex items-center gap-1.5">
           <button
             type="button"

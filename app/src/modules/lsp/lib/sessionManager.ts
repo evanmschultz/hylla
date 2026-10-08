@@ -8,7 +8,7 @@ import type { HyllaLspClient } from "./client";
 import { detectBinary } from "./detect";
 import { getLspNavigator } from "./navigator";
 import { type LspPreset, serverForLanguage } from "./presets";
-import { useLspRuntimeStore } from "./runtimeStore";
+import { type Unserved, useLspRuntimeStore } from "./runtimeStore";
 import type { TauriLspTransport } from "./transport";
 import { fileUriToPath, pathToFileUri } from "./uri";
 
@@ -41,7 +41,7 @@ export type LspDocHandle = {
 
 const sessions = new Map<string, Managed>();
 /** Sessions starting, each settling to the session or why it did not start. */
-const creating = new Map<string, Promise<Managed | string>>();
+const creating = new Map<string, Promise<Managed | Unserved>>();
 const crashTimes = new Map<string, number[]>();
 
 /**
@@ -137,10 +137,49 @@ function recordCrash(key: string): void {
  * console, and to the status bar's pill, which shows it while the file is
  * open with its server turned on.
  */
-function unserved(path: string, why: string): null {
-  console.warn(`[lsp] no language server for ${path}: ${why}`);
-  useLspRuntimeStore.getState().setUnserved(path, why);
+function unserved(path: string, why: string, details?: string): null {
+  console.warn(
+    `[lsp] no language server for ${path}: ${why}${details ? ` (${details})` : ""}`,
+  );
+  useLspRuntimeStore.getState().setUnserved(path, why, details);
   return null;
+}
+
+/**
+ * The desktop's refusal of a folder Hylla has not been given yet. Its only
+ * form is these words, so they are matched here and nowhere else.
+ */
+const FOLDER_NOT_OPEN = "cwd is outside the authorized workspace";
+
+/**
+ * Why a server did not start, in words a person can act on. A folder that is
+ * not open yet cannot be fixed by Restart alone, so it names the step that
+ * works first.
+ */
+function startFailure(
+  preset: LspPreset,
+  root: string,
+  raw: string,
+): { title: string; description: string; unserved: Unserved } {
+  if (raw.startsWith(FOLDER_NOT_OPEN)) {
+    const step = `Open a terminal in that folder, then press Restart.`;
+    return {
+      title: `Can't start the ${preset.name} language server`,
+      description: `Its project folder isn't open: ${root}. ${step}`,
+      unserved: {
+        why: `Hylla can't start the ${preset.name} language server for this file because its project folder isn't open: ${root}. ${step}`,
+        details: raw,
+      },
+    };
+  }
+  return {
+    title: `${preset.name} language server failed to start`,
+    description: raw,
+    unserved: {
+      why: `Hylla could not start the ${preset.name} language server in ${root}. Press Restart to try again.`,
+      details: raw,
+    },
+  };
 }
 
 /**
@@ -230,7 +269,7 @@ export async function acquireDocExtension(
 
   const managed =
     sessions.get(key) ?? (await getOrCreateSession(key, preset, root));
-  if (typeof managed === "string") return unserved(path, managed);
+  if ("why" in managed) return unserved(path, managed.why, managed.details);
 
   const uri = pathToFileUri(path);
   const languageId = preset.languages[langId] ?? langId;
@@ -277,7 +316,7 @@ function getOrCreateSession(
   key: string,
   preset: LspPreset,
   root: string,
-): Promise<Managed | string> {
+): Promise<Managed | Unserved> {
   let inflight = creating.get(key);
   if (!inflight) {
     inflight = createSession(key, preset, root).finally(() =>
@@ -292,7 +331,7 @@ async function createSession(
   key: string,
   preset: LspPreset,
   root: string,
-): Promise<Managed | string> {
+): Promise<Managed | Unserved> {
   const existing = sessions.get(key);
   if (existing) return existing;
 
@@ -324,10 +363,9 @@ async function createSession(
     // refused never ran, so the crash budget would lock the folder out and a
     // retry would meet the same refusal. Restart asks again.
     store.removeSessionQuiet(key);
-    toast.error(`${preset.name} language server failed to start`, {
-      description: String(e),
-    });
-    return `The ${preset.name} language server did not start in ${root}: ${String(e)}. Restart tries again.`;
+    const failure = startFailure(preset, root, String(e));
+    toast.error(failure.title, { description: failure.description });
+    return failure.unserved;
   }
   const serverId = transport.id;
   if (serverId !== null) started(serverId);
@@ -363,7 +401,10 @@ async function createSession(
     handleServerExit(key);
     const said =
       transport.exitInfo.reason ?? transport.exitInfo.stderrTail.slice(-300);
-    return `The ${preset.name} language server stopped as it started${said ? `: ${said}` : "."}`;
+    return {
+      why: `The ${preset.name} language server stopped as it started. Press Restart to try again.`,
+      ...(said ? { details: said } : {}),
+    };
   }
 
   void client.initializePromise.then(() => {
