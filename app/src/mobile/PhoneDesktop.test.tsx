@@ -229,6 +229,62 @@ describe("Apple push registration", () => {
     );
   });
 
+  it("a registration that fails says so in plain words, keeps the link up, and can be dismissed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    pushToken = () =>
+      Promise.reject({
+        kind: "refused",
+        message: "the app's delegate could not be reached",
+      });
+    boot();
+    await live();
+
+    const band = await screen.findByRole("alert");
+    expect(band.getAttribute("data-tone")).toBe("error");
+    expect(band.textContent).toContain("Notifications are off");
+    expect(band.textContent).toContain(
+      "Why: the app's delegate could not be reached",
+    );
+    expect(dot()).toContain("Connected");
+    expect(desktop.asked).not.toContain("phone_push_register");
+
+    fireEvent.click(within(band).getByRole("button", { name: /dismiss/i }));
+    expect(screen.queryByRole("alert")).toBe(null);
+  });
+
+  it("a registration that works on the next link takes the notice down", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    pushToken = () => Promise.reject({ kind: "refused", message: "not yet" });
+    boot();
+    await live();
+    await screen.findByRole("alert");
+
+    pushToken = async () => ({
+      token: "aa",
+      environment: "sandbox",
+      topic: "io.hylla.mobile.dev",
+    });
+    act(() =>
+      desktop.link.end({ kind: "error", message: "desktop went away" }),
+    );
+    await waitFor(() => expect(desktop.dials).toBe(2));
+    await live();
+    await waitFor(() => expect(screen.queryByRole("alert")).toBe(null));
+  });
+
+  it("the person's own no is a quiet hint where to turn alerts on, never an error", async () => {
+    pushToken = () => Promise.reject({ kind: "denied", message: "no" });
+    boot();
+    await live();
+
+    const hint = await screen.findByRole("status", { name: "Notifications" });
+    expect(hint.textContent).toContain("Notifications are off");
+    expect(hint.textContent).toContain("Settings > Notifications > Hylla");
+    expect(hint.getAttribute("data-tone")).not.toBe("error");
+    expect(screen.queryByRole("alert")).toBe(null);
+    expect(touchSized(within(hint).getByRole("button"))).toBe(true);
+  });
+
   it("a shell with no push side sends the desktop nothing and leaves the link up", async () => {
     boot();
     await live();

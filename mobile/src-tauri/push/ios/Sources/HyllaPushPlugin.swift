@@ -66,6 +66,10 @@ class HyllaPushPlugin: Plugin, UNUserNotificationCenterDelegate {
   /// The app delegate methods reach the plugin through this; an app has one.
   static weak var current: HyllaPushPlugin?
 
+  /// These two are read and written on the main queue only, where the app delegate lives.
+  private var hooked = false
+  private var launchObserver: NSObjectProtocol?
+
   /// Every field below is read and written on this queue only.
   private let state = DispatchQueue(label: "hylla-push")
   private var tapHandler: Channel?
@@ -73,22 +77,43 @@ class HyllaPushPlugin: Plugin, UNUserNotificationCenterDelegate {
   private var unsentTaps: [String] = []
   /// Registrations waiting for Apple's answer, each with the host its token will belong to.
   private var waiting: [(Invoke, String)] = []
-  private var hooked = false
 
   override init() {
     super.init()
     HyllaPushPlugin.current = self
-    // Before launch finishes, so the tap that launched the app still reaches this delegate.
-    let install = {
+    // Tauri builds this plugin before UIKit has started the app, so the app delegate the token
+    // answers go to does not exist yet. The notification centre's delegate is set now, so the tap
+    // that launched the app still reaches it; the app delegate is hooked once launch finishes,
+    // and again on demand if a registration comes first.
+    let early = {
       UNUserNotificationCenter.current().delegate = self
-      let hooked = AppDelegateHook.install()
-      self.state.sync { self.hooked = hooked }
+      if !self.hookIfPossible() {
+        self.launchObserver = NotificationCenter.default.addObserver(
+          forName: UIApplication.didFinishLaunchingNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+          guard let self = self else { return }
+          if let observer = self.launchObserver {
+            NotificationCenter.default.removeObserver(observer)
+            self.launchObserver = nil
+          }
+          _ = self.hookIfPossible()
+        }
+      }
     }
     if Thread.isMainThread {
-      install()
+      early()
     } else {
-      DispatchQueue.main.async(execute: install)
+      DispatchQueue.main.async(execute: early)
     }
+  }
+
+  /// Hooks the app delegate if it exists and is not hooked yet. Main queue only.
+  private func hookIfPossible() -> Bool {
+    if !hooked {
+      hooked = AppDelegateHook.install()
+      Logger.info("hylla-push: app delegate hooked: \(hooked)")
+    }
+    return hooked
   }
 
   @objc func setTapHandler(_ invoke: Invoke) {
@@ -112,12 +137,19 @@ class HyllaPushPlugin: Plugin, UNUserNotificationCenterDelegate {
   }
 
   @objc func registerDevice(_ invoke: Invoke) {
-    guard state.sync(execute: { hooked }) else {
-      invoke.reject(
-        "the app's delegate could not be reached, so Apple's answer would never arrive",
-        code: "unhooked")
-      return
+    // Invokes arrive on Tauri's IPC queue; the delegate is only touched on the main one.
+    DispatchQueue.main.async {
+      guard self.hookIfPossible() else {
+        invoke.reject(
+          "the app's delegate could not be reached, so Apple's answer would never arrive",
+          code: "unhooked")
+        return
+      }
+      self.register(invoke)
     }
+  }
+
+  private func register(_ invoke: Invoke) {
     let environment: String
     do {
       environment = try pushEnvironment()
@@ -139,11 +171,16 @@ class HyllaPushPlugin: Plugin, UNUserNotificationCenterDelegate {
         return
       }
       self.state.sync { self.waiting.append((invoke, environment)) }
-      DispatchQueue.main.async { UIApplication.shared.registerForRemoteNotifications() }
+      DispatchQueue.main.async {
+        Logger.info("hylla-push: asking Apple for a device token")
+        UIApplication.shared.registerForRemoteNotifications()
+      }
     }
   }
 
   func registered(_ token: Data) {
+    // The token itself is never logged: it is what a push to this phone is addressed to.
+    Logger.info("hylla-push: Apple gave a device token")
     let hex = token.map { String(format: "%02x", $0) }.joined()
     for (invoke, environment) in takeWaiting() {
       invoke.resolve(["token": hex, "environment": environment])
@@ -151,6 +188,7 @@ class HyllaPushPlugin: Plugin, UNUserNotificationCenterDelegate {
   }
 
   func failed(_ error: Error) {
+    Logger.error("hylla-push: Apple refused a device token: \(error.localizedDescription)")
     for (invoke, _) in takeWaiting() {
       invoke.reject(
         "Apple did not register this phone for push: \(error.localizedDescription)",
