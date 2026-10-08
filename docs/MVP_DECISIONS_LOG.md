@@ -18299,3 +18299,17 @@ test that hid a real defect is replaced without the defect being fixed.
 
 Broken if: an artifact is refused for package-only imports; an unresolved import is dropped
 without a per-file report.
+
+## DL-568 · BOARD COLUMNS ARE THE USER'S; "DRAFTS" SHIPS AS A DEFAULT; TOOLS AND ERRORS USE WHAT THE USER SET (dev-ruled 2026-10-07, card ad1156cc; applies DL-312 and HARDCODES-NOTHING)
+
+1. A "Drafts" column ships among the default columns: the person's scratch pad for ideas and
+   message starts. Nothing in it reaches anyone until the person sends a card (recipients,
+   DL-554, or a move).
+2. Users may have any columns they like: add, rename, reorder, hide, remove (DL-531).
+3. Every surface follows the user's set, never a compiled list: the MCP tools (through lagom)
+   tell agents the user's columns and which ones need the person; validation checks against the
+   user's set; an error names the column the user set and lists the valid ones as the user named
+   them.
+
+Broken if: a column name is compiled into a check or a tool description; an error names a
+column the user does not have; an agent's tool list omits a column the user added.
