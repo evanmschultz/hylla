@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  DesktopIpc,
+  installTerminalHost,
+  slotAdapter,
+  slotParams,
+} from "../terminalBoundary.test-support";
 
 // The pool reads the platform once, at import.
 vi.hoisted(() => {
@@ -12,118 +17,40 @@ vi.hoisted(() => {
   });
 });
 
-// xterm draws into a canvas jsdom has none of; the fake keeps what was pasted.
-vi.mock("@xterm/xterm", () => ({
-  Terminal: class {
-    options: Record<string, unknown>;
-    cols = 80;
-    rows = 24;
-    buffer = { active: { type: "normal", length: 0 } };
-    pasted: string[] = [];
-    dataListener: ((d: string) => void) | null = null;
-    _core = {
-      _charSizeService: {
-        _measureStrategy: { measure: () => ({ width: 7, height: 16 }) },
-        measure() {},
-      },
-    };
-    constructor(options: Record<string, unknown>) {
-      this.options = { ...options };
-    }
-    open() {}
-    loadAddon() {}
-    attachCustomKeyEventHandler() {}
-    onData(cb: (d: string) => void) {
-      this.dataListener = cb;
-      return { dispose() {} };
-    }
-    clear() {}
-    reset() {}
-    resize() {}
-    write() {}
-    focus() {}
-    refresh() {}
-    paste(text: string) {
-      if (this.options.disableStdin) return;
-      this.pasted.push(text);
-      this.dataListener?.(text);
-    }
-    hasSelection() {
-      return false;
-    }
-  },
-}));
-vi.mock("@xterm/addon-fit", () => ({
-  FitAddon: class {
-    fit() {}
-  },
-}));
-vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
-vi.mock("@xterm/addon-serialize", () => ({ SerializeAddon: class {} }));
-vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
-vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class {} }));
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: async () => {} }));
+vi.mock("@xterm/addon-webgl", () => import("../terminalBoundary.test-support"));
 
-type DropPayload = {
-  type: "enter" | "over" | "drop" | "leave";
-  paths?: string[];
-  position?: { x: number; y: number };
-};
-
-// Tauri's drag-drop listener, across IPC: the boundary this test stands in for.
-const drag = vi.hoisted(() => ({
-  handler: null as ((e: { payload: DropPayload }) => void) | null,
-}));
-vi.mock("@tauri-apps/api/webview", () => ({
-  getCurrentWebview: () => ({
-    onDragDropEvent(cb: (e: { payload: DropPayload }) => void) {
-      drag.handler = cb;
-      return Promise.resolve(() => {});
-    },
-  }),
-}));
 // The app's side across IPC: it kept nothing of these drops, so Tauri's paths
-// are typed; the session's event subscriptions are module wiring.
-function answerIpc() {
-  mockIPC((cmd) => {
-    if (cmd.startsWith("plugin:event|")) return null;
-    if (cmd === "file_drop_kept") return null;
-    throw new Error(`unexpected ${cmd}`);
-  });
-}
-// Before the imports below: the session module subscribes as it loads.
-answerIpc();
+// are typed.
+const answer = (cmd: string) => {
+  if (cmd === "file_drop_kept") return null;
+  throw new Error(`unexpected ${cmd}`);
+};
+const ipc = new DesktopIpc().install();
+ipc.reset(answer);
 
+installTerminalHost();
 const { acquireSlot, configureRendererPool } = await import("./rendererPool");
 const { useTerminalFileDrop } = await import("./useTerminalFileDrop");
 
+/** Each leaf's typing since the last ask. */
+const typed = new Map<number, string[]>();
+
 beforeAll(() => {
-  globalThis.ResizeObserver = class {
-    observe() {}
-    disconnect() {}
-    unobserve() {}
-  };
-  configureRendererPool({
-    resolveLeaf: () => ({
-      writeToPty() {},
-      inputRefusal: () => null,
-      resizePty() {},
-      kickPty() {},
+  configureRendererPool(
+    slotAdapter({
+      resolveLeaf: (leafId) => ({
+        writeToPty: (d: string) => typed.get(leafId)?.push(d),
+        inputRefusal: () => null,
+        resizePty() {},
+        kickPty() {},
+      }),
     }),
-    evictLeaf() {},
-    isLeafFocused: () => false,
-    isLeafBlocks: () => false,
-    isLeafVisible: () => true,
-    isLeafBusy: () => false,
-    storeSnapshot() {},
-  });
+  );
 });
 
 afterEach(() => {
   cleanup();
-  clearMocks();
-  answerIpc();
-  drag.handler = null;
+  ipc.reset(answer);
   document.body.innerHTML = "";
   document.documentElement.style.removeProperty("--app-zoom");
   vi.unstubAllGlobals();
@@ -131,34 +58,16 @@ afterEach(() => {
 
 let nextLeaf = 100;
 function bind(leafId: number) {
-  const slot = acquireSlot({
-    leafId,
-    container: document.createElement("div"),
-    snapshot: null,
-    altScreen: false,
-    drainRing: () => {},
-    shellExited: false,
-    searchQuery: null,
-    cols: 80,
-    rows: 24,
-    ownsSize: true,
-    registerOsc: () => [],
-    onSearchReady: () => {},
-  });
-  // The pool holds five slots and hands an earlier test's terminal back.
-  const term = slot.term as unknown as { pasted: string[] };
-  term.pasted = [];
-  return term;
+  typed.set(leafId, []);
+  acquireSlot(slotParams(leafId));
 }
 
 /** Two terminals side by side, split at CSS x=`split`. */
 function twoPanes(split: number) {
   const left = nextLeaf++;
   const right = nextLeaf++;
-  const terms = new Map([
-    [left, bind(left)],
-    [right, bind(right)],
-  ]);
+  bind(left);
+  bind(right);
   document.body.innerHTML = `<div data-pane-leaf="${left}" id="left"></div><div data-pane-leaf="${right}" id="right"></div>`;
   const leftEl = document.getElementById("left") as HTMLElement;
   const rightEl = document.getElementById("right") as HTMLElement;
@@ -169,9 +78,9 @@ function twoPanes(split: number) {
   };
   /** The leaves whose terminal was typed into since the last ask. */
   const typedInto = () =>
-    [...terms].flatMap(([leaf, term]) => {
-      const got = term.pasted.length ? [leaf] : [];
-      term.pasted = [];
+    [left, right].flatMap((leaf) => {
+      const got = typed.get(leaf)?.length ? [leaf] : [];
+      typed.set(leaf, []);
       return got;
     });
   return { left, right, hits, typedInto };
@@ -180,13 +89,12 @@ function twoPanes(split: number) {
 async function listening() {
   renderHook(() => useTerminalFileDrop());
   await new Promise((r) => setTimeout(r, 0));
-  expect(drag.handler).not.toBeNull();
+  expect(ipc.listening("tauri://drag-drop")).toBe(1);
 }
 
+/** The desktop's drop at window point (x, y), as wry reports it. */
 async function dropAt(x: number, y: number) {
-  drag.handler?.({
-    payload: { type: "drop", paths: ["/tmp/a.txt"], position: { x, y } },
-  });
+  ipc.emit("tauri://drag-drop", { paths: ["/tmp/a.txt"], position: { x, y } });
   await new Promise((r) => setTimeout(r, 0));
 }
 

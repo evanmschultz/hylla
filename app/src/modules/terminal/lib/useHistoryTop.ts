@@ -1,7 +1,7 @@
 import type { Terminal } from "@xterm/xterm";
 import { type RefObject, useEffect, useState } from "react";
 import { atHistoryTop } from "./historyTop";
-import { getLiveSlotForLeaf } from "./rendererPool";
+import { getLiveSlotForLeaf, onLeafSlot } from "./rendererPool";
 import { leafReplayCut, subscribeReplayCut } from "./useTerminalSession";
 
 /** Where a phone pane's reader is in the terminal's history. */
@@ -60,10 +60,13 @@ export function useHistoryView(
       if (frame === 0) frame = requestAnimationFrame(check);
     };
     const opts = { passive: true } as const;
-    // The slot can be bound after this runs; a finger moving is looked at too.
+    // A finger moving is looked at too: the gesture may outrun the scroll.
     el?.addEventListener("touchmove", schedule, opts);
     el?.addEventListener("touchend", schedule, opts);
     const uncut = subscribeReplayCut(leafId, schedule);
+    // The slot is bound after this runs, and may come back as another
+    // terminal: a history moved by wheel or keys is only heard once bound.
+    const unslot = onLeafSlot(leafId, schedule);
     check();
     return () => {
       if (frame !== 0) cancelAnimationFrame(frame);
@@ -71,6 +74,7 @@ export function useHistoryView(
       el?.removeEventListener("touchmove", schedule);
       el?.removeEventListener("touchend", schedule);
       uncut();
+      unslot();
     };
   }, [leafId, active, surface]);
   return view;

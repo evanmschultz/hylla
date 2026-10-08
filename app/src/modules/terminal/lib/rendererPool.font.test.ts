@@ -1,73 +1,16 @@
 // @vitest-environment jsdom
 
+import { FitAddon } from "@xterm/addon-fit";
+import type { Terminal } from "@xterm/xterm";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  DesktopIpc,
+  installTerminalHost,
+  slotAdapter,
+  slotParams,
+} from "../terminalBoundary.test-support";
 
-/** Every fit any terminal made, by the slot's terminal. */
-const fits: unknown[] = [];
-
-// xterm and its addons are the boundary: the pool's own code and the real
-// settings store run as shipped.
-vi.mock("@xterm/xterm", () => ({
-  Terminal: class {
-    options: Record<string, unknown>;
-    cols = 80;
-    rows = 24;
-    element = null;
-    buffer = { active: { type: "normal", length: 0 } };
-    _core = {
-      _charSizeService: {
-        _measureStrategy: { measure: () => ({ width: 7, height: 16 }) },
-        measure() {},
-      },
-    };
-    constructor(options: Record<string, unknown>) {
-      this.options = { ...options };
-    }
-    open() {}
-    loadAddon(addon: { activate?: (t: unknown) => void }) {
-      addon.activate?.(this);
-    }
-    attachCustomKeyEventHandler() {}
-    onData() {
-      return { dispose() {} };
-    }
-    clear() {}
-    reset() {}
-    resize() {}
-    write() {}
-    focus() {}
-    refresh() {}
-    hasSelection() {
-      return false;
-    }
-  },
-}));
-vi.mock("@xterm/addon-fit", () => ({
-  FitAddon: class {
-    term: unknown = null;
-    activate(t: unknown) {
-      this.term = t;
-    }
-    fit() {
-      fits.push(this.term);
-    }
-  },
-}));
-vi.mock("@xterm/addon-search", () => ({
-  SearchAddon: class {
-    findNext() {}
-  },
-}));
-vi.mock("@xterm/addon-serialize", () => ({
-  SerializeAddon: class {
-    serialize() {
-      return "";
-    }
-  },
-}));
-vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
-vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class {} }));
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: async () => {} }));
+vi.mock("@xterm/addon-webgl", () => import("../terminalBoundary.test-support"));
 
 /** The one installed family the host knows, by weight; every other is absent. */
 const INSTALLED = "IosevkaTerm Nerd Font Mono";
@@ -75,27 +18,27 @@ const FACE_BYTES: Record<number, ArrayBuffer> = {
   400: new ArrayBuffer(4),
   700: new ArrayBuffer(8),
 };
-const asked: { family: string; weight: number }[] = [];
 // The desktop host is the boundary: its lookup has its own tests against Core
 // Text and real font files (src-tauri/src/modules/fonts.rs).
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: async (
-    cmd: string,
-    args: { family: string; weight: number; name: string },
-  ) => {
-    if (cmd === "installed_font_family") {
-      if (args.name === INSTALLED) {
-        return { family: INSTALLED, system: false, bold: true };
-      }
-      throw { kind: "not_installed", family: args.name };
+const ipc = new DesktopIpc().install();
+ipc.answer = (cmd, raw) => {
+  const args = raw as { family: string; weight: number; name: string };
+  if (cmd === "installed_font_family") {
+    if (args.name === INSTALLED) {
+      return { family: INSTALLED, system: false, bold: true };
     }
-    if (cmd !== "installed_font_face") throw new Error(`unexpected ${cmd}`);
-    asked.push({ family: args.family, weight: args.weight });
-    const bytes = FACE_BYTES[args.weight];
-    if (args.family === INSTALLED && bytes) return bytes;
-    throw { kind: "not_installed", family: args.family };
-  },
-}));
+    throw { kind: "not_installed", family: args.name };
+  }
+  if (cmd !== "installed_font_face") throw new Error(`unexpected ${cmd}`);
+  const bytes = FACE_BYTES[args.weight];
+  if (args.family === INSTALLED && bytes) return bytes;
+  throw { kind: "not_installed", family: args.family };
+};
+const asked = () =>
+  ipc.argsOf("installed_font_face").map((a) => {
+    const { family, weight } = a as { family: string; weight: number };
+    return { family, weight };
+  });
 
 /** Every face the page registered, in order. */
 const added: { family: string; source: unknown; weight: string }[] = [];
@@ -112,19 +55,21 @@ class FakeFontFace {
     return Promise.resolve(this);
   }
 }
-vi.mock("@/styles/terminalTheme", () => ({ buildTerminalTheme: () => ({}) }));
 
+/** Every fit any terminal made, by the terminal it fitted. */
+const fitCalls = vi.spyOn(FitAddon.prototype, "fit");
+const fitTerm = new Map<FitAddon, Terminal>();
+const fitsOf = (term: Terminal) =>
+  fitCalls.mock.contexts.filter((a) => fitTerm.get(a as FitAddon) === term)
+    .length;
+
+installTerminalHost();
 const { usePreferencesStore } = await import("@/modules/settings/preferences");
 const { resolveFontFamily } = await import("@/lib/fonts");
 const pool = await import("./rendererPool");
 const { terminalFontRefusal } = await import("./terminalFace");
 
 beforeAll(() => {
-  globalThis.ResizeObserver = class {
-    observe() {}
-    disconnect() {}
-    unobserve() {}
-  };
   globalThis.FontFace = FakeFontFace as unknown as typeof FontFace;
   Object.defineProperty(document, "fonts", {
     configurable: true,
@@ -138,37 +83,13 @@ beforeAll(() => {
   });
   globalThis.requestAnimationFrame = () => 0;
   globalThis.cancelAnimationFrame = () => {};
-  pool.configureRendererPool({
-    resolveLeaf: () => ({
-      writeToPty() {},
-      inputRefusal: () => null,
-      resizePty() {},
-      kickPty() {},
-    }),
-    evictLeaf() {},
-    isLeafFocused: () => false,
-    isLeafBlocks: () => false,
-    isLeafBusy: () => false,
-    isLeafVisible: () => true,
-    storeSnapshot() {},
-  });
+  pool.configureRendererPool(slotAdapter());
 });
 
 function acquire(leafId: number) {
-  return pool.acquireSlot({
-    leafId,
-    container: document.createElement("div"),
-    snapshot: null,
-    altScreen: false,
-    drainRing: () => {},
-    shellExited: false,
-    searchQuery: null,
-    cols: 80,
-    rows: 24,
-    ownsSize: true,
-    registerOsc: () => [],
-    onSearchReady: () => {},
-  });
+  const slot = pool.acquireSlot(slotParams(leafId));
+  fitTerm.set(slot.fitAddon, slot.term);
+  return slot;
 }
 
 /** The developer's saved state: the upgrade left the terminal's own font on. */
@@ -185,7 +106,7 @@ const SEEDED = {
 
 beforeEach(() => {
   usePreferencesStore.setState(SEEDED);
-  fits.length = 0;
+  fitCalls.mockClear();
 });
 
 describe("with the terminal switch off, every terminal follows the General font", () => {
@@ -194,7 +115,7 @@ describe("with the terminal switch off, every terminal follows the General font"
     const pooled = acquire(2);
     pool.releaseSlot(2);
     expect(shown.term.options.fontSize).toBe(12);
-    fits.length = 0;
+    fitCalls.mockClear();
 
     // What the settings window's writes become in this window's store.
     usePreferencesStore.setState({
@@ -213,7 +134,7 @@ describe("with the terminal switch off, every terminal follows the General font"
       });
     }
     // The shown grid refits once for the whole change, not once per option.
-    expect(fits.filter((t) => t === shown.term)).toHaveLength(1);
+    expect(fitsOf(shown.term)).toBe(1);
   });
 
   it("each slot's cell is measured from the page's own advance", () => {
@@ -237,7 +158,7 @@ describe("an installed face reaches the terminal as a web font", () => {
     await pool.ensureTerminalFace();
 
     // Once per weight since the pool started, however often it was asked.
-    expect(asked.filter((a) => a.family === INSTALLED)).toEqual([
+    expect(asked().filter((a) => a.family === INSTALLED)).toEqual([
       { family: INSTALLED, weight: 400 },
       { family: INSTALLED, weight: 700 },
     ]);

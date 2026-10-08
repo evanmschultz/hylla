@@ -1,133 +1,38 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  installTerminalHost,
+  keyHandlerOf,
+  parsed,
+  recordKeyHandlers,
+  slotAdapter,
+  slotParams,
+} from "../terminalBoundary.test-support";
 
-type KeyHandler = (e: KeyboardEvent) => boolean;
-
-vi.mock("@xterm/xterm", () => ({
-  Terminal: class {
-    options: Record<string, unknown>;
-    cols = 80;
-    rows = 24;
-    buffer = { active: { type: "normal", length: 0 } };
-    keyHandler: KeyHandler | null = null;
-    _core = {
-      _charSizeService: {
-        _measureStrategy: { measure: () => ({ width: 7, height: 16 }) },
-        measure() {},
-      },
-    };
-    constructor(options: Record<string, unknown>) {
-      this.options = { ...options };
-    }
-    open() {}
-    loadAddon() {}
-    attachCustomKeyEventHandler(h: KeyHandler) {
-      this.keyHandler = h;
-    }
-    onData() {
-      return { dispose() {} };
-    }
-    clear() {}
-    reset() {}
-    resize(c: number, r: number) {
-      this.cols = c;
-      this.rows = r;
-    }
-    write() {}
-    inputs: string[] = [];
-    input(d: string) {
-      this.inputs.push(d);
-    }
-    focus() {}
-    refresh() {}
-    hasSelection() {
-      return false;
-    }
-  },
-}));
-vi.mock("@xterm/addon-fit", () => ({
-  FitAddon: class {
-    fit() {}
-  },
-}));
-vi.mock("@xterm/addon-search", () => ({
-  SearchAddon: class {
-    findNext() {}
-  },
-}));
-vi.mock("@xterm/addon-serialize", () => ({ SerializeAddon: class {} }));
-vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
-vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class {} }));
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: async () => {} }));
-vi.mock("@/lib/fonts", () => ({ resolveFontFamily: (f: string) => f }));
-vi.mock("@/styles/terminalTheme", () => ({ buildTerminalTheme: () => ({}) }));
-vi.mock("@/modules/settings/preferences", () => {
-  const prefs = {
-    fontSize: 14,
-    codeFontFamily: "",
-    codeFontWeight: "normal",
-    terminalFontOverride: false,
-    terminalFontFamily: "",
-    terminalFontWeight: "normal",
-    terminalLetterSpacing: 0,
-    zoomLevel: 1,
-    terminalScrollback: 1000,
-    backgroundKind: "none",
-    backgroundImageId: null,
-  };
-  return {
-    usePreferencesStore: { getState: () => prefs, subscribe: () => () => {} },
-  };
-});
+vi.mock("@xterm/addon-webgl", () => import("../terminalBoundary.test-support"));
 
 const written: string[] = [];
 
+installTerminalHost();
+recordKeyHandlers();
 const { acquireSlot, configureRendererPool } = await import("./rendererPool");
 
 beforeAll(() => {
-  globalThis.ResizeObserver = class {
-    observe() {}
-    disconnect() {}
-    unobserve() {}
-  };
-  configureRendererPool({
-    resolveLeaf: () => ({
-      writeToPty: (d: string) => written.push(d),
-      inputRefusal: () => null,
-      resizePty() {},
-      kickPty() {},
+  configureRendererPool(
+    slotAdapter({
+      resolveLeaf: () => ({
+        writeToPty: (d: string) => written.push(d),
+        inputRefusal: () => null,
+        resizePty() {},
+        kickPty() {},
+      }),
     }),
-    evictLeaf() {},
-    isLeafFocused: () => false,
-    isLeafBlocks: () => false,
-    isLeafBusy: () => false,
-    isLeafVisible: () => true,
-    storeSnapshot() {},
-  });
+  );
 });
 
 function bind(leafId: number) {
-  const slot = acquireSlot({
-    leafId,
-    container: document.createElement("div"),
-    snapshot: null,
-    altScreen: false,
-    drainRing: () => {},
-    shellExited: false,
-    searchQuery: null,
-    cols: 80,
-    rows: 24,
-    ownsSize: true,
-    registerOsc: () => [],
-    onSearchReady: () => {},
-  });
-  const term = slot.term as unknown as {
-    buffer: { active: { type: string } };
-    keyHandler: KeyHandler;
-    inputs: string[];
-  };
-  return term;
+  return acquireSlot(slotParams(leafId)).term;
 }
 
 const optRight = () =>
@@ -142,15 +47,18 @@ describe("the pool's key handler reads the slot's screen", () => {
   it("rewrites for a shell prompt", () => {
     written.length = 0;
     const term = bind(1);
-    expect(term.keyHandler(optRight())).toBe(false);
+    expect(keyHandlerOf(term)(optRight())).toBe(false);
     expect(written).toEqual(["\x1bf"]);
   });
 
-  it("hands native keys to a TUI on the alternate screen", () => {
-    written.length = 0;
+  it("hands native keys to a TUI on the alternate screen", async () => {
     const term = bind(2);
-    term.buffer.active.type = "alternate";
-    expect(term.keyHandler(optRight())).toBe(true);
+    // What a full-screen program writes as it starts.
+    term.write("\x1b[?1049h");
+    await parsed(term);
+    expect(term.buffer.active.type).toBe("alternate");
+    written.length = 0;
+    expect(keyHandlerOf(term)(optRight())).toBe(true);
     expect(written).toEqual([]);
   });
 });
@@ -165,18 +73,20 @@ describe("the pool's key handler and the phone's typing", () => {
   it("the phone build types a space from its keydown and cancels it", () => {
     vi.stubEnv("MODE", "mobile");
     const term = bind(3);
+    written.length = 0;
     const e = space();
-    expect(term.keyHandler(e)).toBe(false);
+    expect(keyHandlerOf(term)(e)).toBe(false);
     expect(e.defaultPrevented).toBe(true);
-    expect(term.inputs).toEqual([" "]);
+    expect(written).toEqual([" "]);
   });
 
   it("the desktop leaves the space to xterm, as before", () => {
     vi.stubEnv("MODE", "production");
     const term = bind(4);
+    written.length = 0;
     const e = space();
-    expect(term.keyHandler(e)).toBe(true);
+    expect(keyHandlerOf(term)(e)).toBe(true);
     expect(e.defaultPrevented).toBe(false);
-    expect(term.inputs).toEqual([]);
+    expect(written).toEqual([]);
   });
 });

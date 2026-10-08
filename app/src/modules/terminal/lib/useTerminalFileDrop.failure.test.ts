@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { cleanup, renderHook } from "@testing-library/react";
 import {
   afterEach,
@@ -10,6 +9,12 @@ import {
   it,
   vi,
 } from "vitest";
+import {
+  DesktopIpc,
+  installTerminalHost,
+  slotAdapter,
+  slotParams,
+} from "../terminalBoundary.test-support";
 
 // The pool reads the platform once, at import.
 vi.hoisted(() => {
@@ -20,168 +25,71 @@ vi.hoisted(() => {
   });
 });
 
-vi.mock("@xterm/xterm", () => ({
-  Terminal: class {
-    options: Record<string, unknown>;
-    cols = 80;
-    rows = 24;
-    buffer = { active: { type: "normal", length: 0 } };
-    pasted: string[] = [];
-    dataListener: ((d: string) => void) | null = null;
-    _core = {
-      _charSizeService: {
-        _measureStrategy: { measure: () => ({ width: 7, height: 16 }) },
-        measure() {},
-      },
-    };
-    constructor(options: Record<string, unknown>) {
-      this.options = { ...options };
-    }
-    open() {}
-    loadAddon() {}
-    attachCustomKeyEventHandler() {}
-    onData(cb: (d: string) => void) {
-      this.dataListener = cb;
-      return { dispose() {} };
-    }
-    clear() {}
-    reset() {}
-    resize() {}
-    write() {}
-    focus() {}
-    refresh() {}
-    // As xterm does: with stdin disabled a paste is discarded, otherwise it
-    // fires onData before returning.
-    paste(text: string) {
-      if (this.options.disableStdin) return;
-      this.pasted.push(text);
-      this.dataListener?.(text);
-    }
-    hasSelection() {
-      return false;
-    }
-  },
-}));
-vi.mock("@xterm/addon-fit", () => ({
-  FitAddon: class {
-    fit() {}
-  },
-}));
-vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
-vi.mock("@xterm/addon-serialize", () => ({ SerializeAddon: class {} }));
-vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
-vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class {} }));
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: async () => {} }));
+vi.mock("@xterm/addon-webgl", () => import("../terminalBoundary.test-support"));
 
-type DropPayload = {
-  type: "enter" | "over" | "drop" | "leave";
-  paths?: string[];
-  position?: { x: number; y: number };
-};
-
-// Tauri's drag-drop listener, across IPC: the boundary this test stands in for.
-const drag = vi.hoisted(() => ({
-  handler: null as ((e: { payload: DropPayload }) => void) | null,
-  listenError: null as unknown,
-}));
-vi.mock("@tauri-apps/api/webview", () => ({
-  getCurrentWebview: () => ({
-    onDragDropEvent(cb: (e: { payload: DropPayload }) => void) {
-      if (drag.listenError !== null) return Promise.reject(drag.listenError);
-      drag.handler = cb;
-      return Promise.resolve(() => {});
-    },
-  }),
-}));
 // The app's answer to `file_drop_kept` across IPC: null where it kept nothing,
 // as on a drop of files that stay.
-const app = {
-  kept: null as { paths: string[]; problems: string[] } | null,
-  asked: [] as unknown[],
+const app = { kept: null as { paths: string[]; problems: string[] } | null };
+const answer = (cmd: string) => {
+  if (cmd !== "file_drop_kept") throw new Error(`unexpected ${cmd}`);
+  return app.kept;
 };
-function answerIpc() {
-  mockIPC((cmd, args) => {
-    // The terminal session's event subscriptions are module wiring.
-    if (cmd.startsWith("plugin:event|")) return null;
-    if (cmd !== "file_drop_kept") throw new Error(`unexpected ${cmd}`);
-    app.asked.push(args);
-    return app.kept;
-  });
-}
 // Before the imports below: the session module subscribes as it loads.
-answerIpc();
+const ipc = new DesktopIpc().install();
+ipc.reset(answer);
 
+installTerminalHost();
 const { acquireSlot, configureRendererPool } = await import("./rendererPool");
 const { clipboardFailure, dismissClipboardFailure, reportDropFailure } =
   await import("./terminalClipboard");
-
-// The session's side of the bridge: what reached the shell, and why typing
-// would not right now (null when it would).
-const shell = { written: [] as string[], refusal: null as string | null };
 const { REMOTE_DROP, useTerminalFileDrop } = await import(
   "./useTerminalFileDrop"
 );
 
+// The session's side of the bridge: what each terminal typed, what reached the
+// shell, and why typing would not right now (null when it would).
+const shell = {
+  typed: new Map<number, string[]>(),
+  written: [] as string[],
+  refusal: null as string | null,
+};
+
 beforeAll(() => {
-  globalThis.ResizeObserver = class {
-    observe() {}
-    disconnect() {}
-    unobserve() {}
-  };
-  configureRendererPool({
-    resolveLeaf: () => ({
-      writeToPty(d: string) {
-        if (shell.refusal === null) shell.written.push(d);
-      },
-      inputRefusal: () => shell.refusal,
-      resizePty() {},
-      kickPty() {},
+  configureRendererPool(
+    slotAdapter({
+      resolveLeaf: (leafId) => ({
+        writeToPty(d: string) {
+          shell.typed.get(leafId)?.push(d);
+          if (shell.refusal === null) shell.written.push(d);
+        },
+        inputRefusal: () => shell.refusal,
+        resizePty() {},
+        kickPty() {},
+      }),
     }),
-    evictLeaf() {},
-    isLeafFocused: () => false,
-    isLeafBlocks: () => false,
-    isLeafVisible: () => true,
-    isLeafBusy: () => false,
-    storeSnapshot() {},
-  });
+  );
 });
 
 beforeEach(() => {
   dismissClipboardFailure();
-  drag.handler = null;
-  drag.listenError = null;
   shell.written = [];
   shell.refusal = null;
   app.kept = null;
-  app.asked = [];
-  answerIpc();
+  ipc.reset(answer);
+  ipc.refuseListen = () => null;
 });
 afterEach(() => {
   cleanup();
-  clearMocks();
   document.body.innerHTML = "";
 });
 
 let nextLeaf = 100;
-function bind(leafId: number, shellExited = false) {
-  const slot = acquireSlot({
-    leafId,
-    container: document.createElement("div"),
-    snapshot: null,
-    altScreen: false,
-    drainRing: () => {},
-    shellExited,
-    searchQuery: null,
-    cols: 80,
-    rows: 24,
-    ownsSize: true,
-    registerOsc: () => [],
-    onSearchReady: () => {},
-  });
-  // The pool holds five slots and hands an earlier test's terminal back.
-  const term = slot.term as unknown as { pasted: string[] };
-  term.pasted = [];
-  return term;
+/** A terminal bound to `leafId`; returns everything it typed. */
+function bind(leafId: number, shellExited = false): string[] {
+  const typed: string[] = [];
+  shell.typed.set(leafId, typed);
+  acquireSlot(slotParams(leafId, { shellExited }));
+  return typed;
 }
 
 /** A pane for `leafId` filling the window, so every drop point lands on it;
@@ -198,21 +106,20 @@ async function listening() {
   await new Promise((r) => setTimeout(r, 0));
 }
 
+/** The desktop's drag-drop event for a drop of `paths`, as wry reports it. */
 async function drop(paths: string[]) {
-  drag.handler?.({
-    payload: { type: "drop", paths, position: { x: 10, y: 10 } },
-  });
+  ipc.emit("tauri://drag-drop", { paths, position: { x: 10, y: 10 } });
   await new Promise((r) => setTimeout(r, 0));
 }
 
 describe("a file dropped on a terminal", () => {
   it("types the escaped path into the terminal under it", async () => {
     const leaf = nextLeaf++;
-    const term = bind(leaf);
+    const typed = bind(leaf);
     paneOnScreen(leaf);
     await listening();
     await drop(["/tmp/it's mine.png"]);
-    expect(term.pasted).toEqual(["/tmp/it\\'s\\ mine.png "]);
+    expect(typed).toEqual(["/tmp/it\\'s\\ mine.png "]);
     expect(shell.written).toEqual(["/tmp/it\\'s\\ mine.png "]);
     expect(clipboardFailure()).toBeNull();
   });
@@ -248,10 +155,11 @@ describe("a file dropped on a terminal", () => {
   // blocks-mode prompt that takes typing in its own input bar.
   it("shows why when the terminal has stdin disabled", async () => {
     const leaf = nextLeaf++;
-    bind(leaf, true);
+    const typed = bind(leaf, true);
     paneOnScreen(leaf);
     await listening();
     await drop(["/tmp/a.png"]);
+    expect(typed).toEqual([]);
     expect(shell.written).toEqual([]);
     expect(clipboardFailure()).toMatchObject({ action: "drop" });
     expect(clipboardFailure()?.reason).toMatch(
@@ -263,7 +171,7 @@ describe("a file dropped on a terminal", () => {
   // its path would reach Claude Code unreadable: the app's kept copy is typed.
   it("types the app's kept copy of a screenshot thumbnail, not the staged file", async () => {
     const leaf = nextLeaf++;
-    const term = bind(leaf);
+    const typed = bind(leaf);
     paneOnScreen(leaf);
     await listening();
     app.kept = {
@@ -277,8 +185,8 @@ describe("a file dropped on a terminal", () => {
     // shell has reported none, so the app keeps the copy in its own folder.
     // The real app's tier (`real_app_terminal_drop`) drops on a shell that
     // has, and reads the copy from that project's `.hylla/drops/`.
-    expect(app.asked).toEqual([{ cwd: null }]);
-    expect(term.pasted).toEqual([
+    expect(ipc.argsOf("file_drop_kept")).toEqual([{ cwd: null }]);
+    expect(typed).toEqual([
       "/data/drops/1-ab/Screenshot\\ 2026-10-05\\ at\\ 19.21.34.png ",
     ]);
     expect(clipboardFailure()).toBeNull();
@@ -286,7 +194,7 @@ describe("a file dropped on a terminal", () => {
 
   it("types what was kept and still says what was not", async () => {
     const leaf = nextLeaf++;
-    const term = bind(leaf);
+    const typed = bind(leaf);
     paneOnScreen(leaf);
     await listening();
     app.kept = {
@@ -296,13 +204,13 @@ describe("a file dropped on a terminal", () => {
       ],
     };
     await drop(["/p/a.png", "/var/folders/x/b.png"]);
-    expect(term.pasted).toEqual(["/p/a.png "]);
+    expect(typed).toEqual(["/p/a.png "]);
     expect(clipboardFailure()?.reason).toMatch(/b\.png/);
   });
 
   it("says why when nothing in the drop could be kept, and types nothing", async () => {
     const leaf = nextLeaf++;
-    const term = bind(leaf);
+    const typed = bind(leaf);
     paneOnScreen(leaf);
     await listening();
     app.kept = {
@@ -310,17 +218,17 @@ describe("a file dropped on a terminal", () => {
       problems: ["The app the file was dragged from could not send it: no."],
     };
     await drop([]);
-    expect(term.pasted).toEqual([]);
+    expect(typed).toEqual([]);
     expect(clipboardFailure()?.reason).toMatch(/could not send it/);
   });
 
   it("shows why when the drop carried no file path", async () => {
     const leaf = nextLeaf++;
-    const term = bind(leaf);
+    const typed = bind(leaf);
     paneOnScreen(leaf);
     await listening();
     await drop([]);
-    expect(term.pasted).toEqual([]);
+    expect(typed).toEqual([]);
     expect(clipboardFailure()).toMatchObject({ action: "drop" });
     expect(clipboardFailure()?.reason).toMatch(/no file path/);
   });
@@ -334,7 +242,8 @@ describe("a file dropped on a terminal", () => {
   });
 
   it("shows why when Hylla cannot listen for drops", async () => {
-    drag.listenError = "drag-drop permission denied";
+    ipc.refuseListen = (event) =>
+      event.startsWith("tauri://drag") ? "drag-drop permission denied" : null;
     await listening();
     expect(clipboardFailure()).toMatchObject({ action: "drop" });
     expect(clipboardFailure()?.reason).toMatch(/drag-drop permission denied/);
@@ -343,6 +252,8 @@ describe("a file dropped on a terminal", () => {
   it("leaves a drop outside every terminal to whatever is there", async () => {
     document.elementFromPoint = () => document.body;
     await listening();
+    // Control: the drop reached the hook.
+    expect(ipc.listening("tauri://drag-drop")).toBe(1);
     await drop(["/tmp/a.png"]);
     expect(clipboardFailure()).toBeNull();
   });
@@ -351,13 +262,13 @@ describe("a file dropped on a terminal", () => {
   // device names nothing there, so typing one would hand its agent nothing.
   it("types nothing on a terminal whose shell is on another computer, and says so", async () => {
     const leaf = nextLeaf++;
-    const term = bind(leaf);
+    const typed = bind(leaf);
     paneOnScreen(leaf, true);
     await listening();
     app.kept = { paths: ["/data/drops/1-ab/s.png"], problems: [] };
     await drop(["/var/folders/x/T/TemporaryItems/s.png"]);
-    expect(term.pasted).toEqual([]);
-    expect(app.asked).toEqual([]);
+    expect(typed).toEqual([]);
+    expect(ipc.argsOf("file_drop_kept")).toEqual([]);
     expect(clipboardFailure()).toMatchObject({ action: "drop" });
     expect(clipboardFailure()?.reason).toBe(REMOTE_DROP);
   });

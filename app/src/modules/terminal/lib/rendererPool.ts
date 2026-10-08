@@ -616,6 +616,27 @@ function bindSlot(slot: Slot, p: AcquireParams): void {
   }
 
   p.onSearchReady(slot.searchAddon);
+  for (const fn of [...(slotListeners.get(p.leafId) ?? [])]) fn();
+}
+
+const slotListeners = new Map<number, Set<() => void>>();
+
+/**
+ * Hears each time `leafId` is given a grid. A pane mounts before its session
+ * binds one, and a stolen slot comes back as another terminal, so whatever
+ * watches a leaf's terminal looks again here; returns the unsubscribe.
+ */
+export function onLeafSlot(leafId: number, fn: () => void): () => void {
+  let set = slotListeners.get(leafId);
+  if (!set) {
+    set = new Set();
+    slotListeners.set(leafId, set);
+  }
+  set.add(fn);
+  return () => {
+    set.delete(fn);
+    if (set.size === 0) slotListeners.delete(leafId);
+  };
 }
 
 function scheduleUnhide(slot: Slot, stale: boolean): void {
