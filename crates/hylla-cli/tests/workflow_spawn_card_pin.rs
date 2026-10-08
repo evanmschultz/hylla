@@ -68,71 +68,6 @@ fn recording_harness(dir: &Path, record_dir: &Path) -> PathBuf {
     path
 }
 
-/// An upstream advertising the enrichment tools with their authority triple plus
-/// the card tools in the shape `hylla serve` lists them.
-fn stub_upstream(dir: &Path) -> PathBuf {
-    let authority = json!({
-        "type": "object",
-        "properties": {
-            "artifact_id": {"type": "string"},
-            "branch": {"type": "string"},
-            "version_pin": {"type": "string"}
-        },
-        "required": ["artifact_id", "branch", "version_pin"]
-    });
-    let mut tools: Vec<Value> = [
-        "hylla_enrichment_context",
-        "hylla_submit_summary",
-        "hylla_enrichment_ready",
-        "hylla_search",
-        "hylla_node_full",
-    ]
-    .into_iter()
-    .map(|name| json!({"name": name, "inputSchema": authority}))
-    .collect();
-    tools.push(json!({"name": "hylla_card_get", "inputSchema": {
-        "type": "object",
-        "properties": {"card_id": {"type": "string"}},
-        "required": ["card_id"]
-    }}));
-    for name in CARD_WRITE_TOOLS {
-        tools.push(json!({"name": name, "inputSchema": {
-            "type": "object",
-            "properties": {
-                "card_id": {"type": "string"},
-                "agent_id": {"type": "string"},
-                "body": {"type": "string"}
-            },
-            "required": ["card_id", "agent_id", "body"]
-        }}));
-    }
-    tools.push(json!({"name": "hylla_card_ack", "inputSchema": {
-        "type": "object",
-        "properties": {
-            "card_key": {"type": "string"},
-            "item_id": {"type": "string"}
-        },
-        "required": ["card_key", "item_id"]
-    }}));
-    let initialize = json!({"jsonrpc": "2.0", "id": 1, "result": {
-        "protocolVersion": "2025-11-25", "capabilities": {},
-        "serverInfo": {"name": "stub", "version": "0.0.0"}}});
-    let listing = json!({"jsonrpc": "2.0", "id": 2, "result": {"tools": tools}});
-    let path = dir.join("upstream.sh");
-    write_script(
-        &path,
-        &format!(
-            "while IFS= read -r line; do\n\
-             case \"$line\" in\n\
-             *'\"method\":\"initialize\"'*) printf '%s\\n' '{initialize}' ;;\n\
-             *'\"method\":\"tools/list\"'*) printf '%s\\n' '{listing}' ;;\n\
-             esac\n\
-             done\n"
-        ),
-    );
-    path
-}
-
 fn cascade(data_dir: &Path) -> Cascade {
     let mut cascade = Cascade::new();
     cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped definition"));
@@ -202,7 +137,15 @@ async fn declare(dir: &Path, dirs: &DataDirs, record_dir: &Path) {
         .await
         .expect("declare the stub floor");
 
-    let upstream = stub_upstream(dir);
+    // The upstream is the real `hylla serve` the run's own binary starts, which refuses to start
+    // without a declared embedding route; nothing here dials it.
+    for (key, row) in hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1") {
+        let row: Value = serde_json::from_str(&row).expect("fixture row json");
+        settings
+            .setting_set(key, &row)
+            .await
+            .expect("declare the embedding route");
+    }
     settings
         .seed_default_harness_profiles()
         .await
@@ -234,8 +177,8 @@ async fn declare(dir: &Path, dirs: &DataDirs, record_dir: &Path) {
             profile_name: profile.name.clone(),
             model: "declared-spawn-card-pin-model".to_owned(),
             base_policy_ref: CEILING.to_owned(),
-            upstream_command: upstream.to_str().expect("utf8").to_owned(),
-            upstream_args: Vec::new(),
+            upstream_command: hylla_settings::HYLLA_PLACEHOLDER.to_owned(),
+            upstream_args: vec!["serve".to_owned()],
             upstream_env_names: Vec::new(),
             updated_at: profile.updated_at,
             deny_set_ref: Some("claude-default-stub".to_owned()),

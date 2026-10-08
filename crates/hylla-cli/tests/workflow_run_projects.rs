@@ -7,7 +7,7 @@
 //! process exits, so nothing here is satisfied by a handler's return value.
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use hylla_audit::AuditDb;
@@ -32,51 +32,6 @@ const STEPS: [&str; 2] = ["first", "second"];
 fn write_script(path: &Path, body: &str) {
     std::fs::write(path, format!("#!/bin/sh\n{body}")).expect("write stub");
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod stub");
-}
-
-/// An upstream answering `initialize` and `tools/list` with the sealed
-/// enrichment ceiling's tools, so the run's probe yields real pin definitions.
-fn stub_upstream(dir: &Path) -> PathBuf {
-    let tools: Vec<serde_json::Value> = [
-        "hylla_enrichment_context",
-        "hylla_submit_summary",
-        "hylla_enrichment_ready",
-        "hylla_search",
-        "hylla_node_full",
-    ]
-    .into_iter()
-    .map(|name| {
-        serde_json::json!({
-            "name": name,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "artifact_id": {"type": "string"},
-                    "branch": {"type": "string"},
-                    "version_pin": {"type": "string"}
-                },
-                "required": ["artifact_id", "branch", "version_pin"]
-            }
-        })
-    })
-    .collect();
-    let initialize = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {
-        "protocolVersion": "2025-11-25", "capabilities": {},
-        "serverInfo": {"name": "stub", "version": "0.0.0"}}});
-    let listing = serde_json::json!({"jsonrpc": "2.0", "id": 2, "result": {"tools": tools}});
-    let path = dir.join("upstream.sh");
-    write_script(
-        &path,
-        &format!(
-            "while IFS= read -r line; do\n\
-             case \"$line\" in\n\
-             *'\"method\":\"initialize\"'*) printf '%s\\n' '{initialize}' ;;\n\
-             *'\"method\":\"tools/list\"'*) printf '%s\\n' '{listing}' ;;\n\
-             esac\n\
-             done\n"
-        ),
-    );
-    path
 }
 
 /// The cascade the spawned binary resolves its data dirs from, minus the
@@ -154,7 +109,15 @@ async fn declare(dir: &Path, dirs: &DataDirs) {
         .await
         .expect("declare the stub floor");
 
-    let upstream = stub_upstream(dir);
+    // The upstream is the real `hylla serve` the run's own binary starts, which refuses to start
+    // without a declared embedding route; nothing here dials it.
+    for (key, row) in hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1") {
+        let row: serde_json::Value = serde_json::from_str(&row).expect("fixture row json");
+        settings
+            .setting_set(key, &row)
+            .await
+            .expect("declare the embedding route");
+    }
     settings
         .seed_default_harness_profiles()
         .await
@@ -186,8 +149,8 @@ async fn declare(dir: &Path, dirs: &DataDirs) {
             profile_name: profile.name.clone(),
             model: "declared-run-projects-model".to_owned(),
             base_policy_ref: "enrichment".to_owned(),
-            upstream_command: upstream.to_str().expect("utf8").to_owned(),
-            upstream_args: Vec::new(),
+            upstream_command: hylla_settings::HYLLA_PLACEHOLDER.to_owned(),
+            upstream_args: vec!["serve".to_owned()],
             upstream_env_names: Vec::new(),
             updated_at: profile.updated_at,
             deny_set_ref: Some("claude-default-stub".to_owned()),

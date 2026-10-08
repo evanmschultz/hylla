@@ -242,9 +242,19 @@ function CurrentSegmentDropdown({
           <div className="px-2 py-1.5 text-xs text-muted-foreground">
             Loading…
           </div>
+        ) : error !== null ? (
+          // A refused read is announced: as quiet text it passed for a menu
+          // with nothing in it.
+          <div
+            role="alert"
+            data-tone="error"
+            className="px-2 py-1.5 text-xs text-muted-foreground"
+          >
+            {error}
+          </div>
         ) : children.length === 0 ? (
           <div className="px-2 py-1.5 text-xs text-muted-foreground">
-            {error ?? "No subfolders"}
+            No subfolders
           </div>
         ) : (
           children.map((name) => (

@@ -1,0 +1,6 @@
+# Written by Tauri's plugin build and by Swift Package Manager on every iOS build.
+/.tauri/
+/permissions/
+/ios/.build/
+/ios/.swiftpm/
+/ios/Package.resolved

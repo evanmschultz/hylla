@@ -1171,10 +1171,13 @@ pub struct CardAnswerRequest {
     pub question_id: String,
     /// The answer; on a run's card it is also the value the waiting gate resumes with.
     pub text: String,
-    /// Who the answer goes to, by name, as the person picked them. Required
-    /// with no default: a client that sends none is refused, never guessed
-    /// for.
-    pub to: Vec<String>,
+    /// Who the answer goes to, by name, as the person picked them; an empty
+    /// pick is refused. Absent, it goes where the reply box sends an answer
+    /// left untouched: whoever asked, then the declared default recipients.
+    /// An app installed before recipients existed sends none, and a desktop
+    /// update must not stop it answering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Vec<String>>,
     /// Absolute paths of files on the desktop to attach to the answer, each
     /// checked before the answer is written.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1280,8 +1283,10 @@ pub struct CardCreateRequest {
     pub body: String,
     /// The declared column it starts in, by id.
     pub column: String,
-    /// Who the card goes to, as [`CardAnswerRequest::to`].
-    pub to: Vec<String>,
+    /// Who the card goes to, as [`CardAnswerRequest::to`]; absent, the
+    /// declared default recipients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Vec<String>>,
     /// Absolute paths of files on the desktop, each checked before the card is
     /// written, attached to the card as it is made.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1298,8 +1303,10 @@ pub struct CardCommentRequest {
     pub key: String,
     /// The comment; never blank.
     pub text: String,
-    /// Who the comment goes to, as [`CardAnswerRequest::to`].
-    pub to: Vec<String>,
+    /// Who the comment goes to, as [`CardAnswerRequest::to`]; absent, the
+    /// declared default recipients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Vec<String>>,
     /// Absolute paths of files on the desktop, each checked before the comment
     /// is written, attached to the comment.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

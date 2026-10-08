@@ -375,6 +375,10 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
   code and confirms the guard fires. Findings are claims; verify both directions; uncertain = "not
   proven".
 - **A BOUNDED PASS SAYS WHAT IT DROPPED.**
+- **EVERY LANE THAT TOUCHES A USER SURFACE RUNS AN ENTROPY AGENT IN ITS CHECK (DL-576)**: it
+  abuses the real app or simulator the way careless people do, then checks the app relaunches with
+  its data and old behaviour intact. Each failure becomes a reproducing test, then a fix. A sweep
+  of the whole app runs before every release.
 - **A mutating agent works in its own lane and build dir** — never the live tree or another's lane.
 - **AT MOST TWO RUST WORKFLOWS AT ONCE, AND TWO IS THE TARGET; UP TO THREE FRONT-END-ONLY ONES BESIDE
   THEM (DL-431).** A front-end-only lane closes with no cargo test, clippy or nextest, after a check
