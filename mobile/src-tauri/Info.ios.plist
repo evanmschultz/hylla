@@ -15,6 +15,11 @@
 	<string>Hylla uses the camera to scan the pairing code your desktop shows.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Hylla uses Face ID to unlock the key that connects this phone to your desktop.</string>
+	<!-- Export compliance, answered once in App Store Connect (DL-563): standard algorithms
+	     only, no proprietary ones, so no documents are needed. Re-answer before any wider
+	     release (prerelease checklist item 13). -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<!-- The iOS 27 SDK aborts a UIKit app at launch without this ("UIScene life cycle is
 	     required for apps built with this SDK"). tao already implements the scene delegate;
 	     the names match its TaoScene configuration and TaoSceneDelegate class.

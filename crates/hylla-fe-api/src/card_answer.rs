@@ -17,7 +17,9 @@ use hylla_storage::StorageError;
 use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 
 use crate::attachment_save::{self, AttachmentSaveError};
-use crate::card_write::{RecipientError, check_recipients, pickable_recipients};
+use crate::card_write::{
+    RecipientError, check_recipients, pickable_recipients, unpicked_recipients,
+};
 use crate::dto::CardAnswerOutcome;
 use crate::parse_node_id;
 use crate::work_board::{KanbanBoardError, card_run_step};
@@ -157,8 +159,8 @@ impl CardAnswerRunner {
     }
 
     /// Records the developer's `text` as the answer to `question_id` on `card_id`, addressed to
-    /// whoever asked. On a run's card it then resumes the run waiting at that card's gate with
-    /// it; a board card has no run, so its outcome carries none.
+    /// whoever asked and the declared default recipients. On a run's card it then resumes the run
+    /// waiting at that card's gate with it; a board card has no run, so its outcome carries none.
     ///
     /// Everything that can refuse before the run is touched is checked before the answer is
     /// written, so a refused answer leaves no node.
@@ -184,9 +186,10 @@ impl CardAnswerRunner {
     }
 
     /// [`answer`](Self::answer), addressed to exactly the names in `to` as the person picked
-    /// them, with `attachments`, absolute paths of files on this computer, attached to the
-    /// answer. Every file is read and checked before the answer is written, and attached before
-    /// a waiting run resumes, so the run sees them.
+    /// them, or as [`answer`](Self::answer) addresses it when `to` is `None`, with
+    /// `attachments`, absolute paths of files on this computer, attached to the answer. Every
+    /// file is read and checked before the answer is written, and attached before a waiting run
+    /// resumes, so the run sees them.
     ///
     /// # Errors
     /// As [`answer`](Self::answer); [`CardAnswerError::Recipients`] for a refused recipient and
@@ -197,13 +200,13 @@ impl CardAnswerRunner {
         question_id: &str,
         text: &str,
         attachments: Vec<String>,
-        to: Vec<String>,
+        to: Option<Vec<String>>,
     ) -> Result<CardAnswerOutcome, CardAnswerError> {
-        self.answer_to(card_id, question_id, text, attachments, Some(to))
+        self.answer_to(card_id, question_id, text, attachments, to)
             .await
     }
 
-    /// The one answer path; `to` of `None` addresses the asker.
+    /// The one answer path; `to` of `None` addresses the asker and the default recipients.
     async fn answer_to(
         &self,
         card_id: &str,
@@ -239,7 +242,17 @@ impl CardAnswerRunner {
                 card_id: card_id.to_owned(),
             });
         }
-        let to = to.unwrap_or_else(|| vec![question.author.as_str().to_owned()]);
+        let to = match to {
+            Some(to) => to,
+            None => {
+                unpicked_recipients(
+                    &self.settings,
+                    &self.developer,
+                    Some(question.author.as_str()),
+                )
+                .await?
+            }
+        };
         let pickable = pickable_recipients(&self.work, &self.settings, Some(card_id)).await?;
         check_recipients(&to, &self.developer, &pickable)?;
         let files = attachment_save::probe(&self.work, &self.settings, attachments).await?;

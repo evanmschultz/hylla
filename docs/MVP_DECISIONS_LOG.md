@@ -18562,3 +18562,83 @@ mutation tool is added before the developer's second approval.
 
 Broken if: a follow-up question needs a new card; an entry's notification does not say what kind
 it is; a label is compiled rather than the user's; re-asking rewrites or hides earlier entries.
+
+## DL-583 · AN OPEN CARD TAKES THE WHOLE BOARD SPACE; ITS HEADER IS "< CARD TITLE" (dev-ruled 2026-10-07, screenshots 22.15.42 and 22.18.37; desktop and phone)
+
+1. **An opened card completely replaces the board in the board's space**: no box inside the board,
+   no "Board" header above it. It is the same underlying component as the board's surface, with
+   the card's background colour.
+2. **The header changes from "Board" to "< card title"**: the back arrow returns to the board; the
+   title is truncated to one line and can be expanded to read in full. Card actions sit in that
+   header (one ⋯), so the separate "Back to board" and "Card actions" row goes.
+3. You know you are in the board because the board's space holds it (split screen or not); inside
+   it, the card is what matters, so the card owns the header.
+4. Applies on iOS and iPadOS and on the desktop.
+
+Broken if: an open card shows inside a bordered box under a "Board" header; a second back row
+remains; the card title in the header cannot be expanded.
+
+## DL-584 · COMMUNICATION CARDS ARE NOT EXECUTION CARDS; THE ORCHESTRATOR ORGANISES THE STREAM, KEEPS HISTORY, AND KEEPS WORK MOVING (dev-ruled 2026-10-07, card f034315b)
+
+1. **A communication card is not an execution card.** An agent fixing a back button must never
+   carry the context of a stream of thought about graph design. Concerns are never mixed in the
+   card an agent executes from.
+2. **The orchestrator organises the developer's stream of thought** into logical cards: new cards,
+   or moved to existing ones, each piece kept with its author and id, history preserved. It then
+   posts a note that notifies him asking whether the split is right. If he does not answer, the
+   logical split stands and work moves on once unblocked.
+3. **Separate concerns get separate cards**; questions about one card's concern may be asked on
+   that card. The card is the container; the thread holds the flow.
+4. **Tenets first**: when a request breaks a tenet (HYLLA.md, architecture, the front-end rules),
+   the orchestrator holds the lane and asks on a new card. When it does not and the orchestrator is
+   uncertain, it asks; when it is reasonably certain, it proceeds and refines later.
+5. **How Hylla offers this to users** (defaults, docs, the tutorial, orchestrator prompts a user
+   allows, workflows that copy and move stream-of-thought into place and ask the user) is planned
+   in the PLANNING.md and prototype sessions.
+
+Broken if: an execution card carries unrelated discussion; a stream-of-thought message is split
+without a confirming note; a tenet-breaking request starts a lane without a question first.
+
+## DL-585 · MARKUP ON A COPY: THE EIGHT CALLS (dev-ruled 2026-10-07, card c14a2aee, "recs"; carries out DL-577)
+
+1. The marked copy links **straight to the original** (the comment reaches it through the copy).
+2. That link is named and shown as **"marked copy of …"** (a `copy_of` edge).
+3. **Mac:** if a probe shows Apple allows no markup inside the app, the copy opens in **Preview**
+   with a plain "Save there, then press Send here" banner; Send attaches the copy only then.
+4. **Code and text files** are marked up as a **PDF** with line numbers and the path on every page.
+5. The copy is named **`<name>-markup`** now; the person's username is added when DL-414 lands;
+   the attachment's author records who made it.
+6. A file **not yet on the card** is attached to the **comment** beside its copy, as a reference.
+7. **New dependency approved (DL-382):** `tauri-plugin` as a direct build dependency for a small
+   local Swift plugin on the phone (the documented Tauri pattern), pinned exactly at the version
+   already in the lockfiles.
+8. Apple's viewer closes with **Done or a swipe**; that satisfies DL-575 item 1.
+
+Probes come first: the pen shows in the iPhone viewer for PNG, JPEG, HEIC and PDF inside the app;
+an agent sees ink on a marked PDF; Mac in-app markup; big files; an entropy run (DL-576).
+
+## DL-586 · WHERE INGEST SPEED IS MEASURED: HYLLA FOR STRUCTURE (UNDER A SECOND WARM), FIXTURES FOR EMBEDDINGS AND ENRICHMENT (dev-ruled 2026-10-07, card 860b267f; amends DL-548 item 2)
+
+1. **Structural ingest is measured on Hylla's own main at a pinned commit**, and with warm
+   language servers it must take **under one second**.
+2. **Embedding and full-enrichment speed are measured on the fixtures only**, together with the
+   proof that nodes are stored, that the closing ends (version, git hash, snapshot) close, that a new
+   copy is made properly, and that full summaries are right.
+3. **The fixtures must include copyright-free books and papers** beside code, so book and paper
+   ingest is proven too.
+4. How summaries are built is optimised on those fixtures.
+
+Broken if: structural speed is quoted on anything but pinned Hylla main; a warm structural ingest
+of Hylla takes a second or more; enrichment speed is quoted off the fixtures; the fixtures hold no
+copyright-free book or paper.
+
+## DL-587 · MUTATION TOOLS APPROVED FOR A TRIAL (dev-ruled 2026-10-07, card 38be0c56; completes DL-581 item 3)
+
+1. **cargo-mutants 27.1.0** (installed as a tool, never in `Cargo.toml`) and **StrykerJS 10.0.0**
+   with its Vitest runner (exact devDependency pins, without its type checker) are approved, after
+   the research confirmed both active and found no better tool.
+2. A trial in one lane comes first: cargo-mutants must read the whole workspace, parallel jobs must
+   not overwrite each other's test binaries, and a known-weak test must show up; StrykerJS's test
+   count must equal plain Vitest's, and a known-weak test must show up.
+3. They run nightly and on demand in a lane, on changed code only, in a CI job holding no secrets,
+   never as a gate. Every finding is a claim an agent verifies.

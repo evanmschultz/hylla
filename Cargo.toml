@@ -78,6 +78,9 @@ rmcp = { version = "=2.1.0", features = ["server", "transport-io"] }
 # http (embeddings / OpenAI-compat)
 # 0.13 renamed the TLS features: `rustls-tls` (0.12) → `rustls`
 reqwest = { version = "=0.13.4", default-features = false, features = ["json", "rustls", "http2"] }
+# Apple push provider token: ES256 over the team's .p8 key (DL-549). The version the desktop app
+# already compiles through rustls, so the app builds one copy.
+ring = "=0.17.14"
 # cli
 clap = { version = "=4.6.7", features = ["derive"] }
 # platform data dirs; the version Tauri 2.12 uses, so the app builds one copy
@@ -98,6 +101,11 @@ rquickjs = "=0.12.2"
 insta = "=1.48.0"
 tempfile = "=3.27.0"
 pretty_assertions = "=1.4.1"
+# The HTTPS + HTTP/2 server standing in for Apple's push service at the network boundary: the
+# versions reqwest already builds, so tests add no copy.
+h2 = "=0.4.19"
+http = "=1.4.2"
+tokio-rustls = { version = "=0.26.4", default-features = false, features = ["aws_lc_rs"] }
 
 [workspace.lints.clippy]
 # -D warnings is applied in CI / xtask; these raise a few extras to warn locally.

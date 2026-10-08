@@ -27,15 +27,14 @@ export const tauriPhoneLinkFaultClient: PhoneLinkFaultClient = {
  * Absent while the link is fine.
  */
 export function PhoneLinkFault({
-  client = tauriPhoneLinkFaultClient,
   onOpenSettings,
 }: {
-  client?: PhoneLinkFaultClient;
   onOpenSettings: () => void;
 }): JSX.Element | null {
   const [fault, setFault] = useState<string | null>(null);
 
   useEffect(() => {
+    const client = tauriPhoneLinkFaultClient;
     let live = true;
     // A host with no runtime behind the command answers nothing: no fault.
     client.fault().then(
@@ -52,7 +51,7 @@ export function PhoneLinkFault({
         () => {},
       );
     };
-  }, [client]);
+  }, []);
 
   if (fault === null) return null;
   return (

@@ -48,5 +48,6 @@
   "hylla_workflow_list", "hylla_workflow_get",
   "hylla_routes_set", "hylla_routes_list",
   "hylla_shipped_differences", "hylla_shipped_reset",
+  "phone_push_register",
   "plugin:event|*", "plugin:notification|*", "plugin:opener|*"
 ]
