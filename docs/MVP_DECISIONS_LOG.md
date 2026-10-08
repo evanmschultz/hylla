@@ -18490,3 +18490,22 @@ entropy finding is fixed without a test that reproduces it.
 Broken if: marking up a file needs a Hylla-drawn ink layer; a marked-up copy is not linked to its
 comment and through it to the original; an edit from a card changes the original file before the
 post-MVP editor work; a phone file cannot be opened full screen with native markup.
+
+## DL-578 · UI PICKS: THE RECOMMENDATIONS, BUILT NOW (dev-ruled 2026-10-07, card da9f7ac7: "just do your recs … Do them!!")
+
+1. **C2, board search:** the search opens beside a small "Board" in the sticky header, which stays
+   in view.
+2. **B3, the Connected indicator:** nothing while connected; one clear "Can't reach the desktop"
+   band with **Try again** when the link drops. Pause, Forget and the key live in the sidebar.
+3. **D1, several terminals with news:** a bottom sheet, "Which terminal?", with Cancel, on every
+   size.
+4. **E1, desktop top bar:** today's row without the duplicate search and bell; tabs kept; the count
+   rides on the sidebar button.
+5. The known gaps found in the screenshots are fixed in the same build: iPhone landscape (reply box
+   under the bottom bar, bubbles over the labels, the bar inset); iPad (maximum widths for cards and
+   the reply box; the bottom bar's items spread); the SE sidebar title cut off.
+6. This is an improvement to keep using Hylla now; the full UI overhaul still comes with the joint
+   planning (PLANNING.md and the prototype).
+
+Broken if: a connected phone shows a Connected strip; the board search hides the "Board" label; a
+second search or bell remains in the desktop top bar; iPhone landscape hides the reply box.
