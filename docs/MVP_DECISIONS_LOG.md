@@ -18631,3 +18631,14 @@ an agent sees ink on a marked PDF; Mac in-app markup; big files; an entropy run 
 Broken if: structural speed is quoted on anything but pinned Hylla main; a warm structural ingest
 of Hylla takes a second or more; enrichment speed is quoted off the fixtures; the fixtures hold no
 copyright-free book or paper.
+
+## DL-587 · MUTATION TOOLS APPROVED FOR A TRIAL (dev-ruled 2026-10-07, card 38be0c56; completes DL-581 item 3)
+
+1. **cargo-mutants 27.1.0** (installed as a tool, never in `Cargo.toml`) and **StrykerJS 10.0.0**
+   with its Vitest runner (exact devDependency pins, without its type checker) are approved, after
+   the research confirmed both active and found no better tool.
+2. A trial in one lane comes first: cargo-mutants must read the whole workspace, parallel jobs must
+   not overwrite each other's test binaries, and a known-weak test must show up; StrykerJS's test
+   count must equal plain Vitest's, and a known-weak test must show up.
+3. They run nightly and on demand in a lane, on changed code only, in a CI job holding no secrets,
+   never as a gate. Every finding is a claim an agent verifies.
