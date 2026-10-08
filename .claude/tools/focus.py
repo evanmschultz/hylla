@@ -3,6 +3,7 @@
     python3 -B focus.py check [--bundle ID]... [--pid P]... [--seconds N]
     python3 -B focus.py open-binary <executable> --bundle-id ID --job J [--name N] [--log F]
                                     [--env K=V]...
+    python3 -B focus.py keep-parked --pid P --bundle ID
 
 The developer keeps working while agents run apps. A lane window may be VISIBLE; it must never take
 the keyboard or jump in front of what he is using.
@@ -35,6 +36,13 @@ SIBLING lane app frontmost within 60 ms, taking the front from his own app, unti
 released. A lane window moved to its own AeroSpace workspace is never a candidate, and moving it
 activates nothing.
 
+WHY A WATCHER KEEPS THEM PARKED (`keep-parked`): `park` moves the windows that exist at launch. A
+window the app opens later, such as Settings or a dialog, is tiled into the developer's focused
+workspace like any other. The watcher listens to AeroSpace's own `window-detected` events for the
+app's bundle id and moves every window of the app's pid that is outside LANE_WORKSPACE. It only
+ever moves windows of that one pid, and never with focus. It sweeps once on connect, so a window
+opened between `park` and the watcher is caught too, and it exits when the app does.
+
 WHY NO ENV VALUE THAT LOOKS SECRET: `open --env` puts the value in argv, which every process can
 read.
 
@@ -56,11 +64,13 @@ and never this shell's, which may carry a session's tokens.
 """
 
 import argparse
+import json
 import os
 import plistlib
 import pwd
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -546,6 +556,149 @@ def park(pid, runner=None, cli=None, sleep=time.sleep, clock=time.monotonic, wai
     return f"parked {len(mine)} window(s) of pid {pid} in AeroSpace workspace {LANE_WORKSPACE}"
 
 
+# `subscribe` sends the current mode the moment it connects, while `window-detected` sends nothing
+# until a window appears: the first line is the proof that the watcher is listening.
+SUBSCRIBE_EVENTS = ("window-detected", "mode-changed")
+ALIVE_POLL_S = 1.0
+_APP_WINDOW_ROW = re.compile(r"^\s*(\d+)\|(\d+)\|([^|]*)\|(.*?)\s*$")
+
+
+def _app_windows(cli, pid, bundle, runner):
+    """{window id: workspace} of the windows AeroSpace shows for `pid` running as `bundle`.
+
+    AeroSpace filters on both, and every row is checked again here: a window of any other app,
+    including one that reused the pid, is never returned."""
+    code, out, err = _run([cli, "list-windows", "--monitor", "all", "--pid", str(pid),
+                           "--app-bundle-id", bundle, "--format",
+                           "%{window-id}|%{app-pid}|%{app-bundle-id}|%{workspace}"], runner)
+    if code:
+        raise FocusError(f"aerospace list-windows --pid {pid}: {(err or out).strip()}")
+    rows = {}
+    for line in (out or "").splitlines():
+        m = _APP_WINDOW_ROW.match(line)
+        if not m:
+            raise FocusError(f"aerospace list-windows printed {line!r}, not "
+                             "id|pid|bundle|workspace")
+        if int(m.group(2)) == pid and m.group(3) == bundle:
+            rows[int(m.group(1))] = m.group(4)
+    return rows
+
+
+def sweep(pid, bundle, cli, runner=None):
+    """Moves every window of `pid` running as `bundle` that is outside LANE_WORKSPACE into it,
+    never with focus. Returns (moved, gone, left): windows now parked, windows that closed before
+    they could be moved, and (window, why) for each still outside."""
+    strays = sorted(w for w, ws in _app_windows(cli, pid, bundle, runner).items()
+                    if ws != LANE_WORKSPACE)
+    if not strays:
+        return [], [], []
+    refused = {}
+    for window in strays:
+        code, out, err = _run([cli, "move-node-to-workspace", "--window-id", str(window),
+                               LANE_WORKSPACE], runner)
+        if code:
+            refused[window] = (err or out).strip()
+    rows = _app_windows(cli, pid, bundle, runner)
+    gone = [w for w in strays if w not in rows]
+    moved = [w for w in strays if rows.get(w) == LANE_WORKSPACE]
+    left = [(w, refused.get(w, "the move reported success")) for w in strays
+            if w in rows and rows[w] != LANE_WORKSPACE]
+    return moved, gone, left
+
+
+def wakes(event, bundle):
+    """Whether an AeroSpace event is a new window of the app running as `bundle`."""
+    return event.get("_event") == "window-detected" and event.get("appBundleId") == bundle
+
+
+def keep_parked(pid, bundle, lines, cli, runner=None, say=print):
+    """Sweeps `pid`'s windows once `lines`, AeroSpace's event stream, shows it is listening, and
+    again on every new window of `bundle`. Returns how many windows it moved.
+
+    A window that stays outside is said loudly and the watch goes on: stopping would leave every
+    later window of the app in the developer's workspace. An event it cannot read raises."""
+    listening, total = False, 0
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            raise FocusError(f"aerospace subscribe printed {line!r}, not a JSON event") from None
+        if not isinstance(event, dict):
+            raise FocusError(f"aerospace subscribe printed {line!r}, not a JSON event")
+        if listening and not wakes(event, bundle):
+            continue
+        listening = True
+        moved, gone, left = sweep(pid, bundle, cli, runner)
+        total += len(moved)
+        for w in moved:
+            say(f"parked window {w} of pid {pid} in AeroSpace workspace {LANE_WORKSPACE}",
+                flush=True)
+        for w in gone:
+            say(f"window {w} of pid {pid} closed before it could be parked", flush=True)
+        for w, why in left:
+            say(f"NOT PARKED: window {w} of pid {pid} is still outside {LANE_WORKSPACE}: {why}",
+                flush=True)
+    return total
+
+
+def watch_parked(pid, bundle, runner=None, which=shutil.which, popen=subprocess.Popen,
+                 same=None, poll_s=ALIVE_POLL_S, say=print):
+    """Runs `keep_parked` over a live `aerospace subscribe` until app `pid` exits. Returns a line
+    saying what it did. AeroSpace not running: nothing tiles, nothing to do. The subscription
+    ending while the app still runs raises: every later window would land in his workspace.
+
+    `same()` says whether `pid` is still the app it was at start; by default its `ps` identity,
+    so a reused pid ends the watch instead of being served."""
+    if not app_pids(AEROSPACE_ID, runner):
+        return "no AeroSpace running: nothing to keep parked"
+    cli = which("aerospace")
+    if not cli:
+        raise FocusError("AeroSpace runs but its `aerospace` CLI is not on PATH: later windows of "
+                         f"pid {pid} cannot be kept out of the developer's workspace")
+    if same is None:
+        start = lanetest.identity(pid)
+        if start is None:
+            return f"pid {pid} is not running: nothing to keep parked"
+
+        def same():
+            return lanetest.identity(pid) == start
+    proc = popen(subscribe_argv(cli), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    done = threading.Event()
+
+    def end_with_the_app():
+        while not done.wait(poll_s) and same():
+            pass
+        if proc.poll() is None:
+            proc.terminate()
+    threading.Thread(target=end_with_the_app, daemon=True).start()
+    try:
+        total = keep_parked(pid, bundle, proc.stdout, cli, runner, say)
+    finally:
+        done.set()
+        if proc.poll() is None:
+            proc.terminate()
+        proc.wait()
+    if same():
+        err = (proc.stderr.read() if proc.stderr else "").strip()
+        raise FocusError(f"aerospace subscribe ended (exit {proc.returncode}) while pid {pid} "
+                         f"still runs: its later windows are not parked{': ' + err if err else ''}")
+    return f"pid {pid} exited; {total} later window(s) parked in workspace {LANE_WORKSPACE}"
+
+
+def subscribe_argv(cli):
+    return [cli, "subscribe", *SUBSCRIBE_EVENTS]
+
+
+def spawn_parker(job, pid, bundle, root=None):
+    """Starts `keep-parked` for app `pid`, detached and recorded under `job`, so `release` stops it
+    with the app. Returns the watcher's pid."""
+    return lanetest.spawn(job, [sys.executable, "-B", os.path.abspath(__file__), "keep-parked",
+                                "--pid", str(pid), "--bundle", bundle], "parker", root)
+
+
 def wrap_binary(exe, bundle_id, name=None, dest_dir=None):
     """A minimal `.app` around a bare executable, so `open -g` can launch it. Returns its path.
 
@@ -611,7 +764,22 @@ def main(argv):
     o.add_argument("--log")
     o.add_argument("--env", action="append")
     o.add_argument("--seconds", type=float, default=WATCH_S)
+    k = sub.add_parser("keep-parked", help="move every later window of an app into "
+                                           f"workspace {LANE_WORKSPACE} until it exits")
+    k.add_argument("--pid", type=int, required=True)
+    k.add_argument("--bundle", required=True)
     args = ap.parse_args(argv)
+    if args.cmd == "keep-parked":
+        if not lanetest.TEST_ID.fullmatch(args.bundle):
+            raise FocusError(f"{args.bundle!r} is not a lane test identifier: only a test app's "
+                             "windows are ever moved")
+
+        # `release` stops the watcher with SIGTERM; exiting through `finally` ends its subscription.
+        def stop(signum, frame):
+            raise SystemExit(0)
+        signal.signal(signal.SIGTERM, stop)
+        print(watch_parked(args.pid, args.bundle), flush=True)
+        return 0
     if args.cmd == "check":
         bundles = args.bundle + (list(SIM_VIEWERS) if args.sim else [])
         if not bundles and not args.pid:
@@ -628,6 +796,7 @@ def main(argv):
         print(f"pid {pid}", flush=True)
         w.pids.add(pid)
         print(park(pid), flush=True)
+        print(f"keep-parked pid {spawn_parker(args.job, pid, args.bundle_id)}", flush=True)
         time.sleep(args.seconds)
     finally:
         v = w.stop()

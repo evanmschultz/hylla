@@ -906,15 +906,17 @@ def build_app(repo, job, root=None, wdio=False):
 
 
 def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH_S,
-               launch=focus.launch, park=focus.park, sleep=time.sleep, watch=focus.Watch):
+               launch=focus.launch, park=focus.park, sleep=time.sleep, watch=focus.Watch,
+               keep=focus.spawn_parker):
     """Launch the lane app in the BACKGROUND, park its window off the developer's AeroSpace
-    workspace (`focus.park`), and prove it did not take the front.
+    workspace (`focus.park`), start the watcher that parks every window it opens later
+    (`focus.spawn_parker`), and prove it did not take the front.
 
     Returns (pid, verdict, parked). The app gets HYLLA_DATA_DIR, `env`, and the job's own HOME,
     ZDOTDIR, HISTFILE and XDG dirs, and opens on a folder inside that HOME (`focus.lane_env`); never
     the developer's home, and never this shell's environment, which may carry a session's tokens.
     It is recorded before the watch, so a launch that took focus, or a window that could not be
-    parked, is still stopped by `release`.
+    parked, is still stopped by `release`; the watcher is recorded too, and `release` stops it.
     """
     root = reap._root(root)
     path, _ = lanetest.ensure(job, root)
@@ -925,6 +927,8 @@ def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH
         lanetest.record(job, pid, "app", root)
         w.pids.add(pid)
         parked = park(pid)
+        parker = keep(job, pid, conf["identifier"], root)
+        parked += f"; later windows kept parked by watcher pid {parker}"
         sleep(watch_s)
     finally:
         verdict = w.stop()
