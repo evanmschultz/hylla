@@ -1397,6 +1397,7 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 name = "hylla-mobile"
 version = "0.0.1"
 dependencies = [
+ "hylla-push",
  "hylla-remote-link",
  "libsqlite3-sys",
  "rusqlite",
@@ -1408,6 +1409,15 @@ dependencies = [
  "tauri-plugin-barcode-scanner",
  "tauri-plugin-hylla-markup",
  "tauri-plugin-store",
+]
+
+[[package]]
+name = "hylla-push"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "tauri",
+ "tauri-plugin",
 ]
 
 [[package]]

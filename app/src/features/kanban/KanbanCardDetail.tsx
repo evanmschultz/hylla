@@ -599,6 +599,8 @@ interface DockShape {
   commentInstead?: () => void;
   /** The box holds nothing more to show for its question. */
   release: () => void;
+  /** The whole card: files dropped anywhere on it go with the box. */
+  dropRegion: HTMLElement | null;
 }
 
 /** The pinned box's name in its fold arrow: a reply is a comment too. */
@@ -843,6 +845,7 @@ function AnswerForm({
       }
       namedBy={{ lead: "Your reply to:", id: headingId }}
       fold={dock.fold}
+      dropRegion={dock.dropRegion}
       recipients={{ picked: to, choices, onChange: setTo }}
       text={text}
       setText={setText}
@@ -1436,6 +1439,7 @@ function CommentForm({
       testId="kanban-comment-form"
       label="Comment"
       fold={dock.fold}
+      dropRegion={dock.dropRegion}
       recipients={{ picked: to, choices, onChange: setTo }}
       boxRef={boxRef}
       text={text}
@@ -2485,6 +2489,7 @@ export function KanbanCardDetail({
       shownOn.current = null;
       setRedraw((n) => n + 1);
     },
+    dropRegion: panel,
   });
 
   // A tap naming another question on the card already open: no open event

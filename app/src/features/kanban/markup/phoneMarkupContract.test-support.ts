@@ -5,12 +5,14 @@
  * real commands in `mobile/src-tauri/src/markup.rs` in
  * `phoneMarkupContract.phone-markup.test.ts`, so the fake the board's phone
  * specs rest on can only answer what the phone answers: keeping a file, the
- * refusals of a kept id, a bad id, a hidden name and a blank field, a copy
- * the viewer saved, what a relaunch offers and forgets, reading a copy, and
- * discarding.
+ * refusals of a kept id, a bad id, a hidden name and a blank field, opening a
+ * file and what is refused or offered while it is open, a copy the viewer
+ * saved, what a relaunch offers and forgets, reading a copy, and discarding.
  *
- * Apple's viewer is the one part outside the run: `test_viewer_saves` writes a
- * copy where the viewer writes one. A path the phone chooses is held to the
+ * Apple's viewer is the one part outside the run. The person's part in it is
+ * three test commands: `test_viewer_shown` waits for the viewer to show,
+ * `test_viewer_saves` writes a copy where the viewer writes one, and
+ * `test_viewer_closes` closes it. A path the phone chooses is held to the
  * shape of the refusal that names it, never its value.
  */
 
@@ -18,6 +20,7 @@ import type { KanbanAttachment } from "@/lib/hylla";
 import { invoke } from "@tauri-apps/api/core";
 import {
   discardMarkup,
+  openMarkup,
   pendingMarkups,
   readCopy,
   stageMarkup,
@@ -85,13 +88,28 @@ export async function runContract(): Promise<Record<string, Outcome>> {
     stageMarkup(OTHER, CARD, file(".hidden"), bytes("png")),
   );
   c.stageBlankCard = await outcome(stageMarkup(OTHER, "", shot, bytes("png")));
+  c.openBadId = await outcome(openMarkup("../x"));
+  c.openUnkept = await outcome(openMarkup(OTHER));
+  // The viewer stays open, and the person saves a copy in it, while the app
+  // is asked for more.
+  const opening = outcome(openMarkup(ID));
+  c.viewerShown = await outcome(invoke("test_viewer_shown", { id: ID }));
   c.viewerSaves = await outcome(viewerSaves(ID, "shot-markup.png", "inked"));
   c.stageUnmarked = await outcome(
     stageMarkup(OTHER, CARD, file("plain.png"), bytes("png")),
   );
+  c.openWhileOpen = await outcome(openMarkup(OTHER));
+  // What a relaunch would offer meanwhile leaves the open file alone and
+  // forgets the one never marked.
+  c.pendingWhileOpen = await outcome(pendingMarkups());
+  c.viewerCloses = await outcome(invoke("test_viewer_closes"));
+  c.open = await opening;
+  c.restageForgotten = await outcome(
+    stageMarkup(OTHER, CARD, file("plain.png"), bytes("png")),
+  );
   // A relaunch offers the marked file and forgets the one never marked.
   c.pending = await outcome(pendingMarkups());
-  c.restageForgotten = await outcome(
+  c.restageForgottenAgain = await outcome(
     stageMarkup(OTHER, CARD, file("plain.png"), bytes("png")),
   );
   c.read = await outcome(
@@ -133,12 +151,20 @@ export const CONTRACT: Record<string, Outcome> = {
   stageBadId: { err: '"../x" is not a markup id' },
   stageHiddenName: { err: '".hidden" is not a plain file name' },
   stageBlankCard: { err: "card_id must not be blank" },
+  openBadId: { err: '"../x" is not a markup id' },
+  openUnkept: { err: "could not read <a path>" },
+  viewerShown: { ok: null },
   viewerSaves: { ok: undefined },
   stageUnmarked: { ok: kept(OTHER, "plain.png", []) },
+  openWhileOpen: { err: "A file is already open for markup." },
+  pendingWhileOpen: { ok: [] },
+  viewerCloses: { ok: null },
+  open: { ok: kept(ID, "shot.png", [{ name: "shot-markup.png", size: 5 }]) },
+  restageForgotten: { ok: kept(OTHER, "plain.png", []) },
   pending: {
     ok: [kept(ID, "shot.png", [{ name: "shot-markup.png", size: 5 }])],
   },
-  restageForgotten: { ok: kept(OTHER, "plain.png", []) },
+  restageForgottenAgain: { ok: kept(OTHER, "plain.png", []) },
   read: { ok: { type: "image/png", text: "inked" } },
   readMissing: { err: "could not read <a path>" },
   readOutside: { err: '"../meta.json" is not a plain file name' },

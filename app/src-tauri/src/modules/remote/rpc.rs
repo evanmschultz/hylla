@@ -6,6 +6,7 @@ mod cmd_fs;
 mod cmd_git;
 mod cmd_hylla;
 mod cmd_misc;
+mod cmd_push;
 mod events;
 #[cfg_attr(
     not(test),
@@ -104,6 +105,9 @@ pub(super) struct Outbound {
     connection: u64,
     /// The phone at the other end: what a terminal it opens belongs to.
     phone: PhoneKey,
+    /// That phone's enrolled id, read when the connection was admitted; `None`
+    /// only for a phone unenrolled between its admission and that read.
+    device: Option<String>,
 }
 
 #[derive(Default)]
@@ -121,7 +125,11 @@ pub(super) enum PushError {
 }
 
 impl Outbound {
-    fn new(bound: usize, phone: PhoneKey) -> (Self, mpsc::Receiver<Vec<u8>>) {
+    fn new(
+        bound: usize,
+        phone: PhoneKey,
+        device: Option<String>,
+    ) -> (Self, mpsc::Receiver<Vec<u8>>) {
         let (frames, queued) = mpsc::channel(bound);
         let ending = Arc::default();
         let connection = next_connection();
@@ -131,6 +139,7 @@ impl Outbound {
                 ending,
                 connection,
                 phone,
+                device,
             },
             queued,
         )
@@ -322,6 +331,7 @@ impl Dispatcher {
         cmd_git::register(&mut table, app);
         cmd_hylla::register(&mut table, app);
         cmd_misc::register(&mut table, app);
+        cmd_push::register(&mut table, app);
         events::register(&mut table, app);
         pty::register(&mut table, app, session_limits);
         Ok(Self {
@@ -421,8 +431,13 @@ impl WriteOrder {
 /// Each call runs as its own task and answers by id when it finishes. Leaving
 /// the loop drops `calls`, which aborts whatever is still running.
 async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: Revocation) {
-    let (out, mut queued) = Outbound::new(rpc.limits.outbound_frames, revocation.phone());
-    let (device_id, label) = revocation.device().unwrap_or_default();
+    let device = revocation.device();
+    let (out, mut queued) = Outbound::new(
+        rpc.limits.outbound_frames,
+        revocation.phone(),
+        device.as_ref().map(|(id, _)| id.clone()),
+    );
+    let (device_id, label) = device.unwrap_or_default();
     // Held for the whole loop and released with it, never across the closing
     // handshake: a connection may not be listed as present while it is only
     // waiting for a phone that has already been told it is over.

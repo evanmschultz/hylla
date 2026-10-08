@@ -19,7 +19,10 @@ describe("FakePhoneMarkup against the phone's markup contract", () => {
     mockIPC(() => {
       throw "the fake answers every markup command";
     });
-    answerPhoneMarkup(new FakePhoneMarkup());
+    const phone = new FakePhoneMarkup();
+    // The run holds the viewer open, as the gated tier holds the real one.
+    phone.closesItself = false;
+    answerPhoneMarkup(phone);
 
     expect(await runContract()).toEqual(CONTRACT);
   });

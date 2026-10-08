@@ -11,7 +11,10 @@ import {
   type UserConfig,
 } from "vite";
 import Inspect from "vite-plugin-inspect";
-import { configDefaults } from "vitest/config";
+import {
+  configDefaults,
+  type TestProjectInlineConfiguration,
+} from "vitest/config";
 
 const require = createRequire(import.meta.url);
 const requireFromCosmos = createRequire(require.resolve("@cosmos.gl/graph"));
@@ -62,6 +65,32 @@ function mobileIpcRedirect(): Plugin {
     },
   };
 }
+
+/**
+ * The phone's specs run on the module graph the phone build ships: every import
+ * of the real `@tauri-apps/api/core` lands on the IPC shim, as it does under
+ * mode `mobile`, and the Tauri packages load as source so their own imports of
+ * it are redirected too. The routing specs under `ipc/` test the shim's parts
+ * against the real core, and the palette spec compares the two builds, so those
+ * run on the desktop's graph.
+ */
+const PHONE_SPECS = ["src/mobile/**/*.test.{ts,tsx}"];
+const PHONE_SPECS_ON_THE_DESKTOP_GRAPH = [
+  "src/mobile/ipc/**/*.test.{ts,tsx}",
+  "src/mobile/phoneAiSettings.test.ts",
+];
+/**
+ * Specs against a real desktop, which a Rust test starts and names in
+ * `HYLLA_DESKTOP_RPC_BRIDGE`; their project exists only then, so the unit run
+ * never meets a spec it has no desktop for.
+ */
+const DESKTOP_LINK_SPECS = ["src/**/*.desktop-link.test.ts"];
+/**
+ * Specs against the real phone markup commands, which a Rust test builds and
+ * names in `HYLLA_PHONE_MARKUP_BRIDGE`; gated as the desktop-link project is.
+ */
+const PHONE_MARKUP_SPECS = ["src/**/*.phone-markup.test.ts"];
+const SPEC_EXCLUDE = [...configDefaults.exclude, "**/tests/e2e/**"];
 
 const PDFJS_ROOT = path.dirname(require.resolve("pdfjs-dist/package.json"));
 
@@ -144,14 +173,61 @@ function pdfjsData(): Plugin {
 export default defineConfig(
   async ({ mode }): Promise<UserConfig> => ({
     test: {
-      exclude: [
-        ...configDefaults.exclude,
-        "**/tests/e2e/**",
-        // Specs against the real phone commands, which a Rust test builds and
-        // names in `HYLLA_PHONE_MARKUP_BRIDGE`: the unit run has none to meet.
+      exclude: SPEC_EXCLUDE,
+      projects: [
+        {
+          extends: true,
+          test: {
+            name: "app",
+            exclude: [
+              ...SPEC_EXCLUDE,
+              ...PHONE_SPECS,
+              ...DESKTOP_LINK_SPECS,
+              ...PHONE_MARKUP_SPECS,
+            ],
+          },
+        },
+        {
+          extends: true,
+          test: {
+            name: "phone-routing",
+            include: PHONE_SPECS_ON_THE_DESKTOP_GRAPH,
+          },
+        },
+        {
+          extends: true,
+          plugins: [mobileIpcRedirect()],
+          test: {
+            name: "phone",
+            include: PHONE_SPECS,
+            exclude: [...SPEC_EXCLUDE, ...PHONE_SPECS_ON_THE_DESKTOP_GRAPH],
+            server: { deps: { inline: [/[\\/]@tauri-apps[\\/]/] } },
+          },
+        },
+        // A spread is not checked against the list it lands in, so the project
+        // names its own type: inferred alone, `extends: true` widens to boolean.
+        ...(process.env.HYLLA_DESKTOP_RPC_BRIDGE
+          ? [
+              {
+                extends: true,
+                test: {
+                  name: "desktop-link",
+                  include: DESKTOP_LINK_SPECS,
+                },
+              } satisfies TestProjectInlineConfiguration,
+            ]
+          : []),
         ...(process.env.HYLLA_PHONE_MARKUP_BRIDGE
-          ? []
-          : ["**/*.phone-markup.test.ts"]),
+          ? [
+              {
+                extends: true,
+                test: {
+                  name: "phone-markup",
+                  include: PHONE_MARKUP_SPECS,
+                },
+              } satisfies TestProjectInlineConfiguration,
+            ]
+          : []),
       ],
     },
     plugins: [

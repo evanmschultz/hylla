@@ -102,12 +102,26 @@ pub(crate) async fn sweep_at(
     settings: &SettingsDb,
     now: SystemTime,
 ) -> Result<usize, UnsentUploadError> {
+    sweep_others_at(work, settings, now, None).await
+}
+
+/// [`sweep_at`], leaving the send `own` alone: a send in progress settles its
+/// own files once it is written, so its copy is never swept out from under it.
+async fn sweep_others_at(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    now: SystemTime,
+    own: Option<&str>,
+) -> Result<usize, UnsentUploadError> {
     let waited = settings
         .unsent_uploads_past_keep(now)
         .await?
         .ok_or(UnsentUploadError::KeepUndeclared)?;
     let mut removed = 0;
     for unsent in waited {
+        if own == Some(unsent.key.as_str()) {
+            continue;
+        }
         removed += settle(work, settings, &unsent.key).await?;
     }
     Ok(removed)
@@ -122,10 +136,25 @@ pub(crate) async fn settle_logged(work: &WorkGraph, settings: &SettingsDb, key: 
     }
 }
 
-/// [`sweep`] on the way to a send: the send does not wait on files other
-/// sends left, and the next send sweeps again, so a failure is logged.
+/// [`sweep`] before a file is saved for a send: the save does not wait on
+/// files other sends left, and the next save sweeps again, so a failure is
+/// logged. A file this send saved before and the sweep removes is saved again.
 pub(crate) async fn sweep_logged(work: &WorkGraph, settings: &SettingsDb) {
     if let Err(e) = sweep(work, settings).await {
+        tracing::warn!(error = %e, "files saved for sends that never landed were not swept");
+    }
+}
+
+/// [`sweep`] of every send but `own`, beside the send `own`: that send does
+/// not wait on files other sends left, and the next send sweeps again, so a
+/// failure is logged.
+pub(crate) async fn sweep_others_logged(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    now: SystemTime,
+    own: &str,
+) {
+    if let Err(e) = sweep_others_at(work, settings, now, Some(own)).await {
         tracing::warn!(error = %e, "files saved for sends that never landed were not swept");
     }
 }
@@ -142,7 +171,7 @@ mod tests {
 
     use super::*;
     use crate::attachment_save::{SavedAttachment, UploadPart, UploadStep, Uploads};
-    use crate::card_write::{CardWriteError, card_comment, card_create};
+    use crate::card_write::{CardWriteError, card_comment_at, card_create};
     use crate::dto::{CardCommentRequest, CardCreateRequest, MarkupCopy, MarkupOriginal};
 
     const SEND: &str = "0f1e2d3c-4b5a-4968-8776-655443322110";
@@ -209,7 +238,7 @@ mod tests {
                 title: "Title cut off".to_owned(),
                 body: "See the shot".to_owned(),
                 column: "todo".to_owned(),
-                to: vec![DEFAULT.to_owned()],
+                to: Some(vec![DEFAULT.to_owned()]),
                 attachments: vec![shot.display().to_string()],
             },
         )
@@ -243,13 +272,25 @@ mod tests {
         /// The phone sends its copy for `send` in one part, under a fresh
         /// upload id, as a relaunched phone does.
         async fn upload(&self, upload: &str, bytes: &[u8]) -> SavedAttachment {
+            self.upload_for(SEND, "shot-markup.png", upload, bytes)
+                .await
+        }
+
+        /// As [`Self::upload`], for the send `send` under the name `name`.
+        async fn upload_for(
+            &self,
+            send: &str,
+            name: &str,
+            upload: &str,
+            bytes: &[u8],
+        ) -> SavedAttachment {
             let part = UploadPart {
                 upload: upload.to_owned(),
                 dir: self.project.display().to_string(),
-                name: "shot-markup.png".to_owned(),
+                name: name.to_owned(),
                 offset: 0,
                 total: bytes.len() as u64,
-                send: Some(SEND.to_owned()),
+                send: Some(send.to_owned()),
             };
             match self
                 .uploads
@@ -263,7 +304,12 @@ mod tests {
         }
 
         async fn comment(&self, path: &str) -> Result<String, CardWriteError> {
-            card_comment(
+            self.comment_at(path, SystemTime::now()).await
+        }
+
+        /// As [`Self::comment`], with other sends' files swept as of `now`.
+        async fn comment_at(&self, path: &str, now: SystemTime) -> Result<String, CardWriteError> {
+            card_comment_at(
                 &self.work,
                 &self.settings,
                 &developer(),
@@ -271,7 +317,7 @@ mod tests {
                     card_id: self.card_id.clone(),
                     key: SEND.to_owned(),
                     text: "Cut off here".to_owned(),
-                    to: vec![DEFAULT.to_owned()],
+                    to: Some(vec![DEFAULT.to_owned()]),
                     attachments: Vec::new(),
                     markups: vec![MarkupCopy {
                         path: path.to_owned(),
@@ -280,6 +326,7 @@ mod tests {
                         },
                     }],
                 },
+                now,
             )
             .await
             .map(|made| made.node_id)
@@ -422,6 +469,105 @@ mod tests {
         );
         assert_eq!(s.names(), ["shot.png"], "the attached original stays");
         assert_eq!(s.settings.unsent_upload(SEND).await.expect("read"), None);
+    }
+
+    /// The link drops the moment the desktop names the copy's file: the
+    /// phone's call is dropped there. The save still runs to its end, so the
+    /// file is whole and recorded for the send, never an empty stray.
+    ///
+    /// One thread, so the call moves only when this test polls it and the
+    /// save only when this test yields. A try whose save finished before its
+    /// file was seen dropped nothing, so it is tried again under a new name.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_save_whose_link_drops_as_its_file_appears_still_finishes() {
+        let s = scene().await;
+        let bound = Duration::from_secs(10);
+        let mut dropped = 0;
+        for n in 0..20 {
+            let send = format!("drop-{n}");
+            let path = s.folder.join(format!("drop-{n}.png"));
+            let part = UploadPart {
+                upload: format!("u-drop-{n}"),
+                dir: s.project.display().to_string(),
+                name: format!("drop-{n}.png"),
+                offset: 0,
+                total: INKED.len() as u64,
+                send: Some(send.clone()),
+            };
+            let until = std::time::Instant::now() + bound;
+            // The call is dropped at the end of this block, as a dropped link
+            // drops it.
+            let cut = {
+                let mut call = std::pin::pin!(s.uploads.part(&s.work, &s.settings, part, INKED));
+                loop {
+                    if futures::poll!(call.as_mut()).is_ready() {
+                        break false;
+                    }
+                    if path.exists() {
+                        break true;
+                    }
+                    assert!(
+                        std::time::Instant::now() < until,
+                        "the save never named its file"
+                    );
+                    tokio::task::yield_now().await;
+                }
+            };
+            if !cut {
+                continue;
+            }
+            dropped += 1;
+            let until = std::time::Instant::now() + bound;
+            while std::fs::read(&path).ok().as_deref() != Some(INKED) {
+                assert!(
+                    std::time::Instant::now() < until,
+                    "a save dropped as its file appeared left {:?}",
+                    std::fs::read(&path).ok()
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(
+                s.settings
+                    .unsent_upload(&send)
+                    .await
+                    .expect("read")
+                    .map(|u| u.paths),
+                Some(vec![path.display().to_string()]),
+                "the finished file is recorded for its send"
+            );
+        }
+        assert!(dropped > 0, "no try dropped its call while the save ran");
+    }
+
+    /// The phone comes back after the keep has passed and sends the copy it
+    /// saved a day ago. The sweep that send runs removes another send's stray,
+    /// and never the copy this send is linking.
+    #[tokio::test]
+    async fn a_send_made_after_the_keep_keeps_the_copy_it_links() {
+        let s = scene().await;
+        let copy = s.upload("u-1", INKED).await;
+        let other = s
+            .upload_for(
+                "a0b1c2d3-e4f5-4a6b-8c7d-8e9f0a1b2c3d",
+                "other-markup.png",
+                "u-other",
+                INKED,
+            )
+            .await;
+        let a_day_later = SystemTime::now() + Duration::from_secs(25 * 3600);
+
+        s.comment_at(&copy.path, a_day_later).await.expect("sent");
+
+        assert_eq!(
+            std::fs::read(&copy.path).expect("the copy the comment links"),
+            INKED
+        );
+        assert_eq!(s.sent_copies().await, ["shot-markup.png"]);
+        assert!(
+            !Path::new(&other.path).exists(),
+            "another send's stray past its keep is swept"
+        );
+        assert_eq!(s.names(), ["shot-markup.png", "shot.png"]);
     }
 
     /// Without a declared keep no file is saved for a send, since none could

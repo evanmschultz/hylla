@@ -7,8 +7,9 @@
  * Held to the real commands by `phoneMarkupContract.test-support.ts`: the
  * same run is made here (`phoneMarkupContract.test.ts`) and against the real
  * commands (`mobile/src-tauri/src/markup_contract.rs`), so a test that relies
- * on an answer here relies on the phone's. Apple's viewer itself is driven on
- * a simulator in the lane's check.
+ * on an answer here relies on the phone's, opening a file included: there a
+ * stand-in for Apple's viewer stays open until the run closes it. Apple's
+ * viewer itself is driven on a simulator in the lane's check.
  */
 
 import type { PhoneMarkup } from "./phoneMarkup";
@@ -54,6 +55,16 @@ export class FakePhoneMarkup {
   readonly sent: string[] = [];
   /** What the person saves each time the viewer opens; nothing by default. */
   viewer: (fileName: string) => ViewerSave[] = () => [];
+  /**
+   * The person saves {@link viewer}'s copies and closes the viewer at once.
+   * Off, the viewer stays open until `test_viewer_closes`, as the contract
+   * run holds the real one open.
+   */
+  closesItself = true;
+  /** The markup whose viewer is open now. */
+  private open: string | null = null;
+  /** Closes the open viewer, answering its `markup_open`. */
+  private closing: (() => void) | null = null;
 
   private view(id: string): PhoneMarkup {
     const k = this.kept.get(id);
@@ -123,10 +134,35 @@ export class FakePhoneMarkup {
         checkId(id);
         const k = this.kept.get(id);
         if (k === undefined) throw `could not read markup ${id}: not kept`;
-        for (const save of this.viewer(k.markup.file_name)) {
-          this.saves(id, save);
+        if (this.open !== null) throw "A file is already open for markup.";
+        this.open = id;
+        if (this.closesItself) {
+          for (const save of this.viewer(k.markup.file_name)) {
+            this.saves(id, save);
+          }
+          this.open = null;
+          return this.view(id);
         }
-        return this.view(id);
+        return new Promise<PhoneMarkup>((resolve, reject) => {
+          this.closing = () => {
+            this.open = null;
+            try {
+              resolve(this.view(id));
+            } catch (e) {
+              reject(e);
+            }
+          };
+        });
+      }
+      case "test_viewer_shown": {
+        if (this.open === null) throw "the viewer was never shown";
+        return null;
+      }
+      case "test_viewer_closes": {
+        const closing = this.closing;
+        this.closing = null;
+        closing?.();
+        return null;
       }
       case "test_viewer_saves": {
         const id = String(a.id);
@@ -139,10 +175,15 @@ export class FakePhoneMarkup {
       }
       case "markup_pending": {
         this.sent.push(cmd);
+        // The file open in the viewer now is neither offered nor forgotten.
         for (const [id, k] of this.kept) {
-          if (k.markup.copies.length === 0) this.kept.delete(id);
+          if (id !== this.open && k.markup.copies.length === 0) {
+            this.kept.delete(id);
+          }
         }
-        return [...this.kept.keys()].map((id) => this.view(id));
+        return [...this.kept.keys()]
+          .filter((id) => id !== this.open)
+          .map((id) => this.view(id));
       }
       case "markup_read": {
         this.sent.push(cmd);

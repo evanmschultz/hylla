@@ -24,7 +24,9 @@ import { installTauriStub } from "./tauri-stub";
  * - search starts in the folder the reader is in, from the first letter, and
  *   widens only when asked; a hit's name keeps at most 75% of its row;
  * - the editor has one bar above the keyboard: Save, Undo, Redo and Hide
- *   keyboard as marks, and no second Save, file name or path.
+ *   keyboard as marks, and no second Save, file name or path;
+ * - a linked picture zooms on its own, never the page, and opens full screen
+ *   with one close.
  *
  * The phone build's own page needs a paired desktop, so this mounts the app's
  * own drawer, list, editor, strip and bar (`mount/phoneFiles.tsx`), with the
@@ -44,7 +46,7 @@ function phoneOnly(info: TestInfo): void {
 
 async function mount(
   page: Page,
-  what: "files" | "editor" | "pdf" | "draft",
+  what: "files" | "editor" | "pdf" | "image" | "draft",
 ): Promise<void> {
   await installTauriStub(page);
   await page.goto("/kanban.html", { waitUntil: "load" });
@@ -608,8 +610,12 @@ test.describe("the phone's Files panel", () => {
     });
     const ask = page.getByRole("alertdialog", { name: "Move this folder?" });
     await expect(ask).toBeVisible();
-    await expect(ask).toContainText("/walk/src");
-    await expect(ask).toContainText("/walk/fxc/src");
+    // Named from the project's folder down (`inProject`), the part that tells
+    // two places in one project apart.
+    await expect(ask.getByTestId("explorer-move-from")).toHaveText("walk/src");
+    await expect(ask.getByTestId("explorer-move-to")).toHaveText(
+      "walk/fxc/src",
+    );
     await expect(ask.getByRole("button", { name: "Cancel" })).toBeFocused();
     await picture(page, info, "files-move-2-asks");
     const scan = await new AxeBuilder({ page })
@@ -625,7 +631,9 @@ test.describe("the phone's Files panel", () => {
     const undo = notice.getByRole("button", { name: "Undo" });
     await expect(undo).toBeVisible();
     await expect(notice).toContainText("Moved src");
-    await expect(notice).toContainText("/walk/fxc/src");
+    await expect(notice.getByTestId("explorer-move-to")).toHaveText(
+      "walk/fxc/src",
+    );
     await picture(page, info, "files-move-3-undo");
     const noticeScan = await new AxeBuilder({ page })
       .include('[data-testid="explorer-move-notice"]')
@@ -961,7 +969,21 @@ test.describe("a linked PDF", () => {
     );
     const fit = toolbar.getByRole("button", { name: "Fit width" });
     await expect(fit).toBeVisible();
+    await expectWholeInsidePane(page, toolbar, "PDF controls");
+    await picture(page, info, "pdf-1-toolbar");
+  });
+});
 
+/**
+ * Every control in `toolbar` sits whole inside the pane's rounded edge, is a
+ * finger's size with nothing drawn over it, and the bar passes axe.
+ */
+async function expectWholeInsidePane(
+  page: Page,
+  toolbar: Locator,
+  name: string,
+): Promise<void> {
+  {
     // The pane clips at its rounded edge: a control within a corner's
     // radius of its side is cut there, as Fit was on a phone.
     const placed = await toolbar.evaluate((bar) => {
@@ -1002,10 +1024,213 @@ test.describe("a linked PDF", () => {
       await expect(control).toBeInViewport({ ratio: 1 });
     }
     const scan = await new AxeBuilder({ page })
-      .include('[role="toolbar"][aria-label="PDF controls"]')
+      .include(`[role="toolbar"][aria-label="${name}"]`)
       .withTags(WCAG_TAGS)
       .analyze();
     expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
-    await picture(page, info, "pdf-1-toolbar");
+  }
+}
+
+/**
+ * A PICTURE A CARD LINKS (DL-456): a tall phone screenshot could not be
+ * zoomed on the phone (a pinch zoomed the page instead) and its long-press
+ * "Save to Photos" crashed the app. The picture here is one of the same size,
+ * drawn at test time (`mount/phoneFiles.tsx`). The finger's own pinch, pan and
+ * double tap are seen on the simulator; here the pointer events a pinch sends
+ * are sent by the page.
+ */
+test.describe("a linked picture", () => {
+  test.describe.configure({ timeout: 90_000 });
+
+  const PICTURE = "tall-picture.png";
+  const stage = (page: Page) => page.getByTestId("image-stage").first();
+  const img = (page: Page) => page.getByRole("img", { name: PICTURE }).first();
+
+  /** Opens the picture and waits for it to be laid out at its fit size. */
+  async function openPicture(page: Page): Promise<void> {
+    await mount(page, "image");
+    await expect(img(page)).toBeVisible({ timeout: 30_000 });
+    await expect
+      .poll(() =>
+        img(page).evaluate((el) => (el as HTMLImageElement).style.width),
+      )
+      .not.toBe("");
+  }
+
+  /** Two fingers down at `a` and `b`, the second moved to `to`, then up. */
+  async function pinch(
+    page: Page,
+    a: { x: number; y: number },
+    b: { x: number; y: number },
+    to: { x: number; y: number },
+  ): Promise<void> {
+    await page
+      .getByTestId("image-stage")
+      .first()
+      .evaluate(
+        (el, { a, b, to }) => {
+          const surface = el.firstElementChild as HTMLElement;
+          const send = (
+            type: string,
+            id: number,
+            p: { x: number; y: number },
+          ) =>
+            surface.dispatchEvent(
+              new PointerEvent(type, {
+                bubbles: true,
+                cancelable: true,
+                pointerId: id,
+                pointerType: "touch",
+                clientX: p.x,
+                clientY: p.y,
+              }),
+            );
+          send("pointerdown", 1, a);
+          send("pointerdown", 2, b);
+          for (let i = 1; i <= 8; i++) {
+            send("pointermove", 2, {
+              x: b.x + ((to.x - b.x) * i) / 8,
+              y: b.y + ((to.y - b.y) * i) / 8,
+            });
+          }
+          send("pointerup", 2, to);
+          send("pointerup", 1, a);
+        },
+        { a, b, to },
+      );
+  }
+
+  test("a pinch zooms the picture and never the page around it", async ({
+    page,
+  }, info) => {
+    phoneOnly(info);
+    await openPicture(page);
+    const header = page.locator("[data-testid=phone-image] > header");
+    const headerBefore = await header.boundingBox();
+    const before = await img(page).boundingBox();
+    if (!before || !headerBefore) throw new Error("picture not laid out");
+    await picture(page, info, "image-1-fit");
+
+    const box = await stage(page).boundingBox();
+    if (!box) throw new Error("no stage");
+    const mid = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    await pinch(
+      page,
+      { x: mid.x - 40, y: mid.y },
+      { x: mid.x + 10, y: mid.y },
+      { x: mid.x + 60, y: mid.y },
+    );
+    await expect(stage(page)).toHaveAttribute("data-zoom", "200");
+    const after = await img(page).boundingBox();
+    expect(after?.width ?? 0).toBeCloseTo(before.width * 2, 0);
+    // The page itself did not zoom, and the chrome kept its size.
+    expect(await page.evaluate(() => window.visualViewport?.scale ?? 1)).toBe(
+      1,
+    );
+    expect(await header.boundingBox()).toEqual(headerBefore);
+    // One finger scrolls the zoomed picture; two are its own.
+    expect(
+      await stage(page).evaluate(
+        (el) => getComputedStyle(el.firstElementChild as Element).touchAction,
+      ),
+    ).toBe("pan-x pan-y");
+    const scrolled = await stage(page).evaluate((el) => ({
+      w: el.scrollWidth > el.clientWidth,
+      h: el.scrollHeight > el.clientHeight,
+    }));
+    expect(scrolled).toEqual({ w: true, h: true });
+    await picture(page, info, "image-2-pinched");
+
+    await page
+      .getByRole("toolbar", { name: "Picture controls" })
+      .getByRole("button", { name: "Fit" })
+      .click();
+    await expect(stage(page)).toHaveAttribute("data-zoom", "100");
+  });
+
+  test("a double click zooms in where it lands, and back to fit", async ({
+    page,
+  }, info) => {
+    phoneOnly(info);
+    await openPicture(page);
+    await img(page).dblclick();
+    await expect(stage(page)).toHaveAttribute("data-zoom", "250");
+    await img(page).dblclick();
+    await expect(stage(page)).toHaveAttribute("data-zoom", "100");
+  });
+
+  test("zooms no further than its bound, however often it is asked", async ({
+    page,
+  }, info) => {
+    phoneOnly(info);
+    await openPicture(page);
+    const zoomIn = page
+      .getByRole("toolbar", { name: "Picture controls" })
+      .getByRole("button", { name: "Zoom in" });
+    let presses = 0;
+    // Pressed until it says it can go no further, which must come.
+    while ((await zoomIn.getAttribute("aria-disabled")) !== "true") {
+      expect(presses++, "Zoom in never reached its bound").toBeLessThan(20);
+      await zoomIn.click();
+    }
+    const side = await img(page).evaluate((el) =>
+      Math.max(
+        el.getBoundingClientRect().width,
+        el.getBoundingClientRect().height,
+      ),
+    );
+    expect(side).toBeLessThanOrEqual(8192 + 1);
+    await expect(stage(page)).toHaveAttribute("data-zoom", "800");
+  });
+
+  test("its toolbar sits whole inside the pane and passes axe", async ({
+    page,
+  }, info) => {
+    test.skip(
+      /768x1024/.test(info.project.name),
+      "judged at a phone's width and the desktop's, once per engine",
+    );
+    await openPicture(page);
+    await expectWholeInsidePane(
+      page,
+      page.getByRole("toolbar", { name: "Picture controls" }),
+      "Picture controls",
+    );
+  });
+
+  test("full screen covers the page, has one close, closes on Escape, and gives focus back", async ({
+    page,
+  }, info) => {
+    test.skip(
+      /768x1024/.test(info.project.name),
+      "judged at a phone's width and the desktop's, once per engine",
+    );
+    await openPicture(page);
+    const open = page.getByRole("button", { name: "Full screen" });
+    await open.click();
+    const dialog = page.getByRole("dialog", { name: PICTURE });
+    await expect(dialog).toBeVisible();
+    const view = page.viewportSize();
+    // Once its opening animation ends, edge to edge.
+    await expect
+      .poll(() => dialog.boundingBox())
+      .toEqual({ x: 0, y: 0, width: view?.width, height: view?.height });
+    await expect(dialog.getByRole("button", { name: /close/i })).toHaveCount(1);
+    const inside = dialog.getByRole("img", { name: PICTURE });
+    await expect(inside).toBeVisible();
+    await expect
+      .poll(() => inside.evaluate((el) => (el as HTMLImageElement).style.width))
+      .not.toBe("");
+    const scan = await new AxeBuilder({ page })
+      .include("[data-image-fullscreen]")
+      .withTags(WCAG_TAGS)
+      .analyze();
+    expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+    await picture(page, info, "image-3-fullscreen");
+
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(open).toBeFocused();
+    await picture(page, info, "image-4-closed");
   });
 });

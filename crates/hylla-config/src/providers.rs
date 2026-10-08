@@ -79,15 +79,25 @@ pub enum ProviderAuthMode {
     ApiKey,
 }
 
+/// The variables Hylla itself sets for a process it spawns, each with why a
+/// declaration may never name it. Matched by exact name: a person's own
+/// variable is never refused for sharing the `HYLLA_` prefix (DL-588).
+pub const RESERVED_ENV_NAMES: &[(&str, &str)] = &[(
+    crate::data_dir::DATA_DIR_VAR,
+    "a run binds it to the state root every server it starts must open, \
+     so no declaration may choose that store",
+)];
+
 /// Which single rule refused a declared NAME.
 ///
-/// A CLOSED, value-free set. A free-form reason string would be a channel a
-/// later careless edit could interpolate the rejected NAME into, and that NAME
-/// may be a pasted credential — so no variant carries data at all.
+/// A CLOSED set. A free-form reason string would be a channel a later careless
+/// edit could interpolate the rejected NAME into, and that NAME may be a pasted
+/// credential — so the only data a variant carries is an entry of
+/// [`RESERVED_ENV_NAMES`], a constant that cannot be a paste.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnvVarNameRefusal {
-    /// Claims the reserved config-env prefix.
-    ReservedPrefix,
+    /// Is one of [`RESERVED_ENV_NAMES`], the listed name itself.
+    ReservedName(&'static str),
     /// Past [`EnvVarName::MAX_LEN`].
     TooLong,
     /// Outside `[A-Z_][A-Z0-9_]*`.
@@ -99,11 +109,13 @@ pub enum EnvVarNameRefusal {
 impl fmt::Display for EnvVarNameRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::ReservedPrefix => write!(
-                f,
-                "claims the reserved `{}` config prefix",
-                crate::layers::ENV_PREFIX
-            ),
+            Self::ReservedName(name) => {
+                let why = RESERVED_ENV_NAMES
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map_or("", |(_, why)| why);
+                write!(f, "is `{name}`, which Hylla sets itself: {why}")
+            }
             // Ceiling read FROM the constant: a literal would go stale the day
             // MAX_LEN moves, quoting a bound that no longer applies.
             Self::TooLong => write!(
@@ -169,22 +181,23 @@ impl EnvVarName {
         let valid_start = bytes
             .next()
             .is_some_and(|b| b.is_ascii_uppercase() || b == b'_');
-        let refusal = if name.starts_with(crate::layers::ENV_PREFIX) {
-            Some(EnvVarNameRefusal::ReservedPrefix)
-        } else if name.len() > Self::MAX_LEN {
-            Some(EnvVarNameRefusal::TooLong)
-        } else if !valid_start
-            || !bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-        {
-            Some(EnvVarNameRefusal::CharacterClass)
-        } else if name
-            .split('_')
-            .any(|segment| segment.len() > Self::MAX_SEGMENT_LEN)
-        {
-            Some(EnvVarNameRefusal::SegmentTooLong)
-        } else {
-            None
-        };
+        let refusal =
+            if let Some((reserved, _)) = RESERVED_ENV_NAMES.iter().find(|(n, _)| *n == name) {
+                Some(EnvVarNameRefusal::ReservedName(reserved))
+            } else if name.len() > Self::MAX_LEN {
+                Some(EnvVarNameRefusal::TooLong)
+            } else if !valid_start
+                || !bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            {
+                Some(EnvVarNameRefusal::CharacterClass)
+            } else if name
+                .split('_')
+                .any(|segment| segment.len() > Self::MAX_SEGMENT_LEN)
+            {
+                Some(EnvVarNameRefusal::SegmentTooLong)
+            } else {
+                None
+            };
         if let Some(reason) = refusal {
             return Err(ConfigError::InvalidProviderKeyEnvVar {
                 provider: Self::declaration_label(declared_by),
@@ -1312,24 +1325,25 @@ mod tests {
         );
     }
 
+    /// A person's own variables may share Hylla's prefix; the name is declared as it is.
     #[test]
-    fn hylla_prefixed_key_name_is_rejected_without_reading_or_exposing_its_value() {
+    fn a_hylla_prefixed_key_name_is_accepted_as_declared() {
         let config = cascade(
             r#"
             [providers.openai]
             base_url = "https://api.openai.com/v1"
             auth_mode = "api_key"
             key_env_var = "HYLLA_OPENAI_API_KEY"
+            timeout_ms = 5000
+            connect_timeout_ms = 2000
             "#,
         );
         let provider = ProviderRef::parse("openai").unwrap();
 
-        let err = resolve_provider(&config, &provider).unwrap_err();
-        assert!(matches!(err, ConfigError::InvalidProviderKeyEnvVar { .. }));
-        let rendered = format!("{err:?} {err}");
-        assert!(
-            !rendered.contains("HYLLA_OPENAI_API_KEY"),
-            "a reserved config-env name must not survive into Debug or Display"
+        let resolved = resolve_provider(&config, &provider).expect("a HYLLA_ name is a name");
+        assert_eq!(
+            resolved.key_env_var.map(|v| v.value.as_str().to_owned()),
+            Some("HYLLA_OPENAI_API_KEY".to_owned())
         );
     }
 
@@ -1344,13 +1358,13 @@ mod tests {
         let value = resolve_secret_from_env(&declared).expect("PATH is set in every test process");
         assert_eq!(value, std::env::var("PATH").unwrap());
 
-        for rejected in [
-            "",
-            "lower_case",
-            "1LEADING",
-            "HAS-DASH",
-            "HYLLA_OPENAI_API_KEY",
-        ] {
+        assert_eq!(
+            EnvVarName::parse("claude_code", "HYLLA_APNS_KEY_ID".to_owned())
+                .expect("a HYLLA_ name is a name")
+                .as_str(),
+            "HYLLA_APNS_KEY_ID"
+        );
+        for rejected in ["", "lower_case", "1LEADING", "HAS-DASH"] {
             let err = EnvVarName::parse("claude_code", rejected.to_owned()).unwrap_err();
             assert!(
                 matches!(err, ConfigError::InvalidProviderKeyEnvVar { ref provider, .. } if provider == "claude_code"),
@@ -1421,23 +1435,42 @@ mod tests {
         }
     }
 
+    /// Only the listed names are Hylla's own, each refused by its exact spelling and named back,
+    /// since a listed name is a constant and never a paste. A neighbour sharing its prefix or its
+    /// stem is an ordinary name.
     #[test]
-    fn reserved_prefix_refusal_names_the_prefix_and_neither_other_rule() {
-        let rejected = "HYLLA_OPENAI_API_KEY";
-        let err = EnvVarName::parse("claude_code", rejected.to_owned())
-            .expect_err("the reserved config prefix is refused");
-        assert!(matches!(
-            err,
-            ConfigError::InvalidProviderKeyEnvVar {
-                reason: EnvVarNameRefusal::ReservedPrefix,
-                ..
+    fn only_a_listed_reserved_name_is_refused_and_by_its_exact_spelling() {
+        assert!(!RESERVED_ENV_NAMES.is_empty());
+        for (name, why) in RESERVED_ENV_NAMES {
+            let err = EnvVarName::parse("claude_code", (*name).to_owned())
+                .expect_err("a reserved name is refused");
+            assert!(
+                matches!(
+                    err,
+                    ConfigError::InvalidProviderKeyEnvVar {
+                        reason: EnvVarNameRefusal::ReservedName(n),
+                        ..
+                    } if n == *name
+                ),
+                "{err:?}"
+            );
+            let display = err.to_string();
+            assert!(display.contains(name) && display.contains(why), "{display}");
+            for silent in ["maximum of", "[A-Z_]", "underscore-free run"] {
+                assert!(!display.contains(silent), "{display}");
             }
-        ));
-        assert_sole_reason(
-            &err,
-            rejected,
-            "reserved",
-            ["maximum of", "[A-Z_]", "underscore-free run"],
+            for neighbour in [format!("{name}_X"), format!("X_{name}")] {
+                assert!(
+                    EnvVarName::parse("claude_code", neighbour.clone()).is_ok(),
+                    "{neighbour} is not reserved"
+                );
+            }
+        }
+        assert!(
+            RESERVED_ENV_NAMES
+                .iter()
+                .any(|(n, _)| *n == crate::DATA_DIR_VAR),
+            "the state root a run binds stays Hylla's own"
         );
     }
 
@@ -1603,9 +1636,10 @@ mod tests {
     /// `.rs` files under [`DECLARATION_ROOTS`]. A NAME assembled by `format!`,
     /// held in a constant, reached through a helper, or declared into
     /// settings.db at run time is INVISIBLE to it. Two populations are excluded
-    /// by construction and therefore ungraded here: reserved-prefix NAMEs and
-    /// NAMEs outside `[A-Z_][A-Z0-9_]*` — Windows' `ProgramFiles` among them —
-    /// both of which [`EnvVarName::parse`] refuses by design.
+    /// by construction and therefore ungraded here: the listed
+    /// [`RESERVED_ENV_NAMES`] and NAMEs outside `[A-Z_][A-Z0-9_]*` — Windows'
+    /// `ProgramFiles` among them — both of which [`EnvVarName::parse`] refuses
+    /// by design.
     #[test]
     fn every_declared_name_the_source_scan_finds_still_parses() {
         let root = repo_root();
@@ -1628,7 +1662,7 @@ mod tests {
         let canonical: Vec<&String> = declared
             .iter()
             .filter(|name| {
-                !name.starts_with(crate::layers::ENV_PREFIX)
+                !RESERVED_ENV_NAMES.iter().any(|(n, _)| n == name)
                     && name.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
                     && name
                         .bytes()

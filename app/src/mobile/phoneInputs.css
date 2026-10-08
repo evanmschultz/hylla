@@ -146,6 +146,18 @@ html[data-keyboard="open"] [data-slot="alert-dialog-content"] {
 }
 
 /*
+ * A picture full screen is the one dialog that is the whole screen: it pads
+ * itself clear of the status and home bars, and its picture scrolls inside
+ * it, never the dialog.
+ */
+[data-slot="dialog-content"][data-image-fullscreen] {
+  top: var(--vv-top, 0px);
+  height: var(--vv-height, 100dvh);
+  max-height: none;
+  overflow: hidden;
+}
+
+/*
  * Sideways on a phone the keyboard leaves a strip that a card's fixed header
  * fills on its own, so the reply being typed has nowhere to show. Where the
  * panel is that short with the keyboard up, the header, and the pinned box's

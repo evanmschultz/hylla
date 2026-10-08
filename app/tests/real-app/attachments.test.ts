@@ -5,6 +5,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -17,7 +18,8 @@ import { WebDriver } from "./webdriver";
 /**
  * THE ATTACHMENT COMMANDS ON THE REAL DESKTOP APP, against what the app's
  * tests answer for them (`attachmentBoundary.test-support.ts`): where a new
- * file goes, choosing a folder for it, and saving it. Each call is made on
+ * file goes, choosing a folder for it, saving it, and copying in one dropped
+ * from this computer. Each call is made on
  * the real desktop and on the fake, and the answers must be the same.
  *
  * Opt-in, as every test that opens a window is: it needs a desktop built with
@@ -206,11 +208,23 @@ describe.skipIf(!declared)("the real desktop app's attachment commands", () => {
       "sent again: the same file",
     );
     expect(existsSync(`${own}/shot-markup (2).png`)).toBe(false);
-    // Changed bytes are a new file, as any second file of one name is.
-    const inked = new Uint8Array([...PNG, 0x09]);
+    // The saved bytes and more, as a save cut short leaves them and as an
+    // app that appends its saves writes them: the saved file, finished.
+    const more = new Uint8Array([...PNG, 0x09]);
     await same(
-      save(project, "shot-markup.png", inked, undefined, send),
-      inked,
+      save(project, "shot-markup.png", more, undefined, send),
+      more,
+      "the saved bytes and more",
+    );
+    expect(Array.from(readFileSync(`${own}/shot-markup.png`))).toEqual(
+      Array.from(more),
+    );
+    expect(existsSync(`${own}/shot-markup (2).png`)).toBe(false);
+    // Changed bytes are a new file, as any second file of one name is.
+    const changed = new Uint8Array([...PNG.slice(0, -1), 0x7f]);
+    await same(
+      save(project, "shot-markup.png", changed, undefined, send),
+      changed,
       "changed bytes",
     );
     expect(existsSync(`${own}/shot-markup (2).png`)).toBe(true);
@@ -223,6 +237,36 @@ describe.skipIf(!declared)("the real desktop app's attachment commands", () => {
     const fake = new FakeAttachments(project, true);
     expect(await wd.invoke("hylla_attachment_place", { dir: inner })).toEqual(
       fakeSays(() => fake.place()),
+    );
+  });
+
+  it("a file dropped from this computer is copied in as a save of it would be", async () => {
+    const dropped = path.join(folder("finder"), "drop me.png");
+    writeFileSync(dropped, PNG);
+    const source = realpathSync(dropped);
+
+    const loose = folder("loose");
+    const nowhere = new FakeAttachments(loose, false);
+    nowhere.offer(source, PNG);
+    expect(
+      await wd.invoke("hylla_attachment_copy_in", { dir: loose, source }),
+      "a copy-in with nowhere to go",
+    ).toEqual(fakeSays(() => nowhere.copyIn(source)));
+
+    const project = folder("repo", true);
+    const fake = new FakeAttachments(project, true);
+    fake.offer(source, PNG);
+    for (const what of ["the first copy", "a second copy, numbered"]) {
+      expect(
+        await wd.invoke("hylla_attachment_copy_in", { dir: project, source }),
+        what,
+      ).toEqual(fakeSays(() => fake.copyIn(source)));
+    }
+    expect(
+      Array.from(readFileSync(`${project}/.hylla/attachments/drop me (2).png`)),
+    ).toEqual(Array.from(PNG));
+    expect(existsSync(source), "the dropped file is left where it was").toBe(
+      true,
     );
   });
 });

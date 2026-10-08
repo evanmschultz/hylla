@@ -442,6 +442,10 @@ pub async fn open_settings_db(config_path: Option<&Utf8Path>) -> anyhow::Result<
     db.seed_default_unsent_upload_keep()
         .await
         .with_context(|| format!("seed the keep for unsent marked copies into {path}"))?;
+    // Insert-if-absent: board embeddings ship off, and a user's choice survives.
+    db.seed_default_board_search()
+        .await
+        .with_context(|| format!("seed the board search setting into {path}"))?;
     // Insert-if-absent: what the person writes starts addressed to these.
     db.seed_default_board_recipients()
         .await
@@ -1335,7 +1339,11 @@ mod tests {
             panic!("the row turned notify on");
         };
         assert_eq!(
-            sink.url.provenance,
+            sink.ntfy
+                .as_ref()
+                .expect("the row declared ntfy")
+                .url
+                .provenance,
             Provenance::Settings("notify".to_owned())
         );
         assert_eq!(sink.timeout_ms.value.get(), 7, "env must outrank the row");

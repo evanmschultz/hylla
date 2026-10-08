@@ -982,8 +982,11 @@ async fn save_whole(
 /// The send's own file comes back when it is already saved: a send whose
 /// reply was lost, or which was dropped before its comment was written, tried
 /// again, saves no second file and numbers none. Otherwise the new file is
-/// recorded under the send before a byte is written, so no file is ever on
-/// disk that the send's settling cannot remove.
+/// recorded under the send before a byte is written, so every file holding
+/// a byte the person sent is one the send's settling can remove. The name
+/// is claimed on disk first, since only creating it proves no other file has
+/// it: a kill between the two leaves one EMPTY file no settling knows, which
+/// is kept rather than risk a record naming a file that is not the send's.
 ///
 /// # Errors
 /// [`AttachmentSaveError::UnsentKeepUndeclared`] when no keep is declared;
@@ -1013,7 +1016,7 @@ pub(crate) async fn save_for_send(
 }
 
 /// [`save_for_send`] once it is past its checks: the file already saved for
-/// the send, else a new one, recorded before its bytes.
+/// the send, else a new one, named, then recorded, then filled.
 async fn save_recorded(
     settings: &SettingsDb,
     admitted: Admitted,

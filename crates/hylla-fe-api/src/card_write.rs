@@ -143,6 +143,30 @@ pub(crate) async fn pickable_recipients(
     Ok(names)
 }
 
+/// Who an item goes to when its client names no one: what the composer
+/// holds before the person changes it (`defaultRecipients` and
+/// `replyRecipients` in `app/src/features/kanban/recipients.ts`). That is
+/// `asker` first when it is a reply, then the declared default recipients,
+/// each once and never `person`. The result is still checked as a pick is,
+/// so a board whose defaults leave no one refuses rather than reaching no one.
+///
+/// # Errors
+/// A malformed `board.recipients` row, or a settings read failure.
+pub(crate) async fn unpicked_recipients(
+    settings: &SettingsDb,
+    person: &Author,
+    asker: Option<&str>,
+) -> Result<Vec<String>, KanbanBoardError> {
+    let defaults = default_recipients(settings).await?;
+    let mut to: Vec<String> = Vec::new();
+    for name in asker.map(str::to_owned).into_iter().chain(defaults) {
+        if name != person.as_str() && !to.contains(&name) {
+            to.push(name);
+        }
+    }
+    Ok(to)
+}
+
 /// Refuses `to` unless it names at least one recipient, each once, none of
 /// them `person`, and every one in `pickable`.
 ///
@@ -239,8 +263,12 @@ pub async fn card_create(
         });
     }
     let columns = DeclaredColumns::new(declared.into_iter().map(|c| c.name))?;
+    let to = match request.to {
+        Some(to) => to,
+        None => unpicked_recipients(settings, author, None).await?,
+    };
     let pickable = pickable_recipients(work, settings, None).await?;
-    check_recipients(&request.to, author, &pickable)?;
+    check_recipients(&to, author, &pickable)?;
     let files = attachment_save::probe(work, settings, request.attachments).await?;
     let key = request.key;
     let (card, attached) = work
@@ -251,7 +279,7 @@ pub async fn card_create(
                 title: request.title,
                 column: request.column,
                 body: request.body,
-                to: request.to,
+                to,
             },
             &columns,
             files,
@@ -278,6 +306,24 @@ pub async fn card_comment(
     author: &Author,
     request: CardCommentRequest,
 ) -> Result<CardWriteOutcome, CardWriteError> {
+    card_comment_at(
+        work,
+        settings,
+        author,
+        request,
+        std::time::SystemTime::now(),
+    )
+    .await
+}
+
+/// [`card_comment`] with the sweep of other sends' files judged as of `now`.
+pub(crate) async fn card_comment_at(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    author: &Author,
+    request: CardCommentRequest,
+    now: std::time::SystemTime,
+) -> Result<CardWriteOutcome, CardWriteError> {
     if request.text.trim().is_empty() {
         return Err(CardWriteError::BlankText);
     }
@@ -292,8 +338,12 @@ pub async fn card_comment(
         }
         Err(e) => return Err(e.into()),
     };
+    let to = match request.to {
+        Some(to) => to,
+        None => unpicked_recipients(settings, author, None).await?,
+    };
     let pickable = pickable_recipients(work, settings, Some(&request.card_id)).await?;
-    check_recipients(&request.to, author, &pickable)?;
+    check_recipients(&to, author, &pickable)?;
     let mut files: Vec<NewAttachment> = attachment_save::probe(work, settings, request.attachments)
         .await?
         .into_iter()
@@ -306,7 +356,6 @@ pub async fn card_comment(
         markup_files(work, settings, markup, &mut files).await?;
     }
     let key = request.key;
-    crate::unsent_upload::sweep_logged(work, settings).await;
     let written = work
         .comment_with_files(
             NewWorkNode {
@@ -314,7 +363,7 @@ pub async fn card_comment(
                 key: key.clone(),
                 author: author.clone(),
                 body: request.text,
-                to: request.to,
+                to,
             },
             &card.id,
             files,
@@ -325,6 +374,9 @@ pub async fn card_comment(
     if matches!(&written, Ok(_) | Err(WorkError::AlreadyExists { .. })) {
         crate::unsent_upload::settle_logged(work, settings, &key).await;
     }
+    // After the write, and never this send: a sweep before it could remove
+    // the copy this comment is about to link.
+    crate::unsent_upload::sweep_others_logged(work, settings, now, &key).await;
     let (comment, attached) = written.map_err(|e| already_saved("comment", &key, e))?;
     trust_all(settings, &attached).await?;
     Ok(CardWriteOutcome {
@@ -447,7 +499,7 @@ mod tests {
             title: title.to_owned(),
             body: "Details here".to_owned(),
             column: column.to_owned(),
-            to: vec![DEFAULT.to_owned()],
+            to: Some(vec![DEFAULT.to_owned()]),
             attachments: files,
         }
     }
@@ -461,7 +513,7 @@ mod tests {
             card_id: card_id.to_owned(),
             key: key.to_owned(),
             text: format!("comment {key}"),
-            to: to(names),
+            to: Some(to(names)),
             attachments: Vec::new(),
             markups: Vec::new(),
         }
@@ -523,6 +575,86 @@ mod tests {
         assert!(mine.receipts.is_empty(), "nothing has reached anyone yet");
     }
 
+    /// A client built before `to` existed sends none. Its card and comment go
+    /// where the composer sends them untouched: the declared defaults, each
+    /// once, never the person writing.
+    #[tokio::test]
+    async fn a_write_that_names_no_one_goes_to_the_default_recipients() {
+        let (work, settings) = (work().await, settings().await);
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: to(&[DEFAULT, "developer", "builder"]),
+            })
+            .await
+            .expect("recipients");
+        let column = a_column(&settings).await;
+        let made = card_create(
+            &work,
+            &settings,
+            &person(),
+            serde_json::from_value(serde_json::json!({
+                "key": "k-old", "title": "From an old phone", "column": column,
+            }))
+            .expect("a create with no `to` decodes"),
+        )
+        .await
+        .expect("an old client's card is written");
+        let said = card_comment(
+            &work,
+            &settings,
+            &person(),
+            serde_json::from_value(serde_json::json!({
+                "card_id": made.card_id, "key": "c-old", "text": "still here",
+            }))
+            .expect("a comment with no `to` decodes"),
+        )
+        .await
+        .expect("an old client's comment is written");
+
+        let card = kanban_card(&work, &made.card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card");
+        assert_eq!(card.to, to(&[DEFAULT, "builder"]));
+        let mine = card
+            .comments
+            .iter()
+            .find(|c| c.id == said.node_id)
+            .expect("the comment");
+        assert_eq!(mine.to, to(&[DEFAULT, "builder"]));
+    }
+
+    /// With no default recipient left once the person is set aside, a write
+    /// that names no one would reach no one, so it is refused as an empty
+    /// pick is.
+    #[tokio::test]
+    async fn a_write_that_names_no_one_on_a_board_with_no_defaults_is_refused() {
+        let (work, settings) = (work().await, settings().await);
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: to(&["developer"]),
+            })
+            .await
+            .expect("recipients");
+        let column = a_column(&settings).await;
+        let e = card_create(
+            &work,
+            &settings,
+            &person(),
+            serde_json::from_value(serde_json::json!({
+                "key": "k-none", "title": "Nobody", "column": column,
+            }))
+            .expect("decodes"),
+        )
+        .await
+        .expect_err("reaches no one");
+        assert!(
+            matches!(e, CardWriteError::Recipients(RecipientError::NoneChosen)),
+            "{e:?}"
+        );
+    }
+
     /// An empty list, a repeated name, the person themself and a name nobody
     /// can pick are each refused before anything is written, card or comment.
     #[tokio::test]
@@ -551,7 +683,7 @@ mod tests {
             ),
         ] {
             let mut request = create("k-bad", "Nobody", &column, vec![]);
-            request.to = names.clone();
+            request.to = Some(names.clone());
             let e = card_create(&work, &settings, &person(), request)
                 .await
                 .expect_err("refused");
@@ -672,7 +804,7 @@ mod tests {
                 card_id: card.card_id.clone(),
                 key: "c-1".to_owned(),
                 text: "Here is what I saw".to_owned(),
-                to: to(&[DEFAULT]),
+                to: Some(to(&[DEFAULT])),
                 attachments: vec![notes.clone()],
                 markups: Vec::new(),
             },
@@ -806,7 +938,7 @@ mod tests {
             card_id: card_id.to_owned(),
             key: "c-2".to_owned(),
             text: text.to_owned(),
-            to: to(&[DEFAULT]),
+            to: Some(to(&[DEFAULT])),
             attachments: files,
             markups: Vec::new(),
         };

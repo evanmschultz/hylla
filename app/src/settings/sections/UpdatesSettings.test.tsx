@@ -1,53 +1,88 @@
 // @vitest-environment jsdom
 
+import { usePreferencesStore } from "@/modules/settings/preferences";
+import { loadPreferences } from "@/modules/settings/store";
+import { UPDATE_KEYS } from "@/modules/settings/updates";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-
-const prefs = vi.hoisted(() => ({
-  updateMode: "ask",
-  updateChannel: "stable",
-  updateApply: "on_quit",
-  updateFaults: {} as Record<string, string>,
-}));
-const setUpdatePref = vi.hoisted(() => vi.fn(async () => {}));
-
-vi.mock("@/modules/settings/preferences", () => ({
-  usePreferencesStore: (selector: (s: typeof prefs) => unknown) =>
-    selector(prefs),
-}));
-vi.mock("@/modules/settings/store", () => ({ setUpdatePref }));
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-
+import { clearMocks } from "@tauri-apps/api/mocks";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { type Disk, settingsHost } from "./settingsHost.test-support";
 import { UpdatesSettings } from "./UpdatesSettings";
+
+// The pane, the preferences and the settings store run for real; only the
+// desktop answers, through Tauri's own IPC mock, holding its settings rows.
+// Installed before any module loads: some ask the host as they import.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("settings");
+  mocks.mockIPC(() => null);
+});
+
+let disk: Disk;
+/** Why the desktop refuses a settings write, while it does. */
+let refuse: string | null;
 
 beforeAll(() => {
   Element.prototype.scrollIntoView = () => {};
   Element.prototype.hasPointerCapture = () => false;
 });
 
-afterEach(() => {
-  cleanup();
-  prefs.updateFaults = {};
-  setUpdatePref.mockClear();
+beforeEach(() => {
+  refuse = null;
+  disk = { desktop: {}, files: {} };
+  settingsHost(
+    {
+      hylla_app_store_set: ({ key, value }) => {
+        if (refuse !== null) throw refuse;
+        disk.desktop[key as string] = value;
+        return null;
+      },
+    },
+    disk,
+  );
 });
 
-function open(name: string) {
+afterEach(async () => {
+  cleanup();
+  await new Promise((r) => setTimeout(r, 0));
+  clearMocks();
+  vi.restoreAllMocks();
+});
+
+/** The preferences as the desktop reads them from rows holding `stored`. */
+async function desktopHolding(stored: Record<string, unknown>) {
+  Object.assign(disk.desktop, stored);
+  usePreferencesStore.setState(await loadPreferences());
+}
+
+/** The options of the select named `name`, once its list is open. */
+async function open(name: string) {
   fireEvent.keyDown(screen.getByRole("combobox", { name }), {
     key: "ArrowDown",
   });
-  return within(screen.getByRole("listbox")).getAllByRole("option");
+  return within(await screen.findByRole("listbox")).getAllByRole("option");
 }
 
 describe("updates settings", () => {
-  it("offers every declared value, in short words", () => {
+  it("offers every declared value, in short words", async () => {
+    await desktopHolding({});
     render(<UpdatesSettings />);
-    expect(open("Get updates").map((o) => o.textContent)).toEqual([
+    expect((await open("Get updates")).map((o) => o.textContent)).toEqual([
       "Install for me",
       "Ask me first",
       "Only when I check",
@@ -55,39 +90,41 @@ describe("updates settings", () => {
     ]);
     cleanup();
     render(<UpdatesSettings />);
-    expect(open("Channel").map((o) => o.textContent)).toEqual([
+    expect((await open("Channel")).map((o) => o.textContent)).toEqual([
       "Stable",
       "Beta",
       "Dev",
     ]);
     cleanup();
     render(<UpdatesSettings />);
-    expect(open("Restart to update").map((o) => o.textContent)).toEqual([
-      "Right away",
-      "When I quit",
-      "When no command runs",
-    ]);
+    expect((await open("Restart to update")).map((o) => o.textContent)).toEqual(
+      ["Right away", "When I quit", "When no command runs"],
+    );
   });
 
-  it("picking one stores it", () => {
+  it("picking one stores it", async () => {
+    await desktopHolding({});
     render(<UpdatesSettings />);
-    fireEvent.click(open("Restart to update")[2]);
-    expect(setUpdatePref).toHaveBeenCalledWith("updateApply", "when_idle");
+    const options = await open("Restart to update");
+    await act(async () => {
+      fireEvent.click(options[2]);
+    });
+    // Read back as the next launch reads it.
+    expect((await loadPreferences()).updateApply).toBe("when_idle");
   });
 
   it("a refused save is said in the pane, never dropped", async () => {
-    setUpdatePref.mockRejectedValueOnce(new Error("updates.mode is 7."));
+    await desktopHolding({});
+    refuse = "updates.mode is 7.";
     render(<UpdatesSettings />);
-    fireEvent.click(open("Get updates")[0]);
+    fireEvent.click((await open("Get updates"))[0]);
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe("Not saved. updates.mode is 7.");
   });
 
-  it("a stored value Hylla does not know is shown as an alert", () => {
-    prefs.updateFaults = {
-      updateMode:
-        'updates.mode is "nightly". Use one of: auto, ask, manual, off.',
-    };
+  it("a stored value Hylla does not know is shown as an alert", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await desktopHolding({ [UPDATE_KEYS.updateMode]: "nightly" });
     render(<UpdatesSettings />);
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain('updates.mode is "nightly"');

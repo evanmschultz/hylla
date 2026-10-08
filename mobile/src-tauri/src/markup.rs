@@ -367,9 +367,25 @@ async fn show<R: Runtime>(app: &AppHandle<R>, staged: &Staged) -> Result<(), Str
     viewer.open(&staged.original, &staged.copies).await
 }
 
+/// A viewer showing a file until the person closes it.
 #[cfg(not(target_os = "ios"))]
-async fn show<R: Runtime>(_app: &AppHandle<R>, _staged: &Staged) -> Result<(), String> {
-    Err(NOT_HERE.to_owned())
+pub type Showing = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>;
+
+/// What a host off iOS shows a staged file with, given the file and the
+/// folder its copies go in, answering once it closes. Apple's viewer is not
+/// part of the app there, so this is the only viewer such a host can have.
+#[cfg(not(target_os = "ios"))]
+pub struct HostViewer(pub Box<dyn Fn(PathBuf, PathBuf) -> Showing + Send + Sync>);
+
+#[cfg(not(target_os = "ios"))]
+async fn show<R: Runtime>(app: &AppHandle<R>, staged: &Staged) -> Result<(), String> {
+    let shown = {
+        let viewer = app
+            .try_state::<HostViewer>()
+            .ok_or_else(|| NOT_HERE.to_owned())?;
+        (viewer.0)(staged.original.clone(), staged.copies.clone())
+    };
+    shown.await
 }
 
 /// Every markup holding a copy not yet sent: what the app offers to send or

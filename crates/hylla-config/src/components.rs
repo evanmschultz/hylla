@@ -115,6 +115,18 @@ pub struct NotifyRow {
     /// Connect bound, same contract.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connect_timeout_ms: Option<i64>,
+    /// The APNs topic: the phone app's bundle id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apns_topic: Option<String>,
+    /// NAME of the env var holding the Apple team id; never the id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apns_team_id_env_var: Option<String>,
+    /// NAME of the env var holding the APNs key id; never the id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apns_key_id_env_var: Option<String>,
+    /// NAME of the env var holding the `.p8` key's path; never the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apns_key_path_env_var: Option<String>,
 }
 
 /// The board-channel cadence row.
@@ -135,6 +147,10 @@ const NOTIFY: Component = Component {
         "token_env_var",
         "timeout_ms",
         "connect_timeout_ms",
+        "apns_topic",
+        "apns_team_id_env_var",
+        "apns_key_id_env_var",
+        "apns_key_path_env_var",
     ],
     shipped: Some(NOTIFY_SHIPPED_JSON),
     owner: ComponentOwner::Host,
@@ -276,6 +292,10 @@ fn project_notify(key: &str, value: &Json) -> Result<Vec<(String, PinnedLeaf)>, 
         ("kind", row.kind),
         ("url", row.url),
         ("token_env_var", row.token_env_var),
+        ("apns_topic", row.apns_topic),
+        ("apns_team_id_env_var", row.apns_team_id_env_var),
+        ("apns_key_id_env_var", row.apns_key_id_env_var),
+        ("apns_key_path_env_var", row.apns_key_path_env_var),
     ] {
         if let Some(v) = v {
             out.push((name(field), PinnedLeaf::Str(v)));
@@ -468,8 +488,10 @@ mod tests {
     }
 
     fn full_notify() -> Json {
-        json!({"enabled": true, "kind": "ntfy", "url": "https://ntfy.example/123",
-               "token_env_var": "NTFY_TOKEN", "timeout_ms": 5000, "connect_timeout_ms": 3000})
+        json!({"enabled": true, "kind": "ntfy,apns", "url": "https://ntfy.example/123",
+               "token_env_var": "NTFY_TOKEN", "timeout_ms": 5000, "connect_timeout_ms": 3000,
+               "apns_topic": "io.hylla.mobile", "apns_team_id_env_var": "APPLE_DEVELOPMENT_TEAM",
+               "apns_key_id_env_var": "APNS_KEY_ID", "apns_key_path_env_var": "APNS_KEY_PATH"})
     }
 
     #[test]
@@ -499,12 +521,30 @@ mod tests {
         let NotifyConfig::Enabled(sink) = resolve_notify_config(&c).unwrap() else {
             panic!("the row enabled it");
         };
+        let ntfy = sink.ntfy.expect("the row declared ntfy");
+        let apns = sink.apns.expect("the row declared apns");
         assert_eq!(sink.timeout_ms.value.get(), 5000);
         assert_eq!(sink.connect_timeout_ms.value.get(), 3000);
-        assert_eq!(sink.url.provenance, Provenance::Settings(NOTIFY_ROW.into()));
+        assert_eq!(ntfy.url.provenance, Provenance::Settings(NOTIFY_ROW.into()));
         assert_eq!(
-            sink.token_env_var.map(|t| t.value.as_str().to_owned()),
+            ntfy.token_env_var.map(|t| t.value.as_str().to_owned()),
             Some("NTFY_TOKEN".to_owned())
+        );
+        assert_eq!(
+            (
+                apns.topic.value.as_str(),
+                apns.team_id_env_var.value.as_str(),
+                apns.key_id_env_var.value.as_str(),
+                apns.key_path_env_var.value.as_str(),
+                apns.topic.provenance,
+            ),
+            (
+                "io.hylla.mobile",
+                "APPLE_DEVELOPMENT_TEAM",
+                "APNS_KEY_ID",
+                "APNS_KEY_PATH",
+                Provenance::Settings(NOTIFY_ROW.into())
+            )
         );
     }
 

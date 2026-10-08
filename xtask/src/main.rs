@@ -53,6 +53,10 @@
 //!              Linux jobs in act for Linux-only changes; `release-check` runs every job, Linux
 //!              ones in act
 //!   doctor     OK/MISSING per tool the local CI needs; non-zero on a required miss (doctor.rs)
+//!   gate-plan  [--base <rev> | --path <p>...] [--shell]: the DL-440 map — which local gate tiers
+//!              the change set since the merge-base can affect, every skipped tier named;
+//!              `--path` asks about named paths instead; `--shell` prints the assignments the
+//!              §2.1 recipe evaluates (gate_map.rs)
 
 mod act;
 mod action_pins;
@@ -70,6 +74,7 @@ mod env_guard;
 mod exact_pins;
 mod fmt_gate;
 mod foundation;
+mod gate_map;
 mod licences;
 mod owned_pins;
 mod prepush;
@@ -140,6 +145,10 @@ fn main() -> Result<()> {
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
         Some("doctor") => doctor::run(&workspace_root()?),
+        Some("gate-plan") => gate_map::run(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
@@ -147,7 +156,7 @@ fn main() -> Result<()> {
                  |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation|tool-suites|owned-pins\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|pre-push|release-check|list>\
-                 |doctor>",
+                 |doctor|gate-plan [--base <rev> | --path <p>...] [--shell]>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);

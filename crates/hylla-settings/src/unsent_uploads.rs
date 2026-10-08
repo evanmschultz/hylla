@@ -147,7 +147,8 @@ impl SettingsDb {
     }
 
     /// Records `path` as saved for the send `key`, before its bytes are
-    /// written, so a file is never on disk without a record that can remove it.
+    /// written, so no byte the person sent is on disk without a record that
+    /// can remove it.
     ///
     /// # Errors
     /// [`SettingsError::CorruptRow`] for a malformed key or record; driver

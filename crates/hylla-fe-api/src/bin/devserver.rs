@@ -639,6 +639,8 @@ async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
     settings.seed_default_unsent_upload_keep().await?;
     // Insert-if-absent: a new attachment refuses without a declared folder.
     settings.seed_default_attachment_folder().await?;
+    // Insert-if-absent: board embeddings ship off; a person's choice survives.
+    settings.seed_default_board_search().await?;
     // Insert-if-absent: what the person writes starts addressed to these.
     settings.seed_default_board_recipients().await?;
     Ok(())
@@ -757,7 +759,8 @@ async fn main() -> Result<(), BoxError> {
         .await?
         .with_settings_write_lock(settings_write)
         .with_open_folders(open_folder_args()?)
-        .with_board_person(Author::new(DEVELOPER)?);
+        .with_board_person(Author::new(DEVELOPER)?)
+        .with_board_cascade(cascade.clone());
     // The run bounds are NOT required here: the runner refuses an answer naming whichever is
     // undeclared, so a devserver serving only the board still starts.
     let state = match dirs {

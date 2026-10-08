@@ -2303,135 +2303,12 @@ mod tests {
     /// after the delete read the shadow's rows and before it reads the mark
     /// it closes above, the one gap a real second caller can hit.
     mod delete_race {
-        use std::num::NonZeroU32;
         use std::sync::Mutex;
 
-        use async_trait::async_trait;
-        use futures::stream::BoxStream;
-        use hylla_model::{
-            ApplyReport, Cursor, DriftFinding, Page, SearchHit, SearchQuery, SnapshotPredicate,
-        };
-        use hylla_storage::{
-            ArtifactMeta, CasExpectation, GraphHead, SnapshotVersion, Storage, StorageError,
-            VectorIndex,
-        };
+        use hylla_model::SnapshotPredicate;
         use pretty_assertions::assert_eq;
 
         use super::*;
-
-        /// Delegates to a real store, and lands one armed rival batch the
-        /// first time the delete reads its high-water mark.
-        struct RivalAtMark {
-            inner: Arc<dyn Storage>,
-            rival: Mutex<Option<ChangeSet>>,
-        }
-
-        #[async_trait]
-        impl Storage for RivalAtMark {
-            async fn ensure_schema(&self) -> Result<(), StorageError> {
-                self.inner.ensure_schema().await
-            }
-            async fn upsert_artifact(
-                &self,
-                r: &ArtifactRef,
-                m: &ArtifactMeta,
-            ) -> Result<(), StorageError> {
-                self.inner.upsert_artifact(r, m).await
-            }
-            async fn get_artifact(&self, r: &ArtifactRef) -> Result<ArtifactMeta, StorageError> {
-                self.inner.get_artifact(r).await
-            }
-            async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), StorageError> {
-                self.inner.delete_artifact(r).await
-            }
-            async fn list_artifacts(
-                &self,
-            ) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
-                self.inner.list_artifacts().await
-            }
-            async fn record_snapshot_version(
-                &self,
-                r: &ArtifactRef,
-                mapping: &SnapshotVersion,
-            ) -> Result<(), StorageError> {
-                self.inner.record_snapshot_version(r, mapping).await
-            }
-            async fn snapshot_versions(
-                &self,
-                r: &ArtifactRef,
-            ) -> Result<Vec<SnapshotVersion>, StorageError> {
-                self.inner.snapshot_versions(r).await
-            }
-            async fn artifact_mutation_epoch(&self, r: &ArtifactRef) -> Result<u64, StorageError> {
-                self.inner.artifact_mutation_epoch(r).await
-            }
-            async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
-                self.inner.apply(cs).await
-            }
-            async fn apply_cas(
-                &self,
-                cs: ChangeSet,
-                expect: CasExpectation,
-            ) -> Result<ApplyReport, StorageError> {
-                self.inner.apply_cas(cs, expect).await
-            }
-            async fn apply_forward(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
-                self.inner.apply_forward(cs).await
-            }
-            async fn apply_forward_at_epoch(
-                &self,
-                cs: ChangeSet,
-                expected_mutation_epoch: u64,
-            ) -> Result<ApplyReport, StorageError> {
-                self.inner
-                    .apply_forward_at_epoch(cs, expected_mutation_epoch)
-                    .await
-            }
-            async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
-                self.inner.get_node(scope, id).await
-            }
-            fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
-                self.inner.nodes(q)
-            }
-            async fn nodes_page(
-                &self,
-                q: NodeQuery,
-                limit: NonZeroU32,
-                after: Option<Cursor>,
-            ) -> Result<Page<Node>, StorageError> {
-                self.inner.nodes_page(q, limit, after).await
-            }
-            fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
-                self.inner.edges(q)
-            }
-            async fn edges_page(
-                &self,
-                q: EdgeQuery,
-                limit: NonZeroU32,
-                after: Option<Cursor>,
-            ) -> Result<Page<Edge>, StorageError> {
-                self.inner.edges_page(q, limit, after).await
-            }
-            async fn dep_drift(&self, r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError> {
-                self.inner.dep_drift(r).await
-            }
-            async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
-                self.inner.search(q).await
-            }
-            async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError> {
-                self.inner.graph_head(scope).await
-            }
-            async fn high_water(&self, scope: &Scope) -> Result<Snapshot, StorageError> {
-                let rival = self.rival.lock().expect("rival").take();
-                if let Some(rival) = rival {
-                    self.inner.apply(rival).await.expect("the rival lands");
-                }
-                self.inner.high_water(scope).await
-            }
-            fn vector(&self) -> Option<&dyn VectorIndex> {
-                self.inner.vector()
-            }
-        }
 
         const SHADOW: &str = "shadow/raced";
 
@@ -2468,9 +2345,13 @@ mod tests {
                 })
                 .await
                 .expect("seed the shadow");
-            let storage = RivalAtMark {
-                inner: Arc::new(inner),
-                rival: Mutex::new(rival(&nodes, &edges)),
+            // The real store, with the rival landed in the gap between the
+            // delete's row read and its mark read. The same delete with no
+            // rival is `shadow_delete_closes_every_open_shadow_row_and_leaves_live_untouched`
+            // on the bare adapter, and `with_no_rival_the_harness_deletes_the_shadow` here.
+            let storage = crate::testing::Faulty {
+                rival_at_high_water: Mutex::new(rival(&nodes, &edges)),
+                ..crate::testing::Faulty::over(Arc::new(inner))
             };
             (
                 HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage)),

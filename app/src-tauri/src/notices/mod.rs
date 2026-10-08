@@ -17,10 +17,14 @@
 //! Board questions themselves are pushed by `hylla serve`, which writes them, so
 //! the desktop never pushes one a second time.
 
+mod apns_vars;
 #[cfg(target_os = "macos")]
 mod macos;
 
-use hylla_config::{Cascade, Layer, NotifyConfig};
+use std::sync::{Arc, LazyLock};
+
+use hylla_config::{Cascade, EnvThenLoginShell, Layer, NotifyConfig};
+use hylla_mcp::notify::apns::{ApnsEndpoints, ApnsSender};
 use hylla_mcp::notify::{NotifyHeading, NotifyReceipt, QuestionSummary};
 use hylla_settings::{NoticeKind, Notices, SettingsDb};
 use serde::{Deserialize, Serialize};
@@ -307,12 +311,54 @@ async fn notify_config(settings: &SettingsDb) -> Result<NotifyConfig, String> {
     hylla_config::resolve_notify_config(&cascade).map_err(|e| e.to_string())
 }
 
+/// Logs once, at launch, that the declared ntfy sink is deprecated, so nobody
+/// sets it up anew. A sink that does not resolve is left to the first notice,
+/// which reports it where the person sees it.
+pub async fn warn_if_ntfy_declared(settings: SettingsDb) {
+    if notify_config(&settings)
+        .await
+        .is_ok_and(|config| config.declares_ntfy())
+    {
+        log::warn!("notices: {}", hylla_config::NTFY_DEPRECATED_WARNING);
+    }
+}
+
+/// The app's one sender to Apple's hosts, so every notice reuses its provider
+/// token. It reads the declared variables from this app's environment, else a
+/// new terminal's: opened from Finder or the Dock, the app has none of them.
+static APPLE: LazyLock<Arc<ApnsSender>> = LazyLock::new(|| {
+    Arc::new(desktop_sender(
+        ApnsEndpoints::apple(),
+        apns_vars::app_then_terminal(),
+    ))
+});
+
+/// A sender to `endpoints` that reads the declared variables from this app's environment, else
+/// from `vars`'s terminal. The app's sender and the tests build theirs here, so the tests prove the
+/// lookup the app sends with.
+#[must_use]
+pub(crate) fn desktop_sender(endpoints: ApnsEndpoints, vars: EnvThenLoginShell) -> ApnsSender {
+    ApnsSender::new(endpoints).with_vars(Arc::new(vars))
+}
+
 /// Sends one push to the phone and says what happened. The text is the
 /// request's title and body on one line; the tap opens the terminal on the
 /// phone when this root declares a phone app and `shell_pid` still finds the
 /// shell the session runs. Without it the push goes with no tap target: the
 /// phone could not open that terminal anyway.
 pub async fn push_to_phone(
+    settings: &SettingsDb,
+    request: &NoticeRequest,
+    shell_pid: impl FnOnce(u32) -> Option<u32>,
+) -> (PhoneRoute, Option<String>) {
+    push_to_phone_via(&APPLE, settings, request, shell_pid).await
+}
+
+/// [`push_to_phone`] with Apple push sent through `apns`, so a test can point
+/// it at a stand-in for Apple's host. `settings` is also where Apple push
+/// reads the phones' tokens.
+pub async fn push_to_phone_via(
+    apns: &ApnsSender,
     settings: &SettingsDb,
     request: &NoticeRequest,
     shell_pid: impl FnOnce(u32) -> Option<u32>,
@@ -364,7 +410,7 @@ pub async fn push_to_phone(
         Ok(push) => push,
         Err(e) => return failed(e.to_string()),
     };
-    match hylla_mcp::notify::notify_push(&config, heading, &push).await {
+    match hylla_mcp::notify::notify_push_via(apns, &config, Some(settings), heading, &push).await {
         Ok(NotifyReceipt::Sent { .. }) => (PhoneRoute::Sent, None),
         Ok(NotifyReceipt::Disabled) => (PhoneRoute::SinkOff, None),
         Err(e) => failed(e.to_string()),

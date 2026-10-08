@@ -5,15 +5,19 @@
 //! in `phoneMarkupContract.test.ts`. The fake the board's phone specs rest on
 //! therefore cannot drift from what the phone does unseen.
 //!
-//! Apple's viewer is the one part neither side runs: on this host
-//! `markup_open` answers that marking up opens on iPhone and iPad. Where the
-//! contract needs a copy the viewer saved, `test_viewer_saves` writes it where
-//! the viewer writes, into the markup's own copies folder.
+//! Apple's viewer is the one part neither side runs. In its place this test
+//! gives the real `markup_open` a [`HostViewer`] that stays open until the
+//! spec closes it, so the lock, the refusal while a file is open and what a
+//! relaunch offers meanwhile are the real command's. While it is open,
+//! `test_viewer_saves` writes a copy where the viewer writes, into the
+//! markup's own copies folder.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -21,8 +25,64 @@ use serde_json::{json, Value};
 use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 use tauri::Manager;
 
-use crate::markup::MarkupStore;
+use crate::markup::{HostViewer, MarkupStore};
 use crate::test_home::ScratchHome;
+
+/// How long the spec may wait for the viewer to be shown.
+const SHOWN_BOUND: Duration = Duration::from_secs(30);
+
+/// The viewer standing in for Apple's: shown when `markup_open` calls it,
+/// closed when the spec says the person closed it.
+#[derive(Clone, Default)]
+struct Viewer {
+    shown: Arc<AtomicBool>,
+    /// Set when the person closes the viewer; the open call clears it.
+    closed: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl Viewer {
+    fn host(&self) -> HostViewer {
+        let viewer = self.clone();
+        HostViewer(Box::new(move |_file, _copies| {
+            let viewer = viewer.clone();
+            Box::pin(async move {
+                viewer.shown.store(true, Ordering::SeqCst);
+                let closed = viewer.closed.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let (flag, wake) = &*closed;
+                    let mut flag = flag.lock().unwrap_or_else(PoisonError::into_inner);
+                    while !*flag {
+                        flag = wake.wait(flag).unwrap_or_else(PoisonError::into_inner);
+                    }
+                    *flag = false;
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+                viewer.shown.store(false, Ordering::SeqCst);
+                Ok(())
+            })
+        }))
+    }
+
+    /// The person closes the viewer.
+    fn close(&self) {
+        let (flag, wake) = &*self.closed;
+        *flag.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        wake.notify_all();
+    }
+
+    /// Waits until the viewer is showing a file.
+    fn wait_shown(&self) -> Result<(), String> {
+        let until = Instant::now() + SHOWN_BOUND;
+        while !self.shown.load(Ordering::SeqCst) {
+            if Instant::now() >= until {
+                return Err("the viewer was never shown".to_owned());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
+}
 
 /// Bounds the whole vitest run, so a hung command fails with what it printed.
 const SPEC_BOUND: Duration = Duration::from_secs(180);
@@ -48,8 +108,19 @@ fn copies(app: &tauri::AppHandle<MockRuntime>, id: &str) -> Result<PathBuf, Stri
     Ok(MarkupStore::new(data.join("markup")).staged(id)?.copies)
 }
 
-/// Answers one call: the viewer's save, or a command through the real IPC.
-fn answer(webview: &tauri::WebviewWindow<MockRuntime>, call: Call) -> Value {
+/// Answers one call: what the person does in the viewer, or a command
+/// through the real IPC.
+fn answer(webview: &tauri::WebviewWindow<MockRuntime>, viewer: &Viewer, call: Call) -> Value {
+    if call.cmd == "test_viewer_shown" {
+        return match viewer.wait_shown() {
+            Ok(()) => json!({ "ok": null }),
+            Err(e) => json!({ "err": e }),
+        };
+    }
+    if call.cmd == "test_viewer_closes" {
+        viewer.close();
+        return json!({ "ok": null });
+    }
     if call.cmd == "test_viewer_saves" {
         let args = call.args.unwrap_or(Value::Null);
         let field = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default();
@@ -121,19 +192,27 @@ fn read_request(stream: &TcpStream) -> Result<Vec<u8>, String> {
     Ok(body)
 }
 
-fn serve(listener: &TcpListener, webview: &tauri::WebviewWindow<MockRuntime>) {
+/// Each call on its own thread: `markup_open` answers only once the viewer
+/// closes, and the calls made meanwhile must still be answered.
+fn serve(listener: &TcpListener, webview: &tauri::WebviewWindow<MockRuntime>, viewer: &Viewer) {
     for stream in listener.incoming() {
         let Ok(mut stream) = stream else { return };
-        let said = read_request(&stream)
-            .and_then(|body| serde_json::from_slice::<Call>(&body).map_err(|e| e.to_string()))
-            .map_or_else(|e| json!({ "err": e }), |call| answer(webview, call))
-            .to_string();
-        let reply = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{said}",
-            said.len()
-        );
-        // The spec reads every reply it waits on; one it abandoned has no reader.
-        let _ = stream.write_all(reply.as_bytes());
+        let (webview, viewer) = (webview.clone(), viewer.clone());
+        std::thread::spawn(move || {
+            let said = read_request(&stream)
+                .and_then(|body| serde_json::from_slice::<Call>(&body).map_err(|e| e.to_string()))
+                .map_or_else(
+                    |e| json!({ "err": e }),
+                    |call| answer(&webview, &viewer, call),
+                )
+                .to_string();
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{said}",
+                said.len()
+            );
+            // The spec reads every reply it waits on; one it abandoned has no reader.
+            let _ = stream.write_all(reply.as_bytes());
+        });
     }
 }
 
@@ -162,7 +241,8 @@ fn spec(bridge: &str) -> (bool, String) {
     let mut child = Command::new(&vitest)
         .args([
             "run",
-            "src/features/kanban/markup/phoneMarkupContract.phone-markup.test.ts",
+            "--project",
+            "phone-markup",
             "--allowOnly=false",
             "--pool=forks",
             "--maxWorkers=1",
@@ -201,6 +281,8 @@ fn the_phone_markup_client_gets_from_the_real_commands_what_the_fake_answers() {
     let mut context = mock_context(noop_assets());
     context.config_mut().identifier = "io.hylla.mobile.markup-contract".into();
     let app = crate::shipped(mock_builder(), context).expect("mock app");
+    let viewer = Viewer::default();
+    assert!(app.manage(viewer.host()), "no other viewer is managed");
     let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()
         .expect("mock webview");
@@ -208,7 +290,7 @@ fn the_phone_markup_client_gets_from_the_real_commands_what_the_fake_answers() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
     let at = listener.local_addr().expect("the bridge address");
     let serving = webview.clone();
-    std::thread::spawn(move || serve(&listener, &serving));
+    std::thread::spawn(move || serve(&listener, &serving, &viewer));
 
     let (passed, printed) = spec(&format!("http://{at}"));
     assert!(passed, "the phone-markup spec failed:\n{printed}");
