@@ -1,37 +1,37 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 // `set_webview_zoom` is an async Tauri command: each invoke runs as its own
 // task, so two in flight at once can take effect in either order. The real
 // app showed it: four zoom invokes sent together left the webview at the
-// third value, not the last, in 1 run of 15. Here the newest command in
-// flight always runs first, which is the order that loses.
-const webview = vi.hoisted(() => ({
+// third value, not the last, in 1 run of 15. Here the desktop answers through
+// Tauri's own IPC mock, and the newest command in flight always runs first,
+// which is the order that loses. Everything above that answer is real.
+const webview = {
   real: 1,
   pending: [] as { z: number; run: () => void }[],
-}));
+};
 
-vi.mock("@tauri-apps/api/webview", () => ({
-  getCurrentWebview: () => ({
-    setZoom(z: number) {
-      return new Promise<void>((resolve) => {
-        webview.pending.push({
-          z,
-          run: () => {
-            webview.real = z;
-            resolve();
-          },
-        });
+beforeEach(() => {
+  mockWindows("main");
+  mockIPC((cmd, raw) => {
+    if (cmd !== "plugin:webview|set_webview_zoom") return null;
+    const z = (raw as { value: number }).value;
+    return new Promise<null>((resolve) => {
+      webview.pending.push({
+        z,
+        run: () => {
+          webview.real = z;
+          resolve(null);
+        },
       });
-    },
-  }),
-}));
-vi.mock("@/lib/hylla/transport", () => ({ isTauriRuntime: () => true }));
-vi.mock("@/modules/settings/settingsSheet", () => ({
-  isPhoneBuild: () => false,
-}));
+    });
+  });
+});
 
 afterEach(() => {
+  clearMocks();
   document.documentElement.style.removeProperty("--app-zoom");
   webview.pending = [];
   webview.real = 1;
@@ -57,5 +57,7 @@ describe("zoom requests that overlap", () => {
     // The drop maths and the window-button gap read this; the card shows it.
     expect(appliedZoom()).toBe(webview.real);
     expect(useWebviewZoom.getState().applied).toBe(webview.real);
+    // The newest level asked for is where the webview ends.
+    expect(webview.real).toBe(1.2);
   });
 });

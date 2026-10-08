@@ -46,4 +46,5 @@ skip = [
     { crate = "syn@1.0.109", reason = "build time only: proc macros are spread across syn 1, 2 and 3; held here by schemafy_lib 0.6.0" },
     { crate = "syn@2.0.118", reason = "build time only: proc macros are spread across syn 1, 2 and 3; held here by arg_enum_proc_macro 0.3.4, async-trait 0.1.89, curve25519-dalek-derive 0.1.1, darling_core 0.23.0 and 31 more" },
     { crate = "weezl@0.1.12", reason = "image's gif and tiff decoders are on weezl 0.1; lopdf on 0.2; held here by gif 0.14.2, tiff 0.11.3" },
+    { crate = "windows-sys@0.52.0", reason = "Windows only: windows-sys releases faster than its dependants move; held here by ring 0.17.14, the Apple push signer" },
 ]

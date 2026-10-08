@@ -1,8 +1,8 @@
 /**
  * The desktop's attachment commands as the webview sees them, for Tauri's
  * `mockIPC`: one project, the folder chosen for its new files, and the files
- * saved, answered in each command's own reply shape and refused in the
- * desktop's own words.
+ * saved or copied in from this computer, answered in each command's own reply
+ * shape and refused in the desktop's own words.
  *
  * The real-app tier (`tests/real-app/attachments.test.ts`) makes the same
  * calls on a real desktop app and compares what comes back, so a test that
@@ -156,21 +156,7 @@ export class FakeAttachments {
     // where the file goes, then its size.
     const place = this.place();
     if (place.folder === null) {
-      throw (
-        place.chosen || place.in_repo
-          ? {
-              error:
-                "Files go in this project's .hylla folder. Choose a folder there.",
-              detail: `Project: ${this.project}`,
-              choose_folder_for: this.project,
-            }
-          : {
-              error:
-                "This folder is not in a git repository. Choose a folder for its attachments.",
-              detail: `Project: ${this.project}`,
-              choose_folder_for: this.project,
-            }
-      ) satisfies Refusal;
+      throw this.nowhere(place);
     }
     if (part.total > this.maxBytes) {
       throw {
@@ -180,12 +166,65 @@ export class FakeAttachments {
     if (part.offset !== 0 || bytes.byteLength !== part.total) {
       throw new Error("the fake takes a file in one part");
     }
-    const folder = place.folder;
-    const taken = (name: string) =>
-      this.saved.some((s) => s.path === `${folder}/${name}`);
+    return { state: "saved", saved: this.keep(place.folder, part.name, bytes) };
+  }
+
+  /** Files on this computer a copy-in may read, by path. */
+  private readonly sources = new Map<string, Uint8Array>();
+
+  /** Puts a file at `path` on this computer, for a copy-in to read. */
+  offer(path: string, bytes: Uint8Array): void {
+    this.sources.set(path, bytes);
+  }
+
+  /**
+   * What `hylla_attachment_copy_in` answers: the file at `source`, copied in
+   * as a save of its bytes under its own name would be.
+   */
+  copyIn(source: string): SavedAttachment {
+    const bytes = this.sources.get(source);
+    if (bytes === undefined) {
+      throw new Error(`the fake holds no file at ${source}`);
+    }
+    if (bytes.byteLength > this.maxBytes) {
+      throw new Error("the fake does not answer a copy-in over the limit");
+    }
+    const name = source.slice(source.lastIndexOf("/") + 1);
+    const place = this.place();
+    if (place.folder === null) {
+      throw this.nowhere(place);
+    }
+    return this.keep(place.folder, name, bytes);
+  }
+
+  /** The refusal for a file with no folder to go in. */
+  private nowhere(place: AttachmentPlace): Refusal {
+    return place.chosen || place.in_repo
+      ? {
+          error:
+            "Files go in this project's .hylla folder. Choose a folder there.",
+          detail: `Project: ${this.project}`,
+          choose_folder_for: this.project,
+        }
+      : {
+          error:
+            "This folder is not in a git repository. Choose a folder for its attachments.",
+          detail: `Project: ${this.project}`,
+          choose_folder_for: this.project,
+        };
+  }
+
+  /** Keeps `bytes` as `name` in `folder`, numbered past any file there. */
+  private keep(
+    folder: string,
+    name: string,
+    bytes: Uint8Array,
+  ): SavedAttachment {
+    const taken = (file: string) =>
+      this.saved.some((s) => s.path === `${folder}/${file}`);
     let n = 1;
-    while (taken(numbered(part.name, n))) n += 1;
-    const fileName = numbered(part.name, n);
+    while (taken(numbered(name, n))) n += 1;
+    const fileName = numbered(name, n);
     const saved: SavedAttachment = {
       path: `${folder}/${fileName}`,
       file_name: fileName,
@@ -194,7 +233,7 @@ export class FakeAttachments {
       media_type: mediaType(fileName, bytes),
     };
     this.saved.push(saved);
-    return { state: "saved", saved };
+    return saved;
   }
 
   /**
@@ -212,6 +251,8 @@ export class FakeAttachments {
         return this.place();
       case "hylla_attachment_place_choose":
         return this.choose(String(a.project), (a.folder as string) ?? null);
+      case "hylla_attachment_copy_in":
+        return this.copyIn(String(a.source));
       case "hylla_attachment_save": {
         const header = options?.headers?.["x-hylla-part"];
         if (!header) throw new Error("a part with no x-hylla-part header");

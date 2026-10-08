@@ -1,0 +1,19 @@
+[package]
+name = "hylla-push"
+version = "0.0.1"
+description = "Apple push on the Hylla phone: the Swift side that registers with Apple and hears a tapped push"
+authors = ["Evan Schultz <evan@hylla.io>"]
+license = "Apache-2.0"
+edition = "2021"
+# Tauri's plugin build reads the native package's name from this, and refuses a plugin without it.
+links = "hylla-push"
+
+[build-dependencies]
+# WHY: Tauri's own build for a plugin with an iOS side: it copies Tauri's Swift API next to the
+# package and compiles and links the Swift through swift-rs. The phone's store and scanner
+# plugins already build with it at this version.
+tauri-plugin = { version = "=2.6.3", features = ["build"] }
+
+[dependencies]
+tauri = { version = "=2.12.0", features = [] }
+serde = { version = "=1.0.229", features = ["derive"] }

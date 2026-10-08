@@ -196,6 +196,7 @@ runs frontend-static && step frontend-static env CARGO_TARGET_DIR="$GATE_TARGET"
 runs vitest-app && step vitest-app env -C app node_modules/.bin/vitest "${GATE_VITEST_APP[@]}"
 runs vitest-mobile && step vitest-mobile env -C mobile node_modules/.bin/vitest "${GATE_VITEST_MOBILE[@]}"
 
+<<<<<<< HEAD
 # THE TWO TAURI CRATES, outside the workspace and so blind to every `--workspace` step. Each runs
 # when the change reaches it through a path dependency. Clippy COMPILES test targets and never
 # RUNS them: a green check over a red suite is measured, so the run is what counts here.
@@ -213,6 +214,8 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # runs `app/tests/real-app/{explorer,attachments}.test.ts` on it; a skipped spec fails it.
 # `real_app_terminal_drop` drops files on a real terminal through AppKit, a staged screenshot
 # the drag removes among them, and reads what the shell was typed and the kept copy's bytes.
+# `real_app_card_drop` drops files on an open board card, one of them while a comment is
+# still sending, and reads the files waiting in the box and the saved copies.
 # The binary embeds the front end, so the front end is built first. The WebDriver build shares
 # the Tauri dir: features are part of cargo's unit hash, so neither build evicts the other's
 # artifacts, and this step runs after `tauri-test` so its binary is the one at the path.
@@ -221,7 +224,7 @@ if runs real-app; then
   step real-app-files env CARGO_TARGET_DIR="$GATE_TAURI" \
     HYLLA_REALAPP_BIN="$GATE_TAURI/debug/hylla-app" cargo nextest run \
     --manifest-path app/src-tauri/Cargo.toml --features wdio,tauri/custom-protocol \
-    --run-ignored only -E 'test(real_app_files) | binary(real_app_terminal_drop)' --no-fail-fast
+    --run-ignored only -E 'test(real_app_files) | binary(real_app_terminal_drop) | binary(real_app_card_drop)' --no-fail-fast
 fi
 # `test:e2e` type-checks only the e2e project; the src project is `frontend-static`'s, above. Its
 # devserver sits on hylla-fe-api, so a change reaching that crate runs it (DL-440 item 4).

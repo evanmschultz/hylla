@@ -1,0 +1,294 @@
+//! The one board search every surface calls: the MCP tool, the devserver
+//! route, and the desktop and phone app through the Tauri command. Each reads
+//! the declared `board.search` setting and asks this module; none decides a
+//! mode on its own.
+//!
+//! Board embeddings ship off. While they are off, or this host holds no model
+//! declarations, only keyword search is offered, and a vector or mixed request
+//! is refused naming the setting.
+
+use std::collections::BTreeSet;
+use std::num::NonZeroUsize;
+
+use hylla_config::{Cascade, ConfigError, resolve_weights_config};
+use hylla_settings::{BOARD_SEARCH_KEY, BoardSearchSettings, SettingsDb, SettingsError};
+use serde::{Deserialize, Serialize};
+
+use crate::embed::{BoardEmbedder, BoardEmbedderError, BoardVectors};
+use crate::search::{
+    BoardQuery, BoardSearch, BoardSearchReport, CardHit, CardState, MixedWeights, SearchMode,
+};
+use crate::{WorkError, WorkGraph};
+
+/// One board search as a caller asks it. Every part is optional; together
+/// they keep only cards that pass all of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoardSearchRequest {
+    /// Words to search for; absent keeps every card the filters keep, in id
+    /// order.
+    #[serde(default)]
+    pub query: Option<String>,
+    /// `keyword` (absent), `vector` or `mixed`.
+    #[serde(default)]
+    pub mode: Option<SearchMode>,
+    /// A keyword match needs every word somewhere on the card or its thread;
+    /// absent or false, any one word matches.
+    #[serde(default)]
+    pub every_word: bool,
+    /// Keep cards in any of these columns; absent keeps every column.
+    #[serde(default)]
+    pub columns: Option<Vec<String>>,
+    /// Keep cards in any of these states; absent keeps every state.
+    #[serde(default)]
+    pub states: Option<Vec<CardState>>,
+    /// The most cards one page returns; absent returns every match.
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// The `next_cursor` of the page before.
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
+/// One page of a board search, with what this host offers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BoardSearchAnswer {
+    /// The `work.db` write the board was read at, as a write count.
+    pub at_seq: i64,
+    /// This page's cards, best first.
+    pub cards: Vec<CardHit>,
+    /// Every card that matched, across all pages.
+    pub matched: usize,
+    /// `true` when more matches follow this page.
+    pub truncated: bool,
+    /// Pass as `cursor` for the next page.
+    pub next_cursor: Option<String>,
+    /// What was left out and why.
+    pub filtered: BoardSearchReport,
+    /// The modes this host offers now; `keyword` alone while board
+    /// embeddings are off.
+    pub modes: Vec<SearchMode>,
+}
+
+/// Why a board search or a change to its setting was refused.
+#[derive(Debug, thiserror::Error)]
+pub enum BoardSearchRefusal {
+    /// Vector or mixed asked while board embeddings are off or undeclared.
+    #[error(
+        "{} board search needs board embeddings, which are off. Turn them on in the `{BOARD_SEARCH_KEY}` setting, or search by keyword.",
+        mode.as_str()
+    )]
+    EmbeddingsOff {
+        /// The refused mode.
+        mode: SearchMode,
+    },
+    /// Embeddings are on, but this host holds no model declarations.
+    #[error(
+        "board embeddings are on, but this host was started without its model declarations; restart it"
+    )]
+    ModelsNotWired,
+    /// The named model does not resolve.
+    #[error("the board embedding model can't be used: {0}")]
+    Model(Box<BoardEmbedderError>),
+    /// The ranking weights mixed search fuses under do not resolve.
+    #[error("mixed board search needs the declared ranking weights: {0}")]
+    Weights(#[source] Box<ConfigError>),
+    /// A limit of zero.
+    #[error("limit must be greater than zero")]
+    ZeroLimit,
+    /// The work graph refused or failed.
+    #[error(transparent)]
+    Work(Box<WorkError>),
+    /// settings.db refused or failed.
+    #[error(transparent)]
+    Settings(Box<SettingsError>),
+}
+
+// Boxed, so every surface's `Result` stays small however large the errors
+// it can carry.
+impl From<BoardEmbedderError> for BoardSearchRefusal {
+    fn from(e: BoardEmbedderError) -> Self {
+        Self::Model(Box::new(e))
+    }
+}
+
+impl From<WorkError> for BoardSearchRefusal {
+    fn from(e: WorkError) -> Self {
+        Self::Work(Box::new(e))
+    }
+}
+
+impl From<SettingsError> for BoardSearchRefusal {
+    fn from(e: SettingsError) -> Self {
+        Self::Settings(Box::new(e))
+    }
+}
+
+impl BoardSearchRefusal {
+    /// Whether the caller's request, not the host, is at fault.
+    #[must_use]
+    pub fn is_caller_error(&self) -> bool {
+        match self {
+            Self::EmbeddingsOff { .. } | Self::Model(_) | Self::ZeroLimit => true,
+            Self::Work(e) => matches!(
+                **e,
+                WorkError::EmptyQuery
+                    | WorkError::BadSearchCursor { .. }
+                    | WorkError::SearchCursorStale { .. }
+                    | WorkError::QueryTooLong { .. }
+            ),
+            Self::Settings(e) => e.is_declaration_refusal(),
+            Self::ModelsNotWired | Self::Weights(_) => false,
+        }
+    }
+}
+
+/// The modes `setting` lets a host holding `cascade` offer: every mode while
+/// embeddings are on and the host holds model declarations, keyword alone
+/// otherwise.
+#[must_use]
+pub fn offered_modes(
+    setting: Option<&BoardSearchSettings>,
+    cascade: Option<&Cascade>,
+) -> Vec<SearchMode> {
+    if setting
+        .and_then(BoardSearchSettings::embedding_algo)
+        .is_some()
+        && cascade.is_some()
+    {
+        SearchMode::ALL.to_vec()
+    } else {
+        vec![SearchMode::Keyword]
+    }
+}
+
+/// The declared setting; `None` when undeclared or this host has no
+/// settings.db, which offers keyword search alone.
+///
+/// # Errors
+/// A settings.db failure or a corrupt row.
+pub async fn board_search_setting(
+    settings: Option<&SettingsDb>,
+) -> Result<Option<BoardSearchSettings>, BoardSearchRefusal> {
+    match settings {
+        Some(db) => Ok(db.board_search().await?),
+        None => Ok(None),
+    }
+}
+
+async fn vectors(
+    work: &WorkGraph,
+    cascade: Option<&Cascade>,
+    (algo, min_similarity): (&str, f64),
+) -> Result<BoardVectors, BoardSearchRefusal> {
+    let cascade = cascade.ok_or(BoardSearchRefusal::ModelsNotWired)?;
+    let embedder = BoardEmbedder::resolve(cascade, algo)?;
+    Ok(BoardVectors::open(work, cascade, embedder, min_similarity).await?)
+}
+
+/// Mixed search's weights: the setting's leg weights on the corpus's
+/// declared range.
+fn mixed_weights(
+    setting: &BoardSearchSettings,
+    cascade: Option<&Cascade>,
+) -> Result<MixedWeights, BoardSearchRefusal> {
+    let cascade = cascade.ok_or(BoardSearchRefusal::ModelsNotWired)?;
+    let (keyword, vector) = setting.mixed_weights()?;
+    let range =
+        resolve_weights_config(cascade).map_err(|e| BoardSearchRefusal::Weights(Box::new(e)))?;
+    Ok(MixedWeights {
+        keyword,
+        vector,
+        base_scale: range.base_scale.value,
+        relevance_half_saturation: range.relevance_half_saturation.value,
+    })
+}
+
+/// Runs one board search under the declared setting.
+///
+/// # Errors
+/// [`BoardSearchRefusal`] naming what refused.
+pub async fn search_board_as_declared(
+    work: &WorkGraph,
+    settings: Option<&SettingsDb>,
+    cascade: Option<&Cascade>,
+    req: BoardSearchRequest,
+) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
+    let setting = board_search_setting(settings).await?;
+    let modes = offered_modes(setting.as_ref(), cascade);
+    let limit = match req.limit {
+        Some(0) => return Err(BoardSearchRefusal::ZeroLimit),
+        Some(n) => usize::try_from(n).ok().and_then(NonZeroUsize::new),
+        None => None,
+    };
+    let mode = req.mode.unwrap_or(SearchMode::Keyword);
+    let off = || BoardSearchRefusal::EmbeddingsOff { mode };
+    let embedding = match &setting {
+        Some(setting) => setting.embedding()?,
+        None => None,
+    };
+    // A mode this host does not offer is refused whether or not words came
+    // with it, so no caller reads an unfiltered board as a search by meaning.
+    if !modes.contains(&mode) {
+        return Err(match embedding {
+            None => off(),
+            Some(_) => BoardSearchRefusal::ModelsNotWired,
+        });
+    }
+    let query: Option<BoardQuery> = match (req.query, &setting) {
+        (None, _) => None,
+        (Some(text), Some(setting)) if mode == SearchMode::Mixed => Some(
+            mode.query(text, Some(mixed_weights(setting, cascade)?))
+                .ok_or_else(off)?,
+        ),
+        (Some(text), _) => Some(mode.query(text, None).ok_or_else(off)?),
+    };
+    let vectors = match (&query, embedding) {
+        (Some(q), Some(embedding)) if q.needs_vectors() => {
+            Some(vectors(work, cascade, embedding).await?)
+        }
+        _ => None,
+    };
+    let search = BoardSearch {
+        columns: req.columns.map(|c| c.into_iter().collect::<BTreeSet<_>>()),
+        states: req.states.map(|s| s.into_iter().collect::<BTreeSet<_>>()),
+        query,
+        every_word: req.every_word,
+        limit,
+        after: req.cursor,
+    };
+    let page = work.search_board(&search, vectors.as_ref()).await?;
+    Ok(BoardSearchAnswer {
+        at_seq: page.at.value() / hylla_model::Snapshot::SCALE,
+        cards: page.cards,
+        matched: page.matched,
+        truncated: page.truncated,
+        next_cursor: page.next_cursor,
+        filtered: page.report,
+        modes,
+    })
+}
+
+/// Declares the setting. Turning embeddings on resolves the named model and
+/// makes the board's vector index first, so an unusable model writes
+/// nothing. Returns the declaration as stored, read back.
+///
+/// # Errors
+/// [`BoardSearchRefusal`] naming what refused; nothing is written then.
+pub async fn declare_board_search(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    cascade: Option<&Cascade>,
+    declared: BoardSearchSettings,
+) -> Result<BoardSearchSettings, BoardSearchRefusal> {
+    if let Some(embedding) = declared.embedding()? {
+        vectors(work, cascade, embedding).await?;
+    }
+    settings.board_search_set(&declared).await?;
+    settings.board_search().await?.ok_or_else(|| {
+        SettingsError::CorruptRow(format!(
+            "settings `{BOARD_SEARCH_KEY}` absent after a successful write"
+        ))
+        .into()
+    })
+}

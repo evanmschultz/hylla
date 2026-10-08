@@ -16,7 +16,9 @@
     "ios:run:sim": "scripts/sim-run.sh 'src-tauri/gen/apple/build/arm64-sim/Hylla.app' io.hylla.mobile",
     "ios:run:sim:dev": "scripts/sim-run.sh 'src-tauri/gen/apple/build/arm64-sim/Hylla Dev.app' io.hylla.mobile.dev",
     "ios:build": "bash scripts/ios-build-sim-signed.sh --device",
-    "ios:build:dev": "bash scripts/ios-build-sim-signed.sh --device --config src-tauri/tauri.dev.conf.json"
+    "ios:build:dev": "bash scripts/ios-build-sim-signed.sh --device --config src-tauri/tauri.dev.conf.json",
+    "ios:testflight": "bash scripts/ios-testflight.sh",
+    "ios:icons": "bash scripts/ios-icons.sh"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.0",
