@@ -1,64 +1,24 @@
 // @vitest-environment jsdom
 
 import type { Tab, TerminalTab } from "@/modules/tabs/lib/useTabs";
-import { renderHook, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-
-const h = vi.hoisted(() => ({
-  calls: [] as { cmd: string; args?: unknown }[],
-  claimed: [] as [number, number][],
-  gone: [] as number[],
-  launches: [] as [number, string][],
-  phone: false,
-  saved: [] as unknown[],
-}));
-
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(async (cmd: string, args?: unknown) => {
-    h.calls.push({ cmd, args });
-    if (cmd === "pty_detach_all") return [5, 9];
-    return null;
-  }),
-}));
-vi.mock("./store", () => ({
-  loadAll: async () => ({
-    spaces: [
-      {
-        id: "default",
-        name: "Default",
-        root: null,
-        env: { kind: "local" },
-        createdAt: 0,
-        updatedAt: 0,
-      },
-    ],
-    activeId: "default",
-    states: new Map([["default", { tabs: h.saved, activeTabIndex: 0 }]]),
-  }),
-  saveActiveId: async () => {},
-  saveSpacesList: async () => {},
-}));
-vi.mock("@/modules/ai/lib/native", () => ({
-  native: { workspaceAuthorize: async () => {} },
-}));
-vi.mock("@/modules/settings/preferences", () => ({
-  usePreferencesStore: { getState: () => ({ init: async () => {} }) },
-}));
-vi.mock("@/modules/settings/settingsSheet", () => ({
-  isPhoneBuild: () => h.phone,
-}));
-vi.mock("@/modules/terminal/lib/useTerminalSession", () => ({
-  claimGoneShell: (leaf: number) => h.gone.push(leaf),
-  claimRestoredPty: (leaf: number, pty: number) => h.claimed.push([leaf, pty]),
-  claimRestoreLaunch: (leaf: number, cmd: string) =>
-    h.launches.push([leaf, cmd]),
-  disposeSession: () => {},
-}));
-
-import { detachForReload } from "@/modules/terminal/lib/reattach";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SerializedTab } from "./serialize";
 import type { SpaceMeta } from "./store";
-import { hydrateSpaces, useSpacesBoot } from "./useSpacesBoot";
+import { hydrateSpaces } from "./useSpacesBoot";
+
+// Every Hylla module here is the real one: the boot, the spaces store and its
+// saved file, the preferences, the terminal sessions the boot hands shells
+// to. Only the native side answers, through Tauri's own IPC mock, at the true
+// boundary: the desktop's commands, and on a phone the store plugin's file.
+// Installed before any module loads: the terminal module listens as it
+// imports.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  mocks.mockIPC(() => null, { shouldMockEvents: true });
+});
 
 function space(id: string): SpaceMeta {
   return {
@@ -138,11 +98,116 @@ describe("restoring a desktop shell saved in two spaces", () => {
   });
 });
 
-async function boot(): Promise<Tab[]> {
-  await detachForReload();
+/** What the saved spaces file holds for the one space, "default". */
+let saved: SerializedTab[] = [];
+/** Every native call the page made, in order. */
+let calls: { cmd: string; args: Record<string, unknown> }[] = [];
+/**
+ * What was typed into the shells, in order. The shell's id rides in a header
+ * the IPC mock does not hand on, so each write is told apart by when it came.
+ */
+let typed: string[] = [];
+let nextPty = 100;
+const decoder = new TextDecoder();
+const hosts: HTMLElement[] = [];
+
+const SPACES_FILE = "hylla-spaces.json";
+
+/** The saved spaces store's keys, as either side keeps them. */
+function savedEntries(): [string, unknown][] {
+  return [
+    ["spaces", [space("default")]],
+    ["activeId", "default"],
+    ["state:default", { tabs: saved, activeTabIndex: 0 }],
+  ];
+}
+
+/**
+ * The native side: shells 5 and 9 are alive after the reload; the spaces file
+ * holds `saved`; every other store is empty.
+ */
+function answerNative(): void {
+  const files = new Map<number, string>();
+  mockWindows("main");
+  mockIPC(
+    (cmd, raw) => {
+      const args = (raw ?? {}) as Record<string, unknown>;
+      calls.push({ cmd, args });
+      switch (cmd) {
+        case "pty_detach_all":
+          return [5, 9];
+        case "pty_reattach":
+          return {
+            cols: 80,
+            rows: 24,
+            replayed: "none",
+            replayBytes: 0,
+            exited: null,
+            lost: null,
+          };
+        case "pty_open":
+          return nextPty++;
+        case "pty_write":
+          typed.push(decoder.decode(raw as Uint8Array));
+          return null;
+        case "hylla_app_store_entries":
+          return args.store === "spaces" ? savedEntries() : [];
+        case "plugin:store|load": {
+          const rid = files.size + 1;
+          files.set(rid, args.path as string);
+          return rid;
+        }
+        case "plugin:store|entries":
+          return files.get(args.rid as number) === SPACES_FILE
+            ? savedEntries()
+            : [];
+        default:
+          return null;
+      }
+    },
+    { shouldMockEvents: true },
+  );
+}
+
+/** jsdom has no media queries; xterm asks for one. */
+function noMediaQueries(query: string): MediaQueryList {
+  return {
+    matches: false,
+    media: query,
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => false,
+  } as unknown as MediaQueryList;
+}
+
+/**
+ * Loads the boot and the session module fresh, as a reload does, for the
+ * build named: the spaces store picks the desktop or the phone file as its
+ * module loads.
+ */
+async function load(build: "desktop" | "mobile") {
+  vi.resetModules();
+  if (build === "mobile") vi.stubEnv("MODE", "mobile");
+  const boot = await import("./useSpacesBoot");
+  const reattach = await import("@/modules/terminal/lib/reattach");
+  const session = await import("@/modules/terminal/lib/useTerminalSession");
+  const pool = await import("@/modules/terminal/lib/rendererPool");
+  return { boot, reattach, session, pool };
+}
+
+type Loaded = Awaited<ReturnType<typeof load>>;
+let loaded: Loaded | null = null;
+
+async function boot(build: "desktop" | "mobile" = "desktop"): Promise<Tab[]> {
+  loaded = await load(build);
+  await loaded.reattach.detachForReload();
   let replaced: Tab[] = [];
   const booted = vi.fn();
   let next = 100;
+  const { useSpacesBoot } = loaded.boot;
   renderHook(() =>
     useSpacesBoot({
       ready: true,
@@ -161,13 +226,78 @@ async function boot(): Promise<Tab[]> {
   return replaced;
 }
 
+/**
+ * Starts `leafId`'s terminal, as its pane does when shown, and returns the
+ * shell it took: one handed back (`reattached`) or a new one (`opened`).
+ */
+async function start(
+  leafId: number,
+): Promise<{ reattached: number | null; opened: number | null }> {
+  if (loaded === null) throw new Error("boot first");
+  const { session, pool } = loaded;
+  const before = calls.length;
+  const el = document.createElement("div");
+  document.body.append(el);
+  hosts.push(el);
+  renderHook(() =>
+    session.useTerminalSession({
+      leafId,
+      container: { current: el },
+      visible: true,
+    }),
+  );
+  await waitFor(() => expect(pool.getSlotForLeaf(leafId)).not.toBeNull());
+  await waitFor(() =>
+    expect(
+      session.terminalDebugStats().sessions.find((s) => s.leafId === leafId)
+        ?.pty,
+    ).toBe(true),
+  );
+  const mine = calls.slice(before);
+  const reattached = mine.find((c) => c.cmd === "pty_reattach");
+  const openedAt = calls.findIndex(
+    (c, i) => i >= before && c.cmd === "pty_open",
+  );
+  return {
+    reattached: (reattached?.args.id as number | undefined) ?? null,
+    // The ids are handed out in order, so a new shell's is known by count.
+    opened:
+      openedAt < 0
+        ? null
+        : 100 +
+          calls.slice(0, openedAt).filter((c) => c.cmd === "pty_open").length,
+  };
+}
+
+/** What the leaf's terminal shows, line by line. */
+function screenOf(leafId: number): string {
+  const slot = loaded?.pool.getSlotForLeaf(leafId);
+  if (!slot) throw new Error("leaf has no terminal");
+  const buf = slot.term.buffer.active;
+  const lines: string[] = [];
+  for (let i = 0; i < buf.length; i++)
+    lines.push(buf.getLine(i)?.translateToString(true) ?? "");
+  return lines.join("\n");
+}
+
 beforeEach(() => {
-  h.calls = [];
-  h.claimed = [];
-  h.gone = [];
-  h.launches = [];
-  h.phone = false;
-  h.saved = [
+  Object.defineProperty(document, "fonts", {
+    configurable: true,
+    value: { ready: Promise.resolve() },
+  });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  vi.stubGlobal("matchMedia", noMediaQueries);
+  calls = [];
+  typed = [];
+  nextPty = 100;
+  saved = [
     {
       kind: "terminal",
       tree: {
@@ -180,14 +310,31 @@ beforeEach(() => {
       },
     },
   ];
+  answerNative();
 });
 
-describe("booting after a reload", () => {
+afterEach(() => {
+  cleanup();
+  if (loaded !== null)
+    for (const s of loaded.session.terminalDebugStats().sessions)
+      loaded.session.disposeSession(s.leafId);
+  loaded = null;
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  clearMocks();
+  for (const host of hosts.splice(0)) host.remove();
+});
+
+/** The leaf ids of a restored terminal tab's panes, in order. */
+function leavesOf(tab: Tab): number[] {
+  const tree = (tab as TerminalTab).paneTree;
+  return tree.kind === "split" ? tree.children.map((c) => c.id) : [tree.id];
+}
+
+describe("booting after a reload", { timeout: 30_000 }, () => {
   it("hands each live shell to its leaf and gives the rest tabs of their own, ending none", async () => {
     const tabs = await boot();
-    const tree = (tabs[0] as TerminalTab).paneTree;
-    const leafIds =
-      tree.kind === "split" ? tree.children.map((c) => c.id) : [tree.id];
+    const [kept, gone] = leavesOf(tabs[0] as Tab);
 
     // 9 has no saved leaf: a shell opened just before a crash, say.
     expect(tabs).toHaveLength(2);
@@ -198,17 +345,32 @@ describe("booting after a reload", () => {
       pty: 9,
     });
     expect(recovered.title).toBe("Recovered shell");
-    expect(h.claimed).toEqual([
-      [leafIds[0], 5],
-      [recovered.activeLeafId, 9],
-    ]);
+    // Asked once which shells live; none is ended.
+    expect(calls.filter((c) => c.cmd === "pty_detach_all")).toHaveLength(1);
+
+    // Each leaf, shown, takes the shell it was handed.
+    expect(await start(kept as number)).toEqual({
+      reattached: 5,
+      opened: null,
+    });
+    expect(await start(recovered.activeLeafId)).toEqual({
+      reattached: 9,
+      opened: null,
+    });
     // Shell 3 is gone: its leaf starts a new one and says why.
-    expect(h.gone).toEqual([leafIds[1]]);
-    expect(h.calls.map((c) => c.cmd)).toEqual(["pty_detach_all"]);
+    const fresh = await start(gone as number);
+    expect(fresh.reattached).toBeNull();
+    expect(fresh.opened).not.toBeNull();
+    await waitFor(() =>
+      expect(screenOf(gone as number)).toContain(
+        "The shell this tab had ended while Hylla was closed",
+      ),
+    );
+    expect(calls.map((c) => c.cmd)).not.toContain("pty_close");
   });
 
-  it("hands each leaf its saved launch command, whether or not its shell lived", async () => {
-    h.saved = [
+  it("types each leaf's saved launch command into its new shell, never into one it took back", async () => {
+    saved = [
       {
         kind: "terminal",
         tree: {
@@ -223,25 +385,32 @@ describe("booting after a reload", () => {
       },
     ];
     const tabs = await boot();
-    const tree = (tabs[0] as TerminalTab).paneTree;
-    const ids = tree.kind === "split" ? tree.children.map((c) => c.id) : [];
+    const [live, gone, plain] = leavesOf(tabs[0] as Tab);
 
-    // The session layer drops the first unrun: its shell (5) came back live.
-    // Shell 9 has no saved leaf and gets a tab of its own, with no command.
-    expect(h.claimed.filter(([leaf]) => ids.includes(leaf))).toEqual([
-      [ids[0], 5],
-    ]);
-    expect(h.launches).toEqual([
-      [ids[0], "tmux new -A -s orch"],
-      [ids[1], "zellij attach -c work"],
-    ]);
+    // Its shell (5) came back live: the command is dropped unrun.
+    expect(await start(live as number)).toEqual({
+      reattached: 5,
+      opened: null,
+    });
+    expect(typed).toEqual([]);
+    // Its shell (3) is gone: the new one is handed the command.
+    expect((await start(gone as number)).opened).not.toBeNull();
+    await waitFor(() => expect(typed).toEqual(["zellij attach -c work\r"]));
+    // A leaf with no command gets none.
+    expect((await start(plain as number)).opened).not.toBeNull();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(typed).toEqual(["zellij attach -c work\r"]);
   });
 
-  it("the phone ends no desktop shell and claims none", async () => {
-    h.phone = true;
-    const tabs = await boot();
-    expect(h.calls.map((c) => c.cmd)).not.toContain("pty_close");
+  it("the phone ends no desktop shell and takes back only the one it saved", async () => {
+    const tabs = await boot("mobile");
+    // 9 is not this phone's: it gets no tab here.
     expect(tabs).toHaveLength(1);
-    expect(h.claimed.map(([, pty]) => pty)).toEqual([5]);
+    const [kept] = leavesOf(tabs[0] as Tab);
+    expect((await start(kept as number)).reattached).toBe(5);
+    expect(calls.map((c) => c.cmd)).not.toContain("pty_close");
+    expect(
+      calls.filter((c) => c.cmd === "pty_reattach").map((c) => c.args.id),
+    ).toEqual([5]);
   });
 });

@@ -33,8 +33,8 @@ import {
 
 const BODY = '[data-testid="kanban-card-body"]';
 const HEADER = '[data-slot="card-header"]';
-/** The header's arrow: pressing it is not the reader reaching the header. */
-export const HEAD_TOGGLE = "[data-card-head-toggle]";
+/** The header's fold button: pressing it is not the reader reaching the header. */
+const HEAD_TOGGLE = "[data-card-head-bar] > [data-fold-press]";
 /** A box being typed in: an answer's, a comment's, or a new card's. */
 const ANSWER_BOX = "[data-composer] textarea";
 /** A key pressed on one of these is its own, not a scroll of the card. */

@@ -22,8 +22,8 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { questionText } from "./board";
-import { pickCardAction } from "./cardActions.test-support";
 import { wordsOf } from "./CardText.test-support";
+import { pickCardAction } from "./cardActions.test-support";
 import {
   answerDraftKey,
   answeredMessage,
@@ -1200,8 +1200,10 @@ describe("deleting a card", () => {
       '[data-slot="card-header"]',
     );
     if (header === null) throw new Error("no card header");
+    // The header's fold button first, as on every fold bar: it is the bar,
+    // and what sits on the bar comes after it.
     expect(within(header).getAllByRole("button")).toEqual(
-      ["Back to board", "Card actions", "Hide header"].map((name) =>
+      ["Hide header", "Back to board", "Card actions"].map((name) =>
         within(header).getByRole("button", { name }),
       ),
     );

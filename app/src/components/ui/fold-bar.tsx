@@ -28,25 +28,17 @@ import {
  * What on a bar is a control of its own: a press there is that control's,
  * never the fold's. A group's gaps count, so a press between two of its
  * buttons does nothing rather than fold the part away.
+ *
+ * The bar's words let a press through to its button, so a control among them
+ * takes presses again by this class. The list is written once, here, as a
+ * whole class: Tailwind finds a class only where it is written out.
  */
-const OWN_CONTROL = [
-  "a[href]",
-  "button",
-  "input",
-  "select",
-  "textarea",
-  "[contenteditable]:not([contenteditable=false])",
-  "[role=button]",
-  "[role=link]",
-  "[role=checkbox]",
-  "[role=switch]",
-  "[role=radio]",
-  "[role=group]",
-  "[role=radiogroup]",
-  "[role=toolbar]",
-  "[role=menuitem]",
-  "[role=tab]",
-].join(",");
+const OWN_CONTROL_TAKES_PRESSES =
+  "[&_:is(a[href],button,input,select,textarea,[contenteditable]:not([contenteditable=false]),[role=button],[role=link],[role=checkbox],[role=switch],[role=radio],[role=group],[role=radiogroup],[role=toolbar],[role=menuitem],[role=tab]):not([data-fold-press])]:pointer-events-auto";
+const OWN_CONTROL = OWN_CONTROL_TAKES_PRESSES.slice(
+  "[&_:is(".length,
+  -"):not([data-fold-press])]:pointer-events-auto".length,
+);
 
 /** True when the event began on a control of the bar's own, not the arrow. */
 function onOwnControl(e: SyntheticEvent<HTMLElement>): boolean {
@@ -111,7 +103,11 @@ type FoldBarProps = Omit<
   controls?: ReactNode;
   pressTestId?: string;
   pressClassName?: string;
-  /** The bar's words, laid out by the caller as the row's first item. */
+  /**
+   * The bar's words, laid out by the caller as the row's first item. A
+   * control among them, as Back leads a card's header, takes its own press;
+   * the room around it folds as the rest of the bar does.
+   */
   children: ReactNode;
 };
 
@@ -146,11 +142,17 @@ export function FoldBar({
       }}
       {...tap}
       className={cn(
-        "relative flex min-h-(--touch-target) min-w-0 cursor-pointer flex-wrap items-center gap-x-3 gap-y-0.5 rounded-md select-none hover:bg-muted/50",
+        "relative flex min-h-(--touch-target) min-w-0 cursor-pointer flex-wrap items-center gap-x-3 gap-y-0.5 rounded-md select-none",
+        // The hover tint reaches a little past the words on each side, so
+        // they never touch its edge. Drawn as a shadow, it takes no room:
+        // the words stay in line with the text under the bar, and nothing
+        // is pushed wider than its column.
+        "[--fold-tint:color-mix(in_oklab,var(--color-muted)_50%,transparent)] hover:bg-(--fold-tint) hover:shadow-[-0.5rem_0_var(--fold-tint),0.5rem_0_var(--fold-tint)]",
         // The words and the arrow are drawn above the button, never under
         // it, so a contrast check sees what they are drawn on, and a press
-        // passes through them to it.
+        // passes through them to it. A control among them keeps its own.
         "[&>:not([data-fold-press])]:pointer-events-none [&>:not([data-fold-press])]:relative",
+        OWN_CONTROL_TAKES_PRESSES,
         className,
       )}
     >

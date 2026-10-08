@@ -58,7 +58,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { FoldBar } from "@/components/ui/fold-bar";
 import { More } from "@/components/ui/fold-more";
-import { FoldToggle } from "@/components/ui/fold-toggle";
 import { Textarea } from "@/components/ui/textarea";
 import { useAttachmentPlace } from "@/features/attachments/AddFiles";
 import { useBack } from "@/lib/back";
@@ -2466,6 +2465,23 @@ export function KanbanCardDetail({
 
   if (card === null) return null;
   const title = isBoardCard(card) ? card.title : card.step_key;
+  // On the header's folded line, or under its top row while it is open:
+  // drawn once, in one place or the other.
+  const cardTitle = (
+    <h2
+      id={titleId}
+      data-slot="card-title"
+      className={
+        head.hidden
+          ? "min-w-0 flex-1 truncate text-sm font-medium text-foreground"
+          : isBoardCard(card)
+            ? "text-lg font-medium break-words text-foreground"
+            : "text-base font-medium text-foreground"
+      }
+    >
+      {title}
+    </h2>
+  );
   const cardWords = { title, body: isBoardCard(card) ? card.body : null };
   const replyName =
     replyTo === null
@@ -2540,76 +2556,72 @@ export function KanbanCardDetail({
           data-slot="card-header"
           className={
             head.hidden
-              ? "flex min-h-[44px] shrink-0 items-center gap-2 border-b pl-4 pr-1"
-              : "relative flex flex-col gap-1.5 p-4"
+              ? // The card's own side room: the arrow lines up with every
+                // other fold's on the card, open or folded, and the hover
+                // tint reaching past the bar stays inside the card's edge.
+                "flex shrink-0 flex-col border-b px-4"
+              : "flex flex-col gap-1.5 p-4"
           }
         >
-          {/* Back, and on a board card the one control that changes its
-              state (DL-434 item 2), share the top row: the header is no
-              taller for it, and the arrow keeps its corner. */}
-          <div
-            data-card-head-top=""
-            className={
-              head.hidden
-                ? undefined
-                : "flex flex-wrap items-center gap-2 pr-12"
-            }
-            // Inline, so no stylesheet outranks it.
-            style={head.hidden ? HEADER_AWAY : undefined}
-          >
-            <Button
-              variant="outline"
-              size={isPhoneBuild() ? "touch" : "default"}
-              onClick={onClose}
-              data-testid="kanban-card-back"
-            >
-              <HugeiconsIcon icon={ArrowLeft01Icon} aria-hidden="true" />
-              {BACK_TO_BOARD}
-            </Button>
-            {/* Only a board card changes state here; a run's card is its
-                run's projection. It stays while an answer is typed: with the
-                keyboard leaving little room it keeps Back's row by showing
-                its mark alone (`phoneInputs.css`). */}
-            {shownCard !== null && isBoardCard(shownCard) && (
-              <span data-card-actions="" className="contents">
-                <CardActions
-                  key={shownCard.id}
-                  card={shownCard}
-                  columns={columns}
-                  client={client}
-                  onMoved={afterMove}
-                  onArchived={onArchived}
-                  onDeleted={onDeleted}
-                  onTakingOff={setTakingOff}
-                  onFailed={setActionFailure}
-                />
-              </span>
-            )}
-          </div>
-          <h2
-            id={titleId}
-            data-slot="card-title"
-            className={
-              head.hidden
-                ? "min-w-0 flex-1 truncate text-sm font-medium text-foreground"
-                : isBoardCard(card)
-                  ? "text-lg font-medium break-words text-foreground"
-                  : "text-base font-medium text-foreground"
-            }
-          >
-            {title}
-          </h2>
-          {/* Open, in the header's top corner beside Back; folded, at the
-              end of its one line. */}
-          <FoldToggle
+          {/* The header's fold bar (DL-564): open, its top row; folded, its
+              one line. The whole of it folds the header; Back and the card's
+              actions on it keep their own presses. */}
+          <FoldBar
             folded={head.hidden}
             onToggle={head.hidden ? head.show : head.hide}
             what="header"
             foldsTo="top"
-            data-testid="kanban-card-head-toggle"
-            data-card-head-toggle=""
-            className={head.hidden ? "shrink-0" : "absolute top-2 right-2"}
-          />
+            pressTestId="kanban-card-head-toggle"
+            data-card-head-bar=""
+            // One line: Back and the actions wrap inside their own row, and
+            // the arrow never drops under them.
+            className="flex-nowrap gap-x-2"
+          >
+            {/* Back, and on a board card the one control that changes its
+                state (DL-434 item 2), share the top row: the header is no
+                taller for it. */}
+            <div
+              data-card-head-top=""
+              className={
+                head.hidden
+                  ? undefined
+                  : "flex min-w-0 flex-wrap items-center gap-2"
+              }
+              // Inline, so no stylesheet outranks it.
+              style={head.hidden ? HEADER_AWAY : undefined}
+            >
+              <Button
+                variant="outline"
+                size={isPhoneBuild() ? "touch" : "default"}
+                onClick={onClose}
+                data-testid="kanban-card-back"
+              >
+                <HugeiconsIcon icon={ArrowLeft01Icon} aria-hidden="true" />
+                {BACK_TO_BOARD}
+              </Button>
+              {/* Only a board card changes state here; a run's card is its
+                  run's projection. It stays while an answer is typed: with
+                  the keyboard leaving little room it keeps Back's row by
+                  showing its mark alone (`phoneInputs.css`). */}
+              {shownCard !== null && isBoardCard(shownCard) && (
+                <span data-card-actions="" className="contents">
+                  <CardActions
+                    key={shownCard.id}
+                    card={shownCard}
+                    columns={columns}
+                    client={client}
+                    onMoved={afterMove}
+                    onArchived={onArchived}
+                    onDeleted={onDeleted}
+                    onTakingOff={setTakingOff}
+                    onFailed={setActionFailure}
+                  />
+                </span>
+              )}
+            </div>
+            {head.hidden && cardTitle}
+          </FoldBar>
+          {!head.hidden && cardTitle}
           {shownCard !== null && isBoardCard(shownCard) ? (
             <div
               data-card-head-extra=""

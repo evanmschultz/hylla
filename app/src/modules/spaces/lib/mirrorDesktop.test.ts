@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
 import type { DesktopSessionInfo } from "@/modules/sidebar/lib/desktopSession";
+import { describe, expect, it, vi } from "vitest";
 import {
   type DesktopTab,
   goneDesktopTabs,

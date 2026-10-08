@@ -4,8 +4,8 @@
  * pinned at the bottom folds down, and each comes back the other way.
  *
  * A section under a bar naming it folds from the whole bar (`fold-bar.tsx`,
- * DL-564). This button alone is for a part with no bar of its own: a header
- * that folds itself away, or a row of worded toggles.
+ * DL-564). This button alone is for a row of worded toggles, one open at a
+ * time: each toggle, its word and its arrow, is a whole bar by itself.
  *
  * A press never takes focus, so text being typed keeps the keyboard.
  */

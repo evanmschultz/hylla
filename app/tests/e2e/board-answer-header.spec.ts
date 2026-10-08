@@ -7,6 +7,7 @@ import {
   mountPhoneHandling,
   showKeyboard,
 } from "./fake-keyboard";
+import { pressOn } from "./press-on";
 import { workWrite } from "./work-writes";
 
 /**
@@ -349,8 +350,13 @@ test.describe("answering a board question (live devserver)", () => {
       await page.waitForTimeout(200);
       expect((await layout(page)).head).toBe("shown");
 
-      // The arrow folds it again at once, and the keyboard stays.
-      await arrow.click();
+      // The arrow folds it again at once, and the keyboard stays. Pressed
+      // where it is drawn: open, the bar's middle can lie on Card actions,
+      // which is its own control.
+      await pressOn(
+        page,
+        detail.locator("[data-card-head-bar] [data-fold-arrow]"),
+      );
       await expect.poll(async () => (await layout(page)).head).toBe("hidden");
       await expect(box).toBeFocused();
       await page.keyboard.type(" And more.");
@@ -618,14 +624,15 @@ test.describe("answering a board question (live devserver)", () => {
     const headerKeys = detail
       .locator('[data-slot="card-header"]')
       .getByRole("button");
+    // The header's fold button first: it is the bar Back and the actions sit on.
     await expect(headerKeys).toHaveCount(3);
-    await expect(headerKeys.nth(0)).toHaveAccessibleName("Back to board");
-    await expect(headerKeys.nth(1)).toHaveAccessibleName("Card actions");
-    await expect(headerKeys.nth(2)).toHaveAccessibleName("Hide header");
+    await expect(headerKeys.nth(0)).toHaveAccessibleName("Hide header");
+    await expect(headerKeys.nth(1)).toHaveAccessibleName("Back to board");
+    await expect(headerKeys.nth(2)).toHaveAccessibleName("Card actions");
     await expect(
       detail.getByRole("button", { name: /delete|archive/i }),
     ).toHaveCount(0);
-    const actions = headerKeys.nth(1);
+    const actions = headerKeys.nth(2);
     expect(
       (await actions.boundingBox())?.height ?? 0,
       "a 44pt target",

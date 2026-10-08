@@ -1,79 +1,139 @@
 // @vitest-environment jsdom
 
 import type { Tab } from "@/modules/tabs";
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { getSlotForLeaf } from "@/modules/terminal/lib/rendererPool";
+import {
+  disposeSession,
+  terminalDebugStats,
+  useTerminalSession,
+} from "@/modules/terminal/lib/useTerminalSession";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-const shells = vi.hoisted(() => ({
-  bound: new Map<number, number>(),
-  listeners: new Set<() => void>(),
-}));
-
-vi.mock("@/modules/terminal/lib/useTerminalSession", () => ({
-  // The boot's own claims on shells; no test here restores one.
-  claimGoneShell: () => {},
-  claimRestoredPty: () => {},
-  claimRestoreLaunch: () => {},
-  ptyIdForLeaf: (leafId: number) => shells.bound.get(leafId) ?? null,
-  subscribeAnyPtyId: (cb: () => void) => {
-    shells.listeners.add(cb);
-    return () => shells.listeners.delete(cb);
-  },
-}));
-
-const saved = vi.hoisted(() => ({
-  calls: [] as unknown[],
-  /** The saved file: each space's state as last written. */
-  file: new Map<string, unknown>(),
-  /** What the boot read from that file: each space's last open tab. */
-  initialActiveIndex: {} as Record<string, number>,
-}));
-vi.mock("./store", () => ({
-  saveState: async (space: string, state: unknown) => {
-    saved.calls.push(state);
-    saved.file.set(space, state);
-  },
-}));
-
-vi.mock("./useSpaces", () => ({
-  useSpaces: {
-    getState: () => ({ initialActiveIndex: saved.initialActiveIndex }),
-  },
-}));
-
-import { hydrateSpaces } from "./useSpacesBoot";
 import type { SerializedTab } from "./serialize";
 import type { SpaceMeta } from "./store";
 import { useSpacePersistence } from "./useSpacePersistence";
+import { useSpaces } from "./useSpaces";
+import { hydrateSpaces } from "./useSpacesBoot";
 
-const last = () => saved.calls[saved.calls.length - 1];
+// Every Hylla module here is the real one: the spaces store and its saved
+// file, the terminal session and its renderer. Only the desktop answers,
+// through Tauri's own IPC mock, at the true boundary. Installed before any
+// module loads: the terminal module listens as it imports.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  mocks.mockIPC(() => null, { shouldMockEvents: true });
+});
 
-const tab = {
-  id: 1,
-  kind: "terminal",
-  spaceId: "s1",
-  title: "shell",
-  paneTree: { kind: "leaf", id: 2, cwd: "/a" },
-  activeLeafId: 2,
-} as Tab;
+/** Every write to the saved spaces file, as the desktop received it. */
+let calls: unknown[] = [];
+/** The saved file: each space's state as last written. */
+const file = new Map<string, unknown>();
+/** The pty id the desktop gives the next shell it opens. */
+const PTY = 57;
+const STATE = "state:";
+const hosts: HTMLElement[] = [];
+
+/** jsdom has no media queries; xterm asks for one. */
+function noMediaQueries(query: string): MediaQueryList {
+  return {
+    matches: false,
+    media: query,
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => false,
+  } as unknown as MediaQueryList;
+}
+
+const last = () => calls[calls.length - 1];
 
 beforeEach(() => {
-  vi.useFakeTimers();
-  shells.bound.clear();
-  shells.listeners.clear();
-  saved.calls = [];
-  saved.file.clear();
-  saved.initialActiveIndex = {};
+  Object.defineProperty(document, "fonts", {
+    configurable: true,
+    value: { ready: Promise.resolve() },
+  });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  vi.stubGlobal("matchMedia", noMediaQueries);
+  calls = [];
+  file.clear();
+  useSpaces.getState().hydrate([], null, {});
+  mockWindows("main");
+  mockIPC(
+    (cmd, args) => {
+      if (cmd === "hylla_app_store_set") {
+        const { store, key, value } = args as {
+          store: string;
+          key: string;
+          value: unknown;
+        };
+        if (store === "spaces" && key.startsWith(STATE)) {
+          calls.push(value);
+          file.set(key.slice(STATE.length), value);
+        }
+      }
+      if (cmd === "pty_open") return PTY;
+      return null;
+    },
+    { shouldMockEvents: true },
+  );
 });
 
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
+  for (const s of terminalDebugStats().sessions) disposeSession(s.leafId);
+  clearMocks();
+  for (const host of hosts.splice(0)) host.remove();
 });
+
+let nextLeaf = 7000;
+
+/** A terminal leaf with no shell bound yet: its session is not started. */
+function idleLeaf(): number {
+  return nextLeaf++;
+}
+
+/** Starts the leaf's real session; the desktop opens its shell as `PTY`. */
+async function bindShell(leafId: number): Promise<void> {
+  const el = document.createElement("div");
+  document.body.append(el);
+  hosts.push(el);
+  renderHook(() =>
+    useTerminalSession({ leafId, container: { current: el }, visible: true }),
+  );
+  await waitFor(() => expect(getSlotForLeaf(leafId)).not.toBeNull());
+  await waitFor(() =>
+    expect(
+      terminalDebugStats().sessions.find((s) => s.leafId === leafId)?.pty,
+    ).toBe(true),
+  );
+}
 
 describe("useSpacePersistence", () => {
   /** Without this save a reload finds no binding and ends the shell. */
-  it("a leaf binding a shell saves the workspace with that shell's id", () => {
+  it("a leaf binding a shell saves the workspace with that shell's id", async () => {
+    const leafId = idleLeaf();
+    const tab = {
+      id: 1,
+      kind: "terminal",
+      spaceId: "s1",
+      title: "shell",
+      paneTree: { kind: "leaf", id: leafId, cwd: "/a" },
+      activeLeafId: leafId,
+    } as Tab;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     renderHook(() =>
       useSpacePersistence({
         tabs: [tab],
@@ -85,16 +145,17 @@ describe("useSpacePersistence", () => {
     act(() => {
       vi.advanceTimersByTime(3000);
     });
+    expect(last()).toBeDefined();
     expect(JSON.stringify(last())).not.toContain('"pty"');
 
-    shells.bound.set(2, 57);
-    act(() => {
-      for (const cb of shells.listeners) cb();
-    });
-    act(() => {
-      vi.advanceTimersByTime(3000);
-    });
-    expect(JSON.stringify(last())).toContain('"pty":57');
+    // The shell is bound by the session itself, which waits on real time.
+    vi.useRealTimers();
+    await bindShell(leafId);
+    // The binding is seen, and saved after the save's own wait.
+    await waitFor(
+      () => expect(JSON.stringify(last())).toContain(`"pty":${PTY}`),
+      { timeout: 5_000 },
+    );
   });
 
   /**
@@ -104,6 +165,7 @@ describe("useSpacePersistence", () => {
    * the file is rewritten to say the same, in every space.
    */
   it("an upgraded phone's saved copies of one terminal are rewritten as one", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const copy: SerializedTab = {
       kind: "desktop-session",
       sessionId: 1,
@@ -125,8 +187,10 @@ describe("useSpacePersistence", () => {
       ["play", { tabs: [copy, board] }],
       ["only-copies", { tabs: [copy, copy] }],
     ]);
-    for (const [id, st] of before) saved.file.set(id, st);
-    saved.initialActiveIndex = { work: 6, play: 0, "only-copies": 1 };
+    // What the boot read from the file: each space's last open tab.
+    useSpaces
+      .getState()
+      .hydrate(spaces, "work", { work: 6, play: 0, "only-copies": 1 });
 
     let next = 100;
     const tabs = hydrateSpaces(
@@ -158,7 +222,7 @@ describe("useSpacePersistence", () => {
     });
 
     const one = { kind: "desktop-session", sessionId: 1, shellPid: 4242 };
-    expect(Object.fromEntries(saved.file)).toEqual({
+    expect(Object.fromEntries(file)).toEqual({
       work: {
         tabs: [one, { kind: "feature", feature: "kanban" }],
         activeTabIndex: 0,
@@ -171,6 +235,6 @@ describe("useSpacePersistence", () => {
       // otherwise sit in the file for good.
       "only-copies": { tabs: [], activeTabIndex: 0 },
     });
-    expect(JSON.stringify([...saved.file.values()])).not.toContain("desktop 1");
+    expect(JSON.stringify([...file.values()])).not.toContain("desktop 1");
   });
 });

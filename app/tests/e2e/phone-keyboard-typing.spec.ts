@@ -493,10 +493,11 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
       0,
     );
     const headerKeys = detail.locator('[data-slot="card-header"] button');
+    // The header's fold button first: it is the bar Back and the actions sit on.
     await expect(headerKeys).toHaveCount(3);
-    await expect(headerKeys.nth(0)).toHaveAccessibleName("Back to board");
-    await expect(headerKeys.nth(1)).toHaveAccessibleName("Card actions");
-    await expect(headerKeys.nth(2)).toHaveAccessibleName("Hide header");
+    await expect(headerKeys.nth(0)).toHaveAccessibleName("Hide header");
+    await expect(headerKeys.nth(1)).toHaveAccessibleName("Back to board");
+    await expect(headerKeys.nth(2)).toHaveAccessibleName("Card actions");
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });

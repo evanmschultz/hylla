@@ -318,7 +318,7 @@ html[data-keyboard="open"] [data-card-tight] [data-card-actions-label] {
    */
   html[data-keyboard="open"] [data-card-panel] [data-card-head-extra],
   html[data-keyboard="open"] [data-card-panel] [data-card-actions],
-  html[data-keyboard="open"] [data-card-panel] [data-card-head-toggle],
+  html[data-keyboard="open"] [data-card-panel] [data-card-head-bar] > [data-fold-press],
   html[data-keyboard="open"] [data-card-panel] [data-composer-head],
   html[data-keyboard="open"] [data-card-panel] [data-composer-hint] {
     display: none;

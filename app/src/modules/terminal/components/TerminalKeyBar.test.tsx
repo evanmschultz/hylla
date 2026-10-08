@@ -1267,6 +1267,38 @@ describe("TerminalKeyBar", () => {
     expect(writes).toEqual(["\x03"]);
   });
 
+  // DL-564: the sheet's top line is its fold bar, the whole of it. Its own
+  // controls, a held key and Close, keep their presses.
+  it("folds from its whole top line, never from a key held on it or from Close", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    const fold = within(sheet()).getByTestId("terminal-keys-fold");
+    const bar = fold.closest<HTMLElement>("[data-fold-bar]");
+    if (bar === null) throw new Error("the sheet's top line is no fold bar");
+    expect(bar.hasAttribute("data-keys-head")).toBe(true);
+    // The arrow is the last thing on the line, after Close.
+    const parts = bar.querySelectorAll("[data-keys-close], [data-fold-arrow]");
+    expect(parts[parts.length - 1]?.hasAttribute("data-fold-arrow")).toBe(true);
+
+    tap(inSheet("Control"));
+    expect(inSheet("Control").getAttribute("aria-pressed")).toBe("true");
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+
+    // The room between the held keys and Close folds it.
+    tap(bar);
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(within(sheet()).queryByRole("button", { name: "Left" })).toBeNull();
+    // Folded, its word opens it again.
+    tap(within(bar).getByText("Keys"));
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    expect(inSheet("Left")).toBeTruthy();
+    expect(inSheet("Control").getAttribute("aria-pressed")).toBe("true");
+
+    tap(inSheet("Close"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("opens unfolded, however it was put away", async () => {
     const leafId = await liveLeaf();
     await barFor(leafId);

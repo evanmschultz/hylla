@@ -1,17 +1,31 @@
 // @vitest-environment jsdom
 
-import { act, render, screen } from "@testing-library/react";
+import { ThemeProvider } from "@/modules/theme";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { toast } from "sonner";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { Toaster } from "./sonner";
 
-vi.mock("@/modules/theme", () => ({
-  useTheme: () => ({ resolvedMode: "light" }),
-}));
+// The theme runs for real. Only the desktop answers, through Tauri's own IPC
+// mock, at the true boundary. Installed before any module loads: some listen
+// as they import.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  mocks.mockIPC(() => null, { shouldMockEvents: true });
+});
+
+afterEach(cleanup);
+afterAll(clearMocks);
 
 describe("Toaster", () => {
   it("draws the toast description in the theme's muted text colour", async () => {
-    render(<Toaster />);
+    render(
+      <ThemeProvider>
+        <Toaster />
+      </ThemeProvider>,
+    );
     act(() => {
       toast("Saved", { description: "Two files changed" });
     });

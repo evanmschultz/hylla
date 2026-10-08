@@ -3,20 +3,13 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-// The tabs module pulls in the terminal module, which registers a Tauri event
-// listener at IMPORT time. Hoisted so the shell exists before that import runs.
-vi.hoisted(() => {
-  (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ = {
-    transformCallback: (cb: unknown) => cb,
-    invoke: async () => null,
-    metadata: {
-      currentWindow: { label: "main" },
-      currentWebview: { windowLabel: "main", label: "main" },
-    },
-  };
-  (globalThis as Record<string, unknown>).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
-    unregisterListener: () => {},
-  };
+// The tabs module pulls in the terminal module, which listens for a desktop
+// event as it imports. Only the desktop answers, through Tauri's own IPC mock
+// at the true boundary, installed before that import runs.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  mocks.mockIPC(() => null, { shouldMockEvents: true });
 });
 
 const { SpaceSwitcher } = await import("./SpaceSwitcher");

@@ -117,6 +117,38 @@ describe("a fold opens from its whole bar (DL-564)", () => {
     expect(fireEvent.mouseDown(menu)).toBe(true);
   });
 
+  it("a control among its words, as Back leads a header, does its own work and never folds", () => {
+    const onBack = vi.fn();
+    function Header() {
+      const [folded, setFolded] = useState(false);
+      return (
+        <FoldBar
+          folded={folded}
+          onToggle={() => setFolded((was) => !was)}
+          what="header"
+          data-testid="head"
+        >
+          <div>
+            <button type="button" onClick={onBack}>
+              Back
+            </button>
+          </div>
+        </FoldBar>
+      );
+    }
+    render(<Header />);
+    const press = screen.getByRole("button", { name: /header$/ });
+    const back = screen.getByRole("button", { name: "Back" });
+    fireEvent.click(back);
+    fireEvent.pointerDown(back, { pointerType: "touch", pointerId: 3 });
+    fireEvent.pointerUp(back, { pointerType: "touch", pointerId: 3 });
+    expect(onBack).toHaveBeenCalledTimes(1);
+    expect(press.getAttribute("aria-expanded")).toBe("true");
+    // The room around it is the bar's.
+    fireEvent.click(back.parentElement as HTMLElement);
+    expect(press.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it.each([
     "Enter",
     " ",
@@ -162,6 +194,12 @@ describe("a fold opens from its whole bar (DL-564)", () => {
         "[&>:not([data-fold-press])]:relative",
         "[&>:not([data-fold-press])]:pointer-events-none",
       ]),
+    );
+    // A control among the words takes presses again, as on a card's header
+    // Back does: every kind the bar treats as its own, and never its button.
+    const takes = classes(bar).find((c) => c.endsWith(":pointer-events-auto"));
+    expect(takes).toMatch(
+      /^\[&_:is\(a\[href\],button,input,.*\):not\(\[data-fold-press\]\)\]:pointer-events-auto$/,
     );
     // The bar's own controls take their own presses again.
     const menu = screen.getByRole("button", { name: "Menu" });

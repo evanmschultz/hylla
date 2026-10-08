@@ -345,6 +345,69 @@ describe("a fold on a card opens from its whole bar (DL-564)", () => {
   });
 });
 
+describe("the card's header is a fold bar (DL-564)", () => {
+  /** The header's one button, its bar, and whether the header is open. */
+  function header() {
+    const panel = screen.getByTestId("kanban-card-detail");
+    const press = screen.getByTestId("kanban-card-head-toggle");
+    const bar = press.closest<HTMLElement>("[data-fold-bar]");
+    if (bar === null) throw new Error("the header's arrow is on no fold bar");
+    return {
+      panel,
+      press,
+      bar,
+      head: () => panel.getAttribute("data-card-head"),
+    };
+  }
+
+  it("open, its top row is the bar: the room beside Back folds it, and Back is still Back", () => {
+    const onClose = vi.fn();
+    render(
+      <KanbanCardDetail
+        card={boardCard()}
+        client={client()}
+        {...props}
+        onClose={onClose}
+      />,
+    );
+    const { press, bar, head } = header();
+    expect(head()).toBe("shown");
+    expect(press.tagName).toBe("BUTTON");
+    expect(press.getAttribute("aria-expanded")).toBe("true");
+    expect(press.getAttribute("aria-label")).toBe("Hide header");
+    // Back and the card's actions sit on the bar, and keep their presses.
+    const back = within(bar).getByRole("button", { name: "Back to board" });
+    expect(
+      within(bar).getByRole("button", { name: /Card actions/ }),
+    ).toBeTruthy();
+    fireEvent.click(back);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(head()).toBe("shown");
+
+    fireEvent.click(bar);
+    expect(head()).toBe("hidden");
+    expect(press.getAttribute("aria-expanded")).toBe("false");
+    expect(press.getAttribute("aria-label")).toBe("Show header");
+  });
+
+  it("folded, its one line is the bar: the title opens it", () => {
+    render(
+      <KanbanCardDetail card={boardCard()} client={client()} {...props} />,
+    );
+    const { bar, head } = header();
+    fireEvent.click(bar);
+    expect(head()).toBe("hidden");
+    // One title, on the folded line.
+    const titles = within(
+      screen.getByTestId("kanban-card-detail"),
+    ).getAllByText("Fold everything");
+    expect(titles).toHaveLength(1);
+    expect(header().bar.contains(titles[0] as HTMLElement)).toBe(true);
+    fireEvent.click(titles[0] as HTMLElement);
+    expect(head()).toBe("shown");
+  });
+});
+
 /** Opens the shared arrow named "Show more" in `alert`, checking it hides `words` first. */
 function opensMore(alert: HTMLElement, words: string): void {
   const arrow = within(alert).getByRole("button", { name: "Show more" });

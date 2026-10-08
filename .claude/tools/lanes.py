@@ -1268,8 +1268,9 @@ def declare(checkout, job, name, port, root=None):
 
 # ------------------------------------------------------------------ self-pairing
 
-# The phone app the simulator runs, and the labels it shows on the way to a terminal.
-PAIR_LABELS = ("More", "No camera? Paste the pairing link")
+# The phone app the simulator runs, and the labels it shows on the way to a terminal. "More" is a
+# fold bar: what a screen reader, and so idb, meets there is its one button, "Show more".
+PAIR_LABELS = ("Show more", "No camera? Paste the pairing link")
 PAIR_OPTIONAL = "Continue"
 PAIR_BUTTON = "Pair"
 UNLOCK_BUTTON = "Unlock"
