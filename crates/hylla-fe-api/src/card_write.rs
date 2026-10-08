@@ -356,6 +356,10 @@ pub(crate) async fn card_comment_at(
         markup_files(work, settings, markup, &mut files).await?;
     }
     let key = request.key;
+    // Never this send, wherever the sweep runs: a refused write is tried again
+    // from the open sheet with the copy it already uploaded, so that copy must
+    // outlive the refusal, and the skip is what keeps it.
+    crate::unsent_upload::sweep_others_logged(work, settings, now, &key).await;
     let written = work
         .comment_with_files(
             NewWorkNode {
@@ -374,9 +378,6 @@ pub(crate) async fn card_comment_at(
     if matches!(&written, Ok(_) | Err(WorkError::AlreadyExists { .. })) {
         crate::unsent_upload::settle_logged(work, settings, &key).await;
     }
-    // After the write, and never this send: a sweep before it could remove
-    // the copy this comment is about to link.
-    crate::unsent_upload::sweep_others_logged(work, settings, now, &key).await;
     let (comment, attached) = written.map_err(|e| already_saved("comment", &key, e))?;
     trust_all(settings, &attached).await?;
     Ok(CardWriteOutcome {

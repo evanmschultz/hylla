@@ -26,7 +26,7 @@ use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 use tauri::Manager;
 
 use crate::markup::{HostViewer, MarkupStore};
-use crate::test_home::ScratchHome;
+use crate::tests::ScratchHome;
 
 /// How long the spec may wait for the viewer to be shown.
 const SHOWN_BOUND: Duration = Duration::from_secs(30);
