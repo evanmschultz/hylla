@@ -18577,3 +18577,24 @@ it is; a label is compiled rather than the user's; re-asking rewrites or hides e
 
 Broken if: an open card shows inside a bordered box under a "Board" header; a second back row
 remains; the card title in the header cannot be expanded.
+
+## DL-584 · COMMUNICATION CARDS ARE NOT EXECUTION CARDS; THE ORCHESTRATOR ORGANISES THE STREAM, KEEPS HISTORY, AND KEEPS WORK MOVING (dev-ruled 2026-10-07, card f034315b)
+
+1. **A communication card is not an execution card.** An agent fixing a back button must never
+   carry the context of a stream of thought about graph design. Concerns are never mixed in the
+   card an agent executes from.
+2. **The orchestrator organises the developer's stream of thought** into logical cards: new cards,
+   or moved to existing ones, each piece kept with its author and id, history preserved. It then
+   posts a note that notifies him asking whether the split is right. If he does not answer, the
+   logical split stands and work moves on once unblocked.
+3. **Separate concerns get separate cards**; questions about one card's concern may be asked on
+   that card. The card is the container; the thread holds the flow.
+4. **Tenets first**: when a request breaks a tenet (HYLLA.md, architecture, the front-end rules),
+   the orchestrator holds the lane and asks on a new card. When it does not and the orchestrator is
+   uncertain, it asks; when it is reasonably certain, it proceeds and refines later.
+5. **How Hylla offers this to users** (defaults, docs, the tutorial, orchestrator prompts a user
+   allows, workflows that copy and move stream-of-thought into place and ask the user) is planned
+   in the PLANNING.md and prototype sessions.
+
+Broken if: an execution card carries unrelated discussion; a stream-of-thought message is split
+without a confirming note; a tenet-breaking request starts a lane without a question first.
