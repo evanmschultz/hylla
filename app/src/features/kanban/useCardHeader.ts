@@ -313,6 +313,18 @@ export function useCardHeader(
     const onOwnMove = () => {
       movedAt = performance.now();
     };
+    // Whether the press now held down began in the box's form. WebKit gives
+    // a pressed button no focus: it hands focus to the card itself, which is
+    // not the writer leaving. Opening the header then would move Send from
+    // under the pointer before the release, and the press would send nothing.
+    let pressInComposer = false;
+    const onPressStart = (e: PointerEvent) => {
+      pressInComposer =
+        e.target instanceof Element && e.target.closest(COMPOSER) !== null;
+    };
+    const onPressEnd = () => {
+      pressInComposer = false;
+    };
 
     const onFocusIn = (e: FocusEvent) => {
       const el = e.target;
@@ -333,7 +345,11 @@ export function useCardHeader(
       // With no keyboard to go away, focus going back to the card, the thread
       // or the card itself, is the writer done for now. The box's own "To"
       // row and Send are still the writing.
-      if (!keyboardUp() && el.closest(COMPOSER) === null) doneWriting();
+      if (keyboardUp() || el.closest(COMPOSER) !== null) return;
+      // The card taking the focus of a press in the box's form is WebKit's
+      // doing, not the writer's.
+      if (el === panel && pressInComposer) return;
+      doneWriting();
     };
     // On the next frame, never inside the event: React has not yet read the
     // key just typed, and a render made here puts the box's old text back
@@ -374,6 +390,10 @@ export function useCardHeader(
     // caught on the way down too, ahead of the control that moves focus.
     panel.addEventListener("scroll", onScroll, true);
     panel.addEventListener("pointerdown", onOwnMove, true);
+    panel.addEventListener("pointerdown", onPressStart, true);
+    // A press can be let go anywhere on the page.
+    document.addEventListener("pointerup", onPressEnd, true);
+    document.addEventListener("pointercancel", onPressEnd, true);
     panel.addEventListener("keydown", onOwnMove, true);
     panel.addEventListener("click", onOwnMove, true);
     panel.addEventListener("wheel", onWheel, { passive: true });
@@ -391,6 +411,9 @@ export function useCardHeader(
       keyboard.disconnect();
       panel.removeEventListener("scroll", onScroll, true);
       panel.removeEventListener("pointerdown", onOwnMove, true);
+      panel.removeEventListener("pointerdown", onPressStart, true);
+      document.removeEventListener("pointerup", onPressEnd, true);
+      document.removeEventListener("pointercancel", onPressEnd, true);
       panel.removeEventListener("keydown", onOwnMove, true);
       panel.removeEventListener("click", onOwnMove, true);
       panel.removeEventListener("wheel", onWheel);

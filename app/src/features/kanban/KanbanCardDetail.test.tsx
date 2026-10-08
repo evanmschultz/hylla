@@ -394,6 +394,33 @@ describe("the header gives its room to the question", () => {
     expect(head()).toBe("shown");
   });
 
+  it("stays folded while Send is pressed, where WebKit hands the press's focus to the card itself", () => {
+    const { panel, head } = opened();
+    laidOut(panel);
+    const dock = panel.querySelector("[data-card-dock]") as HTMLElement;
+    Object.defineProperty(dock, "scrollHeight", { value: 260 });
+    Object.defineProperty(dock, "clientHeight", { value: 120 });
+    const box = screen.getByLabelText(Q_BOX);
+    act(() => panel.focus());
+    fireEvent.pointerDown(box);
+    act(() => box.focus());
+    fireEvent.pointerUp(box);
+    expect(head()).toBe("hidden");
+    // WebKit gives a pressed button no focus: the card takes it instead.
+    // Opening the header here moved Send from under the pointer, and the
+    // release landed elsewhere, so the press sent nothing.
+    const send = screen.getByRole("button", { name: "Send reply" });
+    fireEvent.pointerDown(send);
+    act(() => panel.focus());
+    expect(head()).toBe("hidden");
+    fireEvent.pointerUp(send);
+    expect(head()).toBe("hidden");
+    // Pressed and let go: focus reaching the card later is the writer done.
+    act(() => box.focus());
+    act(() => panel.focus());
+    expect(head()).toBe("shown");
+  });
+
   it("folds as the typed text outgrows the pinned area, where the card has no more room for it", async () => {
     const { panel, head } = opened();
     laidOut(panel);
