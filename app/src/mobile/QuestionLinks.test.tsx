@@ -6,6 +6,9 @@ import {
   settleQuestion,
   useOpenBoardOnLinkedQuestion,
 } from "@/lib/questionLink";
+import { pendingTerminal, settleTerminal } from "@/lib/terminalLink";
+import { emit } from "@tauri-apps/api/event";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -14,50 +17,53 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-const native = vi.hoisted(() => ({
-  queue: [] as unknown[],
-  takes: 0,
-  listener: null as null | (() => void),
-}));
-
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(async (cmd: string) => {
-    if (cmd !== "question_link_take") throw new Error(`unexpected ${cmd}`);
-    native.takes += 1;
-    return native.queue.shift() ?? null;
-  }),
-}));
-
-vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async (event: string, handler: () => void) => {
-    if (event !== "hylla://question-link")
-      throw new Error(`unexpected ${event}`);
-    native.listener = handler;
-    return () => {
-      native.listener = null;
-    };
-  }),
-}));
-
-import { pendingTerminal, settleTerminal } from "@/lib/terminalLink";
 import {
   OPENING,
   OPENING_TERMINAL,
+  QUESTION_LINK_EVENT,
   QuestionLinks,
   UNKNOWN_LINK,
 } from "./QuestionLinks";
+
+/**
+ * The phone shell at the IPC boundary: the links iOS opened the app with,
+ * held until taken (`question_link_take` in
+ * `mobile/src-tauri/src/question_link.rs`), and the event it fires when one
+ * arrives while the app runs.
+ */
+const native = { queue: [] as unknown[], takes: 0 };
 
 const Q = "hylla-work@main/question/q1";
 
 beforeEach(() => {
   native.queue = [];
   native.takes = 0;
-  native.listener = null;
+  mockIPC(
+    (cmd) => {
+      if (cmd !== "question_link_take") {
+        throw new Error(`the phone shell was asked for ${cmd}`);
+      }
+      native.takes += 1;
+      return native.queue.shift() ?? null;
+    },
+    { shouldMockEvents: true },
+  );
 });
 
-afterEach(() => {
+/** A warm link arriving: the shell fires its event, as `on_opened` does. */
+async function arrive(link: unknown): Promise<void> {
+  native.queue.push(link);
+  await act(async () => {
+    await emit(QUESTION_LINK_EVENT);
+  });
+}
+
+afterEach(async () => {
   cleanup();
+  // An unmount releases its listener once `listen` has resolved; that must
+  // reach the mocked runtime before it is removed.
+  await new Promise((r) => setTimeout(r, 0));
+  clearMocks();
   const left = pendingQuestion();
   if (left !== null) settleQuestion(left);
   const terminal = pendingTerminal();
@@ -119,14 +125,12 @@ describe("QuestionLinks", () => {
 
   it("a warm link arrives on the event and is taken then", async () => {
     render(<QuestionLinks />);
-    await act(async () => {});
-    expect(native.listener).not.toBeNull();
+    await vi.waitFor(() => expect(native.takes).toBe(1));
     expect(pendingQuestion()).toBeNull();
 
-    native.queue.push({ kind: "question", id: Q });
-    await act(async () => native.listener?.());
+    await arrive({ kind: "question", id: Q });
 
-    expect(pendingQuestion()?.id).toBe(Q);
+    await vi.waitFor(() => expect(pendingQuestion()?.id).toBe(Q));
     expect(native.takes).toBe(2);
   });
 

@@ -24,10 +24,9 @@ export const PUSH_REGISTER = "phone_push_register";
  */
 export async function registerPush(
   link: Pick<RpcClient, "invoke">,
-  local: typeof invoke = invoke,
 ): Promise<void> {
   try {
-    const registration = await local<PushRegistration>(PUSH_TOKEN);
+    const registration = await invoke<PushRegistration>(PUSH_TOKEN);
     await link.invoke<null>(PUSH_REGISTER, registration);
   } catch (e) {
     const kind = (e as { kind?: unknown } | null)?.kind;

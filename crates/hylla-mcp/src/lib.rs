@@ -1797,50 +1797,18 @@ mod tests {
     /// Width of [`caller_runtime`], distinct from the crate fixture's.
     const CALLER_DIMENSION: u32 = 3;
 
-    /// Component value of [`caller_runtime`]'s vector, distinct from the crate
-    /// fixture's.
-    const CALLER_COMPONENT: f32 = 0.75;
-
-    /// In-process fixed-vector embedder for [`caller_runtime`]. No client, so
-    /// "reaches no network" is a property of the type.
-    struct CallerEmbedder;
-
-    #[async_trait::async_trait]
-    impl hylla_llm::Embedder for CallerEmbedder {
-        async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, hylla_llm::LlmError> {
-            Ok(inputs
-                .iter()
-                .map(|_| vec![CALLER_COMPONENT; CALLER_DIMENSION as usize])
-                .collect())
-        }
-
-        fn model_id(&self) -> &str {
-            CALLER_MODEL
-        }
-    }
-
     /// A runtime differing from [`crate::testing::content_embedding_runtime`] in
-    /// EVERY value the argument-identity test reads. Minting the expectation
-    /// from the same constructor the code under test could itself call would
-    /// leave a parameter-ignoring `with_gdd_wal` green; this one cannot be
-    /// produced by any constructor `with_gdd_wal` has access to.
+    /// EVERY value the argument-identity test reads: Hylla's own client, its
+    /// own model, width and vector. Minting the expectation from the same
+    /// constructor the code under test could itself call would leave a
+    /// parameter-ignoring `with_gdd_wal` green; this one cannot be produced by
+    /// any constructor `with_gdd_wal` has access to.
     fn caller_runtime() -> hylla_ingest::embedding::ContentEmbeddingRuntime {
-        hylla_ingest::embedding::ContentEmbeddingRuntime::new(
-            hylla_llm::BoundedEmbedder::from_double_for_tests(
-                Arc::new(CallerEmbedder),
-                std::time::Duration::from_secs(5),
-            ),
-            hylla_llm::GuardConfig {
-                max_input_tokens: 4_096,
-                margin: 0,
-                batch: crate::testing::one_request_limits(),
-            },
-            hylla_llm::TokenCounter::resolve(hylla_llm::CL100K_BASE).expect("wired tokenizer"),
+        crate::testing::loopback_runtime(
             CALLER_MODEL,
             std::num::NonZeroU32::new(CALLER_DIMENSION).expect("nonzero caller dimension"),
-            hylla_llm::FallbackPolicy::Reject,
         )
-        .expect("caller runtime values are self-consistent")
+        .0
     }
 
     /// The runtime the CALLER passed is the one the server holds, and it is
@@ -1872,7 +1840,15 @@ mod tests {
             .expect("the held runtime embeds");
         assert_eq!(
             vectors,
-            vec![vec![CALLER_COMPONENT; CALLER_DIMENSION as usize]]
+            vec![vec![
+                crate::testing::LOOPBACK_COMPONENT;
+                CALLER_DIMENSION as usize
+            ]]
+        );
+        assert_ne!(
+            vectors[0],
+            crate::testing::expected_vector(),
+            "the held vector must be distinguishable from the crate fixture's"
         );
     }
 

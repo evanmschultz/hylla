@@ -45,8 +45,12 @@
 # the phone register sandbox push tokens that the production push host refuses.
 #
 # No value of any variable is printed: errors name variables, never their
-# contents. ITSAppUsesNonExemptEncryption is deliberately left unset, because
-# that answer is the developer's to give.
+# contents.
+#
+# Export compliance is not this script's to answer: src-tauri/Info.ios.plist
+# declares ITSAppUsesNonExemptEncryption, so App Store Connect does not ask
+# again on each upload. That answer covers internal TestFlight only and is owed
+# again before any wider release.
 set -euo pipefail
 
 # fail <message> [exit code]: 2 refuses before anything ran, 1 stops after the build.

@@ -63,6 +63,21 @@ function mobileIpcRedirect(): Plugin {
   };
 }
 
+/**
+ * The phone's specs run on the module graph the phone build ships: every import
+ * of the real `@tauri-apps/api/core` lands on the IPC shim, as it does under
+ * mode `mobile`, and the Tauri packages load as source so their own imports of
+ * it are redirected too. The routing specs under `ipc/` test the shim's parts
+ * against the real core, and the palette spec compares the two builds, so those
+ * run on the desktop's graph.
+ */
+const PHONE_SPECS = ["src/mobile/**/*.test.{ts,tsx}"];
+const PHONE_SPECS_ON_THE_DESKTOP_GRAPH = [
+  "src/mobile/ipc/**/*.test.{ts,tsx}",
+  "src/mobile/phoneAiSettings.test.ts",
+];
+const SPEC_EXCLUDE = [...configDefaults.exclude, "**/tests/e2e/**"];
+
 const PDFJS_ROOT = path.dirname(require.resolve("pdfjs-dist/package.json"));
 
 /**
@@ -144,7 +159,33 @@ function pdfjsData(): Plugin {
 export default defineConfig(
   async ({ mode }): Promise<UserConfig> => ({
     test: {
-      exclude: [...configDefaults.exclude, "**/tests/e2e/**"],
+      exclude: SPEC_EXCLUDE,
+      projects: [
+        {
+          extends: true,
+          test: {
+            name: "app",
+            exclude: [...SPEC_EXCLUDE, ...PHONE_SPECS],
+          },
+        },
+        {
+          extends: true,
+          test: {
+            name: "phone-routing",
+            include: PHONE_SPECS_ON_THE_DESKTOP_GRAPH,
+          },
+        },
+        {
+          extends: true,
+          plugins: [mobileIpcRedirect()],
+          test: {
+            name: "phone",
+            include: PHONE_SPECS,
+            exclude: [...SPEC_EXCLUDE, ...PHONE_SPECS_ON_THE_DESKTOP_GRAPH],
+            server: { deps: { inline: [/[\\/]@tauri-apps[\\/]/] } },
+          },
+        },
+      ],
     },
     plugins: [
       babel({

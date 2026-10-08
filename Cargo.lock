@@ -3055,7 +3055,6 @@ dependencies = [
 name = "hylla-test-support"
 version = "0.0.1"
 dependencies = [
- "async-trait",
  "futures",
  "h2",
  "http",

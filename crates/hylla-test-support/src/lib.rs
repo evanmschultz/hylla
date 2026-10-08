@@ -10,10 +10,8 @@
 //! builders the suite (and adapter tests) share.
 //!
 //! Per the workspace test policy, nothing here is a behavioral mock of the
-//! adapter: the fixtures are real (if minimal) domain values, and the crate's
-//! own self-test (see `tests/self_test.rs`) proves the suite against a
-//! from-scratch, fully-functional in-memory `Storage` — not a stub that fakes
-//! a `Storage`-shaped API.
+//! adapter: the fixtures are real (if minimal) domain values, and the suite
+//! runs against the real adapter (`hylla-storage-sqlite/tests/contract.rs`).
 
 #[cfg(feature = "apns")]
 pub mod apns_server;

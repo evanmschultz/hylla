@@ -31,8 +31,6 @@ tokio-rustls = { workspace = true, optional = true }
 apns = ["dep:h2", "dep:http", "dep:tokio", "dep:tokio-rustls"]
 
 [dev-dependencies]
-async-trait = { workspace = true }
-tokio = { workspace = true }
 # Dev-only: the fixture's own tests assert the emitted declaration PARSES.
 # Substring checks cannot see malformed TOML, and this crate must not depend on
 # hylla-config — resolution belongs to the consuming crate, syntax belongs here.

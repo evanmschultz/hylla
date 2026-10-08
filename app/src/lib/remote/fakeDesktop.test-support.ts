@@ -1,0 +1,173 @@
+/**
+ * The desktop's `/rpc` as the phone sees it through its native sealed link:
+ * every frame the webview hands `link_send` is decoded and answered by id.
+ * The link's native commands are the boundary (`FakeNativeLink`); what answers
+ * behind it is the desktop. Its frames are pinned to the desktop's codec by
+ * `rpc-vectors.json`, which both sides test against, and each command answered
+ * here mirrors the desktop handler named beside it, which has its own Rust tier.
+ */
+
+import { FakeNativeLink } from "./nativeLinkFake.test-support";
+import {
+  type DesktopFrame,
+  decodePhoneFrame,
+  encodeDesktopFrame,
+  type PhoneFrame,
+} from "./rpcFrames";
+
+export type FakeSession = {
+  id: number;
+  cols: number;
+  rows: number;
+  shell_pid: number;
+};
+
+export class FakeDesktop {
+  readonly link = new FakeNativeLink();
+  /** Every frame the phone put on the link, answered or not, oldest first. */
+  readonly calls: PhoneFrame[] = [];
+  /** A link that looks up and answers nothing, as a suspended one does. */
+  silent = false;
+  /**
+   * What `remote_sessions` reports. Empty by default, so only a spec that is
+   * about mirroring pays for a desktop terminal to mirror.
+   */
+  sessions: FakeSession[] = [];
+  /**
+   * The id `pty_open` hands the phone's own shell; null refuses it, so only a
+   * spec about the phone's own terminal pays for one.
+   */
+  ownShell: number | null = null;
+  /** Terminals this desktop no longer has, as a restart leaves them. */
+  readonly goneShells = new Set<number>();
+  /** The phone's listeners this desktop holds, by the id it handed out. */
+  readonly listeners = new Map<number, string>();
+  private nextListener = 1;
+
+  constructor() {
+    this.link.onSend = (frame) => {
+      const call = decodePhoneFrame(frame);
+      this.calls.push(call);
+      if (this.silent) return;
+      const reply = encodeDesktopFrame(this.answer(call));
+      queueMicrotask(() => {
+        if (this.link.live) this.link.deliver(reply);
+      });
+    };
+  }
+
+  /** Every command the phone put on the link, oldest first. */
+  get asked(): string[] {
+    return this.calls.map((c) => c.cmd);
+  }
+
+  /** Every JSON call's arguments, in the order sent. */
+  get args(): [string, unknown][] {
+    return this.calls.flatMap((c): [string, unknown][] =>
+      c.kind === "CALL" ? [[c.cmd, c.args]] : [],
+    );
+  }
+
+  /** Every `link_open`, answered or refused. */
+  get dials(): number {
+    return this.link.calls.filter((c) => c === "link_open").length;
+  }
+
+  private answer(call: PhoneFrame): DesktopFrame {
+    const { id } = call;
+    switch (call.cmd) {
+      case "get_launch_dir":
+        return { kind: "OK_JSON", id, value: "/work" };
+      // `listen` and `unlisten` in `src-tauri/src/modules/remote/rpc/events.rs`.
+      case "plugin:event|listen": {
+        if (call.kind !== "CALL") break;
+        const listener = this.nextListener++;
+        this.listeners.set(listener, String(call.args.event));
+        return { kind: "OK_JSON", id, value: listener };
+      }
+      case "plugin:event|unlisten": {
+        if (call.kind !== "CALL") break;
+        const listener = Number(call.args.eventId);
+        const event = this.listeners.get(listener);
+        if (event === undefined) {
+          return {
+            kind: "ERR",
+            id,
+            message: `event id ${listener} is not a listener this connection holds`,
+          };
+        }
+        if (event !== call.args.event) {
+          return {
+            kind: "ERR",
+            id,
+            message: `event id ${listener} listens to ${JSON.stringify(event)}, not ${JSON.stringify(call.args.event)}`,
+          };
+        }
+        this.listeners.delete(listener);
+        return { kind: "OK_JSON", id, value: null };
+      }
+      case "remote_sessions":
+        return { kind: "OK_JSON", id, value: this.sessions };
+      // `cmd_push.rs`: the desktop keeps the token and answers nothing more.
+      case "phone_push_register":
+        return { kind: "OK_JSON", id, value: null };
+      case "remote_pty_attach":
+        // The desktop's size and its declared resend bound, as `attach` in
+        // `src-tauri/src/modules/remote/rpc/pty.rs` answers.
+        return {
+          kind: "OK_JSON",
+          id,
+          value: { cols: 80, rows: 24, typingWaitLimitMs: 10_000 },
+        };
+      case "pty_open":
+        if (this.ownShell === null) break;
+        return { kind: "OK_JSON", id, value: this.ownShell };
+      // A close of a terminal already gone answers Ok, as `remote_close` does.
+      case "pty_resize":
+      case "pty_close":
+        if (this.ownShell === null) break;
+        return { kind: "OK_JSON", id, value: null };
+      case "pty_write": {
+        if (this.ownShell === null || call.kind !== "CALL_RAW") break;
+        const pty = Number(call.headers.find(([k]) => k === "x-pty-id")?.[1]);
+        // `gone` in `src-tauri/src/modules/pty/mod.rs`.
+        return this.goneShells.has(pty)
+          ? {
+              kind: "ERR",
+              id,
+              message: `pty-gone: pty_write: terminal ${pty} is gone; the desktop no longer has it`,
+            }
+          : { kind: "OK_JSON", id, value: null };
+      }
+      case "remote_pty_reattach": {
+        if (this.ownShell === null || call.kind !== "CALL") break;
+        const pty = Number(call.args.id);
+        // `remote_reattach` and `gone` in `src-tauri/src/modules/pty/mod.rs`.
+        return this.goneShells.has(pty)
+          ? {
+              kind: "ERR",
+              id,
+              message: `pty-gone: remote_pty_reattach: terminal ${pty} is gone; the desktop no longer has it`,
+            }
+          : {
+              kind: "OK_JSON",
+              id,
+              value: {
+                cols: 80,
+                rows: 24,
+                replayed: "full",
+                replayBytes: 0,
+                exited: null,
+                lost: null,
+              },
+            };
+      }
+    }
+    // The refusal of a command the phone may not start, as the desktop words it.
+    return {
+      kind: "ERR",
+      id,
+      message: `"${call.cmd}" is not declared in Settings > Pairing > What the phone may start`,
+    };
+  }
+}

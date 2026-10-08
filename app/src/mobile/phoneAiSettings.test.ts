@@ -1,15 +1,31 @@
-import type { CommandPaletteActionContext } from "@/modules/command-palette/commands";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-// Transforms the graph `load` re-imports while collecting, where no test
-// timeout runs; cold, under load, it costs tens of seconds inside a spec.
-import "@/modules/command-palette/commands";
-import "@/modules/settings/openSettingsWindow";
+// @vitest-environment jsdom
 
-// Hoisted: the mocks' factories run when the warm-up imports load.
-const invoke = vi.hoisted(() => vi.fn(async () => undefined));
+import type { CommandPaletteActionContext } from "@/modules/command-palette/commands";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// Hoisted: the mock's factory runs when the warm-up imports load.
 const toast = vi.hoisted(() => vi.fn());
-vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("sonner", () => ({ toast }));
+
+/**
+ * Every command the page sent the desktop, at the IPC boundary. The desktop
+ * registers `open_settings_window` in its shipped handler list, which
+ * `app/src-tauri/tests/shipped_commands.rs` locks.
+ */
+let invoked: [string, unknown][] = [];
+const runtime = () =>
+  mockIPC((cmd, args) => {
+    invoked.push([cmd, args]);
+    return null;
+  });
+
+// Modules in this graph listen at load, so the runtime is there first. The
+// imports transform the graph `load` re-imports while collecting, where no
+// test timeout runs; cold, under load, it costs tens of seconds inside a spec.
+runtime();
+await import("@/modules/command-palette/commands");
+await import("@/modules/settings/openSettingsWindow");
 
 const noop = () => {};
 function ctx(): CommandPaletteActionContext {
@@ -53,15 +69,23 @@ async function load(mode: string) {
   vi.resetModules();
   const commands = await import("@/modules/command-palette/commands");
   const settings = await import("@/modules/settings/openSettingsWindow");
+  // What the graph asks while it loads (its listeners, its paths) is not what
+  // opening settings asks, so only what follows the load is read.
+  await new Promise((r) => setTimeout(r, 0));
+  invoked = [];
   return { commands, settings };
 }
 
 describe("no ai.toggle on any build; the phone never opens a settings window", () => {
   beforeEach(() => {
-    invoke.mockClear();
+    runtime();
+    invoked = [];
     toast.mockClear();
   });
-  afterEach(() => vi.unstubAllEnvs());
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    clearMocks();
+  });
 
   it("phone palette registers no ai.* command", async () => {
     const { commands } = await load("mobile");
@@ -77,7 +101,7 @@ describe("no ai.toggle on any build; the phone never opens a settings window", (
     );
     await settings.openSettingsWindow("models");
     await settings.openSettingsWindow();
-    expect(invoke).not.toHaveBeenCalled();
+    expect(invoked).toEqual([]);
     expect(toast).not.toHaveBeenCalled();
     expect(useSettingsSheet.getState().open).toBe(true);
   });
@@ -106,9 +130,7 @@ describe("no ai.toggle on any build; the phone never opens a settings window", (
     expect(ids).toContain("settings.open");
     expect(ids.filter((id) => id.startsWith("ai."))).toEqual([]);
     await settings.openSettingsWindow("models");
-    expect(invoke).toHaveBeenCalledWith("open_settings_window", {
-      tab: "models",
-    });
+    expect(invoked).toEqual([["open_settings_window", { tab: "models" }]]);
     expect(toast).not.toHaveBeenCalled();
   });
 });
