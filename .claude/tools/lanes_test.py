@@ -984,10 +984,11 @@ class FakeWatch:
 
 
 def app_launch_parks_its_window():
-    """AeroSpace hands the front to a sibling lane window when a lane app quits. Every launch moves
-    its window out of the developer's workspace while the watch runs, after starting the lane's
-    watcher, so a window that appears after a park gave up is still moved; a window that cannot be
-    moved fails the launch with the app still recorded, so `release` stops it and its watcher."""
+    """A tiling window manager hands the front to a sibling lane window when a lane app quits.
+    Every launch parks its window while the watch runs, after starting the lane's watcher, so a
+    window that appears after a park gave up is still parked; a window that cannot be parked fails
+    the launch with the app still recorded, so `release` stops it and its watcher. The park is
+    given the app's own bundle id."""
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
     unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
@@ -998,10 +999,10 @@ def app_launch_parks_its_window():
         app = subprocess.Popen(["/bin/sleep", "300"])
         log = []
 
-        def park(pid, app=app, log=log, refuse=refuse):
-            log.append(("park", pid))
+        def park(pid, bundle_id, app=app, log=log, refuse=refuse):
+            log.append(("park", pid, bundle_id))
             if refuse:
-                raise lanes.focus.FocusError("AeroSpace shows no window")
+                raise lanes.focus.FocusError("the window hook found no window")
             return "parked 1 window(s)"
 
         def keep(kjob, kroot, log=log):
@@ -1012,7 +1013,7 @@ def app_launch_parks_its_window():
                 job, "/x/App.app", conf, "/x/data", root=root, watch_s=0,
                 launch=lambda bundle, env, logf, args=(), app=app: app.pid, park=park,
                 sleep=lambda s: None, watch=lambda ids, log=log: FakeWatch(log), keep=keep))
-            want = ["watch", ("keep", job, root), ("park", app.pid), "stop"]
+            want = ["watch", ("keep", job, root), ("park", app.pid, conf["identifier"]), "stop"]
             if not refuse and (err or not got[2].startswith("parked 1 window(s)")
                                or "watcher pid 4242" not in got[2] or log != want):
                 fail(f"launch did not start the watcher, then park its window: {got} {err} {log}")
@@ -1031,6 +1032,51 @@ def app_launch_parks_its_window():
         finally:
             app.kill()
             app.wait()
+
+
+def app_launch_without_a_hook_starts_no_watcher():
+    """With no window hook declared a watcher has nothing to call, so it exits at once; one that
+    exits before `record()` reads it failed the launch it served, on any machine without this
+    one's setup. The launch starts no watcher, says once that nothing is parked, and succeeds.
+    The race is made certain: the stand-in spawn records a watcher that has already exited."""
+    import lanetest
+    lanetest.LIBRARY = os.path.join(BOX, "Library")
+    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
+    _, root = fake_xcode_root("nohook")
+    conf = {"identifier": "app.hylla.test.nohook"}
+    app = subprocess.Popen(["/bin/sleep", "300"])
+    spawned = []
+
+    def racing_spawn(job, argv, role, r=None, **kw):
+        spawned.append(list(argv))
+        gone = subprocess.Popen(["/usr/bin/true"])
+        gone.wait()
+        lanetest.record(job, gone.pid, role, r)
+        return gone.pid
+    saved_spawn, saved_hook = lanetest.spawn, os.environ.pop(lanes.focus.PARK_HOOK_VAR, None)
+    lanetest.spawn = racing_spawn
+    try:
+        got, err = attempt(lambda: lanes.launch_app(
+            "nohook", "/x/App.app", conf, "/x/data", root=root, watch_s=0,
+            launch=lambda bundle, env, logf, args=(): app.pid,
+            sleep=lambda s: None, watch=lambda ids: FakeWatch([])))
+        if err or spawned:
+            fail(f"a launch with no window hook declared started a watcher, or failed: "
+                 f"{err!r} spawned={spawned}")
+        parked = got[2] if got else ""
+        if parked.count(lanes.focus.PARK_HOOK_VAR) != 1 or "watcher" in parked:
+            fail(f"a launch with no hook did not say once that nothing is parked: {parked!r}")
+        roles = [r.get("role") for r in lanetest.records(lanetest.testdir("nohook", root))]
+        if roles != ["app"]:
+            fail(f"a launch with no hook recorded more than its app: {roles}")
+        lanetest.release("nohook", root, sim_runner=sims, lsof=unheld)
+    finally:
+        lanetest.spawn = saved_spawn
+        if saved_hook is not None:
+            os.environ[lanes.focus.PARK_HOOK_VAR] = saved_hook
+        app.kill()
+        app.wait()
 
 
 HOME_VARS = ("ZDOTDIR", "HISTFILE", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME",
@@ -1059,7 +1105,8 @@ def app_launch_gets_a_lane_home():
     def run(job, env):
         return attempt(lambda: lanes.launch_app(
             job, "/x/App.app", conf, "/x/data", root=root, env=env, watch_s=0, launch=launch,
-            park=lambda pid: "parked", sleep=lambda s: None, watch=lambda ids: FakeWatch([]),
+            park=lambda pid, bundle_id: "parked", sleep=lambda s: None,
+            watch=lambda ids: FakeWatch([]),
             keep=lambda *a: 4242))
     try:
         _, err = run("homed", {"TAURI_WEBDRIVER_PORT": "1"})
@@ -1156,7 +1203,7 @@ def app_env_from_reaches_the_app_outside_argv():
     def run(inherit):
         return attempt(lambda: lanes.launch_app(
             "envfrom", bundle, conf, os.path.join(root, "data"), root=root, env={},
-            inherit=inherit, watch_s=0, launch=launch, park=lambda pid: "parked",
+            inherit=inherit, watch_s=0, launch=launch, park=lambda pid, bundle_id: "parked",
             sleep=lambda s: None, watch=lambda ids: FakeWatch([])))
     try:
         _, err = run({ENV_FROM_NAME: ENV_FROM_VALUE})
@@ -1231,6 +1278,7 @@ def main():
         return 0
     for case in (app_env_from_reaches_the_app_outside_argv,
                  app_launch_gets_a_lane_home, app_launch_parks_its_window,
+                 app_launch_without_a_hook_starts_no_watcher,
                  sim_viewer_is_opt_in_reused_and_closed,
                  warm_lane_runs_its_own_code, stale_seed_refused, refresh_builds_from_empty,
                  failed_refresh_keeps_seed, seed_holds_only_dependencies,

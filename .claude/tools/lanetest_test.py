@@ -56,7 +56,7 @@ class FakeSim:
 
     def __init__(self, names):
         self.devices = {"com.apple.CoreSimulator.SimRuntime.iOS-26-4": [
-            {"name": n, "udid": f"U-{n}", "state": "Booted" if n.startswith("iPhone") else "Shutdown",
+            {"name": n, "udid": f"U-{n}", "state": "Booted" if n.startswith("Dev Phone") else "Shutdown",
              "isAvailable": True} for n in names]}
         self.calls = []
 
@@ -104,7 +104,7 @@ def release_stops_exactly_its_own():
     pid = sleeper("probe", root)
     other = sleeper("probe2", root)
     sim = FakeSim([f"cas-sim-probe-{DEAD}", f"cas-sim-probe-{LIVE}", f"cas-sim-probe2-{DEAD}",
-                   "iPhone 17 Pro", "iPhone 17e"])
+                   "Dev Phone", "Dev Phone Small"])
     rep = lt.release("probe", root, sim_runner=sim, lsof=lsof_now)
     time.sleep(0.2)
     if alive(pid):
@@ -481,7 +481,7 @@ def sweep_releases_only_dead_lanes():
         fh.write("verify run\n")
     lt.SIM_RUNNER = FakeSim([f"cas-sim-dead-{DEAD}", f"cas-sim-dead-{LIVE}", f"cas-sim-alive-{DEAD}",
                              f"cas-sim-ghost-{LIVE}", f"cas-sim-ghost-{DEAD}",
-                             f"cas-sim-flat-{LIVE}", f"cas-sim-flat-{DEAD}", "iPhone 17 Pro"])
+                             f"cas-sim-flat-{LIVE}", f"cas-sim-flat-{DEAD}", "Dev Phone"])
     try:
         env = dict(os.environ, **{reap.IDLE_VAR: "0"})
         rep = reap.sweep(root=root, repo=repo, env=env, now=4e9, lsof=lsof_now,
@@ -823,25 +823,39 @@ def one_watcher_per_lane():
     would move the developer's real test windows."""
     import focus
     root = new_root("parker")
+    # A declared hook that is never called: the stand-in spawn starts a `sleep`, not the watcher.
+    declared = {focus.PARK_HOOK_VAR: "/usr/bin/true"}
 
     def spawn(job, argv, role, r):
         if argv[-4:] != ["--job", job, "--root", r]:
             fail(f"spawn_parker started a watcher for something other than the lane: {argv}")
         return sleeper(job, r, role=role)
-    first = focus.spawn_parker("parker", root, spawn=spawn)
-    second = focus.spawn_parker("parker", root, spawn=spawn)
+    first = focus.spawn_parker("parker", root, spawn=spawn, environ=declared)
+    second = focus.spawn_parker("parker", root, spawn=spawn, environ=declared)
     time.sleep(0.2)
     if alive(first) or not alive(second):
         fail(f"two launches left {[p for p in (first, second) if alive(p)]} watchers, not one")
     started = []
     try:
         focus.spawn_parker("parker", root, spawn=lambda *a: started.append(a),
-                           stop=lambda j, role, r: {"failed": [("pid 9", "not permitted")]})
+                           stop=lambda j, role, r: {"failed": [("pid 9", "not permitted")]},
+                           environ=declared)
         fail("spawn_parker started a second watcher while the first could not be stopped")
     except focus.FocusError:
         pass
     if started:
         fail("spawn_parker spawned before it knew the previous watcher was stopped")
+    got = focus.spawn_parker("parker", root, spawn=lambda *a: started.append(a), environ={})
+    if got is not None or started:
+        fail(f"spawn_parker started a watcher with no hook declared: {got} {started}")
+    try:
+        focus.spawn_parker("parker", root, spawn=lambda *a: started.append(a),
+                           environ={focus.PARK_HOOK_VAR: "park-test-window"})
+        fail("spawn_parker took a hook declared by relative path as 'none declared'")
+    except focus.FocusError:
+        pass
+    if started:
+        fail("spawn_parker spawned for a hook that cannot run")
     rep = lt.release("parker", root, sim_runner=FakeSim([]), lsof=lsof_now)
     if alive(second):
         fail(f"release left the lane's watcher running: {rep}")

@@ -725,7 +725,7 @@ second read-category tool acquiring a side effect.
 ## AF49 — a lagom description override silently discards the tool's refusal contract
 
 **Verified 2026-08-27 against the readable sibling worktree** at
-`/Users/evanschultz/Developer/hylla/lagom/main`. `crates/lagom-core/src/project.rs:129-131` implements
+the lagom repository's own `main` checkout. `crates/lagom-core/src/project.rs:129-131` implements
 `DescriptionPolicy::Override(text) => Some(text.clone())` — the profile's text REPLACES the tool's
 own description verbatim, with no addendum, and the tool's `restrictions` are dropped.
 

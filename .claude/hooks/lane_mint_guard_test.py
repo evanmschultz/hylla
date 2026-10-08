@@ -179,8 +179,8 @@ DENIED = [
     "rg -o 'worktree add ../x' f | xargs git",
     # A reader is a bare name found through PATH. A path runs whatever file sits there, so a
     # basename of rg, wc or git proves nothing about what it does with the flag.
-    "/Volumes/HyllaBuild/hylla-lanetest-x/rg --allow-stale-seed",
-    "/Volumes/HyllaBuild/hylla-lanetest-x/rg .claude/tools/lanes.py new x --allow-stale-seed",
+    "/Volumes/BuildScratch/hylla-lanetest-x/rg --allow-stale-seed",
+    "/Volumes/BuildScratch/hylla-lanetest-x/rg .claude/tools/lanes.py new x --allow-stale-seed",
     "./rg --allow-stale-seed",
     "./wc -- --allow-stale-seed",
     ".//rg --allow-stale-seed",
@@ -216,7 +216,7 @@ ALLOWED = [
     "git -C . grep -n -- --allow-stale-seed",
     "git log -S'--allow-stale-seed' --oneline",
     "rg -n -- '--allow-stale-seed' .claude/tools/lanes.py | head -5",
-    "rg -c -- --allow-stale-seed docs/ > /Volumes/HyllaBuild/x/hits.txt 2>&1",
+    "rg -c -- --allow-stale-seed docs/ > /Volumes/BuildScratch/x/hits.txt 2>&1",
     "rg -c 'git -C . worktree add' .claude/",
     "rg -n --hidden -- --allow-stale-seed .claude/",
     "rg -c 'git worktree add' docs/ | head -3",

@@ -465,7 +465,8 @@ test.describe("the phone's Files panel", () => {
 
   /**
    * A guarded folder's path is long; its end is what tells one from another.
-   * On the simulator both read "/Volumes/HyllaBuild…" and nothing more. The
+   * On the simulator two under one build volume read "/Volumes/<volume>…" and
+   * nothing more, the same for both. The
    * path gives way at its start, so its last folders and the name stay.
    */
   test("a skipped folder's path gives way at its start, keeping its end", async ({

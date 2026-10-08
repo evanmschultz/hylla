@@ -81,6 +81,15 @@ def common_dir(repo):
     return os.path.realpath(d if os.path.isabs(d) else os.path.join(repo, d))
 
 
+def main_checkout(checkout):
+    """The integration checkout for `checkout`, a `pathlib.Path`: a lane's copy of a tool acts for
+    `main/` beside its lanes dir, so a tool run from any checkout in the layout acts on the same
+    one, and no tool names this machine's path to it."""
+    if checkout.parent.name == "lanes":
+        return checkout.parent.parent / "main"
+    return checkout
+
+
 def lanes_root(repo):
     """Where job worktrees live: BESIDE every working tree, never inside one.
 

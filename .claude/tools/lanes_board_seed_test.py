@@ -37,7 +37,18 @@ NO_REAL_VAR = "HYLLA_TEST_NO_REAL_DATA_DIR"
 AUTHOR = "orchestrator"
 # Where a built lane CLI lives; the real tier takes the newest, or the one this names.
 REAL_CLI_VAR = "LANES_BOARD_SEED_CLI"
-REAL_CLI_GLOB = "/Volumes/HyllaBuild/hylla-gate-lane-*/debug/hylla"
+
+
+def _real_cli_glob():
+    """Built lane CLIs under this machine's declared scratch root, read before any case declares a
+    root of its own; a stand-in text when none is declared, which no glob matches."""
+    try:
+        return os.path.join(reap.scratch_root(), "hylla-gate-lane-*", "debug", "hylla")
+    except reap.ReapError:
+        return "<no declared scratch root>/hylla-gate-lane-*/debug/hylla"
+
+
+REAL_CLI_GLOB = _real_cli_glob()
 
 BOX = os.path.realpath(tempfile.mkdtemp(prefix="lanes-board-seed-test-box-"))
 atexit.register(shutil.rmtree, BOX, True)

@@ -322,7 +322,7 @@ what hosted CI does and does not run.
   pre-push hook's container run is retired (DL-440 item 3); hosted CI is the second check, watched.
 - Quiet tree only: no agent building, no other Cargo process.
 - `GATE_TARGET` is ONE standing path, reused, never `mktemp -d` (DL-167), exported to every Cargo
-  step including `xtask`; `PATH` starts with `/Users/evanschultz/.cargo/bin`.
+  step including `xtask`; `PATH` starts with `$HOME/.cargo/bin`.
 - **`GATE_RESULT: PASS` with exit 0 is the ONLY pass.** Never `|| echo`, never pipe to `tail`;
   redirect to a log and read the token. Name every skipped tier.
 - **Hosted CI and this gate overlap; neither contains the other.** CI does not run doctests,
@@ -478,7 +478,7 @@ changing it. It holds no state; state lives in graphify, git and the board.
 
 Before trusting a surprising tool result, read `docs/constitution/gotchas.md`. In brief:
 
-- Homebrew Rust shadows rustup: `/Users/evanschultz/.cargo/bin` first on `PATH` for every cargo
+- Homebrew Rust shadows rustup: `$HOME/.cargo/bin` first on `PATH` for every cargo
   call. Under shadowing, `cargo fmt` exits 0 without running and coverage fails.
 - A nextest filter selecting zero looks like a pass; `-E 'test(a|b)'` selects ZERO. Check the count.
 - Three standing gate dirs (`hylla-gate`, `-tauri`, `-mobile`), reused, never rotated (DL-167).
