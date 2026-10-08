@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
-import type { HyllaClient, KanbanFreeCard } from "@/lib/hylla";
+import type { KanbanFreeCard } from "@/lib/hylla";
 import { initWorkbench } from "@/modules/workbench/store";
 import {
   cleanup,
@@ -10,9 +10,20 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COMPOSER_MAX_LINES } from "./Composer";
+import { desktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
+
+// The card and Hylla's own client run for real; only the desktop answers,
+// through Tauri's own IPC mock (`desktop.test-support.ts`). Installed before
+// any module loads: some ask the desktop as they import.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  mocks.mockIPC(() => null);
+});
 
 const BOX = "Your reply to: Which name should the release use?";
 
@@ -47,7 +58,7 @@ function renderPanel() {
   return render(
     <KanbanCardDetail
       card={longCard()}
-      client={{} as HyllaClient}
+      client={desktop({}).client}
       onAnswered={vi.fn()}
       onClose={vi.fn()}
       onDeleted={vi.fn()}
@@ -92,6 +103,7 @@ beforeEach(async () => {
 // vitest here does not clean up after itself.
 afterEach(() => {
   cleanup();
+  clearMocks();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();

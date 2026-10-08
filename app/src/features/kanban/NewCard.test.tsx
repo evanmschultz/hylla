@@ -1,13 +1,11 @@
 // @vitest-environment jsdom
 
-import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import {
-  type AttachmentPlace,
-  type HyllaClient,
-  HyllaClientError,
-  type KanbanColumn,
-  type SavedAttachment,
-} from "@/lib/hylla";
+  answerAttachments,
+  FakeAttachments,
+} from "@/features/attachments/attachmentBoundary.test-support";
+import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import type { HyllaClient, KanbanColumn } from "@/lib/hylla";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import {
   cleanup,
@@ -17,8 +15,19 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type Answer, desktop } from "./desktop.test-support";
 import { NewCardPanel } from "./NewCard";
+
+// The panel, its file picker and Hylla's own client run for real; only the
+// desktop answers, through Tauri's own IPC mock. Its attachment commands are
+// the shared fake the real-app tier checks against a real desktop.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  mocks.mockIPC(() => null);
+});
 
 beforeEach(() => {
   stubDraftStorage();
@@ -26,6 +35,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearMocks();
   vi.unstubAllGlobals();
   useWorkingFolder.getState().set(null);
 });
@@ -35,36 +45,22 @@ const COLUMNS: KanbanColumn[] = [
   { name: "todo", label: "To do", position: 10 },
 ];
 
-const PLACE: AttachmentPlace = {
-  project: "/work/hylla",
-  in_repo: true,
-  folder: "/work/hylla/.hylla/attachments",
-  chosen: false,
-  choose_in: "/work/hylla/.hylla/attachments",
-};
+const FOLDER = "/work/hylla/.hylla/attachments";
 
-function saved(name: string): SavedAttachment {
-  return {
-    path: `${PLACE.folder}/${name}`,
-    file_name: name,
-    size: 3,
-    sha256: "d".repeat(64),
-    media_type: "image/png",
-  };
-}
-
-function client(): HyllaClient {
-  return {
-    attachmentPlace: vi.fn(async () => PLACE),
-    attachmentSave: vi.fn(async (_d: string, _b: Blob, name: string) =>
-      saved(name),
-    ),
-    kanbanCardCreate: vi.fn(async () => ({
-      node_id: "hylla.work@main/card/new",
-      card_id: "hylla.work@main/card/new",
-      attached: 1,
-    })),
-  } as unknown as HyllaClient;
+/**
+ * The desktop: a git project at /work/hylla whose files go in its own
+ * `.hylla/attachments`, making cards with `create`.
+ */
+function desk(
+  create: Answer = () => ({
+    node_id: "hylla.work@main/card/new",
+    card_id: "hylla.work@main/card/new",
+    attached: 1,
+  }),
+) {
+  const d = desktop({ hylla_card_create: create });
+  answerAttachments(new FakeAttachments("/work/hylla", true));
+  return d;
 }
 
 function open(c: HyllaClient) {
@@ -84,8 +80,8 @@ function open(c: HyllaClient) {
 
 describe("a new card", () => {
   it("is made in the first column with its title, Details and the files added in the composer", async () => {
-    const c = client();
-    const { form, onCreated } = open(c);
+    const d = desk();
+    const { form, onCreated } = open(d.client);
     // The title is where the person starts.
     expect(document.activeElement).toBe(within(form).getByLabelText("Title"));
     expect(
@@ -114,33 +110,31 @@ describe("a new card", () => {
 
     fireEvent.click(create);
     await waitFor(() =>
-      expect(c.kanbanCardCreate).toHaveBeenCalledWith({
-        key: expect.stringMatching(/^[0-9a-f-]{36}$/),
-        title: "Fix the login",
-        body: "It fails on the phone.",
-        column: "todo",
-        attachments: [saved("shot.png").path],
-      }),
+      expect(d.calls("hylla_card_create")).toEqual([
+        {
+          request: {
+            key: expect.stringMatching(/^[0-9a-f-]{36}$/),
+            title: "Fix the login",
+            body: "It fails on the phone.",
+            column: "todo",
+            attachments: [`${FOLDER}/shot.png`],
+          },
+        },
+      ]),
     );
-    expect(onCreated).toHaveBeenCalledWith(
-      "Fix the login",
-      "hylla.work@main/card/new",
+    await waitFor(() =>
+      expect(onCreated).toHaveBeenCalledWith(
+        "Fix the login",
+        "hylla.work@main/card/new",
+      ),
     );
   });
 
   it("keeps what was typed when it is refused, and says why", async () => {
-    const c = client();
-    (c.kanbanCardCreate as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
-      new HyllaClientError(
-        "http",
-        "That column is not on this board. Pick another.",
-        {
-          status: 400,
-          body: { error: "That column is not on this board. Pick another." },
-        },
-      ),
-    );
-    const { form, onCreated } = open(c);
+    const d = desk(() => {
+      throw { error: "That column is not on this board. Pick another." };
+    });
+    const { form, onCreated } = open(d.client);
     fireEvent.change(within(form).getByLabelText("Title"), {
       target: { value: "Plan" },
     });
@@ -158,7 +152,7 @@ describe("a new card", () => {
   });
 
   it("goes back to the board on Back and on Escape", () => {
-    const { onClose } = open(client());
+    const { onClose } = open(desk().client);
     fireEvent.click(screen.getByTestId("kanban-new-card-back"));
     expect(onClose).toHaveBeenCalledTimes(1);
     fireEvent.keyDown(screen.getByLabelText("Title"), { key: "Escape" });
