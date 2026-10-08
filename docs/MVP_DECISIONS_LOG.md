@@ -18598,3 +18598,21 @@ remains; the card title in the header cannot be expanded.
 
 Broken if: an execution card carries unrelated discussion; a stream-of-thought message is split
 without a confirming note; a tenet-breaking request starts a lane without a question first.
+
+## DL-585 · MARKUP ON A COPY: THE EIGHT CALLS (dev-ruled 2026-10-07, card c14a2aee, "recs"; carries out DL-577)
+
+1. The marked copy links **straight to the original** (the comment reaches it through the copy).
+2. That link is named and shown as **"marked copy of …"** (a `copy_of` edge).
+3. **Mac:** if a probe shows Apple allows no markup inside the app, the copy opens in **Preview**
+   with a plain "Save there, then press Send here" banner; Send attaches the copy only then.
+4. **Code and text files** are marked up as a **PDF** with line numbers and the path on every page.
+5. The copy is named **`<name>-markup`** now; the person's username is added when DL-414 lands;
+   the attachment's author records who made it.
+6. A file **not yet on the card** is attached to the **comment** beside its copy, as a reference.
+7. **New dependency approved (DL-382):** `tauri-plugin` as a direct build dependency for a small
+   local Swift plugin on the phone (the documented Tauri pattern), pinned exactly at the version
+   already in the lockfiles.
+8. Apple's viewer closes with **Done or a swipe**; that satisfies DL-575 item 1.
+
+Probes come first: the pen shows in the iPhone viewer for PNG, JPEG, HEIC and PDF inside the app;
+an agent sees ink on a marked PDF; Mac in-app markup; big files; an entropy run (DL-576).
