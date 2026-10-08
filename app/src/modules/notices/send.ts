@@ -77,7 +77,7 @@ export async function sendNotice(
     });
   }
   if (outcome.phone === "failed") {
-    toast.error("Your phone was not told.", {
+    toast.error("Your device was not told.", {
       description: outcome.phoneError ?? undefined,
     });
   }

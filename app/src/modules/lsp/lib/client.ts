@@ -1,4 +1,5 @@
 import { highlightingFor, indentUnit, language } from "@codemirror/language";
+import { type Diagnostic, linter, setDiagnostics } from "@codemirror/lint";
 import {
   type Extension,
   StateEffect,
@@ -32,6 +33,25 @@ export {
 
 type LspPos = { line: number; character: number };
 type LspRange = { start: LspPos };
+
+type LspDiagnostic = {
+  range: { start: LspPos; end: LspPos };
+  message: string;
+  severity?: number;
+  source?: string;
+};
+
+/** `DocumentDiagnosticReport`: a full list, or "what you have still holds". */
+type DiagnosticReport =
+  | { kind: "full"; resultId?: string; items: LspDiagnostic[] }
+  | { kind: "unchanged"; resultId: string };
+
+const SEVERITY: Record<number, Diagnostic["severity"]> = {
+  1: "error",
+  2: "warning",
+  3: "info",
+  4: "hint",
+};
 
 type LspLocation = { uri: string; range: LspRange };
 type LspLocationLink = {
@@ -391,6 +411,99 @@ export function lspInteractions(opts: {
   ];
 }
 
+/** Long enough that typing does not ask once per key. */
+const PULL_DELAY_MS = 300;
+
+function toDiagnostics(doc: Text, items: LspDiagnostic[]): Diagnostic[] {
+  return items
+    .map((d) => ({
+      from: offsetOf(doc, d.range.start),
+      to: offsetOf(doc, d.range.end),
+      severity: SEVERITY[d.severity ?? 1] ?? "error",
+      message: d.message,
+      source: d.source,
+    }))
+    .sort((a, b) => a.from - b.from);
+}
+
+/**
+ * Servers that answer diagnostics only when asked (`diagnosticProvider`;
+ * TypeScript 7 is one) never push a file's problems, so the editor asks once
+ * the file is open, after each edit settles, and when the server says its
+ * answers changed. A server that pushes instead offers no provider and is
+ * never asked.
+ *
+ * It carries the lint state the answers are held in. Left to
+ * `setDiagnostics`, that state is appended to the editor's configuration,
+ * and the editor's host replaces the whole configuration whenever one of its
+ * props changes: each tab switch dropped every squiggle and the counter with
+ * it, and nothing asked again.
+ */
+export function pullDiagnostics(opts: {
+  client: HyllaLspClient;
+  documentUri: string;
+}): Extension {
+  return [linter(null), pullPlugin(opts)];
+}
+
+function pullPlugin(opts: {
+  client: HyllaLspClient;
+  documentUri: string;
+}): Extension {
+  return ViewPlugin.define((view) => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let closed = false;
+    let resultId: string | undefined;
+    /** Only the newest answer counts: an older one is about older text. */
+    let asked = 0;
+
+    const pull = async () => {
+      timer = null;
+      await opts.client.initializePromise;
+      if (closed || !opts.client.capabilities?.diagnosticProvider) return;
+      const doc = view.state.doc;
+      const mine = ++asked;
+      let report: DiagnosticReport | null;
+      try {
+        report = await opts.client.textDocumentDiagnostic({
+          textDocument: { uri: opts.documentUri },
+          previousResultId: resultId,
+        });
+      } catch (e) {
+        console.error(`[lsp] diagnostics for ${opts.documentUri}`, e);
+        return;
+      }
+      if (closed || mine !== asked || view.state.doc !== doc || !report) {
+        return;
+      }
+      if (report.kind === "unchanged") return;
+      resultId = report.resultId;
+      view.dispatch(
+        setDiagnostics(view.state, toDiagnostics(doc, report.items)),
+      );
+    };
+
+    const schedule = () => {
+      if (closed) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => void pull(), PULL_DELAY_MS);
+    };
+
+    schedule();
+    const unwatch = opts.client.onDiagnosticsRefresh(schedule);
+    return {
+      update: (u) => {
+        if (u.docChanged) schedule();
+      },
+      destroy: () => {
+        closed = true;
+        if (timer) clearTimeout(timer);
+        unwatch();
+      },
+    };
+  });
+}
+
 type RawRpc = {
   notify(method: string, params: unknown): Promise<void>;
   request(method: string, params: unknown, timeout: number): Promise<unknown>;
@@ -410,9 +523,45 @@ export class HyllaLspClient extends LanguageServerClient {
     params.capabilities.textDocument = {
       ...params.capabilities.textDocument,
       publishDiagnostics: { relatedInformation: true },
+      diagnostic: { dynamicRegistration: false, relatedDocumentSupport: false },
       references: { dynamicRegistration: false },
     };
+    params.capabilities.workspace = {
+      ...params.capabilities.workspace,
+      diagnostics: { refreshSupport: true },
+    };
     return params;
+  }
+
+  private readonly refreshes = new Set<() => void>();
+
+  /** The server's `workspace/diagnostic/refresh`: every open file asks again. */
+  onDiagnosticsRefresh(listener: () => void): () => void {
+    this.refreshes.add(listener);
+    return () => this.refreshes.delete(listener);
+  }
+
+  protected override processNotification(
+    notification: Parameters<LanguageServerClient["processNotification"]>[0],
+  ): void {
+    if (
+      (notification as { method?: string }).method ===
+      "workspace/diagnostic/refresh"
+    ) {
+      for (const listener of this.refreshes) listener();
+    }
+    super.processNotification(notification);
+  }
+
+  textDocumentDiagnostic(params: {
+    textDocument: { uri: string };
+    previousResultId?: string;
+  }): Promise<DiagnosticReport | null> {
+    return this.raw.request(
+      "textDocument/diagnostic",
+      params,
+      10_000,
+    ) as Promise<DiagnosticReport | null>;
   }
 
   textDocumentReferences(params: {

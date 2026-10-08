@@ -67,8 +67,8 @@ describe("PhoneWaiting", () => {
       after: screen.queryByTestId("phone-waiting"),
     }).toEqual({
       before: null,
-      one: "Phone waiting — open Pairing",
-      two: "2 phones waiting — open Pairing",
+      one: "Device waiting — open Pairing",
+      two: "2 devices waiting — open Pairing",
       opened: 1,
       after: null,
     });
@@ -81,7 +81,7 @@ describe("PhoneWaiting", () => {
     });
 
     expect(screen.getByRole("status").textContent).toBe(
-      "Phone waiting — open Pairing",
+      "Device waiting — open Pairing",
     );
   });
 
@@ -103,7 +103,7 @@ describe("PhoneWaiting", () => {
       after: screen.queryByTestId("phone-waiting"),
     }).toEqual({
       read: null,
-      heard: "Phone waiting — open Pairing",
+      heard: "Device waiting — open Pairing",
       after: null,
     });
   });
@@ -129,7 +129,7 @@ describe("PhoneWaiting", () => {
     await act(async () => answer([]));
 
     expect(screen.queryByRole("status")?.textContent).toBe(
-      "2 phones waiting — open Pairing",
+      "2 devices waiting — open Pairing",
     );
   });
 
@@ -160,12 +160,12 @@ describe("PhoneWaiting", () => {
       gone: screen.queryByTestId("phone-waiting-error"),
     }).toEqual({
       refused: {
-        alert: "Can't check for waiting phones",
+        alert: "Can't check for waiting devices",
         why: "remote_pair_requests: not allowed",
         tone: "error",
       },
       opened: 1,
-      after: "Phone waiting — open Pairing",
+      after: "Device waiting — open Pairing",
       gone: null,
     });
   });

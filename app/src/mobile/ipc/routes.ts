@@ -211,7 +211,7 @@ export class PhoneRefused extends Error {
   readonly command: string;
 
   constructor(command: string, why: string) {
-    super(`the phone never runs \`${command}\`: ${why}`);
+    super(`this device never runs \`${command}\`: ${why}`);
     this.name = "PhoneRefused";
     this.command = command;
   }
@@ -227,7 +227,7 @@ const NEVER_SENT = new Map([
 // Hylla's AI runs as harness agents; the API chat's keys and streams never cross the phone link.
 const NEVER_SENT_PREFIXES = [
   ["secrets_", "provider keys never leave the desktop"],
-  ["ai_http_", "the API chat is not part of the phone build"],
+  ["ai_http_", "the API chat is not part of the mobile build"],
 ] as const;
 
 function refusal(cmd: string): string | undefined {

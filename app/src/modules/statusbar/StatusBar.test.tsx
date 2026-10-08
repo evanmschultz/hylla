@@ -2,7 +2,13 @@
 
 import { useDiagnosticsStore } from "@/modules/editor";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { COMPACT_MENU_POSITION, StatusBar } from "./StatusBar";
@@ -182,16 +188,51 @@ describe("compact status bar", () => {
     report("/w/hv-note.txt", { errors: 2, warnings: 1 });
     report("/w/other.txt", { errors: 9, warnings: 9 });
     try {
-      const view = render(<StatusBar {...base} />);
+      render(<StatusBar {...base} />);
       await act(async () => {});
-      const text = view.container.textContent ?? "";
-      expect({ open: text.includes("21"), other: text.includes("9") }).toEqual({
-        open: true,
-        other: false,
+      const badge = screen.getByTestId("diagnostics-badge");
+      const count = (kind: string) =>
+        within(badge).queryByTestId(`diagnostics-${kind}`)?.textContent;
+      expect({
+        errors: count("errors"),
+        warnings: count("warnings"),
+        spoken: screen.getByRole("img", { name: "2 errors, 1 warning" }),
+        drawnHidden: [...badge.querySelectorAll('[aria-hidden="true"]')]
+          .map((n) => n.textContent)
+          .filter((t) => t !== ""),
+      }).toEqual({
+        errors: "2",
+        warnings: "1",
+        spoken: badge,
+        drawnHidden: ["2", "1"],
       });
     } finally {
       report("/w/hv-note.txt", null);
       report("/w/other.txt", null);
+    }
+  });
+
+  it("says one of each count as one, and leaves out a count of none", async () => {
+    desktop();
+    const { report } = useDiagnosticsStore.getState();
+    const spoken = async (errors: number, warnings: number) => {
+      report("/w/hv-note.txt", { errors, warnings });
+      const view = render(<StatusBar {...base} />);
+      await act(async () => {});
+      const badge = screen.queryByTestId("diagnostics-badge");
+      const said = badge?.getAttribute("aria-label") ?? null;
+      view.unmount();
+      return said;
+    };
+    try {
+      expect([
+        await spoken(1, 0),
+        await spoken(0, 3),
+        await spoken(1, 1),
+        await spoken(0, 0),
+      ]).toEqual(["1 error", "3 warnings", "1 error, 1 warning", null]);
+    } finally {
+      report("/w/hv-note.txt", null);
     }
   });
 

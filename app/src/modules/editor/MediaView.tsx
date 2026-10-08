@@ -50,7 +50,7 @@ export function mediaKind(path: string): MediaKind | null {
 
 /** Said on the phone for a file it has no way to read. */
 export const PHONE_CANNOT_SHOW =
-  "The phone can't show this file. Open it from its card, or on the computer.";
+  "This device can't show this file. Open it from its card, or on the computer.";
 
 type Source =
   | { kind: "loading" }

@@ -47,14 +47,14 @@ export async function registerPush(
     const kind = (e as { kind?: unknown } | null)?.kind;
     if (kind === "unsupported") return null;
     if (kind === "denied") return { kind: "denied" };
-    console.error("hylla: registering this phone for Apple push failed:", e);
+    console.error("hylla: registering this device for Apple push failed:", e);
     return { kind: "failed", why: reasonOf(e) };
   }
   try {
     await link.invoke<null>(PUSH_REGISTER, registration);
     return null;
   } catch (e) {
-    console.error("hylla: the desktop did not keep this phone's token:", e);
+    console.error("hylla: the desktop did not keep this device's token:", e);
     return {
       kind: "failed",
       why: `the desktop did not keep it: ${reasonOf(e)}`,

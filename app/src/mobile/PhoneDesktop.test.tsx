@@ -59,7 +59,8 @@ const NO_RETRY = { [RETRY_KEYS.attempts]: undefined };
 const phoneFile: Record<string, unknown> = {};
 /** Every read of the phone's store fails, as an unreadable store does. */
 let storeDown = false;
-const STORE_DOWN = "the phone's settings could not be read: store unavailable";
+const STORE_DOWN =
+  "this device's settings could not be read: store unavailable";
 
 /** A dotted identifier (`link.retry_attempts`) or a code quote: a key, not words. */
 const RAW_KEY = /[A-Za-z0-9_]\.[A-Za-z_]|`/;
@@ -343,23 +344,30 @@ describe("the phone reconnects by itself", () => {
   });
 
   it("a remembered desktop iOS blocks on the LAN says which setting to turn on", async () => {
-    boot();
-    await live();
-    desktop.link.unreachable = true;
-    desktop.link.unreachableHint = "local-network";
+    const platform = vi
+      .spyOn(Navigator.prototype, "platform", "get")
+      .mockReturnValue("iPad");
+    try {
+      boot();
+      await live();
+      desktop.link.unreachable = true;
+      desktop.link.unreachableHint = "local-network";
 
-    act(() =>
-      desktop.link.end({ kind: "error", message: "desktop went away" }),
-    );
+      act(() =>
+        desktop.link.end({ kind: "error", message: "desktop went away" }),
+      );
 
-    await waitFor(() =>
-      expect(screen.getByRole("alert").textContent).toContain(
-        "Turn on Local Network for Hylla in iPhone Settings.",
-      ),
-    );
-    expect(screen.getByRole("alert").textContent).toContain(
-      "Can't reach the desktop",
-    );
+      await waitFor(() =>
+        expect(screen.getByRole("alert").textContent).toContain(
+          "On this iPad, turn on Settings › Privacy & Security › Local Network › Hylla.",
+        ),
+      );
+      const said = screen.getByRole("alert").textContent ?? "";
+      expect(said).toContain("Can't reach the desktop");
+      expect(said).not.toMatch(/iPhone/);
+    } finally {
+      platform.mockRestore();
+    }
   });
 
   it("while redialling within the bounds there is no button to press", async () => {
@@ -424,7 +432,7 @@ describe("the phone reconnects by itself", () => {
 
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "The desktop refused this phone",
+        "The desktop refused this device",
       ),
     );
     await sleep(POLICY.maxMs * 4);
@@ -449,7 +457,7 @@ describe("the phone reconnects by itself", () => {
     boot();
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "The desktop refused this phone",
+        "The desktop refused this device",
       ),
     );
     act(() => {
@@ -778,7 +786,7 @@ describe("the phone reconnects by itself", () => {
     desktop.link.unreachable = true;
     act(() => desktop.link.end({ kind: "error", message: "no signal" }));
     await waitFor(() => expect(button(/try again/i)).not.toBe(null));
-    expect(detail()).toContain("Why: this phone could not reach the desktop.");
+    expect(detail()).toContain("Why: this device could not reach the desktop.");
 
     // And it goes the moment the phone proves itself again.
     desktop.link.unreachable = false;
@@ -798,10 +806,10 @@ describe("the phone reconnects by itself", () => {
       }),
     );
     await waitFor(() => expect(dot()).toContain("Disconnected"));
-    expect(detail()).toContain("holding every phone off");
+    expect(detail()).toContain("holding every device off");
   });
 
-  it("says the desktop refused this phone, and points at the screen that knows why", async () => {
+  it("says the desktop refused this device, and points at the screen that knows why", async () => {
     desktop.link.refuseOpen = {
       kind: "refused",
       message: 'desktop refused the link: 4000 "rejected"',
@@ -811,7 +819,7 @@ describe("the phone reconnects by itself", () => {
     boot();
     await waitFor(() => expect(dot()).toContain("Disconnected"));
     expect(detail()).toContain(
-      "Why: the desktop refused this phone. Check its settings.",
+      "Why: the desktop refused this device. Check its settings.",
     );
   });
 
@@ -823,10 +831,10 @@ describe("the phone reconnects by itself", () => {
 
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "Unlock this phone to connect",
+        "Unlock this device to connect",
       ),
     );
-    expect(detail()).toContain("Why: this phone is locked.");
+    expect(detail()).toContain("Why: this device is locked.");
     expect(detail()).not.toContain("could not reach the desktop");
     // No network event unlocks a phone, so none may redial it.
     act(() => {
@@ -845,10 +853,12 @@ describe("the phone reconnects by itself", () => {
 
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "This phone is not paired",
+        "This device is not paired",
       ),
     );
-    expect(detail()).toContain("Why: this phone is not paired with a desktop.");
+    expect(detail()).toContain(
+      "Why: this device is not paired with a desktop.",
+    );
     expect(detail()).toContain("The link said: no desktop is paired");
     await sleep(POLICY.maxMs * 4);
     expect(desktop.dials).toBe(1);
@@ -866,10 +876,10 @@ describe("the phone reconnects by itself", () => {
 
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "This phone can't start the link",
+        "This device can't start the link",
       ),
     );
-    expect(detail()).toContain("Why: this phone could not start the link.");
+    expect(detail()).toContain("Why: this device could not start the link.");
     expect(detail()).not.toContain("could not reach the desktop");
     expect(detail()).toContain("stored desktop pin is 3 bytes");
     await sleep(POLICY.maxMs * 4);
@@ -886,7 +896,7 @@ describe("the phone reconnects by itself", () => {
         "Can't reach the desktop",
       ),
     );
-    expect(detail()).toContain("Why: this phone could not reach the desktop.");
+    expect(detail()).toContain("Why: this device could not reach the desktop.");
     expect(desktop.dials).toBe(1 + POLICY.attempts);
   });
 
@@ -1219,7 +1229,7 @@ describe("the phone reconnects by itself", () => {
       ),
     );
     expect(detail()).toContain(
-      "Why: this phone could not tell what went wrong.",
+      "Why: this device could not tell what went wrong.",
     );
     expect(detail()).not.toContain("could not reach the desktop");
     expect(detail()).not.toContain("could not start the link");
@@ -1367,7 +1377,7 @@ describe("the phone reconnects by itself", () => {
     const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
     render(<PhoneDesktop desktop={PINNED} loadApp={async () => Exploding} />);
 
-    const alert = await screen.findByText(/failed on the phone/i);
+    const alert = await screen.findByText(/failed on this device/i);
     expect(alert.closest('[data-tone="error"]')).not.toBe(null);
     expect(bands()).toContain("the graph view needs WebGL");
     quiet.mockRestore();
@@ -1513,7 +1523,7 @@ describe("the phone reconnects by itself", () => {
 // neither, and a screen that reports a reconnection nobody is running leaves the
 // user waiting on work that will never finish.
 describe("a held link says what is true, and what to do about it", () => {
-  const UNLOCK = "Unlock this phone to connect.";
+  const UNLOCK = "Unlock this device to connect.";
   const DIALLING = "Connecting to desktop...";
 
   it("a phone held by its lock says it is locked, not that it is connecting", async () => {
