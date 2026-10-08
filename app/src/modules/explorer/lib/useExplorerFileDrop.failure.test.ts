@@ -13,7 +13,11 @@ const drag = vi.hoisted(() => ({
   handler: null as ((e: { payload: DropPayload }) => void) | null,
   listenError: null as unknown,
 }));
-const ipc = vi.hoisted(() => ({ calls: [] as string[] }));
+const ipc = vi.hoisted(() => ({
+  calls: [] as { cmd: string; args: unknown }[],
+  // What `file_drop_kept` answers: null where the app kept nothing.
+  kept: null as { paths: string[]; problems: string[] } | null,
+}));
 const toasts = vi.hoisted(() => ({ errors: [] as string[] }));
 
 vi.mock("@tauri-apps/api/webview", () => ({
@@ -26,25 +30,27 @@ vi.mock("@tauri-apps/api/webview", () => ({
   }),
 }));
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: async (cmd: string) => {
-    ipc.calls.push(cmd);
+  invoke: async (cmd: string, args: unknown) => {
+    ipc.calls.push({ cmd, args });
+    return cmd === "file_drop_kept" ? ipc.kept : undefined;
   },
 }));
 vi.mock("sonner", () => ({
   toast: { error: (m: string) => toasts.errors.push(m) },
 }));
 
-const { clipboardFailure, dismissClipboardFailure, reportDropFailure } =
-  await import("@/modules/terminal/lib/terminalClipboard");
+const { clipboardFailure } = await import(
+  "@/modules/terminal/lib/terminalClipboard"
+);
 
 afterEach(() => {
   cleanup();
   drag.handler = null;
   drag.listenError = null;
   ipc.calls = [];
+  ipc.kept = null;
   toasts.errors = [];
   document.body.innerHTML = "";
-  dismissClipboardFailure();
 });
 
 async function render() {
@@ -66,48 +72,68 @@ async function render() {
   return onCopied;
 }
 
-async function mounted() {
-  const onCopied = await render();
+async function drop(paths: string[]) {
   expect(drag.handler).not.toBeNull();
-  return onCopied;
+  drag.handler?.({
+    payload: { type: "drop", paths, position: { x: 5, y: 5 } },
+  });
+  await new Promise((r) => setTimeout(r, 0));
 }
 
-// A drop the explorer cannot copy must say why: a drag of a picture that is
-// not a saved file arrives with no path, and a silent drop reads as broken.
+const copies = () => ipc.calls.filter((c) => c.cmd === "fs_copy");
+
+// A drop the explorer cannot copy must say why, in its own toast: the
+// terminal's drop alert belongs to the terminal.
 describe("an OS drop on the explorer that cannot be copied", () => {
   it("says the drop carried no file path, and copies nothing", async () => {
-    await mounted();
-    drag.handler?.({
-      payload: { type: "drop", paths: [], position: { x: 5, y: 5 } },
-    });
-    await Promise.resolve();
-    expect(ipc.calls).toEqual([]);
+    await render();
+    await drop([]);
+    expect(copies()).toEqual([]);
     expect(toasts.errors).toHaveLength(1);
     expect(toasts.errors[0]).toMatch(/no file path/);
+    expect(clipboardFailure()).toBeNull();
   });
 
-  it("shows the drop alert when Hylla cannot listen for drops", async () => {
+  it("says why an item could not be kept, and copies nothing", async () => {
+    ipc.kept = { paths: [], problems: ["The dropped file was deleted."] };
+    await render();
+    await drop(["/var/folders/x/T/TemporaryItems/s.png"]);
+    expect(copies()).toEqual([]);
+    expect(toasts.errors).toEqual(["The dropped file was deleted."]);
+  });
+
+  it("toasts when Hylla cannot listen for drops", async () => {
     drag.listenError = "drag-drop permission denied";
     await render();
-    expect(clipboardFailure()).toMatchObject({ action: "drop" });
-    expect(clipboardFailure()?.reason).toMatch(/drag-drop permission denied/);
+    expect(toasts.errors).toHaveLength(1);
+    expect(toasts.errors[0]).toMatch(/drag-drop permission denied/);
+    expect(clipboardFailure()).toBeNull();
   });
 });
 
 describe("an OS drop on the explorer that is copied", () => {
-  it("clears an earlier drop alert", async () => {
-    const onCopied = await mounted();
-    reportDropFailure("an earlier drop failed");
-    drag.handler?.({
-      payload: {
-        type: "drop",
-        paths: ["/tmp/a.png"],
-        position: { x: 5, y: 5 },
-      },
-    });
-    await new Promise((r) => setTimeout(r, 0));
-    expect(ipc.calls).toEqual(["fs_copy"]);
+  it("copies Tauri's paths when the app kept nothing", async () => {
+    const onCopied = await render();
+    await drop(["/Users/me/a.png"]);
+    expect(copies()).toMatchObject([
+      { args: { sources: ["/Users/me/a.png"], destDir: "/p/src" } },
+    ]);
     expect(onCopied).toHaveBeenCalledWith("/p/src");
-    expect(clipboardFailure()).toBeNull();
+  });
+
+  // The kept copy, never the staged file macOS removes once the drag ends.
+  it("copies the file the app kept at the drop", async () => {
+    ipc.kept = { paths: ["/data/drops/1-ab/s.png"], problems: [] };
+    const onCopied = await render();
+    await drop(["/var/folders/x/T/TemporaryItems/s.png"]);
+    expect(ipc.calls[0]).toEqual({
+      cmd: "file_drop_kept",
+      args: { cwd: null },
+    });
+    expect(copies()).toMatchObject([
+      { args: { sources: ["/data/drops/1-ab/s.png"], destDir: "/p/src" } },
+    ]);
+    expect(onCopied).toHaveBeenCalledWith("/p/src");
+    expect(toasts.errors).toEqual([]);
   });
 });

@@ -1,135 +1,50 @@
 // @vitest-environment jsdom
 
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { cleanup } from "@testing-library/react";
+import { Terminal } from "@xterm/xterm";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  DesktopIpc,
+  DesktopShells,
+  installTerminalHost,
+  mountSession,
+} from "../terminalBoundary.test-support";
 
-const focused: number[] = [];
+vi.mock("@xterm/addon-webgl", () => import("../terminalBoundary.test-support"));
 
-vi.mock("@xterm/xterm", () => ({
-  Terminal: class {
-    id = 0;
-    options: Record<string, unknown>;
-    cols = 80;
-    rows = 24;
-    buffer = { active: { type: "normal", length: 0 } };
-    _core = {
-      _charSizeService: {
-        _measureStrategy: { measure: () => ({ width: 7, height: 16 }) },
-        measure() {},
-      },
-    };
-    constructor(options: Record<string, unknown>) {
-      this.options = { ...options };
-    }
-    open() {}
-    loadAddon() {}
-    attachCustomKeyEventHandler() {}
-    onData() {
-      return { dispose() {} };
-    }
-    clear() {}
-    reset() {}
-    resize() {}
-    write() {}
-    focus() {
-      focused.push(this.id);
-    }
-    refresh() {}
-    hasSelection() {
-      return false;
-    }
-  },
-}));
-vi.mock("@xterm/addon-fit", () => ({
-  FitAddon: class {
-    fit() {}
-  },
-}));
-vi.mock("@xterm/addon-search", () => ({
-  SearchAddon: class {
-    findNext() {}
-  },
-}));
-vi.mock("@xterm/addon-serialize", () => ({ SerializeAddon: class {} }));
-vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
-vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class {} }));
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: async () => {} }));
-vi.mock("@/lib/fonts", () => ({ resolveFontFamily: (f: string) => f }));
-vi.mock("@/styles/terminalTheme", () => ({ buildTerminalTheme: () => ({}) }));
-vi.mock("@/modules/settings/preferences", () => {
-  const prefs = {
-    fontSize: 14,
-    codeFontFamily: "",
-    codeFontWeight: "normal",
-    terminalFontOverride: false,
-    terminalFontFamily: "",
-    terminalFontWeight: "normal",
-    terminalLetterSpacing: 0,
-    zoomLevel: 1,
-    terminalScrollback: 1000,
-    backgroundKind: "none",
-    backgroundImageId: null,
-  };
-  return {
-    usePreferencesStore: { getState: () => prefs, subscribe: () => () => {} },
-  };
-});
+// Before the session module loads: it subscribes to the desktop as it does.
+const ipc = new DesktopIpc().install();
+const shells = new DesktopShells(ipc);
+ipc.reset(shells.answering());
 
-const {
-  acquireSlot,
-  configureRendererPool,
-  focusSlot,
-  focusSlotOnShow,
-  releaseSlot,
-} = await import("./rendererPool");
+installTerminalHost();
+const session = await import("./useTerminalSession");
+const { getSlotForLeaf } = await import("./rendererPool");
 
-beforeAll(() => {
-  globalThis.ResizeObserver = class {
-    observe() {}
-    disconnect() {}
-    unobserve() {}
-  };
-  configureRendererPool({
-    resolveLeaf: () => ({
-      writeToPty() {},
-      inputRefusal: () => null,
-      resizePty() {},
-      kickPty() {},
-    }),
-    evictLeaf() {},
-    // Every leaf here is the one its tab shows, so the pool would focus it.
-    isLeafFocused: () => true,
-    isLeafBlocks: () => false,
-    isLeafBusy: () => false,
-    isLeafVisible: () => true,
-    storeSnapshot() {},
-  });
-});
+/** Which leaf each terminal is showing. */
+const leafOf = new Map<Terminal, number>();
+/** Every focus xterm was asked for, by the leaf its terminal shows. */
+const focusCalls = vi.spyOn(Terminal.prototype, "focus");
+const focused = () =>
+  focusCalls.mock.contexts.map((t) => leafOf.get(t as Terminal));
 
+beforeEach(() => ipc.reset(shells.answering()));
 afterEach(() => {
+  cleanup();
+  for (const s of session.terminalDebugStats().sessions)
+    session.disposeSession(s.leafId);
   vi.unstubAllEnvs();
-  focused.length = 0;
+  focusCalls.mockClear();
 });
 
-/** Binds a leaf to a slot, as a terminal tab coming on screen does. */
-function show(leafId: number) {
-  const slot = acquireSlot({
-    leafId,
-    container: document.createElement("div"),
-    snapshot: null,
-    altScreen: false,
-    drainRing: () => {},
-    shellExited: false,
-    searchQuery: null,
-    cols: 80,
-    rows: 24,
-    ownsSize: true,
-    registerOsc: () => [],
-    onSearchReady: () => {},
-  });
-  (slot.term as unknown as { id: number }).id = leafId;
+/** A terminal tab coming on screen, the one its window shows. */
+async function show(leafId: number) {
+  const tab = await mountSession(leafId);
+  leafOf.set(tab.term, leafId);
+  return tab;
 }
 
-/** The pool unhides a new slot two frames on, then focuses it. */
+/** The pool unhides a new grid two frames on, then focuses it. */
 const twoFrames = () =>
   new Promise<void>((r) =>
     requestAnimationFrame(() => requestAnimationFrame(() => r())),
@@ -138,41 +53,46 @@ const twoFrames = () =>
 describe("a terminal coming on screen", () => {
   it("on the desktop, takes focus so typing starts at once", async () => {
     vi.stubEnv("MODE", "production");
-    show(11);
-    focusSlotOnShow(11);
+    await show(11);
     await twoFrames();
     await twoFrames();
-    expect(focused).toContain(11);
+    expect(focused()).toContain(11);
   });
 
   it("on the phone, waits for a tap: focus would raise the keyboard", async () => {
     vi.stubEnv("MODE", "mobile");
-    show(12);
-    focusSlotOnShow(12);
+    await show(12);
     await twoFrames();
     await twoFrames();
-    expect(focused).toEqual([]);
+    expect(focused()).toEqual([]);
   });
 
   it("on the phone, coming back to a terminal waits for a tap too", async () => {
     vi.stubEnv("MODE", "mobile");
-    show(14);
+    const tab = await show(14);
     await twoFrames();
-    releaseSlot(14);
-    // The slot kept this leaf's screen, so it comes back the quick way.
-    show(14);
+    /** The tab going out of sight; its idle grid is handed back. */
+    const hide = async () => {
+      tab.show(false);
+      await vi.waitFor(() => expect(getSlotForLeaf(14)).toBeNull());
+    };
+    await hide();
+    // The grid kept this leaf's screen, so it comes back the quick way.
+    tab.show(true);
+    expect(getSlotForLeaf(14)).not.toBeNull();
     await twoFrames();
-    expect(focused).toEqual([]);
+    expect(focused()).toEqual([]);
+    // Control: the desktop's way back focuses.
     vi.stubEnv("MODE", "production");
-    releaseSlot(14);
-    show(14);
-    expect(focused).toEqual([14]);
+    await hide();
+    tab.show(true);
+    expect(focused()).toContain(14);
   });
 
-  it("on the phone, a tap into it still focuses it", () => {
+  it("on the phone, a tap into it still focuses it", async () => {
     vi.stubEnv("MODE", "mobile");
-    show(13);
-    focusSlot(13);
-    expect(focused).toEqual([13]);
+    const tab = await show(13);
+    tab.hook.result.current.focus();
+    expect(focused()).toEqual([13]);
   });
 });

@@ -11,7 +11,6 @@ import { osNotify } from "@/modules/agents/lib/notify";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { type JSX, type RefObject, useEffect, useRef, useState } from "react";
 import { DENY_FOCUS, type PairRequest } from "./PairingPanel";
 import {
@@ -84,9 +83,8 @@ export const tauriPairApprovalClient: PairApprovalClient = {
       "A phone wants to pair",
       `Code ${request.code}. Open Hylla to allow or deny.`,
     );
-    await getCurrentWindow().requestUserAttention(
-      UserAttentionType.Informational,
-    );
+    // Through the desktop, which never bounces a test build's dock icon.
+    await invoke("call_attention_to_window");
   },
   focused: () => document.hasFocus(),
   answeredIn: async () => {

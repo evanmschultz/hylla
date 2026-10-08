@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +8,7 @@ import {
   type AnsweredIn,
   PairApproval,
   type PairApprovalClient,
+  tauriPairApprovalClient,
 } from "./PairApproval";
 import type { PairRequest } from "./PairingPanel";
 import type {
@@ -404,5 +406,39 @@ describe("one question in one place", () => {
       code: screen.getByTestId("pair-approval-code").textContent,
       problem: screen.getByRole("alert").textContent,
     }).toEqual({ code: "482 913", problem: "remote_pair_answered_in failed" });
+  });
+});
+
+describe("the desktop's way to reach the owner", () => {
+  afterEach(() => {
+    clearMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("posts the notice and bounces the dock only through the desktop, which holds a test build back", async () => {
+    // Not yet asked: the plugin reads the answer from the desktop.
+    vi.stubGlobal("Notification", { permission: "default" });
+    const sent: { cmd: string; args: unknown }[] = [];
+    mockWindows("main");
+    mockIPC((cmd, args) => {
+      sent.push({ cmd, args });
+      if (cmd === "plugin:notification|is_permission_granted") return true;
+      if (cmd === "hylla_system_notice") return null;
+      if (cmd === "call_attention_to_window") return null;
+      throw new Error(`the test's desktop has no ${cmd}`);
+    });
+    await tauriPairApprovalClient.alert(ASKING);
+    expect(sent).toEqual([
+      { cmd: "plugin:notification|is_permission_granted", args: {} },
+      {
+        cmd: "hylla_system_notice",
+        args: {
+          title: "A phone wants to pair",
+          body: "Code 482 913. Open Hylla to allow or deny.",
+          target: null,
+        },
+      },
+      { cmd: "call_attention_to_window", args: {} },
+    ]);
   });
 });

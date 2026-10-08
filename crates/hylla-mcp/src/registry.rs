@@ -594,11 +594,49 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::Wc,
         planned: false,
     },
+    // A receipt is a work-card write held to the serve's own channel author and,
+    // on a pinned serve, its own card; it names the card `card_key` so the
+    // orchestrator's unpinned ceiling can keep it.
+    ToolSpec {
+        wire_name: "hylla_card_ack",
+        summary: "Records that you read one board item a channel event brought you: pass the event's card_id as card_key and its item_id. Only a serve started with --board-channel can, only for an item on that card addressed to its author, and a pinned serve only on its own card. Once recorded the item is never offered to a session again; a second call writes nothing and returns the first receipt.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Wc,
+        planned: false,
+    },
     ToolSpec {
         wire_name: "hylla_board_get",
         summary: "Orch-only: lists kanban cards with their comments, questions and outcomes. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out.",
         category: ToolCategory::Work,
         mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    // One search over the board, and the setting that turns board embeddings
+    // on. `Sm` like the board read: the board is the orchestrator's. The search
+    // is mutating because a vector or mixed search first embeds what is missing.
+    ToolSpec {
+        wire_name: "hylla_board_search",
+        summary: "Orch-only: searches the board in one call. Filters keep cards in any given columns and any given states (active, archived, waiting); omit both for every card. A query matches by keyword (any word in titles, text, comments, questions, answers, outcomes or file names, ranked by relevance), vector (nearest meaning) or mixed (both, fused by the corpus query's weighted fusion); vector and mixed are offered only while board embeddings are on, and first embed any card text not yet embedded. Each card says why it matched; filtered counts what was left out; limit pages with a cursor.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_board_search_get",
+        summary: "Orch-only: reads the board search setting: whether board embeddings are on, which declared models.<id> row makes them, and how much keyword and meaning each count in a mixed search.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_board_search_set",
+        summary: "Orch-only: turns board embeddings on or off (off by default). On names a declared models.<id> embedding row; the model is resolved and the board's vector index made before the setting is written, so an unusable model writes nothing.",
+        category: ToolCategory::Settings,
+        mutating: true,
         authority: AuthorityClass::Sm,
         planned: false,
     },
@@ -1223,6 +1261,9 @@ mod tests {
             "hylla_admin_phone_link_get",
             "hylla_admin_phone_link_set",
             "hylla_board_get",
+            "hylla_board_search",
+            "hylla_settings_board_search_get",
+            "hylla_settings_board_search_set",
             "hylla_card_create",
             "hylla_card_move",
             "hylla_card_archive",
@@ -1289,6 +1330,7 @@ mod tests {
             "hylla_card_ask",
             "hylla_card_outcome",
             "hylla_card_batch",
+            "hylla_card_ack",
         ]
         .into_iter()
         .collect();
@@ -1375,7 +1417,11 @@ mod tests {
             ("hylla_card_comment", Wc),
             ("hylla_card_ask", Wc),
             ("hylla_card_outcome", Wc),
+            ("hylla_card_ack", Wc),
             ("hylla_board_get", Sm),
+            ("hylla_board_search", Sm),
+            ("hylla_settings_board_search_get", Sm),
+            ("hylla_settings_board_search_set", Sm),
             ("hylla_card_create", Sm),
             ("hylla_card_move", Sm),
             ("hylla_card_archive", Sm),

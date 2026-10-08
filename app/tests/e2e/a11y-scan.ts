@@ -7,6 +7,7 @@ import {
 } from "@playwright/test";
 import type { AxeResults, NodeResult, Result } from "axe-core";
 import { transitionsDone } from "./a11y-ipc";
+import { foldBarFaults } from "./fold-bars";
 
 /**
  * The one axe instrument every accessibility spec uses. Shared so that the
@@ -313,6 +314,11 @@ export async function judgePage(
     await page.screenshot({ path: testInfo.outputPath(`${shot}.png`) });
   });
   await assertJudged(page, testInfo, name, scan, JSON.stringify(scope ?? ""));
+  // Every fold bar the surface shows keeps its focus ring off its words, and
+  // nothing it sits in cuts off its ring.
+  expect(await page.evaluate(foldBarFaults), `fold bars on ${name}`).toEqual(
+    [],
+  );
 }
 
 /** {@link judgePage} for a region that scrolls sideways; see {@link scanSideways}. */

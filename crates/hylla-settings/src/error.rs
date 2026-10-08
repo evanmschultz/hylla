@@ -321,6 +321,14 @@ pub enum SettingsError {
         reason: &'static str,
     },
 
+    /// A default-recipients declaration that would send an item to no one, or
+    /// to a name a reader could not tell apart from another.
+    #[error("board recipients refused: {reason}")]
+    InvalidBoardRecipients {
+        /// What is wrong, naming the refused name when there is one.
+        reason: String,
+    },
+
     /// A `trust_acquire_first_write` CAS could not claim the root for the
     /// requesting artifact (F2 refcounted reserve). `bound = Some(other)` = the
     /// root is TRUSTED but already pinned to a DIFFERENT artifact (a genuine
@@ -651,6 +659,16 @@ pub enum SettingsError {
         primary_code: i32,
     },
 
+    /// A board search declaration that cannot be honoured, such as embeddings
+    /// turned on with no model named. Refused before it is written.
+    #[error("board search setting refused: {reason}")]
+    InvalidBoardSearch {
+        /// The field at fault.
+        field: &'static str,
+        /// What is wrong with it.
+        reason: &'static str,
+    },
+
     /// An underlying storage-driver failure (SQL, IO, or a `CHECK`/constraint
     /// violation — e.g. `json_valid` rejecting a malformed `definition`).
     /// Callers cannot branch on it by variant; the payload is [`BackendError`],
@@ -696,6 +714,7 @@ impl SettingsError {
             | Self::UnknownTrustDecision { .. }
             | Self::TrustPathTooBroad { .. }
             | Self::InvalidAttachmentFolder { .. }
+            | Self::InvalidBoardRecipients { .. }
             | Self::EnvValuesNotPersistable { .. }
             | Self::InvalidApiKeyEnvVar { .. }
             | Self::InvalidRouteKey { .. }
@@ -703,7 +722,8 @@ impl SettingsError {
             | Self::InvalidRouteEffort { .. }
             | Self::InvalidProfileEnvName { .. }
             | Self::InvalidLagomAsset { .. }
-            | Self::UnknownLagomAsset { .. } => true,
+            | Self::UnknownLagomAsset { .. }
+            | Self::InvalidBoardSearch { .. } => true,
             Self::LagomAssetInUse { .. }
             | Self::PromptNotFound { .. }
             | Self::UnsupportedSchemaVersion { .. }

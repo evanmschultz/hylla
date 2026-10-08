@@ -45,6 +45,16 @@ describe("iOS Info.plist", () => {
     expect(typeof faceId).toBe("string");
     expect(faceId?.trim()).toMatch(/\S{3,}/);
   });
+
+  // WKWebView's own picture menu offers "Save to Photos", and iOS aborts the
+  // whole app on that save without this key: the crash a phone report showed
+  // after a long press on a card's picture.
+  it("the_ios_plist_declares_a_photo_library_add_usage_description", () => {
+    const entries = topLevelStrings(readFileSync(PLIST, "utf8"));
+    const add = entries.get("NSPhotoLibraryAddUsageDescription");
+    expect(typeof add).toBe("string");
+    expect(add?.trim()).toMatch(/\S{3,}/);
+  });
 });
 
 const SRC_TAURI = path.resolve(__dirname, "../../../mobile/src-tauri");

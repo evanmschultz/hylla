@@ -4,6 +4,7 @@ import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { entryHeadClashes } from "./entry-head";
+import { foldBarFaults } from "./fold-bars";
 import {
   fakeKeyboard,
   mountPhoneHandling,
@@ -372,6 +373,9 @@ test.describe("the composer on a phone (live devserver)", () => {
       marked.getByRole("group", { name: "Show comment by e2e-reviewer as" }),
     ).toBeVisible();
     await picture(page, info, "folds-open");
+    // Every bar on the card keeps its ring off its words, and nothing it
+    // sits in cuts the ring off, at a phone's width too.
+    expect(await page.evaluate(foldBarFaults)).toEqual([]);
 
     const fold = plain.getByRole("button", {
       name: "Hide comment by e2e-builder",
@@ -382,7 +386,9 @@ test.describe("the composer on a phone (live devserver)", () => {
     expect(
       (c?.x ?? 0) + (c?.width ?? 0) - ((f?.x ?? 0) + (f?.width ?? 0)),
     ).toBeLessThan(12);
-    await fold.click();
+    // On its arrow, as a finger presses it: the button is the whole line, so
+    // its middle can be Respond all, which keeps its own press.
+    await pressOn(page, fold.locator("xpath=..").locator("[data-fold-arrow]"));
     await expect(plain.getByText("Plain words only.")).toBeHidden();
     await expect(plain).toContainText("e2e-builder");
     await expect(

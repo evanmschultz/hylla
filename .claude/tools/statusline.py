@@ -27,21 +27,20 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # ONE source of truth for lane naming — see the note in land.py.
-from reap import REGISTRY_NAME, WORKTREES_LOCK  # noqa: E402
-from worktrees import BRANCH_PREFIX, BUILD_DIRS, PREFIX  # noqa: E402
-
-
-def main_checkout(checkout: Path) -> Path:
-    """The integration checkout the count is about. A lane's copy of this script counts for
-    `main/` beside its lanes dir, so every session in the layout reports the same thing."""
-    if checkout.parent.name == "lanes":
-        return checkout.parent.parent / "main"
-    return checkout
-
+from reap import REGISTRY_NAME, WORKTREES_LOCK, ReapError, scratch_root  # noqa: E402
+from worktrees import BRANCH_PREFIX, BUILD_DIRS, PREFIX, main_checkout  # noqa: E402
 
 REPO = main_checkout(Path(__file__).resolve().parents[2])
 LANES = REPO.parent / "lanes"
-BUILD_ROOT = Path("/Volumes/HyllaBuild")
+
+
+def build_root() -> Path | None:
+    """The declared build-scratch root, or None when this machine declares none: a lane's build
+    dir is then simply not one of the signals `_touched_within` reads."""
+    try:
+        return Path(scratch_root())
+    except ReapError:
+        return None
 PERSONAL_LINE = Path.home() / ".claude" / "statusline-command.sh"
 JUNK_SUFFIX = (".png", ".jpeg", ".jpg", ".gif", ".webp")
 # Ignored top-level entries of main/ that belong there: build output, and per-host state the
@@ -151,11 +150,10 @@ def _touched_within(lane: Path, seconds: float) -> bool:
     the builder's commands writes the lane's target dir, not its worktree.
     """
     newest = 0.0
-    candidates = [
-        lane,
-        lane / ".git",
-        BUILD_ROOT / f"hylla-gate-lane-{lane.name.removeprefix(PREFIX)}",
-    ]
+    candidates = [lane, lane / ".git"]
+    root = build_root()
+    if root is not None:
+        candidates.append(root / f"hylla-gate-lane-{lane.name.removeprefix(PREFIX)}")
     try:
         candidates.extend(c for c in lane.iterdir() if c.name != ".git")
     except OSError:

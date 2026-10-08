@@ -38,6 +38,7 @@ fn card(key: &str) -> NewCard {
         title: format!("card {key}"),
         column: "todo".to_owned(),
         body: "body".to_owned(),
+        to: Vec::new(),
     }
 }
 
@@ -91,6 +92,7 @@ async fn head_is_the_graph_at_one_write_and_a_later_write_does_not_reach_it() {
                 key: "q".into(),
                 author: who("orch"),
                 body: "which?".into(),
+                to: Vec::new(),
             },
             &[(WorkEdgeKind::On, a.id.clone())],
         )

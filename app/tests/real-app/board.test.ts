@@ -646,7 +646,15 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     );
     const active = await wd.run<string>(
       `const a = document.activeElement;
-       return a ? a.tagName + " " + (a.getAttribute("data-entry-id") ?? a.textContent?.slice(0, 40)) : "none";`,
+       const body = document.querySelector('[data-testid="kanban-card-body"]');
+       const b = body.getBoundingClientRect();
+       const r = a ? a.getBoundingClientRect() : null;
+       const head = document.querySelector('[data-testid="kanban-card-detail"]')?.getAttribute("data-card-head");
+       return (a ? a.tagName + " " + (a.getAttribute("data-entry-id") ?? a.textContent?.slice(0, 40)) : "none")
+         + " at " + (r ? Math.round(r.top) + ".." + Math.round(r.bottom) : "-")
+         + " in a body at " + Math.round(b.top) + ".." + Math.round(b.bottom)
+         + " scrolled " + Math.round(body.scrollTop) + " of " + Math.round(body.scrollHeight - body.clientHeight)
+         + ", header " + head;`,
     );
     expect(landed, active).toEqual({
       fresh: true,
@@ -899,7 +907,6 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     const box = await wd.until("the answer box", () =>
       wd.find('[data-testid="kanban-answer-form"] textarea'),
     );
-    await wd.type(box, "Half typed");
     const state = () =>
       wd.run<{
         head: string | null;
@@ -923,6 +930,8 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
            headerPx: header?.getBoundingClientRect().height ?? -1,
          };`,
       );
+    // Nothing typed yet: typing in a window this short folds the header by
+    // itself, for the writing's room, which is not what is tried here.
     const open = await state();
     expect(open).toMatchObject({
       head: "shown",
@@ -930,22 +939,46 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       titles: 1,
       bars: 0,
       sends: 1,
-      typing: true,
     });
     await shot("board-10-header-open");
 
-    await wd.click(
-      await wd.until("the up arrow", () =>
-        wd.find('[data-testid="kanban-card-head-toggle"]'),
-      ),
-    );
+    // Pressed where a person presses it, by AppKit's own mouse: on the
+    // arrow drawn at the bar's end. The bar's button is the whole bar, so its
+    // centre is wherever the bar's middle falls, which is Card actions.
+    const reports = path.join(path.dirname(DATA as string), "head-native");
+    mkdirSync(reports, { recursive: true });
+    let n = 0;
+    const pressArrow = async (what: string) => {
+      const at = await wd.until(what, () =>
+        wd.run<{ x: number; y: number; dpr: number; on: boolean } | null>(
+          `const bar = document.querySelector('[data-testid="kanban-card-detail"] [data-card-head-bar]');
+           const arrow = bar?.querySelector('[data-fold-arrow]');
+           if (!arrow) return null;
+           const r = arrow.getBoundingClientRect();
+           const x = r.left + r.width / 2;
+           const y = r.top + r.height / 2;
+           const hit = document.elementFromPoint(x, y);
+           return { x, y, dpr: window.devicePixelRatio, on: hit !== null && bar.contains(hit) && hit.closest('button:not([data-fold-press])') === null };`,
+        ),
+      );
+      // What is under the arrow is the bar's own, never a control on it.
+      expect(at.on).toBe(true);
+      for (const phase of ["down", "up"]) {
+        await wd.nativeInput(path.join(reports, `click-${n++}.json`), {
+          kind: "left_mouse",
+          phase,
+          x: at.x,
+          y: at.y,
+          device_pixel_ratio: at.dpr,
+        });
+      }
+    };
+
+    await pressArrow("the up arrow");
     const folded = await wd.until("the header folded", async () => {
       const s = await state();
       return s.head === "hidden" ? s : null;
     });
-    // Focus is not read after a press here: the in-app driver's click calls
-    // `focus()` on what it clicks, which a person's press never does. The
-    // browser tiers press with a real pointer and read it.
     expect(folded).toMatchObject({
       arrow: "Show header",
       titles: 1,
@@ -955,17 +988,31 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     expect(folded.headerPx).toBeGreaterThanOrEqual(44);
     await shot("board-11-header-folded");
 
-    await wd.click(
-      await wd.until("the down arrow", () =>
-        wd.find('[data-testid="kanban-card-head-toggle"]'),
-      ),
-    );
+    await pressArrow("the down arrow");
     const reopened = await wd.until("the header open again", async () => {
       const s = await state();
       return s.head === "shown" ? s : null;
     });
     expect(reopened).toMatchObject({ arrow: "Hide header", titles: 1 });
     await shot("board-12-header-reopened");
+
+    // Writing: still one Send, and a press on the bar moves no focus, so the
+    // box being written in keeps it.
+    await wd.type(box, "Half typed");
+    const writing = await wd.until("the writing settled", async () => {
+      const a = await state();
+      await new Promise((r) => setTimeout(r, 300));
+      const b = await state();
+      return a.head === b.head && b.typing ? b : null;
+    });
+    expect(writing).toMatchObject({ titles: 1, bars: 0, sends: 1 });
+    await pressArrow("the arrow while writing");
+    const pressed = await wd.until("the header flipped", async () => {
+      const s = await state();
+      return s.head !== writing.head ? s : null;
+    });
+    expect(pressed.typing).toBe(true);
+    await shot("board-12b-header-pressed-while-writing");
     await wd.click(
       await wd.until("Back", () => wd.find('[data-testid="kanban-card-back"]')),
     );
@@ -1067,10 +1114,11 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
   }, 120_000);
 
   /**
-   * DL-517: search, sort and filters sit under the heading, above what waits
-   * on the person. DL-434 item 2: one control moves and archives a card.
+   * DL-517: search, sort and filters sit under the heading, right above the
+   * columns; DL-531 item 1: nothing lists what waits on the person apart from
+   * its column. DL-434 item 2: one control moves and archives a card.
    */
-  it("keeps the finder above what waits on you, and moves and archives a card from its one actions control", async () => {
+  it("keeps the finder right above the columns with no waiting list, and moves and archives a card from its one actions control", async () => {
     await showBoard();
     const q = mint("actions", "Plain text.", "Move me?");
     await wd.until(
@@ -1078,15 +1126,24 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       () => wd.find(`[data-board-card-id="${q.cardId}"]`),
       30_000,
     );
-    const order = await wd.run<{ bar: number; waiting: number } | null>(
+    const order = await wd.run<{
+      bar: number;
+      strip: number;
+      waitingList: boolean;
+    } | null>(
       `const bar = document.querySelector('[data-testid="kanban-finder-bar"]');
-       const waiting = document.querySelector('[data-testid="kanban-waiting"]');
-       if (!bar || !waiting) return null;
-       return { bar: bar.getBoundingClientRect().bottom, waiting: waiting.getBoundingClientRect().top };`,
+       const strip = document.querySelector('[data-column-strip]');
+       if (!bar || !strip) return null;
+       return {
+         bar: bar.getBoundingClientRect().bottom,
+         strip: strip.getBoundingClientRect().top,
+         waitingList: document.querySelector('[data-testid="kanban-waiting"]') !== null,
+       };`,
     );
     expect(order).not.toBeNull();
-    expect(order?.bar ?? 0).toBeLessThanOrEqual((order?.waiting ?? 0) + 1);
-    await shot("board-17-finder-above-waiting");
+    expect(order?.waitingList).toBe(false);
+    expect(order?.bar ?? 0).toBeLessThanOrEqual((order?.strip ?? 0) + 1);
+    await shot("board-17-finder-above-columns");
 
     await wd.click(
       await wd.until("the card", () =>

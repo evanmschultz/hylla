@@ -1,0 +1,375 @@
+import { expect, type Locator, type Page, test } from "@playwright/test";
+import { collectBrowserErrors } from "./console-collectors";
+
+/**
+ * Search, sort and filters stay whole in a narrow board panel (Rule Zero;
+ * DL-531 item 8): no control runs past the panel's edge, no word is cut or
+ * hidden behind an ellipsis, the search box's own words fit it, and every
+ * control keeps a full touch target. Checked across panel widths, at the
+ * app's largest zoom, and with text made larger.
+ *
+ * Zoom is the webview's page zoom, which scales CSS px and nothing else, so a
+ * panel at zoom `z` is that panel's width over `z` in CSS px with `--app-zoom`
+ * at `z` (`useZoom.ts`). Text made larger is a larger root size, as the
+ * phone's Text Size sets it.
+ *
+ * Two surfaces: the live board on the devserver, and the same component
+ * mounted alone with every search mode offered, since the devserver ships
+ * board embeddings off and so never shows "Search by".
+ *
+ * The narrowest panel judged is 120 CSS px: the controls' icons and padding
+ * alone take about that, so below it a control cannot hold a single letter.
+ */
+
+const KANBAN_URL = "/kanban.html";
+
+/** Panel widths in CSS px, narrowest first. */
+const WIDTHS = [120, 160, 200, 240, 320, 480] as const;
+
+/** The app's own zoom range ends at 2 (`ZOOM_MAX`). */
+const ZOOMS = [1, 2] as const;
+
+/** Larger text, as a phone's Text Size makes it. */
+const TEXT_SCALE = 1.5;
+
+/**
+ * The finder's own words, each of which must wrap between words. What the
+ * reader or the host wrote (a column, an author, an error) may be one word
+ * longer than the narrowest panel, and breaks rather than hides.
+ */
+const APP_WORDS = [
+  "Search by:",
+  "Words",
+  "Meaning",
+  "Words and meaning",
+  "Sort:",
+  "Newest first",
+  "Oldest first",
+  "Recently updated",
+  "Title A–Z",
+  "Best match",
+  "Filters",
+  "Clear filters",
+  "Waiting on you",
+  "Has files",
+  "Not yet received",
+  "All columns",
+  "Anyone",
+  "Column:",
+  "Created by:",
+];
+
+interface Look {
+  zoom: number;
+  text: number;
+}
+
+/** Everything in `root` that is cut, hidden or past `[left, right]`. */
+async function cuts(root: Locator, left: number, right: number) {
+  return root.evaluate(
+    (el, [lo, hi, whole]) => {
+      const SLACK = 0.5;
+      const name = (n: Element): string => {
+        const id =
+          n.getAttribute("data-testid") ??
+          n.getAttribute("aria-label") ??
+          n.getAttribute("role") ??
+          n.tagName.toLowerCase();
+        const words = (n.textContent ?? "").trim().slice(0, 30);
+        return words === "" ? id : `${id} "${words}"`;
+      };
+      // Words kept for a screen reader alone are never drawn.
+      const shown = (n: Element): boolean =>
+        n.getClientRects().length > 0 &&
+        n.closest("[hidden]") === null &&
+        n.closest(".sr-only") === null;
+      const found: string[] = [];
+
+      for (const n of [el, ...el.querySelectorAll("*")]) {
+        // An icon's own parts are judged as the icon.
+        if (!shown(n) || n.parentElement?.closest("svg")) continue;
+        const r = n.getBoundingClientRect();
+        if (r.width === 0) continue;
+        if (r.left < lo - SLACK || r.right > hi + SLACK)
+          found.push(
+            `${name(n)} spans ${Math.round(r.left)}..${Math.round(r.right)}, panel ${lo}..${hi}`,
+          );
+      }
+
+      // Every run of words, against the panel and every box that clips it.
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let t = walk.nextNode(); t !== null; t = walk.nextNode()) {
+        const owner = t.parentElement;
+        if (
+          owner === null ||
+          !shown(owner) ||
+          (t.textContent ?? "").trim() === ""
+        )
+          continue;
+        const range = document.createRange();
+        range.selectNodeContents(t);
+        const clips: Element[] = [];
+        for (let a: Element | null = owner; a !== null; a = a.parentElement) {
+          if (getComputedStyle(a).overflowX !== "visible") clips.push(a);
+          if (a === el) break;
+        }
+        // The app's own words wrap between words, never inside one.
+        // A label ending in ":" leads what the reader chose, as a chip's
+        // "Column: Backlog" does; only the label is the app's.
+        const text = t.textContent ?? "";
+        const own = whole.find(
+          (w) =>
+            text.trim() === w ||
+            (w.endsWith(":") && text.trimStart().startsWith(`${w} `)),
+        );
+        if (own !== undefined)
+          for (const m of text.matchAll(/\S+/g)) {
+            if (m.index >= text.indexOf(own) + own.length) break;
+            const word = document.createRange();
+            word.setStart(t, m.index);
+            word.setEnd(t, m.index + m[0].length);
+            const parts = [...word.getClientRects()].filter((r) => r.width > 0);
+            const tops = new Set(parts.map((r) => Math.round(r.top)));
+            if (tops.size > 1) {
+              const wide = parts.reduce((sum, r) => sum + r.width, 0);
+              const room = owner.parentElement?.getBoundingClientRect().width;
+              found.push(
+                `"${m[0]}" (${Math.ceil(wide)}px) in "${text.trim()}" breaks across lines; its box is ${Math.floor(room ?? 0)}px`,
+              );
+            }
+          }
+        for (const r of range.getClientRects()) {
+          if (r.width === 0) continue;
+          const words = (t.textContent ?? "").trim();
+          if (r.left < lo - SLACK || r.right > hi + SLACK)
+            found.push(`"${words}" runs past the panel`);
+          for (const c of clips) {
+            const b = c.getBoundingClientRect();
+            if (r.left < b.left - SLACK || r.right > b.right + SLACK)
+              found.push(`"${words}" is cut by ${name(c)}`);
+          }
+        }
+      }
+
+      // A box's own words while it is empty. What is typed scrolls with the
+      // caret, as in every text box; the placeholder has no caret to follow.
+      const ink = document.createElement("canvas").getContext("2d");
+      if (ink === null) throw new Error("no 2d canvas to measure words with");
+      for (const box of el.querySelectorAll("input")) {
+        if (!shown(box) || box.value !== "") continue;
+        const words = box.placeholder;
+        if (words === "") continue;
+        const s = getComputedStyle(box);
+        ink.font = s.font;
+        const room =
+          box.clientWidth -
+          Number.parseFloat(s.paddingLeft) -
+          Number.parseFloat(s.paddingRight);
+        const need = ink.measureText(words).width;
+        if (need > room + SLACK)
+          found.push(
+            `${name(box)} shows "${words}" in ${Math.round(room)}px; it needs ${Math.ceil(need)}px`,
+          );
+      }
+
+      // Wrapping never costs a control its touch target.
+      const probe = document.createElement("div");
+      probe.style.height = "var(--touch-target)";
+      el.append(probe);
+      const targetPx = probe.getBoundingClientRect().height;
+      probe.remove();
+      for (const c of el.querySelectorAll('button, input, [role="combobox"]')) {
+        if (!shown(c)) continue;
+        const h = c.getBoundingClientRect().height;
+        if (h < targetPx - SLACK)
+          found.push(`${name(c)} is ${h}px tall, under ${targetPx}px`);
+      }
+      if (!(targetPx > 0)) found.push(`touch target unreadable: ${targetPx}`);
+      return found;
+    },
+    [left, right, APP_WORDS] as const,
+  );
+}
+
+async function setLook(page: Page, look: Look): Promise<void> {
+  await page.evaluate(({ zoom, text }) => {
+    const root = document.documentElement;
+    root.style.setProperty("--app-zoom", String(zoom));
+    root.style.fontSize = text === 1 ? "" : `${text * 100}%`;
+  }, look);
+}
+
+/**
+ * Every look judged: each width at each zoom, then larger text. Larger text
+ * makes a panel as narrow as its width over the scale, so that is judged only
+ * where it stays at or over the narrowest width.
+ */
+function looks(): { width: number; look: Look }[] {
+  const out: { width: number; look: Look }[] = [];
+  for (const zoom of ZOOMS)
+    for (const width of WIDTHS) out.push({ width, look: { zoom, text: 1 } });
+  for (const width of WIDTHS)
+    if (width / TEXT_SCALE >= WIDTHS[0])
+      out.push({ width, look: { zoom: 1, text: TEXT_SCALE } });
+  return out;
+}
+
+const said = (width: number, look: Look): string =>
+  `${width}px panel, zoom ${look.zoom}, text ${look.text * 100}%`;
+
+/** Mounts the finder alone; returns its panel. */
+async function mountFinder(page: Page, state: object): Promise<Locator> {
+  await page.goto(KANBAN_URL, { waitUntil: "load" });
+  await page.addScriptTag({
+    type: "module",
+    content: `import { mountBoardFinder } from "/tests/e2e/mount/boardFinder.tsx"; mountBoardFinder(${JSON.stringify(state)});`,
+  });
+  const panel = page.getByTestId("finder-panel");
+  await expect(panel.getByTestId("kanban-search-mode")).toBeVisible({
+    timeout: 30_000,
+  });
+  await page.evaluate(() => document.fonts.ready);
+  return panel;
+}
+
+/** The panel's content box: its edges less the board's side gutter. */
+async function contentEdges(panel: Locator): Promise<[number, number]> {
+  return panel.evaluate((p) => {
+    const r = p.getBoundingClientRect();
+    const s = getComputedStyle(p);
+    return [
+      r.left + Number.parseFloat(s.paddingLeft),
+      r.right - Number.parseFloat(s.paddingRight),
+    ] as [number, number];
+  });
+}
+
+const NO_FILTER = {
+  text: "",
+  column: null,
+  author: null,
+  waiting: false,
+  files: false,
+  unreceived: false,
+};
+
+test.describe("the board's search, sort and filters in a narrow panel", () => {
+  test("nothing is cut with every search mode offered, empty and with everything on", async ({
+    page,
+  }, testInfo) => {
+    const project = testInfo.project.name;
+    const errors = collectBrowserErrors(page);
+    const states = [
+      {
+        key: "empty",
+        filter: NO_FILTER,
+        sort: "newest",
+        mode: "keyword",
+        error: null,
+        open: false,
+      },
+      {
+        key: "everything-on",
+        filter: {
+          text: "pelican release checklist",
+          column: "waiting-on-review",
+          author: "orchestrator",
+          waiting: true,
+          files: true,
+          unreceived: true,
+        },
+        sort: "best",
+        mode: "mixed",
+        // The longest a refusal says: its plain words, and the desktop's own
+        // with one long name in them, opened.
+        error: {
+          said: "That meaning model can't be used. Check it under Settings › Models.",
+          detail:
+            "The board embedding model can't be used: models.embed_board_nomic_large does not resolve to an embedding route",
+        },
+        notice:
+          "Search by meaning is off now, so the board searches by words. Turn it on in Settings › General › Board.",
+        open: true,
+      },
+    ];
+    const found: string[] = [];
+    for (const state of states) {
+      const panel = await mountFinder(page, { ...state, width: WIDTHS[0] });
+      const finder = panel.getByTestId("kanban-finder");
+      if (state.open) {
+        await panel.getByTestId("kanban-filters-toggle").click();
+        await expect(panel.getByTestId("kanban-filter-column")).toBeVisible();
+      }
+      // Opened as a person opening it would leave it. The panel is fixed to
+      // the top of the page, so in a short viewport its foot cannot be
+      // scrolled to and clicked; what is measured is its layout.
+      if (state.error?.detail) {
+        const more = panel.getByRole("button", {
+          name: "Show what Hylla said",
+        });
+        await more.evaluate((b) => (b as HTMLButtonElement).click());
+        await expect(
+          panel.getByRole("button", { name: "Hide what Hylla said" }),
+        ).toHaveAttribute("aria-expanded", "true");
+        await expect(panel.getByText(state.error.detail)).toBeVisible();
+      }
+      for (const { width, look } of looks()) {
+        await setLook(page, look);
+        await panel.evaluate((p, w) => {
+          p.style.width = `${w}px`;
+        }, width);
+        const [left, right] = await contentEdges(panel);
+        for (const cut of await cuts(finder, left, right))
+          found.push(`${state.key}, ${said(width, look)}: ${cut}`);
+        if (look.zoom === 1 && look.text === 1 && [120, 240].includes(width))
+          await panel.screenshot({
+            path: testInfo.outputPath(
+              `finder-narrow-${state.key}-${width}-${project}.png`,
+            ),
+          });
+      }
+    }
+    expect(found, "cut, hidden or past the panel").toEqual([]);
+    expect(errors, "browser errors").toEqual([]);
+  });
+
+  test("the live board's finder is whole at every narrow width", async ({
+    page,
+  }, testInfo) => {
+    const project = testInfo.project.name;
+    const errors = collectBrowserErrors(page);
+    const height = page.viewportSize()?.height ?? 800;
+    await page.setViewportSize({ width: WIDTHS[0], height });
+    await page.goto(KANBAN_URL);
+    const finder = page.getByTestId("kanban-finder");
+    await expect(finder).toBeVisible({ timeout: 30_000 });
+    await page.evaluate(() => document.fonts.ready);
+    const found: string[] = [];
+    for (const { width, look } of looks()) {
+      await page.setViewportSize({ width, height });
+      await setLook(page, look);
+      // The board's side gutter is the bar's own padding.
+      const [left, right] = await page
+        .getByTestId("kanban-finder-bar")
+        .evaluate((bar) => {
+          const s = getComputedStyle(bar);
+          const r = bar.getBoundingClientRect();
+          return [
+            Math.max(0, r.left) + Number.parseFloat(s.paddingLeft),
+            Math.min(window.innerWidth, r.right) -
+              Number.parseFloat(s.paddingRight),
+          ] as [number, number];
+        });
+      for (const cut of await cuts(finder, left, right))
+        found.push(`${said(width, look)}: ${cut}`);
+      if (look.zoom === 1 && look.text === 1 && width === 120)
+        await page.screenshot({
+          path: testInfo.outputPath(
+            `finder-narrow-live-${width}-${project}.png`,
+          ),
+        });
+    }
+    expect(found, "cut, hidden or past the panel").toEqual([]);
+    expect(errors, "browser errors").toEqual([]);
+  });
+});

@@ -1,5 +1,6 @@
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
+import { foldBarFaults } from "./fold-bars";
 import { pressOn } from "./press-on";
 import { workWrite } from "./work-writes";
 
@@ -93,7 +94,7 @@ test.describe("a fold bar on the desktop (live devserver)", () => {
     await expect(press).toHaveAttribute("aria-expanded", "true");
   });
 
-  test("the hover tint reaches past the bar's words, and moves nothing", async ({
+  test("the ring and the tint start left of the bar's words, which stay in line with the text under it", async ({
     page,
   }, info) => {
     desktopOnly(info);
@@ -106,19 +107,35 @@ test.describe("a fold bar on the desktop (live devserver)", () => {
       word: await word.boundingBox(),
     });
     const still = await at();
+    // The words in line with the card's other text: the "Comments" heading
+    // starts at the column's edge.
+    const column = await detail
+      .getByRole("heading", { name: /^Comments/ })
+      .boundingBox();
+    expect(still.word?.x).toBeCloseTo(column?.x ?? Number.NaN, 0);
+    // The bar starts 8px left of them, so its ring, 2px wide and 2px in,
+    // leaves room before the first letter.
+    expect((still.word?.x ?? 0) - (still.bar?.x ?? 0)).toBeCloseTo(8, 0);
     await bar.hover();
     await transitionsDone(page);
-    const tint = await bar.evaluate((el) => {
-      const cs = getComputedStyle(el);
-      return { background: cs.backgroundColor, shadow: cs.boxShadow };
-    });
-    // Tinted, and the tint carried 8 px past each side as a shadow.
-    expect(tint.background).not.toBe("rgba(0, 0, 0, 0)");
-    expect(tint.shadow).toMatch(/ -8px 0px 0px 0px/);
-    expect(tint.shadow).toMatch(/ 8px 0px 0px 0px/);
-    // Drawn, not laid out: the words and the bar are where they were.
+    const tint = await bar.evaluate(
+      (el) => getComputedStyle(el).backgroundColor,
+    );
+    expect(tint).not.toBe("rgba(0, 0, 0, 0)");
+    // Hovering moves nothing.
     expect(await at()).toEqual(still);
     await picture(page, info, "details-hover-tint");
+    // And by the keyboard: the ring is drawn clear of the word.
+    await page.mouse.move(0, 0);
+    await detail.getByTestId("kanban-card-back").focus();
+    for (let i = 0; i < 12; i++) {
+      await page.keyboard.press("Tab");
+      if (await press.evaluate((el) => el === document.activeElement)) break;
+    }
+    await expect(press).toBeFocused();
+    await expect(press).not.toHaveCSS("outline-style", "none");
+    expect(await page.evaluate(foldBarFaults)).toEqual([]);
+    await picture(page, info, "details-ring");
   });
 
   test("the header is a fold bar: the room beside Back folds it, Space opens it", async ({

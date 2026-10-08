@@ -195,6 +195,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_kanban_board(),
         settings_cmds::hylla_kanban_board_mark(),
         settings_cmds::hylla_kanban_card("cardId"),
+        settings_cmds::hylla_board_search("request"),
         settings_cmds::hylla_card_delete("request"),
         settings_cmds::hylla_card_move("request"),
         settings_cmds::hylla_card_archive("request"),
@@ -398,7 +399,8 @@ mod tests {
         let mut table = Table::default();
         super::register(&mut table, &mock_app_handle());
         let arm = table.arms.get("hylla_harness_list").expect("an arm");
-        let (out, _queued) = super::super::Outbound::new(1, crate::modules::pty::PhoneKey([0; 32]));
+        let (out, _queued) =
+            super::super::Outbound::new(1, crate::modules::pty::PhoneKey([0; 32]), None);
         let got = arm(super::super::Args::Json(serde_json::Map::new()), out).await;
         assert!(
             matches!(&got, Err(m) if m.contains("graph backend is not running")),
@@ -683,7 +685,8 @@ mod tests {
         let answer = json!({
             "card_id": "hylla.work@main/card/no-such-card",
             "question_id": "hylla.work@main/question/q",
-            "text": "yes"
+            "text": "yes",
+            "to": ["orchestrator"]
         });
         let r = p
             .call("hylla_card_answer", json!({"request": answer}))
@@ -1153,6 +1156,34 @@ mod tests {
             "a card not on the board reads empty: {r:?}"
         );
         pairs.push(("hylla_kanban_card", r, d));
+        // The phone's board search is the desktop's: one command, one answer,
+        // and the same refusal naming the setting while embeddings are off.
+        let words = json!({"query": "name", "states": ["active"]});
+        let r = p
+            .call("hylla_board_search", json!({"request": words}))
+            .await;
+        let d = seen_typed(settings_cmds::hylla_board_search(st(), from(&words)).await);
+        assert!(
+            matches!(&r, Ok(v) if v["modes"] == json!(["keyword"])),
+            "{r:?}"
+        );
+        pairs.push(("hylla_board_search", r, d));
+        let meaning = json!({"query": "name", "mode": "vector"});
+        let r = p
+            .call("hylla_board_search", json!({"request": meaning}))
+            .await;
+        let d = seen_typed(settings_cmds::hylla_board_search(st(), from(&meaning)).await);
+        // The refusal crosses the link as its JSON text, kind and words both.
+        let refused: Value = serde_json::from_str(r.as_ref().expect_err("refused"))
+            .expect("the refusal is its JSON text");
+        assert_eq!(refused["refusal"], "embeddings_off", "{refused}");
+        assert!(
+            refused["error"]
+                .as_str()
+                .is_some_and(|m| m.contains("board.search")),
+            "vector is refused naming the setting: {refused}"
+        );
+        pairs.push(("hylla_board_search(vector)", r, d));
         let gone = json!({
             "card_id": "hylla.work@main/card/no-such-card",
             "card_version": "",
@@ -1242,7 +1273,8 @@ mod tests {
         let d = seen_typed(attachments::hylla_card_attach(st(), open(), from(&attach)).await);
         assert!(r.is_err(), "an unknown card is refused: {r:?}");
         pairs.push(("hylla_card_attach", r, d));
-        let create = json!({"key": "k-parity", "title": " ", "column": "todo"});
+        let create =
+            json!({"key": "k-parity", "title": " ", "column": "todo", "to": ["orchestrator"]});
         let r = p
             .call("hylla_card_create", json!({"request": create}))
             .await;
@@ -1252,7 +1284,9 @@ mod tests {
             "a blank title is refused: {r:?}"
         );
         pairs.push(("hylla_card_create", r, d));
-        let comment = json!({"card_id": never, "key": "c-parity", "text": "hello"});
+        let comment = json!({
+            "card_id": never, "key": "c-parity", "text": "hello", "to": ["orchestrator"],
+        });
         let r = p
             .call("hylla_card_comment", json!({"request": comment}))
             .await;
@@ -1449,6 +1483,7 @@ mod tests {
                     title: "Shots".into(),
                     column: "todo".into(),
                     body: "b".into(),
+                    to: Vec::new(),
                 },
                 &hylla_fe_api::DeclaredColumns::new(["todo"]).expect("columns"),
             )
@@ -1724,7 +1759,7 @@ mod tests {
             next_id: 0,
         };
 
-        let request = |text: &str| json!({"card_id": card, "question_id": question, "text": text});
+        let request = |text: &str| json!({"card_id": card, "question_id": question, "text": text, "to": ["orchestrator"]});
         let r = p
             .call(
                 "hylla_card_answer",
@@ -1762,6 +1797,114 @@ mod tests {
             "{r:?}"
         );
         assert_eq!(r, d, "the phone and the desktop refuse alike");
+    }
+
+    /// A phone installed before `to` existed sends an answer, a comment and a
+    /// card naming no one. Each is written, addressed as the desktop's own
+    /// composer addresses it untouched, and the desktop's own command gives
+    /// the same answer. An explicit empty pick is still refused alike on both.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_older_phone_that_names_no_one_can_still_write() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        state
+            .settings()
+            .vocab_column_declare("todo", 1000)
+            .await
+            .expect("column");
+        state
+            .settings()
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: vec!["orchestrator".to_owned(), "planner".to_owned()],
+            })
+            .await
+            .expect("recipients");
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+        let open = || handle.state::<WorkspaceRegistry>();
+        let work = hylla::test_runner_work(root.path()).await;
+        let (card, question) = hylla::seed_board_question(&work, "old-phone").await;
+        let (desk_card, desk_question) = hylla::seed_board_question(&work, "old-desk").await;
+
+        let server = testing::serve(
+            &declaration("hylla_card_answer,hylla_card_comment,hylla_card_create"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let work = &work;
+        let to_of = move |id: &Value| {
+            let id = hylla_fe_api::parse_node_id(id.as_str().expect("an id")).expect("id parses");
+            async move { work.node(&id).await.expect("written").to }
+        };
+        let defaults = ["orchestrator", "planner"];
+
+        // An explicit empty pick is refused alike, before anything is written.
+        let empty = json!({"card_id": card, "question_id": question, "text": "x", "to": []});
+        let r = p.call("hylla_card_answer", json!({"request": empty})).await;
+        let d = seen(hylla::hylla_card_answer(st(), open(), from(&empty)).await);
+        assert!(
+            matches!(&r, Err(m) if m.contains("Pick who gets this.")),
+            "{r:?}"
+        );
+        assert_eq!(r, d, "the phone and the desktop refuse alike");
+        let empty = json!({"key": "k-empty", "title": "T", "column": "todo", "to": []});
+        let r = p.call("hylla_card_create", json!({"request": empty})).await;
+        let d = seen_typed(attachments::hylla_card_create(st(), open(), from(&empty)).await);
+        assert!(
+            matches!(&r, Err(m) if m.contains("Pick who gets this.")),
+            "{r:?}"
+        );
+        assert_eq!(r, d, "the phone and the desktop refuse alike");
+
+        let answer = |card: &str, question: &str| json!({"card_id": card, "question_id": question, "text": "from an old phone"});
+        let r = p
+            .call(
+                "hylla_card_answer",
+                json!({"request": answer(&card, &question)}),
+            )
+            .await
+            .expect("the phone's answer naming no one is taken");
+        assert_eq!(to_of(&r["answer_id"]).await, defaults);
+        let d = hylla::hylla_card_answer(st(), open(), from(&answer(&desk_card, &desk_question)))
+            .await
+            .expect("the desktop takes it too");
+        assert_eq!(
+            to_of(&Value::String(d.answer_id)).await,
+            defaults,
+            "the phone and the desktop address it alike"
+        );
+
+        let create =
+            |key: &str| json!({"key": key, "title": "From an old phone", "column": "todo"});
+        let r = p
+            .call("hylla_card_create", json!({"request": create("k-phone")}))
+            .await
+            .expect("the phone's card naming no one is written");
+        assert_eq!(to_of(&r["card_id"]).await, defaults);
+        let d = attachments::hylla_card_create(st(), open(), from(&create("k-desk")))
+            .await
+            .expect("the desktop writes it too");
+        assert_eq!(to_of(&Value::String(d.card_id)).await, defaults);
+
+        let comment = |key: &str| json!({"card_id": card, "key": key, "text": "still here"});
+        let r = p
+            .call("hylla_card_comment", json!({"request": comment("c-phone")}))
+            .await
+            .expect("the phone's comment naming no one is written");
+        assert_eq!(to_of(&r["node_id"]).await, defaults);
+        let d = attachments::hylla_card_comment(st(), open(), from(&comment("c-desk")))
+            .await
+            .expect("the desktop writes it too");
+        assert_eq!(to_of(&Value::String(d.node_id)).await, defaults);
     }
 
     /// Bytes no file in these tests holds by chance.
@@ -1958,7 +2101,8 @@ mod tests {
             .call(
                 "hylla_card_answer",
                 json!({"request": {"card_id": card, "question_id": question,
-                                   "text": "with a file", "attachments": [secret]}}),
+                                   "text": "with a file", "attachments": [secret],
+                                   "to": ["orchestrator"]}}),
             )
             .await;
         let read = read_back(&mut p, &attachment_ids(&on_card().await, "secret.txt")).await;
@@ -1979,7 +2123,8 @@ mod tests {
         let plain = p
             .call(
                 "hylla_card_answer",
-                json!({"request": {"card_id": card, "question_id": question, "text": "no files"}}),
+                json!({"request": {"card_id": card, "question_id": question, "text": "no files",
+                                   "to": ["orchestrator"]}}),
             )
             .await;
         assert!(

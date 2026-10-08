@@ -10,37 +10,20 @@ import {
 import { createRef, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// The header pulls in the terminal module, which registers a Tauri event
-// listener at IMPORT time, so the shell must exist before any import runs.
-vi.hoisted(() => {
-  (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ = {
-    transformCallback: (cb: unknown) => cb,
-    invoke: async () => null,
-    metadata: {
-      currentWindow: { label: "main" },
-      currentWebview: { windowLabel: "main", label: "main" },
-    },
-  };
-  (globalThis as Record<string, unknown>).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
-    unregisterListener: () => {},
-  };
+// Every surface here is the app's own. Only the desktop answers, through
+// Tauri's own IPC mock, with nothing: the header pulls in the terminal module,
+// which listens for a desktop event at IMPORT time, so the mock is installed
+// before any import runs. jsdom has no ResizeObserver; the webview does.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  mocks.mockIPC(() => null, { shouldMockEvents: true });
   (globalThis as Record<string, unknown>).ResizeObserver = class {
     observe() {}
     unobserve() {}
     disconnect() {}
   };
 });
-
-// The page itself is a WebGL canvas; the container around it is what's real.
-vi.mock("@/features/graph/GraphPage", () => ({
-  default: () => (
-    <div data-testid="graph-page">
-      <div>
-        <canvas data-testid="graph-canvas" />
-      </div>
-    </div>
-  ),
-}));
 
 const { installPageMenuGuard } = await import("@/lib/pageMenuGuard");
 const { Header } = await import("@/modules/header/Header");
@@ -201,13 +184,17 @@ describe("page menu guard: suppressed deep in every surface", () => {
     expect(nativeMenuOpens(deep as Element)).toBe(false);
   });
 
-  it("graph container: the canvas inside the feature surface", async () => {
+  // The graph page itself, as it first draws: jsdom has no WebGL for its
+  // canvas, which the e2e tier opens in a real browser.
+  it("graph view: what the page draws inside the feature surface", async () => {
     await act(async () => {
       render(<FeatureSurface kind="graph" />);
     });
-    const canvas = await screen.findByTestId("graph-canvas");
-    expect(canvas.closest('[data-feature-surface="graph"]')).not.toBeNull();
-    expect(nativeMenuOpens(canvas)).toBe(false);
+    const drawn = await screen.findByRole("status", { name: "Loading graph" });
+    expect(drawn.closest('[data-feature-surface="graph"]')).not.toBeNull();
+    expect(nativeMenuOpens(drawn)).toBe(false);
+    const deepest = drawn.querySelector("svg") ?? drawn;
+    expect(nativeMenuOpens(deepest)).toBe(false);
   });
 
   it("body outside the React root", () => {

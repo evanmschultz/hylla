@@ -671,6 +671,8 @@ function SkippedProtected({
         what={said}
         bodyId={listId}
         data-testid="explorer-search-skipped-protected"
+        // A whole row of the list, its words set in by the list's own edge.
+        bleed={false}
         className={cn(SAYS, "py-0 pr-1", touch && TOUCH_EDGE)}
       >
         <span className="min-w-0 flex-1">{said}</span>

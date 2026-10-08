@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -15,29 +16,11 @@ function shippedViewport(): string {
   return tag[1];
 }
 
-const phone = vi.hoisted(() => ({ invoked: [] as string[] }));
-const toasts = vi.hoisted(() => ({ errors: [] as unknown[] }));
-
-vi.mock("@/lib/hylla/transport", () => ({ isTauriRuntime: () => true }));
-vi.mock("@/modules/settings/settingsSheet", () => ({
-  isPhoneBuild: () => true,
-}));
-vi.mock("sonner", () => ({
-  toast: { error: (m: unknown) => toasts.errors.push(m) },
-}));
-vi.mock("@/lib/appStore", () => ({
-  appStore: () => ({
-    async set() {},
-    async save() {},
-    async entries() {
-      return [];
-    },
-  }),
-}));
-vi.mock("@tauri-apps/api/event", () => ({
-  emit: async () => {},
-  listen: async () => () => {},
-}));
+// The phone build, its zoom, the settings store and Tauri's own webview API
+// run for real. Only the phone's native side answers, through Tauri's own IPC
+// mock, and it has no webview zoom command at all (Tauri registers those on
+// desktop only): any zoom sent there fails.
+const phone = { invoked: [] as string[] };
 
 function viewport(): HTMLMetaElement | null {
   return document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
@@ -45,27 +28,25 @@ function viewport(): HTMLMetaElement | null {
 
 beforeEach(() => {
   phone.invoked = [];
-  toasts.errors = [];
+  vi.stubEnv("MODE", "mobile");
   document.head.innerHTML = `<meta name="viewport" content="${shippedViewport()}">`;
   document.documentElement.style.removeProperty("--app-zoom");
   vi.spyOn(console, "error").mockImplementation(() => {});
-  (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ =
-    {
-      metadata: {
-        currentWindow: { label: "main" },
-        currentWebview: { label: "main" },
-      },
-      async invoke(cmd: string) {
-        phone.invoked.push(cmd);
-        // The phone's Tauri has no webview zoom command at all (Tauri
-        // registers those on desktop only); any zoom sent there fails.
-        if (cmd.includes("zoom")) throw `command ${cmd} not found`;
-        return undefined;
-      },
-    };
+  mockWindows("main");
+  mockIPC(
+    (cmd) => {
+      phone.invoked.push(cmd);
+      if (cmd.includes("zoom")) throw `command ${cmd} not found`;
+      return null;
+    },
+    { shouldMockEvents: true },
+  );
 });
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  await new Promise((r) => setTimeout(r, 0));
+  clearMocks();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   document.head.innerHTML = "";
 });
@@ -117,6 +98,8 @@ describe("zoom on the phone", () => {
   });
 
   it("opens at 100% without an error toast", async () => {
+    const { toast } = await import("sonner");
+    const shown = vi.spyOn(toast, "error");
     const { usePreferencesStore } = await import(
       "@/modules/settings/preferences"
     );
@@ -125,6 +108,7 @@ describe("zoom on the phone", () => {
     renderHook(() => useApplyZoom());
     await waitFor(() => expect(viewport()?.content).toBe(phoneViewport(1)));
     await new Promise((r) => setTimeout(r, 20));
-    expect(toasts.errors).toEqual([]);
+    expect(shown).not.toHaveBeenCalled();
+    expect(phone.invoked.filter((c) => c.includes("zoom"))).toEqual([]);
   });
 });

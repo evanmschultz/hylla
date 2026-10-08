@@ -56,7 +56,7 @@ class FakeSim:
 
     def __init__(self, names):
         self.devices = {"com.apple.CoreSimulator.SimRuntime.iOS-26-4": [
-            {"name": n, "udid": f"U-{n}", "state": "Booted" if n.startswith("iPhone") else "Shutdown",
+            {"name": n, "udid": f"U-{n}", "state": "Booted" if n.startswith("Dev Phone") else "Shutdown",
              "isAvailable": True} for n in names]}
         self.calls = []
 
@@ -104,7 +104,7 @@ def release_stops_exactly_its_own():
     pid = sleeper("probe", root)
     other = sleeper("probe2", root)
     sim = FakeSim([f"cas-sim-probe-{DEAD}", f"cas-sim-probe-{LIVE}", f"cas-sim-probe2-{DEAD}",
-                   "iPhone 17 Pro", "iPhone 17e"])
+                   "Dev Phone", "Dev Phone Small"])
     rep = lt.release("probe", root, sim_runner=sim, lsof=lsof_now)
     time.sleep(0.2)
     if alive(pid):
@@ -481,7 +481,7 @@ def sweep_releases_only_dead_lanes():
         fh.write("verify run\n")
     lt.SIM_RUNNER = FakeSim([f"cas-sim-dead-{DEAD}", f"cas-sim-dead-{LIVE}", f"cas-sim-alive-{DEAD}",
                              f"cas-sim-ghost-{LIVE}", f"cas-sim-ghost-{DEAD}",
-                             f"cas-sim-flat-{LIVE}", f"cas-sim-flat-{DEAD}", "iPhone 17 Pro"])
+                             f"cas-sim-flat-{LIVE}", f"cas-sim-flat-{DEAD}", "Dev Phone"])
     try:
         env = dict(os.environ, **{reap.IDLE_VAR: "0"})
         rep = reap.sweep(root=root, repo=repo, env=env, now=4e9, lsof=lsof_now,
@@ -766,8 +766,105 @@ def sweep_reports_orphans():
         lt.LIBRARY = saved_lib
 
 
+def stop_role_stops_only_that_role():
+    root = new_root("role")
+    app = sleeper("role", root)
+    parker = sleeper("role", root, role="parker")
+    other = sleeper("role2", root, role="parker")
+    rep = lt.stop_role("role", "parker", root)
+    time.sleep(0.2)
+    if alive(parker) or rep["failed"]:
+        fail(f"stop_role left the lane's watcher running: {rep}")
+    if not alive(app):
+        fail("stop_role stopped the lane's APP, not only its watcher")
+    if not alive(other):
+        fail("stop_role stopped a watcher recorded for a DIFFERENT lane")
+    if lt.stop_role("never-minted", "parker", root) != {"killed": [], "gone": [], "kept": [],
+                                                         "failed": []}:
+        fail("stop_role on a lane with no test dir did something")
+
+
+def lane_apps_alive_follows_the_records():
+    """The lane watcher serves while any recorded app runs as recorded: an app recorded later
+    keeps it alive, a reused pid does not, and a released lane is nothing running."""
+    import focus
+    root = new_root("serve")
+    alive_now = focus.lane_apps_alive("serve", root)
+    if alive_now():
+        fail("a lane with no test dir reads as running")
+    first = sleeper("serve", root)
+    sleeper("serve", root, role="parker")
+    if not alive_now():
+        fail("a lane whose recorded app runs reads as not running")
+    os.kill(first, 9)
+    os.waitpid(first, 0)
+    if alive_now():
+        fail("a lane whose only app exited reads as running (its watcher would never end)")
+    second = sleeper("serve", root)
+    if not alive_now():
+        fail("an app the lane launched later is not served by the running watcher")
+    path = lt.testdir("serve", root)
+    recs = lt.records(path)
+    for r in recs:
+        if r["pid"] == second:
+            r["start"] = "Thu Jan  1 00:00:00 1970"
+    with open(os.path.join(path, lt.PIDS), "w") as fh:
+        json.dump(recs, fh)
+    if alive_now():
+        fail("a recorded pid that now names another process kept the watcher alive")
+    lt.release("serve", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    if alive_now():
+        fail("a released lane reads as running")
+
+
+def one_watcher_per_lane():
+    """spawn_parker stops the lane's previous watcher before it starts the next, and refuses a
+    second while the first cannot be stopped. The watcher is a stand-in `sleep`: the real one
+    would move the developer's real test windows."""
+    import focus
+    root = new_root("parker")
+    # A declared hook that is never called: the stand-in spawn starts a `sleep`, not the watcher.
+    declared = {focus.PARK_HOOK_VAR: "/usr/bin/true"}
+
+    def spawn(job, argv, role, r):
+        if argv[-4:] != ["--job", job, "--root", r]:
+            fail(f"spawn_parker started a watcher for something other than the lane: {argv}")
+        return sleeper(job, r, role=role)
+    first = focus.spawn_parker("parker", root, spawn=spawn, environ=declared)
+    second = focus.spawn_parker("parker", root, spawn=spawn, environ=declared)
+    time.sleep(0.2)
+    if alive(first) or not alive(second):
+        fail(f"two launches left {[p for p in (first, second) if alive(p)]} watchers, not one")
+    started = []
+    try:
+        focus.spawn_parker("parker", root, spawn=lambda *a: started.append(a),
+                           stop=lambda j, role, r: {"failed": [("pid 9", "not permitted")]},
+                           environ=declared)
+        fail("spawn_parker started a second watcher while the first could not be stopped")
+    except focus.FocusError:
+        pass
+    if started:
+        fail("spawn_parker spawned before it knew the previous watcher was stopped")
+    got = focus.spawn_parker("parker", root, spawn=lambda *a: started.append(a), environ={})
+    if got is not None or started:
+        fail(f"spawn_parker started a watcher with no hook declared: {got} {started}")
+    try:
+        focus.spawn_parker("parker", root, spawn=lambda *a: started.append(a),
+                           environ={focus.PARK_HOOK_VAR: "park-test-window"})
+        fail("spawn_parker took a hook declared by relative path as 'none declared'")
+    except focus.FocusError:
+        pass
+    if started:
+        fail("spawn_parker spawned for a hook that cannot run")
+    rep = lt.release("parker", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    if alive(second):
+        fail(f"release left the lane's watcher running: {rep}")
+
+
 def main():
-    for case in (release_stops_exactly_its_own, reused_pid_survives, refuses_unminted,
+    for case in (stop_role_stops_only_that_role, lane_apps_alive_follows_the_records,
+                 one_watcher_per_lane,
+                 release_stops_exactly_its_own, reused_pid_survives, refuses_unminted,
                  held_dir_kept, library_state_cleared, keeper_needs_ttl,
                  sweep_releases_only_dead_lanes, job_names_map_one_to_one, identifiers_are_exact,
                  unusable_pids_refused, truly_reused_pid_survives, library_symlinks_kept,

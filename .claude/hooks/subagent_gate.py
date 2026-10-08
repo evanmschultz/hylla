@@ -11,7 +11,8 @@ What is denied, and nothing more:
   bare stash; worktree add/remove. A dashed program (`git-push`) is read as `git push`.
 - gh: pr merge/create; release and repo, except view/list (and release download); alias, except
   list; api with a method other than GET, or with a body (-f/-F/--field/--raw-field/--input) and no
-  explicit GET.
+  explicit GET. An api word that could expand into an option counts as a write; an endpoint with a
+  query string (`?`, `&`) does not.
 - What hides the verb: a git or gh verb word that is not plain text (`$`, a substitution,
   backticks, a glob); git or gh given arguments by xargs; a shell fed its commands on stdin, by a
   here-string or here-document, or from a process substitution; a shell `-c` or eval payload whose
@@ -64,6 +65,8 @@ STASH_VALUED = frozenset({"-m", "--message", "--pathspec-from-file"})
 CONFIG_KEYS_DENIED = ("alias.", "include.", "includeif.")
 GIT_CONFIG_ENV = re.compile(r"GIT_CONFIG\w*=")
 GH_API_BODY = ("-f", "-F", "--field", "--raw-field", "--input")
+# A leading character no glob or brace expansion can turn into an option dash.
+GH_API_SAFE_LEAD = re.compile(r"[A-Za-z0-9/._@:%+,]")
 # Shell options whose value is the next word, so it is not the script operand.
 SHELL_VALUED = frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"})
 STDIN_FILES = ("-", "/dev/stdin")
@@ -175,10 +178,27 @@ def git_write(args) -> str | None:
     return None
 
 
+def _gh_api_word_bounded(word) -> bool:
+    """True if every word the shell can make of `word` is known not to be an option.
+
+    A plain word is itself. Otherwise a variable or substitution can split into any words, so it
+    is unbounded; a glob or brace list expands only to words that start with its own leading
+    character, so one that starts with a plain non-dash character cannot become `-X POST`. That is
+    what lets `repos/o/r/commits?since=x` through, quoted or not."""
+    if _literal(word):
+        return True
+    if _opaque(word) or "`" in word or "$" in word:
+        return False
+    return bool(GH_API_SAFE_LEAD.match(word))
+
+
 def _gh_api_write(args) -> bool:
     """True if a `gh api` call can change state: a method other than GET, or a body, which gh
-    sends as POST unless a method is named."""
+    sends as POST unless a method is named. A word that could expand into an option, and a short
+    option cluster hiding -X, -f or -F (`-iXPOST`), count as a write."""
     method, body, i = None, False, 0
+    if not all(_gh_api_word_bounded(a) for a in args):
+        return True
     while i < len(args):
         a = args[i]
         if a in ("-X", "--method"):
@@ -192,6 +212,9 @@ def _gh_api_write(args) -> bool:
         elif a in GH_API_BODY or a.startswith(("--field=", "--raw-field=", "--input=", "-f",
                                                "-F")):
             body = True
+        elif a.startswith("-") and not a.startswith("--") and set(a[1:]) & set("XfF"):
+            # gh's flag parser reads `-iXPOST` as `-i -X POST`.
+            return True
         i += 1
     if method is not None:
         return not (_literal(method) and method.upper() == "GET")
@@ -210,7 +233,8 @@ def gh_write(args) -> str | None:
             words.append((a, i))
         i += 1
     topic, verb = ([w for w, _ in words] + [None, None])[:2]
-    for w in (topic, verb):
+    # `gh api`'s second word is an endpoint, judged with every other api word below.
+    for w in (topic, verb) if topic != "api" else (topic,):
         if w is not None and not _literal(w):
             return f"gh with a command word the gate cannot read ({w})"
     if topic == "pr" and verb in ("merge", "create"):

@@ -525,9 +525,11 @@ fn write_fault(err: std::io::Error) -> UpstreamProbeFault {
 ///
 /// Notifications carry no `id` and are skipped rather than mistaken for an answer; a closed
 /// channel means the child closed its stdout, reported as an exit so its own stderr can say why.
+/// The ceiling bounds the whole wait, so a server that keeps notifying cannot stretch it.
 fn recv(responses: &Receiver<Value>, ceiling: Duration) -> Result<Value, UpstreamProbeFault> {
+    let deadline = std::time::Instant::now() + ceiling;
     loop {
-        match responses.recv_timeout(ceiling) {
+        match responses.recv_timeout(remaining(deadline)) {
             Ok(message) if message.get("id").is_some() => return Ok(message),
             Ok(_) => continue,
             Err(RecvTimeoutError::Timeout) => return Err(UpstreamProbeFault::Silent),
@@ -824,6 +826,79 @@ mod tests {
         assert!(stderr.ends_with("the real reason"), "{stderr}");
         assert!(stderr.contains("earlier bytes not shown"), "{stderr}");
         assert!(stderr.len() < STDERR_TAIL_BYTES + 128, "{}", stderr.len());
+    }
+
+    /// A notification the server sends before a reply carries no `id`, so it is never taken as
+    /// that reply. A board-channel serve with items waiting does exactly this: it may push a
+    /// `notifications/claude/channel` event the moment it is initialised.
+    #[test]
+    fn a_notification_before_a_reply_is_never_taken_as_the_reply() {
+        let notify =
+            r#"{"jsonrpc":"2.0","method":"notifications/claude/channel","params":{"content":"x"}}"#;
+        let server = format!(
+            "read line; echo '{notify}'; \
+             echo '{{\"jsonrpc\":\"2.0\",\"id\":{INITIALIZE_ID},\"result\":{{}}}}'; \
+             read line; read line; echo '{notify}'; \
+             echo '{{\"jsonrpc\":\"2.0\",\"id\":{TOOLS_LIST_ID},\"result\":{{\"tools\":[]}}}}'; \
+             cat >/dev/null"
+        );
+        let tools = probe_upstream_tools(
+            &declared("/bin/sh", &["-c", &server]),
+            &scratch(),
+            Duration::from_secs(30),
+        )
+        .unwrap_or_else(|err| panic!("the probe reads past each notification: {err}"));
+        assert!(tools.is_empty(), "{tools:?}");
+
+        let session_server = format!(
+            "read line; echo '{notify}'; \
+             echo '{{\"jsonrpc\":\"2.0\",\"id\":{INITIALIZE_ID},\"result\":{{}}}}'; \
+             read line; read line; echo '{notify}'; \
+             echo '{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"structuredContent\":{{\"ok\":true}}}}}}'; \
+             cat >/dev/null",
+            TOOLS_LIST_ID + 1
+        );
+        let mut session = UpstreamSession::open(
+            &declared("/bin/sh", &["-c", &session_server]),
+            &scratch(),
+            Duration::from_secs(30),
+        )
+        .unwrap_or_else(|err| panic!("the handshake reads past a notification: {err}"));
+        let answer = session
+            .call_tool("anything", serde_json::json!({}))
+            .unwrap_or_else(|err| panic!("the call reads past a notification: {err}"));
+        assert_eq!(answer, serde_json::json!({"ok": true}));
+    }
+
+    /// A server that keeps notifying but never answers cannot stretch the caller's ceiling: the
+    /// bound covers the whole wait for the reply, not each line read on the way.
+    #[test]
+    fn notifications_cannot_stretch_the_ceiling() {
+        let server = "read line; i=0; while [ $i -lt 200 ]; do \
+             echo '{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{}}'; \
+             sleep 0.05; i=$((i+1)); done; cat >/dev/null";
+        let started = std::time::Instant::now();
+        let err = probe_upstream_tools(
+            &declared("/bin/sh", &["-c", server]),
+            &scratch(),
+            Duration::from_millis(300),
+        )
+        .expect_err("a server that never answers cannot be probed");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "the probe waited {elapsed:?}: each notification restarted the ceiling"
+        );
+        assert!(
+            matches!(
+                err,
+                RuntimeError::UpstreamProbe {
+                    fault: UpstreamProbeFault::Silent,
+                    ..
+                }
+            ),
+            "expected a Silent fault, got {err:?}"
+        );
     }
 
     /// A server that never answers is bounded by the CALLER's ceiling and surfaces as a typed

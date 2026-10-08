@@ -1,20 +1,60 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => []) }));
-vi.mock("@/modules/settings/preferences", () => ({
-  usePreferencesStore: (sel: (s: object) => unknown) =>
-    sel({ showHidden: false }),
-}));
-vi.mock("@/modules/workspace", () => ({
-  currentWorkspaceEnv: () => "local",
-}));
-
+import { usePreferencesStore } from "@/modules/settings/preferences";
+import { useWorkspaceEnvStore } from "@/modules/workspace";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CwdBreadcrumb } from "./CwdBreadcrumb";
 
-afterEach(cleanup);
+type Call = { cmd: string; args: unknown };
+
+/**
+ * The desktop as the webview reaches it: the settings it has stored, and the
+ * folders under a path. Every Hylla module in between is real. A command this
+ * table does not answer fails loudly.
+ */
+function desktop(
+  stored: [string, unknown][],
+  subdirs: (args: unknown) => string[],
+): Call[] {
+  const calls: Call[] = [];
+  mockIPC(
+    (cmd, args) => {
+      calls.push({ cmd, args });
+      switch (cmd) {
+        case "hylla_app_store_entries":
+          return stored;
+        // A first load migrates the font settings and writes them back.
+        case "hylla_app_store_set":
+          return null;
+        case "list_subdirs":
+          return subdirs(args);
+      }
+      throw new Error(`unanswered command: ${cmd}`);
+    },
+    { shouldMockEvents: true },
+  );
+  return calls;
+}
+
+beforeEach(() => {
+  desktop([], () => {
+    throw new Error("no folder listing was expected");
+  });
+});
+
+afterEach(async () => {
+  cleanup();
+  await new Promise((r) => setTimeout(r, 0));
+  clearMocks();
+});
 
 const base = { home: "/home/e", onCd: () => {} };
 
@@ -98,6 +138,94 @@ describe("the path menu", () => {
       expect(boxes, row.textContent ?? "").toEqual([]);
       expect(row.className.split(/\s+/)).toContain("wrap-anywhere");
     }
+  });
+});
+
+/** Opens the current folder's menu, the way a pointer does. */
+async function openCurrentFolder(): Promise<void> {
+  const current = document.querySelector("[aria-current=page]");
+  if (!current) throw new Error("no current folder drawn");
+  await act(async () => {
+    fireEvent.pointerDown(current, { button: 0, ctrlKey: false });
+  });
+}
+
+describe("the current folder's menu", () => {
+  it("lists the folders the desktop reports, asked with the stored settings", async () => {
+    const calls = desktop([["showHidden", true]], () => ["api", "web"]);
+    // The real store hydrates from what the desktop has saved.
+    await act(async () => {
+      await usePreferencesStore.getState().init();
+    });
+    const onCd = vi.fn();
+    render(<CwdBreadcrumb home="/home/e" onCd={onCd} cwd="/w/deep" />);
+    await openCurrentFolder();
+    const rows = await screen.findAllByRole("menuitem");
+    const shown = rows.map((el) => el.textContent);
+    await act(async () => {
+      fireEvent.click(rows[0]);
+    });
+
+    expect({
+      asked: calls.filter((c) => c.cmd === "list_subdirs").map((c) => c.args),
+      shown,
+      went: onCd.mock.calls,
+    }).toEqual({
+      // The shape `src-tauri` deserializes: `WorkspaceEnv` is tagged by `kind`.
+      asked: [
+        { path: "/w/deep", showHidden: true, workspace: { kind: "local" } },
+      ],
+      shown: ["api", "web"],
+      went: [["/w/deep/api"]],
+    });
+  });
+
+  it("names the workspace a WSL tab lives in", async () => {
+    const calls = desktop([], () => []);
+    useWorkspaceEnvStore.setState({ env: { kind: "wsl", distro: "Ubuntu" } });
+    try {
+      render(<CwdBreadcrumb home="/home/e" onCd={() => {}} cwd="/w/deep" />);
+      await openCurrentFolder();
+      await screen.findByText("No subfolders");
+    } finally {
+      useWorkspaceEnvStore.setState({ env: { kind: "local" } });
+    }
+    expect(
+      calls.filter((c) => c.cmd === "list_subdirs").map((c) => c.args),
+    ).toEqual([
+      {
+        path: "/w/deep",
+        showHidden: expect.any(Boolean),
+        workspace: { kind: "wsl", distro: "Ubuntu" },
+      },
+    ]);
+  });
+
+  // A refused read is an error the person must hear, not a quiet empty menu.
+  it("announces a refused listing as an error, with the desktop's reason", async () => {
+    desktop([], () => {
+      throw "Permission denied (os error 13)";
+    });
+    render(<CwdBreadcrumb home="/home/e" onCd={() => {}} cwd="/w/locked" />);
+    await openCurrentFolder();
+    const alert = await screen.findByRole("alert");
+    expect({
+      text: alert.textContent,
+      tone: alert.getAttribute("data-tone"),
+      rows: screen.queryAllByRole("menuitem").length,
+    }).toEqual({
+      text: "Permission denied (os error 13)",
+      tone: "error",
+      rows: 0,
+    });
+  });
+
+  it("control: an empty folder is no error", async () => {
+    desktop([], () => []);
+    render(<CwdBreadcrumb home="/home/e" onCd={() => {}} cwd="/w/empty" />);
+    await openCurrentFolder();
+    expect(await screen.findByText("No subfolders")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
 

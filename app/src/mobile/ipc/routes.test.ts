@@ -1,12 +1,17 @@
 // @vitest-environment jsdom
 
+import {
+  type DesktopSocket,
+  desktopSocket,
+} from "@/lib/remote/desktopSocket.test-support";
+import { createRpcClient } from "@/lib/remote/rpcClient";
 import * as real from "@tauri-apps/api/core";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as shim from "./core";
+import { installRpcLink } from "./link";
 import {
   forgetDesktopListeners,
-  type Invoker,
   isPhoneLocal,
   PhoneRefused,
   RemoteNotConnected,
@@ -19,22 +24,33 @@ afterEach(() => {
   clearMocks();
 });
 
+/** The phone's real link to a desktop, installed as the phone installs it. */
+function linked(): DesktopSocket {
+  const desktop = desktopSocket();
+  installRpcLink(createRpcClient(desktop.socket));
+  return desktop;
+}
+
+/** Each frame the desktop was sent, as `[command, arguments]`. */
+const calls = (desktop: DesktopSocket) =>
+  desktop.sent.map((f) => [f.cmd, f.kind === "CALL" ? f.args : undefined]);
+
 describe("mobile invoke routing", () => {
-  it("sends a phone-local command to the real invoke and a desktop command to the remote invoker", async () => {
+  it("sends a phone-local command to the real invoke and a desktop command over the link", async () => {
     const local: string[] = [];
     mockIPC((cmd) => {
       local.push(cmd);
       return "local";
     });
-    const remote = vi.fn(async () => "remote");
-    setRemoteInvoker(remote as unknown as Invoker);
+    const desktop = linked();
 
     expect(await shim.invoke("plugin:store|get", { rid: 1 })).toBe("local");
-    expect(await shim.invoke("get_launch_dir", { a: 1 })).toBe("remote");
+    const dir = shim.invoke("get_launch_dir", { a: 1 });
+    desktop.answer("remote");
+    expect(await dir).toBe("remote");
 
     expect(local).toEqual(["plugin:store|get"]);
-    expect(remote).toHaveBeenCalledTimes(1);
-    expect(remote).toHaveBeenCalledWith("get_launch_dir", { a: 1 }, undefined);
+    expect(calls(desktop)).toEqual([["get_launch_dir", { a: 1 }]]);
   });
 
   it("rejects a desktop command with RemoteNotConnected naming it until a link is installed", async () => {
@@ -55,24 +71,34 @@ describe("mobile invoke routing", () => {
       local.push(cmd);
       return "local";
     });
-    const remote = vi.fn(async () => "remote");
-    setRemoteInvoker(remote as unknown as Invoker);
+    const desktop = linked();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    for (const cmd of [
+    const refused = [
       "pty_detach_all",
       "pty_reap_unclaimed",
       "pty_reattach",
       "secrets_get",
       "secrets_get_all",
       "ai_http_stream",
-    ]) {
+    ];
+    for (const cmd of refused) {
       const err = await shim.invoke(cmd).catch((e: unknown) => e);
       expect(err, cmd).toBeInstanceOf(PhoneRefused);
       expect((err as PhoneRefused).command).toBe(cmd);
     }
-    expect(remote).not.toHaveBeenCalled();
+    // Said where a developer reads it too, since a caller may swallow it.
+    expect(logged.mock.calls.map(([line]) => String(line))).toEqual(
+      refused.map((cmd) => expect.stringContaining(`never runs \`${cmd}\``)),
+    );
+    logged.mockRestore();
+    expect(desktop.sent).toEqual([]);
     expect(local).toEqual([]);
-    expect(await shim.invoke("pty_close")).toBe("remote");
+    // Control: a desktop command that is not refused does reach the link.
+    const close = shim.invoke("pty_close");
+    desktop.answer(null);
+    expect(await close).toBe(null);
+    expect(calls(desktop).map(([cmd]) => cmd)).toEqual(["pty_close"]);
   });
 
   it("keeps exactly the plan's phone-local commands on the phone", () => {
@@ -133,8 +159,7 @@ describe("mobile invoke routing", () => {
       local.push(cmd);
       return { content: "hylla-pair:x", format: "QR_CODE" };
     });
-    const remote = vi.fn(async () => "remote");
-    setRemoteInvoker(remote as unknown as Invoker);
+    const desktop = linked();
 
     for (const cmd of [
       "plugin:barcode-scanner|scan",
@@ -153,7 +178,7 @@ describe("mobile invoke routing", () => {
       }),
     ).toEqual({ content: "hylla-pair:x", format: "QR_CODE" });
     expect(local).toEqual(["plugin:barcode-scanner|scan"]);
-    expect(remote).not.toHaveBeenCalled();
+    expect(desktop.sent).toEqual([]);
   });
 
   it("listens on the phone for events the phone itself emits and on the desktop for the rest", async () => {
@@ -162,14 +187,18 @@ describe("mobile invoke routing", () => {
       local.push(`${cmd}:${(args as { event: string }).event}`);
       return 1;
     });
-    const remote = vi.fn(async () => 2);
-    setRemoteInvoker(remote as unknown as Invoker);
+    const desktop = linked();
 
     for (const event of ["store://change", "hylla://prefs-changed"]) {
       await shim.invoke("plugin:event|listen", { event, handler: 0 });
       await shim.invoke("plugin:event|unlisten", { event, eventId: 1 });
     }
-    await shim.invoke("plugin:event|listen", { event: "pty://x", handler: 0 });
+    const listening = shim.invoke("plugin:event|listen", {
+      event: "pty://x",
+      handler: 0,
+    });
+    desktop.answer(2);
+    await listening;
 
     expect(local).toEqual([
       "plugin:event|listen:store://change",
@@ -177,11 +206,9 @@ describe("mobile invoke routing", () => {
       "plugin:event|listen:hylla://prefs-changed",
       "plugin:event|unlisten:hylla://prefs-changed",
     ]);
-    expect(remote).toHaveBeenCalledTimes(1);
-    expect(remote).toHaveBeenCalledWith("plugin:event|listen", {
-      event: "pty://x",
-      handler: 0,
-    });
+    expect(calls(desktop)).toEqual([
+      ["plugin:event|listen", { event: "pty://x", handler: 0 }],
+    ]);
   });
 
   it("re-exports every runtime export of the real core", () => {

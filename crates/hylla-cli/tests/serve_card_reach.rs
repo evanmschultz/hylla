@@ -60,6 +60,7 @@ impl Sandbox {
                     key: key.to_owned(),
                     author: Author::new(ORCH).expect("author"),
                     body: format!("card {key}"),
+                    to: Vec::new(),
                 },
                 &[],
             )

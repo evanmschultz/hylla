@@ -91,6 +91,17 @@ export function clearFieldDraft(key: string): void {
 const NOT_KEPT_ID = "field-draft-not-kept";
 
 /**
+ * Says, once however many fields hit it, that what is typed is not being
+ * kept, so the person sends it before leaving rather than lose it quietly.
+ */
+export function warnNotKept(e: unknown): void {
+  toast.error("What you type here is not being kept", {
+    id: NOT_KEPT_ID,
+    description: `Send it before you leave this screen. ${e instanceof Error ? e.message : String(e)}`,
+  });
+}
+
+/**
  * A field's text, kept under `key` on every change.
  *
  * @returns the text, its setter, and `sent`, called once the text has been
@@ -117,10 +128,7 @@ export function useFieldDraft(
       } catch (e) {
         if (warned.current) return;
         warned.current = true;
-        toast.error("What you type here is not being kept", {
-          id: NOT_KEPT_ID,
-          description: `Send it before you leave this screen. ${e instanceof Error ? e.message : String(e)}`,
-        });
+        warnNotKept(e);
       }
     },
     [key],

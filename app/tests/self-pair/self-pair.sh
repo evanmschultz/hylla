@@ -151,7 +151,8 @@ focus_rc=0
 launched=$(python3 -B "$tools/focus.py" open-binary "$bin" \
   --bundle-id "$identifier" --job "$tag" --log "$work/desktop.log" \
   --env "HYLLA_DATA_DIR=$data" --env "TAURI_WEBDRIVER_PORT=$wd_port" --seconds 5) || focus_rc=$?
-desktop_pid=${launched#pid }
+desktop_pid=${launched%%$'\n'*}
+desktop_pid=${desktop_pid#pid }
 [[ "$desktop_pid" =~ ^[0-9]+$ ]] || desktop_pid=""
 (( focus_rc == 0 )) || { echo "self-pair: the desktop failed to launch or took focus" >&2; exit 1; }
 until curl -fsS -m 2 "http://127.0.0.1:$wd_port/status" >/dev/null 2>&1; do sleep 1; done

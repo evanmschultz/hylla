@@ -1,0 +1,587 @@
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import {
+  expect,
+  type Locator,
+  type Page,
+  type TestInfo,
+  test,
+} from "@playwright/test";
+import { HYLLA_CLI, pinnedBinary } from "../e2e-bins";
+import { transitionsDone } from "./a11y-ipc";
+import { AxeBuilder } from "./a11y-scan";
+import { BACKEND_URL } from "./backend";
+import { collectBrowserErrors } from "./console-collectors";
+import { cliEnv, workWrite, workWrites } from "./work-writes";
+
+/**
+ * WHAT THE PERSON WRITES ON THE BOARD GOES TO WHOM THEY PICK (DL-554), against
+ * the live devserver at every viewport: the "To" row starts at the declared
+ * default recipients, Respond and Respond all address exactly whom they say
+ * (DL-555 item 3), the requests the screen sends carry exactly those names,
+ * and the card says how far each item has got (DL-439 item 7).
+ *
+ * The last case runs the product's own `hylla serve --board-channel` as a
+ * long-running session against the same work graph: the comment the screen
+ * sent reaches it, the card then reads "Delivered to …", and its ack turns
+ * that into "Received by …".
+ *
+ * Each case mints its own card and its own agent names, so no other spec,
+ * project or channel session reads them.
+ */
+
+const KANBAN_URL = "/kanban.html";
+const ORCH = "e2e-orchestrator";
+const WCAG = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
+const CHANNEL_METHOD = "notifications/claude/channel";
+
+interface BoardRead {
+  person?: string | null;
+  recipients_default?: string[];
+  free_cards: { id: string; writers?: string[] }[];
+}
+
+/** The board as the desktop serves it to the screen. */
+async function boardRead(page: Page): Promise<BoardRead> {
+  const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
+  expect(res.ok(), `GET /kanban_board → ${res.status()}`).toBe(true);
+  return (await res.json()) as BoardRead;
+}
+
+/** A short stamp no other project, test or retry shares. */
+function stamp(info: TestInfo): string {
+  const raw = `${info.project.name}-${info.testId}-${info.retry}-${Date.now().toString(36)}`;
+  let h = 0;
+  for (const c of raw) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return `${h.toString(36)}${Date.now().toString(36).slice(-4)}`;
+}
+
+/**
+ * A board card made by the orchestrator, with one comment from each of two
+ * agents, each written by a serve pinned to the card and that agent.
+ */
+function mint(info: TestInfo): {
+  key: string;
+  id: string;
+  title: string;
+  builder: string;
+  reviewer: string;
+} {
+  const s = stamp(info);
+  const key = `e2e-send-${s}`;
+  const builder = `e2e-builder-${s}`;
+  const reviewer = `e2e-reviewer-${s}`;
+  const title = `Send ${s}`;
+  const card = workWrite("hylla_card_create", {
+    card_id: key,
+    author: ORCH,
+    column: "backlog",
+    title,
+    body: "Minted by board-send.spec.ts.",
+  }) as { node_id: string };
+  for (const [agentId, body] of [
+    [builder, "Built it."],
+    [reviewer, "Reviewed it."],
+  ] as const) {
+    workWrites(
+      [["hylla_card_comment", { card_id: key, agent_id: agentId, body }]],
+      { cardKey: key, agentId },
+    );
+  }
+  return { key, id: card.node_id, title, builder, reviewer };
+}
+
+async function openCard(page: Page, id: string): Promise<Locator> {
+  await page.goto(KANBAN_URL);
+  const opener = page.locator(`[data-board-card-id="${id}"]`);
+  await expect(opener).toBeAttached({ timeout: 30_000 });
+  await opener.scrollIntoViewIfNeeded();
+  await opener.click();
+  const detail = page.getByTestId("kanban-card-detail");
+  await expect(detail).toBeVisible();
+  return detail;
+}
+
+/**
+ * Whom a composer's "To" row addresses, in order: its chips, or the names a
+ * folded row carries. Each shown chip must agree with the row.
+ */
+async function chips(form: Locator): Promise<string[]> {
+  const to = form.locator("[data-composer-to]");
+  const names = JSON.parse(
+    (await to.getAttribute("data-recipients")) ?? "null",
+  ) as string[];
+  const shown = await to
+    .locator("[data-recipient]")
+    .evaluateAll((els) =>
+      els.map((e) => e.getAttribute("data-recipient") ?? ""),
+    );
+  if ((await to.getAttribute("data-composer-to-folded")) === null)
+    expect(shown).toEqual(names);
+  else expect(shown).toEqual([]);
+  return names;
+}
+
+/**
+ * The pinned box's "To" row is in sight with focus in the box: one line,
+ * inside the pinned area and the window, drawn on top, and saying every name
+ * (a folded row names them all to a screen reader and in its list).
+ */
+async function toRowInSight(form: Locator, names: string[]) {
+  const to = form.locator("[data-composer-to]");
+  const seen = await to.evaluate((row) => {
+    const dock = row.closest("[data-card-dock]");
+    if (dock === null) return "no pinned area";
+    const area = dock.getBoundingClientRect();
+    const inside = (r: DOMRect) =>
+      r.top >= Math.max(area.top, 0) - 1 &&
+      r.bottom <= Math.min(area.bottom, window.innerHeight) + 1 &&
+      r.left >= area.left - 1 &&
+      r.right <= area.right + 1;
+    const parts: Element[] = [...row.querySelectorAll("button")];
+    const label = row.querySelector("span");
+    if (label !== null) parts.unshift(label);
+    const lost = parts.filter((p) => {
+      const r = p.getBoundingClientRect();
+      if (!inside(r)) return true;
+      const hit = document.elementFromPoint(
+        r.left + r.width / 2,
+        r.top + r.height / 2,
+      );
+      return hit === null || !p.contains(hit);
+    });
+    const first = parts[0].getBoundingClientRect();
+    const oneLine = parts.every(
+      (p) => p.getBoundingClientRect().top < first.bottom,
+    );
+    return JSON.stringify({
+      lost: lost.map((p) => p.textContent),
+      oneLine,
+    });
+  });
+  expect(JSON.parse(seen)).toEqual({ lost: [], oneLine: true });
+  const folded = form.getByTestId("composer-to-folded");
+  if ((await folded.count()) > 0) {
+    const words =
+      names.length < 2
+        ? names.join("")
+        : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+    await expect(folded).toHaveAccessibleName(
+      `To ${words}. Change who gets this`,
+    );
+    await expect(folded).toContainText(
+      `${names[0]} and ${names.length - 1} more`,
+    );
+  }
+}
+
+/** One comment in the thread, by its words. */
+function entry(detail: Locator, words: string): Locator {
+  return detail.locator("[data-entry-id]").filter({ hasText: words });
+}
+
+async function picture(page: Page, info: TestInfo, name: string, of?: Locator) {
+  await transitionsDone(page);
+  const path = info.outputPath(`${name}-${info.project.name}.png`);
+  if (of === undefined) await page.screenshot({ path });
+  else await of.screenshot({ path });
+}
+
+/** Sends `text` from the comment box with the keyboard chord; answers the request's `to`. */
+async function sendComment(page: Page, form: Locator, text: string) {
+  await form.getByRole("textbox").fill(text);
+  const sent = page.waitForRequest(
+    (r) => r.method() === "POST" && r.url().endsWith("/card_comment"),
+  );
+  await form.getByRole("textbox").press("Control+Enter");
+  const body = (await sent).postDataJSON() as { to: unknown; text: string };
+  expect(body.text).toBe(text);
+  return body.to;
+}
+
+async function axeClean(page: Page, include: string): Promise<void> {
+  const axe = await new AxeBuilder({ page })
+    .include(include)
+    .withTags(WCAG)
+    .analyze();
+  expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
+}
+
+test.describe("who the person's writes go to (live devserver)", () => {
+  test("the comment box starts at the default recipients; Respond and Respond all address exactly whom they say, by keyboard", async ({
+    page,
+  }, info) => {
+    test.setTimeout(120_000);
+    const errors = collectBrowserErrors(page);
+    const { id, builder, reviewer } = mint(info);
+    const before = await boardRead(page);
+    const person = before.person ?? null;
+    expect(
+      person,
+      "the devserver names who the person writes as",
+    ).not.toBeNull();
+    const defaults = (before.recipients_default ?? []).filter(
+      (n) => n !== person,
+    );
+    expect(
+      defaults.length,
+      "the devserver declares default recipients",
+    ).toBeGreaterThan(0);
+
+    const detail = await openCard(page, id);
+    const form = detail.getByTestId("kanban-comment-form");
+    const to = form.getByRole("group", { name: "To" });
+    await expect(to).toBeVisible();
+    expect(await chips(form)).toEqual(defaults);
+    await axeClean(page, '[data-testid="kanban-card-detail"]');
+    await picture(page, info, "send-1-to-default", form);
+
+    // The Add menu offers the default recipients and the card's writers,
+    // never the person.
+    await form.getByRole("button", { name: "Add recipient" }).click();
+    const menu = page.getByRole("menu");
+    await expect(menu).toBeVisible();
+    const offered = await menu.getByRole("menuitemcheckbox").allTextContents();
+    expect(offered).toEqual(
+      expect.arrayContaining([...defaults, ORCH, builder, reviewer]),
+    );
+    expect(offered).not.toContain(person);
+    await axeClean(page, '[role="menu"]');
+    await picture(page, info, "send-2-add-menu");
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+
+    // Keyboard only: Tab from the builder's comment reaches its line's fold
+    // button, the line itself, then its Respond; Enter puts focus in the box,
+    // addressed to the builder alone.
+    const built = entry(detail, "Built it.");
+    await built.focus();
+    await page.keyboard.press("Tab");
+    await expect(
+      built.getByRole("button", { name: `Hide comment by ${builder}` }),
+    ).toBeFocused();
+    await page.keyboard.press("Tab");
+    const respond = built.getByRole("button", {
+      name: `Respond to ${builder}`,
+    });
+    await expect(respond).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(form.getByRole("textbox")).toBeFocused();
+    expect(await chips(form)).toEqual([builder]);
+    // Each chip's × is reachable and named, before the box. Where the chip
+    // and Add would take two lines, the row is one button naming everyone.
+    await page.keyboard.press("Shift+Tab");
+    if ((await form.getByTestId("composer-to-folded").count()) > 0) {
+      await expect(
+        form.getByRole("button", {
+          name: `To ${builder}. Change who gets this`,
+        }),
+      ).toBeFocused();
+    } else {
+      await expect(
+        form.getByRole("button", { name: "Add recipient" }),
+      ).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await expect(
+        form.getByRole("button", { name: `Remove ${builder}` }),
+      ).toBeFocused();
+    }
+    await picture(page, info, "send-3-respond-one", form);
+
+    const respondText = `To the builder only ${stamp(info)}`;
+    expect(await sendComment(page, form, respondText)).toEqual([builder]);
+    const mine = entry(detail, respondText);
+    await expect(mine).toBeVisible({ timeout: 30_000 });
+    await expect(mine.locator("[data-delivery-state]")).toHaveText([
+      `Not delivered to ${builder}`,
+    ]);
+    // Sent: the next comment starts at the default again.
+    expect(await chips(form)).toEqual(defaults);
+    // No Respond on the person's own comment.
+    await expect(mine.getByRole("button", { name: /^Respond/ })).toHaveCount(0);
+    await picture(page, info, "send-4-sent-not-delivered", mine);
+
+    // Respond all: everyone who has written on the card but the person, and
+    // no default added.
+    const after = await boardRead(page);
+    const writers = after.free_cards.find((c) => c.id === id)?.writers ?? [];
+    const all = writers.filter((n) => n !== person);
+    expect(all).toEqual(expect.arrayContaining([ORCH, builder, reviewer]));
+    await entry(detail, "Reviewed it.")
+      .getByRole("button", { name: /^Respond all/ })
+      .click();
+    await expect(form.getByRole("textbox")).toBeFocused();
+    expect(await chips(form)).toEqual(all);
+    // With every writer addressed, the row does not push the box out of the
+    // pinned area: the "To" and every name stay in sight.
+    await toRowInSight(form, all);
+    if ((await form.getByTestId("composer-to-folded").count()) > 0) {
+      // The full list is one press away, every name ticked.
+      await form.getByTestId("composer-to-folded").click();
+      const list = page.getByRole("menu");
+      await expect(list).toBeVisible();
+      const ticked = await list
+        .getByRole("menuitemcheckbox", { checked: true })
+        .allTextContents();
+      expect(ticked).toEqual(expect.arrayContaining(all));
+      expect(ticked).toHaveLength(all.length);
+      await axeClean(page, '[role="menu"]');
+      await picture(page, info, "send-5c-respond-all-list");
+      await page.keyboard.press("Escape");
+      await expect(list).toBeHidden();
+      await form.getByRole("textbox").focus();
+    }
+    // A long comment grows the box: the row still stays in sight.
+    await form
+      .getByRole("textbox")
+      .fill(Array.from({ length: 8 }, (_, i) => `Line ${i + 1}`).join("\n"));
+    await toRowInSight(form, all);
+    await picture(page, info, "send-5d-respond-all-long");
+    await form.getByRole("textbox").fill("");
+    await picture(page, info, "send-5-respond-all", form);
+    // The whole window too: an element shot hides what else is drawn over it.
+    await picture(page, info, "send-5b-respond-all-window");
+    expect(await sendComment(page, form, `To everyone ${stamp(info)}`)).toEqual(
+      all,
+    );
+
+    await axeClean(page, '[data-testid="kanban-card-detail"]');
+    await expect(page.locator('[role="alert"]')).toHaveCount(0);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("a new card and a reply go to the default recipients, and a reply to whoever asked", async ({
+    page,
+  }, info) => {
+    test.setTimeout(120_000);
+    const errors = collectBrowserErrors(page);
+    const read = await boardRead(page);
+    const person = read.person ?? null;
+    const defaults = (read.recipients_default ?? []).filter(
+      (n) => n !== person,
+    );
+
+    await page.goto(KANBAN_URL);
+    await page.getByTestId("kanban-new-card-open").click();
+    const newForm = page.getByTestId("kanban-new-card-form");
+    await expect(newForm.getByRole("group", { name: "To" })).toBeVisible();
+    expect(await chips(newForm)).toEqual(defaults);
+    await axeClean(page, '[data-testid="kanban-new-card"]');
+    // "To", then "Details" right over its box; wrapped chips line up with
+    // the first chip, never under "To".
+    const placed = await newForm.evaluate((form) => {
+      const rect = (el: Element | null) => {
+        if (el === null) throw new Error("missing");
+        return el.getBoundingClientRect();
+      };
+      const row = form.querySelector("[data-composer-to]");
+      const label = [...form.querySelectorAll("label")].find(
+        (l) => l.textContent === "Details",
+      );
+      const box = form.querySelector("textarea");
+      const chipLefts = [...form.querySelectorAll("[data-recipient]")]
+        .map((c) => rect(c))
+        .filter((r, _, all) => r.top > all[0].top + 1)
+        .map((r) => r.left);
+      const first = rect(form.querySelector("[data-recipient]"));
+      return {
+        rowAboveLabel: rect(row).bottom <= rect(label ?? null).top + 1,
+        labelToBox: Math.round(rect(box).top - rect(label ?? null).bottom),
+        wrappedAligned: chipLefts.every((l) => Math.abs(l - first.left) < 1),
+      };
+    });
+    expect(placed.rowAboveLabel).toBe(true);
+    expect(placed.labelToBox).toBeLessThanOrEqual(8);
+    expect(placed.labelToBox).toBeGreaterThanOrEqual(0);
+    expect(placed.wrappedAligned).toBe(true);
+    await picture(page, info, "send-6-new-card", newForm);
+    const title = `New card ${stamp(info)}`;
+    await newForm.getByRole("textbox", { name: "Title" }).fill(title);
+    const created = page.waitForRequest(
+      (r) => r.method() === "POST" && r.url().endsWith("/card_create"),
+    );
+    await newForm.getByRole("button", { name: "Create card" }).click();
+    expect(((await created).postDataJSON() as { to: unknown }).to).toEqual(
+      defaults,
+    );
+    await expect(page.getByTestId("kanban-notice")).toHaveText(
+      `Created “${title}”.`,
+    );
+
+    // A reply goes to whoever asked, then the default recipients.
+    const s = stamp(info);
+    const key = `e2e-send-ask-${s}`;
+    const asker = `e2e-asker-${s}`;
+    const card = workWrite("hylla_card_create", {
+      card_id: key,
+      author: ORCH,
+      column: "backlog",
+      title: `Ask ${s}`,
+      body: "Minted by board-send.spec.ts.",
+    }) as { node_id: string };
+    workWrite("hylla_question_ask", {
+      card_id: key,
+      author: asker,
+      title: "Ship it?",
+      body: "Say yes or no.",
+    });
+    const detail = await openCard(page, card.node_id);
+    const answer = detail.getByTestId("kanban-answer-form");
+    const expected = [asker, ...defaults.filter((n) => n !== asker)];
+    expect(await chips(answer)).toEqual(expected);
+    await picture(page, info, "send-7-reply-to", answer);
+    await answer.getByRole("textbox").fill("Yes.");
+    const replied = page.waitForRequest(
+      (r) => r.method() === "POST" && r.url().endsWith("/card_answer"),
+    );
+    await answer.getByRole("button", { name: "Send reply" }).click();
+    expect(((await replied).postDataJSON() as { to: unknown }).to).toEqual(
+      expected,
+    );
+    await expect(detail.getByTestId("kanban-answer-status")).toHaveText(
+      "Reply saved.",
+    );
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("a comment reaches a board-channel session; the card says Delivered, then Received once acknowledged", async ({
+    page,
+  }, info) => {
+    test.setTimeout(180_000);
+    const errors = collectBrowserErrors(page);
+    const cli = pinnedBinary(HYLLA_CLI);
+    // The channel's cadence row: a session watching the board needs it.
+    const set = spawnSync(
+      cli,
+      ["settings", "set", "board.channel", '{"poll_interval_ms":200}'],
+      { env: cliEnv(), encoding: "utf8", timeout: 60_000 },
+    );
+    expect(set.status, set.stderr).toBe(0);
+
+    const { key, id, builder } = mint(info);
+    const detail = await openCard(page, id);
+    const form = detail.getByTestId("kanban-comment-form");
+    await entry(detail, "Built it.")
+      .getByRole("button", { name: `Respond to ${builder}` })
+      .click();
+    const text = `Through the channel ${stamp(info)}`;
+    const sentAt = Date.now();
+    expect(await sendComment(page, form, text)).toEqual([builder]);
+    const mine = entry(detail, text);
+    await expect(mine.locator("[data-delivery-state]")).toHaveText(
+      [`Not delivered to ${builder}`],
+      { timeout: 30_000 },
+    );
+
+    // Not yet received: the filter finds the card.
+    await detail.getByRole("button", { name: "Back to board" }).click();
+    await page.getByTestId("kanban-filters-toggle").click();
+    await page.getByTestId("kanban-filter-unreceived").click();
+    const opener = page.locator(`[data-board-card-id="${id}"]`);
+    await expect(opener).toBeAttached();
+    await expect(
+      page.getByRole("button", { name: "Remove filter Not yet received" }),
+    ).toBeVisible();
+    await picture(page, info, "send-8-filter-unreceived");
+
+    // The builder's own session, the product's serve, watching the board.
+    const serve: ChildProcess = spawn(
+      cli,
+      ["serve", "--board-channel", builder],
+      {
+        env: cliEnv(),
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    );
+    const lines: Record<string, unknown>[] = [];
+    let buffered = "";
+    serve.stdout?.setEncoding("utf8");
+    serve.stdout?.on("data", (chunk: string) => {
+      buffered += chunk;
+      let nl = buffered.indexOf("\n");
+      while (nl >= 0) {
+        const line = buffered.slice(0, nl);
+        buffered = buffered.slice(nl + 1);
+        if (line.startsWith("{")) lines.push(JSON.parse(line));
+        nl = buffered.indexOf("\n");
+      }
+    });
+    const write = (msg: unknown) =>
+      serve.stdin?.write(`${JSON.stringify(msg)}\n`);
+    try {
+      write({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-11-25",
+          capabilities: {},
+          clientInfo: { name: "board-send-e2e", version: "0.1.0" },
+        },
+      });
+      await expect
+        .poll(() => lines.some((l) => l.id === 1), { timeout: 60_000 })
+        .toBe(true);
+      write({ jsonrpc: "2.0", method: "notifications/initialized" });
+
+      const events = () =>
+        lines.filter((l) => l.method === CHANNEL_METHOD) as {
+          params: { content: string; meta: Record<string, string> };
+        }[];
+      await expect
+        .poll(() => events().length, { timeout: 60_000 })
+        .toBeGreaterThan(0);
+      const reached = Date.now();
+      info.annotations.push({
+        type: "send-to-event-ms",
+        description: String(reached - sentAt),
+      });
+      const event = events()[0];
+      expect(event.params.meta.kind).toBe("comment");
+      expect(event.params.meta.card_id).toBe(key);
+      expect(event.params.meta.to).toBe(builder);
+      expect(event.params.content).toContain(text);
+      const itemId = event.params.meta.item_id;
+
+      await opener.click();
+      await expect(mine.locator("[data-delivery-state]")).toHaveText(
+        [`Delivered to ${builder}`],
+        { timeout: 30_000 },
+      );
+      await picture(page, info, "send-9-delivered", mine);
+
+      write({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "hylla_card_ack",
+          arguments: { card_key: key, item_id: itemId },
+        },
+      });
+      await expect
+        .poll(() => lines.some((l) => l.id === 2), { timeout: 60_000 })
+        .toBe(true);
+      const ack = lines.find((l) => l.id === 2) as { error?: unknown };
+      expect(ack.error, JSON.stringify(ack)).toBeUndefined();
+      await expect(mine.locator("[data-delivery-state]")).toHaveText(
+        [`Received by ${builder}`],
+        { timeout: 30_000 },
+      );
+      // The times, on request.
+      await mine.getByRole("button", { name: /^Show delivery times/ }).click();
+      await expect(mine.locator("time")).toHaveCount(3);
+      await axeClean(page, '[data-testid="kanban-card-detail"]');
+      await picture(page, info, "send-10-received", mine);
+      // Exactly one event for the one comment: nothing else was addressed here.
+      expect(events()).toHaveLength(1);
+    } finally {
+      serve.stdin?.end();
+      serve.kill();
+    }
+
+    // Received: the filter no longer finds it.
+    await detail.getByRole("button", { name: "Back to board" }).click();
+    await expect(opener).toHaveCount(0, { timeout: 30_000 });
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+});

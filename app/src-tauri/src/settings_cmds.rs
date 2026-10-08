@@ -35,6 +35,7 @@ use std::collections::BTreeMap;
 
 use camino::Utf8PathBuf;
 use hylla_config::{AlgoModelSetting, ProviderSetting};
+use hylla_fe_api::board_search::BoardSearchRefusalWire;
 use hylla_fe_api::work_board::{
     kanban_board, kanban_board_mark, kanban_card, kanban_card_archive, kanban_card_delete,
     kanban_card_move,
@@ -471,9 +472,13 @@ pub async fn hylla_workflow_events(
 /// `work.db`, columns from the declaration in declared order.
 #[tauri::command]
 pub async fn hylla_kanban_board(state: State<'_, HyllaState>) -> Result<KanbanBoard, String> {
-    kanban_board(state.work(), state.settings())
-        .await
-        .map_err(|e| e.to_string())
+    kanban_board(
+        state.work(),
+        state.settings(),
+        Some(state.card_answer().developer()),
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// The Tauri leg of the devserver's `GET /kanban_board_mark`: what a board
@@ -485,6 +490,51 @@ pub async fn hylla_kanban_board_mark(
     kanban_board_mark(state.work(), state.settings())
         .await
         .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /board_search`: the one board search
+/// the MCP and the devserver run too, under the declared `board.search`
+/// setting. The phone reaches it through the same command. A refusal carries
+/// its kind beside its words, so a screen can say it plainly.
+#[tauri::command]
+pub async fn hylla_board_search(
+    state: State<'_, HyllaState>,
+    request: hylla_fe_api::board_search::BoardSearchRequest,
+) -> Result<hylla_fe_api::board_search::BoardSearchAnswer, BoardSearchRefusalWire> {
+    Ok(hylla_fe_api::board_search::board_search(
+        state.work(),
+        state.settings(),
+        Some(state.cascade()),
+        request,
+    )
+    .await?)
+}
+
+/// The Tauri leg of the devserver's `GET /board_search_settings`: the declared
+/// `board.search` setting, `None` when undeclared.
+#[tauri::command]
+pub async fn hylla_board_search_settings_get(
+    state: State<'_, HyllaState>,
+) -> Result<Option<hylla_settings::BoardSearchSettings>, BoardSearchRefusalWire> {
+    Ok(hylla_fe_api::board_search::board_search_settings(state.settings()).await?)
+}
+
+/// The Tauri leg of the devserver's `POST /board_search_settings`: declares
+/// how the board is searched. Turning embeddings on resolves the named model
+/// and makes the board's vector index first, so a refusal writes nothing. The
+/// answer is the row read back.
+#[tauri::command]
+pub async fn hylla_board_search_settings_set(
+    state: State<'_, HyllaState>,
+    settings: hylla_settings::BoardSearchSettings,
+) -> Result<hylla_settings::BoardSearchSettings, BoardSearchRefusalWire> {
+    Ok(hylla_fe_api::board_search::board_search_settings_set(
+        state.work(),
+        state.settings(),
+        Some(state.cascade()),
+        settings,
+    )
+    .await?)
 }
 
 /// The Tauri leg of the devserver's `GET /kanban_card`: one card as the board
@@ -2337,5 +2387,137 @@ mod tests {
         assert!(before.deny_set_ref.is_some(), "precondition: declared");
         assert_eq!(after.effort, before.effort);
         assert!(before.effort.is_some(), "precondition: declared");
+    }
+
+    /// An embedding model declared before launch, reached with no key, so
+    /// turning it on needs no network: declaring resolves the model and makes
+    /// the board's vector index, and embeds nothing.
+    const BOARD_MODEL: &str = "[models.embed_board]\nmodel = \"local/nomic-embed-text\"\nembedding_dim = 8\nmax_input_tokens = 8192\ntokenizer = \"cl100k_base\"\n\n[providers.local]\nbase_url = \"http://127.0.0.1:9/v1\"\nauth_mode = \"none\"\ntimeout_ms = 1000\nconnect_timeout_ms = 500\n";
+
+    /// The app turns meaning search on and off through its own commands, over
+    /// Tauri's IPC as the Settings window calls them: a refusal names its
+    /// field or model and writes nothing, and once on, the board search
+    /// offers meaning.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn board_search_setting_turns_meaning_on_over_ipc_and_a_refusal_writes_nothing() {
+        use tauri::Manager as _;
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![
+                hylla_board_search_settings_get,
+                hylla_board_search_settings_set,
+                hylla_board_search,
+            ])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("the mock app builds");
+        let (state, _storage) = crate::hylla::test_state_declaring(root.path(), BOARD_MODEL).await;
+        app.manage(state);
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("the main window");
+        let call = |cmd: &str, body: serde_json::Value| {
+            tauri::test::get_ipc_response(
+                &window,
+                tauri::webview::InvokeRequest {
+                    cmd: cmd.to_owned(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().expect("the app origin"),
+                    body: tauri::ipc::InvokeBody::Json(body),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+                },
+            )
+            .map(|r| r.deserialize::<serde_json::Value>().expect("a json answer"))
+        };
+        let read = || call("hylla_board_search_settings_get", serde_json::json!({}));
+        let set = |settings: serde_json::Value| {
+            call(
+                "hylla_board_search_settings_set",
+                serde_json::json!({ "settings": settings }),
+            )
+        };
+        let modes = || {
+            call(
+                "hylla_board_search",
+                serde_json::json!({ "request": { "limit": 1 } }),
+            )
+            .map(|a| a["modes"].clone())
+        };
+
+        let shipped = serde_json::to_value(hylla_settings::shipped_board_search().expect("seed"))
+            .expect("json");
+        assert_eq!(read(), Ok(shipped.clone()), "the seed, off");
+        assert_eq!(modes(), Ok(serde_json::json!(["keyword"])));
+
+        let on = |model: Option<&str>| {
+            let mut s = serde_json::json!({
+                "embeddings": true,
+                "similarity_threshold": 0.3,
+                "keyword_weight": 1.0,
+                "vector_weight": 1.0,
+            });
+            if let Some(m) = model {
+                s["embedding_model"] = serde_json::json!(m);
+            }
+            s
+        };
+        // Each refusal reaches the webview as its words with its kind and
+        // field beside them, which the screen says in the person's words.
+        let unnamed = set(on(None)).expect_err("on with no model");
+        assert_eq!(unnamed["refusal"], "setting", "{unnamed}");
+        assert_eq!(unnamed["field"], "embedding_model", "{unnamed}");
+        assert!(
+            unnamed["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("embedding_model")),
+            "{unnamed}"
+        );
+        let undeclared = set(on(Some("embed_nowhere"))).expect_err("an undeclared model");
+        assert_eq!(undeclared["refusal"], "model", "{undeclared}");
+        assert!(
+            undeclared["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("embed_nowhere")),
+            "{undeclared}"
+        );
+        let mut far = on(Some("embed_board"));
+        far["similarity_threshold"] = serde_json::json!(2.0);
+        let out_of_range = set(far).expect_err("a threshold no cosine reaches");
+        assert_eq!(out_of_range["refusal"], "setting", "{out_of_range}");
+        assert_eq!(
+            out_of_range["field"], "similarity_threshold",
+            "{out_of_range}"
+        );
+        assert_eq!(read(), Ok(shipped.clone()), "nothing written");
+        assert_eq!(modes(), Ok(serde_json::json!(["keyword"])));
+
+        let stored = set(on(Some("embed_board"))).expect("on with a declared model");
+        assert_eq!(stored, on(Some("embed_board")));
+        assert_eq!(read(), Ok(on(Some("embed_board"))));
+        assert_eq!(
+            modes(),
+            Ok(serde_json::json!(["keyword", "vector", "mixed"]))
+        );
+
+        // Off again keeps the model and threshold, so on needs no second answer.
+        let mut off = on(Some("embed_board"));
+        off["embeddings"] = serde_json::json!(false);
+        assert_eq!(set(off.clone()), Ok(off));
+        assert_eq!(modes(), Ok(serde_json::json!(["keyword"])));
+        // A board still asking by meaning is told it is off, by kind.
+        let refused = call(
+            "hylla_board_search",
+            serde_json::json!({ "request": { "query": "heron", "mode": "vector" } }),
+        )
+        .expect_err("meaning is off");
+        assert_eq!(refused["refusal"], "embeddings_off", "{refused}");
+        assert!(
+            refused["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("board.search")),
+            "{refused}"
+        );
     }
 }

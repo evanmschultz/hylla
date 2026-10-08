@@ -75,6 +75,7 @@ async fn two_handles_moving_one_card_yield_one_winner_and_typed_drift() {
                 key: "contested".to_owned(),
                 author: Author::new("creator").expect("author"),
                 body: "backlog".to_owned(),
+                to: Vec::new(),
             },
             &[],
         )
@@ -145,6 +146,7 @@ async fn move_from_a_stale_version_is_typed_drift_and_writes_nothing() {
                 key: "stale".to_owned(),
                 author: author.clone(),
                 body: "ready".to_owned(),
+                to: Vec::new(),
             },
             &[],
         )

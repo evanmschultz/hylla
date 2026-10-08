@@ -412,12 +412,19 @@ async fn build_server(
     // rather than surfacing on the first question.
     let notify =
         hylla_config::resolve_notify_config(&cascade).context("resolve the notify declaration")?;
+    if notify.declares_ntfy() {
+        tracing::warn!("{}", hylla_config::NTFY_DEPRECATED_WARNING);
+    }
     // Seeded from this root's flavor when `settings` was opened, so the link
     // opens the phone app paired with this root, never the binary's build.
     let question_link = settings
         .question_link()
         .await
         .context("read the question link")?;
+    // Board embeddings resolve their model off the same declarations. The
+    // on/off setting is read per call; a model row declared after this serve
+    // started is not in these declarations until it restarts.
+    let board_cascade = cascade.clone();
     // Bounds resolve per run off this cascade, so a serve that never drives a workflow is not
     // refused for a declaration only a run needs.
     let workflow_host = hylla_runtime::run::DeclaredRunHost::new(
@@ -439,6 +446,7 @@ async fn build_server(
         .with_audit(audit)
         .with_work(work)
         .with_work_limits(work_limits)
+        .with_board_cascade(board_cascade)
         .with_notify(notify)
         .with_question_link(question_link)
         .with_workflow_control(RuntimeWorkflowControl(workflow_host))

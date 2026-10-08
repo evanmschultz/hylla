@@ -46,8 +46,8 @@ pub mod workflow_run;
 pub use batch_budget::{EMBED_BATCH_DEFAULTS_TOML, resolve_max_batch_tokens};
 pub use board_channel::{
     BOARD_CHANNEL_POLL_INTERVAL_MS_KEY, BOARD_CHANNEL_ROW, RETIRED_BOARD_CHANNEL_KEYS,
-    refuse_retired_board_channel_keys, resolve_board_channel_interval,
-    validate_board_channel_author,
+    RecipientRefusal, recipient_refusal, refuse_retired_board_channel_keys,
+    resolve_board_channel_interval, validate_board_channel_author,
 };
 pub use cascade::Cascade;
 pub use components::{
@@ -73,9 +73,11 @@ pub use models::{
     AlgoModelSetting, FallbackPolicy, ModelEntry, ReasoningEffort, resolve_algo_model,
 };
 pub use notify::{
-    NOTIFY_CONNECT_TIMEOUT_MS_KEY, NOTIFY_DEFAULTS_TOML, NOTIFY_ENABLED_KEY, NOTIFY_KIND_KEY,
-    NOTIFY_TIMEOUT_MS_KEY, NOTIFY_TOKEN_ENV_VAR_KEY, NOTIFY_URL_KEY, NotifyConfig, NotifyKind,
-    NotifySink, resolve_notify_config,
+    ApnsSink, NOTIFY_APNS_KEY_ID_ENV_VAR_KEY, NOTIFY_APNS_KEY_PATH_ENV_VAR_KEY,
+    NOTIFY_APNS_TEAM_ID_ENV_VAR_KEY, NOTIFY_APNS_TOPIC_KEY, NOTIFY_CONNECT_TIMEOUT_MS_KEY,
+    NOTIFY_DEFAULTS_TOML, NOTIFY_ENABLED_KEY, NOTIFY_KIND_KEY, NOTIFY_TIMEOUT_MS_KEY,
+    NOTIFY_TOKEN_ENV_VAR_KEY, NOTIFY_URL_KEY, NTFY_DEPRECATED_WARNING, NotifyConfig, NotifyKind,
+    NotifySink, NtfySink, resolve_notify_config,
 };
 pub use pdf_gate::{PDF_GATE_DEFAULTS_TOML, PdfGateCaps, resolve_pdf_gate_caps};
 pub use prompts::{
@@ -609,8 +611,45 @@ pub enum ConfigError {
     InvalidNotifyUrl { reason: &'static str },
 
     /// `notify.kind` names a sink Hylla cannot speak.
-    #[error("notify.kind `{value}` is not a supported sink (supported: ntfy)")]
+    #[error("notify.kind `{value}` is not a supported sink (supported: apns; ntfy, deprecated)")]
     UnsupportedNotifyKind { value: String },
+
+    /// `notify.kind` lists one sink twice.
+    #[error("notify.kind lists `{value}` twice; name each sink once")]
+    DuplicateNotifyKind { value: String },
+
+    /// `notify.apns_topic` is not a bundle id. The value is not rendered: a
+    /// wrong paste may be something other than a topic.
+    #[error("notify.apns_topic is not a bundle id such as `io.hylla.mobile`")]
+    InvalidApnsTopic,
+
+    /// A `notify.*_env_var` field declares a variable under Hylla's own
+    /// config prefix, which the cascade reads as configuration. Built only
+    /// when the name without the prefix is itself a valid name, so a pasted
+    /// value that happens to start with the prefix is never rendered.
+    #[error(
+        "`{key}` declares `{name}`, which claims the reserved `{prefix}` config prefix; \
+         rename the variable to `{unprefixed}` and declare that name",
+        prefix = layers::ENV_PREFIX
+    )]
+    NotifyEnvVarReserved {
+        /// The field, e.g. `notify.apns_key_id_env_var`.
+        key: String,
+        /// The declared variable name.
+        name: String,
+        /// The same name without the prefix.
+        unprefixed: String,
+    },
+
+    /// A `notify.*_env_var` field declares something that is not a variable
+    /// name. The value is never rendered: it may be a pasted secret.
+    #[error("`{key}` {reason}")]
+    InvalidNotifyEnvVar {
+        /// The field, e.g. `notify.apns_key_id_env_var`.
+        key: String,
+        /// The single rule that fired.
+        reason: providers::EnvVarNameRefusal,
+    },
 }
 
 /// The ONE lock every env-touching test in this crate takes — readers as well

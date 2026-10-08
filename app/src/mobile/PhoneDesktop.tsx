@@ -29,6 +29,7 @@ import {
   faultTitle,
 } from "./lastFault";
 import { loadLinkDeclaration } from "./phoneStore";
+import { registerPush } from "./push";
 import {
   answersWithin,
   type LinkDeclaration,
@@ -70,8 +71,6 @@ type Props = {
   dialOptions?: DialOptions;
   /** The phone is locked: no dial starts, since the native gate would refuse it. */
   locked?: boolean;
-  /** Test seam: the declared link bounds, in place of the phone store. */
-  loadDeclared?: () => Promise<LinkDeclaration>;
   /** Test seam: the App mounted on the first live link, in place of the desktop's own. */
   loadApp?: () => Promise<React.ComponentType>;
 };
@@ -187,7 +186,6 @@ export function PhoneDesktop({
   onForget,
   dialOptions,
   locked = false,
-  loadDeclared = loadLinkDeclaration,
   loadApp = loadDesktopApp,
 }: Props): React.ReactElement {
   const [state, setState] = React.useState<Link>({ kind: "connecting" });
@@ -209,7 +207,7 @@ export function PhoneDesktop({
   mountedRef.current = mounted;
 
   const declRef = React.useRef<Promise<LinkDeclaration> | null>(null);
-  declRef.current ??= loadDeclared();
+  declRef.current ??= loadLinkDeclaration();
   const decl = declRef.current;
   const [declared, setDeclared] = React.useState<LinkDeclaration | null>(null);
   // Read by listeners that must not re-subscribe when the declaration lands.
@@ -347,6 +345,7 @@ export function PhoneDesktop({
       const link = dialled;
       installRpcLink(link);
       client.current = link;
+      void registerPush(link);
       link.onClose((reason) => down(reason.message, reason.close));
       if (!mountedRef.current) {
         const DesktopApp = await appLoader.current();

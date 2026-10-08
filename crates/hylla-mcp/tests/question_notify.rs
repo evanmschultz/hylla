@@ -3,11 +3,14 @@
 use std::time::{Duration, Instant};
 
 use hylla_config::{Cascade, Layer, NotifyConfig, resolve_notify_config};
+use hylla_mcp::notify::apns::ApnsSender;
 use hylla_mcp::notify::{
-    NotifyError, NotifyReceipt, QuestionSummary, notify_question, question_url,
+    NotifyError, NotifyReceipt, QuestionSummary, SinkReceipt, notify_question, question_url,
 };
 use hylla_test_support::fixture_server::{spawn_recording_fixture_server, spawn_silent_server};
 
+// Every declaration here is ntfy only, so the Apple push sender each call is
+// handed is never reached.
 const TOPIC: &str = "/hylla-q";
 
 fn config(base: &str, extra: &str, timeout_ms: u64) -> NotifyConfig {
@@ -32,11 +35,21 @@ fn question() -> QuestionSummary {
 async fn posts_the_title_as_body_with_ntfy_headers_and_no_token() {
     let (base, log) = spawn_recording_fixture_server(200, br#"{"id":"x"}"#.to_vec());
 
-    let receipt = notify_question(&config(&base, "", 5_000), &question())
-        .await
-        .expect("sent");
+    let receipt = notify_question(
+        &ApnsSender::apple(),
+        &config(&base, "", 5_000),
+        None,
+        &question(),
+    )
+    .await
+    .expect("sent");
 
-    assert_eq!(receipt, NotifyReceipt::Sent { status: 200 });
+    assert_eq!(
+        receipt,
+        NotifyReceipt::Sent {
+            sinks: vec![SinkReceipt::Ntfy { status: 200 }]
+        }
+    );
     let seen = log.lock().unwrap();
     assert_eq!(seen.len(), 1, "exactly one request");
     let req = &seen[0];
@@ -66,7 +79,7 @@ async fn no_link_sends_no_click_header() {
     let (base, log) = spawn_recording_fixture_server(200, Vec::new());
     let q = QuestionSummary::new("Merge lane i3a?", None).unwrap();
 
-    notify_question(&config(&base, "", 5_000), &q)
+    notify_question(&ApnsSender::apple(), &config(&base, "", 5_000), None, &q)
         .await
         .expect("sent");
 
@@ -82,7 +95,9 @@ async fn the_bearer_token_is_read_from_the_named_env_var() {
     let (base, log) = spawn_recording_fixture_server(200, Vec::new());
 
     notify_question(
+        &ApnsSender::apple(),
         &config(&base, &format!("token_env_var = \"{VAR}\"\n"), 5_000),
+        None,
         &question(),
     )
     .await
@@ -102,7 +117,9 @@ async fn an_unset_token_var_is_loud_and_sends_nothing() {
     let (base, log) = spawn_recording_fixture_server(200, Vec::new());
 
     let err = notify_question(
+        &ApnsSender::apple(),
         &config(&base, &format!("token_env_var = \"{VAR}\"\n"), 5_000),
+        None,
         &question(),
     )
     .await
@@ -121,7 +138,12 @@ async fn a_hung_sink_fires_the_declared_timeout_and_escalates() {
     // 300 ms is what must end it.
     let err = tokio::time::timeout(
         Duration::from_secs(10),
-        notify_question(&config(&base, "", 300), &question()),
+        notify_question(
+            &ApnsSender::apple(),
+            &config(&base, "", 300),
+            None,
+            &question(),
+        ),
     )
     .await
     .expect("the notifier bounded itself")
@@ -150,9 +172,14 @@ async fn a_hung_sink_fires_the_declared_timeout_and_escalates() {
 async fn a_non_2xx_answer_is_a_loud_rejection() {
     let (base, log) = spawn_recording_fixture_server(403, br#"{"error":"forbidden"}"#.to_vec());
 
-    let err = notify_question(&config(&base, "", 5_000), &question())
-        .await
-        .unwrap_err();
+    let err = notify_question(
+        &ApnsSender::apple(),
+        &config(&base, "", 5_000),
+        None,
+        &question(),
+    )
+    .await
+    .unwrap_err();
 
     assert!(
         matches!(err, NotifyError::Rejected { status: 403 }),
@@ -175,7 +202,9 @@ async fn disabled_makes_no_request() {
     );
     let config = resolve_notify_config(&cascade).unwrap();
 
-    let receipt = notify_question(&config, &question()).await.unwrap();
+    let receipt = notify_question(&ApnsSender::apple(), &config, None, &question())
+        .await
+        .unwrap();
 
     assert_eq!(receipt, NotifyReceipt::Disabled);
     assert!(log.lock().unwrap().is_empty());
@@ -201,7 +230,7 @@ async fn each_builds_link_round_trips_and_rides_the_click_header() {
 
         let (base, log) = spawn_recording_fixture_server(200, Vec::new());
         let q = QuestionSummary::new("Merge lane i3a?", Some(url.clone())).unwrap();
-        notify_question(&config(&base, "", 5_000), &q)
+        notify_question(&ApnsSender::apple(), &config(&base, "", 5_000), None, &q)
             .await
             .expect("sent");
         assert_eq!(
@@ -217,7 +246,7 @@ async fn each_builds_link_round_trips_and_rides_the_click_header() {
 #[tokio::test]
 async fn a_terminal_notice_carries_its_heading_and_session_link() {
     use hylla_config::DataFlavor;
-    use hylla_mcp::notify::{NotifyHeading, notify_push, terminal_url};
+    use hylla_mcp::notify::{NotifyHeading, notify_push_via, terminal_url};
     use hylla_settings::shipped_question_link;
 
     let url = terminal_url(&shipped_question_link(DataFlavor::Dev), 42, 81234).unwrap();
@@ -229,10 +258,21 @@ async fn a_terminal_notice_carries_its_heading_and_session_link() {
     ] {
         let (base, log) = spawn_recording_fixture_server(200, Vec::new());
         let push = QuestionSummary::new("cargo test · 3 min", Some(url.clone())).unwrap();
-        let receipt = notify_push(&config(&base, "", 5_000), heading, &push)
-            .await
-            .expect("sent");
-        assert_eq!(receipt, NotifyReceipt::Sent { status: 200 });
+        let receipt = notify_push_via(
+            &ApnsSender::apple(),
+            &config(&base, "", 5_000),
+            None,
+            heading,
+            &push,
+        )
+        .await
+        .expect("sent");
+        assert_eq!(
+            receipt,
+            NotifyReceipt::Sent {
+                sinks: vec![SinkReceipt::Ntfy { status: 200 }]
+            }
+        );
         let seen = log.lock().unwrap();
         assert_eq!(seen[0].header_values("title"), [title]);
         assert_eq!(seen[0].header_values("click"), [url.as_str()]);

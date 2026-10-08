@@ -1,0 +1,306 @@
+//! The board's one search for the front end: the shared work-graph board
+//! search ([`hylla_work::search_board_as_declared`]) the MCP tool and the
+//! desktop and phone app call too, behind the same `board.search` setting.
+//! Both the devserver routes and the Tauri commands go through here, so the
+//! front end has one contract on every host.
+//!
+//! Board embeddings ship off. While they are off, `modes` says `keyword`
+//! alone and a vector or mixed request is refused naming the setting.
+
+use hylla_config::Cascade;
+use hylla_settings::{BoardSearchSettings, SettingsDb, SettingsError};
+use hylla_work::WorkGraph;
+pub use hylla_work::{BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest};
+use serde::Serialize;
+
+/// What kind of refusal a [`BoardSearchRefusalWire`] carries, so a screen can
+/// say it in the person's words without reading the message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoardSearchRefusalKind {
+    /// Meaning or mixed asked while board embeddings are off.
+    EmbeddingsOff,
+    /// A `board.search` declaration no search could honour; `field` names
+    /// the part at fault.
+    Setting,
+    /// Embeddings are on, but this host was started without its model
+    /// declarations.
+    ModelsNotWired,
+    /// The named embedding model can't be used.
+    Model,
+    /// Anything else; the message says what.
+    Other,
+}
+
+/// A [`BoardSearchRefusal`] as every front-end host sends it: the typed
+/// error's own words in `error`, as agents and logs read them, with its kind
+/// and field beside them. The Tauri commands return it, the phone's link
+/// carries it as its JSON text, and the devserver answers it as the body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BoardSearchRefusalWire {
+    /// The refusal's own message.
+    pub error: String,
+    /// What kind of refusal it is.
+    pub refusal: BoardSearchRefusalKind,
+    /// The setting field at fault, for [`BoardSearchRefusalKind::Setting`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<&'static str>,
+}
+
+impl From<&BoardSearchRefusal> for BoardSearchRefusalWire {
+    fn from(e: &BoardSearchRefusal) -> Self {
+        let (refusal, field) = match e {
+            BoardSearchRefusal::EmbeddingsOff { .. } => {
+                (BoardSearchRefusalKind::EmbeddingsOff, None)
+            }
+            BoardSearchRefusal::ModelsNotWired => (BoardSearchRefusalKind::ModelsNotWired, None),
+            BoardSearchRefusal::Model(_) => (BoardSearchRefusalKind::Model, None),
+            BoardSearchRefusal::Settings(inner) => match **inner {
+                SettingsError::InvalidBoardSearch { field, .. } => {
+                    (BoardSearchRefusalKind::Setting, Some(field))
+                }
+                _ => (BoardSearchRefusalKind::Other, None),
+            },
+            BoardSearchRefusal::Weights(_)
+            | BoardSearchRefusal::ZeroLimit
+            | BoardSearchRefusal::Work(_) => (BoardSearchRefusalKind::Other, None),
+        };
+        Self {
+            error: e.to_string(),
+            refusal,
+            field,
+        }
+    }
+}
+
+impl From<BoardSearchRefusal> for BoardSearchRefusalWire {
+    fn from(e: BoardSearchRefusal) -> Self {
+        Self::from(&e)
+    }
+}
+
+/// Runs one board search under the declared setting.
+///
+/// # Errors
+/// [`BoardSearchRefusal`] naming what refused.
+pub async fn board_search(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    cascade: Option<&Cascade>,
+    req: BoardSearchRequest,
+) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
+    hylla_work::search_board_as_declared(work, Some(settings), cascade, req).await
+}
+
+/// The declared setting, `None` when undeclared.
+///
+/// # Errors
+/// A settings.db failure or a corrupt row.
+pub async fn board_search_settings(
+    settings: &SettingsDb,
+) -> Result<Option<BoardSearchSettings>, BoardSearchRefusal> {
+    hylla_work::board_search_setting(Some(settings)).await
+}
+
+/// Declares the setting. Turning embeddings on resolves the named model and
+/// makes the board's vector index first, so an unusable model writes nothing.
+///
+/// # Errors
+/// [`BoardSearchRefusal`] naming what refused; nothing is written then.
+pub async fn board_search_settings_set(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    cascade: Option<&Cascade>,
+    declared: BoardSearchSettings,
+) -> Result<BoardSearchSettings, BoardSearchRefusal> {
+    hylla_work::declare_board_search(work, settings, cascade, declared).await
+}
+
+#[cfg(test)]
+mod tests {
+    use camino::Utf8PathBuf;
+    use hylla_config::{Layer, STORAGE_WRITE_DEFAULTS_TOML};
+    use hylla_settings::BOARD_SEARCH_KEY;
+    use hylla_work::{Author, CardState, DeclaredColumns, NewCard, SearchMode};
+
+    use super::*;
+
+    fn cascade() -> Cascade {
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
+        cascade
+    }
+
+    async fn board(dir: &tempfile::TempDir) -> WorkGraph {
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
+        let work = WorkGraph::open_at(&path, &cascade()).await.expect("open");
+        let columns = DeclaredColumns::new(["backlog", "done"]).expect("columns");
+        for (key, column, body) in [
+            ("a", "backlog", "kestrel nest"),
+            ("b", "done", "kestrel egg"),
+        ] {
+            work.create_card(
+                NewCard {
+                    key: key.to_owned(),
+                    author: Author::new("person").expect("author"),
+                    title: format!("card {key}"),
+                    column: column.to_owned(),
+                    body: body.to_owned(),
+                    to: Vec::new(),
+                },
+                &columns,
+            )
+            .await
+            .expect("card");
+        }
+        work
+    }
+
+    async fn seeded() -> SettingsDb {
+        let db = SettingsDb::open_in_memory().await.expect("settings");
+        db.seed_default_board_search().await.expect("seed");
+        db
+    }
+
+    #[tokio::test]
+    async fn keyword_search_with_a_state_filter_and_keyword_only_modes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = board(&dir).await;
+        let db = seeded().await;
+        let out = board_search(
+            &work,
+            &db,
+            Some(&cascade()),
+            BoardSearchRequest {
+                query: Some("kestrel".to_owned()),
+                states: Some(vec![CardState::Active]),
+                columns: Some(vec!["done".to_owned()]),
+                ..BoardSearchRequest::default()
+            },
+        )
+        .await
+        .expect("search");
+        assert_eq!(
+            out.cards.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(),
+            vec!["b"]
+        );
+        assert_eq!(out.modes, vec![SearchMode::Keyword]);
+        let wire = serde_json::to_value(&out).expect("json");
+        assert_eq!(wire["cards"][0]["reasons"][0]["via"], "keyword");
+        assert_eq!(wire["cards"][0]["states"], serde_json::json!(["active"]));
+        assert_eq!(wire["modes"], serde_json::json!(["keyword"]));
+    }
+
+    #[tokio::test]
+    async fn vector_and_mixed_are_refused_while_embeddings_are_off() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = board(&dir).await;
+        let db = seeded().await;
+        for mode in [SearchMode::Vector, SearchMode::Mixed] {
+            let err = board_search(
+                &work,
+                &db,
+                Some(&cascade()),
+                BoardSearchRequest {
+                    query: Some("kestrel".to_owned()),
+                    mode: Some(mode),
+                    ..BoardSearchRequest::default()
+                },
+            )
+            .await
+            .expect_err("refused");
+            assert!(
+                matches!(err, BoardSearchRefusal::EmbeddingsOff { mode: m } if m == mode),
+                "{err:?}"
+            );
+            assert!(err.is_caller_error());
+            assert!(err.to_string().contains(BOARD_SEARCH_KEY), "{err}");
+            let wire = serde_json::to_value(BoardSearchRefusalWire::from(&err)).expect("json");
+            assert_eq!(
+                wire,
+                serde_json::json!({ "error": err.to_string(), "refusal": "embeddings_off" })
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_declaration_names_its_field_on_the_wire() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = board(&dir).await;
+        let db = seeded().await;
+        for (declared, field) in [
+            (
+                BoardSearchSettings {
+                    embeddings: true,
+                    embedding_model: None,
+                    similarity_threshold: Some(0.3),
+                    keyword_weight: 1.0,
+                    vector_weight: 1.0,
+                },
+                "embedding_model",
+            ),
+            (
+                BoardSearchSettings {
+                    embeddings: false,
+                    embedding_model: Some("embed_board".to_owned()),
+                    similarity_threshold: Some(2.0),
+                    keyword_weight: 1.0,
+                    vector_weight: 1.0,
+                },
+                "similarity_threshold",
+            ),
+        ] {
+            let err = board_search_settings_set(&work, &db, None, declared)
+                .await
+                .expect_err("refused");
+            let wire = serde_json::to_value(BoardSearchRefusalWire::from(&err)).expect("json");
+            assert_eq!(wire["refusal"], "setting", "{wire}");
+            assert_eq!(wire["field"], field, "{wire}");
+            assert_eq!(wire["error"], err.to_string(), "{wire}");
+        }
+        let unwired = BoardSearchRefusal::ModelsNotWired;
+        let wire = serde_json::to_value(BoardSearchRefusalWire::from(&unwired)).expect("json");
+        assert_eq!(wire["refusal"], "models_not_wired", "{wire}");
+    }
+
+    #[tokio::test]
+    async fn the_request_refuses_an_unknown_field() {
+        let parsed: Result<BoardSearchRequest, _> =
+            serde_json::from_value(serde_json::json!({"query": "x", "colums": ["done"]}));
+        assert!(
+            parsed.is_err(),
+            "a misspelt filter must not be dropped silently"
+        );
+    }
+
+    #[tokio::test]
+    async fn turning_embeddings_on_with_no_model_settings_writes_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = board(&dir).await;
+        let db = seeded().await;
+        let err = board_search_settings_set(
+            &work,
+            &db,
+            None,
+            BoardSearchSettings {
+                embeddings: true,
+                embedding_model: Some("embed_board".to_owned()),
+                similarity_threshold: Some(0.3),
+                keyword_weight: 1.0,
+                vector_weight: 1.0,
+            },
+        )
+        .await
+        .expect_err("no model settings");
+        assert!(matches!(err, BoardSearchRefusal::ModelsNotWired), "{err:?}");
+        assert_eq!(
+            BoardSearchRefusalWire::from(&err).refusal,
+            BoardSearchRefusalKind::ModelsNotWired
+        );
+        let read = board_search_settings(&db)
+            .await
+            .expect("read")
+            .expect("row");
+        assert!(!read.embeddings);
+    }
+}

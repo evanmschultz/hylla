@@ -43,6 +43,10 @@ const OWN_CONTROL = OWN_CONTROL_TAKES_PRESSES.slice(
 /** True when the event began on a control of the bar's own, not the arrow. */
 function onOwnControl(e: SyntheticEvent<HTMLElement>): boolean {
   const target = e.target;
+  // React passes up events from what a control on the bar drew elsewhere, a
+  // menu its button opened, as from inside the bar. A press there is that
+  // menu's, never the fold's.
+  if (target instanceof Node && !e.currentTarget.contains(target)) return true;
   if (!(target instanceof Element)) return false;
   const hit = target.closest(OWN_CONTROL);
   return (
@@ -104,6 +108,14 @@ type FoldBarProps = Omit<
   pressTestId?: string;
   pressClassName?: string;
   /**
+   * The bar reaches into the room left of its column, so its tint and focus
+   * ring keep clear of the words while the words stay in line with the text
+   * under the bar. False for a bar that is a whole row of a list and keeps
+   * its words off its edge with its own padding: a list that scrolls cuts off
+   * whatever reaches past it.
+   */
+  bleed?: boolean;
+  /**
    * The bar's words, laid out by the caller as the row's first item. A
    * control among them, as Back leads a card's header, takes its own press;
    * the room around it folds as the rest of the bar does.
@@ -121,6 +133,7 @@ export function FoldBar({
   controls,
   pressTestId,
   pressClassName,
+  bleed = true,
   className,
   children,
   ...rest
@@ -143,11 +156,12 @@ export function FoldBar({
       {...tap}
       className={cn(
         "relative flex min-h-(--touch-target) min-w-0 cursor-pointer flex-wrap items-center gap-x-3 gap-y-0.5 rounded-md select-none",
-        // The hover tint reaches a little past the words on each side, so
-        // they never touch its edge. Drawn as a shadow, it takes no room:
-        // the words stay in line with the text under the bar, and nothing
-        // is pushed wider than its column.
-        "[--fold-tint:color-mix(in_oklab,var(--color-muted)_50%,transparent)] hover:bg-(--fold-tint) hover:shadow-[-0.5rem_0_var(--fold-tint),0.5rem_0_var(--fold-tint)]",
+        "hover:bg-[color-mix(in_oklab,var(--color-muted)_50%,transparent)]",
+        // The tint and the focus ring start a little left of the words, so
+        // neither touches them, while the words keep their place: what the
+        // bar gains on the left it gives back as padding. The right needs
+        // none, the arrow having room of its own round it.
+        bleed && "-ml-2 pl-2",
         // The words and the arrow are drawn above the button, never under
         // it, so a contrast check sees what they are drawn on, and a press
         // passes through them to it. A control among them keeps its own.
@@ -176,18 +190,22 @@ export function FoldBar({
           pressClassName,
         )}
       />
+      {children}
+      {/* After the words, so the bar's own text reads as shown. */}
       {ofId !== undefined && (
         <span id={nameId} hidden>
           {verb} {what}
         </span>
       )}
-      {children}
-      <div className="ml-auto flex shrink-0 items-center gap-x-3">
+      {/* No wider than the bar: where a narrow phone's line cannot hold every
+          control, they wrap among themselves, each line at the right, and the
+          arrow stays last. */}
+      <div className="ml-auto flex max-w-full shrink-0 items-center gap-x-3">
         {/* Above the button, so each takes its own press. */}
         {hasControls && (
           <div
             data-fold-controls=""
-            className="pointer-events-auto flex items-center gap-x-3"
+            className="pointer-events-auto flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1"
           >
             {controls}
           </div>
@@ -270,12 +288,13 @@ export function Fold({
         pressTestId={pressTestId}
         className={barClassName}
       >
-        <span
+        {/* A block, so a label that is a list sits in it as a list may. */}
+        <div
           data-fold-label=""
           className={cn("min-w-0 flex-1", labelClassName)}
         >
           {label ?? title}
-        </span>
+        </div>
       </FoldBar>
       <div
         id={bodyId}

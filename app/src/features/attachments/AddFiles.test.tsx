@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { createHash } from "node:crypto";
 import {
   createHyllaClient,
   type HyllaClient,
@@ -9,6 +10,7 @@ import {
   FakeDisk,
   type FakeEntry,
 } from "@/modules/explorer/fsBoundary.test-support";
+import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   act,
@@ -19,12 +21,12 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { createHash } from "node:crypto";
-import { createRef, StrictMode } from "react";
+import { createRef, StrictMode, useState } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   AddFiles,
   folderLabel,
+  HELD_UNTIL_SENT,
   NO_FOLDER,
   NOT_IN_OWN,
   NOT_IN_REPO,
@@ -60,7 +62,10 @@ vi.mock("@tanstack/react-virtual", () => ({
   }),
 }));
 
-beforeAll(() => {
+beforeAll(async () => {
+  // The folder browser is loaded lazily. Its first load is the module's
+  // first transform, which under a busy machine outlasts a `findBy` wait.
+  await import("./FolderPicker");
   globalThis.ResizeObserver ??= class {
     observe() {}
     unobserve() {}
@@ -384,6 +389,296 @@ describe("AddFiles", () => {
     } finally {
       slot.remove();
     }
+  });
+});
+
+/**
+ * The app's answer to `file_drop_kept`, in front of the desktop already
+ * mocked: what the drop's catcher kept, or `null` where it kept nothing, as
+ * for files that stay where they are.
+ */
+function keeps(kept: { paths: string[]; problems: string[] } | null): void {
+  const internals = (
+    window as unknown as {
+      __TAURI_INTERNALS__: {
+        invoke: (cmd: string, args?: unknown, options?: unknown) => unknown;
+      };
+    }
+  ).__TAURI_INTERNALS__;
+  const inner = internals.invoke;
+  internals.invoke = async (cmd, args, options) =>
+    cmd === "file_drop_kept" ? kept : inner(cmd, args, options);
+}
+
+const SAYS = "Drop files to send with your comment";
+
+/**
+ * A card: a thread and a box to write in, with the "+" beside Send, whose
+ * drops are taken anywhere on the card.
+ */
+function Card({
+  client,
+  onSaved,
+  inner,
+  disabled = false,
+}: {
+  client: HyllaClient;
+  onSaved: (s: unknown) => void;
+  /** A second "+" with its own drop region inside the card. */
+  inner?: (s: unknown) => void;
+  /** Held back, as while the comment it adds to is sending. */
+  disabled?: boolean;
+}) {
+  const [region, setRegion] = useState<HTMLElement | null>(null);
+  return (
+    <>
+      <p data-testid="beside">Outside the card</p>
+      <section ref={setRegion} data-testid="card" className="relative">
+        <p data-testid="thread">The thread</p>
+        {inner !== undefined && (
+          <div data-testid="inner">
+            <AddFiles
+              client={client}
+              dir="/work/hylla/src"
+              label="Add to the inner box"
+              onSaved={inner}
+            />
+          </div>
+        )}
+        <textarea aria-label="Comment" />
+        <AddFiles
+          client={client}
+          dir="/work/hylla/src"
+          compact
+          disabled={disabled}
+          dropRegion={region}
+          dropSays={SAYS}
+          onSaved={onSaved}
+        />
+      </section>
+    </>
+  );
+}
+
+/** Points every drop at `el`, as a drop over it would land. */
+function over(el: Element): void {
+  document.elementFromPoint = () => el;
+}
+
+async function native(
+  kind: "enter" | "over" | "drop" | "leave",
+  paths: string[] = [],
+): Promise<void> {
+  const position = { x: 10, y: 10 };
+  const payload =
+    kind === "leave"
+      ? null
+      : kind === "over"
+        ? { position }
+        : { paths, position };
+  await act(async () => {
+    await emit(`tauri://drag-${kind}`, payload);
+  });
+}
+
+describe("files dropped from Finder", () => {
+  const unlaid = document.elementFromPoint;
+  afterEach(() => {
+    document.elementFromPoint = unlaid;
+  });
+  const SOURCE = "/Users/me/Desktop/notes.md";
+  const NOTES = new TextEncoder().encode("# notes");
+
+  it("are added from anywhere on the card, with a sign while they are over it", async () => {
+    const place = repo();
+    place.offer(SOURCE, NOTES);
+    const client = desktop(place);
+    keeps(null);
+    const onSaved = vi.fn();
+    render(<Card client={client} onSaved={onSaved} />);
+    await screen.findByText(/Saves to/);
+    const card = screen.getByTestId("card");
+
+    over(screen.getByTestId("thread"));
+    await native("enter", [SOURCE]);
+    expect(within(card).getByText(SAYS)).toBeTruthy();
+    await native("drop", [SOURCE]);
+    expect(screen.queryByText(SAYS)).toBeNull();
+    await waitFor(() =>
+      expect(onSaved).toHaveBeenCalledWith({
+        ...savedAs("notes.md", "# notes", "/work/hylla/.hylla/attachments"),
+        media_type: "text/markdown",
+      }),
+    );
+
+    // On the box being written in, too.
+    over(screen.getByRole("textbox", { name: "Comment" }));
+    await native("drop", [SOURCE]);
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(2));
+    expect(place.saved.map((s) => s.file_name)).toEqual([
+      "notes.md",
+      "notes (2).md",
+    ]);
+  });
+
+  it("leave the sign off once the drag leaves the card", async () => {
+    const client = desktop(repo());
+    keeps(null);
+    render(<Card client={client} onSaved={vi.fn()} />);
+    await screen.findByText(/Saves to/);
+    over(screen.getByTestId("thread"));
+    await native("enter", [SOURCE]);
+    expect(screen.getByText(SAYS)).toBeTruthy();
+    over(screen.getByTestId("beside"));
+    await native("over");
+    expect(screen.queryByText(SAYS)).toBeNull();
+    over(screen.getByTestId("thread"));
+    await native("over");
+    expect(screen.getByText(SAYS)).toBeTruthy();
+    await native("leave");
+    expect(screen.queryByText(SAYS)).toBeNull();
+  });
+
+  it("go nowhere when dropped off the card, and to the inner box when dropped on it", async () => {
+    const place = repo();
+    place.offer(SOURCE, NOTES);
+    const client = desktop(place);
+    keeps(null);
+    const card = vi.fn();
+    const inner = vi.fn();
+    render(<Card client={client} onSaved={card} inner={inner} />);
+    await waitFor(() =>
+      expect(screen.getAllByText(/Saves to/)).toHaveLength(2),
+    );
+
+    over(screen.getByTestId("beside"));
+    await native("drop", [SOURCE]);
+
+    over(within(screen.getByTestId("inner")).getByTestId("add-files-button"));
+    await native("enter", [SOURCE]);
+    expect(screen.queryByText(SAYS)).toBeNull();
+    await native("drop", [SOURCE]);
+    await waitFor(() => expect(inner).toHaveBeenCalledTimes(1));
+    expect(card).not.toHaveBeenCalled();
+    expect(place.saved).toHaveLength(1);
+  });
+
+  it("dropped while the comment sends are held, said, and added once it is sent", async () => {
+    const place = repo();
+    place.offer(SOURCE, NOTES);
+    const client = desktop(place);
+    keeps(null);
+    const onSaved = vi.fn();
+    const { rerender } = render(
+      <Card client={client} onSaved={onSaved} disabled />,
+    );
+    await screen.findByText(/Saves to/);
+    over(screen.getByTestId("thread"));
+    await native("enter", [SOURCE]);
+    expect(screen.getByText(SAYS)).toBeTruthy();
+    await native("drop", [SOURCE]);
+    expect(screen.queryByText(SAYS)).toBeNull();
+    // Said in sight and heard, never saved into a comment already going.
+    const held = await screen.findByTestId("add-files-held");
+    expect(held.textContent).toBe(`${HELD_UNTIL_SENT} notes.md`);
+    expect(screen.getByTestId("add-files-status").textContent).toBe(
+      `${HELD_UNTIL_SENT} notes.md`,
+    );
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(place.saved).toEqual([]);
+
+    rerender(<Card client={client} onSaved={onSaved} />);
+    await waitFor(() =>
+      expect(onSaved).toHaveBeenCalledWith({
+        ...savedAs("notes.md", "# notes", "/work/hylla/.hylla/attachments"),
+        media_type: "text/markdown",
+      }),
+    );
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("add-files-held")).toBeNull();
+  });
+
+  it("dropped as bytes while the comment sends are held too", async () => {
+    const place = repo();
+    const client = desktop(place);
+    const onSaved = vi.fn();
+    const { rerender } = render(
+      <Card client={client} onSaved={onSaved} disabled />,
+    );
+    await screen.findByText(/Saves to/);
+    const thread = screen.getByTestId("thread");
+    const file = new File(["png"], "shot.png", { type: "image/png" });
+    const dataTransfer = { files: [file], types: ["Files"], dropEffect: "" };
+    fireEvent.dragOver(thread, { dataTransfer });
+    fireEvent.drop(thread, { dataTransfer });
+    expect((await screen.findByTestId("add-files-held")).textContent).toBe(
+      `${HELD_UNTIL_SENT} shot.png`,
+    );
+    expect(onSaved).not.toHaveBeenCalled();
+    rerender(<Card client={client} onSaved={onSaved} />);
+    await waitFor(() =>
+      expect(onSaved).toHaveBeenCalledWith(
+        savedAs("shot.png", "png", "/work/hylla/.hylla/attachments"),
+      ),
+    );
+  });
+
+  it("take the copy the app kept of a file macOS removes after the drag", async () => {
+    const place = repo();
+    const kept = "/data/drops/1-ab/Screenshot.png";
+    place.offer(kept, NOTES);
+    const client = desktop(place);
+    keeps({ paths: [kept], problems: [] });
+    const onSaved = vi.fn();
+    render(<Card client={client} onSaved={onSaved} />);
+    await screen.findByText(/Saves to/);
+    over(screen.getByTestId("thread"));
+    await native("drop", [
+      "/private/var/folders/x/TemporaryItems/Screenshot.png",
+    ]);
+    await waitFor(() =>
+      expect(onSaved).toHaveBeenCalledWith(
+        expect.objectContaining({ file_name: "Screenshot.png" }),
+      ),
+    );
+  });
+
+  it("say in words what the app could not keep, and add nothing", async () => {
+    const place = repo();
+    const client = desktop(place);
+    const gone =
+      "The dropped file was deleted before Hylla could save it: a.png.";
+    keeps({ paths: [], problems: [gone] });
+    const onSaved = vi.fn();
+    render(<Card client={client} onSaved={onSaved} />);
+    await screen.findByText(/Saves to/);
+    over(screen.getByTestId("thread"));
+    await native("drop", ["/private/var/folders/x/a.png"]);
+    const alert = await screen.findByRole("alert");
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(alert.textContent).toBe(`File not added${gone}`);
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(place.saved).toEqual([]);
+  });
+
+  it("in a browser page, are taken from anywhere on the card as their bytes", async () => {
+    const place = repo();
+    const client = desktop(place);
+    const onSaved = vi.fn();
+    render(<Card client={client} onSaved={onSaved} />);
+    await screen.findByText(/Saves to/);
+    const thread = screen.getByTestId("thread");
+    const file = new File(["png"], "shot.png", { type: "image/png" });
+    const dataTransfer = { files: [file], types: ["Files"], dropEffect: "" };
+    fireEvent.dragOver(thread, { dataTransfer });
+    expect(screen.getByText(SAYS)).toBeTruthy();
+    fireEvent.drop(thread, { dataTransfer });
+    expect(screen.queryByText(SAYS)).toBeNull();
+    await waitFor(() =>
+      expect(onSaved).toHaveBeenCalledWith(
+        savedAs("shot.png", "png", "/work/hylla/.hylla/attachments"),
+      ),
+    );
   });
 });
 

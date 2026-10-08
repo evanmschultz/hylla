@@ -2,6 +2,7 @@
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Fold, FoldBar } from "./fold-bar";
 
@@ -115,6 +116,49 @@ describe("a fold opens from its whole bar (DL-564)", () => {
     expect(open()).toBe("false");
     // Down on it is its own too: it may take focus.
     expect(fireEvent.mouseDown(menu)).toBe(true);
+  });
+
+  it("a press in a menu a control on the bar opened elsewhere is the menu's, never a fold", () => {
+    const onPick = vi.fn();
+    function WithMenu() {
+      const [folded, setFolded] = useState(true);
+      return (
+        <FoldBar
+          folded={folded}
+          onToggle={() => setFolded((was) => !was)}
+          what="details"
+          controls={createPortal(
+            <div role="menu">
+              <button
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                onClick={onPick}
+              >
+                Move
+              </button>
+              <p>Pick a column.</p>
+            </div>,
+            document.body,
+          )}
+        >
+          <span>Details</span>
+        </FoldBar>
+      );
+    }
+    render(<WithMenu />);
+    for (const at of [
+      screen.getByRole("menuitem", { name: "Move" }),
+      screen.getByText("Pick a column."),
+    ]) {
+      fireEvent.pointerDown(at, { pointerType: "mouse", pointerId: 3 });
+      fireEvent.pointerUp(at, { pointerType: "mouse", pointerId: 3 });
+      fireEvent.click(at);
+      // Down there keeps its own default, so the menu can take focus.
+      expect(fireEvent.mouseDown(at)).toBe(true);
+    }
+    expect(onPick).toHaveBeenCalledTimes(1);
+    expect(open()).toBe("false");
   });
 
   it("a control among its words, as Back leads a header, does its own work and never folds", () => {

@@ -35,9 +35,13 @@ import {
   sendFailure,
 } from "./Composer";
 import { BACK_TO_BOARD } from "./KanbanCardDetail";
+import { keepRecipients, readKeptRecipients } from "./keptRecipients";
+import { defaultRecipients } from "./recipients";
 
 /** The surface a new card's kept text is named under. */
 const NEW_CARD_SURFACE = "board-new-card";
+/** Where the new card's recipients are kept, beside its title and details. */
+const NEW_CARD_TO = fieldDraftKey(NEW_CARD_SURFACE, "to");
 
 /** The heading level a card's Details sit under once it is made. */
 const TITLE_LEVEL = 2;
@@ -58,11 +62,20 @@ export function NewCardPanel({
   columns,
   onClose,
   onCreated,
+  person = null,
+  recipientsDefault = [],
 }: {
   client: HyllaClient;
   columns: readonly KanbanColumn[];
   onClose: () => void;
   onCreated: (title: string, cardId: string) => void;
+  /** Who the desktop writes the card as; `null` where it names no one. */
+  person?: string | null;
+  /**
+   * Who the card goes to unless the person picks otherwise, and all a new
+   * card may be sent to: it has no writers yet.
+   */
+  recipientsDefault?: readonly string[];
 }): ReactElement {
   const headingId = useId();
   const titleId = useId();
@@ -76,6 +89,15 @@ export function NewCardPanel({
   );
   const [column, setColumn] = useState(declared[0]?.name ?? "");
   const [files, setFiles] = useState<SavedAttachment[]>([]);
+  const choices = defaultRecipients(recipientsDefault, person);
+  // Kept with the title and details, so a kept card goes to whom was picked.
+  const [to, setToShown] = useState<string[]>(
+    () => readKeptRecipients(NEW_CARD_TO) ?? choices,
+  );
+  const setTo = (names: string[]): void => {
+    keepRecipients(NEW_CARD_TO, names);
+    setToShown(names);
+  };
   // Kept until the card is saved, so sending again never makes two.
   const [key] = useState(newKey);
   const [sending, setSending] = useState(false);
@@ -92,7 +114,7 @@ export function NewCardPanel({
 
   const sendable = title.trim() !== "" && column !== "" && !sending;
   const send = async (): Promise<void> => {
-    if (inFlight.current || !sendable) return;
+    if (inFlight.current || !sendable || to.length === 0) return;
     inFlight.current = true;
     setSending(true);
     setFailure(null);
@@ -102,10 +124,12 @@ export function NewCardPanel({
         title: title.trim(),
         body: details,
         column,
+        to,
         attachments: files.map((f) => f.path),
       });
       titleSent();
       detailsSent();
+      keepRecipients(NEW_CARD_TO, null);
       onCreated(title.trim(), made.card_id);
     } catch (err) {
       setFailure(sendFailure(err));
@@ -197,6 +221,7 @@ export function NewCardPanel({
           client={client}
           testId="kanban-new-card-form"
           fields={fields}
+          recipients={{ picked: to, choices, onChange: setTo }}
           label="Details"
           text={details}
           setText={setDetails}

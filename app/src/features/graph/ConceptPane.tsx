@@ -153,7 +153,10 @@ export function ConceptPane({
                   what={`${conceptLabel(group.slug)}, ${group.members.length}`}
                   bodyId={listId}
                   title={group.slug}
-                  className="gap-x-2 pl-1"
+                  // A whole row of a list that scrolls: its own padding keeps
+                  // the focus ring off the words.
+                  bleed={false}
+                  className="gap-x-2 pl-2"
                   data-testid="concept-row"
                   data-slug={group.slug}
                 >

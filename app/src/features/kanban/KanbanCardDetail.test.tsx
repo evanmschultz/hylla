@@ -7,7 +7,7 @@ import type {
   KanbanCard,
   KanbanFreeCard,
 } from "@/lib/hylla";
-import { HyllaClientError } from "@/lib/hylla";
+import { HTTP_TIMEOUT_MS } from "@/lib/hylla/transport";
 import { RemoteError } from "@/lib/remote/rpcClient";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import { KeyboardBar } from "@/mobile/KeyboardKeysBar";
@@ -20,10 +20,16 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { questionText } from "./board";
 import { wordsOf } from "./CardText.test-support";
 import { pickCardAction } from "./cardActions.test-support";
+import {
+  type AnswerDesk,
+  type DeleteDesk,
+  replyDesktop,
+} from "./desktop.test-support";
 import {
   answerDraftKey,
   answeredMessage,
@@ -38,6 +44,15 @@ import {
   threadSummary,
 } from "./KanbanCardDetail";
 
+// The panel and Hylla's own client run for real; only the desktop answers,
+// through Tauri's own IPC mock (`desktop.test-support.ts`). Installed before
+// any module loads: some ask the desktop as they import.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  mocks.mockIPC(() => null);
+});
+
 // An unsent answer is kept on the device: each test gets a store of its own,
 // so one test's answer never opens in the next.
 let kept: Storage;
@@ -46,6 +61,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearMocks();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -165,17 +182,26 @@ const boardOutcome: CardAnswerOutcome = {
   run_status: null,
 };
 
+/** Who the board says the reader writes as. */
+const PERSON = "developer";
+/** Whom the board says the reader's writes go to unless picked otherwise. */
+const DEFAULT_TO = ["lead"];
+
+/** A desktop that never answers: the client gives up at its own deadline. */
+const never = () => new Promise(() => {});
+
+/** Hylla's own client on a desktop answering with `answer` and `remove`. */
 function clientWith(
-  kanbanCardAnswer: HyllaClient["kanbanCardAnswer"],
-  kanbanCardDelete: HyllaClient["kanbanCardDelete"] = vi.fn(),
+  answer: AnswerDesk,
+  remove: DeleteDesk = vi.fn(),
 ): HyllaClient {
-  return { kanbanCardAnswer, kanbanCardDelete } as unknown as HyllaClient;
+  return replyDesktop(answer, remove).client;
 }
 
 function renderPanel(
-  answer: HyllaClient["kanbanCardAnswer"],
+  answer: AnswerDesk,
   shown: DetailCard = card(),
-  remove: HyllaClient["kanbanCardDelete"] = vi.fn(),
+  remove: DeleteDesk = vi.fn(),
 ) {
   const onAnswered = vi.fn();
   const onClose = vi.fn();
@@ -183,6 +209,8 @@ function renderPanel(
   render(
     <KanbanCardDetail
       card={shown}
+      person={PERSON}
+      recipientsDefault={DEFAULT_TO}
       client={clientWith(answer, remove)}
       onAnswered={onAnswered}
       onClose={onClose}
@@ -307,12 +335,87 @@ describe("the header gives its room to the question", () => {
     expect(header.style.position).toBe("");
   });
 
-  it("stays when the box is focused with no keyboard, as on a desktop", async () => {
-    const { head } = opened();
+  /** Lays the card out `height` px tall, as a browser would; jsdom lays out nothing. */
+  function laidOut(panel: HTMLElement, height = 600) {
+    Object.defineProperty(panel, "clientHeight", {
+      value: height,
+      configurable: true,
+    });
+  }
+
+  it("stays when the box is focused with no keyboard, where the card has room, as in a tall desktop window", async () => {
+    const { panel, head } = opened();
+    laidOut(panel);
     const box = screen.getByLabelText(Q_BOX);
     act(() => box.focus());
-    fireEvent.change(box, { target: { value: "Fjord" } });
+    fireEvent.input(box, { target: { value: "Fjord" } });
+    await nextFrame();
     expect(head()).toBe("shown");
+  });
+
+  it("folds while the box is written in where the card leaves the thread too little room, as a short desktop window does, and opens when focus goes back to the card", async () => {
+    const { panel, head } = opened();
+    laidOut(panel);
+    // The header leaves the pinned area too short for the box and its "To"
+    // row, so that area scrolls.
+    const dock = panel.querySelector("[data-card-dock]") as HTMLElement;
+    Object.defineProperty(dock, "scrollHeight", { value: 260 });
+    Object.defineProperty(dock, "clientHeight", { value: 120 });
+    const box = screen.getByLabelText(Q_BOX);
+    act(() => panel.focus());
+    // Focus given without the person's press, as a card gives its box as it
+    // opens: the header they came to read stays.
+    act(() => box.focus());
+    expect(head()).toBe("shown");
+    act(() => panel.focus());
+    // Their own click into the box is them starting to write.
+    fireEvent.pointerDown(box);
+    act(() => box.focus());
+    expect(head()).toBe("hidden");
+    // Still read out, and still one press away.
+    expect(
+      within(panel).getByRole("button", { name: "Show header" }),
+    ).toBeTruthy();
+
+    // The box's own "To" row is part of writing it: the header stays away.
+    act(() =>
+      within(screen.getByTestId("kanban-answer-form"))
+        .getByRole("button", { name: "Add recipient" })
+        .focus(),
+    );
+    expect(head()).toBe("hidden");
+
+    // Back to the thread: the room is the thread's again.
+    act(() =>
+      (
+        panel.querySelector(`[data-question-id="${FIRST_Q}"]`) as HTMLElement
+      ).focus(),
+    );
+    expect(head()).toBe("shown");
+  });
+
+  it("folds as the typed text outgrows the pinned area, where the card has no more room for it", async () => {
+    const { panel, head } = opened();
+    laidOut(panel);
+    const box = screen.getByLabelText(Q_BOX);
+    act(() => box.focus());
+    expect(head()).toBe("shown");
+    // The box has grown past what its pinned area holds, so it scrolls there.
+    const dock = panel.querySelector("[data-card-dock]") as HTMLElement;
+    Object.defineProperty(dock, "scrollHeight", { value: 300 });
+    Object.defineProperty(dock, "clientHeight", { value: 200 });
+    fireEvent.input(box, { target: { value: "Fjord\nor\nLagom\n…" } });
+    await nextFrame();
+    expect(head()).toBe("hidden");
+  });
+
+  it("folded by the reader, it stays folded when focus goes back to the thread", async () => {
+    const { panel, head } = opened();
+    laidOut(panel);
+    fireEvent.click(screen.getByTestId("kanban-card-head-toggle"));
+    expect(head()).toBe("hidden");
+    act(() => panel.focus());
+    expect(head()).toBe("hidden");
   });
 
   it("comes back when the keyboard goes, and when focus reaches Back", async () => {
@@ -615,7 +718,7 @@ describe("KanbanCardDetail", () => {
     );
   });
 
-  it("submitting calls the client with card, question and text, then reports the answer", async () => {
+  it("submitting calls the client with card, question, text and whom it goes to, then reports the answer", async () => {
     const answer = vi.fn().mockResolvedValue(outcome);
     const { onAnswered } = renderPanel(answer);
 
@@ -626,7 +729,11 @@ describe("KanbanCardDetail", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
 
-    expect(answer).toHaveBeenCalledWith(CARD_ID, OPEN_Q, "yes, publish");
+    // Whoever asked, then the default recipients (DL-554 item 1).
+    expect(answer).toHaveBeenCalledWith(CARD_ID, OPEN_Q, "yes, publish", [
+      "builder",
+      ...DEFAULT_TO,
+    ]);
     expect(onAnswered).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("status").textContent).toBe(
       "Reply sent. Run completed.",
@@ -644,19 +751,16 @@ describe("KanbanCardDetail", () => {
       fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
     });
 
-    expect(answer).toHaveBeenCalledWith(CARD_ID, OPEN_Q, "go");
+    expect(answer).toHaveBeenCalledWith(CARD_ID, OPEN_Q, "go", [
+      "builder",
+      ...DEFAULT_TO,
+    ]);
   });
 
   it("a 409 renders an alert carrying the server's message and keeps the text", async () => {
-    const answer = vi
-      .fn()
-      .mockRejectedValue(
-        new HyllaClientError(
-          "http",
-          '409 /card_answer: {"error":"run \\"r1\\" is not waiting at step \\"draft\\" (gate answered)"}',
-          { status: 409 },
-        ),
-      );
+    const answer = vi.fn().mockRejectedValue({
+      error: 'run "r1" is not waiting at step "draft" (gate answered)',
+    });
     const { onAnswered } = renderPanel(answer);
     const box = screen.getByLabelText(BOX);
 
@@ -734,11 +838,9 @@ describe("an unsent answer is kept", () => {
   });
 
   it("through a send the computer never got", async () => {
-    const answer = vi.fn().mockRejectedValue(
-      new HyllaClientError("tauri", "the phone is not connected", {
-        cause: new RemoteNotConnected("the phone is not connected"),
-      }),
-    );
+    const answer = vi
+      .fn()
+      .mockRejectedValue(new RemoteNotConnected("hylla_card_answer"));
     renderPanel(answer, boardCard());
     fireEvent.change(screen.getByLabelText(Q_BOX), {
       target: { value: "Fjord" },
@@ -768,7 +870,10 @@ describe("an unsent answer is kept", () => {
         ctrlKey: true,
       });
     });
-    expect(answer).toHaveBeenCalledWith(BOARD_ID, FIRST_Q, "Fjord");
+    expect(answer).toHaveBeenCalledWith(BOARD_ID, FIRST_Q, "Fjord", [
+      "orchestrator",
+      ...DEFAULT_TO,
+    ]);
     expect(kept.length).toBe(0);
     // The board has not re-read yet: the same open question holds no old text.
     cleanup();
@@ -801,25 +906,33 @@ describe("the keyboard shortcut hint", () => {
 
   it("shows on the desktop build and describes the box, replying or commenting", () => {
     renderPanel(vi.fn());
-    const described = (form: string, name: string) => {
+    const described = (form: string, name: string, to: string) => {
       const hint = within(screen.getByTestId(form)).getByText(HINT);
-      expect(screen.getByLabelText(name).getAttribute("aria-describedby")).toBe(
-        hint.id,
+      // Who it goes to, then the keys that send it.
+      const ids = (
+        screen.getByLabelText(name).getAttribute("aria-describedby") ?? ""
+      ).split(" ");
+      expect(ids.map((id) => document.getElementById(id)?.textContent)).toEqual(
+        [to, HINT],
       );
+      expect(ids[1]).toBe(hint.id);
     };
-    described("kanban-answer-form", BOX);
+    described("kanban-answer-form", BOX, `To builder and ${DEFAULT_TO[0]}`);
     fireEvent.click(screen.getByRole("button", { name: "Comment instead" }));
-    described("kanban-comment-form", "Comment");
+    described("kanban-comment-form", "Comment", `To ${DEFAULT_TO[0]}`);
   });
 
   it("is absent on the phone build, which has no such keys, at any width", () => {
     vi.stubEnv("MODE", "mobile");
     renderPanel(vi.fn());
     expect(screen.queryByText(HINT)).toBeNull();
-    // Nothing is left pointing at a hint that is not there.
+    // Nothing is left pointing at a hint that is not there: only at who the
+    // reply goes to.
     expect(
-      screen.getByLabelText(BOX).getAttribute("aria-describedby"),
-    ).toBeNull();
+      (screen.getByLabelText(BOX).getAttribute("aria-describedby") ?? "")
+        .split(" ")
+        .map((id) => document.getElementById(id)?.textContent),
+    ).toEqual([`To builder and ${DEFAULT_TO[0]}`]);
     expect(screen.getByTestId("kanban-card-detail").textContent).not.toMatch(
       /Ctrl|⌘|Cmd/,
     );
@@ -1156,7 +1269,10 @@ describe("KanbanCardDetail on a board card", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
 
-    expect(answer).toHaveBeenCalledWith(BOARD_ID, FIRST_Q, "Fjord");
+    expect(answer).toHaveBeenCalledWith(BOARD_ID, FIRST_Q, "Fjord", [
+      "orchestrator",
+      ...DEFAULT_TO,
+    ]);
     expect(onAnswered).toHaveBeenCalledTimes(1);
     const status = screen.getByRole("status");
     expect(status.textContent).toBe("Reply saved.");
@@ -1345,13 +1461,7 @@ describe("deleting a card", () => {
   it("a refusal renders an alert with the server's reason and keeps the card", async () => {
     const remove = vi
       .fn()
-      .mockRejectedValue(
-        new HyllaClientError(
-          "http",
-          '409 /card_delete: {"error":"still pointed at by \\"child\\""}',
-          { status: 409 },
-        ),
-      );
+      .mockRejectedValue({ error: 'still pointed at by "child"' });
     const { onDeleted } = renderPanel(vi.fn(), boardCard(), remove);
     await pickCardAction("Delete…");
     const ask = await screen.findByRole("alertdialog", { name: CONFIRM });
@@ -1464,12 +1574,11 @@ describe("lostThread", () => {
 });
 
 describe("an answer that fails", () => {
-  const timeout = () =>
-    new HyllaClientError(
-      "tauri",
-      "invoke hylla_card_answer timed out after 10000ms",
-      { timeoutMs: 10000 },
-    );
+  // The client's own deadline runs on these timers; real time still flows,
+  // so the panel's own waits behave as they do in the app.
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
 
   /** The card as the next board read returns it: a fresh object every read. */
   function answeredCard(): KanbanCard {
@@ -1480,7 +1589,7 @@ describe("an answer that fails", () => {
     return c;
   }
 
-  function mount(answer: HyllaClient["kanbanCardAnswer"]) {
+  function mount(answer: AnswerDesk) {
     const onStale = vi.fn();
     const props = {
       client: clientWith(answer),
@@ -1540,9 +1649,17 @@ describe("an answer that fails", () => {
     });
   }
 
+  /** Sends to a desktop that never answers, and waits out the client. */
+  async function sendUnanswered(text: string) {
+    await send(text);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(HTTP_TIMEOUT_MS);
+    });
+  }
+
   it("a timeout reads the board again before showing any red", async () => {
-    const { onStale } = mount(vi.fn().mockRejectedValue(timeout()));
-    await send("late");
+    const { onStale } = mount(vi.fn(never));
+    await sendUnanswered("late");
 
     expect(onStale).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("alert")).toBeNull();
@@ -1552,8 +1669,8 @@ describe("an answer that fails", () => {
   });
 
   it("a timed-out answer the board then shows is simply answered", async () => {
-    const { show } = mount(vi.fn().mockRejectedValue(timeout()));
-    await send("late");
+    const { show } = mount(vi.fn(never));
+    await sendUnanswered("late");
 
     act(() => show(answeredCard()));
 
@@ -1569,10 +1686,10 @@ describe("an answer that fails", () => {
   it("an answer sent again after no reply leaves nothing kept once it is saved", async () => {
     const answer = vi
       .fn()
-      .mockRejectedValueOnce(timeout())
+      .mockImplementationOnce(never)
       .mockResolvedValue(outcome);
     const { show } = mount(answer);
-    await send("late");
+    await sendUnanswered("late");
     // Only the answer itself is kept: nothing notes the send beside it.
     expect(kept.length).toBe(1);
     act(() => show(card()));
@@ -1585,8 +1702,8 @@ describe("an answer that fails", () => {
   });
 
   it("a timed-out answer the board does not show turns red and keeps the text", async () => {
-    const { show } = mount(vi.fn().mockRejectedValue(timeout()));
-    await send("late");
+    const { show } = mount(vi.fn(never));
+    await sendUnanswered("late");
 
     act(() => show(card()));
 
@@ -1603,8 +1720,8 @@ describe("an answer that fails", () => {
   });
 
   it("a timed-out answer stops checking when a board read fails with the link up", async () => {
-    const { fail } = mount(vi.fn().mockRejectedValue(timeout()));
-    await send("late");
+    const { fail } = mount(vi.fn(never));
+    await sendUnanswered("late");
 
     act(() => fail("500 /kanban_board: store locked", true));
 
@@ -1642,15 +1759,7 @@ describe("an answer that fails", () => {
 
   it("a refusal the board then shows answered leaves no error behind", async () => {
     const { onStale, show } = mount(
-      vi
-        .fn()
-        .mockRejectedValue(
-          new HyllaClientError(
-            "http",
-            '409 /card_answer: {"error":"already answered"}',
-            { status: 409 },
-          ),
-        ),
+      vi.fn().mockRejectedValue({ error: "already answered" }),
     );
     await send("late");
     expect(screen.getByRole("alert")).toBeTruthy();
@@ -1665,13 +1774,7 @@ describe("an answer that fails", () => {
   });
 
   it("the error box closes on request and keeps the typed text", async () => {
-    mount(
-      vi.fn().mockRejectedValue(
-        new HyllaClientError("http", "500 /card_answer: boom", {
-          status: 500,
-        }),
-      ),
-    );
+    mount(vi.fn().mockRejectedValue({ error: "boom" }));
     await send("late");
 
     fireEvent.click(
@@ -1690,11 +1793,7 @@ describe("an answer that fails", () => {
   // this is no refusal, and the invoke's own words tell a reader nothing.
   it("an answer the computer never got says so plainly and keeps the text", async () => {
     mount(
-      vi.fn().mockRejectedValue(
-        new HyllaClientError("tauri", "invoke hylla_card_answer failed", {
-          cause: new RemoteNotConnected("hylla_card_answer"),
-        }),
-      ),
+      vi.fn().mockRejectedValue(new RemoteNotConnected("hylla_card_answer")),
     );
     await send("late");
 
@@ -1715,12 +1814,7 @@ describe("an answer that fails", () => {
   // recorded it, so "Not sent" would be a guess, and a wrong one invites a
   // second answer. The board decides, as after a timeout.
   const droppedInFlight = () =>
-    new HyllaClientError("tauri", "invoke hylla_card_answer failed", {
-      cause: new RemoteError(
-        "disconnected",
-        "link to the desktop closed (1006)",
-      ),
-    });
+    new RemoteError("disconnected", "link to the desktop closed (1006)");
 
   it("a link that drops after the answer left reads the board again before any red", async () => {
     const { onStale } = mount(vi.fn().mockRejectedValue(droppedInFlight()));
@@ -1761,16 +1855,16 @@ describe("an answer that fails", () => {
 
   it("a link that was already down when sending says the link is down", async () => {
     mount(
-      vi.fn().mockRejectedValue(
-        new HyllaClientError("tauri", "invoke hylla_card_answer failed", {
-          cause: new RemoteError(
+      vi
+        .fn()
+        .mockRejectedValue(
+          new RemoteError(
             "disconnected",
             "link to the desktop closed (1006): cannot run `hylla_card_answer`",
             undefined,
             true,
           ),
-        }),
-      ),
+        ),
     );
     await send("late");
 
@@ -1780,12 +1874,8 @@ describe("an answer that fails", () => {
   it("a new attempt clears the last attempt's error", async () => {
     const answer = vi
       .fn()
-      .mockRejectedValueOnce(
-        new HyllaClientError("http", "500 /card_answer: boom", {
-          status: 500,
-        }),
-      )
-      .mockReturnValueOnce(new Promise(() => {}));
+      .mockRejectedValueOnce({ error: "boom" })
+      .mockImplementationOnce(never);
     mount(answer);
     await send("late");
     expect(screen.getByRole("alert")).toBeTruthy();
@@ -1817,9 +1907,16 @@ describe("an answer just sent", () => {
     expect(item.textContent).toContain(
       "Question · Closed · asked by orchestrator",
     );
-    expect(wordsOf(within(item).getByRole("list", { name: "Replies" }))).toBe(
-      "YouFjord",
-    );
+    const replies = within(item).getByRole("list", { name: "Replies" });
+    // Named as the board will name it, never a word of the screen's own.
+    expect(within(replies).getByText(PERSON)).toBeTruthy();
+    expect(within(replies).getByText("Fjord")).toBeTruthy();
+    // Sent to whom it was addressed, and not yet delivered to any of them.
+    expect(
+      [...replies.querySelectorAll("[data-delivery-state]")].map(
+        (line) => line.textContent,
+      ),
+    ).toEqual(["Not delivered to orchestrator and 1 more"]);
     // The other open question is still open, and the box moves on to it.
     expect(
       screen

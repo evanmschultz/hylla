@@ -2,6 +2,7 @@ import { expect, type Page, test } from "@playwright/test";
 
 import {
   answerAttachmentLimits,
+  answerBoardSearchSettings,
   answerCommands,
   BACKEND,
   SETTINGS_ROUTES,
@@ -192,6 +193,7 @@ async function openSettings(
     ],
   });
   await answerAttachmentLimits(page);
+  await answerBoardSearchSettings(page);
   await page.goto(`/settings.html?tab=${tab}`);
   await expect(page.getByRole("tab", { name: label })).toHaveAttribute(
     "aria-selected",
@@ -327,6 +329,12 @@ test.describe("settings and pairing accessibility floor", () => {
         .getByTestId("pairing-more")
         .getByText("More settings", { exact: true }),
     );
+    // The phone's request takes focus to its Deny as it arrives. A press on
+    // a fold bar takes no focus, so nothing else has moved it: the walk waits
+    // for it, or its rest would be read with Deny's ring on.
+    await expect(
+      page.getByTestId("pairing-request").getByRole("button", { name: "Deny" }),
+    ).toBeFocused();
     const stops = await tabStops(page);
     await testInfo.attach("pairing-tab-stops.json", {
       body: JSON.stringify(stops, null, 2),
