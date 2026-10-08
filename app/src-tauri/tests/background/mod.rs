@@ -34,8 +34,8 @@ pub struct Reaped {
     /// The HOME the app was given, and the one this launch made, if it made one.
     home: PathBuf,
     made_home: Option<PathBuf>,
-    /// The watcher that keeps the app's windows out of the developer's
-    /// AeroSpace workspace ([`keep_parked`]); stopped with the app.
+    /// The watcher that keeps the app's windows parked through the machine's
+    /// declared window hook ([`keep_parked`]); stopped with the app.
     parker: Option<Child>,
 }
 
@@ -411,11 +411,12 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
     }
 }
 
-/// Starts the watcher that moves every window of a test app into the lane
-/// workspace the moment it appears anywhere else (`focus.py keep-parked`), so a
-/// window this launch opens never lands where the developer is typing. It ends
-/// with the app; [`Reaped::stop`] ends it sooner. Each move it makes is logged
-/// to `log`.
+/// Starts the watcher that parks every window of a test app through the
+/// machine's declared window hook (`focus.py keep-parked`,
+/// `$PARK_TEST_WINDOW_HOOK`), so a window this launch opens never stays where
+/// the developer is typing. With no hook declared it parks nothing and says so
+/// in `log`. It ends with the app; [`Reaped::stop`] ends it sooner. What the
+/// hook does is logged to `log`.
 #[cfg(target_os = "macos")]
 fn keep_parked(pid: u32, log: &Path) -> Child {
     let tool = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.claude/tools/focus.py");

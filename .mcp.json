@@ -2,31 +2,18 @@
   "mcpServers": {
     "hylla_researcher": {
       "type": "stdio",
-      "command": "lagom",
+      "command": "sh",
       "args": [
-        "serve",
-        "--config",
-        "/Users/evanschultz/Developer/hylla/hylla/main/packaging/lagom/researcher.toml",
-        "--",
-        "hylla",
-        "--config",
-        "/Users/evanschultz/Developer/hylla/hylla/main/.codex/hylla-researcher.toml",
-        "serve"
-      ],
-      "env": {
-        "HYLLA_DATA_DIR": "/Users/evanschultz/Developer/hylla/hylla/main/.hylla/codex-researcher"
-      }
+        "-c",
+        "HYLLA_DATA_DIR=\"$CLAUDE_PROJECT_DIR/.hylla/codex-researcher\" exec lagom serve --config \"$CLAUDE_PROJECT_DIR/packaging/lagom/researcher.toml\" -- hylla --config \"$CLAUDE_PROJECT_DIR/.codex/hylla-researcher.toml\" serve"
+      ]
     },
     "playwright": {
       "type": "stdio",
-      "command": "npx",
+      "command": "sh",
       "args": [
-        "-y",
-        "@playwright/mcp@0.0.83",
-        "--headless",
-        "--isolated",
-        "--output-dir",
-        "/Volumes/HyllaBuild/playwright-mcp-out"
+        "-c",
+        "exec npx -y @playwright/mcp@0.0.83 --headless --isolated --output-dir \"${CASCADE_SCRATCH_ROOT:-${TMPDIR:-/tmp}}/playwright-mcp-out\""
       ]
     },
     "graphify": {

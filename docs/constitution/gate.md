@@ -81,7 +81,7 @@ The task list is that usage string; what each task does is the header comment of
 
 ```bash
 set -o pipefail
-export PATH="/Users/evanschultz/.cargo/bin:$PATH"
+export PATH="$HOME/.cargo/bin:$PATH"
 # The declared, initialised scratch root (DL-350 item 1); refuses loudly when undeclared.
 GATE_ROOT="$(python3 -B .claude/tools/reap.py root)" || exit 1
 export GATE_TARGET="$GATE_ROOT/hylla-gate"   # STANDING + REUSED. Never mktemp -d — DL-167.

@@ -279,7 +279,7 @@ def _declared_dir(var, env=None):
     raw = (env.get(var) or "").strip()
     if not raw:
         raise ReapError(f"{var} is not declared: set the dir build scratch lives under "
-                        f"(e.g. {var}=/Volumes/HyllaBuild); refusing")
+                        f"(e.g. {var}=/Volumes/<your build volume>); refusing")
     if not os.path.isabs(raw):
         raise ReapError(f"{var}={raw!r} is not an absolute path; refusing")
     real = os.path.realpath(raw)

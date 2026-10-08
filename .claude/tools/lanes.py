@@ -33,9 +33,10 @@ opens it on `home/workspace`; `focus.launch` refuses any launch that would reach
 
 APPS AND SIMULATORS LAUNCH IN THE BACKGROUND, NEVER IN FRONT (`focus.py`). `app` and `sim` watch the
 front app through the launch and exit 1 if theirs took it; `focus-check` runs the same watch around
-any later step, and fails when the lane's app is ALREADY in front as it begins. Under AeroSpace,
-`app` moves the lane window to its own workspace (`focus.park`): left in the developer's, it is
-what AeroSpace activates when another lane's app quits. WebDriver screenshots still render there.
+any later step, and fails when the lane's app is ALREADY in front as it begins. Under a tiling
+window manager, `app` parks the lane window through the machine's declared window hook
+(`focus.park`, `$PARK_TEST_WINDOW_HOOK`): left where the developer works, it is what the manager
+activates when another lane's app quits. WebDriver screenshots still render wherever it is parked.
 
 A SIMULATOR BOOTS HEADLESS; THE VIEWER IS OPT-IN (`sim --show`). `simctl io <udid> screenshot`
 needs no viewer. `--show` reuses a running viewer (Simulator.app, or Device Hub from Xcode 27) and
@@ -952,9 +953,9 @@ def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH
                launch=focus.launch, park=focus.park, sleep=time.sleep, watch=focus.Watch,
                keep=focus.spawn_parker, inherit=None):
     """Launch the lane app in the BACKGROUND, start the lane's watcher that keeps every test
-    window in the lane workspace (`focus.spawn_parker`), park the app's first window there
-    (`focus.park`), and prove it did not take the front. The watcher starts before the park, so
-    a window that appears after a park gave up is still moved.
+    window parked (`focus.spawn_parker`), park the app's first window (`focus.park`), and prove it
+    did not take the front. The watcher starts before the park, so a window that appears after a
+    park gave up is still parked.
 
     Returns (pid, verdict, parked). The app gets HYLLA_DATA_DIR, `env`, and the job's own HOME,
     ZDOTDIR, HISTFILE and XDG dirs, and opens on a folder inside that HOME (`focus.lane_env`); never
@@ -974,7 +975,8 @@ def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH
         lanetest.record(job, pid, "app", root)
         w.pids.add(pid)
         parker = keep(job, root)
-        parked = park(pid) + f"; later windows kept parked by watcher pid {parker}"
+        parked = park(pid, conf["identifier"]) + (f"; later windows kept parked by watcher pid "
+                                                  f"{parker}")
         sleep(watch_s)
     finally:
         verdict = w.stop()

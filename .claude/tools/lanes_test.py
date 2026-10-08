@@ -984,10 +984,11 @@ class FakeWatch:
 
 
 def app_launch_parks_its_window():
-    """AeroSpace hands the front to a sibling lane window when a lane app quits. Every launch moves
-    its window out of the developer's workspace while the watch runs, after starting the lane's
-    watcher, so a window that appears after a park gave up is still moved; a window that cannot be
-    moved fails the launch with the app still recorded, so `release` stops it and its watcher."""
+    """A tiling window manager hands the front to a sibling lane window when a lane app quits.
+    Every launch parks its window while the watch runs, after starting the lane's watcher, so a
+    window that appears after a park gave up is still parked; a window that cannot be parked fails
+    the launch with the app still recorded, so `release` stops it and its watcher. The park is
+    given the app's own bundle id."""
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
     unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
@@ -998,10 +999,10 @@ def app_launch_parks_its_window():
         app = subprocess.Popen(["/bin/sleep", "300"])
         log = []
 
-        def park(pid, app=app, log=log, refuse=refuse):
-            log.append(("park", pid))
+        def park(pid, bundle_id, app=app, log=log, refuse=refuse):
+            log.append(("park", pid, bundle_id))
             if refuse:
-                raise lanes.focus.FocusError("AeroSpace shows no window")
+                raise lanes.focus.FocusError("the window hook found no window")
             return "parked 1 window(s)"
 
         def keep(kjob, kroot, log=log):
@@ -1012,7 +1013,7 @@ def app_launch_parks_its_window():
                 job, "/x/App.app", conf, "/x/data", root=root, watch_s=0,
                 launch=lambda bundle, env, logf, args=(), app=app: app.pid, park=park,
                 sleep=lambda s: None, watch=lambda ids, log=log: FakeWatch(log), keep=keep))
-            want = ["watch", ("keep", job, root), ("park", app.pid), "stop"]
+            want = ["watch", ("keep", job, root), ("park", app.pid, conf["identifier"]), "stop"]
             if not refuse and (err or not got[2].startswith("parked 1 window(s)")
                                or "watcher pid 4242" not in got[2] or log != want):
                 fail(f"launch did not start the watcher, then park its window: {got} {err} {log}")
@@ -1059,7 +1060,8 @@ def app_launch_gets_a_lane_home():
     def run(job, env):
         return attempt(lambda: lanes.launch_app(
             job, "/x/App.app", conf, "/x/data", root=root, env=env, watch_s=0, launch=launch,
-            park=lambda pid: "parked", sleep=lambda s: None, watch=lambda ids: FakeWatch([]),
+            park=lambda pid, bundle_id: "parked", sleep=lambda s: None,
+            watch=lambda ids: FakeWatch([]),
             keep=lambda *a: 4242))
     try:
         _, err = run("homed", {"TAURI_WEBDRIVER_PORT": "1"})
@@ -1156,7 +1158,7 @@ def app_env_from_reaches_the_app_outside_argv():
     def run(inherit):
         return attempt(lambda: lanes.launch_app(
             "envfrom", bundle, conf, os.path.join(root, "data"), root=root, env={},
-            inherit=inherit, watch_s=0, launch=launch, park=lambda pid: "parked",
+            inherit=inherit, watch_s=0, launch=launch, park=lambda pid, bundle_id: "parked",
             sleep=lambda s: None, watch=lambda ids: FakeWatch([])))
     try:
         _, err = run({ENV_FROM_NAME: ENV_FROM_VALUE})
