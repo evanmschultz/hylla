@@ -172,6 +172,9 @@ pub struct CallEdges {
     /// Units whose name does not occur in their own span, so no position
     /// names them to a server.
     pub unnamed_units: Vec<NodeId>,
+    /// Units the server placed no call-hierarchy item at, asked again once it
+    /// was ready, sorted: never asked for their calls.
+    pub unplaced: Vec<NodeId>,
 }
 
 /// One outgoing call as the server reported it: the caller unit queried, where
@@ -270,7 +273,7 @@ pub async fn build(
         sessions
             .run_each(parallelism, move |language, client| {
                 let Some(plan) = queries.get(language) else {
-                    return Ok(Vec::new());
+                    return Ok((Vec::new(), Vec::new()));
                 };
                 outgoing(client, &absolute, language, plan, &ready, in_flight)
             })
@@ -286,10 +289,12 @@ pub async fn build(
             .insert(callee.external(root));
     };
     let call_timeout = sessions.call_timeout();
+    let mut unplaced: Vec<NodeId> = Vec::new();
     for answer in answers {
-        let callees = answer
+        let (callees, placed_nowhere) = answer
             .output
             .map_err(|failed| refusal(&answer.language, &answer.command, failed, call_timeout))?;
+        unplaced.extend(placed_nowhere);
         let Some(units) = by_language.get(&answer.language) else {
             callees
                 .iter()
@@ -331,7 +336,9 @@ pub async fn build(
     }
 
     let scope = Scope::Artifact(artifact.clone());
+    unplaced.sort();
     Ok(CallEdges {
+        unplaced,
         edges: pairs
             .into_iter()
             .map(|(from, to)| calls_edge(from, to, &scope, version))
@@ -435,12 +442,64 @@ fn refusal(language: &str, command: &str, failed: Failed, call_timeout: Duration
     }
 }
 
+/// Asks the server for the call-hierarchy items at `queries`' declaration
+/// names, up to `in_flight` at once; one outcome per query, in order.
+fn prepare(
+    client: &mut Client,
+    root: &Utf8Path,
+    queries: &[&symbols::Query],
+    in_flight: NonZeroUsize,
+) -> Vec<Result<Vec<CallTarget>, LspError>> {
+    let paths: Vec<Utf8PathBuf> = queries.iter().map(|q| root.join(&q.path)).collect();
+    let asks: Vec<PositionQuery<'_>> = queries
+        .iter()
+        .zip(&paths)
+        .map(|(query, path)| PositionQuery {
+            path: path.as_str(),
+            content: query.document.text(),
+            line: query.line,
+            character: query.character,
+        })
+        .collect();
+    client.prepare_call_hierarchy_many(&asks, in_flight)
+}
+
+/// Queues every item of `found` that names `query`'s own declaration, to be
+/// asked for its outgoing calls.
+fn keep_declared<'q>(
+    query: &'q symbols::Query,
+    found: Vec<CallTarget>,
+    root: &Utf8Path,
+    asking: &mut Vec<&'q symbols::Query>,
+    targets: &mut Vec<CallTarget>,
+) -> Result<(), Failed> {
+    let failed = about(&query.path);
+    for target in found {
+        if declares(query, root, query.document.as_ref(), &target.location).map_err(&failed)? {
+            asking.push(query);
+            targets.push(target);
+        }
+    }
+    Ok(())
+}
+
 /// Runs on the blocking pool: gate, then every query of one language.
+/// Returns the callees, and the units a ready server placed no item at.
 ///
 /// Up to `in_flight` requests are outstanding on the server at once; answers
 /// are matched to their questions by request, so the edges are those a
 /// one-at-a-time pass builds. The queries go in chunks so progress is still
 /// reported while a large pass runs.
+///
+/// A declaration's own name with NO item is not taken as an answer at once.
+/// rust-analyzer reloads its workspace in the middle of a pass — measured on
+/// this repository: it withdrew its ready signal and, until it restored it,
+/// answered a quarter of these questions with an empty success, retried
+/// refusals included, where a ready server leaves only code its build
+/// configuration excludes without one. Taken as an answer, a unit is never
+/// asked for its calls and every edge from it is lost. So each such question
+/// is asked again once the server passes its ready gate again; what the ready
+/// server still places nowhere is returned, to be reported, not dropped.
 fn outgoing(
     client: &mut Client,
     root: &Utf8Path,
@@ -448,39 +507,38 @@ fn outgoing(
     plan: &Plan,
     ready: &ReadyGates,
     in_flight: NonZeroUsize,
-) -> Result<Vec<Callee>, Failed> {
+) -> Result<(Vec<Callee>, Vec<NodeId>), Failed> {
     let Some(first) = plan.queries.first() else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     };
     ready.wait(language, client, root, Some(&first.probe()))?;
     let mut callees = Vec::new();
+    let mut unplaced = Vec::new();
     let mut progress = symbols::QueryProgress::new("calls", language, plan.queries.len());
     for chunk in plan
         .queries
         .chunks(symbols::chunk_len(plan.queries.len(), in_flight))
     {
-        let paths: Vec<Utf8PathBuf> = chunk.iter().map(|q| root.join(&q.path)).collect();
-        let asks: Vec<PositionQuery<'_>> = chunk
-            .iter()
-            .zip(&paths)
-            .map(|(query, path)| PositionQuery {
-                path: path.as_str(),
-                content: query.document.text(),
-                line: query.line,
-                character: query.character,
-            })
-            .collect();
-        let prepared = client.prepare_call_hierarchy_many(&asks, in_flight);
         let mut asking: Vec<&symbols::Query> = Vec::new();
         let mut targets: Vec<CallTarget> = Vec::new();
-        for (query, answer) in chunk.iter().zip(prepared) {
-            let failed = about(&query.path);
-            for target in answer.map_err(&failed)? {
-                if declares(query, root, query.document.as_ref(), &target.location)
-                    .map_err(&failed)?
-                {
-                    asking.push(query);
-                    targets.push(target);
+        let all: Vec<&symbols::Query> = chunk.iter().collect();
+        let mut empty: Vec<&symbols::Query> = Vec::new();
+        for (query, answer) in all.iter().zip(prepare(client, root, &all, in_flight)) {
+            let found = answer.map_err(about(&query.path))?;
+            if found.is_empty() {
+                empty.push(query);
+            } else {
+                keep_declared(query, found, root, &mut asking, &mut targets)?;
+            }
+        }
+        if let Some(gate) = empty.first() {
+            ready.wait(language, client, root, Some(&gate.probe()))?;
+            for (query, answer) in empty.iter().zip(prepare(client, root, &empty, in_flight)) {
+                let found = answer.map_err(about(&query.path))?;
+                if found.is_empty() {
+                    unplaced.push(query.node.clone());
+                } else {
+                    keep_declared(query, found, root, &mut asking, &mut targets)?;
                 }
             }
         }
@@ -526,7 +584,7 @@ fn outgoing(
         }
         chunk.iter().for_each(|_| progress.tick());
     }
-    Ok(callees)
+    Ok((callees, unplaced))
 }
 
 /// Whether the server answered about the DECLARATION the query names.

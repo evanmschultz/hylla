@@ -567,13 +567,37 @@ fn locate_one(dir: &Utf8Path, argv: &[String], within: Duration) -> Result<Strin
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("could not start: {e}"))?;
+    // Drained while the command runs: a pipe holds only a few KiB, and a
+    // command that fills it blocks writing until someone reads, so reading
+    // after exit would wait out the whole bound on a command that had finished
+    // its work.
+    let drain = |stream: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let read = stream.map_or(Ok(0), |mut s| s.read_to_end(&mut bytes));
+            read.map(|_| bytes)
+        })
+    };
+    let stdout = drain(
+        child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    );
+    let stderr = drain(
+        child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    );
     let deadline = std::time::Instant::now() + within;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if std::time::Instant::now() >= deadline => {
                 // Killed so no run outlives the ingest that started it; the
-                // reap that follows is the proof it is gone.
+                // reap that follows is the proof it is gone, and it closes the
+                // pipes, so both readers end.
                 let killed = child.kill();
                 let reaped = child.wait();
                 return Err(format!(
@@ -586,16 +610,21 @@ fn locate_one(dir: &Utf8Path, argv: &[String], within: Duration) -> Result<Strin
             Err(e) => return Err(format!("could not be waited on: {e}")),
         }
     };
-    let mut stdout = String::new();
-    let mut stderr = String::new();
-    if let Some(mut out) = child.stdout.take() {
-        out.read_to_string(&mut stdout)
-            .map_err(|e| format!("printed unreadable output: {e}"))?;
-    }
-    if let Some(mut err) = child.stderr.take() {
-        // Read for the refusal only; an unreadable stream leaves it empty.
-        let _ = err.read_to_string(&mut stderr);
-    }
+    // A grandchild the command left running holds the pipe open; joined only
+    // after the command itself has exited, inside its bound.
+    let stdout = stdout
+        .join()
+        .expect("a locate output reader panicked")
+        .map_err(|e| format!("printed unreadable output: {e}"))
+        .and_then(|bytes| {
+            String::from_utf8(bytes).map_err(|e| format!("printed unreadable output: {e}"))
+        })?;
+    // Read for the refusal only; an unreadable stream leaves it empty.
+    let stderr = stderr
+        .join()
+        .expect("a locate error reader panicked")
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
     if !status.success() {
         return Err(format!("exited {status}: {}", stderr.trim()));
     }
@@ -1107,6 +1136,31 @@ mod tests {
         assert!(
             err.to_string().contains("initialize_timeout_ms = 100 ms"),
             "{err}"
+        );
+    }
+
+    /// A command that prints far more than a pipe buffer holds, on both
+    /// streams, finishes and is answered at once: its output is read while it
+    /// runs, so it never blocks writing and never waits out the bound.
+    #[test]
+    fn a_locate_command_printing_more_than_a_pipe_holds_is_answered_at_once() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let root = Utf8Path::from_path(dir.path()).expect("utf8").to_owned();
+        // 1 MiB on each stream after the project line; a pipe holds 16-64 KiB.
+        let script = "echo /proj/Cargo.toml; \
+                      head -c 1048576 /dev/zero | tr '\\0' x; \
+                      head -c 1048576 /dev/zero | tr '\\0' y >&2";
+        let started = std::time::Instant::now();
+        let answered = locate_one(
+            &root,
+            &["sh".to_owned(), "-c".to_owned(), script.to_owned()],
+            Duration::from_secs(20),
+        );
+        assert_eq!(answered.as_deref(), Ok("/proj/Cargo.toml"));
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "took {:?}: the output was read only after exit",
+            started.elapsed()
         );
     }
 

@@ -11,9 +11,9 @@ use thiserror::Error;
 
 use crate::lsp::imports::UnresolvedImport;
 use crate::report::{
-    ContentSplitReport, DeclaredBodyGap, EmbeddingReceiptSeed, EmbeddingRuleProvenance,
-    EmbeddingRunReportError, ImplementsGap, IngestReport, ReExportGap, ServerWithoutReadySignal,
-    SkippedFile, UnchangedReport, UnservedLanguage,
+    CallHierarchyGap, ContentSplitReport, DeclaredBodyGap, EmbeddingReceiptSeed,
+    EmbeddingRuleProvenance, EmbeddingRunReportError, ImplementsGap, IngestReport, ReExportGap,
+    ServerWithoutReadySignal, SkippedFile, UnchangedReport, UnservedLanguage,
 };
 use crate::skiplist::SkipListReport;
 use crate::surfaces::lockfile::LockfileDependencyReport;
@@ -46,6 +46,9 @@ pub(crate) struct ReceiptSeed {
     pub(crate) declared_body_gaps: Vec<DeclaredBodyGap>,
     /// Defaulted for the same reason as `unserved_languages`.
     #[serde(default)]
+    pub(crate) call_hierarchy_gaps: Vec<CallHierarchyGap>,
+    /// Defaulted for the same reason as `unserved_languages`.
+    #[serde(default)]
     pub(crate) re_export_gaps: Vec<ReExportGap>,
     pub(crate) lockfile_dependencies: Vec<LockfileDependencyReport>,
     /// Defaulted for the same reason as `unserved_languages`.
@@ -69,6 +72,75 @@ pub(crate) struct ReceiptSeed {
     /// predates it rewrote every row, so it kept none.
     #[serde(default)]
     pub(crate) unchanged: UnchangedReport,
+    /// What this ingest's vectors were made under. Defaulted to unrecorded,
+    /// which the next ingest reads as "unknown" and so keeps no row.
+    #[serde(default)]
+    pub(crate) embedding_declaration: EmbeddingDeclaration,
+    /// The base's declaration this ingest compared its own against before
+    /// keeping any row, so a retry of this candidate decides the same way.
+    /// `None` when the base's was unknown and nothing was kept.
+    #[serde(default)]
+    pub(crate) kept_against: Option<Declaration>,
+}
+
+/// The embedding model a graph's vectors were made with.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(crate) enum EmbeddingDeclaration {
+    /// Written by a binary that recorded none.
+    #[default]
+    Unrecorded,
+    /// No vector was made.
+    Vectorless,
+    /// Every vector came from this model at this width.
+    Model {
+        /// The declared model id.
+        model: String,
+        /// The declared vector width.
+        dimension: u32,
+    },
+}
+
+/// Everything that decides which vectors a node carries: the model, and the
+/// per-language rule that says what of each node is embedded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Declaration {
+    pub(crate) embedding: EmbeddingDeclaration,
+    pub(crate) rules: EmbeddingRuleProvenance,
+}
+
+impl Declaration {
+    /// Whether a row kept from a graph made under `self` carries exactly the
+    /// vectors `now` would give it. A language either side did not walk has
+    /// no node the other kept, so only the languages both walked compare.
+    pub(crate) fn keeps_vectors_under(&self, now: &Declaration) -> bool {
+        if self.embedding == EmbeddingDeclaration::Unrecorded || self.embedding != now.embedding {
+            return false;
+        }
+        match (&self.rules, &now.rules) {
+            (EmbeddingRuleProvenance::Undeclared, EmbeddingRuleProvenance::Undeclared) => true,
+            (
+                EmbeddingRuleProvenance::Declared { languages: before },
+                EmbeddingRuleProvenance::Declared { languages: after },
+            ) => before.iter().all(|rule| {
+                after
+                    .iter()
+                    .find(|other| other.language == rule.language)
+                    .is_none_or(|other| other == rule)
+            }),
+            _ => false,
+        }
+    }
+}
+
+impl ReceiptSeed {
+    /// The declaration this seed's ingest ran under.
+    pub(crate) fn declaration(&self) -> Declaration {
+        Declaration {
+            embedding: self.embedding_declaration.clone(),
+            rules: self.embedding_rules.clone(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -145,6 +217,7 @@ pub(crate) fn assemble_report(
         servers_without_ready_signal: seed.servers_without_ready_signal,
         implements_gaps: seed.implements_gaps,
         declared_body_gaps: seed.declared_body_gaps,
+        call_hierarchy_gaps: seed.call_hierarchy_gaps,
         re_export_gaps: seed.re_export_gaps,
         lockfile_dependencies: seed.lockfile_dependencies,
         skip_list: seed.skip_list,
@@ -336,6 +409,7 @@ mod tests {
             servers_without_ready_signal: Vec::new(),
             implements_gaps: Vec::new(),
             declared_body_gaps: Vec::new(),
+            call_hierarchy_gaps: Vec::new(),
             re_export_gaps: Vec::new(),
             lockfile_dependencies: Vec::new(),
             skip_list: SkipListReport::default(),
@@ -345,7 +419,75 @@ mod tests {
             carried_summary_vectors,
             unresolved_imports: Vec::new(),
             unchanged: UnchangedReport::default(),
+            embedding_declaration: EmbeddingDeclaration::default(),
+            kept_against: None,
         }
+    }
+
+    fn rule(language: &str, units: &[&str]) -> crate::report::LanguageEmbeddingRule {
+        crate::report::LanguageEmbeddingRule {
+            language: language.into(),
+            content_embedded_kinds: units.iter().map(|k| (*k).to_owned()).collect(),
+            summary_only_kinds: Vec::new(),
+            graph_only_kinds: Vec::new(),
+        }
+    }
+
+    fn declared(model: &str, rules: Vec<crate::report::LanguageEmbeddingRule>) -> Declaration {
+        Declaration {
+            embedding: EmbeddingDeclaration::Model {
+                model: model.into(),
+                dimension: 2,
+            },
+            rules: EmbeddingRuleProvenance::Declared { languages: rules },
+        }
+    }
+
+    /// A kept row's vectors are right only under the model and the rules that
+    /// made them: another model, another width, another rule for a language
+    /// both walked, or a base that recorded nothing, keeps no row; a language
+    /// only one side walked does not count.
+    #[test]
+    fn only_the_same_model_and_rules_keep_vectors() {
+        let base = declared("m", vec![rule("rust", &["function_item"])]);
+        assert!(base.keeps_vectors_under(&base));
+        assert!(
+            !base.keeps_vectors_under(&declared("other", vec![rule("rust", &["function_item"])]))
+        );
+        let mut wider = base.clone();
+        wider.embedding = EmbeddingDeclaration::Model {
+            model: "m".into(),
+            dimension: 3,
+        };
+        assert!(!base.keeps_vectors_under(&wider));
+        assert!(!base.keeps_vectors_under(&declared("m", vec![rule("rust", &[])])));
+        assert!(base.keeps_vectors_under(&declared(
+            "m",
+            vec![rule("python", &[]), rule("rust", &["function_item"])]
+        )));
+        let mut unrecorded = base.clone();
+        unrecorded.embedding = EmbeddingDeclaration::Unrecorded;
+        assert!(!unrecorded.keeps_vectors_under(&unrecorded));
+        let mut undeclared = base.clone();
+        undeclared.rules = EmbeddingRuleProvenance::Undeclared;
+        assert!(!undeclared.keeps_vectors_under(&base));
+    }
+
+    /// A seed a binary wrote before the declaration was recorded decodes as
+    /// unrecorded, which keeps nothing.
+    #[test]
+    fn a_seed_without_a_declaration_decodes_as_unrecorded() {
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&encode_seed(&seed_carrying(0)).expect("encode")).expect("json");
+        let payload = json["payload"].as_object_mut().expect("payload");
+        payload.remove("embedding_declaration");
+        payload.remove("kept_against");
+        let decoded = decode_seed(&serde_json::to_vec(&json).expect("bytes")).expect("decode");
+        assert_eq!(
+            decoded.embedding_declaration,
+            EmbeddingDeclaration::Unrecorded
+        );
+        assert_eq!(decoded.kept_against, None);
     }
 
     /// A resumed ingest names the same unresolved imports and the same kept

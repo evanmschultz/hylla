@@ -1525,6 +1525,11 @@ pub struct IngestOutput {
     /// their body. Each is summarised from nothing, and so is every container
     /// above it. Empty means every such declaration was linked.
     pub declared_body_gaps: Vec<DeclaredBodyGapDto>,
+    /// Node ids of callable declarations the language server placed no
+    /// call-hierarchy item at, even asked again once it was ready. They carry
+    /// no `calls` edge, which is no evidence they call nothing. Empty means
+    /// every callable was asked for its calls.
+    pub call_hierarchy_gaps: Vec<String>,
     /// Re-exporting statements (`pub use`, `export … from`, `from m import`)
     /// left with no edge to what they expose. Empty means every one was linked.
     pub re_export_gaps: Vec<ReExportGapDto>,
@@ -1613,6 +1618,11 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
                 .declared_body_gaps
                 .into_iter()
                 .map(DeclaredBodyGapDto::from)
+                .collect(),
+            call_hierarchy_gaps: r
+                .call_hierarchy_gaps
+                .into_iter()
+                .map(|gap| gap.node_id)
                 .collect(),
             re_export_gaps: r
                 .re_export_gaps
@@ -3014,6 +3024,21 @@ mod tests {
             json["declared_body_gaps"][1]["reason"],
             "server_placed_nowhere"
         );
+    }
+
+    /// A declaration the server placed no callable at is named on the wire,
+    /// so its missing `calls` edges are never read as calling nothing.
+    #[test]
+    fn ingest_output_names_every_call_hierarchy_gap_on_the_wire() {
+        let report = hylla_ingest::IngestReport {
+            call_hierarchy_gaps: vec![hylla_ingest::CallHierarchyGap {
+                node_id: "a".to_owned(),
+            }],
+            ..Default::default()
+        };
+        let out: IngestOutput = report.into();
+        let json = serde_json::to_value(&out).expect("serialize");
+        assert_eq!(json["call_hierarchy_gaps"], serde_json::json!(["a"]));
     }
 
     /// A re-export left with no edge to what it exposes is named on the wire

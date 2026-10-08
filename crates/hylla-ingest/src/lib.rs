@@ -93,9 +93,9 @@ pub use refutation::{
     dependants_of, mark_refuted, review_due_nodes,
 };
 pub use report::{
-    ContentSplitReport, DeclaredBodyGap, DeclaredBodyGapReason, ImplementsGap, ImplementsGapReason,
-    IngestReport, NO_READY_SIGNAL_WARNING, PlainTextReport, ReExportGap, ReExportGapReason,
-    STRUCTURAL_ONLY_WARNING, ServerWithoutReadySignal, SkipReason, SkippedFile,
+    CallHierarchyGap, ContentSplitReport, DeclaredBodyGap, DeclaredBodyGapReason, ImplementsGap,
+    ImplementsGapReason, IngestReport, NO_READY_SIGNAL_WARNING, PlainTextReport, ReExportGap,
+    ReExportGapReason, STRUCTURAL_ONLY_WARNING, ServerWithoutReadySignal, SkipReason, SkippedFile,
     StructuralOnlyReport, UnchangedReport, UnservedLanguage,
 };
 pub use retraction::{

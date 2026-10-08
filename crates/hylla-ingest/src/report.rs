@@ -1296,6 +1296,16 @@ pub struct DeclaredBodyGap {
     pub reason: DeclaredBodyGapReason,
 }
 
+/// One callable declaration its language server placed no call-hierarchy item
+/// at, asked again once the server was ready: rust-analyzer does this for code
+/// its build configuration leaves out. It carries no `calls` edge, which is
+/// not evidence that it calls nothing.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct CallHierarchyGap {
+    /// The declaration's node id.
+    pub node_id: String,
+}
+
 /// Why a re-exporting statement has no edge to what it exposes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1400,6 +1410,11 @@ pub struct IngestReport {
     /// rather than read as a complete graph. Sorted by node id.
     #[serde(default)]
     pub declared_body_gaps: Vec<DeclaredBodyGap>,
+    /// Callable declarations a ready server placed no call-hierarchy item at,
+    /// sorted by node id: they carry no `calls` edge, which a reader must not
+    /// take for calling nothing. Older wire reports deserialize as none.
+    #[serde(default)]
+    pub call_hierarchy_gaps: Vec<CallHierarchyGap>,
     /// Re-exporting statements left with no edge to what they expose, and
     /// why. Sorted by path, then line.
     #[serde(default)]
@@ -2059,6 +2074,9 @@ mod tests {
             declared_body_gaps: vec![DeclaredBodyGap {
                 node_id: "example/foo@main::src/lib.rs/report".to_string(),
                 reason: DeclaredBodyGapReason::ServerPlacedNowhere,
+            }],
+            call_hierarchy_gaps: vec![CallHierarchyGap {
+                node_id: "example/foo@main::src/lib.rs/windows_only".to_string(),
             }],
             re_export_gaps: vec![ReExportGap {
                 node_id: "example/foo@main::src/lib.rs".to_string(),

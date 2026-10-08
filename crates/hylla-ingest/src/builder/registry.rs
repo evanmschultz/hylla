@@ -150,26 +150,10 @@ pub(crate) fn bookkeeping_node(id: &NodeId, scope: &Scope, slug: &str, version: 
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-    use std::convert::Infallible;
-
     use pretty_assertions::assert_eq;
 
     use super::*;
-
-    /// An observation-only, in-memory spy over `NodeLookup`: it replays the
-    /// rows [`rows`] mints, so `read` is checked against exactly what the
-    /// write side records. The REAL store-backed path is covered by the
-    /// pipeline's rename tests.
-    struct SeededReader(HashMap<String, Node>);
-
-    #[async_trait::async_trait]
-    impl NodeLookup for SeededReader {
-        type Error = Infallible;
-        async fn lookup(&self, _scope: &Scope, id: &NodeId) -> Result<Option<Node>, Infallible> {
-            Ok(self.0.get(id.as_str()).cloned())
-        }
-    }
+    use crate::pipeline::StorageNodeLookup;
 
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/me/foo", "main").unwrap()
@@ -179,14 +163,13 @@ mod tests {
         SlotIds::new(&artifact(), &["lib.rs".to_owned()], "#function_item-0")
     }
 
-    fn seeded(recorded: &RecordedSlot) -> SeededReader {
+    /// The rows [`rows`] mints, written to a real store and read back the way
+    /// the next ingest reads its base, so `read` is checked against what the
+    /// store actually keeps of what the write side records.
+    async fn seeded(recorded: &RecordedSlot) -> StorageNodeLookup {
         let scope = Scope::Artifact(artifact());
-        SeededReader(
-            rows(&slot(), &scope, recorded, Snapshot::new(1))
-                .into_iter()
-                .map(|node| (node.core.id.to_string(), node))
-                .collect(),
-        )
+        let committed = Snapshot::committed(1).expect("committed");
+        StorageNodeLookup::holding(&scope, rows(&slot(), &scope, recorded, committed)).await
     }
 
     fn recorded(name: &str, owns: &str) -> RecordedSlot {
@@ -198,8 +181,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_unrecorded_slot_reads_none() {
-        let reader = SeededReader(HashMap::new());
         let scope = Scope::Artifact(artifact());
+        let reader = StorageNodeLookup::holding(&scope, Vec::new()).await;
         assert_eq!(read(&reader, &scope, &slot()).await.unwrap(), None);
     }
 
@@ -212,7 +195,7 @@ mod tests {
             Snapshot::new(1),
         );
         assert_eq!(slot_rows.len(), 1);
-        let reader = seeded(&recorded("foo", "foo"));
+        let reader = seeded(&recorded("foo", "foo")).await;
         let scope = Scope::Artifact(artifact());
         assert_eq!(
             read(&reader, &scope, &slot()).await.unwrap(),
@@ -222,7 +205,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_renamed_slot_reads_back_its_name_and_the_id_it_owns_apart() {
-        let reader = seeded(&recorded("foo3", "foo"));
+        let reader = seeded(&recorded("foo3", "foo")).await;
         let scope = Scope::Artifact(artifact());
         assert_eq!(
             read(&reader, &scope, &slot()).await.unwrap(),
