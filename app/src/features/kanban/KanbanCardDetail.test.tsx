@@ -22,8 +22,8 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { questionText } from "./board";
-import { pickCardAction } from "./cardActions.test-support";
 import { wordsOf } from "./CardText.test-support";
+import { pickCardAction } from "./cardActions.test-support";
 import {
   answerDraftKey,
   answeredMessage,
@@ -829,7 +829,7 @@ describe("the keyboard shortcut hint", () => {
       );
       expect(ids[1]).toBe(hint.id);
     };
-    described("kanban-answer-form", BOX, `To builder, ${DEFAULT_TO[0]}`);
+    described("kanban-answer-form", BOX, `To builder and ${DEFAULT_TO[0]}`);
     fireEvent.click(screen.getByRole("button", { name: "Comment instead" }));
     described("kanban-comment-form", "Comment", `To ${DEFAULT_TO[0]}`);
   });
@@ -844,7 +844,7 @@ describe("the keyboard shortcut hint", () => {
       (screen.getByLabelText(BOX).getAttribute("aria-describedby") ?? "")
         .split(" ")
         .map((id) => document.getElementById(id)?.textContent),
-    ).toEqual([`To builder, ${DEFAULT_TO[0]}`]);
+    ).toEqual([`To builder and ${DEFAULT_TO[0]}`]);
     expect(screen.getByTestId("kanban-card-detail").textContent).not.toMatch(
       /Ctrl|⌘|Cmd/,
     );

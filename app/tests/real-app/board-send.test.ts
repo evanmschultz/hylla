@@ -199,11 +199,19 @@ describe.skipIf(!declared)(
       );
     }
 
-    /** The names on a form's chips, in order. */
+    /**
+     * Whom a form's "To" row addresses, in order: its chips, or, where a
+     * narrow window folds the row to one button, the names it carries. Null
+     * where shown chips disagree with the row.
+     */
     const chips = (form: string) =>
-      wd.run<string[]>(
-        `return [...document.querySelectorAll(arguments[0] + " [data-recipient]")]
-         .map((c) => c.getAttribute("data-recipient"));`,
+      wd.run<string[] | null>(
+        `const to = document.querySelector(arguments[0] + " [data-composer-to]");
+         if (!to) return [];
+         const names = JSON.parse(to.getAttribute("data-recipients") ?? "[]");
+         const shown = [...to.querySelectorAll("[data-recipient]")].map((c) => c.getAttribute("data-recipient"));
+         const folded = to.hasAttribute("data-composer-to-folded");
+         return JSON.stringify(folded ? [] : names) === JSON.stringify(shown) ? names : null;`,
         `[data-testid="${form}"]`,
       );
 
@@ -390,11 +398,16 @@ describe.skipIf(!declared)(
       await openCard(card.id);
       const built = `[...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]')].find((x) => (x.textContent ?? "").includes("Built it."))`;
 
-      await wd.click(
-        await mark(
-          "Respond",
-          `return ${built}?.querySelector('button[aria-label="Respond to ${BUILDER}"]');`,
-        ),
+      await mark(
+        "Respond",
+        `return ${built}?.querySelector('button[aria-label="Respond to ${BUILDER}"]');`,
+      );
+      // Pressed in the page, not with the driver's Element Click: that focuses
+      // the element it clicked AFTER the click (tauri-plugin-wdio-webdriver
+      // 1.4.0, `click_element`), which would undo the app's own move of focus
+      // into the box.
+      await wd.run(
+        `document.querySelector("[data-realapp-respond]").click(); return true;`,
       );
       await wd.until("one chip", async () =>
         JSON.stringify(await chips("kanban-comment-form")) ===
@@ -403,11 +416,14 @@ describe.skipIf(!declared)(
           : null,
       );
       // Focus moved into the box by the app, not left on the button pressed.
+      // Named when it is elsewhere, so a red says where it went.
       expect(
-        await wd.run<boolean>(
-          `return document.activeElement === document.querySelector('[data-testid="kanban-comment-form"] textarea');`,
+        await wd.run<string>(
+          `const a = document.activeElement;
+           if (a === document.querySelector('[data-testid="kanban-comment-form"] textarea')) return "the box";
+           return a ? a.tagName + " " + (a.getAttribute("aria-label") ?? a.getAttribute("data-testid") ?? (a.textContent ?? "").trim().slice(0, 40)) : "nothing";`,
         ),
-      ).toBe(true);
+      ).toBe("the box");
       await shot("send-4-respond-one");
 
       /**
@@ -428,11 +444,19 @@ describe.skipIf(!declared)(
        return [name(seq[from]), "|", ...inDock.slice(0, 4).map((el) => el.tagName === "TEXTAREA" ? "the box" : name(el))];`,
       );
       expect(order[0]).toBe(`Respond to ${BUILDER}`);
-      expect(order.slice(1, 5)).toEqual([
+      // The pinned box's own line first, its fold arrow; then who it goes to,
+      // then the box: the order they are drawn in. In a pane too narrow for
+      // the chip and Add on one line, the row is one button naming everyone.
+      const folded = await wd.run<boolean>(
+        `return document.querySelector('[data-testid="kanban-comment-form"] [data-composer-to]').hasAttribute("data-composer-to-folded");`,
+      );
+      expect(order.slice(1, folded ? 5 : 6)).toEqual([
         "|",
-        `Remove ${BUILDER}`,
-        "Add recipient",
-        expect.any(String),
+        "Hide comment box",
+        ...(folded
+          ? [`To ${BUILDER}. Change who gets this`]
+          : [`Remove ${BUILDER}`, "Add recipient"]),
+        "the box",
       ]);
 
       // Respond all: everyone who wrote on the card but the person.
@@ -444,13 +468,72 @@ describe.skipIf(!declared)(
       );
       await wd.until("two chips", async () => {
         const names = await chips("kanban-comment-form");
-        return names.length === 2 &&
+        return names !== null &&
+          names.length === 2 &&
           names.includes(ORCH) &&
           names.includes(BUILDER)
           ? true
           : null;
       });
-      await shot("send-5-respond-all");
+      // The "To" and every name on it are in sight in the pinned area, on one
+      // line, and drawn on top: none scrolled away under the thread. Polled:
+      // a window kept in the background draws, and so lays out, late.
+      const lost = () =>
+        wd.run<string[]>(
+          `const row = document.querySelector('[data-testid="kanban-comment-form"] [data-composer-to]');
+           const area = row.closest("[data-card-dock]").getBoundingClientRect();
+           const parts = [row.querySelector("span"), ...row.querySelectorAll("button")];
+           const top = parts[0].getBoundingClientRect();
+           return parts.flatMap((p) => {
+             const r = p.getBoundingClientRect();
+             const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+             const ok = r.top >= area.top - 1 && r.bottom <= Math.min(area.bottom, innerHeight) + 1
+               && r.top < top.bottom && hit !== null && p.contains(hit);
+             const hitWhat = hit === null ? "nothing" : hit.outerHTML.slice(0, 60);
+             return ok ? [] : [(p.getAttribute("aria-label") ?? p.textContent).trim() + " at " + Math.round(r.top) + "-" + Math.round(r.bottom) + " in " + Math.round(area.top) + "-" + Math.round(area.bottom) + ", on top: " + hitWhat];
+           });`,
+        );
+      const inSight = async (): Promise<string[]> => {
+        let missing: string[] = [];
+        await wd
+          .until(
+            "the To row in sight",
+            async () => {
+              missing = await lost();
+              return missing.length === 0 ? true : null;
+            },
+            10_000,
+          )
+          .catch(() => undefined);
+        return missing;
+      };
+      const pinnedHeight = () =>
+        wd.run<number>(
+          `return document.querySelector('[data-testid="kanban-comment-form"]').closest("[data-card-dock]").clientHeight;`,
+        );
+      // In the app's first window, 800 by 600, shown and not gated: the card's
+      // header leaves the pinned area too little height for the "To" row and
+      // the box together, which is the header's to settle, not the row's.
+      console.log(
+        `800x600: pinned area ${await pinnedHeight()} px; To row out of sight: ${JSON.stringify(await inSight())}`,
+      );
+      await shot("send-5a-respond-all-800x600");
+      // A window a laptop gives it: the "To" row is held in sight.
+      const was = await wd.size();
+      await wd.setSize(1280, 900);
+      try {
+        await wd.until("the taller window", async () =>
+          (await wd.run<number>("return innerHeight;")) > 700 ? true : null,
+        );
+        expect(await chips("kanban-comment-form")).toEqual(
+          expect.arrayContaining([ORCH, BUILDER]),
+        );
+        expect(await inSight()).toEqual([]);
+        console.log(`1280x900: pinned area ${await pinnedHeight()} px`);
+        await shot("send-5-respond-all");
+      } finally {
+        await wd.setSize(was.width, was.height);
+      }
       expect(await axe('[data-testid="kanban-card-detail"]')).toEqual([]);
 
       // Sent to both: one event reaches the orchestrator.

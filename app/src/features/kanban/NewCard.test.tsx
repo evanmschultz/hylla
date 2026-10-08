@@ -178,6 +178,55 @@ describe("a new card", () => {
     ).toBeTruthy();
   });
 
+  it("puts the Details label right over its box, with the To row above it, and never folds the row", () => {
+    // Every chip on a line of its own: a new card's row still shows each one.
+    const top = vi
+      .spyOn(HTMLElement.prototype, "offsetTop", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.dataset.recipient === "reviewer" ? 60 : 0;
+      });
+    const height = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockReturnValue(44);
+    try {
+      const { form } = open(client());
+      const to = within(form).getByRole("group", { name: "To" });
+      const label = within(form).getByText("Details", { selector: "label" });
+      const head = label.closest("[data-composer-head]") as HTMLElement;
+      // The "To" row, then the label's line, then the box.
+      expect(head.previousElementSibling).toBe(to);
+      const box = within(form).getByLabelText("Details");
+      expect(
+        head.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      // Nothing between the label's line and the box but the empty alerts.
+      const between: Element[] = [];
+      for (
+        let el = head.nextElementSibling;
+        el !== null && !el.contains(box);
+        el = el.nextElementSibling
+      )
+        between.push(el);
+      expect(between.every((el) => el.textContent === "")).toBe(true);
+      // The chips wrap inside their own list beside "To", so a second line
+      // starts under the first chip; and they stay chips.
+      const chipList = to.querySelector("[data-recipient]")
+        ?.parentElement as HTMLElement;
+      expect(chipList.parentElement).toBe(to);
+      expect(chipList.className).toContain("flex-wrap");
+      expect(to.className).not.toContain("flex-wrap");
+      expect(within(form).queryByTestId("composer-to-folded")).toBeNull();
+      expect(
+        [...to.querySelectorAll("[data-recipient]")].map((c) =>
+          c.getAttribute("data-recipient"),
+        ),
+      ).toEqual(DEFAULT_TO);
+    } finally {
+      top.mockRestore();
+      height.mockRestore();
+    }
+  });
+
   it("holds Create back while it goes to no one, and says to pick someone", async () => {
     const c = client();
     const { form } = open(c);

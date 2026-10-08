@@ -101,13 +101,77 @@ async function openCard(page: Page, id: string): Promise<Locator> {
   return detail;
 }
 
-/** The names on a composer's chips, in order. */
+/**
+ * Whom a composer's "To" row addresses, in order: its chips, or the names a
+ * folded row carries. Each shown chip must agree with the row.
+ */
 async function chips(form: Locator): Promise<string[]> {
-  return form
+  const to = form.locator("[data-composer-to]");
+  const names = JSON.parse(
+    (await to.getAttribute("data-recipients")) ?? "null",
+  ) as string[];
+  const shown = await to
     .locator("[data-recipient]")
     .evaluateAll((els) =>
       els.map((e) => e.getAttribute("data-recipient") ?? ""),
     );
+  if ((await to.getAttribute("data-composer-to-folded")) === null)
+    expect(shown).toEqual(names);
+  else expect(shown).toEqual([]);
+  return names;
+}
+
+/**
+ * The pinned box's "To" row is in sight with focus in the box: one line,
+ * inside the pinned area and the window, drawn on top, and saying every name
+ * (a folded row names them all to a screen reader and in its list).
+ */
+async function toRowInSight(form: Locator, names: string[]) {
+  const to = form.locator("[data-composer-to]");
+  const seen = await to.evaluate((row) => {
+    const dock = row.closest("[data-card-dock]");
+    if (dock === null) return "no pinned area";
+    const area = dock.getBoundingClientRect();
+    const inside = (r: DOMRect) =>
+      r.top >= Math.max(area.top, 0) - 1 &&
+      r.bottom <= Math.min(area.bottom, window.innerHeight) + 1 &&
+      r.left >= area.left - 1 &&
+      r.right <= area.right + 1;
+    const parts: Element[] = [...row.querySelectorAll("button")];
+    const label = row.querySelector("span");
+    if (label !== null) parts.unshift(label);
+    const lost = parts.filter((p) => {
+      const r = p.getBoundingClientRect();
+      if (!inside(r)) return true;
+      const hit = document.elementFromPoint(
+        r.left + r.width / 2,
+        r.top + r.height / 2,
+      );
+      return hit === null || !p.contains(hit);
+    });
+    const first = parts[0].getBoundingClientRect();
+    const oneLine = parts.every(
+      (p) => p.getBoundingClientRect().top < first.bottom,
+    );
+    return JSON.stringify({
+      lost: lost.map((p) => p.textContent),
+      oneLine,
+    });
+  });
+  expect(JSON.parse(seen)).toEqual({ lost: [], oneLine: true });
+  const folded = form.getByTestId("composer-to-folded");
+  if ((await folded.count()) > 0) {
+    const words =
+      names.length < 2
+        ? names.join("")
+        : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+    await expect(folded).toHaveAccessibleName(
+      `To ${words}. Change who gets this`,
+    );
+    await expect(folded).toContainText(
+      `${names[0]} and ${names.length - 1} more`,
+    );
+  }
 }
 
 /** One comment in the thread, by its words. */
@@ -198,15 +262,24 @@ test.describe("who the person's writes go to (live devserver)", () => {
     await page.keyboard.press("Enter");
     await expect(form.getByRole("textbox")).toBeFocused();
     expect(await chips(form)).toEqual([builder]);
-    // Each chip's × is reachable and named, before the box.
+    // Each chip's × is reachable and named, before the box. Where the chip
+    // and Add would take two lines, the row is one button naming everyone.
     await page.keyboard.press("Shift+Tab");
-    await expect(
-      form.getByRole("button", { name: "Add recipient" }),
-    ).toBeFocused();
-    await page.keyboard.press("Shift+Tab");
-    await expect(
-      form.getByRole("button", { name: `Remove ${builder}` }),
-    ).toBeFocused();
+    if ((await form.getByTestId("composer-to-folded").count()) > 0) {
+      await expect(
+        form.getByRole("button", {
+          name: `To ${builder}. Change who gets this`,
+        }),
+      ).toBeFocused();
+    } else {
+      await expect(
+        form.getByRole("button", { name: "Add recipient" }),
+      ).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await expect(
+        form.getByRole("button", { name: `Remove ${builder}` }),
+      ).toBeFocused();
+    }
     await picture(page, info, "send-3-respond-one", form);
 
     const respondText = `To the builder only ${stamp(info)}`;
@@ -233,6 +306,32 @@ test.describe("who the person's writes go to (live devserver)", () => {
       .click();
     await expect(form.getByRole("textbox")).toBeFocused();
     expect(await chips(form)).toEqual(all);
+    // With every writer addressed, the row does not push the box out of the
+    // pinned area: the "To" and every name stay in sight.
+    await toRowInSight(form, all);
+    if ((await form.getByTestId("composer-to-folded").count()) > 0) {
+      // The full list is one press away, every name ticked.
+      await form.getByTestId("composer-to-folded").click();
+      const list = page.getByRole("menu");
+      await expect(list).toBeVisible();
+      const ticked = await list
+        .getByRole("menuitemcheckbox", { checked: true })
+        .allTextContents();
+      expect(ticked).toEqual(expect.arrayContaining(all));
+      expect(ticked).toHaveLength(all.length);
+      await axeClean(page, '[role="menu"]');
+      await picture(page, info, "send-5c-respond-all-list");
+      await page.keyboard.press("Escape");
+      await expect(list).toBeHidden();
+      await form.getByRole("textbox").focus();
+    }
+    // A long comment grows the box: the row still stays in sight.
+    await form
+      .getByRole("textbox")
+      .fill(Array.from({ length: 8 }, (_, i) => `Line ${i + 1}`).join("\n"));
+    await toRowInSight(form, all);
+    await picture(page, info, "send-5d-respond-all-long");
+    await form.getByRole("textbox").fill("");
     await picture(page, info, "send-5-respond-all", form);
     // The whole window too: an element shot hides what else is drawn over it.
     await picture(page, info, "send-5b-respond-all-window");
@@ -262,6 +361,33 @@ test.describe("who the person's writes go to (live devserver)", () => {
     await expect(newForm.getByRole("group", { name: "To" })).toBeVisible();
     expect(await chips(newForm)).toEqual(defaults);
     await axeClean(page, '[data-testid="kanban-new-card"]');
+    // "To", then "Details" right over its box; wrapped chips line up with
+    // the first chip, never under "To".
+    const placed = await newForm.evaluate((form) => {
+      const rect = (el: Element | null) => {
+        if (el === null) throw new Error("missing");
+        return el.getBoundingClientRect();
+      };
+      const row = form.querySelector("[data-composer-to]");
+      const label = [...form.querySelectorAll("label")].find(
+        (l) => l.textContent === "Details",
+      );
+      const box = form.querySelector("textarea");
+      const chipLefts = [...form.querySelectorAll("[data-recipient]")]
+        .map((c) => rect(c))
+        .filter((r, _, all) => r.top > all[0].top + 1)
+        .map((r) => r.left);
+      const first = rect(form.querySelector("[data-recipient]"));
+      return {
+        rowAboveLabel: rect(row).bottom <= rect(label ?? null).top + 1,
+        labelToBox: Math.round(rect(box).top - rect(label ?? null).bottom),
+        wrappedAligned: chipLefts.every((l) => Math.abs(l - first.left) < 1),
+      };
+    });
+    expect(placed.rowAboveLabel).toBe(true);
+    expect(placed.labelToBox).toBeLessThanOrEqual(8);
+    expect(placed.labelToBox).toBeGreaterThanOrEqual(0);
+    expect(placed.wrappedAligned).toBe(true);
     await picture(page, info, "send-6-new-card", newForm);
     const title = `New card ${stamp(info)}`;
     await newForm.getByRole("textbox", { name: "Title" }).fill(title);

@@ -107,6 +107,25 @@ function chips(): string[] {
   );
 }
 
+/**
+ * Lays the chips out as a narrow screen would: `onSecondLine` starts a line
+ * under the first chip. jsdom lays nothing out.
+ */
+function chipsWrapAt(onSecondLine: string): () => void {
+  const top = vi
+    .spyOn(HTMLElement.prototype, "offsetTop", "get")
+    .mockImplementation(function (this: HTMLElement) {
+      return this.dataset.recipient === onSecondLine ? 60 : 0;
+    });
+  const height = vi
+    .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+    .mockReturnValue(44);
+  return () => {
+    top.mockRestore();
+    height.mockRestore();
+  };
+}
+
 async function sendComment(text: string): Promise<void> {
   const form = screen.getByTestId("kanban-comment-form");
   fireEvent.change(within(form).getByRole("textbox"), {
@@ -250,6 +269,188 @@ describe("Respond and Respond all (DL-554 item 3, DL-555 item 3)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Respond to builder" }));
     expect(screen.queryByTestId("kanban-answer-form")).toBeNull();
     expect(chips()).toEqual(["builder"]);
+  });
+});
+
+describe("the pinned box's To row on a narrow screen", () => {
+  it("stays at the top of the pinned area with the label line, so the box never scrolls it away", () => {
+    panel(boardCard());
+    const form = screen.getByTestId("kanban-comment-form");
+    const top = form.querySelector("[data-composer-top]") as HTMLElement;
+    expect(top.className).toContain("sticky");
+    expect(top.className).toContain("top-0");
+    expect(
+      within(top).getByRole("group", { name: "To" }).dataset.recipients,
+    ).toBe(JSON.stringify(DEFAULT_TO));
+    expect(top.querySelector("[data-composer-head]")).not.toBeNull();
+    // The box is brought into view below them, never under them.
+    expect(within(form).getByRole("textbox").className).toContain(
+      "scroll-mt-[var(--composer-top,0px)]",
+    );
+  });
+
+  it("is one button naming every recipient where the chips would take a second line, and the full list is one press away", async () => {
+    const restore = chipsWrapAt("planner");
+    try {
+      const c = panel(boardCard());
+      fireEvent.click(
+        within(entry("c-builder")).getByRole("button", {
+          name: "Respond all: lead, builder, planner",
+        }),
+      );
+      const form = screen.getByTestId("kanban-comment-form");
+      const to = within(form).getByRole("group", { name: "To" });
+      expect(to.dataset.recipients).toBe(
+        JSON.stringify(["lead", "builder", "planner"]),
+      );
+      const folded = within(to).getByRole("button", {
+        name: "To lead, builder and planner. Change who gets this",
+      });
+      expect(folded.textContent).toBe("lead and 2 more");
+      expect(to.querySelectorAll("[data-recipient]")).toHaveLength(0);
+      // Every name is the box's description too.
+      const box = within(form).getByRole("textbox");
+      const described = (box.getAttribute("aria-describedby") ?? "")
+        .split(" ")
+        .map((id) => document.getElementById(id)?.textContent);
+      expect(described).toContain("To lead, builder and planner");
+
+      fireEvent.keyDown(folded, { key: "Enter" });
+      const menu = await screen.findByRole("menu");
+      const items = within(menu).getAllByRole("menuitemcheckbox");
+      expect(
+        items.map((o) => [o.textContent, o.getAttribute("aria-checked")]),
+      ).toEqual([
+        ["lead", "true"],
+        ["builder", "true"],
+        ["planner", "true"],
+      ]);
+      // Taking one off from the list says the new set at once.
+      fireEvent.click(items[1]);
+      await waitFor(() =>
+        expect(
+          within(to).getByRole("button", {
+            name: "To lead and planner. Change who gets this",
+          }).textContent,
+        ).toBe("lead and 1 more"),
+      );
+      await sendComment("Both.");
+      expect(c.kanbanCardComment).toHaveBeenCalledWith(
+        CARD,
+        expect.any(String),
+        "Both.",
+        ["lead", "planner"],
+        [],
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  /**
+   * A pinned area `room` px tall, under lines 44 px tall, measured as a
+   * browser would: jsdom measures nothing and has no ResizeObserver.
+   */
+  function pinnedAreaOf(room: number): () => void {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const height = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockReturnValue(44);
+    const client = vi
+      .spyOn(HTMLElement.prototype, "clientHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.dataset.cardDock === undefined ? 0 : room;
+      });
+    return () => {
+      height.mockRestore();
+      client.mockRestore();
+    };
+  }
+
+  it("holds the To row alone where the area is too short for it and the label's line both", () => {
+    const restore = pinnedAreaOf(120);
+    try {
+      panel(boardCard());
+      const form = screen.getByTestId("kanban-comment-form");
+      const top = form.querySelector("[data-composer-top]") as HTMLElement;
+      // The label's line scrolls away; the row is held, a child of the form
+      // itself, so it stays for as long as the form scrolls.
+      expect(top.className).not.toContain("sticky");
+      const to = within(form).getByRole("group", { name: "To" });
+      const holder = to.parentElement as HTMLElement;
+      expect(holder.parentElement).toBe(form);
+      expect(holder.className).toContain("sticky");
+      expect(holder.className).toContain("top-0");
+      expect(chips()).toEqual(DEFAULT_TO);
+    } finally {
+      restore();
+    }
+  });
+
+  it("holds nothing at the top where even the To row would cover the box", () => {
+    const restore = pinnedAreaOf(80);
+    try {
+      panel(boardCard());
+      const form = screen.getByTestId("kanban-comment-form");
+      expect(form.querySelectorAll(".sticky")).toHaveLength(0);
+      // Who it goes to is still on its row, above the box.
+      expect(
+        within(form).getByRole("group", { name: "To" }).dataset.recipients,
+      ).toBe(JSON.stringify(DEFAULT_TO));
+    } finally {
+      restore();
+    }
+  });
+
+  it("folds one name too where it and Add would take two lines, as in a narrow pane", () => {
+    const top = vi
+      .spyOn(HTMLElement.prototype, "offsetTop", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.dataset.testid === "composer-to-add" ? 60 : 0;
+      });
+    const height = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockReturnValue(44);
+    try {
+      panel(boardCard());
+      fireEvent.click(
+        screen.getByRole("button", { name: "Respond to builder" }),
+      );
+      const to = within(screen.getByTestId("kanban-comment-form")).getByRole(
+        "group",
+        { name: "To" },
+      );
+      expect(
+        within(to).getByRole("button", {
+          name: "To builder. Change who gets this",
+        }).textContent,
+      ).toBe("builder");
+    } finally {
+      top.mockRestore();
+      height.mockRestore();
+    }
+  });
+
+  it("keeps every chip where they fit on one line", () => {
+    const restore = chipsWrapAt("nobody");
+    try {
+      panel(boardCard());
+      fireEvent.click(
+        within(entry("c-builder")).getByRole("button", {
+          name: "Respond all: lead, builder, planner",
+        }),
+      );
+      expect(chips()).toEqual(["lead", "builder", "planner"]);
+      expect(screen.queryByTestId("composer-to-folded")).toBeNull();
+    } finally {
+      restore();
+    }
   });
 });
 
