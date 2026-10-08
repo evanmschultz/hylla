@@ -18288,3 +18288,14 @@ skip the wait; the exclude outlives 2026-10-10.
 
 Broken if: a lane lands with a stand-in for Hylla's own code left in a package it touched; a
 test that hid a real defect is replaced without the defect being fixed.
+
+## DL-567 · PACKAGE-ONLY IMPORTS: RESOLVE THROUGH THE LANGUAGE SERVER, ELSE INGEST AND SAY SO LOUDLY (dev-ruled 2026-10-07, card 6db3a4d6; applies DL-528 item 1)
+
+1. A file whose imports are only packages (e.g. `import { chromium } from "playwright"`) is never
+   a reason to refuse an ingest.
+2. The language server resolves package imports, so the graph carries their real types and calls.
+3. Where it cannot (a package not installed, a server without that resolution), the ingest
+   continues and reports each unresolved import loudly, per file, in the result and the graph.
+
+Broken if: an artifact is refused for package-only imports; an unresolved import is dropped
+without a per-file report.
