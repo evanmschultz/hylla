@@ -341,6 +341,7 @@ pub async fn suspended_with_question(fixture: &Fixture, run_id: &str) -> (String
                 key: format!("q-{run_id}"),
                 author: Author::new(AGENT).expect("author"),
                 body: "may I publish?".to_owned(),
+                to: Vec::new(),
             },
             &[(WorkEdgeKind::On, card.clone())],
         )
@@ -369,6 +370,7 @@ pub async fn racing_answer_landed(fixture: &Fixture, run_id: &str, question_id: 
                 key: gate.uuid,
                 author: Author::new(DEVELOPER).expect("author"),
                 body: "the racer's answer".to_owned(),
+                to: Vec::new(),
             },
             &[(WorkEdgeKind::Answers, question)],
         )

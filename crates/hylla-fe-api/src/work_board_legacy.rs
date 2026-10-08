@@ -8,15 +8,17 @@ use futures::TryStreamExt;
 use hylla_model::{ArtifactRef, EdgeQuery, Node, NodeId, NodeQuery, Scope};
 use hylla_settings::SettingsDb;
 use hylla_storage::StorageError;
-use hylla_work::{WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind, WorkNodeVersion};
+use hylla_work::{
+    Author, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind, WorkNodeVersion,
+};
 
 use super::{
     BoardEntry, CardThread, KanbanBoardError, WORK_ARTIFACT_ID, WORK_BRANCH, attachment_of,
-    corrupt, step_of_card, unescape, write_number,
+    card_writers, corrupt, default_recipients, step_of_card, unescape, write_number,
 };
 use crate::dto::{
     KanbanAttachment, KanbanBoard, KanbanCard, KanbanColumn, KanbanEntry, KanbanFreeCard,
-    KanbanQuestion, KanbanRun,
+    KanbanQuestion, KanbanReceipt, KanbanRun,
 };
 
 async fn head_rows(
@@ -49,10 +51,28 @@ async fn attachments(
 async fn entry(work: &WorkGraph, node: WorkNode) -> Result<KanbanEntry, KanbanBoardError> {
     Ok(KanbanEntry {
         attachments: attachments(work, &node.id).await?,
+        receipts: receipts(work, &node.id).await?,
         id: node.id.as_str().to_owned(),
         author: node.author.as_str().to_owned(),
         body: node.body,
+        to: node.to,
+        sent_at: node.sent_at,
     })
+}
+
+async fn receipts(work: &WorkGraph, item: &NodeId) -> Result<Vec<KanbanReceipt>, KanbanBoardError> {
+    Ok(work
+        .receipts_of(std::slice::from_ref(item))
+        .await?
+        .remove(item)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| KanbanReceipt {
+            to: r.to,
+            stage: r.stage.as_str().to_owned(),
+            at: r.at,
+        })
+        .collect())
 }
 
 async fn card_thread(
@@ -87,12 +107,15 @@ async fn card_thread(
                 let caused_by = followed_up(work, &node.id).await?;
                 thread.questions.push(KanbanQuestion {
                     attachments: attachments(work, &node.id).await?,
+                    receipts: receipts(work, &node.id).await?,
                     id: node.id.as_str().to_owned(),
                     author: node.author.as_str().to_owned(),
                     title: node.title,
                     body: node.body,
                     caused_by,
                     answers,
+                    to: node.to,
+                    sent_at: node.sent_at,
                 });
             }
             other => return Err(corrupt(&node.id, format!("{other:?} node is `on` a card"))),
@@ -203,6 +226,15 @@ async fn read_board_entry(
             let thread = card_thread(work, scope, &id).await?;
             return Ok(Some(BoardEntry::Free(KanbanFreeCard {
                 attachments: attachments(work, &id).await?,
+                receipts: receipts(work, &id).await?,
+                writers: card_writers(
+                    &author,
+                    &thread.comments,
+                    &thread.questions,
+                    &thread.outcomes,
+                ),
+                to: origin.node.to.clone(),
+                sent_at: origin.node.sent_at.clone(),
                 id: id.as_str().to_owned(),
                 title,
                 column,
@@ -238,6 +270,12 @@ async fn read_board_entry(
     let step_key = step_of_card(&id, row.core.name.as_str(), run_key)?;
     let thread = card_thread(work, scope, &id).await?;
     Ok(Some(BoardEntry::Run(KanbanCard {
+        writers: card_writers(
+            &author,
+            &thread.comments,
+            &thread.questions,
+            &thread.outcomes,
+        ),
         attachments: attachments(work, &id).await?,
         id: id.as_str().to_owned(),
         run_id: run.run_id.clone(),
@@ -257,6 +295,7 @@ async fn read_board_entry(
 pub(super) async fn kanban_board(
     work: &WorkGraph,
     settings: &SettingsDb,
+    person: Option<&Author>,
 ) -> Result<KanbanBoard, KanbanBoardError> {
     let columns = settings
         .vocab_column_list(None)
@@ -305,5 +344,7 @@ pub(super) async fn kanban_board(
         runs,
         cards,
         free_cards,
+        person: person.map(|p| p.as_str().to_owned()),
+        recipients_default: default_recipients(settings).await?,
     })
 }

@@ -354,12 +354,17 @@ async fn card_answer_impl(
             &request.question_id,
             &request.text,
             request.attachments,
+            request.to,
         )
         .await
         .map_err(|e| match e {
             // A refused file in the person's words: the answer was not written.
             hylla_fe_api::card_answer::CardAnswerError::Attachment(inner) => {
                 hylla_fe_api::attachment_save::attachment_save_refusal(&inner).error
+            }
+            // Who the person picked, refused in their words: nothing was written.
+            hylla_fe_api::card_answer::CardAnswerError::Recipients(inner) => {
+                hylla_fe_api::card_write::recipient_refusal(&inner).error
             }
             other => other.to_string(),
         })
@@ -848,6 +853,8 @@ async fn seed_and_capture_donor(
     settings.seed_default_attachment_limits().await?;
     // Insert-if-absent: a new attachment refuses without a declared folder.
     settings.seed_default_attachment_folder().await?;
+    // Insert-if-absent: what the person writes starts addressed to these.
+    settings.seed_default_board_recipients().await?;
     settings.seed_default_notices().await?;
     settings.seed_default_terminal_sessions().await?;
     let donor = settings
@@ -942,6 +949,7 @@ pub(crate) async fn seed_board_question(work: &WorkGraph, key: &str) -> (String,
                 title: "pick a name".to_owned(),
                 column: "todo".to_owned(),
                 body: String::new(),
+                to: Vec::new(),
             },
             &DeclaredColumns::new(["todo"]).expect("columns"),
         )
@@ -954,6 +962,7 @@ pub(crate) async fn seed_board_question(work: &WorkGraph, key: &str) -> (String,
                 key: format!("q-{key}"),
                 author: author(),
                 body: "which name?".to_owned(),
+                to: Vec::new(),
             },
             &[(WorkEdgeKind::On, card.id.clone())],
         )
@@ -2181,6 +2190,7 @@ mod tests {
                 card_id: card_id.to_owned(),
                 question_id: "hylla.work@main/question/q".to_owned(),
                 text: "yes".to_owned(),
+                to: vec!["orchestrator".to_owned()],
                 attachments: Vec::new(),
             },
         )
@@ -2216,6 +2226,7 @@ mod tests {
                 card_id,
                 question_id,
                 text: "yes".to_owned(),
+                to: vec!["orchestrator".to_owned()],
                 attachments: Vec::new(),
             },
         )
@@ -2235,6 +2246,7 @@ mod tests {
             card_id: card_id.clone(),
             question_id: question_id.to_owned(),
             text: text.to_owned(),
+            to: vec!["orchestrator".to_owned()],
             attachments: Vec::new(),
         };
 

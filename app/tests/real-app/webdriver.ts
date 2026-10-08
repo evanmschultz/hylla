@@ -166,6 +166,23 @@ export class WebDriver {
     );
   }
 
+  /** The window's size, as W3C Get Window Rect gives it. */
+  async size(): Promise<{ width: number; height: number }> {
+    return (await call(
+      this.base,
+      "GET",
+      `/session/${this.id}/window/rect`,
+    )) as { width: number; height: number };
+  }
+
+  /** Sizes the window, as W3C Set Window Rect does. */
+  async setSize(width: number, height: number): Promise<void> {
+    await call(this.base, "POST", `/session/${this.id}/window/rect`, {
+      width,
+      height,
+    });
+  }
+
   /** The window as it is drawn, PNG bytes. */
   async screenshot(): Promise<Buffer> {
     const b64 = (await call(

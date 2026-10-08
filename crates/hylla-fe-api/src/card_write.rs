@@ -19,7 +19,10 @@ use crate::attachment_save::{
     self, AttachmentSaveError, AttachmentSaveRefusal, attachment_save_refusal,
 };
 use crate::dto::{CardCommentRequest, CardCreateRequest, CardWriteOutcome};
-use crate::work_board::{KanbanBoardError, declared_columns, file_of, trust_own_file};
+use crate::work_board::{
+    KanbanBoardError, card_writers_of, declared_columns, default_recipients, file_of,
+    trust_own_file,
+};
 
 /// Why a card or a comment was not written. Every refusal names what it
 /// refused; none leaves a node behind.
@@ -60,12 +63,110 @@ pub enum CardWriteError {
     /// Work-graph failure, a refused title or key included.
     #[error(transparent)]
     Work(#[from] WorkError),
+    /// The recipients picked were refused, before anything was written.
+    #[error(transparent)]
+    Recipients(#[from] RecipientError),
 }
 
 impl From<AttachmentSaveError> for CardWriteError {
     fn from(e: AttachmentSaveError) -> Self {
         Self::Attachment(Box::new(e))
     }
+}
+
+/// Why the recipients picked for a card, comment or answer were refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RecipientError {
+    /// No one was picked: an item addressed to no one reaches no one.
+    #[error("no recipient was picked, so it would reach no one")]
+    NoneChosen,
+    /// A name was picked twice, which would send it twice.
+    #[error("recipient {name:?} is picked more than once")]
+    Repeated {
+        /// The name picked twice.
+        name: String,
+    },
+    /// The person picked themself.
+    #[error("recipient {name:?} is the person writing it")]
+    ToSelf {
+        /// The person's own name.
+        name: String,
+    },
+    /// A name that is neither a declared default recipient nor anyone who
+    /// has written on the card, so nothing would ever read it there.
+    #[error("recipient {name:?} is neither a default recipient nor a writer on this card")]
+    NotARecipient {
+        /// The name as given.
+        name: String,
+    },
+}
+
+/// `e` in words the person writing can act on.
+#[must_use]
+pub fn recipient_refusal(e: &RecipientError) -> AttachmentSaveRefusal {
+    let error = match e {
+        RecipientError::NoneChosen => "Pick who gets this.".to_owned(),
+        RecipientError::Repeated { name } => format!("{name} is picked twice. Remove one."),
+        RecipientError::ToSelf { name } => {
+            format!("You cannot send this to yourself. Remove {name}.")
+        }
+        RecipientError::NotARecipient { name } => {
+            format!("{name} cannot get this. Pick from the list.")
+        }
+    };
+    AttachmentSaveRefusal {
+        error,
+        detail: Some(e.to_string()),
+        choose_folder_for: None,
+    }
+}
+
+/// Who may be picked to receive an item on `card_id`, or on a new card when
+/// it is `None`: every declared default recipient and everyone who has
+/// written on the card, read through the same
+/// [`card_writers`](crate::work_board::card_writers) the screen
+/// shows, so a name the person can pick is a name this accepts.
+///
+/// # Errors
+/// A malformed `board.recipients` row, or a board read failure.
+pub(crate) async fn pickable_recipients(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    card_id: Option<&str>,
+) -> Result<Vec<String>, KanbanBoardError> {
+    let mut names = default_recipients(settings).await?;
+    if let Some(card_id) = card_id {
+        names.extend(card_writers_of(work, card_id).await?);
+    }
+    Ok(names)
+}
+
+/// Refuses `to` unless it names at least one recipient, each once, none of
+/// them `person`, and every one in `pickable`.
+///
+/// # Errors
+/// The first [`RecipientError`] found, in the order the names were picked.
+pub(crate) fn check_recipients(
+    to: &[String],
+    person: &Author,
+    pickable: &[String],
+) -> Result<(), RecipientError> {
+    if to.is_empty() {
+        return Err(RecipientError::NoneChosen);
+    }
+    for (i, name) in to.iter().enumerate() {
+        let named = || name.clone();
+        if to[..i].contains(name) {
+            return Err(RecipientError::Repeated { name: named() });
+        }
+        if name == person.as_str() {
+            return Err(RecipientError::ToSelf { name: named() });
+        }
+        if !pickable.contains(name) {
+            return Err(RecipientError::NotARecipient { name: named() });
+        }
+    }
+    Ok(())
 }
 
 /// `e` in words the person writing can act on, with the full text behind
@@ -92,6 +193,7 @@ pub fn card_write_refusal(e: &CardWriteError) -> AttachmentSaveRefusal {
             None,
         ),
         CardWriteError::Attachment(inner) => attachment_save_refusal(inner),
+        CardWriteError::Recipients(inner) => recipient_refusal(inner),
         CardWriteError::Work(WorkError::EmptyTitle) => words("Give the card a title.", None),
         CardWriteError::Work(WorkError::BadTitle { reason }) => words(
             "The title must be one line of plain text.",
@@ -125,6 +227,8 @@ pub async fn card_create(
         });
     }
     let columns = DeclaredColumns::new(declared.into_iter().map(|c| c.name))?;
+    let pickable = pickable_recipients(work, settings, None).await?;
+    check_recipients(&request.to, author, &pickable)?;
     let files = attachment_save::probe(work, settings, request.attachments).await?;
     let key = request.key;
     let card = work
@@ -135,6 +239,7 @@ pub async fn card_create(
                 title: request.title,
                 column: request.column,
                 body: request.body,
+                to: request.to,
             },
             &columns,
         )
@@ -174,6 +279,8 @@ pub async fn card_comment(
         }
         Err(e) => return Err(e.into()),
     };
+    let pickable = pickable_recipients(work, settings, Some(&request.card_id)).await?;
+    check_recipients(&request.to, author, &pickable)?;
     let files = attachment_save::probe(work, settings, request.attachments).await?;
     let key = request.key;
     let comment = work
@@ -183,6 +290,7 @@ pub async fn card_comment(
                 key: key.clone(),
                 author: author.clone(),
                 body: request.text,
+                to: request.to,
             },
             &[(WorkEdgeKind::On, card.id.clone())],
         )
@@ -239,10 +347,19 @@ mod tests {
             .expect("schema")
     }
 
-    /// A board with two declared columns and the shipped attachment limit.
+    /// The one default recipient the board in these tests declares.
+    const DEFAULT: &str = "planner";
+
+    /// A board with two declared columns, the shipped attachment limit and one
+    /// default recipient.
     async fn settings() -> SettingsDb {
         let db = SettingsDb::open_in_memory().await.expect("settings");
         db.seed_default_attachment_limits().await.expect("limits");
+        db.board_recipients_set(&hylla_settings::BoardRecipients {
+            default: vec![DEFAULT.to_owned()],
+        })
+        .await
+        .expect("recipients");
         db.vocab_column_declare("todo", 1000).await.expect("todo");
         db.vocab_column_declare("done", 1010).await.expect("done");
         db
@@ -274,8 +391,155 @@ mod tests {
             title: title.to_owned(),
             body: "Details here".to_owned(),
             column: column.to_owned(),
+            to: vec![DEFAULT.to_owned()],
             attachments: files,
         }
+    }
+
+    fn to(names: &[&str]) -> Vec<String> {
+        names.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    fn comment_to(card_id: &str, key: &str, names: &[&str]) -> CardCommentRequest {
+        CardCommentRequest {
+            card_id: card_id.to_owned(),
+            key: key.to_owned(),
+            text: format!("comment {key}"),
+            to: to(names),
+            attachments: Vec::new(),
+        }
+    }
+
+    /// A card and a comment go to exactly the names picked, stamped with when
+    /// they were sent; a name that has written on the card may be picked as
+    /// well as a default one, and the card lists everyone who wrote on it.
+    #[tokio::test]
+    async fn a_write_goes_to_exactly_the_names_picked() {
+        let (work, settings) = (work().await, settings().await);
+        let column = a_column(&settings).await;
+        let made = card_create(
+            &work,
+            &settings,
+            &person(),
+            create("k-to", "Ask around", &column, vec![]),
+        )
+        .await
+        .expect("card");
+        let card_id = crate::parse_node_id(&made.card_id).expect("id");
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "from-builder".to_owned(),
+                author: Author::new("builder").expect("author"),
+                body: "I looked".to_owned(),
+                to: to(&["developer"]),
+            },
+            &[(WorkEdgeKind::On, card_id)],
+        )
+        .await
+        .expect("builder's comment");
+
+        let said = card_comment(
+            &work,
+            &settings,
+            &person(),
+            comment_to(&made.card_id, "c-to", &["builder", DEFAULT]),
+        )
+        .await
+        .expect("a writer and a default may both be picked");
+
+        let card = kanban_card(&work, &made.card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card");
+        assert_eq!(card.to, to(&[DEFAULT]));
+        assert!(card.sent_at.is_some(), "the card keeps when it was sent");
+        assert_eq!(card.writers, to(&["developer", "builder"]));
+        let mine = card
+            .comments
+            .iter()
+            .find(|c| c.id == said.node_id)
+            .expect("the comment");
+        assert_eq!(mine.to, to(&["builder", DEFAULT]));
+        assert!(mine.sent_at.is_some());
+        assert!(mine.receipts.is_empty(), "nothing has reached anyone yet");
+    }
+
+    /// An empty list, a repeated name, the person themself and a name nobody
+    /// can pick are each refused before anything is written, card or comment.
+    #[tokio::test]
+    async fn refused_recipients_write_nothing() {
+        let (work, settings) = (work().await, settings().await);
+        let column = a_column(&settings).await;
+        for (names, refused) in [
+            (to(&[]), RecipientError::NoneChosen),
+            (
+                to(&[DEFAULT, DEFAULT]),
+                RecipientError::Repeated {
+                    name: DEFAULT.to_owned(),
+                },
+            ),
+            (
+                to(&["developer"]),
+                RecipientError::ToSelf {
+                    name: "developer".to_owned(),
+                },
+            ),
+            (
+                to(&["stranger"]),
+                RecipientError::NotARecipient {
+                    name: "stranger".to_owned(),
+                },
+            ),
+        ] {
+            let mut request = create("k-bad", "Nobody", &column, vec![]);
+            request.to = names.clone();
+            let e = card_create(&work, &settings, &person(), request)
+                .await
+                .expect_err("refused");
+            assert!(
+                matches!(&e, CardWriteError::Recipients(r) if *r == refused),
+                "{names:?}: {e:?}"
+            );
+            assert!(
+                kanban_card(&work, "hylla.work@main/card/k-bad")
+                    .await
+                    .expect("read")
+                    .free_card
+                    .is_none(),
+                "{names:?}: a card was written"
+            );
+        }
+
+        let card = card_create(
+            &work,
+            &settings,
+            &person(),
+            create("k-ok", "Fine", &column, vec![]),
+        )
+        .await
+        .expect("card");
+        for names in [&[][..], &["stranger"], &["developer"], &[DEFAULT, DEFAULT]] {
+            let e = card_comment(
+                &work,
+                &settings,
+                &person(),
+                comment_to(&card.card_id, "c-bad", names),
+            )
+            .await
+            .expect_err("refused");
+            assert!(
+                matches!(e, CardWriteError::Recipients(_)),
+                "{names:?}: {e:?}"
+            );
+        }
+        let read = kanban_card(&work, &card.card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card");
+        assert!(read.comments.is_empty(), "a refused comment was written");
     }
 
     /// A new card lands in its column with its files on the card itself, each
@@ -351,6 +615,7 @@ mod tests {
                 card_id: card.card_id.clone(),
                 key: "c-1".to_owned(),
                 text: "Here is what I saw".to_owned(),
+                to: to(&[DEFAULT]),
                 attachments: vec![notes.clone()],
             },
         )
@@ -483,6 +748,7 @@ mod tests {
             card_id: card_id.to_owned(),
             key: "c-2".to_owned(),
             text: text.to_owned(),
+            to: to(&[DEFAULT]),
             attachments: files,
         };
         let e = card_comment(
@@ -550,6 +816,28 @@ mod tests {
                     key: "k".to_owned(),
                 },
                 "This was already saved. Check the board before sending it again.",
+            ),
+            (
+                CardWriteError::Recipients(RecipientError::NoneChosen),
+                "Pick who gets this.",
+            ),
+            (
+                CardWriteError::Recipients(RecipientError::NotARecipient {
+                    name: "stranger".to_owned(),
+                }),
+                "stranger cannot get this. Pick from the list.",
+            ),
+            (
+                CardWriteError::Recipients(RecipientError::ToSelf {
+                    name: "developer".to_owned(),
+                }),
+                "You cannot send this to yourself. Remove developer.",
+            ),
+            (
+                CardWriteError::Recipients(RecipientError::Repeated {
+                    name: "planner".to_owned(),
+                }),
+                "planner is picked twice. Remove one.",
             ),
         ];
         for (e, said) in cases {

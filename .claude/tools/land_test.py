@@ -1,6 +1,8 @@
 """The subject guard must refuse exactly what the commit rules refuse."""
 
 import atexit
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -704,6 +706,171 @@ def foreign_reap_failures() -> list[str]:
     return bad
 
 
+def land_capture(*argv) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = land_main(*argv)
+    return rc, out.getvalue(), err.getvalue()
+
+
+def discard_failures() -> list[str]:
+    """--discard removes an UNMERGED lane only while tag archive/<job> holds exactly its tip, the
+    lane is clean and no live owner holds it; then it reaps exactly what --reap reaps.
+
+    Real repository, real tags, real cargo artifacts: the guard reads refs and `git status`, and a
+    clean that silently did nothing is what the build-dir check exists to catch.
+    """
+    import worktrees
+    bad = []
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        job = "superseded"
+        repo, _, lane, branch = make_lane(Path(tmp), job, merged=False)
+        git("add", "-A", cwd=lane)
+        git("commit", "-q", "-m", "feat(x): first", cwd=lane)
+        first = git("rev-parse", "HEAD", cwd=lane).stdout.strip()
+        (lane / "c.txt").write_text("three\n")
+        git("add", "-A", cwd=lane)
+        git("commit", "-q", "-m", "feat(x): second", cwd=lane)
+        tip = git("rev-parse", "HEAD", cwd=lane).stdout.strip()
+        tag = f"{land.ARCHIVE_PREFIX}{job}"
+
+        def intact(case: str) -> None:
+            if not lane.is_dir():
+                bad.append(f"{case}: the refused discard removed the worktree")
+            if git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", cwd=repo).stdout.strip() != tip:
+                bad.append(f"{case}: the refused discard moved or deleted the branch")
+
+        # Control: the lane is unmerged, so --reap must still refuse it.
+        if land_capture(job, "--reap")[0] == 0:
+            bad.append("control: --reap accepted the unmerged lane")
+
+        rc, _, err = land_capture(job, "--discard")
+        if rc == 0 or f"no tag {tag}" not in err:
+            bad.append(f"--discard without an archive tag was not refused for it: rc={rc} {err!r}")
+        intact("no tag")
+
+        # A tag one commit behind the tip would leave the second commit unreachable.
+        git("tag", tag, first, cwd=repo)
+        rc, _, err = land_capture(job, "--discard")
+        if rc == 0 or "not at" not in err:
+            bad.append(f"--discard accepted a tag behind the branch tip: rc={rc} {err!r}")
+        intact("stale tag")
+
+        # Annotated, so a check that compares the tag object instead of its commit refuses here.
+        git("tag", "-d", tag, cwd=repo)
+        git("tag", "-a", "-m", "superseded", tag, branch, cwd=repo)
+        if git("cat-file", "-t", tag, cwd=repo).stdout.strip() != "tag":
+            bad.append("control: the archive tag is not annotated")
+
+        (lane / "wip.txt").write_text("not committed\n")
+        rc, _, err = land_capture(job, "--discard")
+        if rc == 0 or "wip.txt" not in err:
+            bad.append(f"--discard did not refuse a dirty lane naming the path: rc={rc} {err!r}")
+        intact("dirty")
+        if not (lane / "wip.txt").is_file():
+            bad.append("--discard deleted uncommitted work")
+        (lane / "wip.txt").unlink()
+
+        owner = subprocess.Popen(["/bin/sleep", "300"])
+        reason = worktrees.lock_reason(job, owner.pid)
+        try:
+            if git("worktree", "lock", "--reason", reason, str(lane), cwd=repo).returncode:
+                return bad + ["control: could not lock the lane"]
+            rc, _, err = land_capture(job, "--discard")
+            if rc == 0 or str(owner.pid) not in err:
+                bad.append(f"--discard did not refuse a live owner's lane naming it: rc={rc} {err!r}")
+            intact("live owner")
+            if reason not in git("worktree", "list", "--porcelain", cwd=repo).stdout:
+                bad.append("--discard lifted a live owner's lock")
+        finally:
+            owner.kill()
+            owner.wait()
+
+        if land_capture(job, "--discard", "--reap")[0] == 0:
+            bad.append("--discard combined with --reap was accepted")
+        intact("combined flags")
+
+        target = Path(SCRATCH) / f"hylla-gate-lane-{job}"
+        # Built from main: a build in the lane writes an untracked Cargo.lock, which is a dirty lane.
+        done = subprocess.run(["cargo", "build", "-q", "--offline"], cwd=repo,
+                              env={**os.environ, "CARGO_TARGET_DIR": str(target)},
+                              capture_output=True, text=True)
+        if done.returncode != 0:
+            return bad + [f"could not build a real target dir to clean: {done.stderr.strip()}"]
+        app = lanetest.spawn(job, ["/bin/sleep", "300"], "app", SCRATCH)
+        try:
+            # Positive control: with the dead owner's stale lock still on the lane, every
+            # condition is now met, so the refusals above were the guard and not a broken path.
+            rc, out, err = land_capture(job, "--discard")
+            if rc != 0:
+                bad.append(f"--discard refused a clean lane tagged at its tip: {err!r}")
+            if lane.exists():
+                bad.append("--discard left the worktree")
+            if git("branch", "--list", branch, cwd=repo).stdout.strip():
+                bad.append("--discard left the branch")
+            if git("rev-parse", "--verify", "--quiet", f"{tag}^{{commit}}", cwd=repo).stdout.strip() != tip:
+                bad.append("--discard moved or deleted the archive tag")
+            if git("cat-file", "-e", f"{tip}^{{commit}}", cwd=repo).returncode:
+                bad.append("the discarded tip is no longer in the repository")
+            if tag not in out:
+                bad.append(f"--discard did not print the archive tag to recover from: {out!r}")
+            if target.exists() and any(target.rglob("*.rlib")):
+                bad.append("--discard left cargo artifacts in the lane's build dir")
+            if lanetest.identity(app) is not None:
+                bad.append("--discard left the lane's recorded test app running")
+            if os.path.lexists(lanetest.testdir(job, SCRATCH)):
+                bad.append("--discard left the lane's test data dir")
+            # Recovery works as printed.
+            if git("branch", branch, tag, cwd=repo).returncode or \
+                    git("rev-parse", branch, cwd=repo).stdout.strip() != tip:
+                bad.append("the printed recovery did not restore the branch at its tip")
+        finally:
+            if lanetest.identity(app) is not None:
+                os.kill(app, 9)
+            lanetest.release(job, SCRATCH)
+            shutil.rmtree(target, ignore_errors=True)
+
+        # A branch that is gone has nothing to discard, tag or not.
+        git("branch", "-D", branch, cwd=repo)
+        rc, _, err = land_capture(job, "--discard")
+        if rc == 0 or "no branch" not in err:
+            bad.append(f"--discard of a missing branch was not refused for it: rc={rc} {err!r}")
+    return bad
+
+
+def discard_race_failures() -> list[str]:
+    """A commit landing on the branch after the tag check fails the delete; it is never discarded
+    untagged. Injected at the worktree remove, after the check and before the branch delete."""
+    bad = []
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        job = "racer"
+        repo, _, lane, branch = make_lane(Path(tmp), job, merged=False)
+        git("add", "-A", cwd=lane)
+        git("commit", "-q", "-m", "feat(x): first", cwd=lane)
+        git("tag", f"{land.ARCHIVE_PREFIX}{job}", branch, cwd=repo)
+        real_run, late = land.run, []
+
+        def racing(args, cwd, *rest):
+            if args[:3] == ["git", "worktree", "remove"] and not late:
+                tree = git("rev-parse", f"{branch}^{{tree}}", cwd=repo).stdout.strip()
+                late.append(git("commit-tree", tree, "-p", branch, "-m", "late", cwd=repo).stdout.strip())
+                git("update-ref", f"refs/heads/{branch}", late[0], cwd=repo)
+            return real_run(args, cwd, *rest)
+
+        land.run = racing
+        try:
+            rc, _, _ = land_capture(job, "--discard")
+        finally:
+            land.run = real_run
+        if not late or not late[0]:
+            return bad + ["control: the late commit was never made"]
+        if rc == 0:
+            bad.append("--discard reported success over a commit that landed after its check")
+        if git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", cwd=repo).stdout.strip() != late[0]:
+            bad.append("--discard deleted a branch holding a commit its archive tag lacks")
+    return bad
+
+
 REFUSED = [
     ("Feat(x): capitalised type", "not a conventional type"),
     ("banana(x): unknown type", "not a conventional type"),
@@ -805,6 +972,8 @@ def main() -> int:
     failures.extend(orphan_lane_failures())
     failures.extend(build_dir_failures())
     failures.extend(foreign_reap_failures())
+    failures.extend(discard_failures())
+    failures.extend(discard_race_failures())
     failures.extend(scratch_guard_failures())
 
     for line in failures:

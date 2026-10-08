@@ -38,6 +38,7 @@ async fn board_card(work: &WorkGraph) -> hylla_work::WorkNode {
             title: "Screenshots".into(),
             column: "todo".into(),
             body: "see the files".into(),
+            to: Vec::new(),
         },
         &DeclaredColumns::new(["todo"]).expect("columns"),
     )
@@ -91,6 +92,7 @@ async fn attach_list_and_read_round_trip_without_a_copy() {
                 key: "c1".into(),
                 author: orch(),
                 body: "here".into(),
+                to: Vec::new(),
             },
             &[(WorkEdgeKind::On, card.id.clone())],
         )
@@ -528,6 +530,7 @@ async fn an_attachment_on_a_run_or_a_missing_node_is_refused() {
                 key: "r".into(),
                 author: orch(),
                 body: "wf".into(),
+                to: Vec::new(),
             },
             &[],
         )
@@ -569,6 +572,7 @@ async fn attachments_and_thread_entries_list_in_the_order_they_were_added() {
                 title: "Eleven choices".into(),
                 column: "todo".into(),
                 body: "one picture each".into(),
+                to: Vec::new(),
             },
             &columns,
         )
@@ -600,6 +604,7 @@ async fn attachments_and_thread_entries_list_in_the_order_they_were_added() {
                 key: key.into(),
                 author: orch(),
                 body: key.into(),
+                to: Vec::new(),
             },
             &[(WorkEdgeKind::On, card.id.clone())],
         )

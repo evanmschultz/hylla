@@ -265,8 +265,8 @@ fn cleanup_steps(home: &Path, account: Option<&Path>, id: &str) -> Vec<backgroun
 #[test]
 fn the_cleanup_removes_only_the_launchs_own_state() {
     use background::Forget;
-    let home = Path::new("/Volumes/HyllaBuild/fake/app.hylla.test.bg-4242.home");
-    let account = Path::new("/Volumes/HyllaBuild/fake/account");
+    let home = Path::new("/scratch/fake/app.hylla.test.bg-4242.home");
+    let account = Path::new("/scratch/fake/account");
     let id = "app.hylla.test.bg-4242";
     let steps = cleanup_steps(home, Some(account), id);
 
@@ -322,8 +322,8 @@ fn the_cleanup_removes_only_the_launchs_own_state() {
 #[test]
 fn the_cleanup_refuses_an_id_no_launch_made() {
     use background::Forget;
-    let home = Path::new("/Volumes/HyllaBuild/fake/launch.home");
-    let account = Path::new("/Volumes/HyllaBuild/fake/account");
+    let home = Path::new("/scratch/fake/launch.home");
+    let account = Path::new("/scratch/fake/account");
     let steps = cleanup_steps(home, None, "app.hylla.test.bg-7");
     assert!(
         steps

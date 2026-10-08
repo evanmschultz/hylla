@@ -7,7 +7,7 @@
 - Homebrew `rust` shadows rustup → `xtask ci` fails "llvm-tools-preview not found"; check
   `which -a rustc cargo`. Seen even w/ `llvm-tools-preview` installed + intact, and even when both
   toolchains report the SAME version — **llvm-tools ship per-installation, so a matched version does
-  not mean a matched toolchain.** Workaround: put `/Users/evanschultz/.cargo/bin` first so rustc,
+  not mean a matched toolchain.** Workaround: put `$HOME/.cargo/bin` first so rustc,
   llvm-cov, llvm-profdata come from ONE matched rustup toolchain.
 - **A NEXTEST FILTER THAT SELECTS ZERO LOOKS EXACTLY LIKE A PASS, AND TWO SEPARATE SPELLINGS CAUSE
   IT.** (1) `test(...)` matches the TEST name, not the BINARY name — filtering on a probe FILE's stem
@@ -111,7 +111,7 @@
   `dyld: Library not loaded: @rpath/librustc_driver-*.dylib`; `cargo nextest` surfaces it as a hard
   error, and **`cargo fmt` swallows it and exits 0**. A formatting verdict taken under a shadowed
   PATH is UNPROVEN, never clean — and it looks identical to a pass.
-  **Every dispatch that will run a cargo command carries `PATH=/Users/evanschultz/.cargo/bin:$PATH`**,
+  **Every dispatch that will run a cargo command carries `PATH=$HOME/.cargo/bin:$PATH`**,
   the same prefix §2.1 exports, so the tool that reports is the tool that ran. A step that cannot
   distinguish "clean" from "could not run" launders, which is worse than a tier that is absent.
 - **THE COLLISION CHECK MUST ASK WHO *EXECUTES* A FILE, NOT ONLY WHO WRITES IT.** An agent that runs

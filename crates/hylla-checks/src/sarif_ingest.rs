@@ -312,10 +312,7 @@ mod tests {
         let candidates = vec![node("lockfile", locator("Cargo.lock", 1, 500))];
         let resolved = resolve_node(
             &candidates,
-            &loc(
-                "file:///Users/evanschultz/Developer/hylla/hylla/main/Cargo.lock",
-                None,
-            ),
+            &loc("file:///home/dev/src/project/Cargo.lock", None),
         )
         .unwrap();
         assert_eq!(resolved.core.name.as_str(), "lockfile");
