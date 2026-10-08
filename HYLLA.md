@@ -380,9 +380,12 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
   THEM (DL-431).** A front-end-only lane closes with no cargo test, clippy or nextest, after a check
   that no Rust file changed; if one did, it is a Rust lane and takes the Rust gate. It still proves
   itself on a real Rust backend, the real app and a simulator, seen.
-- **UNTIL MVP, SPEED FIRST (DL-436).** Each lane brings the code area it touches up to DL-435; its
-  independent check refuses the lane if a stand-in for Hylla's own code is left there. Fixing all
-  the tests is never one separate job that blocks feature work. The orchestrator uses the board ONLY
+- **UNTIL MVP, SPEED FIRST (DL-436).** Each lane brings **every package it touches, whole,** up to
+  DL-435 (DL-566): it replaces stand-ins for Hylla's own code with the real thing, and where a
+  replaced test shows something was broken all along, it fixes that too. Its independent check
+  refuses the lane if a stand-in for Hylla's own code is left in a touched package. Fixing all the
+  tests is never one separate job that blocks feature work; once lanes stop finding bad tests, a
+  research team sweeps for the rest and one cleanup lane finishes them. The orchestrator uses the board ONLY
   through the MCP; a workaround is reported to the developer.
 - **The orchestrator does not write production Rust or TS**; it plans, dispatches, verifies,
   commits, and writes governance, docs and config.

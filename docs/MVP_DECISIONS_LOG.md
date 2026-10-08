@@ -18271,3 +18271,20 @@ they treat as the button; the peek changes without the developer's pick.
 
 Broken if: Effect appears outside the allowlist; a bare `effect` exclude lets later versions
 skip the wait; the exclude outlives 2026-10-10.
+
+## DL-566 · EVERY LANE CLEANS THE TESTS OF EVERY PACKAGE IT TOUCHES, WHOLE; THEN A SWEEP AND ONE CLEANUP LANE (dev-ruled 2026-10-07, chat; strengthens DL-436 item 1)
+
+1. A lane that touches a package (a crate, or a front-end module tree such as `app/src/lib/hylla`)
+   brings the whole package's tests to DL-435, not only the lines it changed: stand-ins for
+   Hylla's own code become the real thing, and tests that never really tested are fixed.
+2. When a replaced test shows the code was broken all along, the lane fixes the code too, with the
+   test watched failing first.
+3. The lane's independent check refuses it if a stand-in for Hylla's own code remains anywhere in
+   a touched package. This applies to the Effect seed lane and to every other lane.
+4. Once lanes stop finding bad tests, a research and debate team sweeps the whole repository for
+   what remains, and one cleanup lane fixes the rest.
+5. Finding what to change uses graphify and, once its ingest is proven on fixtures and fast enough,
+   Hylla's own structural and embedding search alongside it (e.g. stripping ntfy completely).
+
+Broken if: a lane lands with a stand-in for Hylla's own code left in a package it touched; a
+test that hid a real defect is replaced without the defect being fixed.
