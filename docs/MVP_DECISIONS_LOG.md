@@ -18400,3 +18400,30 @@ Claude hooks without asking.
 
 Broken if: a history row hides under the phone's cover bar; file search stops at a fixed count;
 a daily tool update moves a pinned tool; `cascade` or `cas-` appears in tracked code.
+
+## DL-574 · BOARD CONTROL: SEVEN CALLS; ALL TALK GOES THROUGH THE BOARD, AND NO SETTING CHANGES WITHOUT THE USER'S YES (dev-ruled 2026-10-07, card fe989fd1)
+
+1. **Archived is a state**, shown as a last lane hidden by default, with **Restore** on each card.
+2. **"Your order"** (the order cards are dragged into) is the default sort. Dragging under another
+   sort switches to "Your order" with a notice. Pinned cards stay on top in every sort.
+3. **Drafts are private**: agents cannot see them; moving a card out of Drafts sends the whole
+   card; moving one in sends one line ("moved to Drafts").
+4. **Every board change is a line in the card's thread, agents' moves included. All communication
+   goes through Hylla (the board and the audit), so it can be seen, tracked and reviewed after.
+   Nothing is hidden by default**; only a user's own explicit setting can hide anything.
+   - Agents talk to each other on the board **without** reaching the orchestrator or the user.
+   - An agent **escalates** with one simple means (an `escalate` flag on its board call, or an @
+     mention): it reaches the orchestrator of that level by default; the user can declare that
+     escalations reach them too.
+   - Only the user's own board changes are sent to the orchestrator unasked.
+5. **Column changes are not sent as messages** for now. Agents learn the columns from their
+   refreshed tool list and from every error.
+6. **The orchestrator may edit the user's columns only after the user approves a prompt.** This
+   holds for every settings change: nothing happens until the user approves. A denial goes back
+   to the asking agent with the full context, including the user's reason.
+7. **Phone, dragging between columns**: holding a card at the screen edge scrolls to the next
+   column (Trello-style), with "Move to…" as the fallback.
+
+Broken if: an agent reads a Draft; agent-to-agent talk happens outside the board or the audit; an
+escalation cannot reach the orchestrator; any setting changes before the user approves; a denial
+reaches the agent without the user's reason.
