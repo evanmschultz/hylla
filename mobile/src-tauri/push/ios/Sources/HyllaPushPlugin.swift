@@ -66,9 +66,8 @@ class HyllaPushPlugin: Plugin, UNUserNotificationCenterDelegate {
   /// The app delegate methods reach the plugin through this; an app has one.
   static weak var current: HyllaPushPlugin?
 
-  /// These two are read and written on the main queue only, where the app delegate lives.
-  private var hooked = false
-  private var launchObserver: NSObjectProtocol?
+  /// Whether Apple's two token answers will reach this plugin; settled once, before launch.
+  private let hooked: Bool
 
   /// Every field below is read and written on this queue only.
   private let state = DispatchQueue(label: "hylla-push")
@@ -79,41 +78,19 @@ class HyllaPushPlugin: Plugin, UNUserNotificationCenterDelegate {
   private var waiting: [(Invoke, String)] = []
 
   override init() {
+    // Tauri builds this plugin before UIKit starts the app: the app delegate's class exists but
+    // no delegate is set yet, which is the one moment its class can gain methods UIKit will see.
+    hooked = AppDelegateHook.install()
     super.init()
     HyllaPushPlugin.current = self
-    // Tauri builds this plugin before UIKit has started the app, so the app delegate the token
-    // answers go to does not exist yet. The notification centre's delegate is set now, so the tap
-    // that launched the app still reaches it; the app delegate is hooked once launch finishes,
-    // and again on demand if a registration comes first.
-    let early = {
-      UNUserNotificationCenter.current().delegate = self
-      if !self.hookIfPossible() {
-        self.launchObserver = NotificationCenter.default.addObserver(
-          forName: UIApplication.didFinishLaunchingNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-          guard let self = self else { return }
-          if let observer = self.launchObserver {
-            NotificationCenter.default.removeObserver(observer)
-            self.launchObserver = nil
-          }
-          _ = self.hookIfPossible()
-        }
-      }
-    }
+    Logger.info("hylla-push: app delegate hooked: \(hooked)")
+    // Set before launch finishes, so the tap that launched the app still reaches it.
+    let early = { UNUserNotificationCenter.current().delegate = self }
     if Thread.isMainThread {
       early()
     } else {
       DispatchQueue.main.async(execute: early)
     }
-  }
-
-  /// Hooks the app delegate if it exists and is not hooked yet. Main queue only.
-  private func hookIfPossible() -> Bool {
-    if !hooked {
-      hooked = AppDelegateHook.install()
-      Logger.info("hylla-push: app delegate hooked: \(hooked)")
-    }
-    return hooked
   }
 
   @objc func setTapHandler(_ invoke: Invoke) {
@@ -137,16 +114,14 @@ class HyllaPushPlugin: Plugin, UNUserNotificationCenterDelegate {
   }
 
   @objc func registerDevice(_ invoke: Invoke) {
-    // Invokes arrive on Tauri's IPC queue; the delegate is only touched on the main one.
-    DispatchQueue.main.async {
-      guard self.hookIfPossible() else {
-        invoke.reject(
-          "the app's delegate could not be reached, so Apple's answer would never arrive",
-          code: "unhooked")
-        return
-      }
-      self.register(invoke)
+    guard hooked else {
+      invoke.reject(
+        "the app delegate class \(AppDelegateHook.className) was not found before launch, so Apple's answer would never arrive",
+        code: "unhooked")
+      return
     }
+    // Invokes arrive on Tauri's IPC queue; UIApplication is only touched on the main one.
+    DispatchQueue.main.async { self.register(invoke) }
   }
 
   private func register(_ invoke: Invoke) {
@@ -243,13 +218,22 @@ class HyllaPushPlugin: Plugin, UNUserNotificationCenterDelegate {
 
 /// Apple hands the device token only to the app delegate, which belongs to the windowing layer,
 /// so the two registration answers are added to that delegate's class here.
+///
+/// The delegate is never set again afterwards: `UIApplication.delegate` is `unowned(unsafe)`, and
+/// setting it to nil releases the delegate UIKit made, leaving the app pointing at freed memory.
 enum AppDelegateHook {
   typealias Registered = @convention(c) (AnyObject, Selector, UIApplication, Data) -> Void
   typealias Failed = @convention(c) (AnyObject, Selector, UIApplication, NSError) -> Void
 
+  /// The class the windowing layer (tao) names to `UIApplicationMain`.
+  static let className = "AppDelegate"
+
+  /// Must run before `UIApplicationMain` sets the delegate: UIKit reads which optional methods a
+  /// delegate answers when it is set, so a method added later may never be called.
   static func install() -> Bool {
-    guard let delegate = UIApplication.shared.delegate,
-      let cls = object_getClass(delegate)
+    guard let cls = NSClassFromString(className),
+      class_getInstanceMethod(
+        cls, #selector(UIApplicationDelegate.application(_:didFinishLaunchingWithOptions:))) != nil
     else {
       return false
     }
@@ -278,12 +262,6 @@ enum AppDelegateHook {
     }
     put(cls, registeredSel, imp_implementationWithBlock(onRegistered))
     put(cls, failedSel, imp_implementationWithBlock(onFailed))
-
-    // UIKit notes which optional methods a delegate answers when the delegate is set, so it is
-    // set again to be read with the two above.
-    let app = UIApplication.shared
-    app.delegate = nil
-    app.delegate = delegate
     return true
   }
 
