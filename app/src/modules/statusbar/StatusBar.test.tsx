@@ -196,14 +196,14 @@ describe("compact status bar", () => {
       expect({
         errors: count("errors"),
         warnings: count("warnings"),
-        spoken: within(badge).getByText("2 errors, 1 warning").className,
+        spoken: screen.getByRole("img", { name: "2 errors, 1 warning" }),
         drawnHidden: [...badge.querySelectorAll('[aria-hidden="true"]')]
           .map((n) => n.textContent)
           .filter((t) => t !== ""),
       }).toEqual({
         errors: "2",
         warnings: "1",
-        spoken: "sr-only",
+        spoken: badge,
         drawnHidden: ["2", "1"],
       });
     } finally {
@@ -220,7 +220,7 @@ describe("compact status bar", () => {
       const view = render(<StatusBar {...base} />);
       await act(async () => {});
       const badge = screen.queryByTestId("diagnostics-badge");
-      const said = badge?.querySelector(".sr-only")?.textContent ?? null;
+      const said = badge?.getAttribute("aria-label") ?? null;
       view.unmount();
       return said;
     };

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { judge } from "@/a11y.test-support";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { useWorkspaceEnvStore } from "@/modules/workspace";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
@@ -12,7 +13,6 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { judge } from "@/a11y.test-support";
 import { CwdBreadcrumb } from "./CwdBreadcrumb";
 
 type Call = { cmd: string; args: unknown };
@@ -97,9 +97,98 @@ function openPathMenu(): HTMLElement[] {
   return screen.getAllByRole("menuitem");
 }
 
-/** A narrow window folds the folders between the top one and the current one. */
+/**
+ * jsdom lays nothing out, so the strip's room and the path's width are given
+ * here, as a browser would report them: `room` px for the path, and `each` px
+ * for every entry it draws (a folder, a separator, the menu, the current one).
+ * The strip's resize watcher is the browser's, held here so a test can resize.
+ */
+function strip(room: number, each = 40) {
+  const proto = HTMLElement.prototype;
+  const was = {
+    scroll: Object.getOwnPropertyDescriptor(proto, "scrollWidth"),
+    client: Object.getOwnPropertyDescriptor(proto, "clientWidth"),
+  };
+  const size = { room };
+  const drawn = (el: HTMLElement) =>
+    el.hasAttribute("data-fold")
+      ? el.querySelectorAll(":scope > li, :scope > span > li").length * each
+      : 0;
+  Object.defineProperty(proto, "scrollWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return drawn(this);
+    },
+  });
+  Object.defineProperty(proto, "clientWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.hasAttribute("data-fold") ? size.room : 0;
+    },
+  });
+  type Watch = (entries: { target: Element }[]) => void;
+  const watching = new Map<Watch, Element[]>();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private readonly fn: Watch) {}
+      observe(target: Element) {
+        watching.set(this.fn, [...(watching.get(this.fn) ?? []), target]);
+      }
+      unobserve(target: Element) {
+        watching.set(
+          this.fn,
+          (watching.get(this.fn) ?? []).filter((t) => t !== target),
+        );
+      }
+      disconnect() {
+        watching.delete(this.fn);
+      }
+    },
+  );
+  return {
+    /** The strip becomes `to` px wide, and the browser tells whoever watches it. */
+    resize: (to: number) => {
+      size.room = to;
+      act(() => {
+        for (const [fn, targets] of watching) {
+          const strips = targets.filter((t) => t.hasAttribute("data-fold"));
+          if (strips.length > 0) fn(strips.map((target) => ({ target })));
+        }
+      });
+    },
+    restore: () => {
+      if (was.scroll) Object.defineProperty(proto, "scrollWidth", was.scroll);
+      else Reflect.deleteProperty(proto, "scrollWidth");
+      if (was.client) Object.defineProperty(proto, "clientWidth", was.client);
+      else Reflect.deleteProperty(proto, "clientWidth");
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
+/** Each entry the path draws, in order: a folder's name, "…", or the current one. */
+function drawnPath(): string[] {
+  const list = document.querySelector("[data-fold]");
+  return [...(list?.querySelectorAll("li") ?? [])]
+    .filter((li) => li.getAttribute("role") !== "presentation")
+    .map((li) =>
+      li.querySelector(`[aria-label="${PATH_MENU}"]`)
+        ? "…"
+        : (li.textContent ?? ""),
+    );
+}
+
+/** A path too wide for the strip folds the folders above the current one. */
 describe("the path menu", () => {
+  let room: ReturnType<typeof strip> | null = null;
+  afterEach(() => {
+    room?.restore();
+    room = null;
+  });
+
   it("is named for what it does", () => {
+    room = strip(120);
     render(
       <CwdBreadcrumb {...base} cwd={null} filePath="/w/deep/nested/file.txt" />,
     );
@@ -108,8 +197,59 @@ describe("the path menu", () => {
   });
 
   it("holds the folders under the top one, the top one staying in the strip", () => {
+    room = strip(250);
     render(<CwdBreadcrumb {...base} cwd="/w/deep/nested" />);
     expect(openPathMenu().map((el) => el.textContent)).toEqual(["w", "deep"]);
+  });
+
+  it("draws the whole path while it fits, and no menu", () => {
+    room = strip(1000);
+    render(<CwdBreadcrumb {...base} cwd="/w/deep/nested" />);
+    expect({
+      path: drawnPath(),
+      menu: screen.queryByRole("button", { name: PATH_MENU }),
+    }).toEqual({ path: ["/", "w", "deep", "nested"], menu: null });
+  });
+
+  it("folds further as the strip narrows, and unfolds as it widens, the current folder always drawn", () => {
+    room = strip(1000);
+    render(<CwdBreadcrumb {...base} cwd="/w/deep/nested" />);
+    const wide = drawnPath();
+    room.resize(250);
+    const middle = drawnPath();
+    room.resize(130);
+    const narrow = drawnPath();
+    const menu = openPathMenu().map((el) => el.textContent);
+    room.resize(250);
+    const back = drawnPath();
+    room.resize(1000);
+
+    expect({
+      wide,
+      middle,
+      narrow,
+      menu,
+      back,
+      whole: drawnPath(),
+    }).toEqual({
+      wide: ["/", "w", "deep", "nested"],
+      middle: ["/", "…", "nested"],
+      narrow: ["…", "nested"],
+      menu: ["/", "w", "deep"],
+      back: ["/", "…", "nested"],
+      whole: ["/", "w", "deep", "nested"],
+    });
+  });
+
+  it("a new path starts whole and folds only as far as it must", () => {
+    room = strip(250);
+    const view = render(<CwdBreadcrumb {...base} cwd="/w/deep/nested" />);
+    const deep = drawnPath();
+    view.rerender(<CwdBreadcrumb {...base} cwd="/w" />);
+    expect({ deep, short: drawnPath() }).toEqual({
+      deep: ["/", "…", "nested"],
+      short: ["/", "w"],
+    });
   });
 
   /**
@@ -118,6 +258,7 @@ describe("the path menu", () => {
    * is its own text was reported at its drawn height. A long name wraps.
    */
   it("gives each row its name as its own text, wrapping a long one", () => {
+    room = strip(250);
     render(
       <CwdBreadcrumb
         {...base}

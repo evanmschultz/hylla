@@ -14,6 +14,21 @@
  */
 
 import {
+  clearDesktop,
+  NEVER,
+  pairingDesktop,
+} from "@/features/pairing/desktop.test-support";
+import { PairApproval } from "@/features/pairing/PairApproval";
+import {
+  type PairedDevice,
+  PairingPanel,
+  type PairingView,
+  type PairRequest,
+} from "@/features/pairing/PairingPanel";
+import type { PhoneLinkSettingsView } from "@/features/pairing/PhoneLinkSettings";
+import { LockScreen } from "@/mobile/LockScreen";
+import { PairScreen } from "@/mobile/PairScreen";
+import {
   act,
   cleanup,
   fireEvent,
@@ -30,23 +45,6 @@ import {
   it,
   vi,
 } from "vitest";
-import {
-  PairApproval,
-  type PairApprovalClient,
-} from "@/features/pairing/PairApproval";
-import {
-  type PairedDevice,
-  type PairingClient,
-  PairingPanel,
-  type PairingView,
-  type PairRequest,
-} from "@/features/pairing/PairingPanel";
-import type {
-  PhoneLinkSettingsClient,
-  PhoneLinkSettingsView,
-} from "@/features/pairing/PhoneLinkSettings";
-import { LockScreen } from "@/mobile/LockScreen";
-import { PairScreen } from "@/mobile/PairScreen";
 import { judge } from "./a11y.test-support";
 
 // jsdom has no ResizeObserver; WKWebView does, and the phone build watches its
@@ -249,36 +247,33 @@ const VIEW: PhoneLinkSettingsView = {
   alwaysAllowed: [],
 };
 
-function settingsClient(view: PhoneLinkSettingsView): PhoneLinkSettingsClient {
-  return {
-    settings: async () => view,
-    saveSettings: () => new Promise(() => {}),
-    addresses: async () => [
+/**
+ * The desktop behind the real pairing clients: `pairing` for every pairing
+ * read and action, `link` for the phone link row, which never saves here.
+ */
+function pairingScreens(pairing: PairingView, link: PhoneLinkSettingsView) {
+  return pairingDesktop({
+    remote_pairing_show: () => pairing,
+    remote_device_revoke: () => pairing,
+    remote_link_rotate: () => pairing,
+    remote_pairing_decide: () => pairing,
+    remote_link_settings_show: () => link,
+    remote_link_settings_save: NEVER,
+    remote_link_addresses: () => [
       { kind: "tailscale", ip: "100.101.102.103", take: true },
       { kind: "lan", ip: "192.168.1.20", take: true },
     ],
-  };
-}
-
-function pairingClient(view: PairingView): PairingClient {
-  const quiet = async () => () => {};
-  return {
-    show: async () => view,
-    revokeDevice: async () => view,
-    rotate: async () => view,
-    decide: async () => view,
-    onFault: quiet,
-    onRequests: quiet,
-    showing: async () => {},
-    connections: async () => [],
-    onConnections: quiet,
-    paused: async () => false,
-    onPaused: quiet,
-    setPaused: async (p) => p,
-  };
+  });
 }
 
 describe("pairing screens", () => {
+  // Unmounted first, so each listener's unlisten reaches the desktop.
+  afterEach(async () => {
+    cleanup();
+    await clearDesktop();
+    vi.restoreAllMocks();
+  });
+
   for (const [name, pairing, link] of [
     ["link off", OFF, { ...VIEW, settings: null, listening: false }],
     ["code shown", ON, VIEW],
@@ -294,13 +289,8 @@ describe("pairing screens", () => {
     ],
   ] as const) {
     it(`${name}: passes axe with More settings open`, async () => {
-      const { container } = render(
-        <PairingPanel
-          client={pairingClient(pairing)}
-          settingsClient={settingsClient(link)}
-          copy={async () => {}}
-        />,
-      );
+      pairingScreens(pairing, link);
+      const { container } = render(<PairingPanel />);
       fireEvent.click(await screen.findByText("More settings"));
       await act(async () => {});
       await judge(container);
@@ -312,16 +302,12 @@ describe("pairing screens", () => {
     [ASKING, { ...ASKING, id: "req-2", code: "1177" }],
   ]) {
     it(`the Allow/Deny prompt passes axe with ${asking.length} phone(s) waiting`, async () => {
-      const client: PairApprovalClient = {
-        waiting: async () => asking,
-        onChange: async () => () => {},
-        decide: async () => {},
-        alert: async () => {},
-        focused: () => true,
-        answeredIn: async () => ({ panel: false, focused: true }),
-        onFocus: () => () => {},
-      };
-      render(<PairApproval client={client} />);
+      pairingDesktop({
+        remote_pair_requests: () => asking,
+        remote_pair_answered_in: () => ({ panel: false, focused: true }),
+      });
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      render(<PairApproval />);
       // Portalled, and modal: the page behind it is hidden from assistive
       // tech, so the dialog is the whole surface a reader meets.
       await judge(await screen.findByTestId("pair-approval"));

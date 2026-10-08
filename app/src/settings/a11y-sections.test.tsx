@@ -14,6 +14,10 @@
  * by `tests/e2e/a11y-settings.spec.ts`.
  */
 
+import { judge } from "@/a11y.test-support";
+import type { TrustedPath } from "@/lib/hylla";
+import { ThemeProvider } from "@/modules/theme";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -21,40 +25,16 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type * as React from "react";
-import {
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
-import { judge } from "@/a11y.test-support";
-import type { TrustedPath } from "@/lib/hylla";
-import { ThemeProvider } from "@/modules/theme";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import shippedNotices from "../../../crates/hylla-settings/seed/notices.json";
-
-vi.mock("@/lib/appStore", () => ({
-  appStore: () => ({
-    async get() {
-      return undefined;
-    },
-    async set() {},
-    async save() {},
-    async entries() {
-      return [];
-    },
-  }),
-}));
 
 /**
  * Every native read answers empty or with its shipped defaults; anything else
- * resolves with nothing.
+ * resolves with nothing. The app store holds nothing saved yet.
  */
 function answer(cmd: string): unknown {
+  if (cmd === "hylla_app_store_entries") return [];
   // No Notices row yet: the desktop answers with the seed it ships.
   if (cmd === "hylla_notices_get") {
     return { notices: null, shipped: shippedNotices };

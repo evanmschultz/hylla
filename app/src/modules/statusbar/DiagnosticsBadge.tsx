@@ -13,7 +13,8 @@ function counted(n: number, one: string): string | null {
 
 /**
  * The icons and bare numbers are drawn for sight only: read aloud they are
- * "2 1". A screen reader hears the sentence instead.
+ * "2 1". The counter is one image named by the sentence, so a screen reader
+ * hears "2 errors" and never the bare numbers beside it.
  */
 export function DiagnosticsBadge({ filePath }: Props) {
   const counts = useDiagnosticsStore((s) =>
@@ -30,10 +31,11 @@ export function DiagnosticsBadge({ filePath }: Props) {
 
   return (
     <span
+      role="img"
+      aria-label={spoken}
       data-testid="diagnostics-badge"
       className="hylla-pill-in flex shrink-0 cursor-default items-center gap-2 text-[0.65625rem] font-medium tabular-nums"
     >
-      <span className="sr-only">{spoken}</span>
       {counts.errors > 0 ? (
         <span
           aria-hidden="true"

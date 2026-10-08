@@ -26,6 +26,8 @@ type Managed = {
   root: string;
   client: HyllaLspClient;
   transport: TauriLspTransport;
+  /** The desktop's id for the server, kept past `transport.close()`. */
+  serverId: number | null;
   refs: Map<string, number>;
   idleTimer: ReturnType<typeof setTimeout> | null;
   closing: boolean;
@@ -40,6 +42,75 @@ export type LspDocHandle = {
 const sessions = new Map<string, Managed>();
 const creating = new Map<string, Promise<Managed | null>>();
 const crashTimes = new Map<string, number[]>();
+
+/**
+ * The desktop ids of the servers this page started and has not stopped. A
+ * reload ends the page but not its servers: each goes on answering into a
+ * callback the new page never had, and runs until Hylla quits. The record
+ * outlives the page (it is the window's session storage), so the page that
+ * replaces it stops them.
+ */
+const STARTED_KEY = "hylla.lsp.started";
+
+function startedIds(): number[] {
+  try {
+    const ids: unknown = JSON.parse(
+      sessionStorage.getItem(STARTED_KEY) ?? "[]",
+    );
+    return Array.isArray(ids)
+      ? ids.filter((id): id is number => typeof id === "number")
+      : [];
+  } catch (e) {
+    console.warn("[lsp] cannot read which servers this window started", e);
+    return [];
+  }
+}
+
+function recordStarted(ids: number[]): void {
+  try {
+    sessionStorage.setItem(STARTED_KEY, JSON.stringify(ids));
+  } catch (e) {
+    console.warn(
+      "[lsp] cannot record which servers this window started; a reload will leave them running",
+      e,
+    );
+  }
+}
+
+function started(id: number): void {
+  recordStarted([...startedIds(), id]);
+}
+
+function stopped(id: number | null): void {
+  if (id === null) return;
+  recordStarted(startedIds().filter((x) => x !== id));
+}
+
+/** Stops the servers the page before this one left running. */
+async function stopLeftovers(): Promise<void> {
+  const left = startedIds();
+  if (left.length === 0) return;
+  recordStarted([]);
+  await Promise.all(
+    left.map((id) =>
+      invoke("lsp_kill", { id }).catch((e: unknown) =>
+        console.warn(`[lsp] could not stop server ${id} left by a reload`, e),
+      ),
+    ),
+  );
+}
+
+/** Settles once the servers a reload left behind are stopped. */
+export const reaped: Promise<void> = stopLeftovers();
+
+// The page asks its servers to stop as it goes; a request the closing page
+// cannot finish is caught by `reaped` in the page after it.
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", (e) => {
+    if ((e as PageTransitionEvent).persisted) return;
+    for (const managed of sessions.values()) managed.transport.close();
+  });
+}
 
 function basename(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
@@ -141,6 +212,7 @@ export async function acquireDocExtension(
       allowHTMLContent: false,
       synchronizationMethod: mod.SynchronizationMethod.Incremental,
     }) as Extension,
+    mod.pullDiagnostics({ client: managed.client, documentUri: uri }),
   ];
 
   addRef(managed, uri);
@@ -209,6 +281,8 @@ async function createSession(
     });
     return null;
   }
+  const serverId = transport.id;
+  if (serverId !== null) started(serverId);
 
   const rootUri = pathToFileUri(root);
   const client = new HyllaLspClient({
@@ -228,6 +302,7 @@ async function createSession(
     root,
     client,
     transport,
+    serverId,
     refs: new Map(),
     idleTimer: null,
     closing: false,
@@ -264,6 +339,7 @@ function handleServerExit(key: string): void {
   if (managed.idleTimer) clearTimeout(managed.idleTimer);
   recordCrash(key);
   sessions.delete(key);
+  stopped(managed.serverId);
   managed.client.close();
   useLspRuntimeStore.getState().removeSessionQuiet(key);
   const info = managed.transport.exitInfo;
@@ -344,6 +420,7 @@ async function closeSession(managed: Managed): Promise<void> {
   useLspRuntimeStore.getState().removeSession(managed.key, managed.preset.id);
   await managed.client.shutdownGracefully(SHUTDOWN_TIMEOUT_MS);
   managed.transport.close();
+  stopped(managed.serverId);
 }
 
 export function notifyDocumentSaved(path: string): void {

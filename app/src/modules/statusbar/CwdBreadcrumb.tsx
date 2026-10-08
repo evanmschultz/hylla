@@ -23,8 +23,103 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { invoke } from "@tauri-apps/api/core";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { segmentsFromCwd } from "./lib/pathUtils";
+
+type Segment = ReturnType<typeof segmentsFromCwd>[number];
+
+/**
+ * How much of the path sits in the "…" menu: nothing, the folders between the
+ * top one and the last, or every folder above the last.
+ */
+type Fold = 0 | 1 | 2;
+
+/**
+ * Folds the path until it fits the strip, and unfolds it once there is room
+ * again. Measured, never guessed from the window: the strip's room depends on
+ * what sits beside it, and a path that did not fit pushed the current folder,
+ * and the menu it opens, past the window's edge.
+ */
+/**
+ * The width the path may take: its own, plus whatever its row leaves empty.
+ * The path is sized to what it draws, so a folded path is only as wide as the
+ * fold, and only the row knows how much more room there is.
+ */
+function room(list: HTMLElement): number {
+  const row = list.parentElement?.parentElement;
+  if (!row) return list.clientWidth;
+  const style = getComputedStyle(row);
+  if (!style.display.endsWith("flex")) return list.clientWidth;
+  const drawn = [...row.children].filter(
+    (c) => c.getBoundingClientRect().width > 0,
+  );
+  const used =
+    drawn.reduce((sum, c) => sum + c.getBoundingClientRect().width, 0) +
+    (Number.parseFloat(style.columnGap) || 0) * Math.max(0, drawn.length - 1);
+  const inner =
+    row.clientWidth -
+    (Number.parseFloat(style.paddingLeft) || 0) -
+    (Number.parseFloat(style.paddingRight) || 0);
+  return list.clientWidth + Math.max(0, inner - used);
+}
+
+function useFold(path: string): [Fold, RefObject<HTMLOListElement | null>] {
+  const list = useRef<HTMLOListElement>(null);
+  const [fold, setFold] = useState<Fold>(0);
+  /** The width the path took at each fold, so unfolding never overflows. */
+  const needed = useRef<number[]>([]);
+
+  // A new path starts whole and folds only as far as it must.
+  // biome-ignore lint/correctness/useExhaustiveDependencies(path): a new path is the trigger
+  useLayoutEffect(() => {
+    needed.current = [];
+    setFold(0);
+  }, [path]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies(path): a new path draws new entries to measure
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (!el) return;
+    const measure = () => {
+      needed.current[fold] = el.scrollWidth;
+      if (fold < 2 && el.scrollWidth > el.clientWidth + 1) {
+        setFold((fold + 1) as Fold);
+      } else if (fold > 0 && (needed.current[fold - 1] ?? 0) <= room(el)) {
+        setFold((fold - 1) as Fold);
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    // The row: a wider window widens it, not the folded path inside it.
+    const row = el.parentElement?.parentElement;
+    if (row) watch.observe(row);
+    // Each entry too: a font that loads late widens the path while the strip
+    // keeps its size.
+    for (const entry of el.querySelectorAll("li")) watch.observe(entry);
+    return () => watch.disconnect();
+  }, [fold, path]);
+
+  return [fold, list];
+}
+
+/** The folders above the last one, split into what the strip draws and what the menu holds. */
+function placed(parents: Segment[], fold: Fold) {
+  const [first, ...middle] = parents;
+  if (first === undefined) return { first: null, menu: [], middle: [] };
+  if (fold === 2) return { first: null, menu: parents, middle: [] };
+  if (fold === 1) return { first, menu: middle, middle: [] };
+  return { first, menu: [], middle };
+}
 
 type Props = {
   cwd: string | null;
@@ -57,85 +152,82 @@ export function CwdBreadcrumb({
   onCd,
   fallbackLabel,
 }: Props) {
-  // File mode: dir segments navigate; filename is the terminal leaf.
-  if (filePath) {
-    const dir = dirname(filePath);
-    const name = basename(filePath);
-    const [first, ...middle] = segmentsFromCwd(dir, home);
-    return (
-      <Breadcrumb>
-        {/* Clipped, not scrolled: a scroller takes the overflow and cut the
-            name mid-letter where it met the Save beside it. The name gives
-            way instead, ending in an ellipsis; the folders ahead stay whole. */}
-        <BreadcrumbList className="gap-1 overflow-hidden text-xs sm:gap-1.5">
-          {first ? (
-            <BreadcrumbSegment
-              label={first.label}
-              isHome={first.isHome}
-              onClick={() => onCd(first.fullPath)}
-            />
-          ) : null}
-          {middle.length > 0 ? (
-            <CollapsedSegments segments={middle} onCd={onCd} />
-          ) : null}
-          {middle.map((s) => (
-            <span key={s.fullPath} className="contents max-md:hidden">
-              <BreadcrumbSegment
-                label={s.label}
-                isHome={s.isHome}
-                onClick={() => onCd(s.fullPath)}
-              />
-            </span>
-          ))}
-          <BreadcrumbItem className="min-w-0">
-            <BreadcrumbPage className="min-w-0 truncate text-foreground">
-              {name}
-            </BreadcrumbPage>
-          </BreadcrumbItem>
-        </BreadcrumbList>
-      </Breadcrumb>
-    );
-  }
-
-  if (!cwd) {
+  if (!filePath && !cwd) {
     return (
       <span className="truncate text-xs text-muted-foreground">
         {fallbackLabel || "no directory"}
       </span>
     );
   }
+  return (
+    <FoldingPath
+      cwd={cwd ?? ""}
+      filePath={filePath ?? null}
+      home={home}
+      onCd={onCd}
+    />
+  );
+}
 
-  const segments = segmentsFromCwd(cwd, home);
+function FoldingPath({
+  cwd,
+  filePath,
+  home,
+  onCd,
+}: {
+  cwd: string;
+  filePath: string | null;
+  home: string | null;
+  onCd: (path: string) => void;
+}) {
+  // File mode: dir segments navigate; the file name is the last, a leaf.
+  const segments = filePath
+    ? segmentsFromCwd(dirname(filePath), home)
+    : segmentsFromCwd(cwd, home);
+  const parents = filePath ? segments : segments.slice(0, -1);
   const current = segments[segments.length - 1];
-  const [firstParent, ...middleParents] = segments.slice(0, -1);
+  const [fold, list] = useFold(filePath ?? cwd);
+  const { first, menu, middle } = placed(parents, fold);
   return (
     <Breadcrumb>
-      <BreadcrumbList className="gap-1 text-xs sm:gap-1.5">
-        {firstParent ? (
+      {/* Clipped, not scrolled: a scroller hid the current folder past the
+          strip's edge. The path folds into the menu instead, and the last
+          name gives way only after that, ending in an ellipsis. */}
+      <BreadcrumbList
+        ref={list}
+        data-fold={fold}
+        className="gap-1 overflow-hidden text-xs sm:gap-1.5"
+      >
+        {first ? (
           <BreadcrumbSegment
-            label={firstParent.label}
-            isHome={firstParent.isHome}
-            onClick={() => onCd(firstParent.fullPath)}
+            label={first.label}
+            isHome={first.isHome}
+            onClick={() => onCd(first.fullPath)}
           />
         ) : null}
-        {middleParents.length > 0 ? (
-          <CollapsedSegments segments={middleParents} onCd={onCd} />
+        {menu.length > 0 ? (
+          <CollapsedSegments segments={menu} onCd={onCd} />
         ) : null}
-        {middleParents.map((s) => (
-          <span key={s.fullPath} className="contents max-md:hidden">
-            <BreadcrumbSegment
-              label={s.label}
-              isHome={s.isHome}
-              onClick={() => onCd(s.fullPath)}
-            />
-          </span>
+        {middle.map((s) => (
+          <BreadcrumbSegment
+            key={s.fullPath}
+            label={s.label}
+            isHome={s.isHome}
+            onClick={() => onCd(s.fullPath)}
+          />
         ))}
         <BreadcrumbItem className="min-w-0">
-          <CurrentSegmentDropdown
-            label={current.label}
-            path={current.fullPath}
-            onCd={onCd}
-          />
+          {filePath ? (
+            <BreadcrumbPage className="min-w-0 truncate text-foreground">
+              {basename(filePath)}
+            </BreadcrumbPage>
+          ) : (
+            <CurrentSegmentDropdown
+              label={current.label}
+              path={current.fullPath}
+              onCd={onCd}
+            />
+          )}
         </BreadcrumbItem>
       </BreadcrumbList>
     </Breadcrumb>
@@ -354,7 +446,7 @@ function CollapsedSegments({
   onCd: (p: string) => void;
 }) {
   return (
-    <span className="contents md:hidden">
+    <span className="contents">
       <BreadcrumbItem className="shrink-0">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
