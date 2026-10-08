@@ -5,12 +5,17 @@
     python3 -B lanes.py new <job> [--set S]... [--allow-stale-seed] [--no-pnpm] [--owner-pid P]
     python3 -B lanes.py env <job>
     python3 -B lanes.py reseed <job> [--set S]... [--base main]
-                                                       after merging main into the lane: swap its
-                                                       build dirs for the current seed's
+                                                       swap a moved lane's build dirs for the
+                                                       current seed's (the hooks run it)
+    python3 -B lanes.py after-merge --checkout <dir>  what the post-merge/post-commit hooks run
+    python3 -B lanes.py hooks install|check           the after-merge hooks (`new` installs them)
     python3 -B lanes.py graph <job>                    rebuild the lane's own graphify graph
     python3 -B lanes.py cli <job>                      build the lane's `hylla`; print how to run it
-    python3 -B lanes.py app <job> [--no-launch] [--wdio] [--env K=V]... [--env-from NAME]...
-                                                       build + launch the lane's desktop app;
+    python3 -B lanes.py app <job> [--no-launch] [--wdio] [--backend auto|main|lane] [--env K=V]...
+                                  [--env-from NAME]...
+                                                       build + launch the lane's desktop app (a
+                                                       front-end-only lane: main's shared build,
+                                                       no Rust compiled);
                                                        --env-from copies NAME (an API key) from
                                                        this shell into the app, never via argv
     python3 -B lanes.py sim <job> --app <path.app> [--device-type T] [--runtime R] [--ttl-minutes N]
@@ -75,8 +80,8 @@ file`. Cleaning the package makes its script run again where the clone lives.
 WHY A STAMP: a seed built from another Cargo.lock, toolchain, `[profile]` tables or profile env
 rebuilds silently in every lane. `<seed>/.hylla-seed.json` records the lock hash, `rustc -vV`, a
 hash of the set manifest's `[profile.*]` tables, the profile env, main's commit and the steps
-built. `new` REFUSES a stale seed and names `seed refresh`; `--allow-stale-seed` uses it with a
-warning. A clone carries the stamp, so a lane's build dir records which seed it came from.
+built. `new` REFRESHES a stale seed before cloning it; `--allow-stale-seed` clones it as it is,
+with a warning. A clone carries the stamp, so a lane's build dir records which seed it came from.
 
 WHY ONE PROFILE ENV EVERYWHERE: a unit's fingerprint includes its profile, so a seed built under
 one env and a lane building under another share nothing. The seed, every cargo this tool runs and
@@ -90,14 +95,22 @@ step's dependencies cold. STEPS lists what lanes and the gate run per set: the T
 with `wdio`, its tests plain and with the real-app features, check and clippy; mobile's tests,
 clippy and the iOS simulator build.
 
-MERGING MAIN INTO A LANE, THEN `reseed <job>`: cargo never deletes a stale generation, so a lane
-dir whose lock, toolchain, `[profile]` tables or profile env moved keeps every old unit beside the
-new ones. `reseed` compares each of the lane's build dirs with the lane's checkout, and where they
-differ and the current seed is not the one the dir was cloned from, `cargo clean`s the dir, clones
-the seed and cleans the local packages, as `new` does. It refuses a stale seed, a dir whose cargo
-lock is held (a build is running) and a lane whose recorded app still runs, touching nothing. Run
-twice, it does nothing the second time. Its order after a landing that moved a lock: `seed refresh`
-(the orchestrator), merge main into the lane, `reseed <job>`.
+A MERGE INTO A LANE RESEEDS IT BY ITSELF (DL-591): cargo never deletes a stale generation, so a
+lane dir whose lock, toolchain, `[profile]` tables or profile env moved keeps every old unit beside
+the new ones. `reseed` compares each of the lane's build dirs with the lane's checkout, and where
+they differ and the current seed is not the one the dir was cloned from, `cargo clean`s the dir,
+clones the seed and cleans the local packages, as `new` does. It refuses a stale seed, a dir whose
+cargo lock is held (a build is running) and a lane whose recorded app still runs, touching
+nothing. Run twice, it does nothing the second time. Nobody runs it by hand: `new` installs a
+block into the repository's post-merge and post-commit hooks (one hooks dir serves every
+worktree), and after any merge into a lane they run `after-merge`, which refreshes a stale seed
+(queueing behind a running refresh) and then reseeds. `hooks check` says whether they are in.
+WHY NO CARGO GC INSTEAD: cargo has none for a target dir. `cargo clean gc` is nightly-only and,
+like the stable `[cache] auto-clean-frequency` (default daily), covers only the global download
+cache under CARGO_HOME (cargo reference: config `cache.auto-clean-frequency`, unstable `gc`).
+
+A STALE OR MISSING SEED REFRESHES ITSELF: `new` and `after-merge` rebuild it from <base> before
+cloning (`ensure_fresh`), so a moved Cargo.lock or toolchain never needs a person to notice.
 
 WHY CARGO_BUILD_JOBS: cargo defaults to one job per core, so every lane demands the whole machine
 and N lanes thrash it. Each lane takes a slice instead; `cargo_target_guard.py` refuses a compiling
@@ -617,8 +630,12 @@ def _clear_dead_refreshes(repo, root):
         _say(f"ok removed {name}, left by a refresh that died")
 
 
-def refresh(repo, sets, root=None, steps=None, base="main", log=None):
-    """Rebuild each set's seed from `base` and swap it in. Returns {set: {step: seconds}}."""
+def refresh(repo, sets, root=None, steps=None, base="main", log=None, wait=False):
+    """Rebuild each set's seed from `base` and swap it in. Returns {set: {step: seconds}}.
+
+    `wait` queues behind a running refresh instead of refusing, then rebuilds only the sets still
+    not fresh: two lanes merging one moved lock build the seed once.
+    """
     root = reap._root(root)
     os.makedirs(seeds_dir(root), exist_ok=True)
     times = {}
@@ -626,7 +643,14 @@ def refresh(repo, sets, root=None, steps=None, base="main", log=None):
         try:
             fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise LaneError("another seed refresh is running; refusing a second") from None
+            if not wait:
+                raise LaneError("another seed refresh is running; refusing a second") from None
+            _say("waiting for the seed refresh already running ...")
+            fcntl.flock(guard, fcntl.LOCK_EX)
+        if wait:
+            sets = [s for s in sets if seed_status(root, s, repo, base)[0] != "fresh"]
+            if not sets:
+                return times
         _clear_dead_refreshes(repo, root)
         pid = os.getpid()
         src = os.path.join(seeds_dir(root), f"src-{pid}")
@@ -784,15 +808,14 @@ def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main", o
                             "refusing to clone over it")
     if os.path.lexists(lane):
         raise LaneError(f"{lane} already exists; a job name is never reused while its lane lives")
+    install_hooks(repo)
     verdicts = {s: seed_status(root, s, repo, base) for s in sets}
     for s, (state, why) in verdicts.items():
-        if state == "missing":
-            raise LaneError(f"{s} seed missing ({why}): run `lanes.py seed refresh --set {s}`")
-        if state == "stale" and not allow_stale:
-            raise LaneError(f"{s} seed STALE ({why}): run `lanes.py seed refresh --set {s}`, or "
-                            "pass --allow-stale-seed to build from it anyway")
-        if state == "stale":
+        if state == "stale" and allow_stale:
             _say(f"WARN {s} seed STALE ({why}); cloned anyway: this lane rebuilds what changed")
+    ensure_fresh(repo, [s for s, (state, _) in verdicts.items()
+                        if state == "missing" or (state == "stale" and not allow_stale)],
+                 root, base)
     # Clones first, git second: a clone that cannot take the lock leaves no worktree behind, and
     # the dirs it made are removed here because nothing else has seen them yet.
     # Inside the lock the sweep lists lanes under: a build dir with no worktree yet is exactly what
@@ -925,6 +948,124 @@ def reseed(repo, job, sets=None, root=None, base="main"):
     return plan
 
 
+def ensure_fresh(repo, sets, root=None, base="main"):
+    """Refresh each of `sets` whose seed is missing or stale against `base`, queueing behind a
+    running refresh. What `new` and `after-merge` call, so a moved lock or toolchain rebuilds the
+    seed at the first lane that needs it and nobody has to remember to."""
+    root = reap._root(root)
+    todo = [s for s in sets if seed_status(root, s, repo, base)[0] != "fresh"]
+    if not todo:
+        return {}
+    _say(f"seed(s) {', '.join(todo)} not fresh against {base}: refreshing now, every step cold")
+    return refresh(repo, todo, root, base=base, wait=True)
+
+
+# ------------------------------------------------------------------ after a merge
+
+# The hooks live in the repository's ONE hooks dir (`git rev-parse --git-path hooks`), which every
+# worktree runs, so one install covers every lane; `new` installs them each time, so a lane is
+# never minted without them. A block, never a whole file: other tools (graphify) own the rest.
+HOOK_MARK = "hylla-lanes-after-merge"
+HOOK_RUN = ('top=$(git rev-parse --show-toplevel) && python3 -B "$top/.claude/tools/lanes.py" '
+            'after-merge --checkout "$top" || echo "lanes after-merge FAILED: this checkout\'s '
+            'build dirs were NOT reseeded" >&2')
+# post-merge runs after every merge that needs no commit of its own. A merge that stopped on a
+# conflict ends in `git commit`, which runs post-commit and no post-merge: HEAD^2 tells it apart.
+HOOKS = {
+    "post-merge": HOOK_RUN,
+    "post-commit": f"if git rev-parse -q --verify HEAD^2 >/dev/null; then\n  {HOOK_RUN}\nfi",
+}
+
+
+def hooks_dir(repo):
+    d = _git(repo, "rev-parse", "--git-path", "hooks").strip()
+    return os.path.realpath(d if os.path.isabs(d) else os.path.join(repo, d))
+
+
+def hook_block(name):
+    return (f"# {HOOK_MARK}-start\n# Installed by .claude/tools/lanes.py (DL-591): a lane's build "
+            f"dirs follow every merge.\n{HOOKS[name]}\n# {HOOK_MARK}-end\n")
+
+
+def hooks_problems(repo):
+    """Each hook that is missing our block, stale, or not executable. Empty when installed."""
+    out = []
+    for name in HOOKS:
+        path = os.path.join(hooks_dir(repo), name)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+        except FileNotFoundError:
+            out.append(f"{path} missing")
+            continue
+        if hook_block(name) not in text:
+            out.append(f"{path} lacks the current {HOOK_MARK} block")
+        elif not os.access(path, os.X_OK):
+            out.append(f"{path} is not executable")
+    return out
+
+
+def install_hooks(repo):
+    """Put the after-merge block at the top of each hook, replacing an older copy. Returns the
+    hooks changed. Refuses a hook with no `#!` line: where its body starts is unknowable."""
+    changed = []
+    for name in HOOKS:
+        path = os.path.join(hooks_dir(repo), name)
+        block = hook_block(name)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+        except FileNotFoundError:
+            text = "#!/bin/sh\n"
+        start, end = f"# {HOOK_MARK}-start\n", f"# {HOOK_MARK}-end\n"
+        if start in text and end in text:
+            head, rest = text.split(start, 1)
+            text = head + rest.split(end, 1)[1]
+        if not text.startswith("#!"):
+            raise LaneError(f"{path} has no #! line; refusing to edit a hook whose shape is "
+                            "unknown. Add the block by hand:\n" + block)
+        shebang, _, body = text.partition("\n")
+        new_text = f"{shebang}\n{block}{body}"
+        if new_text != text or not os.access(path, os.X_OK):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(new_text)
+            os.chmod(path, 0o755)
+            changed.append(path)
+    return changed
+
+
+def lane_job(repo, checkout):
+    """The job whose lane `checkout` is, or None for any other checkout (main, a seed source)."""
+    real = os.path.realpath(checkout)
+    name = os.path.basename(real)
+    if os.path.dirname(real) != os.path.realpath(worktrees.lanes_root(repo)) \
+            or not name.startswith(worktrees.PREFIX):
+        return None
+    return name[len(worktrees.PREFIX):]
+
+
+def after_merge(repo, checkout, root=None, base="main"):
+    """What the hooks run after a merge into `checkout`. Returns {set: (outcome, why)}.
+
+    A lane whose lock, toolchain, `[profile]` tables or profile env moved gets its seed refreshed
+    when stale, then `reseed`, which refuses loudly while cargo builds in the dir or the lane's
+    app runs. Any other checkout has no build dir of its own here, so nothing happens.
+    """
+    job = lane_job(repo, checkout)
+    if job is None:
+        return {}
+    root = reap._root(root)
+    sets = [s for s in sorted(SETS) if os.path.isdir(lane_target(root, job, s))]
+    moved = [s for s in sets
+             if any((read_stamp(lane_target(root, job, s)) or {}).get(k) != v
+                    for k, v in checkout_state(checkout, s).items())]
+    if not moved:
+        return {s: ("current", "matches the lane's checkout") for s in sets}
+    ensure_fresh(repo, moved, root, base)
+    return reseed(repo, job, moved, root, base)
+
+
 def foreign_target(root, job, repo):
     """Another repository's lane build dir: `<root>/<name>-gate-lane-<job>`."""
     try:
@@ -1036,7 +1177,8 @@ def env_lines(job, root=None, repo=None, foreign=False):
         lines.append(f"# {s}: CARGO_TARGET_DIR={lane_target(root, job, s)} {shared}")
     lines.append(f"# test data: HYLLA_DATA_DIR={os.path.join(lanetest.testdir(job, root), lanetest.DATA)}")
     lines.append("# " + lanegraph.query_line(_lane_path(repo or reap.REPO, job)))
-    lines.append(f"# after merging main into this lane: python3 -B .claude/tools/lanes.py reseed {job}")
+    lines.append("# merging main into this lane reseeds its build dirs by itself (the after-merge "
+                 "hooks); `lanes.py hooks check` says whether they are installed")
     # The §2.1 recipe names its dirs `<GATE_NAME>`, `-tauri`, `-mobile`: these are this lane's.
     lines.append(f"# gate: GATE_NAME={reap.LANE_PREFIX}{job} GATE_BASE=main, then the recipe in "
                  "docs/constitution/gate.md §2.1; `cargo xtask gate-plan --base main` lists what "
@@ -1119,6 +1261,175 @@ def build_app(repo, job, root=None, wdio=False):
     if not os.path.isdir(bundle):
         raise LaneError(f"tauri build reported success but left no bundle at {bundle}")
     return bundle, conf, data, secs
+
+
+# ------------------------------------------------------------------ the shared desktop build
+
+# One dev build of <base>'s desktop app, shared by every front-end-only lane (DL-591 item 3). A dev
+# build (no `tauri/custom-protocol`) embeds no front end: it loads `lane.dev_url`, so each lane
+# points it at its own server and compiles no Rust. Each variant keeps its own binary name, since
+# cargo uplifts both to `debug/hylla-app`; `wdio` changes behaviour (a WebDriver server, a private
+# pasteboard), so it is never the plain variant.
+SHARED_APP = "hylla-shared-app"
+SHARED_STAMP = ".hylla-shared.json"
+SHARED_IDENTITY = {"identifier": "app.hylla.test.shared", "productName": "Hylla Test shared"}
+SHARED_VARIANTS = {False: ("hylla-app-plain", []), True: ("hylla-app-wdio", ["--features", "wdio"])}
+DEV_URL_VAR = "HYLLA_LANE__DEV_URL"
+# Whatever a path outside these changes may reach the binary, so it is Rust until shown otherwise.
+FRONT_END = "app/"
+NOT_FRONT_END = "app/src-tauri/"
+SERVER_WAIT_S = 60.0
+
+
+def shared_app_dir(root):
+    return os.path.join(root, SHARED_APP)
+
+
+def _is_front_end(path):
+    name = os.path.basename(path)
+    if path.endswith(".rs") or name in ("Cargo.toml", "Cargo.lock", "build.rs"):
+        return False
+    return (path.startswith(FRONT_END) and not path.startswith(NOT_FRONT_END)) \
+        or path.startswith("docs/") or path.endswith(".md")
+
+
+def front_end_only(lane, base="main"):
+    """(True, why) when the lane's tree differs from `base`'s TIP only in front-end paths, so
+    `base`'s build is byte for byte this lane's backend; else (False, the first other path).
+    Against the tip, not the merge-base: Rust main gained since the fork is Rust the lane lacks."""
+    changed = set(_git(lane, "diff", "--name-only", base).splitlines())
+    changed |= set(_git(lane, "ls-files", "--others", "--exclude-standard").splitlines())
+    changed.discard("")
+    other = sorted(p for p in changed if not _is_front_end(p))
+    if other:
+        return False, f"{other[0]} differs from {base} and may reach the binary"
+    return True, f"{len(changed)} path(s) differ from {base}, all front end"
+
+
+@contextlib.contextmanager
+def _shared_lock(root, exclusive):
+    with open(shared_app_dir(root) + ".lock", "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def shared_app(repo, wdio, root=None, base="main"):
+    """`base`'s shared dev build for the variant, built only when `base` moved. Returns (target dir,
+    binary name in its `debug/`). A first build, or one whose tauri seed moved, starts from a clone
+    of the seed, so it compiles only local packages and keeps no old generation."""
+    root = reap._root(root)
+    target = shared_app_dir(root)
+    name, features = SHARED_VARIANTS[wdio]
+    commit = _git(repo, "rev-parse", "--verify", f"{base}^{{commit}}").strip()
+    with _shared_lock(root, exclusive=True):
+        stamp = read_stamp_file(os.path.join(target, SHARED_STAMP))
+        if stamp.get(name) == commit and os.path.isfile(os.path.join(target, "debug", name)):
+            return target, name
+        ensure_fresh(repo, ["tauri"], root, base)
+        seed = read_stamp(seed_path(root, "tauri"))
+        reclone = not os.path.isdir(target) or stamp.get("seed") != seed.get("built_at")
+        if reclone and os.path.isdir(target):
+            status, detail = reap.cargo_clean(target, repo)
+            if status != "cleaned" or os.path.lexists(target):
+                raise LaneError(f"cargo clean {target}: {status}: {detail}; refusing to reclone")
+        src = os.path.join(seeds_dir(root), f"src-{os.getpid()}")
+        _git(repo, "worktree", "add", "--detach", src, commit)
+        try:
+            if reclone:
+                with _seed_lock(root, exclusive=False):
+                    clone(seed_path(root, "tauri"), target)
+                clean_baked(src, target, "tauri")
+                stamp = {"seed": seed.get("built_at")}
+            argv, _ = _argv("tauri", ["cargo", "build", "--locked", *features])
+            secs = _run(argv, src, cargo_env(target, {"TAURI_CONFIG": json.dumps(SHARED_IDENTITY)}))
+            built, out = os.path.join(target, "debug", "hylla-app"), os.path.join(target, "debug", name)
+            if os.path.lexists(out):
+                os.remove(out)
+            subprocess.run(["cp", "-c", "-p", built, out], check=True)
+            _say(f"ok shared app {name}: {base} {commit[:12]} built in {secs:.0f}s -> {target}")
+        finally:
+            _git(repo, "worktree", "remove", "--force", src)
+        stamp[name] = commit
+        with open(os.path.join(target, SHARED_STAMP), "w", encoding="utf-8") as fh:
+            json.dump(stamp, fh, indent=1)
+    return target, name
+
+
+def read_stamp_file(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        raise LaneError(f"{path} unreadable ({e})") from None
+
+
+def _wait_port(port, pid, wait_s=SERVER_WAIT_S):
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        if not lanetest._alive(pid):
+            raise LaneError(f"the lane's front-end server (pid {pid}) exited before serving")
+        # `localhost`, as the dev URL names it: vite may bind ::1 alone.
+        try:
+            socket.create_connection(("localhost", port), timeout=1).close()
+            return
+        except OSError:
+            time.sleep(0.2)
+    raise LaneError(f"the lane's front-end server did not serve on {port} within {wait_s:g}s")
+
+
+def server_argv(app_dir, port):
+    """`vite preview` of the lane's own production build, run by node itself. Never through
+    `node_modules/.bin/vite`: that shim is a shell that execs node, so the recorded process changes
+    name under `release`, which then refuses to stop it as a reused pid. Measured: it leaked."""
+    node = shutil.which("node")
+    if not node:
+        raise LaneError("no `node` on PATH to serve the lane's front end; refusing")
+    return [node, os.path.join(app_dir, "node_modules", "vite", "bin", "vite.js"), "preview",
+            "--port", str(port), "--strictPort"]
+
+
+def shared_bundle(repo, job, root=None, wdio=False, base="main"):
+    """The job's app on `base`'s shared build: its own bundle (identity, name) made by
+    `tauri bundle` from the shared binary, no compile, moved into its test dir; and its own front
+    end, built and served on the override's port. Returns (.app, conf, data, env for the app)."""
+    root = reap._root(root)
+    lane = _lane_path(repo, job)
+    target, name = shared_app(repo, wdio, root, base)
+    override, conf, data, port = write_override(job, root)
+    conf["mainBinaryName"] = name
+    with open(override, "w", encoding="utf-8") as fh:
+        json.dump(conf, fh, indent=1)
+    app_dir = os.path.join(lane, TOOL_DIR["tauri"])
+    _run(["pnpm", "build"], app_dir, cargo_env(os.devnull))
+    features = SHARED_VARIANTS[wdio][1]
+    dest = os.path.join(os.path.dirname(override), conf["productName"] + ".app")
+    with _shared_lock(root, exclusive=False):
+        _run(["pnpm", "tauri", "bundle", "--debug", "--bundles", "app", "--config", override,
+              *features], app_dir, cargo_env(target))
+        built = os.path.join(target, "debug", "bundle", "macos", conf["productName"] + ".app")
+        if os.path.lexists(dest):
+            shutil.rmtree(dest)
+        os.rename(built, dest)
+    pid = lanetest.spawn(job, server_argv(app_dir, port), "frontend", root, cwd=app_dir)
+    _wait_port(port, pid)
+    return dest, conf, data, {DEV_URL_VAR: conf["build"]["devUrl"]}
+
+
+def app_backend(repo, job, choice="auto", base="main"):
+    """(shared?, why) for `app`: a front-end-only lane never builds Rust (DL-591 item 3)."""
+    fe, why = front_end_only(_lane_path(repo, job), base)
+    if choice == "lane":
+        return False, f"--backend lane; {why}"
+    if choice == "main" and not fe:
+        _say(f"WARN --backend main over a lane whose Rust differs: {why}. The app runs {base}'s "
+             "backend, NOT this lane's")
+        return True, f"--backend main; {why}"
+    return fe, why
 
 
 VAR_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -1985,6 +2296,11 @@ def main(argv):
     rs.add_argument("job")
     rs.add_argument("--set", action="append", choices=sorted(SETS), dest="sets")
     rs.add_argument("--base", default="main", help="what the seed must be fresh against")
+    am = sub.add_parser("after-merge", help="what the git hooks run: reseed a lane whose build "
+                                            "state moved, refreshing a stale seed first")
+    am.add_argument("--checkout", required=True)
+    hk = sub.add_parser("hooks", help="install (or check) the after-merge git hooks")
+    hk.add_argument("action", choices=("install", "check"))
     a = sub.add_parser("app")
     a.add_argument("job")
     a.add_argument("--no-launch", action="store_true")
@@ -1995,6 +2311,10 @@ def main(argv):
                         "(an API key); refused when NAME is unset")
     a.add_argument("--wdio", action="store_true",
                    help="build with the in-app WebDriver and serve it on a free port")
+    a.add_argument("--backend", choices=("auto", "main", "lane"), default="auto",
+                   help="auto: main's shared build when the lane changed only front end, else "
+                        "the lane's own; main forces the shared build, loudly, even over Rust "
+                        "changes it then lacks")
     s = sub.add_parser("sim")
     s.add_argument("job")
     s.add_argument("--app", required=True)
@@ -2102,6 +2422,23 @@ def main(argv):
         for set_name, (outcome, why) in reseed(repo, args.job, args.sets, base=args.base).items():
             print(f"{outcome} {set_name}: {why}")
         return 0
+    if args.cmd == "after-merge":
+        # git exports these to hooks; inherited, they would point every `git -C` below at the
+        # hook's own checkout.
+        for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR"):
+            os.environ.pop(k, None)
+        got = after_merge(repo, args.checkout)
+        for set_name, (outcome, why) in got.items():
+            print(f"after-merge: {outcome} {set_name}: {why}")
+        return 0
+    if args.cmd == "hooks" and args.action == "check":
+        problems = hooks_problems(repo)
+        print("\n".join(problems) or "after-merge hooks installed")
+        return 1 if problems else 0
+    if args.cmd == "hooks":
+        changed = install_hooks(repo)
+        print("\n".join(f"installed {p}" for p in changed) or "after-merge hooks already current")
+        return 0
     if args.cmd == "graph":
         lane = _lane_path(repo, args.job)
         if not os.path.isdir(lane):
@@ -2117,8 +2454,16 @@ def main(argv):
         # Checked before the build: a missing key is known now, not after minutes of cargo.
         env = focus._kv(args.env)
         inherit = env_from(args.env_from, given=env)
-        bundle, conf, data, secs = build_app(repo, args.job, wdio=args.wdio)
-        print(f"built {bundle} in {secs:.0f}s ({conf['identifier']})")
+        shared, why = app_backend(repo, args.job, args.backend)
+        print(f"backend: {'main' if shared else 'lane'} ({why})")
+        if shared:
+            bundle, conf, data, dev = shared_bundle(repo, args.job, wdio=args.wdio)
+            env.update(dev)
+            print(f"bundled {bundle} from the shared build, no Rust compiled "
+                  f"({conf['identifier']}); front end served at {dev[DEV_URL_VAR]}")
+        else:
+            bundle, conf, data, secs = build_app(repo, args.job, wdio=args.wdio)
+            print(f"built {bundle} in {secs:.0f}s ({conf['identifier']})")
         if not args.no_launch:
             if args.wdio:
                 env.setdefault("TAURI_WEBDRIVER_PORT", str(_free_port()))

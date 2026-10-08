@@ -12,7 +12,8 @@ cargo xtask ci      # the local aggregate gate. Its steps and their order are `c
                     #   The last step is the size REPORT, which never fails (DL-401).
                     #   Coverage floor (70%) is NOT hard — degrades to a REPORTED SKIP when
                     #   cargo-llvm-cov is absent (`coverage()` in xtask/src/main.rs). Nightly
-                    #   .github/workflows/coverage.yml IS blocking where it runs.
+                    #   .github/workflows/coverage.yml IS blocking where it runs. This is the
+                    #   before-a-release run: the §2.1 push recipe never runs coverage (DL-591).
 # EVERY cargo build lands under the declared scratch root. `.claude/hooks/cargo_target_guard.py`
 # REFUSES a Bash call that INVOKES cargo or a `cargo-<sub>` binary unless a target-dir override
 # (CARGO_TARGET_DIR, `--target-dir`, `--config build.target-dir`) or the cargo config cargo reads
@@ -68,8 +69,11 @@ and runs only what it selects.
   run for any change that is not prose. xtask's own suite (`gate-tests`) runs for any change that
   is neither prose nor front end, since it reads every package's source.
 - **Narrowing:** `clippy`, `discovery`, `tests` and `doctests` take `-p` for the reached packages.
-  The app's vitest takes `vitest related` when only app code and tests changed. `coverage` stays
-  whole-workspace, because its floor is.
+  The app's vitest takes `vitest related` when only app code and tests changed.
+- **Coverage never runs on a push (DL-591 item 2):** it reruns every Rust test instrumented, so the
+  push gate would run them twice. The plan always names it SKIP, "nightly on GitHub and before a
+  release". It runs in `.github/workflows/coverage.yml` nightly, and in `cargo xtask ci`, the
+  before-a-release run. `the_push_gate_runs_the_rust_tests_once` holds the map to this.
 - **The cost of `-p`:** cargo unifies features over the selected packages only, so a dependency
   can resolve to other features than under `--workspace` and build a second time beside the full
   run's copy. Measured with `cargo tree`: a `hylla-model` + `hylla-storage` closure resolves
@@ -84,7 +88,9 @@ and runs only what it selects.
 
 **A lane runs this same recipe** on its own build dirs: `GATE_NAME=hylla-gate-lane-<job>
 GATE_BASE=main`. `lanes.py env <job>` prints that line. `cargo xtask gate-plan --base main` alone
-prints what the lane owes without running it.
+prints what the lane owes without running it. Its dirs start from the shared warm seed, and a
+merge into the lane swaps a moved dir for the current seed by itself (DL-591; the after-merge
+hooks `lanes.py new` installs, `lanes.py hooks check`).
 
 **PUSH, until MVP (DL-436 item 2).** After `GATE_RESULT: PASS`, push with `git push --no-verify` and
 pin CI to that exact SHA. The container run in the pre-push hook is retired (DL-440 item 3). Hosted
@@ -179,6 +185,7 @@ runs gate-tests && step gate-tests env CARGO_TARGET_DIR="$GATE_TARGET" cargo nex
 # compile as EXTERNAL crates, which is exactly why they are the right instrument
 # for a seam lock and exactly why they are invisible here without this step.
 runs doctests && step doctests env CARGO_TARGET_DIR="$GATE_TARGET" cargo test --doc "${GATE_DOC_SCOPE[@]}"
+# The plan always skips coverage (DL-591): `cargo xtask ci` and the nightly workflow run it.
 runs coverage && step coverage env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask coverage
 runs size && step size env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask size
 # The partitions above skip crates/hylla-foundation (nextest default-filter): it is red BY DESIGN

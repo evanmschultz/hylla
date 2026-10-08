@@ -106,9 +106,8 @@ impl Tier {
             Tier::OwnedPins => "no Cargo.toml or Cargo.lock changed",
             Tier::Lint => "only prose changed",
             Tier::LocalOnly => "only prose changed, or tool-suites runs this suite with the rest",
-            Tier::Clippy | Tier::Discovery | Tier::Coverage => {
-                "no changed path reaches a workspace package"
-            }
+            Tier::Clippy | Tier::Discovery => "no changed path reaches a workspace package",
+            Tier::Coverage => COVERAGE_OFF_PUSH,
             Tier::Tests => {
                 "no changed path reaches a workspace package with tests outside the foundation \
                  tier"
@@ -646,6 +645,11 @@ impl Plan {
     }
 }
 
+/// Why the push gate never runs coverage: it reruns every Rust test instrumented, so a push would
+/// run them twice (DL-591 item 2). `cargo xtask ci` and `.github/workflows/coverage.yml` keep it.
+pub const COVERAGE_OFF_PUSH: &str = "nightly on GitHub and before a release (`cargo xtask ci`); \
+     the push gate runs the Rust tests once (DL-591)";
+
 const FOUNDATION: &str = "hylla-foundation";
 const CLI: &str = "hylla-cli";
 const FE_API: &str = "hylla-fe-api";
@@ -847,6 +851,10 @@ fn plan_with(pkgs: &Packages, changed: &[String], reads: &Reads) -> Plan {
 
     let mut decisions: Vec<(Tier, Result<String, String>)> = Vec::new();
     for t in Tier::ALL {
+        if t == Tier::Coverage {
+            decisions.push((t, Err(COVERAGE_OFF_PUSH.to_owned())));
+            continue;
+        }
         // Both would repeat a suite a sibling tier already runs over everything.
         if everything.is_some() && matches!(t, Tier::LocalOnly | Tier::GateTests) {
             let sibling = if t == Tier::LocalOnly {
@@ -867,9 +875,6 @@ fn plan_with(pkgs: &Packages, changed: &[String], reads: &Reads) -> Plan {
         } else {
             match t {
                 Tier::Clippy | Tier::Discovery => ws_why.clone(),
-                Tier::Coverage => ws_why
-                    .as_ref()
-                    .map(|w| format!("{w}; the floor is over the whole workspace")),
                 Tier::Tests => (!tested.is_empty()).then(|| format!("reaches {}", list(&tested))),
                 Tier::Doctests => (!libs.is_empty()).then(|| format!("reaches {}", list(&libs))),
                 Tier::Size => has(CLI).then(|| format!("reaches {CLI}")),
@@ -1253,9 +1258,10 @@ mod tests {
         ] {
             let p = of(&pkgs, &[f, "docs/notes.md"]);
             assert!(p.everything.is_some(), "{f}");
-            // Every tier but two whose suites a sibling already runs over everything.
+            // Every tier but two whose suites a sibling already runs over everything, and
+            // coverage, which never runs on a push.
             let runs = run_set(&p);
-            assert_eq!(runs.len(), Tier::ALL.len() - 2, "{f}: {runs:?}");
+            assert_eq!(runs.len(), Tier::ALL.len() - 3, "{f}: {runs:?}");
             assert!(!runs.contains("local-only") && runs.contains("tool-suites"));
             assert!(!runs.contains("gate-tests") && runs.contains("tests"));
             assert_eq!(p.app, Vitest::Full);
@@ -1266,6 +1272,39 @@ mod tests {
             );
             assert!(sh.contains(&"GATE_PARTITIONS=6".to_owned()), "{sh:?}");
         }
+    }
+
+    /// DL-591 item 2: whatever changed, the push gate never selects coverage, which reruns every
+    /// Rust test instrumented, and it names where coverage runs instead.
+    #[test]
+    fn the_push_gate_runs_the_rust_tests_once() {
+        let pkgs = real();
+        for files in [
+            &["crates/mapeq/src/lib.rs"][..],
+            &["Cargo.lock"],
+            &["some/new/dir/file.txt"],
+            &["xtask/src/main.rs"],
+        ] {
+            let p = of(&pkgs, files);
+            let cov = p
+                .decisions
+                .iter()
+                .find(|(t, _)| *t == Tier::Coverage)
+                .expect("the plan decides coverage");
+            assert_eq!(
+                cov.1,
+                Err(COVERAGE_OFF_PUSH.to_owned()),
+                "{files:?} selected coverage on a push"
+            );
+            assert!(run_set(&p).contains("tests"), "{files:?}: no test tier ran");
+        }
+        assert!(COVERAGE_OFF_PUSH.contains("nightly on GitHub and before a release"));
+        // `cargo xtask ci`, the before-a-release run, still owns coverage.
+        let main = std::fs::read_to_string(root().join("xtask/src/main.rs")).unwrap();
+        assert!(
+            main.contains("(\"test + coverage\", |_| coverage())"),
+            "cargo xtask ci no longer runs coverage"
+        );
     }
 
     #[test]
