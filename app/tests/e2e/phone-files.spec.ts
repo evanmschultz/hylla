@@ -1032,18 +1032,19 @@ async function expectWholeInsidePane(
 }
 
 /**
- * A PICTURE A CARD LINKS (DL-456): the developer's own tall phone screenshot,
- * which on his phone could not be zoomed (a pinch zoomed the page instead)
- * and whose long-press "Save to Photos" crashed the app. The finger's own
- * pinch, pan and double tap are seen on the simulator; here the pointer
- * events a pinch sends are sent by the page.
+ * A PICTURE A CARD LINKS (DL-456): a tall phone screenshot could not be
+ * zoomed on the phone (a pinch zoomed the page instead) and its long-press
+ * "Save to Photos" crashed the app. The picture here is one of the same size,
+ * drawn at test time (`mount/phoneFiles.tsx`). The finger's own pinch, pan and
+ * double tap are seen on the simulator; here the pointer events a pinch sends
+ * are sent by the page.
  */
 test.describe("a linked picture", () => {
   test.describe.configure({ timeout: 90_000 });
 
+  const PICTURE = "tall-picture.png";
   const stage = (page: Page) => page.getByTestId("image-stage").first();
-  const img = (page: Page) =>
-    page.getByRole("img", { name: "tall-phone-shot.png" }).first();
+  const img = (page: Page) => page.getByRole("img", { name: PICTURE }).first();
 
   /** Opens the picture and waits for it to be laid out at its fit size. */
   async function openPicture(page: Page): Promise<void> {
@@ -1207,7 +1208,7 @@ test.describe("a linked picture", () => {
     await openPicture(page);
     const open = page.getByRole("button", { name: "Full screen" });
     await open.click();
-    const dialog = page.getByRole("dialog", { name: "tall-phone-shot.png" });
+    const dialog = page.getByRole("dialog", { name: PICTURE });
     await expect(dialog).toBeVisible();
     const view = page.viewportSize();
     // Once its opening animation ends, edge to edge.
@@ -1215,7 +1216,7 @@ test.describe("a linked picture", () => {
       .poll(() => dialog.boundingBox())
       .toEqual({ x: 0, y: 0, width: view?.width, height: view?.height });
     await expect(dialog.getByRole("button", { name: /close/i })).toHaveCount(1);
-    const inside = dialog.getByRole("img", { name: "tall-phone-shot.png" });
+    const inside = dialog.getByRole("img", { name: PICTURE });
     await expect(inside).toBeVisible();
     await expect
       .poll(() => inside.evaluate((el) => (el as HTMLImageElement).style.width))

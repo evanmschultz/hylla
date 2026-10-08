@@ -221,15 +221,60 @@ function Editor() {
   );
 }
 
-/** Files a card links, by name, each read from the fixture of that name. */
+/** A tracked fixture file, read as a card's link reads it. */
+function fixture(name: string): () => Promise<ArrayBuffer> {
+  return () =>
+    fetch(`/tests/e2e/fixtures/${name}`).then((r) => {
+      if (!r.ok) throw new Error(`fixture: ${r.status}`);
+      return r.arrayBuffer();
+    });
+}
+
+/**
+ * A PNG the size of a phone's full-page screenshot (1170 x 3174), drawn on
+ * the page at test time: a screenshot is never committed. Numbered bands, so
+ * a picture of a zoom or a pan shows where it landed.
+ */
+async function tallPicture(): Promise<ArrayBuffer> {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1170;
+  canvas.height = 3174;
+  const g = canvas.getContext("2d");
+  if (!g) throw new Error("fixture: the page has no 2D canvas");
+  // 23 whole bands, so the picture's last edge is a band's edge.
+  const band = canvas.height / 23;
+  g.font = "56px sans-serif";
+  for (let row = 0; row < 23; row++) {
+    g.fillStyle = row % 2 === 0 ? "#f4f6fa" : "#d9e2f0";
+    g.fillRect(0, row * band, canvas.width, band);
+    g.fillStyle = "#1b2433";
+    g.fillText(`Row ${row + 1}`, 56, row * band + 89);
+    g.fillRect(canvas.width - 176, row * band + 41, 120, 56);
+  }
+  const blob = await new Promise<Blob | null>((done) =>
+    canvas.toBlob(done, "image/png"),
+  );
+  if (!blob) throw new Error("fixture: the canvas made no PNG");
+  return blob.arrayBuffer();
+}
+
+/** Files a card links, by name, and where each one's bytes come from. */
 const LINKED = {
-  pdf: { name: "twelve-pages.pdf", mediaType: "application/pdf" },
-  image: { name: "tall-phone-shot.png", mediaType: "image/png" },
+  pdf: {
+    name: "twelve-pages.pdf",
+    mediaType: "application/pdf",
+    read: fixture("twelve-pages.pdf"),
+  },
+  image: {
+    name: "tall-picture.png",
+    mediaType: "image/png",
+    read: tallPicture,
+  },
 } as const;
 
 /**
  * A file a card links, open in the app's own editor stack, as a tap on it
- * opens one on the phone: its bytes come by the link, here the fixture file.
+ * opens one on the phone: its bytes come by the link.
  */
 function Linked({ what }: { what: keyof typeof LINKED }) {
   const { name } = LINKED[what];
@@ -307,15 +352,8 @@ export function mountPhoneFiles(
 ): void {
   window.__phoneFiles = [];
   answerDesktopFiles();
-  for (const { name, mediaType } of Object.values(LINKED)) {
-    linkFile(`${ROOT}/${name}`, {
-      mediaType,
-      read: () =>
-        fetch(`/tests/e2e/fixtures/${name}`).then((r) => {
-          if (!r.ok) throw new Error(`fixture: ${r.status}`);
-          return r.arrayBuffer();
-        }),
-    });
+  for (const { name, mediaType, read } of Object.values(LINKED)) {
+    linkFile(`${ROOT}/${name}`, { mediaType, read });
   }
   const host = document.createElement("div");
   Object.assign(host.style, {
