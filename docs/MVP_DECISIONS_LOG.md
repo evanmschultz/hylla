@@ -18255,3 +18255,19 @@ encryption or its exemption changes.
 
 Broken if: a folding section opens only from its arrow; two fold components differ in what
 they treat as the button; the peek changes without the developer's pick.
+
+## DL-565 · EFFECT V4: START SMALL WITH 4.0.2 (dev-ruled 2026-10-07, card 9a4d8c68; carries out DL-552)
+
+1. Add `effect` =4.0.2 to `app/` only, with one exact `minimumReleaseAgeExclude: effect@4.0.2`
+   entry and its WHY; remove the entry once 4.0.2 is 72 hours old (2026-10-10). Approved as a
+   new dependency (DL-382) on the research team's justification.
+2. A seed lane converts the inside of Hylla's desktop connection code (`lib/hylla`, a new
+   `lib/ipc`); exports stay Promise-based. Effect is allowed only in those folders (a lint rule
+   fires outside them); the phone link folders join after TestFlight lands. Never in `.tsx` render
+   code, terax-origin code, the AI module, or terminal, editor and graph drawing.
+3. Guards: an `effect-v4` skill, a lint banning v3 names and Effect outside the allowlist, the
+   type-check, and a break test; tests use the current vitest plus Effect's test clock. Typed
+   errors from the Rust side come after TestFlight. Context7 is signed in again for docs.
+
+Broken if: Effect appears outside the allowlist; a bare `effect` exclude lets later versions
+skip the wait; the exclude outlives 2026-10-10.
