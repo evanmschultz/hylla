@@ -1,18 +1,20 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { DesktopIpc } from "../terminalBoundary.test-support";
 
-const chat = vi.hoisted(() => ({ attachSelection: vi.fn() }));
+// The desktop answers the path plugin's home lookup as the overlay loads.
+const ipc = new DesktopIpc().install();
+ipc.answer = (cmd) => {
+  if (cmd === "plugin:path|resolve_directory") return "/home/u";
+  throw new Error(`unexpected ${cmd}`);
+};
 
-vi.mock("@tauri-apps/api/path", () => ({ homeDir: async () => "/home/u" }));
-vi.mock("@/modules/ai/store/chatStore", () => ({
-  useChatStore: { getState: () => chat },
-}));
-
-import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
-import { BlockOverlay } from "./BlockOverlay";
-import type { PositionedBlock } from "./lib/blockDecorations";
+const { AI_CHAT_ON_THIS_BUILD } = await import("@/modules/ai/lib/availability");
+const { useChatStore } = await import("@/modules/ai/store/chatStore");
+const { BlockOverlay } = await import("./BlockOverlay");
+type PositionedBlock = import("./lib/blockDecorations").PositionedBlock;
 
 const finished: PositionedBlock = {
   id: "b1",
@@ -30,7 +32,6 @@ const finished: PositionedBlock = {
 
 afterEach(() => {
   cleanup();
-  chat.attachSelection.mockClear();
 });
 
 describe("a finished block's menu", () => {
@@ -55,6 +56,7 @@ describe("a finished block's menu", () => {
     expect(menu.textContent).toContain("Copy command and output");
     expect(menu.textContent).toContain("Find in block");
     expect(menu.textContent).not.toMatch(/\bAI\b/);
-    expect(chat.attachSelection).not.toHaveBeenCalled();
+    // Nothing reached the chat, whatever the menu did.
+    expect(useChatStore.getState().pendingSelections).toEqual([]);
   });
 });

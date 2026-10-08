@@ -19,8 +19,13 @@ export interface TestDesktop {
  * feed is empty, and the board search offers keyword alone and finds
  * nothing, unless the test answers them. A command the test did not answer
  * is refused, so a page that starts asking for something new fails loud.
+ * With `events`, Tauri's own event mock carries the app's events, such as a
+ * file dropped on the window.
  */
-export function desktop(answers: Record<string, Answer>): TestDesktop {
+export function desktop(
+  answers: Record<string, Answer>,
+  { events = false }: { events?: boolean } = {},
+): TestDesktop {
   const sent: { cmd: string; args: Record<string, unknown> }[] = [];
   let mark = 0;
   const all: Record<string, Answer> = {
@@ -30,13 +35,16 @@ export function desktop(answers: Record<string, Answer>): TestDesktop {
     ...answers,
   };
   mockWindows("main");
-  mockIPC((cmd, raw) => {
-    const args = (raw ?? {}) as Record<string, unknown>;
-    sent.push({ cmd, args });
-    const answer = all[cmd];
-    if (answer === undefined) throw `the test's desktop has no ${cmd}`;
-    return answer(args);
-  });
+  mockIPC(
+    (cmd, raw) => {
+      const args = (raw ?? {}) as Record<string, unknown>;
+      sent.push({ cmd, args });
+      const answer = all[cmd];
+      if (answer === undefined) throw `the test's desktop has no ${cmd}`;
+      return answer(args);
+    },
+    { shouldMockEvents: events },
+  );
   return {
     client: createHyllaClient({ transport: { kind: "tauri" } }),
     calls: (cmd) => sent.filter((s) => s.cmd === cmd).map((s) => s.args),

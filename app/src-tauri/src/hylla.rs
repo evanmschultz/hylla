@@ -982,18 +982,77 @@ pub(crate) async fn seed_board_question(work: &WorkGraph, key: &str) -> (String,
     (card.id.as_str().to_owned(), question.id.as_str().to_owned())
 }
 
-/// A real state whose corpus embeds through the shared in-process runtime, so
-/// an ingest of eligible content lands vectors rather than the DL-161 refusal.
-/// `root` holds the runner's stores and must outlive the state.
+/// The vector width the test corpus and its loopback model share.
+#[cfg(test)]
+const TEST_EMBEDDING_DIM: u32 = 8;
+
+/// Every component of the vector the loopback model answers.
+#[cfg(test)]
+const LOOPBACK_COMPONENT: f32 = 0.5;
+
+/// The vector the loopback model answers every input with, for probes that
+/// read persisted rows back.
+#[cfg(test)]
+fn loopback_vector() -> Vec<f32> {
+    vec![LOOPBACK_COMPONENT; TEST_EMBEDDING_DIM as usize]
+}
+
+/// Hylla's own embedding client, aimed at a loopback OpenAI-compatible model:
+/// the model is the boundary, so the client an ingest runs is the one the app
+/// holds.
+#[cfg(test)]
+fn loopback_embedding_runtime() -> hylla_fe_api::ContentEmbeddingRuntime {
+    const MODEL: &str = "hylla-app-test-embedding-model";
+    let width = std::num::NonZeroU32::new(TEST_EMBEDDING_DIM).expect("nonzero width");
+    let base = hylla_test_support::fixture_server::spawn_echo_embeddings_server(
+        TEST_EMBEDDING_DIM as usize,
+    );
+    let embedder = hylla_llm::OpenAiCompat::bounded(
+        format!("{base}/v1"),
+        MODEL,
+        None,
+        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(5),
+        hylla_llm::DeclaredWidth {
+            width,
+            request: false,
+        },
+    )
+    .expect("a loopback client builds");
+    hylla_fe_api::ContentEmbeddingRuntime::new(
+        embedder,
+        hylla_llm::GuardConfig {
+            max_input_tokens: 8_192,
+            margin: 0,
+            // Wide enough that a fixture's inputs ride one request: these
+            // fixtures assert wiring, never the partition.
+            batch: hylla_llm::BatchLimits {
+                max_batch_tokens: std::num::NonZeroUsize::new(usize::MAX).expect("non-zero"),
+                max_batch_items: None,
+                max_batch_bytes: None,
+            },
+        },
+        hylla_llm::TokenCounter::resolve(hylla_llm::CL100K_BASE).expect("wired tokenizer"),
+        MODEL,
+        width,
+        hylla_llm::FallbackPolicy::Reject,
+    )
+    .expect("loopback runtime values are self-consistent")
+}
+
+/// A real state whose corpus embeds through Hylla's own client against a
+/// loopback model, so an ingest of eligible content lands vectors rather than
+/// the DL-161 refusal. `root` holds the runner's stores and must outlive the
+/// state.
 #[cfg(test)]
 pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<SqliteStorage>) {
-    use hylla_fe_api::testing;
-
     let storage = SqliteStorage::open_in_memory().await.expect("open");
     // Width BEFORE schema — `ensure_schema` renders the vector column, and the
     // runtime/storage width must match or an embed never reaches a row.
     storage
-        .configure_embedding_dim(testing::dimension())
+        .configure_embedding_dim(
+            std::num::NonZeroU32::new(TEST_EMBEDDING_DIM).expect("nonzero width"),
+        )
         .expect("configure embedding dimension");
     Storage::ensure_schema(&storage)
         .await
@@ -1003,7 +1062,7 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Sqlit
     let (harness_ts_donor, kept_edits) = seed_and_capture_donor(&settings).await.expect("donor");
     let api: Arc<dyn FeApi> = Arc::new(
         LiveFeApi::new(storage.clone())
-            .with_content_embedding(Ok(testing::content_embedding_runtime()))
+            .with_content_embedding(Ok(loopback_embedding_runtime()))
             .with_language_server_source(Arc::new(serverless_unit_declarations().await))
             .with_prompt_profile_gate(Arc::new(hylla_fe_api::SettingsPromptGate::new(
                 settings.clone(),
@@ -1072,9 +1131,6 @@ pub(crate) async fn test_state_declaring(
 #[cfg(test)]
 mod tests {
     use hylla_config::PathProvenance;
-    // The fe-api seam re-exports the shared runtime fixture; this shell never
-    // depends on `hylla-ingest` directly.
-    use hylla_fe_api::testing;
     use hylla_model::{ArtifactRef, Snapshot};
     use hylla_storage::ArtifactMeta;
     // Test-only: the width-proof asserts the EXACT adapter error under
@@ -1968,7 +2024,7 @@ mod tests {
         let hits = Storage::vector(storage.as_ref())
             .expect("configured width exposes vector capability")
             .top_k(
-                &testing::expected_vector(),
+                &loopback_vector(),
                 std::num::NonZeroU32::new(probe_k).expect("nonzero probe k"),
                 Some(&scope),
             )
@@ -2217,7 +2273,7 @@ mod tests {
                 card_id: card_id.to_owned(),
                 question_id: "hylla.work@main/question/q".to_owned(),
                 text: "yes".to_owned(),
-                to: vec!["orchestrator".to_owned()],
+                to: Some(vec!["orchestrator".to_owned()]),
                 attachments: Vec::new(),
             },
         )
@@ -2253,7 +2309,7 @@ mod tests {
                 card_id,
                 question_id,
                 text: "yes".to_owned(),
-                to: vec!["orchestrator".to_owned()],
+                to: Some(vec!["orchestrator".to_owned()]),
                 attachments: Vec::new(),
             },
         )
@@ -2273,7 +2329,7 @@ mod tests {
             card_id: card_id.clone(),
             question_id: question_id.to_owned(),
             text: text.to_owned(),
-            to: vec!["orchestrator".to_owned()],
+            to: Some(vec!["orchestrator".to_owned()]),
             attachments: Vec::new(),
         };
 
@@ -2314,6 +2370,62 @@ mod tests {
         .await
         .expect_err("unknown question");
         assert!(err.contains("no question"), "{err}");
+    }
+
+    /// A phone installed before `to` existed sends an answer naming no one;
+    /// the command takes it, addressed as the reply box would address it.
+    /// An explicit empty or unknown pick is still refused, writing nothing.
+    #[tokio::test]
+    async fn card_answer_command_takes_an_answer_that_names_no_one() {
+        let (state, _storage, dir) = state().await;
+        state
+            .settings()
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: vec!["orchestrator".to_owned(), "planner".to_owned()],
+            })
+            .await
+            .expect("recipients");
+        let work = test_runner_work(dir.path()).await;
+        let (card_id, question_id) = seed_board_question(&work, "old-phone").await;
+        let none_open = WorkspaceRegistry::default();
+        let decode = |v: serde_json::Value| -> CardAnswerRequest {
+            serde_json::from_value(v).expect("the request decodes")
+        };
+
+        for (to, refused) in [
+            (serde_json::json!([]), "Pick who gets this."),
+            (
+                serde_json::json!(["stranger"]),
+                "stranger cannot get this. Pick from the list.",
+            ),
+        ] {
+            let err = card_answer_impl(
+                state.card_answer(),
+                &none_open,
+                decode(serde_json::json!({
+                    "card_id": card_id, "question_id": question_id, "text": "no", "to": to,
+                })),
+            )
+            .await
+            .expect_err("an explicit pick is checked");
+            assert_eq!(err, refused);
+        }
+
+        let outcome = card_answer_impl(
+            state.card_answer(),
+            &none_open,
+            decode(serde_json::json!({
+                "card_id": card_id, "question_id": question_id, "text": "from an old phone",
+            })),
+        )
+        .await
+        .expect("an answer naming no one is taken");
+        let answer = work
+            .node(&hylla_fe_api::parse_node_id(&outcome.answer_id).expect("answer id"))
+            .await
+            .expect("the answer node exists");
+        assert_eq!(answer.body, "from an old phone");
+        assert_eq!(answer.to, ["orchestrator", "planner"]);
     }
 
     /// A settings.db from a newer build is refused naming the file and both

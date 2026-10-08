@@ -1301,7 +1301,7 @@ mod tests {
                 title: "With a secret".to_owned(),
                 body: String::new(),
                 column: "todo".to_owned(),
-                to: shipped_default(),
+                to: Some(shipped_default()),
                 attachments: vec![s.outside.clone()],
             },
         )
@@ -1328,7 +1328,7 @@ mod tests {
                 title: "With a shot".to_owned(),
                 body: "Details".to_owned(),
                 column: "todo".to_owned(),
-                to: shipped_default(),
+                to: Some(shipped_default()),
                 attachments: vec![s.inside.clone()],
             },
         )
@@ -1345,7 +1345,7 @@ mod tests {
                 card_id: made.card_id.clone(),
                 key: "c-in".to_owned(),
                 text: "and this".to_owned(),
-                to: shipped_default(),
+                to: Some(shipped_default()),
                 attachments: vec![s.inside.clone()],
             },
         )
@@ -1366,30 +1366,23 @@ mod tests {
     }
 
     /// What the desktop's comment box sends over IPC carries who it is for:
-    /// a request naming no recipients field is refused as it is decoded, an
-    /// empty or unknown pick is refused in the person's words writing
+    /// an empty or unknown pick is refused in the person's words writing
     /// nothing, and a pick from the list is kept on the comment.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_desktop_comment_carries_who_it_is_for() {
         let s = attach_scene().await;
         let card_id = s.card.id.as_str().to_owned();
-        let old_client = serde_json::json!({"card_id": card_id, "key": "c-old", "text": "hi"});
-        let err = serde_json::from_value::<CardCommentRequest>(old_client)
-            .expect_err("a request with no recipients");
-        assert!(err.to_string().contains("`to`"), "{err}");
-
-        let comment = |key: &str, to: Vec<String>| CardCommentRequest {
-            card_id: card_id.clone(),
-            key: key.to_owned(),
-            text: "who gets this?".to_owned(),
-            to,
-            attachments: Vec::new(),
+        let comment = |key: &str, to: serde_json::Value| -> CardCommentRequest {
+            serde_json::from_value(serde_json::json!({
+                "card_id": card_id, "key": key, "text": "who gets this?", "to": to,
+            }))
+            .expect("the request decodes")
         };
         for (to, words) in [
-            (Vec::new(), "Pick who gets this.".to_owned()),
+            (serde_json::json!([]), "Pick who gets this."),
             (
-                vec!["stranger".to_owned()],
-                "stranger cannot get this. Pick from the list.".to_owned(),
+                serde_json::json!(["stranger"]),
+                "stranger cannot get this. Pick from the list.",
             ),
         ] {
             let refused = card_comment_impl(&s.state, &s.registry, comment("c-bad", to))
@@ -1403,9 +1396,13 @@ mod tests {
             "a refused comment was written"
         );
 
-        let said = card_comment_impl(&s.state, &s.registry, comment("c-ok", shipped_default()))
-            .await
-            .expect("commented");
+        let said = card_comment_impl(
+            &s.state,
+            &s.registry,
+            comment("c-ok", serde_json::json!(shipped_default())),
+        )
+        .await
+        .expect("commented");
         let card = card_read(&s.state, &card_id).await;
         let kept = card
             .comments
@@ -1414,6 +1411,54 @@ mod tests {
             .expect("the comment");
         assert_eq!(kept.to, shipped_default());
         assert!(kept.sent_at.is_some(), "the time it was sent is kept");
+    }
+
+    /// A phone installed before `to` existed sends a card and a comment
+    /// naming no one. Both are written, addressed to the declared default
+    /// recipients as the composer addresses them untouched.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_card_and_a_comment_naming_no_one_go_to_the_defaults() {
+        let s = attach_scene().await;
+        s.state
+            .settings()
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: vec![
+                    "orchestrator".to_owned(),
+                    crate::hylla::DEVELOPER.to_owned(),
+                    "planner".to_owned(),
+                ],
+            })
+            .await
+            .expect("recipients");
+        let made = card_create_impl(
+            &s.state,
+            &s.registry,
+            serde_json::from_value(serde_json::json!({
+                "key": "k-old", "title": "From an old phone", "column": "todo",
+            }))
+            .expect("a create naming no one decodes"),
+        )
+        .await
+        .expect("an old phone's card is written");
+        let said = card_comment_impl(
+            &s.state,
+            &s.registry,
+            serde_json::from_value(serde_json::json!({
+                "card_id": made.card_id, "key": "c-old", "text": "and this",
+            }))
+            .expect("a comment naming no one decodes"),
+        )
+        .await
+        .expect("an old phone's comment is written");
+
+        let card = card_read(&s.state, &made.card_id).await;
+        assert_eq!(card.to, ["orchestrator", "planner"]);
+        let kept = card
+            .comments
+            .iter()
+            .find(|c| c.id == said.node_id)
+            .expect("the comment");
+        assert_eq!(kept.to, ["orchestrator", "planner"]);
     }
 
     /// A refusal that names a setting tells the phone reader to change it on
