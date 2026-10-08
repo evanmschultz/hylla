@@ -34,6 +34,7 @@ mod artifact_type;
 mod attachment_folders;
 mod attachment_limits;
 mod board_recipients;
+mod board_search;
 mod composite;
 mod db;
 mod enrich_claim;
@@ -86,6 +87,7 @@ pub use attachment_folders::{
 };
 pub use attachment_limits::{ATTACHMENT_LIMITS_KEY, AttachmentLimits, shipped_attachment_limits};
 pub use board_recipients::{BOARD_RECIPIENTS_KEY, BoardRecipients, shipped_board_recipients};
+pub use board_search::{BOARD_SEARCH_KEY, BoardSearchSettings, shipped_board_search};
 pub use composite::{COMPOSITE_SEED_SET, CompositeRow, CompositeSeedReport};
 pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,

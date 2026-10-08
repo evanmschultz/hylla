@@ -115,6 +115,9 @@ pub struct HyllaState {
     kept_edits: Vec<String>,
     /// The work graph at the resolved `work.db`; the kanban board reads it.
     work: WorkGraph,
+    /// The cascade this app opened its stores under; board search resolves
+    /// the board embedding model and the ranking weights from it.
+    cascade: Cascade,
     /// The desktop hosts the runner: a developer's answer on a card resumes the run waiting on
     /// it here.
     card_answer: CardAnswerRunner,
@@ -151,6 +154,11 @@ impl HyllaState {
     /// Borrows the work graph the kanban board is read from.
     pub(crate) fn work(&self) -> &WorkGraph {
         &self.work
+    }
+
+    /// Borrows the cascade this app's stores were opened under.
+    pub(crate) fn cascade(&self) -> &Cascade {
+        &self.cascade
     }
 
     /// Borrows the open `settings.db` handle. The trust authority surface
@@ -737,7 +745,7 @@ async fn build_state_from(
         settings.clone(),
         audit,
         dirs,
-        owned,
+        owned.clone(),
         Author::new(DEVELOPER)?,
         gate,
     )
@@ -749,6 +757,7 @@ async fn build_state_from(
         harness_ts_donor,
         kept_edits,
         work,
+        cascade: owned,
         card_answer,
         workflow_start,
         part_reads: crate::attachments::PartReads::default(),
@@ -857,6 +866,8 @@ async fn seed_and_capture_donor(
     settings.seed_default_board_recipients().await?;
     settings.seed_default_notices().await?;
     settings.seed_default_terminal_sessions().await?;
+    // Insert-if-absent: board embeddings ship off; a person's choice survives.
+    settings.seed_default_board_search().await?;
     let donor = settings
         .harness_list(Some(1))
         .await?
@@ -1079,7 +1090,7 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Sqlit
         settings.clone(),
         audit,
         dirs,
-        cascade,
+        cascade.clone(),
         Author::new(DEVELOPER).expect("author"),
         gate,
     )
@@ -1092,6 +1103,7 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Sqlit
             harness_ts_donor,
             kept_edits,
             work,
+            cascade,
             card_answer,
             workflow_start,
             part_reads: crate::attachments::PartReads::default(),
@@ -1099,6 +1111,21 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Sqlit
         },
         storage,
     )
+}
+
+/// [`test_state`] with `declared` (TOML) laid over its cascade, as models a
+/// user declared before launch are: the app resolves models from the cascade
+/// it opened with.
+#[cfg(test)]
+pub(crate) async fn test_state_declaring(
+    root: &std::path::Path,
+    declared: &str,
+) -> (HyllaState, Arc<SqliteStorage>) {
+    let (mut state, storage) = test_state(root).await;
+    state
+        .cascade
+        .push(Layer::defaults(declared).expect("valid toml"));
+    (state, storage)
 }
 
 #[cfg(test)]

@@ -1,0 +1,107 @@
+// @vitest-environment jsdom
+
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { afterEach, describe, expect, it } from "vitest";
+import { boardSearchRefusal, boardSearchWords } from "./boardSearchWords";
+import { createHyllaClient } from "./client";
+
+afterEach(() => clearMocks());
+
+/**
+ * What Hylla's own client rejects with when the desktop's board search
+ * command returns `refusal`, through Tauri's IPC mock at the true boundary.
+ */
+async function refused(refusal: unknown): Promise<unknown> {
+  mockWindows("main");
+  mockIPC(() => {
+    throw refusal;
+  });
+  const client = createHyllaClient({ transport: { kind: "tauri" } });
+  return client.boardSearch({ query: "heron", mode: "vector" }).then(
+    () => {
+      throw new Error("the search was not refused");
+    },
+    (e: unknown) => e,
+  );
+}
+
+describe("a refused board search in the person's words", () => {
+  it("says meaning is off, where to turn it on, and that words still work", async () => {
+    const err = await refused({
+      error:
+        "vector board search needs board embeddings, which are off. Turn them on in the `board.search` setting, or search by keyword.",
+      refusal: "embeddings_off",
+    });
+    expect(boardSearchRefusal(err)?.kind).toBe("embeddings_off");
+    expect(boardSearchWords(err)).toEqual({
+      said: "Search by meaning is off. Turn it on in Settings › General › Board, or search by words.",
+      detail: null,
+    });
+    // The typed words stay on the error for whoever reads it.
+    expect((err as Error).message).toContain("board.search");
+  });
+
+  it("names the box to fix for each setting field, never the field", async () => {
+    for (const [field, said] of [
+      ["embedding_model", "Choose a meaning model first."],
+      [
+        "similarity_threshold",
+        "Set Closeness needed to a number from -1 to 1.",
+      ],
+      [
+        "keyword_weight",
+        "The word and meaning weights must each be from 0 to 1, and not both 0.",
+      ],
+    ] as const) {
+      const err = await refused({
+        error: `board search setting refused: ${field} is wrong`,
+        refusal: "setting",
+        field,
+      });
+      expect(boardSearchWords(err)).toEqual({ said, detail: null });
+    }
+  });
+
+  it("keeps the desktop's words one step away for a model that can't be used", async () => {
+    const err = await refused({
+      error:
+        "the board embedding model can't be used: api key environment variable `OPENROUTER_API_KEY` is unset or blank",
+      refusal: "model",
+    });
+    expect(boardSearchWords(err)).toEqual({
+      said: "That meaning model can't be used. Check it under Settings › Models.",
+      detail:
+        "The board embedding model can't be used: api key environment variable `OPENROUTER_API_KEY` is unset or blank",
+    });
+  });
+
+  it("says Hylla started without its model settings, and to restart it", async () => {
+    const err = await refused({
+      error:
+        "board embeddings are on, but this host was started without its model declarations; restart it",
+      refusal: "models_not_wired",
+    });
+    expect(boardSearchRefusal(err)?.kind).toBe("models_not_wired");
+    expect(boardSearchWords(err)).toEqual({
+      said: "Hylla started without its model settings. Restart Hylla, then try again.",
+      detail: null,
+    });
+  });
+
+  it("says a failure of no known kind in the desktop's own words", async () => {
+    for (const refusal of [
+      { error: "limit must be greater than zero", refusal: "other" },
+      {
+        error: "limit must be greater than zero",
+        refusal: "a kind from later",
+      },
+      "limit must be greater than zero",
+    ]) {
+      const err = await refused(refusal);
+      expect(boardSearchWords(err)).toEqual({
+        said: "Limit must be greater than zero",
+        detail: null,
+      });
+    }
+  });
+});

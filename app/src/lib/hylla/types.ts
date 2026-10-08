@@ -1168,6 +1168,88 @@ export interface KanbanCardRead {
   free_card: KanbanFreeCard | null;
 }
 
+/** How a board search matches its words — mirror of `hylla_work::SearchMode`. */
+export type BoardSearchMode = "keyword" | "vector" | "mixed";
+
+/** A state a card is in — mirror of `hylla_work::CardState`. */
+export type BoardCardState = "active" | "archived" | "waiting";
+
+/**
+ * One board search — mirror of `hylla_work::BoardSearchRequest`. Every part
+ * is optional; together they keep only cards that pass all of them.
+ */
+export interface BoardSearchRequest {
+  query?: string;
+  /** `keyword` when absent. Vector and mixed need board embeddings on. */
+  mode?: BoardSearchMode;
+  /** A keyword match needs every word somewhere on the card or its thread. */
+  every_word?: boolean;
+  columns?: string[];
+  states?: BoardCardState[];
+  /** The most cards one page returns; absent returns every match. */
+  limit?: number;
+  /** The `next_cursor` of the page before. */
+  cursor?: string;
+}
+
+/** Why one card matched — mirror of `hylla_work::MatchReason`. */
+export interface BoardMatchReason {
+  via: "keyword" | "vector";
+  field:
+    | "title"
+    | "body"
+    | "step_key"
+    | "comment"
+    | "question"
+    | "answer"
+    | "outcome"
+    | "attachment";
+  /** The node holding the text: the card, or a node of its thread. */
+  node: string;
+  score: number;
+  terms: string[];
+}
+
+/** One card a board search returned — mirror of `hylla_work::CardHit`. */
+export interface BoardSearchHit {
+  /** Work-graph node id, as `KanbanFreeCard.id` and `KanbanCard.id`. */
+  id: string;
+  key: string;
+  score: number | null;
+  reasons: BoardMatchReason[];
+}
+
+/** One page of a board search — mirror of `hylla_work::BoardSearchAnswer`. */
+export interface BoardSearchAnswer {
+  at_seq: number;
+  cards: BoardSearchHit[];
+  /** Every card that matched, across all pages. */
+  matched: number;
+  /** True when more matches follow this page. */
+  truncated: boolean;
+  next_cursor: string | null;
+  /** The modes this host offers now; `keyword` alone while board embeddings are off. */
+  modes: BoardSearchMode[];
+}
+
+/**
+ * How the board is searched — mirror of `hylla_settings::BoardSearchSettings`,
+ * the `board.search` settings row. The desktop holds the one validation
+ * domain; a field it refuses is named in its message, with nothing written.
+ */
+export interface BoardSearchSettings {
+  /** Whether card text is embedded, so search by meaning is offered. */
+  embeddings: boolean;
+  /** The `models.<id>` row that embeds the board; needed while on. */
+  embedding_model?: string;
+  /** The least cosine similarity, -1 to 1, a card needs; needed while on. */
+  similarity_threshold?: number;
+  /** How much the word ranking counts in a mixed search, 0 to 1. */
+  keyword_weight: number;
+  /** How much the meaning ranking counts in a mixed search, 0 to 1. */
+  vector_weight: number;
+}
+
 /** One card tied to no run — mirror of `hylla_fe_api::KanbanFreeCard`. */
 export interface KanbanFreeCard {
   /** Work-graph node id. */

@@ -20,6 +20,7 @@ import {
 } from "@testing-library/react";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { answering } from "./boardSearch.test-support";
 import { pickCardAction } from "./cardActions.test-support";
 import { desktop, type TestDesktop } from "./desktop.test-support";
 import KanbanPage from "./KanbanPage";
@@ -961,8 +962,17 @@ describe("KanbanPage finding cards", () => {
     };
   }
 
+  /** What the desktop's board search finds for each query these tests type. */
+  const FOUND = {
+    RELEASE: ["hylla.work@main/card/a", "hylla.work@main/card/b"],
+    phone: ["hylla.work@main/card/c"],
+  };
+
   function client(b: KanbanBoard) {
-    return readOnly(() => b).client;
+    return desktop({
+      hylla_kanban_board: () => b,
+      hylla_board_search: answering(FOUND),
+    }).client;
   }
 
   const order = () =>
@@ -981,9 +991,13 @@ describe("KanbanPage finding cards", () => {
     expect(shown.textContent).toBe("3 of 3 cards");
     expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
 
+    // The cards whose own text holds the words show at once (DL-560); the
+    // count says the deeper search is still coming, then settles.
     fireEvent.change(search, { target: { value: "RELEASE" } });
     expect(order()).toEqual(["a", "b"]);
-    expect(shown.textContent).toBe("2 of 3 cards");
+    expect(shown.textContent).toBe("2 of 3 cards. Searching more…");
+    await waitFor(() => expect(shown.textContent).toBe("2 of 3 cards"));
+    expect(order()).toEqual(["a", "b"]);
 
     // The filters open on request, from a button that says whether they are open.
     const toggle = screen.getByRole("button", { name: "Filters" });
@@ -1003,8 +1017,10 @@ describe("KanbanPage finding cards", () => {
     ).toContain("1");
 
     fireEvent.change(search, { target: { value: "phone" } });
+    await waitFor(() =>
+      expect(shown.textContent).toBe("No cards match. 0 of 3 cards"),
+    );
     expect(order()).toEqual([]);
-    expect(shown.textContent).toBe("No cards match. 0 of 3 cards");
 
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     expect((search as HTMLInputElement).value).toBe("");
@@ -1023,7 +1039,7 @@ describe("KanbanPage finding cards", () => {
       name: "Search cards",
     });
     fireEvent.change(search, { target: { value: "phone" } });
-    expect(order()).toEqual(["c"]);
+    await waitFor(() => expect(order()).toEqual(["c"]));
     fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
     expect(order()).toEqual(["a", "c", "b"]);
     fireEvent.change(search, { target: { value: "phone" } });

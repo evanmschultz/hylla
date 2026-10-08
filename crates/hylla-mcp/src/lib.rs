@@ -66,6 +66,10 @@ pub mod tools {
     /// `hylla_audit_query_{workflow,agent,run}` — read-only projections over
     /// the `audit.db` promoted tool-call stream.
     pub mod audit;
+    /// `hylla_board_search` — one orch-only search over the board — plus the
+    /// orch-only `hylla_settings_board_search_get` /
+    /// `hylla_settings_board_search_set` that turn board embeddings on or off.
+    pub mod board_search;
     /// `hylla_card_{get,comment,ask,outcome}` for a card-pinned agent and the
     /// orch-only `hylla_board_get`, over the work graph in `work.db`.
     pub mod card;
@@ -424,6 +428,10 @@ pub struct HyllaServer {
     /// Declared size limits on orchestrator board writes. `None` = those
     /// writes refuse by name rather than run unbounded.
     work_limits: Option<hylla_work::WorkLimits>,
+    /// The resolved declarations a board embedding model is read from when the
+    /// board search setting turns embeddings on. `None` = vector and mixed
+    /// board search refuse by name.
+    board_cascade: Option<std::sync::Arc<hylla_config::Cascade>>,
     /// Where a question to the developer is pushed. `None` = questions refuse
     /// by name, so an unwired push is never mistaken for a disabled one.
     notify: Option<hylla_config::NotifyConfig>,
@@ -694,6 +702,7 @@ impl HyllaServer {
             pairing_units: None,
             work: None,
             work_limits: None,
+            board_cascade: None,
             notify: None,
             apns: notify::apns::ApnsSender::apple(),
             question_link: None,
@@ -891,6 +900,19 @@ impl HyllaServer {
 
     pub(crate) fn work_limits(&self) -> Option<&hylla_work::WorkLimits> {
         self.work_limits.as_ref()
+    }
+
+    /// Wires the declarations a board embedding model resolves from: the
+    /// same cascade the serve opened its stores under, settings.db model rows
+    /// included.
+    #[must_use]
+    pub fn with_board_cascade(mut self, cascade: hylla_config::Cascade) -> Self {
+        self.board_cascade = Some(std::sync::Arc::new(cascade));
+        self
+    }
+
+    pub(crate) fn board_cascade(&self) -> Option<&hylla_config::Cascade> {
+        self.board_cascade.as_deref()
     }
 
     /// Wires the declared sink questions to the developer are pushed to.
@@ -1096,6 +1118,7 @@ impl HyllaServer {
             + Self::admin_routes_tool_router()
             + Self::admin_phone_link_tool_router()
             + Self::card_tool_router()
+            + Self::board_search_tool_router()
             + Self::workflow_run_tool_router()
     }
 
@@ -1374,8 +1397,10 @@ impl rmcp::ServerHandler for HyllaServer {
         _request: Option<rmcp::model::PaginatedRequestParams>,
         _context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
+        let mut tools = self.visible_router_tools();
+        self.advertise_board_search_modes(&mut tools).await;
         Ok(rmcp::model::ListToolsResult {
-            tools: self.visible_router_tools(),
+            tools,
             next_cursor: None,
             meta: None,
         })
@@ -3885,6 +3910,10 @@ mod tests {
             ),
             ("tools/analytics.rs", include_str!("tools/analytics.rs")),
             ("tools/audit.rs", include_str!("tools/audit.rs")),
+            (
+                "tools/board_search.rs",
+                include_str!("tools/board_search.rs"),
+            ),
             ("tools/card.rs", include_str!("tools/card.rs")),
             (
                 "tools/concept_flow.rs",

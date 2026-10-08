@@ -195,6 +195,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_kanban_board(),
         settings_cmds::hylla_kanban_board_mark(),
         settings_cmds::hylla_kanban_card("cardId"),
+        settings_cmds::hylla_board_search("request"),
         settings_cmds::hylla_card_delete("request"),
         settings_cmds::hylla_card_move("request"),
         settings_cmds::hylla_card_archive("request"),
@@ -1155,6 +1156,34 @@ mod tests {
             "a card not on the board reads empty: {r:?}"
         );
         pairs.push(("hylla_kanban_card", r, d));
+        // The phone's board search is the desktop's: one command, one answer,
+        // and the same refusal naming the setting while embeddings are off.
+        let words = json!({"query": "name", "states": ["active"]});
+        let r = p
+            .call("hylla_board_search", json!({"request": words}))
+            .await;
+        let d = seen_typed(settings_cmds::hylla_board_search(st(), from(&words)).await);
+        assert!(
+            matches!(&r, Ok(v) if v["modes"] == json!(["keyword"])),
+            "{r:?}"
+        );
+        pairs.push(("hylla_board_search", r, d));
+        let meaning = json!({"query": "name", "mode": "vector"});
+        let r = p
+            .call("hylla_board_search", json!({"request": meaning}))
+            .await;
+        let d = seen_typed(settings_cmds::hylla_board_search(st(), from(&meaning)).await);
+        // The refusal crosses the link as its JSON text, kind and words both.
+        let refused: Value = serde_json::from_str(r.as_ref().expect_err("refused"))
+            .expect("the refusal is its JSON text");
+        assert_eq!(refused["refusal"], "embeddings_off", "{refused}");
+        assert!(
+            refused["error"]
+                .as_str()
+                .is_some_and(|m| m.contains("board.search")),
+            "vector is refused naming the setting: {refused}"
+        );
+        pairs.push(("hylla_board_search(vector)", r, d));
         let gone = json!({
             "card_id": "hylla.work@main/card/no-such-card",
             "card_version": "",

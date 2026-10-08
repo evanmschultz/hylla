@@ -166,6 +166,16 @@ export class WebDriver {
     );
   }
 
+  /** Empties an editable element, as WebDriver's Element Clear does. */
+  async clear(element: string): Promise<void> {
+    await call(
+      this.base,
+      "POST",
+      `/session/${this.id}/element/${element}/clear`,
+      {},
+    );
+  }
+
   /** The window's size, as W3C Get Window Rect gives it. */
   async size(): Promise<{ width: number; height: number }> {
     return (await call(
@@ -181,6 +191,29 @@ export class WebDriver {
       width,
       height,
     });
+  }
+
+  /** The window this session drives now, as W3C Get Window Handle names it. */
+  async windowHandle(): Promise<string> {
+    return (await call(
+      this.base,
+      "GET",
+      `/session/${this.id}/window`,
+    )) as string;
+  }
+
+  /** Every window the app has open, as W3C Get Window Handles names them. */
+  async windowHandles(): Promise<string[]> {
+    return (await call(
+      this.base,
+      "GET",
+      `/session/${this.id}/window/handles`,
+    )) as string[];
+  }
+
+  /** Drives the window `handle` from now on, as W3C Switch To Window does. */
+  async switchTo(handle: string): Promise<void> {
+    await call(this.base, "POST", `/session/${this.id}/window`, { handle });
   }
 
   /** The window as it is drawn, PNG bytes. */
