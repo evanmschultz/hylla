@@ -18616,3 +18616,18 @@ without a confirming note; a tenet-breaking request starts a lane without a ques
 
 Probes come first: the pen shows in the iPhone viewer for PNG, JPEG, HEIC and PDF inside the app;
 an agent sees ink on a marked PDF; Mac in-app markup; big files; an entropy run (DL-576).
+
+## DL-586 · WHERE INGEST SPEED IS MEASURED: HYLLA FOR STRUCTURE (UNDER A SECOND WARM), FIXTURES FOR EMBEDDINGS AND ENRICHMENT (dev-ruled 2026-10-07, card 860b267f; amends DL-548 item 2)
+
+1. **Structural ingest is measured on Hylla's own main at a pinned commit**, and with warm
+   language servers it must take **under one second**.
+2. **Embedding and full-enrichment speed are measured on the fixtures only**, together with the
+   proof that nodes are stored, that the closing ends (version, git hash, snapshot) close, that a new
+   copy is made properly, and that full summaries are right.
+3. **The fixtures must include copyright-free books and papers** beside code, so book and paper
+   ingest is proven too.
+4. How summaries are built is optimised on those fixtures.
+
+Broken if: structural speed is quoted on anything but pinned Hylla main; a warm structural ingest
+of Hylla takes a second or more; enrichment speed is quoted off the fixtures; the fixtures hold no
+copyright-free book or paper.
