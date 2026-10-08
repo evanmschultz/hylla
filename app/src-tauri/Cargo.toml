@@ -13,7 +13,10 @@ edition = "2021"
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "hylla_app_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# rlib only: the desktop binary and the tests link it, and nothing else does. The template's
+# staticlib and cdylib serve a phone build of THIS crate, which mobile/src-tauri replaces; each
+# relinked the whole dependency graph on every build (a 0.7-1.7 GB `.a`).
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "=2.7.0", features = [] }
@@ -173,6 +176,13 @@ tauri-plugin-window-state = "=2.4.1"
 
 [profile.dev]
 incremental = true
+# The root workspace's debug policy: file:line backtraces for our code, and full DWARF, the bulk
+# of a target dir on macOS, nowhere. `test` inherits both, so a test build and the app build share
+# every dependency unit.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 codegen-units = 1

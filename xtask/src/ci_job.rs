@@ -475,25 +475,34 @@ fn bans_files(root: &Path) -> Result<()> {
     dep_hygiene::bans_files_check(root)
 }
 
+/// Lint's one whole-workspace build. The local gate runs `lint` without it
+/// ([`LINT_NO_CLIPPY`]) and lints only the packages the change reaches (DL-440); hosted CI runs
+/// it always.
+const WORKSPACE_CLIPPY: &[&str] = &[
+    "clippy",
+    "--all-targets",
+    "--all-features",
+    "--workspace",
+    "--",
+    "-D",
+    "warnings",
+];
+
+/// `ci-job lint-no-clippy`: every `lint` step but [`WORKSPACE_CLIPPY`].
+pub const LINT_NO_CLIPPY: &str = "lint-no-clippy";
+
+fn is_workspace_clippy(s: &Step) -> bool {
+    matches!(&s.action, Action::Cmd { program, args, .. }
+        if program.as_os_str() == "cargo" && args.iter().map(String::as_str).eq(WORKSPACE_CLIPPY.iter().copied()))
+}
+
 /// The lint steps that format, build or run suites, after the manifest-only guards.
 fn lint_build_steps(root: &Path) -> Vec<Step> {
     vec![
         // A Task, not a `cargo fmt` command: exit status alone cannot tell a clean tree from a
         // rustfmt that never ran, and both are exit 0 (fmt_gate).
         task("cargo fmt --all -- --check", fmt_gate::check),
-        cmd(
-            root,
-            "cargo",
-            &[
-                "clippy",
-                "--all-targets",
-                "--all-features",
-                "--workspace",
-                "--",
-                "-D",
-                "warnings",
-            ],
-        ),
+        cmd(root, "cargo", WORKSPACE_CLIPPY),
         // The `.claude/tools` suites are not here: they drive this Mac's lanes and devices, so
         // the local gate runs them (`cargo xtask tool-suites`, DL-533 item 5).
         // The hook that keeps cargo builds on the scratch volume; a refusal nothing runs is
@@ -761,6 +770,12 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
         Some("all") => run_jobs(root, &per_push_jobs(), &[]),
         Some("changed") => changed(root, &args[1..]),
+        Some(LINT_NO_CLIPPY) => run_jobs_keeping(
+            root,
+            &[job("lint").expect("lint is registered")],
+            &[],
+            &|s| !is_workspace_clippy(s),
+        ),
         Some("pre-push") => prepush::run(root),
         Some("act") => act_only(root, &args[1..]),
         Some("release-check") => release_check(root),
@@ -788,7 +803,7 @@ fn usage() -> String {
     let names: Vec<_> = JOBS.iter().map(|j| j.name).collect();
     format!(
         "usage: cargo xtask ci-job <{}|all|changed [--base <rev>] [--with-act]|act [<job>...]\
-         |pre-push|release-check|list|select --event <e> --base <sha>>",
+         |lint-no-clippy|pre-push|release-check|list|select --event <e> --base <sha>>",
         names.join("|")
     )
 }
@@ -822,6 +837,16 @@ fn run_jobs(
     root: &Path,
     jobs: &[&'static Job],
     not_selected: &[(&'static Job, String)],
+) -> Result<()> {
+    run_jobs_keeping(root, jobs, not_selected, &|_| true)
+}
+
+/// [`run_jobs`], running only the steps `keep` admits.
+fn run_jobs_keeping(
+    root: &Path,
+    jobs: &[&'static Job],
+    not_selected: &[(&'static Job, String)],
+    keep: &dyn Fn(&Step) -> bool,
 ) -> Result<()> {
     let mut plan: Vec<(&Job, Option<String>)> = jobs.iter().map(|j| (*j, host_skip(j))).collect();
     plan.sort_by_key(|(j, _)| JOBS.iter().position(|k| k.name == j.name));
@@ -865,7 +890,8 @@ fn run_jobs(
             continue;
         }
         println!("\n\x1b[1m■ ci-job {}\x1b[0m", j.name);
-        let verdict = match run_steps(root, &steps(j, root)) {
+        let kept: Vec<Step> = steps(j, root).into_iter().filter(|s| keep(s)).collect();
+        let verdict = match run_steps(root, &kept) {
             Ok(()) => Verdict::Pass,
             Err(e) => Verdict::Fail(format!("{e:#}")),
         };
@@ -1137,14 +1163,19 @@ fn vitest_projects_problems(found: &BTreeSet<String>) -> Vec<String> {
     out
 }
 
-fn vitest_projects_check(root: &Path) -> Result<()> {
+/// What is wrong with `VITEST_PROJECTS` against the tracked tree; empty when nothing is.
+pub(crate) fn vitest_projects_problems_in(root: &Path) -> Result<Vec<String>> {
     let tracked = git(root, &["ls-files"])?
         .context("`git ls-files` failed, so the vitest projects in the tree cannot be listed")?;
     let files: Vec<&str> = tracked.lines().collect();
     let found = vitest_projects_in(&files, &|f| {
         std::fs::read_to_string(root.join(f)).with_context(|| format!("reading {f}"))
     })?;
-    let problems = vitest_projects_problems(&found);
+    Ok(vitest_projects_problems(&found))
+}
+
+fn vitest_projects_check(root: &Path) -> Result<()> {
+    let problems = vitest_projects_problems_in(root)?;
     if problems.is_empty() {
         println!("vitest projects: {}", VITEST_PROJECTS.join(", "));
         return Ok(());
@@ -1424,7 +1455,7 @@ fn select_for_workflow(root: &Path, args: &[String]) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn root() -> PathBuf {
@@ -1442,15 +1473,39 @@ mod tests {
     }
 
     /// `run`'s selection modes; a job named after one would be unreachable.
-    const MODES: [&str; 7] = [
+    const MODES: [&str; 8] = [
         "all",
         "changed",
         "act",
+        LINT_NO_CLIPPY,
         "pre-push",
         "release-check",
         "select",
         "list",
     ];
+
+    /// The local gate's lint drops exactly lint's whole-workspace clippy, which it runs over the
+    /// reached packages instead; hosted CI's lint keeps it.
+    #[test]
+    fn lint_no_clippy_drops_only_the_workspace_clippy() {
+        let all = steps(job("lint").unwrap(), &root());
+        let dropped: Vec<&String> = all
+            .iter()
+            .filter(|s| is_workspace_clippy(s))
+            .map(|s| &s.label)
+            .collect();
+        assert_eq!(
+            dropped,
+            ["cargo clippy --all-targets --all-features --workspace -- -D warnings"],
+            "the hosted lint job must keep its one workspace clippy"
+        );
+        let kept = all.iter().filter(|s| !is_workspace_clippy(s)).count();
+        assert_eq!(kept + 1, all.len());
+        assert!(
+            all.iter().any(|s| s.label == "cargo fmt --all -- --check"),
+            "fmt stays in lint-no-clippy"
+        );
+    }
 
     #[test]
     fn job_names_are_unique_and_never_a_mode() {
@@ -1977,14 +2032,16 @@ mod tests {
 
     /// A read a Tauri-built crate performs outside its own directory, found in source.
     #[derive(Debug)]
-    struct OutOfTreeRead {
-        at: String,
-        target: String,
+    pub(crate) struct OutOfTreeRead {
+        pub(crate) at: String,
+        pub(crate) target: String,
+        /// Through `include_str!` and kin, so the bytes are part of the build.
+        pub(crate) compiled: bool,
     }
 
     /// String literal contents in `src`, in order. Skips char literals like `'"'`; enough for
     /// the literal paths the scan resolves, and the positive controls below prove it finds them.
-    fn string_literals(src: &str) -> Vec<(usize, String)> {
+    pub(crate) fn string_literals(src: &str) -> Vec<(usize, String)> {
         let b = src.as_bytes();
         let mut out = Vec::new();
         let mut i = 0;
@@ -2025,7 +2082,10 @@ mod tests {
     /// Reads that leave their crate: `include_str!`/`include_bytes!`/`include!` literals resolved
     /// against the file, `env!("CARGO_MANIFEST_DIR")` joined with the statement's literals, and
     /// any other `../` literal resolved against the crate (a test's cwd).
-    fn out_of_tree_reads(root: &Path, crate_dirs: &BTreeSet<String>) -> Vec<OutOfTreeRead> {
+    pub(crate) fn out_of_tree_reads(
+        root: &Path,
+        crate_dirs: &BTreeSet<String>,
+    ) -> Vec<OutOfTreeRead> {
         let mut out = Vec::new();
         for dir in crate_dirs {
             let crate_rel = Path::new(dir.trim_end_matches('/'));
@@ -2038,7 +2098,7 @@ mod tests {
                 let lits = string_literals(&src);
                 let line_of = |pos: usize| src[..pos].matches('\n').count() + 1;
                 let mut consumed = BTreeSet::new();
-                let mut candidates: Vec<(usize, PathBuf)> = Vec::new();
+                let mut candidates: Vec<(usize, PathBuf, bool)> = Vec::new();
                 for (k, (pos, lit)) in lits.iter().enumerate() {
                     let before = &src[..*pos];
                     let t = before.trim_end();
@@ -2047,7 +2107,7 @@ mod tests {
                         .any(|m| t.ends_with(m))
                     {
                         consumed.insert(k);
-                        candidates.push((*pos, file_dir.join(lit)));
+                        candidates.push((*pos, file_dir.join(lit), true));
                     } else if lit == "CARGO_MANIFEST_DIR" && t.ends_with("env!(") {
                         consumed.insert(k);
                         let stmt_end = src[*pos..].find(';').map_or(src.len(), |e| pos + e);
@@ -2059,15 +2119,15 @@ mod tests {
                             consumed.insert(m);
                             joined.push(seg.trim_start_matches('/'));
                         }
-                        candidates.push((*pos, joined));
+                        candidates.push((*pos, joined, false));
                     }
                 }
                 for (k, (pos, lit)) in lits.iter().enumerate() {
                     if !consumed.contains(&k) && lit.starts_with("../") {
-                        candidates.push((*pos, crate_rel.join(lit)));
+                        candidates.push((*pos, crate_rel.join(lit), false));
                     }
                 }
-                for (pos, path) in candidates {
+                for (pos, path, compiled) in candidates {
                     let Ok(norm) = normalize(&path) else {
                         continue;
                     };
@@ -2075,6 +2135,7 @@ mod tests {
                         out.push(OutOfTreeRead {
                             at: format!("{}:{}", file_rel.display(), line_of(pos)),
                             target: norm.to_string_lossy().replace('\\', "/"),
+                            compiled,
                         });
                     }
                 }

@@ -36,8 +36,11 @@ for _name in ("RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"):
     os.environ.pop(_name, None)
 os.environ["PATH"] = lanes.CARGO_BIN + os.pathsep + os.environ["PATH"]
 
+# The real declaration, kept before the cases swap in one cheap step.
+DECLARED_STEPS = lanes.STEPS
 STEPS = {"workspace": [("cli", ["cargo", "build", "--locked", "--offline"])]}
 lanes.STEPS = STEPS
+CHECKOUT = os.path.dirname(os.path.dirname(TOOLS))
 CFG_IF = "=1.0.4"
 PAST = 946684800  # 2000-01-01: older than any seed output
 
@@ -1270,6 +1273,291 @@ def app_env_from_reaches_the_app_outside_argv():
         os.environ.update(saved)
 
 
+def read(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def gate_recipe():
+    """The §2.1 recipe's bash block, continuation lines joined: the gate as it is run."""
+    text = read(os.path.join(CHECKOUT, "docs", "constitution", "gate.md"))
+    blocks = [b.split("```", 1)[0] for b in text.split("```bash")[1:]]
+    recipe = [b for b in blocks if "GATE_RESULT: PASS" in b]
+    if len(recipe) != 1:
+        raise AssertionError(f"gate.md holds {len(recipe)} recipe blocks, not one")
+    return recipe[0].replace("\\\n", " ")
+
+
+def build_key(argv):
+    """What decides a step's dependency units: tool, mode, --all-targets and the feature set."""
+    words = list(argv)
+    if words[:2] == ["pnpm", "tauri"]:
+        words = words[1:]
+    tool = " ".join(w for w in words[:3] if not w.startswith("-")) if words[0] == "tauri" \
+        else words[1]
+    feats = set()
+    for i, w in enumerate(words):
+        if w in ("--features", "-F", "-f") and i + 1 < len(words):
+            feats.update(f for f in words[i + 1].split(",") if f)
+    cut = words.index("--") if "--" in words else len(words)
+    return (tool, "--all-targets" in words[:cut], frozenset(feats))
+
+
+def gate_cargo_commands(manifest):
+    """Every cargo argv in the gate recipe that builds `manifest`."""
+    import shlex
+    out = []
+    for line in gate_recipe().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or manifest not in line:
+            continue
+        words = shlex.split(line, comments=True)
+        if "cargo" in words:
+            out.append(words[words.index("cargo"):])
+    return out
+
+
+def steps_cover_what_lanes_build():
+    """Every cargo build the gate runs on the Tauri app, every one ci-job tauri-suites runs on
+    either Tauri crate, `lanes.py app --wdio`, and mobile's simulator build has a seed step with
+    the same tool, mode and features: anything else builds its dependencies cold in every lane."""
+    import re
+    import shlex
+    for set_name, tool_dir in (("tauri", "app"), ("mobile", "mobile")):
+        if set_name not in DECLARED_STEPS:
+            fail(f"no seed steps for {set_name}")
+            continue
+        have = {build_key(lanes._argv(set_name, a, "o.json")[0]) for _, a in DECLARED_STEPS[set_name]}
+        rs = read(os.path.join(CHECKOUT, "xtask", "src", "ci_job.rs"))
+        arm = rs.split('"tauri-suites" => {', 1)[1].split("out.push(task(", 1)[0]
+        lint = re.findall(r'"([^"]+)"', arm.split("let lint", 1)[1].split("][..]", 1)[0])
+        for want in (["cargo", *lint], ["cargo", "nextest", "run", "--locked", "--no-run"]):
+            if build_key(want) not in have:
+                fail(f"{set_name}: ci-job tauri-suites builds {want}, which no seed step does")
+        for _, argv in DECLARED_STEPS[set_name]:
+            got, rel = lanes._argv(set_name, argv, "o.json")
+            if argv[0] != "cargo" and rel != tool_dir:
+                fail(f"{set_name}: a tauri CLI step runs from {rel!r}, not {tool_dir!r}")
+            if "--" in got and got.index("--manifest-path") > got.index("--"):
+                fail(f"{set_name}: --manifest-path lands past `--`, where the compiler gets it: "
+                     f"{got}")
+    gate = gate_cargo_commands("app/src-tauri/Cargo.toml")
+    if len(gate) < 3:
+        fail(f"control: the gate recipe yields {len(gate)} app/src-tauri cargo commands: {gate}")
+    have = {build_key(lanes._argv("tauri", a, "o.json")[0]) for _, a in DECLARED_STEPS["tauri"]}
+    for argv in gate:
+        if build_key(argv) not in have:
+            fail(f"the gate builds {shlex.join(argv)}, which no tauri seed step does")
+    steps = dict(DECLARED_STEPS["tauri"])
+    if steps.get("app-wdio") != steps.get("app", []) + ["--features", "wdio"]:
+        fail(f"app-wdio is not the app step plus --features wdio: {steps.get('app-wdio')}")
+    scripts = json.loads(read(os.path.join(CHECKOUT, "mobile", "package.json")))["scripts"]
+    sim = shlex.split(scripts["ios:build:sim:dev"].split("&&", 1)[1])
+    seeded = dict(DECLARED_STEPS["mobile"]).get("ios-sim", [])
+    if seeded[:1] != ["pnpm"] or seeded[1:-2] != sim or seeded[-2:] != ["--config", "{override}"]:
+        fail(f"mobile's ios-sim step is not ios:build:sim:dev ({sim}) plus the seed override: "
+             f"{seeded}")
+
+
+def app_wdio_builds_the_seeded_argv():
+    """`lanes.py app --wdio` runs the app-wdio step's own argv, bundling added, so the seed's
+    WebDriver build is Fresh in the lane."""
+    repo, root = make_case("wdio")
+    lanes.STEPS = DECLARED_STEPS
+    calls = []
+    saved = lanes._run, lanes.write_override
+    lanes._run = lambda argv, cwd, env=None, log=None: calls.append((argv, cwd)) or 0.0
+    lanes.write_override = lambda job, root=None: ("o.json", {"productName": "P"}, "/d", 1)
+    try:
+        for wdio, step in ((True, "app-wdio"), (False, "app")):
+            calls.clear()
+            attempt(lambda w=wdio: lanes.build_app(repo, "wdio", root=root, wdio=w))
+            want, _ = lanes._argv("tauri", lanes._step("tauri", step), "o.json")
+            want = [x for a in want for x in (["--bundles", "app"] if a == "--no-bundle" else [a])]
+            if not calls or calls[0][0] != want or not calls[0][1].endswith(os.sep + "app"):
+                fail(f"app (wdio={wdio}) ran {calls[:1]}, not the {step} step {want}")
+    finally:
+        lanes._run, lanes.write_override = saved
+        lanes.STEPS = STEPS
+
+
+def gate_env_is_the_lane_env():
+    """The gate exports exactly PROFILE_ENV, and the env line a lane agent copies carries it and
+    names `reseed`: one source, so a lane's test units are the gate's."""
+    exported = {}
+    for line in gate_recipe().splitlines():
+        line = line.strip()
+        if line.startswith("export CARGO_") and "=" in line:
+            k, v = line[len("export "):].split("=", 1)
+            if k not in ("CARGO_TARGET_DIR",):
+                exported[k] = v.split()[0] if v else v
+    if exported != lanes.PROFILE_ENV:
+        fail(f"the gate exports {exported}; lanes build under {lanes.PROFILE_ENV}")
+    repo, root = make_case("gateenv")
+    lines = lanes.env_lines("gateenv", root, repo=repo)
+    if not any("lanes.py reseed gateenv" in ln for ln in lines):
+        fail(f"the env lines do not say to reseed after merging main: {lines}")
+    # The gate line's GATE_NAME, under the recipe's own naming, is exactly this lane's three dirs:
+    # anything else runs the lane's gate on another lane's artifacts, or on cold ones.
+    import re
+    named = [m.group(1) for ln in lines for m in [re.search(r"GATE_NAME=(\S+)", ln)] if m]
+    recipe = gate_recipe()
+    if len(named) != 1 or "GATE_BASE=main" not in next(ln for ln in lines if "GATE_NAME=" in ln):
+        fail(f"the env lines carry no single gate line with GATE_BASE=main: {lines}")
+    else:
+        for set_name, var in (("workspace", "GATE_TARGET"), ("tauri", "GATE_TAURI"),
+                              ("mobile", "GATE_MOBILE")):
+            m = re.search(rf'{var}="\$GATE_ROOT/\$GATE_NAME([^"]*)"', recipe)
+            if not m:
+                fail(f"the recipe does not name {var} from GATE_NAME")
+                continue
+            got = os.path.join(root, named[0] + m.group(1))
+            if got != lanes.lane_target(root, "gateenv", set_name):
+                fail(f"{set_name}: the gate line builds in {got}, the lane owns "
+                     f"{lanes.lane_target(root, 'gateenv', set_name)}")
+
+
+def seed_stamp_records_profile_tables():
+    """A seed built under other `[profile]` tables than base's is stale though the lock agrees:
+    every unit's hash carries its profile. A stamp without the hash is stale too."""
+    repo, root = make_case("profiles")
+    lanes.refresh(repo, ["workspace"], root)
+    seed = lanes.seed_path(root, "workspace")
+    stamp = lanes.read_stamp(seed)
+    if stamp.get("profile_sha256") != lanes.profile_sha_in(repo, "workspace"):
+        fail(f"the stamp does not record the manifest's [profile] hash: {stamp}")
+    if lanes.seed_status(root, "workspace", repo)[0] != "fresh":
+        fail("control: a seed just refreshed is not fresh")
+    with open(f"{repo}/Cargo.toml", "a") as fh:
+        fh.write('\n[profile.dev]\ndebug = "line-tables-only"\n')
+    git("commit", "-q", "-am", "build(x): profile", cwd=repo)
+    state, why = lanes.seed_status(root, "workspace", repo)
+    if state != "stale" or "[profile]" not in why:
+        fail(f"a seed built under other [profile] tables reads {state}: {why}")
+    # Reordered keys are the same tables.
+    a = lanes.profile_sha('[profile.dev]\nopt-level = 0\ndebug = false\n', "a")
+    b = lanes.profile_sha('[profile.dev]\ndebug = false\nopt-level = 0\n', "b")
+    if a != b:
+        fail("the [profile] hash depends on key order")
+    lanes.refresh(repo, ["workspace"], root)
+    stamp = lanes.read_stamp(seed)
+    del stamp["profile_sha256"]
+    with open(os.path.join(seed, lanes.STAMP), "w") as fh:
+        json.dump(stamp, fh)
+    state, why = lanes.seed_status(root, "workspace", repo)
+    if state != "stale" or "[profile]" not in why:
+        fail(f"a stamp with no [profile] hash reads {state}: {why}")
+
+
+def merge_main_into(lane, message):
+    git("config", "user.email", "t@t", cwd=lane)
+    git("config", "user.name", "t", cwd=lane)
+    git("merge", "-q", "--no-ff", "main", "-m", message, cwd=lane)
+
+
+def sentinel(target):
+    """A file in the build dir that only a reseed's clean removes."""
+    path = os.path.join(target, "debug", "lanes-test-sentinel")
+    write(path, "lane's own\n")
+    return path
+
+
+def reseed_swaps_a_moved_lane_for_the_new_seed():
+    """After main's lock moves and the seed is refreshed, merging main into a lane and running
+    `reseed` swaps its build dir for the new seed: the new dependency is Fresh, the lane's own
+    packages compile, its code runs. Run again it does nothing. A stale seed, a held cargo lock
+    and a running lane app each refuse with the dir untouched."""
+    repo, root = make_case("reseed")
+    lanes.refresh(repo, ["workspace"], root)
+    lane, targets = new(repo, "reseed", ["workspace"], root, pnpm=False)
+    target = targets["workspace"]
+    mark = sentinel(target)
+    got = lanes.reseed(repo, "reseed", root=root)
+    if got.get("workspace", ("",))[0] != "current" or not os.path.isfile(mark):
+        fail(f"reseed of a lane that matches its seed did more than nothing: {got}")
+
+    write(f"{repo}/util/Cargo.toml", '[package]\nname = "util"\nversion = "0.0.0"\n'
+          'edition = "2021"\n[dependencies]\nitoa = "=1.0.18"\n')
+    write(f"{repo}/util/src/lib.rs", "pub fn v() -> u32 { itoa::Buffer::new().format(5u8).len() "
+          "as u32 + 2 }\n")
+    subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=repo, check=True,
+                   capture_output=True)
+    git("commit", "-q", "-am", "feat(x): itoa", cwd=repo)
+    merge_main_into(lane, "merge: main")
+    _, err = attempt(lambda: lanes.reseed(repo, "reseed", root=root))
+    if not isinstance(err, lanes.LaneError) or "seed refresh" not in str(err) \
+            or not os.path.isfile(mark):
+        fail(f"reseed against a stale seed did not refuse with the dir untouched ({err!r})")
+    lanes.refresh(repo, ["workspace"], root)
+
+    lock = os.path.join(target, "debug", ".cargo-lock")
+    write(lock, "")
+    fh = open(lock, "a")
+    fcntl.flock(fh, fcntl.LOCK_EX)
+    try:
+        _, err = attempt(lambda: lanes.reseed(repo, "reseed", root=root))
+    finally:
+        fcntl.flock(fh, fcntl.LOCK_UN)
+        fh.close()
+    if not isinstance(err, lanes.LaneError) or "build" not in str(err) or not os.path.isfile(mark):
+        fail(f"reseed while a cargo lock was held did not refuse untouched ({err!r})")
+
+    import lanetest
+    app = owner_process()
+    try:
+        lanetest.record("reseed", app.pid, "app", root)
+        _, err = attempt(lambda: lanes.reseed(repo, "reseed", root=root))
+        if not isinstance(err, lanes.LaneError) or "release" not in str(err) \
+                or not os.path.isfile(mark):
+            fail(f"reseed while the lane app ran did not refuse untouched ({err!r})")
+    finally:
+        app.kill()
+        app.wait()
+
+    got = lanes.reseed(repo, "reseed", root=root)
+    if got.get("workspace", ("",))[0] != "reseeded" or os.path.exists(mark):
+        fail(f"reseed after main's lock moved did not swap the dir: {got}")
+    if not lanes._same_seed(lanes.read_stamp(target),
+                            lanes.read_stamp(lanes.seed_path(root, "workspace"))):
+        fail("the reseeded dir does not carry the current seed's stamp")
+    p = subprocess.run(["cargo", "build", "-v", "--locked", "--offline"], cwd=lane,
+                       env=lanes.cargo_env(target), capture_output=True, text=True)
+    if p.returncode:
+        return fail(f"the reseeded lane does not build: {p.stderr[-800:]}")
+    if "Fresh itoa" not in p.stderr:
+        fail("the new dependency was not Fresh from the new seed")
+    for local in ("util", "app"):
+        if f"Compiling {local} " not in p.stderr:
+            fail(f"local package {local} was not compiled in the reseeded lane")
+    out = subprocess.run([os.path.join(target, "debug", "app")], capture_output=True,
+                         text=True).stdout.strip()
+    if out != "3":
+        fail(f"the reseeded lane ran {out!r}, not its merged code's 3")
+
+    mark = sentinel(target)
+    got = lanes.reseed(repo, "reseed", root=root)
+    if got.get("workspace", ("",))[0] != "current" or not os.path.isfile(mark):
+        fail(f"a second reseed was not a no-op: {got}")
+
+    # The lane's own lock change: the dir is already the current seed's clone, so it is kept.
+    write(f"{lane}/app/Cargo.toml", '[package]\nname = "app"\nversion = "0.0.0"\nedition = "2021"\n'
+          f'[dependencies]\ncfg-if = "{CFG_IF}"\nutil = {{ path = "../util" }}\n'
+          'ryu = "=1.0.20"\n')
+    subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=lane, check=True,
+                   capture_output=True)
+    got = lanes.reseed(repo, "reseed", root=root)
+    if got.get("workspace", ("",))[0] != "kept" or not os.path.isfile(mark):
+        fail(f"reseed of a lane whose own lock moved touched the current seed's clone: {got}")
+
+    saved, reap.REPO = reap.REPO, repo
+    try:
+        rc, out = cli(["reseed", "reseed"])
+    finally:
+        reap.REPO = saved
+    if rc != 0 or "kept workspace" not in out:
+        fail(f"`lanes.py reseed` did not report per set: {rc!r} {out}")
+
+
 def main():
     if sys.platform != "darwin":
         # Seeds are APFS clones (`cp -c`) and lanes launch macOS apps and simulators; hosted lint
@@ -1287,7 +1575,10 @@ def main():
                  seed_child_symlink_refused, locked_lane_is_recoverable, owner_is_never_guessed,
                  short_disk_refused_before_any_write, lane_env_matches_the_seed,
                  lane_dirs_carry_cargos_tag, lane_has_its_own_graph,
-                 baked_paths_are_rebuilt_in_every_clone, foreign_lane_builds_cold_on_its_own_base):
+                 baked_paths_are_rebuilt_in_every_clone, foreign_lane_builds_cold_on_its_own_base,
+                 steps_cover_what_lanes_build, app_wdio_builds_the_seeded_argv,
+                 gate_env_is_the_lane_env, seed_stamp_records_profile_tables,
+                 reseed_swaps_a_moved_lane_for_the_new_seed):
         try:
             case()
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip

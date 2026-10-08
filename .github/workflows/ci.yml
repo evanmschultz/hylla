@@ -326,7 +326,7 @@ jobs:
     # runtime step reaches it: a module no e2e spec imports is otherwise
     # type-checked by nothing. Deliberately STATIC: no Playwright, no devserver, no
     # corpus, no secret — those need three processes and a fixture and are a
-    # separate decision (§2.1 GATE_BLIND_SURFACES).
+    # separate decision (the §2.1 recipe's e2e tier).
     #
     # `ci-job frontend-static` invokes the binaries from app/node_modules/.bin
     # rather than through `pnpm <script>`: the script indirection has been
