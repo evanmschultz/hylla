@@ -621,7 +621,7 @@ mod tests {
     /// this process's environment, so the developer's own startup files never take part.
     #[cfg(target_os = "macos")]
     fn sandboxed_terminal_env(home: &Path) -> Option<HashMap<String, String>> {
-        use crate::terminal_env::{read_terminal_env, terminal_shell, PRINT_ENV};
+        use hylla_config::login_shell::{read_terminal_env, terminal_shell, PRINT_ENV};
         let mut cmd = terminal_shell("/bin/zsh", PRINT_ENV);
         cmd.env_clear()
             .env("HOME", home)

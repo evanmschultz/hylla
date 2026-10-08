@@ -502,30 +502,18 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-    use std::convert::Infallible;
-    use std::sync::Mutex;
-
     use hylla_blob_fs::FsBlobStore;
-    use hylla_model::{ArtifactRef, NodeId, Scope};
+    use hylla_model::{ArtifactRef, Scope};
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
 
     use super::*;
+    use crate::pipeline::StorageNodeLookup;
     use crate::router;
 
-    /// An observation-only, in-memory spy over [`NodeLookup`] — mirrors
-    /// `crate::builder::registry::tests::SeededReader`. Kept local (not
-    /// shared) since it is a handful of lines and each module in this crate
-    /// already keeps its own copy per its existing convention.
-    struct SeededReader(Mutex<HashMap<String, Node>>);
-
-    #[async_trait::async_trait]
-    impl NodeLookup for SeededReader {
-        type Error = Infallible;
-        async fn lookup(&self, _scope: &Scope, id: &NodeId) -> Result<Option<Node>, Infallible> {
-            Ok(self.0.lock().unwrap().get(id.as_str()).cloned())
-        }
+    /// A first ingest's base: a real store holding nothing.
+    async fn fresh_store() -> StorageNodeLookup {
+        StorageNodeLookup::holding(&Scope::Artifact(artifact()), Vec::new()).await
     }
 
     /// A `DocLoader` whose `Error` type participates in `RunFileError`'s
@@ -575,7 +563,7 @@ mod tests {
         std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n").unwrap();
         let path = camino::Utf8PathBuf::from("lib.rs");
 
-        let reader = SeededReader(Mutex::new(HashMap::new()));
+        let reader = fresh_store().await;
         let parser = FileParser::new();
         let (blobs, _blob_dir) = blob_store();
         let walked = WalkedFile {
@@ -615,7 +603,7 @@ mod tests {
         std::fs::write(dir.path().join("README.md"), "# Title\n\nBody.\n").unwrap();
         let path = camino::Utf8PathBuf::from("README.md");
 
-        let reader = SeededReader(Mutex::new(HashMap::new()));
+        let reader = fresh_store().await;
         let parser = FileParser::new();
         let (blobs, _blob_dir) = blob_store();
         let walked = WalkedFile {
@@ -660,7 +648,7 @@ mod tests {
         std::fs::write(dir.path().join("paper.pdf"), b"%PDF-1.4\n%%EOF").unwrap();
         let path = camino::Utf8PathBuf::from("paper.pdf");
 
-        let reader = SeededReader(Mutex::new(HashMap::new()));
+        let reader = fresh_store().await;
         let parser = FileParser::new();
         let (blobs, _blob_dir) = blob_store();
         let walked = WalkedFile {

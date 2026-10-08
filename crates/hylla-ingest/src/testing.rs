@@ -76,6 +76,46 @@ impl Embedder for FixedEmbedder {
     }
 }
 
+/// [`FixedEmbedder`] under another model id, for a declaration that names
+/// another model at the same width.
+struct RenamedEmbedder(String);
+
+#[async_trait::async_trait]
+impl Embedder for RenamedEmbedder {
+    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
+        FixedEmbedder.embed(inputs).await
+    }
+
+    fn model_id(&self) -> &str {
+        &self.0
+    }
+}
+
+/// [`content_embedding_runtime`] declaring `model` instead of [`MODEL`], at
+/// the same width.
+///
+/// # Panics
+/// On a defect in this file's own declared values.
+#[must_use]
+pub fn content_embedding_runtime_for_model(model: &str) -> ContentEmbeddingRuntime {
+    ContentEmbeddingRuntime::new(
+        BoundedEmbedder::from_double_for_tests(
+            Arc::new(RenamedEmbedder(model.to_owned())),
+            std::time::Duration::from_secs(5),
+        ),
+        GuardConfig {
+            max_input_tokens: 8_192,
+            margin: 0,
+            batch: one_request_limits(),
+        },
+        TokenCounter::resolve(CL100K_BASE).expect("wired tokenizer"),
+        model,
+        dimension(),
+        FallbackPolicy::Reject,
+    )
+    .expect("test runtime values are self-consistent")
+}
+
 /// Deterministic vector of `text`: distinct texts get distinct vectors, so a
 /// probe can prove WHICH text a persisted row embeds, not merely that one
 /// exists.

@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use bage::lsp::{Client, LspError, SymbolLocation};
+use bage::lsp::{Client, SymbolLocation};
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeId, RE_EXPORTS_VERB, Scope, Snapshot,
@@ -28,7 +28,7 @@ use thiserror::Error;
 
 use crate::embedding::EmbeddingUnits;
 use crate::lsp::documents::{Document, Documents};
-use crate::lsp::ready::{Probe, ReadyGates};
+use crate::lsp::ready::{PassFailure, Probe, ReadyGates};
 use crate::lsp::session::LspSessions;
 use crate::lsp::symbols::{self, ContainmentDepth, Symbol, SymbolError};
 use crate::parser::FileFacts;
@@ -315,7 +315,7 @@ fn definitions(
     language: &str,
     plan: &Plan,
     ready: &ReadyGates,
-) -> Result<Vec<Vec<Vec<SymbolLocation>>>, LspError> {
+) -> Result<Vec<Vec<Vec<SymbolLocation>>>, PassFailure> {
     let Some((site, name)) = plan
         .sites
         .first()
@@ -329,9 +329,7 @@ fn definitions(
         line: name.line,
         character: name.character,
     };
-    ready
-        .wait(language, client, root, Some(&fallback))
-        .map_err(|not_ready| *not_ready.source)?;
+    ready.wait(language, client, root, Some(&fallback))?;
     let mut per_site = Vec::with_capacity(plan.sites.len());
     let mut progress = symbols::QueryProgress::new("re-exports", language, plan.sites.len());
     for site in &plan.sites {

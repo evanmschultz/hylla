@@ -15,7 +15,9 @@
 
 use anyhow::Context;
 use camino::Utf8Path;
-use hylla_settings::{LspCandidate, LspDeclaration, LspReadyFailure, LspReadySignal, SettingsDb};
+use hylla_settings::{
+    LspCandidate, LspDeclaration, LspReadyFailure, LspReadySignal, LspWorkspace, SettingsDb,
+};
 use serde::Serialize;
 
 use crate::cmd::common;
@@ -29,6 +31,9 @@ pub struct LspArgs {
 }
 
 /// `hylla lsp` actions — thin projections of the L1 registry API.
+// One is parsed per process and moved once, so the size of `Add` costs
+// nothing a box would save.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, clap::Subcommand)]
 pub enum LspAction {
     /// Lists every registration (drained; `--limit` reports truncation).
@@ -83,6 +88,17 @@ pub enum LspAction {
         /// more. Readiness fails at once while the latest one matches.
         #[arg(long = "ready-failure")]
         ready_failures: Vec<String>,
+        /// Run the server with a home directory of its own, created empty for
+        /// each session and removed with it, so a per-user cache on this
+        /// machine cannot change what it answers. Omit to inherit Hylla's.
+        #[arg(long = "private-home")]
+        private_home: bool,
+        /// What the server's workspace copy needs and how it is told its
+        /// projects, as JSON `{"linked_dirs": ["node_modules"], "projects":
+        /// {"locate": [<argv>], "option": "/<pointer>"}}`; both members
+        /// optional. Omit to declare neither.
+        #[arg(long = "workspace")]
+        workspace: Option<String>,
     },
     /// Removes the registration for a language.
     Remove {
@@ -121,6 +137,11 @@ pub struct LspEntry {
     pub ready_signals: Vec<LspReadySignal>,
     /// Declared "failed" status notifications.
     pub ready_failures: Vec<LspReadyFailure>,
+    /// Whether the server runs with a home directory of its own.
+    pub private_home: bool,
+    /// What the server's workspace copy needs and how it is told its
+    /// projects; `null` when neither is declared.
+    pub workspace: Option<LspWorkspace>,
 }
 
 /// `hylla lsp`'s typed result, tagged by `action` so `--json` self-describes.
@@ -196,9 +217,18 @@ async fn dispatch(db: &SettingsDb, action: LspAction) -> anyhow::Result<LspRepor
             experimental_capabilities,
             ready_signals,
             ready_failures,
+            private_home,
+            workspace,
         } => {
             // Parsed before any write, so a typo in a blob refuses the whole
             // registration instead of persisting half of it.
+            let workspace: Option<LspWorkspace> = workspace
+                .map(|raw| serde_json::from_str(&raw))
+                .transpose()
+                .context(
+                    "--workspace: expected {\"linked_dirs\"?: [<name>], \"projects\"?: \
+                     {\"locate\": [<argv>], \"option\": \"/<pointer>\"}}",
+                )?;
             let initialization_options = initialization_options
                 .map(|raw| serde_json::from_str(&raw))
                 .transpose()
@@ -235,6 +265,8 @@ async fn dispatch(db: &SettingsDb, action: LspAction) -> anyhow::Result<LspRepor
                     experimental_capabilities,
                     ready_signals,
                     ready_failures,
+                    private_home,
+                    workspace,
                     ..LspCandidate::new(command, args)
                 }],
                 Some(root_markers),
@@ -287,6 +319,8 @@ fn to_entry(decl: &LspDeclaration) -> LspEntry {
         experimental_capabilities: primary.experimental_capabilities.clone(),
         ready_signals: primary.ready_signals.clone(),
         ready_failures: primary.ready_failures.clone(),
+        private_home: primary.private_home,
+        workspace: primary.workspace.clone(),
     }
 }
 
@@ -316,6 +350,8 @@ mod tests {
                 experimental_capabilities: None,
                 ready_signals: vec![],
                 ready_failures: vec![],
+                private_home: false,
+                workspace: None,
             },
         )
         .await
@@ -464,6 +500,8 @@ mod tests {
                 experimental_capabilities: None,
                 ready_signals: vec![],
                 ready_failures: vec![],
+                private_home: true,
+                workspace: None,
             },
         )
         .await
@@ -472,6 +510,7 @@ mod tests {
             LspReport::Registered(e) => {
                 assert_eq!(e.initialization_options, Some(declared.clone()));
                 assert!(!e.send_process_id);
+                assert!(e.private_home);
             }
             other => panic!("expected Registered, got {other:?}"),
         }
@@ -480,6 +519,34 @@ mod tests {
         let primary = &primary.candidates()[0];
         assert_eq!(primary.initialization_options, Some(declared));
         assert!(!primary.send_process_id);
+        assert!(primary.private_home);
+    }
+
+    /// `--private-home` is the flag that declares it; omitted, the server
+    /// inherits Hylla's home as every server did before it existed.
+    #[test]
+    fn private_home_is_declared_by_its_flag_and_absent_without_it() {
+        let parse = |extra: &[&str]| {
+            let mut argv = vec![
+                "hylla",
+                "lsp",
+                "add",
+                "typescript",
+                "--command",
+                "tsc",
+                "--arg=--lsp",
+                "--root-marker",
+            ];
+            argv.extend_from_slice(extra);
+            match Cli::parse_from(argv).command {
+                Commands::Lsp(LspArgs {
+                    action: LspAction::Add { private_home, .. },
+                }) => private_home,
+                other => panic!("expected lsp add, got {other:?}"),
+            }
+        };
+        assert!(parse(&["--private-home"]));
+        assert!(!parse(&[]));
     }
 
     /// Status notifications are declarable for any server through the real
@@ -569,6 +636,8 @@ mod tests {
                 experimental_capabilities: None,
                 ready_signals: vec![],
                 ready_failures: vec![],
+                private_home: false,
+                workspace: None,
             },
         )
         .await
@@ -601,6 +670,8 @@ mod tests {
                 experimental_capabilities: None,
                 ready_signals: vec![],
                 ready_failures: vec![],
+                private_home: false,
+                workspace: None,
             },
         )
         .await
@@ -629,6 +700,8 @@ mod tests {
                 experimental_capabilities: None,
                 ready_signals: vec![],
                 ready_failures: vec![],
+                private_home: false,
+                workspace: None,
             },
         )
         .await
@@ -636,6 +709,54 @@ mod tests {
         let got = db.lsp_get("go").await.expect("get");
         assert!(got.args.is_empty());
         assert_eq!(got.root_markers, Some(vec![]));
+    }
+
+    /// A declared workspace persists exactly and lists back; one that is not
+    /// that shape, or links a path rather than a name, refuses with nothing
+    /// written.
+    #[tokio::test]
+    async fn a_declared_workspace_round_trips_and_a_bad_one_writes_nothing() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let add = |workspace: &str| LspAction::Add {
+            language: "rust".into(),
+            command: "rust-analyzer".into(),
+            args: vec![],
+            root_markers: vec!["Cargo.toml".into()],
+            install_hint: None,
+            initialization_options: None,
+            send_process_id: None,
+            experimental_capabilities: None,
+            ready_signals: vec![],
+            ready_failures: vec![],
+            private_home: false,
+            workspace: Some(workspace.to_owned()),
+        };
+        let declared = r#"{"linked_dirs":["node_modules"],"projects":{"locate":["cargo","locate-project","--workspace","--message-format","plain"],"option":"/linkedProjects"}}"#;
+        let LspReport::Registered(entry) = dispatch(&db, add(declared)).await.expect("add") else {
+            panic!("expected Registered");
+        };
+        let workspace = entry.workspace.expect("listed back");
+        assert_eq!(workspace.linked_dirs, ["node_modules"]);
+        assert_eq!(
+            workspace.projects.expect("projects").option,
+            "/linkedProjects"
+        );
+        for bad in [
+            r#"{"projects":{"locate":[],"option":"/linkedProjects"}}"#,
+            r#"{"linked_dirs":["../node_modules"]}"#,
+            r#"{"unknown":1}"#,
+        ] {
+            dispatch(&db, add(bad)).await.expect_err(bad);
+        }
+        let stored = db.lsp_declaration("rust").await.expect("still declared");
+        assert_eq!(
+            stored.candidates()[0]
+                .workspace
+                .as_ref()
+                .map(|w| &w.linked_dirs),
+            Some(&vec!["node_modules".to_owned()]),
+            "a refused declaration replaced the stored one"
+        );
     }
 
     /// Through the REAL command tree: hyphenated server args survive, and a
@@ -667,8 +788,12 @@ mod tests {
                         experimental_capabilities,
                         ready_signals,
                         ready_failures,
+                        private_home,
+                        workspace,
                     },
             }) => {
+                assert!(!private_home);
+                assert_eq!(workspace, None);
                 assert_eq!(install_hint, None);
                 assert_eq!(experimental_capabilities, None);
                 assert!(ready_signals.is_empty() && ready_failures.is_empty());

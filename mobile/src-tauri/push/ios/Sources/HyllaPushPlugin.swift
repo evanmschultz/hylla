@@ -66,6 +66,9 @@ class HyllaPushPlugin: Plugin, UNUserNotificationCenterDelegate {
   /// The app delegate methods reach the plugin through this; an app has one.
   static weak var current: HyllaPushPlugin?
 
+  /// Whether Apple's two token answers will reach this plugin; settled once, before launch.
+  private let hooked: Bool
+
   /// Every field below is read and written on this queue only.
   private let state = DispatchQueue(label: "hylla-push")
   private var tapHandler: Channel?
@@ -73,21 +76,20 @@ class HyllaPushPlugin: Plugin, UNUserNotificationCenterDelegate {
   private var unsentTaps: [String] = []
   /// Registrations waiting for Apple's answer, each with the host its token will belong to.
   private var waiting: [(Invoke, String)] = []
-  private var hooked = false
 
   override init() {
+    // Tauri builds this plugin before UIKit starts the app: the app delegate's class exists but
+    // no delegate is set yet, which is the one moment its class can gain methods UIKit will see.
+    hooked = AppDelegateHook.install()
     super.init()
     HyllaPushPlugin.current = self
-    // Before launch finishes, so the tap that launched the app still reaches this delegate.
-    let install = {
-      UNUserNotificationCenter.current().delegate = self
-      let hooked = AppDelegateHook.install()
-      self.state.sync { self.hooked = hooked }
-    }
+    Logger.info("hylla-push: app delegate hooked: \(hooked)")
+    // Set before launch finishes, so the tap that launched the app still reaches it.
+    let early = { UNUserNotificationCenter.current().delegate = self }
     if Thread.isMainThread {
-      install()
+      early()
     } else {
-      DispatchQueue.main.async(execute: install)
+      DispatchQueue.main.async(execute: early)
     }
   }
 
@@ -112,12 +114,17 @@ class HyllaPushPlugin: Plugin, UNUserNotificationCenterDelegate {
   }
 
   @objc func registerDevice(_ invoke: Invoke) {
-    guard state.sync(execute: { hooked }) else {
+    guard hooked else {
       invoke.reject(
-        "the app's delegate could not be reached, so Apple's answer would never arrive",
+        "the app delegate class \(AppDelegateHook.className) was not found before launch, so Apple's answer would never arrive",
         code: "unhooked")
       return
     }
+    // Invokes arrive on Tauri's IPC queue; UIApplication is only touched on the main one.
+    DispatchQueue.main.async { self.register(invoke) }
+  }
+
+  private func register(_ invoke: Invoke) {
     let environment: String
     do {
       environment = try pushEnvironment()
@@ -139,11 +146,16 @@ class HyllaPushPlugin: Plugin, UNUserNotificationCenterDelegate {
         return
       }
       self.state.sync { self.waiting.append((invoke, environment)) }
-      DispatchQueue.main.async { UIApplication.shared.registerForRemoteNotifications() }
+      DispatchQueue.main.async {
+        Logger.info("hylla-push: asking Apple for a device token")
+        UIApplication.shared.registerForRemoteNotifications()
+      }
     }
   }
 
   func registered(_ token: Data) {
+    // The token itself is never logged: it is what a push to this phone is addressed to.
+    Logger.info("hylla-push: Apple gave a device token")
     let hex = token.map { String(format: "%02x", $0) }.joined()
     for (invoke, environment) in takeWaiting() {
       invoke.resolve(["token": hex, "environment": environment])
@@ -151,6 +163,7 @@ class HyllaPushPlugin: Plugin, UNUserNotificationCenterDelegate {
   }
 
   func failed(_ error: Error) {
+    Logger.error("hylla-push: Apple refused a device token: \(error.localizedDescription)")
     for (invoke, _) in takeWaiting() {
       invoke.reject(
         "Apple did not register this phone for push: \(error.localizedDescription)",
@@ -205,13 +218,22 @@ class HyllaPushPlugin: Plugin, UNUserNotificationCenterDelegate {
 
 /// Apple hands the device token only to the app delegate, which belongs to the windowing layer,
 /// so the two registration answers are added to that delegate's class here.
+///
+/// The delegate is never set again afterwards: `UIApplication.delegate` is `unowned(unsafe)`, and
+/// setting it to nil releases the delegate UIKit made, leaving the app pointing at freed memory.
 enum AppDelegateHook {
   typealias Registered = @convention(c) (AnyObject, Selector, UIApplication, Data) -> Void
   typealias Failed = @convention(c) (AnyObject, Selector, UIApplication, NSError) -> Void
 
+  /// The class the windowing layer (tao) names to `UIApplicationMain`.
+  static let className = "AppDelegate"
+
+  /// Must run before `UIApplicationMain` sets the delegate: UIKit reads which optional methods a
+  /// delegate answers when it is set, so a method added later may never be called.
   static func install() -> Bool {
-    guard let delegate = UIApplication.shared.delegate,
-      let cls = object_getClass(delegate)
+    guard let cls = NSClassFromString(className),
+      class_getInstanceMethod(
+        cls, #selector(UIApplicationDelegate.application(_:didFinishLaunchingWithOptions:))) != nil
     else {
       return false
     }
@@ -240,12 +262,6 @@ enum AppDelegateHook {
     }
     put(cls, registeredSel, imp_implementationWithBlock(onRegistered))
     put(cls, failedSel, imp_implementationWithBlock(onFailed))
-
-    // UIKit notes which optional methods a delegate answers when the delegate is set, so it is
-    // set again to be read with the two above.
-    let app = UIApplication.shared
-    app.delegate = nil
-    app.delegate = delegate
     return true
   }
 

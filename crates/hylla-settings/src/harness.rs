@@ -1315,7 +1315,8 @@ mod tests {
             "HAS-DASH",
             "HAS SPACE",
             "9LEADING_DIGIT",
-            "HYLLA_RESERVED",
+            "HYLLA_APNS_KEY_ID",
+            hylla_config::DATA_DIR_VAR,
             at_limit.as_str(),
             over_limit.as_str(),
         ];
@@ -1331,6 +1332,31 @@ mod tests {
                 "doors disagree on case {i}"
             );
         }
+    }
+
+    /// A person's own `HYLLA_`-prefixed variable is declared as it is, in both name fields;
+    /// only Hylla's own listed names are refused.
+    #[tokio::test]
+    async fn a_hylla_prefixed_variable_is_declared_as_it_is() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let mut p = sample("hylla-prefixed", 90_000);
+        p.env.clear();
+        p.api_key_env_var = Some("HYLLA_APNS_KEY_ID".to_owned());
+        p.env_names = vec!["HYLLA_APNS_KEY_PATH".to_owned()];
+        db.harness_upsert(&p)
+            .await
+            .expect("a HYLLA_ name is accepted");
+
+        let mut reserved = sample("reserved", 90_000);
+        reserved.env.clear();
+        reserved.env_names = vec![hylla_config::DATA_DIR_VAR.to_owned()];
+        assert!(
+            matches!(
+                db.harness_upsert(&reserved).await,
+                Err(SettingsError::InvalidProfileEnvName { .. })
+            ),
+            "the state root stays Hylla's own"
+        );
     }
 
     /// Proven causally, not by hoping two writes overlap: an independent

@@ -1,6 +1,8 @@
 //! This install's Apple push registration, for the webview to hand the desktop over the link
-//! (`phone_push_register`): the device token and the push host it belongs to. The desktop keeps
-//! it for this phone and is the one that checks it; nothing here second-guesses the token.
+//! (`phone_push_register`): the device token, the push host it belongs to, and this build's
+//! bundle id, which a push to the token must name (the development build and the TestFlight build
+//! differ). The desktop keeps it for this phone and is the one that checks it; nothing here
+//! second-guesses the token.
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Runtime};
@@ -19,6 +21,8 @@ pub enum PushEnvironment {
 pub struct PushRegistration {
     pub token: String,
     pub environment: PushEnvironment,
+    /// This build's bundle id: the APNs topic its tokens belong to.
+    pub topic: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,11 +74,14 @@ impl Serialize for PushError {
     }
 }
 
-/// The native answer in the form the desktop takes.
+/// The native answer in the form the desktop takes, for the build whose bundle id is `topic`.
 ///
 /// # Errors
 /// [`PushError::Environment`] for a host name that is neither `sandbox` nor `production`.
-pub fn registration(native: hylla_push::Registered) -> Result<PushRegistration, PushError> {
+pub fn registration(
+    native: hylla_push::Registered,
+    topic: &str,
+) -> Result<PushRegistration, PushError> {
     let environment = match native.environment.as_str() {
         "sandbox" => PushEnvironment::Sandbox,
         "production" => PushEnvironment::Production,
@@ -83,11 +90,14 @@ pub fn registration(native: hylla_push::Registered) -> Result<PushRegistration, 
     Ok(PushRegistration {
         token: native.token,
         environment,
+        topic: topic.to_owned(),
     })
 }
 
 /// Registers this install with Apple and returns what the desktop needs to push to it. The
-/// first call asks the person whether Hylla may show notifications.
+/// first call asks the person whether Hylla may show notifications. The topic is this build's
+/// identifier, which Tauri builds the app's bundle id from, so the development build names its
+/// own and the TestFlight build its own.
 #[tauri::command]
 pub async fn push_device_token<R: Runtime>(
     app: AppHandle<R>,
@@ -95,7 +105,7 @@ pub async fn push_device_token<R: Runtime>(
     let native = hylla_push::register(&app)
         .await
         .map_err(PushError::Native)?;
-    registration(native)
+    registration(native, &app.config().identifier)
 }
 
 #[cfg(test)]
@@ -119,14 +129,45 @@ mod tests {
     fn a_registration_is_the_desktops_arguments_word_for_word() {
         assert_eq!(
             [
-                serde_json::to_value(registration(native("sandbox")).expect("sandbox")),
-                serde_json::to_value(registration(native("production")).expect("production")),
+                serde_json::to_value(
+                    registration(native("sandbox"), "io.hylla.mobile.dev").expect("sandbox")
+                ),
+                serde_json::to_value(
+                    registration(native("production"), "io.hylla.mobile").expect("production")
+                ),
             ]
             .map(|v| v.expect("serializes")),
             [
-                json!({"token": TOKEN, "environment": "sandbox"}),
-                json!({"token": TOKEN, "environment": "production"}),
+                json!({"token": TOKEN, "environment": "sandbox", "topic": "io.hylla.mobile.dev"}),
+                json!({"token": TOKEN, "environment": "production", "topic": "io.hylla.mobile"}),
             ]
+        );
+    }
+
+    /// Each build names its own bundle id: the shipped configuration and the development overlay
+    /// declare different identifiers, and the topic follows whichever the build was made from.
+    #[test]
+    fn the_topic_is_the_identifier_each_build_is_made_from() {
+        let read = |file: &str| -> serde_json::Value {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("config"))
+                .expect("json config")
+        };
+        let ids = [
+            read("tauri.conf.json")["identifier"].clone(),
+            read("tauri.dev.conf.json")["identifier"].clone(),
+        ];
+        assert_eq!(
+            ids,
+            [json!("io.hylla.mobile"), json!("io.hylla.mobile.dev")],
+            "the two builds' bundle ids"
+        );
+        let app = tauri::test::mock_app();
+        assert_eq!(
+            registration(native("sandbox"), &app.config().identifier)
+                .expect("sandbox")
+                .topic,
+            app.config().identifier
         );
     }
 
@@ -134,7 +175,7 @@ mod tests {
     /// is refused by Apple as a bad token and then forgotten by the desktop.
     #[test]
     fn an_unknown_push_host_is_refused_by_name() {
-        let refused = registration(native("development")).expect_err("refused");
+        let refused = registration(native("development"), "io.hylla.mobile").expect_err("refused");
         assert_eq!(
             serde_json::to_value(&refused).expect("serializes"),
             json!({"kind": "unreadable", "message": refused.to_string()})
