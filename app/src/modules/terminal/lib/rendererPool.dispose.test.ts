@@ -7,6 +7,7 @@ import {
   DesktopIpc,
   DesktopMirror,
   DesktopShells,
+  fitMeasures,
   installTerminalHost,
   mountSession,
   parsed,
@@ -93,6 +94,13 @@ function openTab(): number {
   return leafId;
 }
 
+/** The grid `leafId` draws in now. */
+function gridOf(leafId: number) {
+  const term = pool.getSlotForLeaf(leafId)?.term;
+  if (!term) throw new Error(`leaf ${leafId} has no grid`);
+  return term;
+}
+
 const REPLAY = "prompt$ ";
 /** The size the desktop's shell had when it recorded the replay. */
 const REPLAY_SIZE = [120, 40];
@@ -120,11 +128,12 @@ async function reattachedLeaf(pty: number) {
 }
 
 /**
- * xterm parses a write in a later timer, which outlives its dispose and the
- * grid passing to another leaf. A reset the session queued behind a write
- * would land on a disposed terminal and ask for a frame, where the scrollbar
- * sync still waiting from before the dispose reads a renderer that is gone;
- * and a size queued for one leaf would land on another's grid.
+ * xterm parses a write in a later timer, which outlives its dispose. A reset
+ * the session queued behind a write would land on a disposed terminal and ask
+ * for a frame, where the scrollbar sync still waiting from before the dispose
+ * reads a renderer that is gone. A grid still parsing is never handed to
+ * another tab, so a size queued behind a write lands on its own leaf's grid; a
+ * snap queued outside the write queue must still ask whose grid it is.
  */
 describe("a reset or size queued for a grid that is no longer the leaf's", () => {
   it("control: a throw in an animation frame is heard", async () => {
@@ -147,25 +156,30 @@ describe("a reset or size queued for a grid that is no longer the leaf's", () =>
     expect(said()).toEqual([]);
   });
 
-  it("a hidden mirror's size never lands on the grid handed to another tab", async () => {
+  it("a hidden mirror's size never lands on the grid another tab opens with", async () => {
     const { tab: mirrored, desktop } = await mirroredLeaf();
     await fillPool();
     const grid = mirrored.term;
     const before = [grid.cols, grid.rows];
     desktop.send({ kind: "size", cols: 120, rows: 40 });
-    // Hidden, then its grid taken by a new tab, all before xterm parses.
+    // Hidden, then a new tab opens, all before xterm parses.
     mirrored.show(false);
     await microtasks();
     const next = openTab();
     await microtasks();
-    // Control: the pool is full, so the new tab got the mirror's kept grid.
-    expect(pool.getSlotForLeaf(next)?.term).toBe(grid);
-    await parsed(grid);
+    const opened = gridOf(next);
+    const own = [opened.cols, opened.rows];
+    // Control: the size was still queued when the new tab got its grid.
     expect([grid.cols, grid.rows]).toEqual(before);
+    await parsed(grid);
+    await settle();
+    expect([opened.cols, opened.rows]).toEqual(own);
+    // The size was the mirror's, and its own grid took it.
+    expect([grid.cols, grid.rows]).toEqual([120, 40]);
     expect(said()).toEqual([]);
   });
 
-  it("a size another device set never lands on the grid handed to another tab", async () => {
+  it("a size another device set never lands on the grid another tab opens with", async () => {
     const local = await mountSession(nextLeaf++);
     await fillPool();
     const grid = local.term;
@@ -183,19 +197,23 @@ describe("a reset or size queued for a grid that is no longer the leaf's", () =>
     await parsed(grid);
     expect([grid.cols, grid.rows]).toEqual([100, 30]);
     takenAt(120, 40);
-    // Hidden, then its grid taken by a new tab, all before xterm parses.
+    // Hidden, then a new tab opens, all before xterm parses.
     local.show(false);
     await microtasks();
     const next = openTab();
     await microtasks();
-    expect(pool.getSlotForLeaf(next)?.term).toBe(grid);
+    const opened = gridOf(next);
+    const own = [opened.cols, opened.rows];
+    // Control: the size was still queued when the new tab got its grid.
+    expect([grid.cols, grid.rows]).toEqual([100, 30]);
     await parsed(grid);
     await settle();
-    expect([grid.cols, grid.rows]).toEqual([100, 30]);
+    expect([opened.cols, opened.rows]).toEqual(own);
+    expect([grid.cols, grid.rows]).toEqual([120, 40]);
     expect(said()).toEqual([]);
   });
 
-  it("a reattached tab's replay never sizes the grid handed to another tab", async () => {
+  it("a reattached tab's replay never sizes the grid another tab opens with", async () => {
     const restored = await reattachedLeaf(901);
     await fillPool();
     const grid = restored.term;
@@ -203,19 +221,26 @@ describe("a reset or size queued for a grid that is no longer the leaf's", () =>
     // Control: the replay was recorded at a size this grid is not at.
     expect(own).not.toEqual(REPLAY_SIZE);
     shells.output(901, REPLAY);
-    // Hidden, then its grid taken by a new tab, all before xterm parses.
+    // Hidden, then a new tab opens, all before xterm parses.
     restored.show(false);
     await microtasks();
     const next = openTab();
     await microtasks();
-    expect(pool.getSlotForLeaf(next)?.term).toBe(grid);
+    const opened = gridOf(next);
+    const openedAt = [opened.cols, opened.rows];
+    // Control: the replay was still queued when the new tab got its grid.
+    expect(bufferText(grid)).not.toContain(REPLAY.trim());
     await parsed(grid);
     await settle();
+    expect([opened.cols, opened.rows]).toEqual(openedAt);
+    expect(bufferText(opened)).not.toContain(REPLAY.trim());
+    // The replay drew on the restored tab's grid, which went back to its size.
+    expect(bufferText(grid)).toContain(REPLAY.trim());
     expect([grid.cols, grid.rows]).toEqual(own);
     expect(said()).toEqual([]);
   });
 
-  it("a reattached tab's own size never returns onto the grid handed away mid-replay", async () => {
+  it("a tab opening mid-replay never takes the replaying grid's sizes", async () => {
     const restored = await reattachedLeaf(902);
     await fillPool();
     const grid = restored.term;
@@ -231,7 +256,8 @@ describe("a reset or size queued for a grid that is no longer the leaf's", () =>
       while (performance.now() - from < 13) {}
     });
     const midway: unknown[] = [];
-    let handed: number[] = [];
+    let opened: typeof grid | null = null;
+    let openedAt: number[] = [];
     vi.useFakeTimers({
       toFake: [
         "setTimeout",
@@ -244,13 +270,13 @@ describe("a reset or size queued for a grid that is no longer the leaf's", () =>
       shells.output(902, REPLAY);
       await vi.advanceTimersByTimeAsync(0);
       midway.push(grid.cols, grid.rows, bufferText(grid).includes(REPLAY));
-      // Hidden, then its grid taken by a new tab, before the replay parses.
+      // Hidden, then a new tab opens, before the replay parses.
       restored.show(false);
       await microtasks();
       const next = openTab();
       await microtasks();
-      expect(pool.getSlotForLeaf(next)?.term).toBe(grid);
-      handed = [grid.cols, grid.rows];
+      opened = gridOf(next);
+      openedAt = [opened.cols, opened.rows];
       await vi
         .advanceTimersByTimeAsync(100)
         .catch((e: unknown) => thrown.push(e));
@@ -262,8 +288,48 @@ describe("a reset or size queued for a grid that is no longer the leaf's", () =>
     await settle();
     // Control: the replay's size landed, and the replay itself had not.
     expect(midway).toEqual([...REPLAY_SIZE, false]);
-    expect(handed).not.toEqual(own);
-    expect([grid.cols, grid.rows]).toEqual(handed);
+    if (!opened) throw new Error("the new tab never got a grid");
+    expect([opened.cols, opened.rows]).toEqual(openedAt);
+    expect(bufferText(opened)).not.toContain(REPLAY.trim());
+    // The replay drew on the restored tab's grid, which went back to its size.
+    expect(bufferText(grid)).toContain(REPLAY.trim());
+    expect([grid.cols, grid.rows]).toEqual(own);
+    expect(said()).toEqual([]);
+  });
+
+  it("a mirror's snap back to the desktop's size never lands on the grid another pane takes", async () => {
+    const { tab: mirrored, desktop } = await mirroredLeaf();
+    // On screen but not focused: of the panes shown, the first given up.
+    mirrored.show(true, false);
+    desktop.send({ kind: "size", cols: 120, rows: 40 });
+    await parsed(mirrored.term);
+    await fillPool();
+    const other = await mountSession(nextLeaf++, { visible: false });
+    const grid = mirrored.term;
+    await parsed(grid);
+    await settle();
+    // Control: whatever resizes the mirror's grid, its lock snaps it back.
+    grid.resize(100, 30);
+    await microtasks();
+    expect([grid.cols, grid.rows]).toEqual([120, 40]);
+    fitMeasures({ cols: 90, rows: 20 });
+    try {
+      // No Hylla path resizes a mirror's grid in the task that hands it over,
+      // so a direct resize stands in for one: it queues the snap, then a pane
+      // coming on screen takes the grid before the snap runs.
+      grid.resize(100, 30);
+      other.show(true);
+      await microtasks();
+      // Control: the other pane got the mirror's grid.
+      expect(gridOf(other.leafId)).toBe(grid);
+      await parsed(grid);
+      await settle();
+    } finally {
+      fitMeasures(null);
+    }
+    expect([grid.cols, grid.rows]).toEqual([90, 20]);
+    const told = shells.sizes(other.pty);
+    expect(told[told.length - 1]).toEqual([90, 20]);
     expect(said()).toEqual([]);
   });
 
@@ -311,6 +377,90 @@ describe("a reset or size queued for a grid that is no longer the leaf's", () =>
     }
     await settle();
     expect(slots).toEqual([[mirrored.leafId, local.leafId], [local.leafId]]);
+    expect(said()).toEqual([]);
+  });
+});
+
+/**
+ * A hidden tab's output is written to its grid at once and parsed in a later
+ * timer. A tab opening in between may be handed that grid; what is still
+ * queued in it must neither draw on the new tab's screen nor have its queries
+ * answered into the new tab's shell, and the hidden tab must keep it.
+ */
+describe("a hidden tab's output still queued when another tab opens", () => {
+  /** A cursor-position query: xterm answers it as if typed. */
+  const ASKS = "\x1b[6n";
+
+  it("stays the hidden tab's, on its screen and nowhere else", async () => {
+    const hidden = await mountSession(nextLeaf++);
+    await fillPool();
+    const grid = hidden.term;
+    const slots = pool.poolSize();
+    shells.output(hidden.pty, `queued-output${ASKS}`);
+    // Hidden, then a new tab opens, all before xterm parses.
+    hidden.show(false);
+    await microtasks();
+    const next = openTab();
+    await microtasks();
+    const nextGrid = pool.getSlotForLeaf(next)?.term;
+    // Control: the new tab has its grid before the queued output parsed.
+    expect(nextGrid).toBeDefined();
+    expect(bufferText(grid)).not.toContain("queued-output");
+    await vi.waitFor(() => expect(session.ptyIdForLeaf(next)).not.toBeNull());
+    const nextPty = session.ptyIdForLeaf(next) as number;
+    await parsed(grid);
+    await settle();
+    // Control: the queued output, query and all, was parsed, on its own grid.
+    expect(bufferText(grid)).toContain("queued-output");
+    expect(shells.typed(nextPty)).toEqual([]);
+    expect(bufferText(nextGrid as typeof grid)).not.toContain("queued-output");
+    // The pool went over its size only until the queued output parsed.
+    expect(pool.poolSize()).toBe(slots);
+    hidden.show(true);
+    await parsed(hidden.term);
+    expect(bufferText(hidden.term)).toContain("queued-output");
+    expect(said()).toEqual([]);
+  });
+
+  it("no pane on screen gives up its grid while the hidden tab's still parses", async () => {
+    const hidden = await mountSession(nextLeaf++);
+    await fillPool();
+    const shown = pool
+      .poolSlotStats()
+      .map((s) => s.leafId)
+      .filter((id) => id !== null && id !== hidden.leafId);
+    const grid = hidden.term;
+    // xterm parses for 12ms a timer, then yields: a slow first write leaves
+    // the next for a later timer, after the new tab's grid has parsed.
+    let slow = true;
+    const burn = grid.parser.registerOscHandler(7777, () => {
+      if (slow) {
+        slow = false;
+        const from = performance.now();
+        while (performance.now() - from < 13) {}
+      }
+      return true;
+    });
+    shells.output(hidden.pty, "\x1b]7777;slow\x07");
+    shells.output(hidden.pty, "queued-output");
+    hidden.show(false);
+    await microtasks();
+    const next = openTab();
+    await microtasks();
+    const stillQueued: boolean[] = [];
+    gridOf(next).write("", () =>
+      stillQueued.push(!bufferText(grid).includes("queued-output")),
+    );
+    await parsed(grid);
+    await settle();
+    burn.dispose();
+    // Control: the new tab's grid parsed while the hidden tab's had not.
+    expect(stillQueued).toEqual([true]);
+    expect(shown).toHaveLength(pool.POOL_MAX_SIZE - 1);
+    for (const leafId of [...shown, next]) {
+      expect(pool.getSlotForLeaf(leafId as number)).not.toBeNull();
+    }
+    expect(pool.poolSize()).toBe(pool.POOL_MAX_SIZE);
     expect(said()).toEqual([]);
   });
 });
