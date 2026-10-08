@@ -18465,3 +18465,28 @@ do not show Compose as the way to type to an agent on iOS.
 
 Broken if: a surface lane lands without an entropy run; a release ships without the sweep; an
 entropy finding is fixed without a test that reproduces it.
+
+## DL-577 · MARKUP IS NATIVE TOOLS ON A COPY, LINKED TO THE COMMENT AND THE ORIGINAL; HYLLA IS OVERSIGHT, NOT AN EDITOR (dev-ruled 2026-10-07, card 80d10835; supersedes DL-571 item 1's "markup is its own layer" and the live-ink design)
+
+1. **A file opens FULL screen, with the platform's own markup tools** (on iOS the native marker,
+   pen and so on). The person marks it up; the result is saved as a **copy**. Hylla never stores
+   ink as its own layer and never compares an image byte for byte to place marks.
+2. **The copy goes to the card's attachments** (as every attachment from a card does), is linked
+   to the **comment** it is sent with, and through that comment to the **original** file. Where a
+   link is missing today, it is added.
+3. **This holds for every file kind**: images, PDFs and ebooks (treated as images), word
+   documents, and code and text. **For MVP every edit made from a card is a copy**, marked with the
+   person's username; agents use the copy to make the change.
+4. **After MVP**, once proper language-server and formatter support makes Hylla closer to an
+   editor, code and documents Hylla can already edit may be edited directly from a card. Until
+   then a person may still edit a file directly in the file editor; the docs suggest a real editor
+   (VS Code, vim and the like) for that, because of language servers and formatters.
+5. **Hylla is lagom (just enough) with tillsyn (full oversight)**: from a card you mark up and
+   explain what must change; the editing itself is the agent's.
+6. A research and debate team works out the simplest form (prototype first, PLANNING.md B19).
+   DL-571 items 2-5 stand: a comment can anchor to a passage of a card's text; the same machinery
+   serves applets; recommendations are labelled with their reasons; lagom is the bar.
+
+Broken if: marking up a file needs a Hylla-drawn ink layer; a marked-up copy is not linked to its
+comment and through it to the original; an edit from a card changes the original file before the
+post-MVP editor work; a phone file cannot be opened full screen with native markup.
