@@ -162,9 +162,7 @@ type ThemeAuthorityFeedOps = {
 };
 
 const themeAuthorityFeedOps: ThemeAuthorityFeedOps = {
-  // Outside the desktop shell there is no IPC to carry a theme authority, so
-  // asking for one raises a bridge error the user can do nothing about.
-  load: async () => (isTauriRuntime() ? loadThemeAuthoritySnapshot() : null),
+  load: loadThemeAuthoritySnapshot,
   subscribe: onCustomThemesChange,
 };
 
@@ -192,7 +190,7 @@ export class ThemeAuthorityFeed {
       try {
         const snapshot = await this.ops.load();
         if (!current(sequence)) return;
-        // Absent authority (browser leg) is a supported state, not a failure:
+        // An absent authority is a supported state, not a failure:
         // built-in themes stand and no error surfaces.
         if (snapshot !== null) publish(projectThemeAuthoritySnapshot(snapshot));
       } catch (error) {
@@ -299,6 +297,10 @@ export function ThemeProvider({
   }, []);
 
   useEffect(() => {
+    // Outside the desktop shell there is no IPC to carry a theme authority:
+    // asking for one raises a bridge error the user can do nothing about, and
+    // its banner covers the page. Built-in themes stand instead.
+    if (!isTauriRuntime()) return;
     return authorityFeedRef.current?.start(
       adoptThemeAuthorityView,
       (message) => {
