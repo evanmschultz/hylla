@@ -18671,3 +18671,20 @@ server's Apple push fails because Claude Code's environment lacks a variable the
 
 Broken if: with every surface following the main size, two surfaces show text at different sizes
 side by side; bold draws at a weight the settings did not produce.
+
+## DL-590 · FIXTURES FINISHED IN ORDER; THREE NEW PUBLIC FIXTURE REPOS APPROVED (dev-ruled 2026-10-08, card 0dccc9df)
+
+1. **Creating `hylla-fixture-book`, `hylla-fixture-papers` and `hylla-fixture-scale` as public
+   repos in hylla-io is approved**, like the nine fixture repos already there.
+2. **Contents:** the book is *Alice's Adventures in Wonderland* from Standard Ebooks (CC0
+   production, public-domain text), as EPUB plus PDF or text pages until EPUB ingest exists. The
+   papers are arXiv papers whose page shows CC0 or CC BY 4.0, plus one US-government PDF (public
+   domain in the US). Each licence is checked on its source page before it is committed.
+3. **Order of work:** an answer-key runner that ingests each fixture repo commit by commit and checks
+   every line of its answer key (red until each behaviour exists, in the foundation ratchet); then
+   the real-model tier (embeddings and enrichment timed on the fixtures, within the DL-493 cap);
+   then one GDD copy → edit → merge on `hylla-fixture-rust`; then the book and paper repos; then
+   `hylla-fixture-scale`.
+
+Broken if: a fixture's answer key is not checked by any test that a gate runs; a file is committed
+to a fixture repo without its licence checked on its source page.
