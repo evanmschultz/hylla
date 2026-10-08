@@ -1424,22 +1424,32 @@ def app_wdio_builds_the_seeded_argv():
     """`lanes.py app --wdio` runs the app-wdio step's own argv, bundling added, so the seed's
     WebDriver build is Fresh in the lane."""
     repo, root = make_case("wdio")
+    os.makedirs(os.path.join(lanes._lane_path(repo, "wdio"), "app"), exist_ok=True)
     lanes.STEPS = DECLARED_STEPS
-    calls = []
-    saved = lanes._run, lanes.write_override
-    lanes._run = lambda argv, cwd, env=None, log=None: calls.append((argv, cwd)) or 0.0
-    lanes.write_override = lambda job, root=None: ("o.json", {"productName": "P"}, "/d", 1)
-    try:
-        for wdio, step in ((True, "app-wdio"), (False, "app")):
-            calls.clear()
-            attempt(lambda w=wdio: lanes.build_app(repo, "wdio", root=root, wdio=w))
-            want, _ = lanes._argv("tauri", lanes._step("tauri", step), "o.json")
-            want = [x for a in want for x in (["--bundles", "app"] if a == "--no-bundle" else [a])]
-            if not calls or calls[0][0] != want or not calls[0][1].endswith(os.sep + "app"):
-                fail(f"app (wdio={wdio}) ran {calls[:1]}, not the {step} step {want}")
-    finally:
-        lanes._run, lanes.write_override = saved
-        lanes.STEPS = STEPS
+    log = os.path.join(BOX, f"pnpm-wdio-{os.getpid()}.jsonl")
+    # Every Hylla function here runs for real (write_override, _run, build_app); only pnpm, the
+    # external tool at the boundary, is the fake, because the real one is a full Tauri build.
+    with fake_pnpm(log):
+        try:
+            for wdio, step in ((True, "app-wdio"), (False, "app")):
+                if os.path.exists(log):
+                    os.remove(log)
+                got, err = attempt(lambda w=wdio: lanes.build_app(repo, "wdio", root=root, wdio=w))
+                if err is not None:
+                    return fail(f"app (wdio={wdio}) failed: {err!r}")
+                bundle, conf, _, _ = got
+                override = os.path.join(lanes.lanetest.ensure("wdio", root)[0], "tauri.desktop.lane.json")
+                want, _ = lanes._argv("tauri", lanes._step("tauri", step), override)
+                want = [x for a in want for x in (["--bundles", "app"] if a == "--no-bundle"
+                                                  else [a])]
+                calls = [json.loads(ln) for ln in open(log).read().splitlines()]
+                if [c["argv"] for c in calls] != [want[1:]] or \
+                        not calls[0]["cwd"].endswith(os.sep + "app"):
+                    fail(f"app (wdio={wdio}) ran {calls}, not the {step} step {want}")
+                if conf["identifier"] != "app.hylla.test.wdio" or not os.path.isdir(bundle):
+                    fail(f"app (wdio={wdio}) wrote override {conf} and returned {bundle}")
+        finally:
+            lanes.STEPS = STEPS
 
 
 def gate_env_is_the_lane_env():
@@ -1907,6 +1917,52 @@ def cheap_desktop_seed():
         lanes.PATH_BAKED["tauri"] = saved[1]
 
 
+FAKE_PNPM = r'''
+import json, os, subprocess, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_PNPM_LOG"], "a") as fh:
+    fh.write(json.dumps({"argv": args, "cwd": os.getcwd()}) + "\n")
+if args[:2] == ["tauri", "build"]:
+    conf = json.load(open(args[args.index("--config") + 1]))
+    os.makedirs(os.path.join(os.environ["CARGO_TARGET_DIR"], "debug", "bundle", "macos",
+                             conf["productName"] + ".app"), exist_ok=True)
+elif args == ["test:e2e"]:
+    ran = subprocess.run([os.path.join(os.environ["HYLLA_E2E_PREBUILT_DIR"], "app")],
+                         capture_output=True, text=True)
+    open(os.environ["PROBE_OUT"], "w").write(ran.stdout)
+else:
+    sys.exit(f"fake pnpm: no case for {args}")
+'''
+
+
+@contextlib.contextmanager
+def fake_pnpm(log):
+    """`pnpm` on PATH as a recorder: the true boundary, an external tool whose real runs are a
+    full Tauri build or a Playwright suite. Each call appends {argv, cwd} to `log`."""
+    bindir = tempfile.mkdtemp(dir=BOX, prefix="fakepnpm-")
+    write(os.path.join(bindir, "pnpm"), f"#!{sys.executable} -I\n{FAKE_PNPM}")
+    os.chmod(os.path.join(bindir, "pnpm"), 0o755)
+    saved = os.environ["PATH"], os.environ.get("FAKE_PNPM_LOG")
+    os.environ["PATH"] = bindir + os.pathsep + saved[0]
+    os.environ["FAKE_PNPM_LOG"] = log
+    try:
+        yield
+    finally:
+        os.environ["PATH"] = saved[0]
+        if saved[1] is None:
+            os.environ.pop("FAKE_PNPM_LOG", None)
+        else:
+            os.environ["FAKE_PNPM_LOG"] = saved[1]
+
+
+FAKE_VITE = r'''
+const fs = require("fs"), http = require("http");
+const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
+http.createServer((_, res) => res.end(fs.readFileSync("dist/index.html")))
+  .listen(port, "localhost");
+'''
+
+
 def shared_app_builds_once_per_main_commit():
     """One dev build of main's desktop app per main commit per variant, from the tauri seed, and
     never in a lane's build dir: a second ask builds nothing, a new main commit rebuilds, each
@@ -1974,24 +2030,22 @@ def gate_tiers_run_on_mains_prebuilt_binaries():
     make_desktop(repo)
     write(f"{repo}/app/src-tauri/tests/real_app_probe.rs", PROBE_TEST)
     # As the real repository ignores it: `new` pins a tauri lane's cargo there.
-    write(f"{repo}/.gitignore", "/target\ngraphify-out/\n.hylla/*\n")
+    write(f"{repo}/.gitignore", "/target\ngraphify-out/\n.hylla/*\nnode_modules/\n")
     git("add", "-A", cwd=repo)
     git("commit", "-q", "-m", "test(x): probe", cwd=repo)
     probe = os.path.join(BOX, f"probe-{os.getpid()}.txt")
-    saved = (lanes.server_argv, lanes.E2E_BINS, lanes.E2E_ARGV, os.environ.get("PROBE_OUT"))
-    lanes.server_argv = lambda app_dir, port: [
-        sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1", "--directory",
-        os.path.join(app_dir, "dist")]
+    # server_argv and E2E_ARGV run for real; vite and pnpm, the external tools at the boundary,
+    # are the fakes. E2E_BINS is swapped because the real list is three binaries of Hylla's own
+    # workspace, a full Rust build; the real list runs in the gate's e2e step (gate.md, `gate-tier
+    # e2e` on a `shared` backend), and e2e_bins_match_the_playwright_declaration holds its value.
+    saved = (lanes.E2E_BINS, os.environ.get("PROBE_OUT"))
     lanes.E2E_BINS = (("app", ["build", "-p", "app"], "debug/app"),)
-    lanes.E2E_ARGV = [sys.executable, "-c",
-                      "import os, subprocess; d = os.environ['HYLLA_E2E_PREBUILT_DIR']; "
-                      "open(os.environ['PROBE_OUT'], 'w').write(subprocess.run("
-                      "[os.path.join(d, 'app')], capture_output=True, text=True).stdout)"]
     os.environ["PROBE_OUT"] = probe
     try:
-        with cheap_desktop_seed():
+        with cheap_desktop_seed(), fake_pnpm(os.path.join(BOX, f"pnpm-gatefe-{os.getpid()}.jsonl")):
             lanes.refresh(repo, ["workspace", "tauri"], root)
             lane, targets = new(repo, "gatefe", ["workspace", "tauri"], root, pnpm=False)
+            write(f"{lane}/app/node_modules/vite/bin/vite.js", FAKE_VITE)
             write(f"{lane}/app/dist/index.html", "<p>lane-front-end</p>\n")
             write(f"{lane}/app/web/page.tsx", "export const x = 1;\n")
             before = {s: sorted(os.walk(t)) for s, t in targets.items()}
@@ -2027,11 +2081,11 @@ def gate_tiers_run_on_mains_prebuilt_binaries():
             if not isinstance(err, lanes.LaneError) or "util/src/lib.rs" not in str(err):
                 fail(f"a lane whose Rust differs from main's tip ran on main's binaries ({err!r})")
     finally:
-        lanes.server_argv, lanes.E2E_BINS, lanes.E2E_ARGV = saved[:3]
-        if saved[3] is None:
+        lanes.E2E_BINS = saved[0]
+        if saved[1] is None:
             os.environ.pop("PROBE_OUT", None)
         else:
-            os.environ["PROBE_OUT"] = saved[3]
+            os.environ["PROBE_OUT"] = saved[1]
 
 
 def e2e_bins_match_the_playwright_declaration():
@@ -2061,6 +2115,8 @@ def fe_lane_app_never_builds_rust():
     lane = lanes._lane_path(repo, "feapp")
     calls = []
 
+    # Not stand-ins: each only records that it was chosen and raises at entry, so no build runs
+    # and nothing imitates one; the test asserts which of the two `app` dispatches to.
     def lane_build(*a, **kw):
         calls.append("lane")
         raise lanes.LaneError("stop: lane build")
