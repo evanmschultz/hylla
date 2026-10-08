@@ -201,6 +201,7 @@ describe("Apple push registration", () => {
     const registration = {
       token: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
       environment: "production",
+      topic: "io.hylla.mobile",
     };
     pushToken = async () => registration;
     boot();

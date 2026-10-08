@@ -15,7 +15,7 @@
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hylla_config::{ApnsSink, EnvVarName, resolve_secret_from_env};
+use hylla_config::{ApnsSink, ConfigError, EnvThenLoginShell, EnvVarName, resolve_secret_from_env};
 use hylla_settings::{ApnsDevice, ApnsEnvironment, SettingsDb};
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use ring::rand::SystemRandom;
@@ -352,9 +352,10 @@ impl TokenCache {
 /// Where a sender finds the values of the three variables a sink declares
 /// (team id, key id, key path).
 ///
-/// `hylla serve` runs from a terminal, so its own environment holds them and
-/// [`ProcessEnv`] is the whole answer. An app opened from Finder or the Dock
-/// holds launchd's environment instead, so it supplies its own source.
+/// Neither `hylla serve` started by an agent harness nor an app opened from
+/// Finder can count on its own environment holding a person's shell exports,
+/// so both read them through [`EnvThenLoginShell`]; [`ProcessEnv`] reads this
+/// process alone.
 pub trait ApnsVars: Send + Sync {
     /// The value of each of `names`, in order. It may block, so the sender
     /// calls it on a blocking thread.
@@ -378,6 +379,18 @@ impl ApnsVars for ProcessEnv {
     }
 }
 
+/// This process's environment, else a new terminal's.
+impl ApnsVars for EnvThenLoginShell {
+    fn values(&self, names: [&EnvVarName; 3]) -> Result<[String; 3], NotifyError> {
+        EnvThenLoginShell::values(self, names).map_err(|e| match e {
+            ConfigError::DeclaredVarAbsent { var, looked_in } => {
+                NotifyError::ApnsCredentialAbsent { var, looked_in }
+            }
+            other => NotifyError::ApnsCredential(other),
+        })
+    }
+}
+
 /// Sends Apple push through one set of endpoints, reusing one provider token.
 pub struct ApnsSender {
     endpoints: ApnsEndpoints,
@@ -396,8 +409,11 @@ impl std::fmt::Debug for ApnsSender {
     }
 }
 
+/// The process's one sender to Apple's hosts. A server an agent harness starts
+/// may lack a variable the person's terminal exports, so a missing one is read
+/// from the login shell `SHELL` names, as the desktop app reads it (DL-588).
 static APPLE: LazyLock<Arc<ApnsSender>> =
-    LazyLock::new(|| Arc::new(ApnsSender::new(ApnsEndpoints::apple())));
+    LazyLock::new(|| Arc::new(ApnsSender::reading_login_shell(ApnsEndpoints::apple())));
 
 impl ApnsSender {
     /// A sender for `endpoints` holding no token yet, reading the declared
@@ -409,6 +425,14 @@ impl ApnsSender {
             tokens: TokenCache::default(),
             vars: Arc::new(ProcessEnv),
         }
+    }
+
+    /// A sender for `endpoints` reading the declared variables from this
+    /// process's environment, else the login shell `SHELL` names: the lookup
+    /// [`Self::apple`] sends with, so a test can prove it at a stand-in host.
+    #[must_use]
+    pub fn reading_login_shell(endpoints: ApnsEndpoints) -> Self {
+        Self::new(endpoints).with_vars(Arc::new(EnvThenLoginShell::login_shell()))
     }
 
     /// The same sender, reading the declared variables through `vars`.
@@ -448,7 +472,8 @@ impl ApnsSender {
         })
     }
 
-    /// The process's sender to Apple's hosts. One per process, so every
+    /// The process's sender to Apple's hosts, reading the declared variables
+    /// from this process, else the login shell. One per process, so every
     /// notice reuses its provider token.
     #[must_use]
     pub fn apple() -> Arc<Self> {
@@ -482,7 +507,7 @@ impl ApnsSender {
         let jwt = self.tokens.bearer(&credentials, unix_now(), |now| {
             provider_token(&credentials, key_var, now)
         })?;
-        let headers = request_headers(&jwt, &sink.topic.value)?;
+        let headers = request_headers(&jwt)?;
         let payload = payload(body, link);
 
         let mut client = timeouts.client().http2_prior_knowledge();
@@ -496,7 +521,14 @@ impl ApnsSender {
         let mut failures = Vec::new();
         for phone in &phones {
             if let Err(error) = self
-                .send_one(&client, timeouts, &headers, &payload, phone)
+                .send_one(
+                    &client,
+                    timeouts,
+                    &headers,
+                    &payload,
+                    phone,
+                    &sink.topic.value,
+                )
                 .await
             {
                 let token_dropped = self.after_refusal(devices, phone, &error).await;
@@ -519,6 +551,9 @@ impl ApnsSender {
         }
     }
 
+    /// One push to `phone`, under the topic its own registration names, else
+    /// `declared_topic`: a development build and a TestFlight build carry
+    /// different bundle ids, and Apple refuses a token sent under another's.
     async fn send_one(
         &self,
         client: &reqwest::Client,
@@ -526,7 +561,14 @@ impl ApnsSender {
         headers: &HeaderMap,
         payload: &[u8],
         phone: &ApnsDevice,
+        declared_topic: &str,
     ) -> Result<(), NotifyError> {
+        let mut headers = headers.clone();
+        headers.insert(
+            "apns-topic",
+            HeaderValue::from_str(phone.topic.as_deref().unwrap_or(declared_topic))
+                .map_err(|_| NotifyError::Header { what: "topic" })?,
+        );
         let url = self
             .endpoints
             .base(phone.environment)
@@ -536,7 +578,7 @@ impl ApnsSender {
             })?;
         let response = client
             .post(url)
-            .headers(headers.clone())
+            .headers(headers)
             .body(payload.to_vec())
             .send()
             .await
@@ -601,7 +643,8 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn request_headers(jwt: &str, topic: &str) -> Result<HeaderMap, NotifyError> {
+/// Every header but the topic, which is each phone's own.
+fn request_headers(jwt: &str) -> Result<HeaderMap, NotifyError> {
     let mut headers = HeaderMap::new();
     let mut bearer =
         HeaderValue::from_str(&format!("bearer {jwt}")).map_err(|_| NotifyError::Header {
@@ -609,10 +652,6 @@ fn request_headers(jwt: &str, topic: &str) -> Result<HeaderMap, NotifyError> {
         })?;
     bearer.set_sensitive(true);
     headers.insert(AUTHORIZATION, bearer);
-    headers.insert(
-        "apns-topic",
-        HeaderValue::from_str(topic).map_err(|_| NotifyError::Header { what: "topic" })?,
-    );
     headers.insert("apns-push-type", HeaderValue::from_static("alert"));
     headers.insert("apns-priority", HeaderValue::from_static("10"));
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));

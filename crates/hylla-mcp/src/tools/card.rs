@@ -5506,6 +5506,7 @@ mod tests {
                 "phone-1",
                 TOKEN,
                 hylla_settings::ApnsEnvironment::Production,
+                None,
             )
             .await
             .expect("register");

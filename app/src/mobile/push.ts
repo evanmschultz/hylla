@@ -5,6 +5,8 @@ import { invoke } from "@tauri-apps/api/core";
 type PushRegistration = {
   token: string;
   environment: "sandbox" | "production";
+  /** This build's bundle id, the topic a push to the token must name. */
+  topic: string;
 };
 
 /** The phone shell's command for this install's token. */

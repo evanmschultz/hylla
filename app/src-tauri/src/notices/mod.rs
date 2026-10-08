@@ -23,8 +23,7 @@ mod macos;
 
 use std::sync::{Arc, LazyLock};
 
-pub use apns_vars::AppThenTerminal;
-use hylla_config::{Cascade, Layer, NotifyConfig};
+use hylla_config::{Cascade, EnvThenLoginShell, Layer, NotifyConfig};
 use hylla_mcp::notify::apns::{ApnsEndpoints, ApnsSender};
 use hylla_mcp::notify::{NotifyHeading, NotifyReceipt, QuestionSummary};
 use hylla_settings::{NoticeKind, Notices, SettingsDb};
@@ -330,7 +329,7 @@ pub async fn warn_if_ntfy_declared(settings: SettingsDb) {
 static APPLE: LazyLock<Arc<ApnsSender>> = LazyLock::new(|| {
     Arc::new(desktop_sender(
         ApnsEndpoints::apple(),
-        AppThenTerminal::login_shell(),
+        apns_vars::app_then_terminal(),
     ))
 });
 
@@ -338,7 +337,7 @@ static APPLE: LazyLock<Arc<ApnsSender>> = LazyLock::new(|| {
 /// from `vars`'s terminal. The app's sender and the tests build theirs here, so the tests prove the
 /// lookup the app sends with.
 #[must_use]
-pub(crate) fn desktop_sender(endpoints: ApnsEndpoints, vars: AppThenTerminal) -> ApnsSender {
+pub(crate) fn desktop_sender(endpoints: ApnsEndpoints, vars: EnvThenLoginShell) -> ApnsSender {
     ApnsSender::new(endpoints).with_vars(Arc::new(vars))
 }
 

@@ -1,5 +1,6 @@
 //! Each paired phone's Apple push device token, one `settings` row per phone
-//! (`apns_device.<device id>`), with the APNs environment it was issued for.
+//! (`apns_device.<device id>`), with the APNs environment it was issued for and
+//! the bundle id of the app that holds it (the push topic).
 //!
 //! One row per phone, so the desktop registering one phone and `hylla serve`
 //! dropping another's dead token never rewrite the same row. A token is not a
@@ -43,6 +44,10 @@ pub struct ApnsDevice {
     pub token: String,
     /// The host the token belongs to.
     pub environment: ApnsEnvironment,
+    /// The bundle id of the app holding the token, which a push to it must
+    /// name: a development build and a TestFlight build differ. `None` for a
+    /// phone registered before it said, sent under the declared topic.
+    pub topic: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -50,6 +55,8 @@ pub struct ApnsDevice {
 struct StoredDevice {
     token: String,
     environment: ApnsEnvironment,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    topic: Option<String>,
 }
 
 /// A refused or failed device registration.
@@ -64,6 +71,9 @@ pub enum ApnsDeviceError {
         "an APNs device token must be {MIN_TOKEN_HEX} to {MAX_TOKEN_HEX} hex digits, an even count"
     )]
     InvalidToken,
+    /// The topic is not a bundle id. Never rendered, for the same reason.
+    #[error("an APNs topic must be a bundle id such as `io.hylla.mobile`")]
+    InvalidTopic,
     /// The store refused.
     #[error(transparent)]
     Settings(#[from] SettingsError),
@@ -95,21 +105,27 @@ fn canonical_token(token: &str) -> Result<String, ApnsDeviceError> {
 
 impl SettingsDb {
     /// Records `token` for paired phone `device_id`, replacing any earlier one:
-    /// a phone holds one token per app install.
+    /// a phone holds one token per app install. `topic` is the bundle id of the
+    /// app holding it, when the phone says.
     ///
     /// # Errors
     /// [`ApnsDeviceError::InvalidDeviceId`], [`ApnsDeviceError::InvalidToken`],
-    /// or the store's own failure.
+    /// [`ApnsDeviceError::InvalidTopic`], or the store's own failure.
     pub async fn apns_device_set(
         &self,
         device_id: &str,
         token: &str,
         environment: ApnsEnvironment,
+        topic: Option<&str>,
     ) -> Result<(), ApnsDeviceError> {
         let key = key(device_id)?;
+        if topic.is_some_and(|t| !hylla_config::is_bundle_id(t)) {
+            return Err(ApnsDeviceError::InvalidTopic);
+        }
         let stored = StoredDevice {
             token: canonical_token(token)?,
             environment,
+            topic: topic.map(str::to_owned),
         };
         let value = serde_json::to_value(&stored).map_err(SettingsError::from)?;
         self.setting_set(&key, &value).await?;
@@ -136,6 +152,7 @@ impl SettingsDb {
                             device_id,
                             token: stored.token,
                             environment: stored.environment,
+                            topic: stored.topic,
                         }),
                 )
             })
@@ -191,15 +208,25 @@ mod tests {
     #[tokio::test]
     async fn a_token_per_phone_round_trips_lowercased_and_is_replaced_by_the_next() {
         let db = SettingsDb::open_in_memory().await.expect("open");
-        db.apns_device_set("phone-b", TOKEN_B, ApnsEnvironment::Production)
+        db.apns_device_set("phone-b", TOKEN_B, ApnsEnvironment::Production, None)
             .await
             .expect("b");
-        db.apns_device_set("phone-a", TOKEN_A, ApnsEnvironment::Sandbox)
-            .await
-            .expect("a");
-        db.apns_device_set("phone-a", TOKEN_B, ApnsEnvironment::Production)
-            .await
-            .expect("a again");
+        db.apns_device_set(
+            "phone-a",
+            TOKEN_A,
+            ApnsEnvironment::Sandbox,
+            Some("io.hylla.mobile.dev"),
+        )
+        .await
+        .expect("a");
+        db.apns_device_set(
+            "phone-a",
+            TOKEN_B,
+            ApnsEnvironment::Production,
+            Some("io.hylla.mobile"),
+        )
+        .await
+        .expect("a again");
         db.setting_set("apns_devicex", &serde_json::json!(1))
             .await
             .expect("a neighbour key");
@@ -211,15 +238,17 @@ mod tests {
                     device_id: "phone-a".to_owned(),
                     token: TOKEN_B.to_owned(),
                     environment: ApnsEnvironment::Production,
+                    topic: Some("io.hylla.mobile".to_owned()),
                 },
                 ApnsDevice {
                     device_id: "phone-b".to_owned(),
                     token: TOKEN_B.to_owned(),
                     environment: ApnsEnvironment::Production,
+                    topic: None,
                 },
             ]
         );
-        db.apns_device_set("phone-c", TOKEN_A, ApnsEnvironment::Sandbox)
+        db.apns_device_set("phone-c", TOKEN_A, ApnsEnvironment::Sandbox, None)
             .await
             .expect("c");
         assert!(
@@ -245,24 +274,66 @@ mod tests {
             ("ok", "/../../3/device/x0000000000000000000000000000000000"),
         ] {
             assert!(
-                db.apns_device_set(id, token, ApnsEnvironment::Sandbox)
+                db.apns_device_set(id, token, ApnsEnvironment::Sandbox, None)
                     .await
                     .is_err(),
                 "{id:?} / {token:?}"
             );
         }
+        for topic in [
+            "",
+            "io..hylla",
+            "io.hylla mobile",
+            "io.hylla\r\nx: y",
+            "io/hylla",
+        ] {
+            assert!(
+                matches!(
+                    db.apns_device_set("ok", TOKEN_A, ApnsEnvironment::Sandbox, Some(topic))
+                        .await,
+                    Err(ApnsDeviceError::InvalidTopic)
+                ),
+                "{topic:?}"
+            );
+        }
         assert!(db.apns_devices().await.expect("read").is_empty());
+    }
+
+    /// A row written before phones named their topic still reads, with none.
+    #[tokio::test]
+    async fn a_row_without_a_topic_reads_as_naming_none() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.setting_set(
+            "apns_device.older",
+            &serde_json::json!({"token": TOKEN_B, "environment": "production"}),
+        )
+        .await
+        .expect("write");
+        assert_eq!(
+            db.apns_devices().await.expect("read"),
+            vec![ApnsDevice {
+                device_id: "older".to_owned(),
+                token: TOKEN_B.to_owned(),
+                environment: ApnsEnvironment::Production,
+                topic: None,
+            }]
+        );
     }
 
     #[tokio::test]
     async fn a_dead_token_drops_only_while_it_is_still_the_phones() {
         let db = SettingsDb::open_in_memory().await.expect("open");
-        db.apns_device_set("phone", TOKEN_A, ApnsEnvironment::Sandbox)
+        db.apns_device_set("phone", TOKEN_A, ApnsEnvironment::Sandbox, None)
             .await
             .expect("set");
-        db.apns_device_set("phone", TOKEN_B, ApnsEnvironment::Sandbox)
-            .await
-            .expect("re-registered");
+        db.apns_device_set(
+            "phone",
+            TOKEN_B,
+            ApnsEnvironment::Sandbox,
+            Some("io.hylla.mobile.dev"),
+        )
+        .await
+        .expect("re-registered");
 
         let stale = db
             .apns_device_drop_token("phone", TOKEN_A)
@@ -288,7 +359,7 @@ mod tests {
     #[tokio::test]
     async fn removing_a_phone_forgets_its_token() {
         let db = SettingsDb::open_in_memory().await.expect("open");
-        db.apns_device_set("phone", TOKEN_A, ApnsEnvironment::Production)
+        db.apns_device_set("phone", TOKEN_A, ApnsEnvironment::Production, None)
             .await
             .expect("set");
         assert_eq!(
