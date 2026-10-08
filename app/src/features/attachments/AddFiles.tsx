@@ -18,8 +18,10 @@
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { DropOverlay } from "@/components/ui/drop-overlay";
 import { More } from "@/components/ui/fold-more";
-import { dropPointToCss } from "@/lib/dropPoint";
+import { dropPointToCss, NO_PATH_DROP } from "@/lib/dropPoint";
+import { keptDrop } from "@/lib/fileDrop";
 import {
   type AttachmentPlace,
   type HyllaClient,
@@ -253,6 +255,24 @@ export interface AddFilesProps {
    * row it sits in.
    */
   noteIn?: HTMLElement | null;
+  /**
+   * Where files dropped from Finder are taken: a drop anywhere on it is added
+   * here, unless it lands on a drop region inside it, which takes its own.
+   * Positioned, as the sign drawn over it while files are dragged over covers
+   * it. The "+" and its words alone when not given; `null` while the caller's
+   * element is not yet on the page.
+   */
+  dropRegion?: HTMLElement | null;
+  /** What a drop here does, on the sign over the drop region. */
+  dropSays?: string;
+}
+
+/** Marks each element whose drops one "+" takes. */
+const DROP_REGION = "data-file-drop-region";
+
+/** The drop region an element is in: the innermost one around it. */
+function regionOf(el: Element | null): Element | null {
+  return el?.closest(`[${DROP_REGION}]`) ?? null;
 }
 
 export function AddFiles({
@@ -266,11 +286,22 @@ export function AddFiles({
   inBar = false,
   alertsIn = null,
   noteIn = null,
+  dropRegion,
+  dropSays = "Drop files here to add them",
 }: AddFilesProps): ReactElement {
   const off = disabled;
   // No folder, no project to save into: the "+" is held back, and why is said.
   const noFolder = dir === null;
-  const zone = useRef<HTMLFieldSetElement>(null);
+  const zone = useRef<HTMLFieldSetElement | null>(null);
+  const [zoneEl, setZoneEl] = useState<HTMLFieldSetElement | null>(null);
+  const attachZone = useCallback((el: HTMLFieldSetElement | null) => {
+    zone.current = el;
+    setZoneEl(el);
+  }, []);
+  const region: HTMLElement | null =
+    dropRegion === undefined ? zoneEl : dropRegion;
+  // Files are being dragged over the region: the sign shows.
+  const [dragOver, setDragOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const statusId = useId();
   const placeId = useId();
@@ -366,20 +397,56 @@ export function AddFiles({
     return () => target.removeEventListener("paste", onPaste);
   }, [pasteFrom, add, off]);
 
-  // The desktop window takes files dropped from Finder as paths: the web
-  // view never sees their bytes. A drop counts when it lands on this zone.
+  // The region is marked, so a region inside it keeps its own drops.
   useEffect(() => {
-    if (phone || off || !isTauriRuntime()) return;
+    if (region === null || off) return;
+    region.setAttribute(DROP_REGION, "");
+    return () => {
+      region.removeAttribute(DROP_REGION);
+      setDragOver(false);
+    };
+  }, [region, off]);
+
+  // What the desktop's drop catcher kept of a drop: a file macOS removes
+  // once the drag ends is added from the copy made inside the drop.
+  const addDropped = useCallback(
+    async (tauriPaths: string[]): Promise<void> => {
+      const { paths, problems } = await keptDrop(tauriPaths, null);
+      if (paths.length === 0) {
+        setRefusal({ message: problems.join(" ") || NO_PATH_DROP });
+        return;
+      }
+      await add(paths.map((path) => ({ kind: "path", path })));
+      if (problems.length > 0) setRefusal({ message: problems.join(" ") });
+    },
+    [add],
+  );
+
+  // The desktop window takes files dropped from Finder as paths: the web
+  // view never sees their bytes. A drop counts when it lands in the region.
+  useEffect(() => {
+    if (phone || off || region === null || !isTauriRuntime()) return;
+    const inRegion = (position: { x: number; y: number }): boolean => {
+      const { x, y } = dropPointToCss(position);
+      return regionOf(document.elementFromPoint(x, y)) === region;
+    };
     let unlisten: (() => void) | null = null;
     let gone = false;
     let listening: Promise<() => void>;
     try {
       listening = getCurrentWebview().onDragDropEvent((e) => {
-        if (e.payload.type !== "drop") return;
-        const { x, y } = dropPointToCss(e.payload.position);
-        const at = document.elementFromPoint(x, y);
-        if (!at || !zone.current?.contains(at)) return;
-        void add(e.payload.paths.map((path) => ({ kind: "path", path })));
+        const p = e.payload;
+        if (p.type === "leave") {
+          setDragOver(false);
+          return;
+        }
+        const mine = inRegion(p.position);
+        if (p.type !== "drop") {
+          setDragOver(mine);
+          return;
+        }
+        setDragOver(false);
+        if (mine) void addDropped(p.paths);
       });
     } catch (e) {
       listening = Promise.reject(e);
@@ -396,7 +463,46 @@ export function AddFiles({
       gone = true;
       unlisten?.();
     };
-  }, [phone, off, add]);
+  }, [phone, off, region, addDropped]);
+
+  // A page with no desktop behind it is handed the dropped files' bytes.
+  useEffect(() => {
+    if (off || region === null) return;
+    const mine = (e: DragEvent): boolean =>
+      e.target instanceof Element &&
+      regionOf(e.target) === region &&
+      (e.dataTransfer?.types.includes("Files") ?? false);
+    const onOver = (e: DragEvent) => {
+      if (!mine(e)) {
+        setDragOver(false);
+        return;
+      }
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      setDragOver(true);
+    };
+    const onLeave = (e: DragEvent) => {
+      const to = e.relatedTarget;
+      if (!(to instanceof Node) || !region.contains(to)) setDragOver(false);
+    };
+    const onDrop = (e: DragEvent) => {
+      if (!mine(e)) return;
+      e.preventDefault();
+      setDragOver(false);
+      const files = Array.from(e.dataTransfer?.files ?? []);
+      void add(files.map((f) => ({ kind: "bytes", blob: f, name: f.name })));
+    };
+    region.addEventListener("dragenter", onOver);
+    region.addEventListener("dragover", onOver);
+    region.addEventListener("dragleave", onLeave);
+    region.addEventListener("drop", onDrop);
+    return () => {
+      region.removeEventListener("dragenter", onOver);
+      region.removeEventListener("dragover", onOver);
+      region.removeEventListener("dragleave", onLeave);
+      region.removeEventListener("drop", onDrop);
+    };
+  }, [off, region, add]);
 
   const chosen = (next: AttachmentPlace): void => {
     setPlace({ kind: "ready", place: next });
@@ -430,7 +536,7 @@ export function AddFiles({
 
   return (
     <fieldset
-      ref={zone}
+      ref={attachZone}
       aria-label={label}
       data-testid="add-files"
       // Positioned, so its out-of-sight parts (the file input, the words
@@ -439,18 +545,16 @@ export function AddFiles({
       className={`relative m-0 flex min-w-0 flex-col gap-1.5 border-0 p-0 ${
         inBar ? "shrink-0" : ""
       }`}
-      onDragOver={(e) => {
-        if (off || !e.dataTransfer.types.includes("Files")) return;
-        e.preventDefault();
-        e.dataTransfer.dropEffect = "copy";
-      }}
-      onDrop={(e) => {
-        const files = Array.from(e.dataTransfer.files);
-        if (off || files.length === 0) return;
-        e.preventDefault();
-        void add(files.map((f) => ({ kind: "bytes", blob: f, name: f.name })));
-      }}
     >
+      {dragOver &&
+        region !== null &&
+        createPortal(
+          // Nearly opaque: over a card's own text, its words must read alone.
+          <DropOverlay className="border-2 border-dashed border-primary bg-background/90">
+            {dropSays}
+          </DropOverlay>,
+          region,
+        )}
       {/* Compact, the "+" keeps its line beside Send and only its words wrap. */}
       <div
         className={`flex items-center gap-x-2 gap-y-1 ${compact ? "" : "flex-wrap"}`}

@@ -498,6 +498,11 @@ export interface ComposerProps {
    * a box under a question that needs its room.
    */
   filesInFull?: boolean;
+  /**
+   * Where files dropped from Finder join the files waiting to go, such as
+   * the whole card a box is pinned under. The box itself when not given.
+   */
+  dropRegion?: HTMLElement | null;
   formRef?: Ref<HTMLFormElement>;
   boxRef?: Ref<HTMLTextAreaElement>;
   className?: string;
@@ -529,6 +534,7 @@ export function Composer({
   previewUnder,
   maxLines,
   filesInFull = false,
+  dropRegion,
   formRef,
   boxRef,
   className = "",
@@ -548,8 +554,12 @@ export function Composer({
     },
     [boxRef],
   );
+  const [formEl, setFormEl] = useState<HTMLFormElement | null>(null);
   const attachForm = useCallback(
-    (el: HTMLFormElement | null) => setRef(formRef, el),
+    (el: HTMLFormElement | null) => {
+      setFormEl(el);
+      setRef(formRef, el);
+    },
     [formRef],
   );
 
@@ -644,6 +654,8 @@ export function Composer({
       compact={!filesInFull}
       alertsIn={alerts}
       noteIn={note}
+      dropRegion={dropRegion === undefined ? formEl : dropRegion}
+      dropSays={`Drop files to send with ${previewOf}`}
       onSaved={(saved) => setFiles((was) => [...was, saved])}
     />
   );
@@ -793,7 +805,8 @@ export function Composer({
       onSubmit={onSubmit}
       data-testid={testId}
       data-composer=""
-      className={`flex flex-col gap-1.5 ${className}`}
+      // Positioned: the sign for files dragged over it covers it.
+      className={`relative flex flex-col gap-1.5 ${className}`}
       style={
         stuck
           ? ({ "--composer-top": `${heldHeight}px` } as CSSProperties)

@@ -8,6 +8,7 @@ import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { HyllaClient, KanbanFreeCard } from "@/lib/hylla";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -15,6 +16,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { emit } from "@tauri-apps/api/event";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Answer, desktop } from "./desktop.test-support";
@@ -81,18 +83,24 @@ function desk(
     card_id: CARD,
     attached: 1,
   }),
+  events = false,
 ) {
   const files = new FakeAttachments("/work/hylla", true);
-  const d = desktop({
-    hylla_card_comment: comment,
-    hylla_card_answer: () => ({
-      answer_id: "hylla.work@main/answer/a",
-      run_id: null,
-      step_key: null,
-      run_status: null,
-    }),
-    hylla_card_attach: () => [],
-  });
+  const d = desktop(
+    {
+      hylla_card_comment: comment,
+      hylla_card_answer: () => ({
+        answer_id: "hylla.work@main/answer/a",
+        run_id: null,
+        step_key: null,
+        run_status: null,
+      }),
+      hylla_card_attach: () => [],
+      // The drop's catcher kept nothing: Finder's files stay where they are.
+      file_drop_kept: () => null,
+    },
+    { events },
+  );
   answerAttachments(files);
   return { ...d, files };
 }
@@ -232,6 +240,92 @@ describe("a new file on a card", () => {
       .calls("hylla_card_comment")
       .map((call) => (call.request as { key: string }).key);
     expect(keys[0]).toBe(keys[1]);
+  });
+});
+
+describe("a file dropped from Finder", () => {
+  const unlaid = document.elementFromPoint;
+  afterEach(() => {
+    document.elementFromPoint = unlaid;
+  });
+  const NOTES = new TextEncoder().encode("# notes");
+
+  async function dropOn(el: Element, path: string): Promise<void> {
+    document.elementFromPoint = () => el;
+    const position = { x: 10, y: 10 };
+    await act(async () => {
+      await emit("tauri://drag-enter", { paths: [path], position });
+    });
+    await act(async () => {
+      await emit("tauri://drag-drop", { paths: [path], position });
+    });
+  }
+
+  it("anywhere on the card, or on its comment box, waits to go with the comment", async () => {
+    const d = desk(undefined, true);
+    d.files.offer("/Users/me/Desktop/body.md", NOTES);
+    d.files.offer("/Users/me/Desktop/box.md", NOTES);
+    panel(d.client);
+    fireEvent.click(screen.getByRole("button", { name: "Comment instead" }));
+    const form = screen.getByTestId("kanban-comment-form");
+    await within(form).findByText(/Saves to/);
+    const card = screen.getByTestId("kanban-card-detail");
+
+    // While the drag is over the card, the card says what a drop does.
+    document.elementFromPoint = () => screen.getByTestId("kanban-card-body");
+    await act(async () => {
+      await emit("tauri://drag-enter", {
+        paths: ["/Users/me/Desktop/body.md"],
+        position: { x: 10, y: 10 },
+      });
+    });
+    expect(
+      within(card).getByText("Drop files to send with your comment"),
+    ).toBeTruthy();
+
+    await dropOn(
+      screen.getByTestId("kanban-card-body"),
+      "/Users/me/Desktop/body.md",
+    );
+    expect(
+      screen.queryByText("Drop files to send with your comment"),
+    ).toBeNull();
+    const waiting = await screen.findByRole("list", {
+      name: "Files sent with your comment",
+    });
+    await within(waiting).findByText("body.md");
+    await dropOn(within(form).getByRole("textbox"), "/Users/me/Desktop/box.md");
+    await within(waiting).findByText("box.md");
+
+    fireEvent.change(within(form).getByRole("textbox"), {
+      target: { value: "Both files" },
+    });
+    fireEvent.click(within(form).getByRole("button", { name: "Send comment" }));
+    await waitFor(() =>
+      expect(d.calls("hylla_card_comment")).toEqual([
+        {
+          request: expect.objectContaining({
+            attachments: [`${FOLDER}/body.md`, `${FOLDER}/box.md`],
+          }),
+        },
+      ]),
+    );
+  });
+
+  it("while replying, waits to go with the reply", async () => {
+    const d = desk(undefined, true);
+    d.files.offer("/Users/me/Desktop/body.md", NOTES);
+    panel(d.client);
+    const form = screen.getByTestId("kanban-answer-form");
+    await within(form).findByText(/Saves to/);
+    await dropOn(
+      screen.getByTestId("kanban-card-body"),
+      "/Users/me/Desktop/body.md",
+    );
+    const waiting = await screen.findByRole("list", {
+      name: "Files sent with your reply",
+    });
+    expect(within(waiting).getByText("body.md")).toBeTruthy();
   });
 });
 
