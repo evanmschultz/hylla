@@ -18361,3 +18361,25 @@ a board-read-only option appears; a first-run or first-pairing choice is buried 
 Broken if: a person cannot mark up a screenshot on a card from iPad, iPhone or desktop; a comment
 cannot point at a spot on an image or a passage of a card body; a decision item shows options
 without a labelled recommendation and its reason; a surface carries chrome nobody needs.
+
+## DL-572 · OFF-BY-DEFAULT AUDIT: FOUR FLIP ON, FIVE ASKED AT FIRST RUN, SEVEN STAY OFF (dev-ruled 2026-10-07, card 49fcaea9, "all recs"; carries out DL-570 item 4)
+
+1. **On by default:**
+   - an editor language server starts when it is found on the machine;
+   - `hylla ingest repo` with no mode runs a mode that works today (structure plus embeddings) and
+     says what it did, instead of refusing;
+   - a workflow step retries once by default (still a declared setting);
+   - audit history clean-up is a shown setting that runs on a schedule.
+2. **A first-run screen exists, short and plain, and asks:** phone link on (it opens a network
+   listener); start Hylla at login (asked at first pairing); agent hooks (they write the global
+   Claude settings); phone notifications (iOS permission, at the app's first launch); where
+   attachments are saved (default `.hylla/attachments` in the project, with Change).
+3. **Stay off, each for its stated reason:** in-app AI chat and autocomplete (they skip audit and
+   lagom, need a key); format on save (rewrites files); `--allow-dirty` (correctness);
+   structure-only and plain-text ingest (weaker, opt-in by ruling); one agent finishing another's
+   claimed summary; the trust prompt is never turned off (safety); cursor blink, vim mode, word
+   wrap, hidden files (taste).
+
+Broken if: plain `hylla ingest repo` refuses; an installed language server waits for a click; the
+audit file grows without a running clean-up; a fresh install starts the phone listener or writes
+Claude hooks without asking.
