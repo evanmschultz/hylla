@@ -55,15 +55,17 @@ async function installTauriMock(page: Page): Promise<void> {
               headers: { "content-type": "application/json" },
               body: JSON.stringify(payload?.settings),
             });
-            // A Tauri command's refusal crosses the IPC boundary as its
-            // words alone.
+            // The command's refusal crosses the IPC boundary as the same
+            // object the devserver answers: its words, kind and field.
             if (!res.ok) {
               const text = await res.text();
+              let refusal: unknown;
               try {
-                throw (JSON.parse(text) as { error: string }).error;
-              } catch (e) {
-                throw typeof e === "string" ? e : text;
+                refusal = JSON.parse(text);
+              } catch {
+                throw text;
               }
+              throw refusal;
             }
             return res.json();
           }
@@ -168,19 +170,27 @@ test.describe("Settings > Search by meaning (live devserver, 3 viewports)", () =
     const closeness = rows.getByRole("textbox", { name: "Closeness needed" });
     await closeness.fill("2");
     await closeness.press("Enter");
+    // Said in the person's words, never the setting's field names.
     const alert = rows.getByRole("alert");
-    await expect(alert).toHaveText(/^Not saved\. .*similarity_threshold/);
+    await expect(alert).toHaveText(
+      "Not saved. Set Closeness needed to a number from -1 to 1.",
+    );
     await expect(alert).toHaveAttribute("data-tone", "error");
     await expect(closeness).toHaveAttribute("aria-invalid", "true");
     expect(await declared(page)).toEqual(before);
 
-    // On, with no model named: refused naming the field.
+    // On, with no model named: refused, the model marked.
     if (
       (before as { embedding_model?: string }).embedding_model === undefined
     ) {
       await meaning.focus();
       await page.keyboard.press("Space");
-      await expect(alert).toHaveText(/^Not saved\. .*embedding_model/);
+      await expect(alert).toHaveText(
+        "Not saved. Choose a meaning model first.",
+      );
+      await expect(
+        rows.getByRole("combobox", { name: "Meaning model" }),
+      ).toHaveAttribute("aria-invalid", "true");
       await expect(meaning).toHaveAttribute("aria-checked", "false");
       expect(await declared(page)).toEqual(before);
     }

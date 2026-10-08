@@ -29,6 +29,7 @@ import {
 } from "@/components/ui/select";
 import { TickToggle } from "@/components/ui/tick-toggle";
 import type { BoardSearchMode, KanbanColumn } from "@/lib/hylla";
+import type { PlainWords } from "@/lib/hylla/boardSearchWords";
 import {
   Cancel01Icon,
   FilterHorizontalIcon,
@@ -147,6 +148,7 @@ export function BoardFinder({
   mode = "keyword",
   modes = ["keyword"],
   onMode,
+  modeNotice = null,
   searching = false,
   searchError = null,
 }: {
@@ -166,10 +168,12 @@ export function BoardFinder({
   /** The modes the host offers; "Search by" shows only for more than one. */
   modes?: readonly BoardSearchMode[];
   onMode?: (mode: BoardSearchMode) => void;
+  /** Why the mode chosen is no longer the one searched by. */
+  modeNotice?: string | null;
   /** A search for the box's words is on its way. */
   searching?: boolean;
-  /** Why the last search failed, as the host said it. */
-  searchError?: string | null;
+  /** Why the last search failed, in the person's words. */
+  searchError?: PlainWords | null;
 }): ReactElement {
   const [open, setOpen] = useState(false);
   const filtersId = useId();
@@ -439,17 +443,38 @@ export function BoardFinder({
           </Button>
         )}
       </div>
+      {/* Always mounted: a live region inserted with its text is not
+          announced. */}
+      <p
+        role="status"
+        data-testid="kanban-search-notice"
+        className={
+          modeNotice === null
+            ? "sr-only"
+            : "text-sm font-medium [overflow-wrap:anywhere]"
+        }
+      >
+        {modeNotice}
+      </p>
       {searchError !== null && (
-        <p
+        <div
           role="alert"
           data-tone="error"
           data-testid="kanban-search-error"
-          // A setting's name is one long word; it breaks rather than runs
-          // past a narrow panel.
-          className="text-sm font-medium text-destructive [overflow-wrap:anywhere]"
+          // The host's own words can hold one long name; it breaks rather
+          // than runs past a narrow panel.
+          className="flex flex-col gap-1 text-sm font-medium text-destructive [overflow-wrap:anywhere]"
         >
-          The search failed: {searchError}
-        </p>
+          <p>{searchError.said}</p>
+          {searchError.detail !== null && (
+            <details className="font-normal">
+              <summary className="cursor-pointer py-1 focus-visible:outline-2 focus-visible:outline-ring">
+                What Hylla said
+              </summary>
+              <p>{searchError.detail}</p>
+            </details>
+          )}
+        </div>
       )}
     </section>
   );

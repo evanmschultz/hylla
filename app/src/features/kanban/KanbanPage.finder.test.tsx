@@ -376,13 +376,15 @@ describe("the search box asks the one board search (DL-531)", () => {
     modes: ["keyword"],
   });
 
-  /** An answer the test hands the page when it chooses. */
+  /** An answer, or a failure, the test hands the page when it chooses. */
   function held() {
     let settle: (a: BoardSearchAnswer) => void = () => {};
-    const later = new Promise<BoardSearchAnswer>((resolve) => {
+    let fail: (refusal: unknown) => void = () => {};
+    const later = new Promise<BoardSearchAnswer>((resolve, reject) => {
       settle = resolve;
+      fail = reject;
     });
-    return { later, settle };
+    return { later, settle, fail };
   }
 
   it("drops a late answer to older words when the newer one came first", async () => {
@@ -409,6 +411,136 @@ describe("the search box asks the one board search (DL-531)", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(shownIds()).toEqual(["d"]);
     expect(shown.textContent).toBe("1 of 5 cards");
+  }, 60_000);
+
+  it("drops a late failure for older words when the newer answer came first", async () => {
+    const heron = held();
+    answer = (request) => {
+      if (request.query === "heron") return heron.later;
+      if (request.query === "heron sighting") return finding("d");
+      return finding();
+    };
+    page();
+    const box = await screen.findByRole("searchbox", { name: "Search cards" });
+    fireEvent.change(box, { target: { value: "heron" } });
+    await waitFor(() => expect(asked[asked.length - 1]?.query).toBe("heron"));
+    fireEvent.change(box, { target: { value: "heron sighting" } });
+    await waitFor(() => expect(shownIds()).toEqual(["d"]));
+    const shown = screen.getByTestId("kanban-shown");
+    expect(shown.textContent).toBe("1 of 5 cards");
+
+    // The search for the old words fails last. It is not about the box:
+    // the answer shown stays, and nothing says a search is still coming.
+    heron.fail({
+      error: "settings.db write stayed locked for 8 attempts (SQLite code 5)",
+      refusal: "other",
+    });
+    await heron.later.catch(() => {});
+    await new Promise((r) => setTimeout(r, 50));
+    expect(shownIds()).toEqual(["d"]);
+    expect(shown.textContent).toBe("1 of 5 cards");
+    expect(screen.queryByTestId("kanban-search-error")).toBeNull();
+  }, 60_000);
+
+  /** A desktop whose meaning search is on while `on()` says so, as Settings sets it. */
+  function meaningWhile(on: () => boolean) {
+    // jsdom lays out nothing; the select scrolls its chosen option into view.
+    Element.prototype.scrollIntoView ??= () => {};
+    answer = (request) => {
+      if (request.mode === "vector" && !on())
+        throw {
+          error:
+            "vector board search needs board embeddings, which are off. Turn them on in the `board.search` setting, or search by keyword.",
+          refusal: "embeddings_off",
+        };
+      return {
+        ...finding(...(request.query === undefined ? [] : ["c"])),
+        modes: on() ? ["keyword", "vector", "mixed"] : ["keyword"],
+      };
+    };
+  }
+
+  async function chooseMeaning() {
+    const mode = await screen.findByTestId("kanban-search-mode");
+    fireEvent.click(mode);
+    fireEvent.click(await screen.findByRole("option", { name: "Meaning" }));
+    await waitFor(() =>
+      expect(mode.textContent?.replace(/\s+/g, " ").trim()).toBe(
+        "Search by: Meaning",
+      ),
+    );
+  }
+
+  const OFF_NOW =
+    "Search by meaning is off now, so the board searches by words. Turn it on in Settings › General › Board.";
+
+  it("searches by words, and says why, once meaning is turned off while the board is open", async () => {
+    let on = true;
+    meaningWhile(() => on);
+    page();
+    await chooseMeaning();
+    const notice = screen.getByTestId("kanban-search-notice");
+    expect(notice.getAttribute("role")).toBe("status");
+    expect(notice.textContent).toBe("");
+
+    // Turned off in Settings; the board has not been told.
+    on = false;
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search cards" }), {
+      target: { value: "bird watching" },
+    });
+    // The refusal reads the offer again: meaning is gone from the board, the
+    // same words are searched by words, and the person is told why.
+    await waitFor(() => expect(shownIds()).toEqual(["c"]));
+    expect(asked[asked.length - 1]).toEqual({
+      query: "bird watching",
+      mode: "keyword",
+      every_word: true,
+    });
+    expect(screen.queryByTestId("kanban-search-mode")).toBeNull();
+    expect(notice.textContent).toBe(OFF_NOW);
+    expect(screen.queryByTestId("kanban-search-error")).toBeNull();
+    expect(screen.getByTestId("kanban-shown").textContent).toBe("1 of 5 cards");
+
+    // Never asked by meaning again.
+    const before = asked.length;
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search cards" }), {
+      target: { value: "bird song" },
+    });
+    await waitFor(() =>
+      expect(asked[asked.length - 1]?.query).toBe("bird song"),
+    );
+    expect(
+      asked
+        .slice(before)
+        .filter((r) => r.mode !== undefined && r.mode !== "keyword"),
+    ).toEqual([]);
+  }, 60_000);
+
+  it("reads what is offered again when the window comes back to the front", async () => {
+    let on = true;
+    meaningWhile(() => on);
+    page();
+    await chooseMeaning();
+    const notice = screen.getByTestId("kanban-search-notice");
+
+    // Off in the Settings window, then back to this one: words, said why,
+    // before any search is refused.
+    on = false;
+    fireEvent.focus(window);
+    await waitFor(() =>
+      expect(screen.queryByTestId("kanban-search-mode")).toBeNull(),
+    );
+    expect(notice.textContent).toBe(OFF_NOW);
+    expect(asked.filter((r) => r.query !== undefined)).toEqual([]);
+
+    // On again: offered again, and the notice no longer holds.
+    on = true;
+    fireEvent.focus(window);
+    const mode = await screen.findByTestId("kanban-search-mode");
+    expect(mode.textContent?.replace(/\s+/g, " ").trim()).toBe(
+      "Search by: Words",
+    );
+    expect(notice.textContent).toBe("");
   }, 60_000);
 
   it("shows no answer for other words: a space after the last word searches again (DL-560)", async () => {
@@ -439,18 +571,15 @@ describe("the search box asks the one board search (DL-531)", () => {
     expect(shown.textContent).toBe("1 of 5 cards");
   }, 60_000);
 
-  it("says a refused search out loud and shows no card as a match", async () => {
+  it("says a failed search out loud and shows no card as a match", async () => {
+    // A failure of no kind the board knows is said in the desktop's words.
+    const locked = {
+      error: "settings.db write stayed locked for 8 attempts (SQLite code 5)",
+      refusal: "other",
+    };
     answer = (request) => {
-      if (request.query !== undefined)
-        throw "vector board search needs board embeddings, which are off. Turn them on in the `board.search` setting, or search by keyword.";
-      return {
-        at_seq: 1,
-        cards: [],
-        matched: 0,
-        truncated: false,
-        next_cursor: null,
-        modes: ["keyword"],
-      };
+      if (request.query !== undefined) throw locked;
+      return finding();
     };
     page();
     fireEvent.change(
@@ -460,7 +589,9 @@ describe("the search box asks the one board search (DL-531)", () => {
     const alert = await screen.findByTestId("kanban-search-error");
     expect(alert.getAttribute("role")).toBe("alert");
     expect(alert.getAttribute("data-tone")).toBe("error");
-    expect(alert.textContent).toContain("board.search");
+    expect(alert.textContent).toBe(
+      "Settings.db write stayed locked for 8 attempts (SQLite code 5)",
+    );
     expect(shownIds()).toEqual([]);
     // A card whose own text holds the words still shows: the failure adds
     // nothing, and takes nothing away.

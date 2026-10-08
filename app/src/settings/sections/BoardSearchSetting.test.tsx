@@ -51,13 +51,28 @@ const model = (algo_id: string, embedding_dim?: number): ModelSettingWire => ({
 });
 
 /**
+ * A refusal as the desktop's command returns it across the IPC boundary
+ * (`hylla_fe_api::board_search::BoardSearchRefusalWire`): its own words,
+ * with its kind and field beside them.
+ */
+type Refusal = { error: string; refusal: string; field?: string };
+
+/** The desktop's refusal of embeddings on with no model named, word for word. */
+const NO_MODEL: Refusal = {
+  error:
+    "board search setting refused: embeddings are on but no embedding_model names the model to use",
+  refusal: "setting",
+  field: "embedding_model",
+};
+
+/**
  * The desktop holding `start` as its `board.search` row. Its set command
- * stores what it is sent, or throws `refuse`'s words for it as a Tauri
- * command's error crosses the IPC boundary, storing nothing.
+ * stores what it is sent, or throws `refuse`'s refusal for it, storing
+ * nothing.
  */
 function desk(
   start: BoardSearchSettings | null,
-  refuse: (s: BoardSearchSettings) => string | null = () => null,
+  refuse: (s: BoardSearchSettings) => Refusal | null = () => null,
 ) {
   const stored = { current: start };
   const d = desktop({
@@ -144,12 +159,8 @@ describe("search by meaning, in Settings", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("says a refusal as the desktop said it, and shows what is still stored", async () => {
-    const d = desk(OFF, (s) =>
-      s.embeddings
-        ? "invalid board search setting `embedding_model`: embeddings are on but no embedding_model names the model to use"
-        : null,
-    );
+  it("says a refusal in plain words, marks the box it is about, and shows what is still stored", async () => {
+    const d = desk(OFF, (s) => (s.embeddings ? NO_MODEL : null));
     await mount(d);
     await waitFor(() => expect(meaning().hasAttribute("disabled")).toBe(false));
     await act(async () => {
@@ -157,15 +168,73 @@ describe("search by meaning, in Settings", () => {
     });
     const alert = await screen.findByRole("alert");
     expect(alert.getAttribute("data-tone")).toBe("error");
-    expect(alert.textContent).toBe(
-      "Not saved. Invalid board search setting `embedding_model`: embeddings are on but no embedding_model names the model to use",
+    // The person's words, never the desktop's field names.
+    expect(alert.textContent).toBe("Not saved. Choose a meaning model first.");
+    expect(alert.textContent).not.toMatch(
+      /embedding_model|board search setting/,
     );
     expect(meaning().getAttribute("aria-checked")).toBe("false");
-    expect(meaning().getAttribute("aria-describedby")).toBe(alert.id);
-    // The refusal was not about the closeness, so its box is not marked.
+    const said = screen.getByText(/^Not saved\./);
+    expect(meaning().getAttribute("aria-describedby")).toBe(said.id);
+    // About the model, so the model is marked and the closeness is not.
+    const model = screen.getByRole("combobox", { name: "Meaning model" });
+    expect(model.getAttribute("aria-invalid")).toBe("true");
+    expect(model.getAttribute("aria-describedby")).toBe(said.id);
     expect(closeness().getAttribute("aria-invalid")).toBeNull();
     expect(d.stored.current).toEqual(OFF);
     expect(d.sent()).toHaveLength(1);
+  });
+
+  it("marks the closeness when the desktop refuses it, typed or not", async () => {
+    const d = desk({ ...OFF, embedding_model: "embed_board" }, (s) =>
+      s.embeddings && s.similarity_threshold === undefined
+        ? {
+            error:
+              "board search setting refused: embeddings are on but no similarity_threshold says how near in meaning a card must be for this model",
+            refusal: "setting",
+            field: "similarity_threshold",
+          }
+        : null,
+    );
+    await mount(d);
+    await waitFor(() => expect(meaning().hasAttribute("disabled")).toBe(false));
+    await act(async () => {
+      fireEvent.click(meaning());
+    });
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Not saved. Set Closeness needed to a number from -1 to 1.",
+    );
+    expect(closeness().getAttribute("aria-invalid")).toBe("true");
+    expect(
+      screen
+        .getByRole("combobox", { name: "Meaning model" })
+        .getAttribute("aria-invalid"),
+    ).toBeNull();
+  });
+
+  it("says a model that can't be used plainly, with the desktop's words on request", async () => {
+    const words =
+      "the board embedding model can't be used: api key environment variable `OPENROUTER_API_KEY` is unset or blank";
+    const d = desk(
+      { ...OFF, embedding_model: "embed_board", similarity_threshold: 0.3 },
+      (s) => (s.embeddings ? { error: words, refusal: "model" } : null),
+    );
+    await mount(d);
+    await waitFor(() => expect(meaning().hasAttribute("disabled")).toBe(false));
+    await act(async () => {
+      fireEvent.click(meaning());
+    });
+    const alert = await screen.findByRole("alert");
+    expect(screen.getByText(/^Not saved\./).textContent).toBe(
+      "Not saved. That meaning model can't be used. Check it under Settings › Models.",
+    );
+    // The desktop's own words stay one step away, for whoever needs them.
+    const more = within(alert).getByText("What Hylla said");
+    expect(more.tagName).toBe("SUMMARY");
+    expect(alert.querySelector("details")?.textContent).toContain(
+      "OPENROUTER_API_KEY",
+    );
+    expect(alert.querySelector("details")?.hasAttribute("open")).toBe(false);
   });
 
   it("refuses words that are not a number before asking the desktop", async () => {

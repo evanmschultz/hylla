@@ -280,7 +280,15 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
         },
         sort: "best",
         mode: "mixed",
-        error: "board embeddings are off (board.search)",
+        // The longest a refusal says: its plain words, and the desktop's own
+        // with one long name in them, opened.
+        error: {
+          said: "That meaning model can't be used. Check it under Settings › Models.",
+          detail:
+            "The board embedding model can't be used: models.embed_board_nomic_large does not resolve to an embedding route",
+        },
+        notice:
+          "Search by meaning is off now, so the board searches by words. Turn it on in Settings › General › Board.",
         open: true,
       },
     ];
@@ -291,6 +299,15 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
       if (state.open) {
         await panel.getByTestId("kanban-filters-toggle").click();
         await expect(panel.getByTestId("kanban-filter-column")).toBeVisible();
+      }
+      // Opened as a person opening it would leave it. The panel is fixed to
+      // the top of the page, so in a short viewport its foot cannot be
+      // scrolled to and clicked; what is measured is its layout.
+      if (state.error?.detail) {
+        await panel.locator("details").evaluate((d) => {
+          (d as HTMLDetailsElement).open = true;
+        });
+        await expect(panel.getByText(state.error.detail)).toBeAttached();
       }
       for (const { width, look } of looks()) {
         await setLook(page, look);

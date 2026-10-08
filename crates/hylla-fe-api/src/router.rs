@@ -652,7 +652,7 @@ async fn file_trust_revoke(
 async fn board_search_route(
     State(state): State<RouterState>,
     WireJson(req): WireJson<crate::board_search::BoardSearchRequest>,
-) -> Result<Json<crate::board_search::BoardSearchAnswer>, SettingsHttpError> {
+) -> Result<Json<crate::board_search::BoardSearchAnswer>, BoardSearchHttpError> {
     Ok(Json(
         crate::board_search::board_search(
             &state.work,
@@ -667,7 +667,7 @@ async fn board_search_route(
 /// `GET /board_search_settings`: `{ "settings": { … } | null }`.
 async fn board_search_settings_get(
     State(state): State<RouterState>,
-) -> Result<Json<serde_json::Value>, SettingsHttpError> {
+) -> Result<Json<serde_json::Value>, BoardSearchHttpError> {
     let settings = crate::board_search::board_search_settings(&state.settings).await?;
     Ok(Json(serde_json::json!({ "settings": settings })))
 }
@@ -678,7 +678,7 @@ async fn board_search_settings_get(
 async fn board_search_settings_set(
     State(state): State<RouterState>,
     WireJson(req): WireJson<hylla_settings::BoardSearchSettings>,
-) -> Result<Json<hylla_settings::BoardSearchSettings>, SettingsHttpError> {
+) -> Result<Json<hylla_settings::BoardSearchSettings>, BoardSearchHttpError> {
     let _write = state.settings_write.lock().await;
     Ok(Json(
         crate::board_search::board_search_settings_set(
@@ -702,6 +702,26 @@ impl From<crate::board_search::BoardSearchRefusal> for SettingsHttpError {
             e if e.is_caller_error() => SettingsHttpError::Bad(e.to_string()),
             e => SettingsHttpError::Internal(e.to_string()),
         }
+    }
+}
+
+/// A board search refusal on the devserver: the status the settings routes
+/// give it, and the body every host sends for it
+/// ([`crate::board_search::BoardSearchRefusalWire`]), so the front end reads
+/// one shape on every host.
+struct BoardSearchHttpError(crate::board_search::BoardSearchRefusal);
+
+impl From<crate::board_search::BoardSearchRefusal> for BoardSearchHttpError {
+    fn from(e: crate::board_search::BoardSearchRefusal) -> Self {
+        Self(e)
+    }
+}
+
+impl IntoResponse for BoardSearchHttpError {
+    fn into_response(self) -> Response {
+        let wire = crate::board_search::BoardSearchRefusalWire::from(&self.0);
+        let (parts, _) = SettingsHttpError::from(self.0).into_response().into_parts();
+        (parts, Json(wire)).into_response()
     }
 }
 
@@ -3349,6 +3369,7 @@ mod tests {
                 title: "heron watch".to_owned(),
                 column: "todo".to_owned(),
                 body: "count the herons".to_owned(),
+                to: Vec::new(),
             },
             &hylla_work::DeclaredColumns::new(["todo"]).expect("columns"),
         )
@@ -3402,6 +3423,9 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
         assert!(refused.to_string().contains("board.search"), "{refused}");
+        // Typed beside the words, so a screen says it in its own.
+        assert_eq!(refused["refusal"], "embeddings_off", "{refused}");
+        assert!(refused.get("field").is_none(), "{refused}");
 
         let (status, _) = call("POST", "/board_search", r#"{"colums":["todo"]}"#).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -3417,13 +3441,15 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        let (status, _) = call(
+        let (status, unnamed) = call(
             "POST",
             "/board_search_settings",
             r#"{"embeddings":true,"keyword_weight":1,"vector_weight":1}"#,
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "on with no model named");
+        assert_eq!(unnamed["refusal"], "setting", "{unnamed}");
+        assert_eq!(unnamed["field"], "embedding_model", "{unnamed}");
         let (status, set) = call(
             "POST",
             "/board_search_settings",

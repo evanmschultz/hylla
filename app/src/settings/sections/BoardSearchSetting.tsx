@@ -2,7 +2,8 @@
  * Whether the board can be searched by meaning, and with which model. On, it
  * sends each card's text to that model, so it is the person's choice, made
  * here and never by Hylla. The desktop holds the one set of rules: a value it
- * refuses is said as it said it, and nothing is saved.
+ * refuses is said in the person's words, the box at fault is marked, and
+ * nothing is saved.
  */
 
 import {
@@ -19,6 +20,11 @@ import type {
   ModelSettingWire,
 } from "@/lib/hylla";
 import { createHyllaClient } from "@/lib/hylla";
+import {
+  boardSearchRefusal,
+  boardSearchWords,
+  type PlainWords,
+} from "@/lib/hylla/boardSearchWords";
 import { useEffect, useId, useMemo, useState } from "react";
 import { SettingRow } from "../components/SettingRow";
 
@@ -26,9 +32,16 @@ const ON = "Search by meaning";
 const MODEL = "Meaning model";
 const CLOSENESS = "Closeness needed";
 
-function message(e: unknown): string {
-  const said = e instanceof Error ? e.message : String(e);
-  return said.charAt(0).toUpperCase() + said.slice(1);
+/** Which box a refusal is about, so only that one is marked wrong. */
+type Fault = "closeness" | "model" | null;
+
+function faultOf(e: unknown): Fault {
+  const refusal = boardSearchRefusal(e);
+  if (refusal?.kind === "model") return "model";
+  if (refusal?.kind !== "setting") return null;
+  if (refusal.field === "similarity_threshold") return "closeness";
+  if (refusal.field === "embedding_model") return "model";
+  return null;
 }
 
 type Props = {
@@ -46,7 +59,7 @@ type Loaded =
       settings: BoardSearchSettings | null;
       models: ModelSettingWire[];
     }
-  | { kind: "failed"; message: string };
+  | { kind: "failed"; words: PlainWords };
 
 /** The closeness as the box shows it; blank when none is set. */
 function shown(settings: BoardSearchSettings | null): string {
@@ -57,11 +70,10 @@ function shown(settings: BoardSearchSettings | null): string {
 export function BoardSearchSetting({ client: injected }: Props = {}) {
   const client = useMemo(() => injected ?? createHyllaClient(), [injected]);
   const [loaded, setLoaded] = useState<Loaded>({ kind: "loading" });
-  // What was refused, and whether it was the closeness the person typed, so
-  // only that box is marked wrong.
+  // What was refused, and which box it was about.
   const [refused, setRefused] = useState<{
-    said: string;
-    closeness: boolean;
+    words: PlainWords;
+    fault: Fault;
   } | null>(null);
   const [saving, setSaving] = useState(false);
   const [closeness, setCloseness] = useState("");
@@ -79,7 +91,7 @@ export function BoardSearchSetting({ client: injected }: Props = {}) {
         setCloseness(shown(settings));
       },
       (e: unknown) =>
-        live && setLoaded({ kind: "failed", message: message(e) }),
+        live && setLoaded({ kind: "failed", words: boardSearchWords(e) }),
     );
     return () => {
       live = false;
@@ -98,7 +110,7 @@ export function BoardSearchSetting({ client: injected }: Props = {}) {
         )
       : [];
 
-  const save = (next: BoardSearchSettings, closenessTyped = false) => {
+  const save = (next: BoardSearchSettings) => {
     if (loaded.kind !== "ready") return;
     setSaving(true);
     client.boardSearchSettingsSet(next).then(
@@ -110,7 +122,7 @@ export function BoardSearchSetting({ client: injected }: Props = {}) {
       },
       (e: unknown) => {
         setSaving(false);
-        setRefused({ said: message(e), closeness: closenessTyped });
+        setRefused({ words: boardSearchWords(e), fault: faultOf(e) });
         setCloseness(shown(loaded.settings));
       },
     );
@@ -127,28 +139,37 @@ export function BoardSearchSetting({ client: injected }: Props = {}) {
     }
     if (text === "") {
       const { similarity_threshold: _, ...rest } = settings;
-      save(rest, true);
+      save(rest);
       return;
     }
     const value = Number(text);
     if (!Number.isFinite(value)) {
       setRefused({
-        said: `Not a number: "${text}". Write one from -1 to 1.`,
-        closeness: true,
+        words: {
+          said: `Not a number: "${text}". Write one from -1 to 1.`,
+          detail: null,
+        },
+        fault: "closeness",
       });
       return;
     }
-    save({ ...settings, similarity_threshold: value }, true);
+    save({ ...settings, similarity_threshold: value });
   };
 
   const ready = loaded.kind === "ready" && settings !== null && !saving;
-  const problem =
+  const problem: PlainWords | null =
     refused !== null
-      ? `Not saved. ${refused.said}`
+      ? { ...refused.words, said: `Not saved. ${refused.words.said}` }
       : loaded.kind === "failed"
-        ? `Could not read how the board is searched. ${loaded.message}`
+        ? {
+            ...loaded.words,
+            said: `Could not read how the board is searched. ${loaded.words.said}`,
+          }
         : loaded.kind === "ready" && settings === null
-          ? "Board search is not set up, so the board finds cards by their words alone. Restart Hylla to set it up."
+          ? {
+              said: "Board search is not set up, so the board finds cards by their words alone. Restart Hylla to set it up.",
+              detail: null,
+            }
           : null;
 
   return (
@@ -188,6 +209,8 @@ export function BoardSearchSetting({ client: injected }: Props = {}) {
             size="sm"
             className="h-8 w-48 text-[0.75rem]"
             aria-label={MODEL}
+            aria-invalid={refused?.fault === "model" ? true : undefined}
+            aria-describedby={problem === null ? undefined : problemId}
             data-testid="board-search-model"
           >
             <SelectValue
@@ -215,7 +238,7 @@ export function BoardSearchSetting({ client: injected }: Props = {}) {
           type="text"
           inputMode="decimal"
           aria-label={CLOSENESS}
-          aria-invalid={refused?.closeness ? true : undefined}
+          aria-invalid={refused?.fault === "closeness" ? true : undefined}
           aria-describedby={problem === null ? undefined : problemId}
           data-testid="board-search-closeness"
           value={closeness}
@@ -230,14 +253,21 @@ export function BoardSearchSetting({ client: injected }: Props = {}) {
         />
       </SettingRow>
       {problem !== null && (
-        <p
-          id={problemId}
+        <div
           role="alert"
           data-tone="error"
-          className="text-[0.75rem] text-destructive"
+          className="flex flex-col gap-1 text-[0.75rem] text-destructive [overflow-wrap:anywhere]"
         >
-          {problem}
-        </p>
+          <p id={problemId}>{problem.said}</p>
+          {problem.detail !== null && (
+            <details>
+              <summary className="cursor-pointer py-1 focus-visible:outline-2 focus-visible:outline-ring">
+                What Hylla said
+              </summary>
+              <p>{problem.detail}</p>
+            </details>
+          )}
+        </div>
       )}
     </div>
   );

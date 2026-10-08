@@ -1161,7 +1161,7 @@ mod tests {
         let r = p
             .call("hylla_board_search", json!({"request": words}))
             .await;
-        let d = seen(settings_cmds::hylla_board_search(st(), from(&words)).await);
+        let d = seen_typed(settings_cmds::hylla_board_search(st(), from(&words)).await);
         assert!(
             matches!(&r, Ok(v) if v["modes"] == json!(["keyword"])),
             "{r:?}"
@@ -1171,10 +1171,16 @@ mod tests {
         let r = p
             .call("hylla_board_search", json!({"request": meaning}))
             .await;
-        let d = seen(settings_cmds::hylla_board_search(st(), from(&meaning)).await);
+        let d = seen_typed(settings_cmds::hylla_board_search(st(), from(&meaning)).await);
+        // The refusal crosses the link as its JSON text, kind and words both.
+        let refused: Value = serde_json::from_str(r.as_ref().expect_err("refused"))
+            .expect("the refusal is its JSON text");
+        assert_eq!(refused["refusal"], "embeddings_off", "{refused}");
         assert!(
-            matches!(&r, Err(m) if m.contains("board.search")),
-            "vector is refused naming the setting: {r:?}"
+            refused["error"]
+                .as_str()
+                .is_some_and(|m| m.contains("board.search")),
+            "vector is refused naming the setting: {refused}"
         );
         pairs.push(("hylla_board_search(vector)", r, d));
         let gone = json!({

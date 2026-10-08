@@ -1286,40 +1286,50 @@ class HyllaTransportClient implements HyllaClient {
       : httpRequest(t.baseUrl, "/kanban_card", { query: { id: cardId } });
   }
 
+  // A refusal carries the desktop's words as the message and its typed kind
+  // on `body`, on either leg (`boardSearchWords`).
   async boardSearch(request: BoardSearchRequest): Promise<BoardSearchAnswer> {
     const t = this.transport;
     return parseBoardSearchAnswer(
-      t.kind === "tauri"
-        ? await tauriInvoke("hylla_board_search", { request })
-        : await httpRequest(t.baseUrl, "/board_search", { body: request }),
+      await refusedInWords(() =>
+        t.kind === "tauri"
+          ? tauriInvoke("hylla_board_search", { request })
+          : httpRequest(t.baseUrl, "/board_search", { body: request }),
+      ),
     );
   }
 
   async boardSearchSettingsGet(): Promise<BoardSearchSettings | null> {
     const t = this.transport;
-    return t.kind === "tauri"
-      ? await tauriInvoke<BoardSearchSettings | null>(
-          "hylla_board_search_settings_get",
-        )
-      : (
-          await httpRequest<{ settings: BoardSearchSettings | null }>(
-            t.baseUrl,
-            "/board_search_settings",
+    return refusedInWords(async () =>
+      t.kind === "tauri"
+        ? await tauriInvoke<BoardSearchSettings | null>(
+            "hylla_board_search_settings_get",
           )
-        ).settings;
+        : (
+            await httpRequest<{ settings: BoardSearchSettings | null }>(
+              t.baseUrl,
+              "/board_search_settings",
+            )
+          ).settings,
+    );
   }
 
   async boardSearchSettingsSet(
     settings: BoardSearchSettings,
   ): Promise<BoardSearchSettings> {
     const t = this.transport;
-    return t.kind === "tauri"
-      ? tauriInvoke<BoardSearchSettings>("hylla_board_search_settings_set", {
-          settings,
-        })
-      : httpRequest<BoardSearchSettings>(t.baseUrl, "/board_search_settings", {
-          body: settings,
-        });
+    return refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<BoardSearchSettings>("hylla_board_search_settings_set", {
+            settings,
+          })
+        : httpRequest<BoardSearchSettings>(
+            t.baseUrl,
+            "/board_search_settings",
+            { body: settings },
+          ),
+    );
   }
 
   async attachmentRead(

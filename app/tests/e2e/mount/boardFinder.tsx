@@ -10,6 +10,7 @@
 import { BoardFinder } from "@/features/kanban/BoardFinder";
 import type { BoardFilter, ShownSort } from "@/features/kanban/boardView";
 import type { BoardSearchMode, KanbanColumn } from "@/lib/hylla";
+import type { PlainWords } from "@/lib/hylla/boardSearchWords";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 
@@ -25,7 +26,9 @@ export interface FinderMount {
   filter: BoardFilter;
   sort: ShownSort;
   mode: BoardSearchMode;
-  error: string | null;
+  error: PlainWords | null;
+  /** Why the mode chosen is no longer the one searched by. */
+  notice?: string | null;
 }
 
 function Finder({ start }: { start: FinderMount }) {
@@ -46,6 +49,7 @@ function Finder({ start }: { start: FinderMount }) {
       modes={["keyword", "vector", "mixed"]}
       onMode={setMode}
       searchError={start.error}
+      modeNotice={start.notice ?? null}
     />
   );
 }

@@ -7,13 +7,23 @@
  *
  * It asks again when the words, the mode or the board read change, so a card
  * or comment written since is found. Only the answer for the words now in the
- * box counts; an older one arriving late is dropped. A refusal or failure is
- * said as the host said it, and adds nothing rather than pretending to a
- * match.
+ * box counts; an older one arriving late, answer or failure, is dropped. A
+ * refusal or failure is said in the person's words, and adds nothing rather
+ * than pretending to a match.
+ *
+ * What the host offers can change while the board is open: search by meaning
+ * turned off in Settings. A search refused for that reason, or the window
+ * coming back to the front, reads the offer again, and a mode no longer
+ * offered is never asked for.
  */
 
 import type { BoardSearchMode, HyllaClient, KanbanBoard } from "@/lib/hylla";
-import { useEffect, useRef, useState } from "react";
+import {
+  boardSearchRefusal,
+  boardSearchWords,
+  type PlainWords,
+} from "@/lib/hylla/boardSearchWords";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { type SearchAnswer, searchWords } from "./boardView";
 
 /** How long typing must pause before the board is searched. */
@@ -26,51 +36,65 @@ export interface BoardSearchState {
   modes: BoardSearchMode[];
   /** A search for the words in the box is on its way. */
   searching: boolean;
-  /** Why the last search failed, as the host said it. */
-  error: string | null;
+  /** Why the last search failed, in the person's words. */
+  error: PlainWords | null;
 }
 
 const KEYWORD_ONLY: BoardSearchMode[] = ["keyword"];
 
 const NO_ANSWER: SearchAnswer = { rank: new Map(), reasons: new Map() };
 
-function said(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
+/**
+ * @param mode the mode the person chose; one the host no longer offers is
+ *   searched as words, never asked for.
+ */
 export function useBoardSearch(
   client: HyllaClient,
   text: string,
   mode: BoardSearchMode,
   board: KanbanBoard | null,
 ): BoardSearchState {
+  const [modes, setModes] = useState<BoardSearchMode[]>(KEYWORD_ONLY);
+  const asking: BoardSearchMode = modes.includes(mode) ? mode : "keyword";
   // Untrimmed at the end: a space after the last word says it is whole
   // (DL-560). Marks alone hold no word to search for.
   const words = searchWords(text).length === 0 ? "" : text.trimStart();
   // What the last answer was for. "Searching" is read off it in the same
   // render the words change, so no frame shows an answer for other words.
-  const key = words === "" ? "" : `${mode}\n${words}`;
-  const [modes, setModes] = useState<BoardSearchMode[]>(KEYWORD_ONLY);
+  const key = words === "" ? "" : `${asking}\n${words}`;
   const [settled, setSettled] = useState<Settled | null>(null);
   const asked = useRef(0);
 
-  // What this host offers, before anything is typed, so the mode can be
-  // chosen first. One card is enough to carry the answer.
-  useEffect(() => {
-    let live = true;
+  // Every answer says what the host offers; only the newest asked counts, so
+  // an old answer arriving late cannot bring back a mode since turned off.
+  const offerAsked = useRef(0);
+  const offerShown = useRef(0);
+  const offered = useCallback((ticket: number, now: BoardSearchMode[]) => {
+    if (ticket < offerShown.current) return;
+    offerShown.current = ticket;
+    setModes(now);
+  }, []);
+
+  // What this host offers. One card is enough to carry the answer.
+  const readOffer = useCallback(() => {
+    const ticket = ++offerAsked.current;
     client.boardSearch({ limit: 1 }).then(
-      (answer) => {
-        if (live) setModes(answer.modes);
-      },
+      (answer) => offered(ticket, answer.modes),
       () => {
-        // The search itself says why when it runs; offering keyword alone
-        // here is what a host that cannot answer can honour.
+        // The search itself says why when it runs; what was offered stays
+        // until a host that can answer says otherwise.
       },
     );
-    return () => {
-      live = false;
-    };
-  }, [client]);
+  }, [client, offered]);
+
+  // Before anything is typed, so the mode can be chosen first; and again
+  // whenever the window comes back to the front, where Settings may have
+  // turned meaning on or off.
+  useEffect(() => {
+    readOffer();
+    window.addEventListener("focus", readOffer);
+    return () => window.removeEventListener("focus", readOffer);
+  }, [readOffer]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a board re-read searches again, so text written since is found.
   useEffect(() => {
@@ -80,16 +104,17 @@ export function useBoardSearch(
       return;
     }
     const timer = setTimeout(() => {
+      const ticket = ++offerAsked.current;
       client
         .boardSearch({
           query: words,
-          mode,
-          every_word: mode === "keyword",
+          mode: asking,
+          every_word: asking === "keyword",
         })
         .then(
           (found) => {
+            offered(ticket, found.modes);
             if (ask !== asked.current) return;
-            setModes(found.modes);
             setSettled({
               key,
               answer: {
@@ -100,13 +125,20 @@ export function useBoardSearch(
             });
           },
           (err: unknown) => {
+            // Meaning was turned off since the offer was read: read it
+            // again, so the board stops asking for it.
+            if (boardSearchRefusal(err)?.kind === "embeddings_off") readOffer();
             if (ask !== asked.current) return;
-            setSettled({ key, answer: NO_ANSWER, error: said(err) });
+            setSettled({
+              key,
+              answer: NO_ANSWER,
+              error: boardSearchWords(err),
+            });
           },
         );
     }, SEARCH_PAUSE_MS);
     return () => clearTimeout(timer);
-  }, [client, key, words, mode, board]);
+  }, [client, key, words, asking, board, offered, readOffer]);
 
   const current = key !== "" && settled?.key === key ? settled : null;
   return {
@@ -121,5 +153,5 @@ export function useBoardSearch(
 interface Settled {
   key: string;
   answer: SearchAnswer;
-  error: string | null;
+  error: PlainWords | null;
 }

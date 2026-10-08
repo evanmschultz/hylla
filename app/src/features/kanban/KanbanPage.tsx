@@ -29,6 +29,7 @@ import {
   type HyllaClient,
   type KanbanBoard,
 } from "@/lib/hylla";
+import { MEANING_SETTING_PLACE } from "@/lib/hylla/boardSearchWords";
 import {
   leaveLinkedQuestion,
   settleQuestion,
@@ -348,11 +349,21 @@ export default function KanbanPage({
   const [filter, setFilter] = useState<BoardFilter>(NO_FILTER);
   const [searchMode, setSearchMode] = useState<BoardSearchMode>("keyword");
   const search = useBoardSearch(seam, filter.text, searchMode, board);
-  // A mode the host stopped offering, such as meaning with embeddings now off,
-  // falls back to words rather than asking for a refusal.
+  // Said when a mode the person chose stops being offered.
+  const [modeNotice, setModeNotice] = useState<string | null>(null);
+  // A mode the host stopped offering, such as meaning turned off in Settings,
+  // falls back to words, and the person is told why.
   useEffect(() => {
-    if (!search.modes.includes(searchMode)) setSearchMode("keyword");
+    if (search.modes.includes(searchMode)) return;
+    setSearchMode("keyword");
+    setModeNotice(
+      `Search by meaning is off now, so the board searches by words. Turn it on in ${MEANING_SETTING_PLACE}.`,
+    );
   }, [search.modes, searchMode]);
+  // Offered again, the notice no longer holds.
+  useEffect(() => {
+    if (search.modes.length > 1) setModeNotice(null);
+  }, [search.modes]);
   // While words are in the box the best match comes first, unless the reader
   // picks another order for this search; the saved sort is left as it was.
   const searchOn = filter.text.trim() !== "";
@@ -565,7 +576,11 @@ export default function KanbanPage({
             total={view.total}
             mode={searchMode}
             modes={search.modes}
-            onMode={setSearchMode}
+            onMode={(next) => {
+              setModeNotice(null);
+              setSearchMode(next);
+            }}
+            modeNotice={modeNotice}
             searching={search.searching}
             searchError={search.error}
           />
