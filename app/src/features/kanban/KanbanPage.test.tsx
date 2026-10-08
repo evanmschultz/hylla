@@ -18,7 +18,15 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { pickCardAction } from "./cardActions.test-support";
 import KanbanPage from "./KanbanPage";
 import { POLL_INTERVAL_MS } from "./useWorkflowEvents";
@@ -145,8 +153,12 @@ describe("KanbanPage answer whose link dropped", () => {
         });
       return board(false);
     });
+    const { setLinkStatus } = await import("@/lib/remote/linkStatus");
+    onTestFinished(() => setLinkStatus("connecting"));
     const kanbanCardAnswer = vi.fn(async () => {
       linkUp = false;
+      // The link's own close says it is down, as the phone's link does.
+      setLinkStatus("lost");
       throw new HyllaClientError("tauri", "invoke hylla_card_answer failed", {
         cause: new RemoteError("disconnected", "link to the desktop closed"),
       });
@@ -220,9 +232,15 @@ describe("KanbanPage answer that timed out with the link up", () => {
     });
 
     const dialog = screen.getByTestId("kanban-card-detail");
-    const alert = await within(dialog).findByRole(
-      "alert",
-      {},
+    // The answer's own alert; the card also says the board cannot be read.
+    const alert = await waitFor(
+      () => {
+        const found = within(dialog)
+          .getAllByRole("alert")
+          .find((a) => a.textContent?.includes("No response yet"));
+        if (found === undefined) throw new Error("no answer alert yet");
+        return found;
+      },
       { timeout: POLL_INTERVAL_MS * 3 },
     );
     expect(alert.textContent).toContain("No response yet");

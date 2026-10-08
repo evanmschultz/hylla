@@ -27,6 +27,36 @@ export function onLinkStatus(fn: (status: LinkStatus) => void): () => void {
   };
 }
 
+/**
+ * Whether the phone's own band saying the link stopped, with its one way back,
+ * is on screen. Anything else that would say the link is down, or offer a way
+ * back, stays quiet while it is: the drop is said once, in one place.
+ */
+let bandShown = false;
+const bandListeners = new Set<() => void>();
+
+export function linkBandShown(): boolean {
+  return bandShown;
+}
+
+export function setLinkBandShown(next: boolean): void {
+  if (next === bandShown) return;
+  bandShown = next;
+  for (const fn of [...bandListeners]) fn();
+}
+
+export function onLinkBand(fn: () => void): () => void {
+  bandListeners.add(fn);
+  return () => {
+    bandListeners.delete(fn);
+  };
+}
+
+/** The link as the board reads it, for `useSyncExternalStore`. */
+export function onLinkStatusChange(fn: () => void): () => void {
+  return onLinkStatus(() => fn());
+}
+
 const redialListeners = new Set<() => void>();
 
 /**

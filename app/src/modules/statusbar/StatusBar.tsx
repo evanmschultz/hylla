@@ -113,15 +113,19 @@ export function StatusBar({
         data-testid="phone-terminal-row"
         // The terminal's own row, in the terminal's colour: part of what it
         // shows, not a band of the app's.
-        className="flex shrink-0 items-center gap-1 border-t border-border/60 bg-background py-1 pr-2 pl-3 text-[0.8125rem]"
+        // A full 1rem off the right edge: a thumb reaching the last key there
+        // meets the glass's curve and the case.
+        className="flex shrink-0 items-center gap-1 border-t border-border/60 bg-background py-1 pr-4 pl-3 text-[0.8125rem]"
       >
         {/* Wraps rather than clips: a word cut short says nothing. */}
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
-          {/* THROWAWAY (dev options build, B2): the Connected word folds in. */}
+          {/* THROWAWAY (dev options build, B2): the Connected word folds in.
+              Pulled left by the dot button's own padding, so its dot stands
+              on the same edge as the owner mark's, on one line or two. */}
           {uiOptionsOn() ? (
             <div
               ref={setTerminalLinkSlot}
-              className="flex shrink-0 items-center empty:hidden"
+              className="-ml-1.5 flex shrink-0 items-center empty:hidden"
             />
           ) : null}
           <div

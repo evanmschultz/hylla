@@ -12,7 +12,7 @@
  * keep retrying, so the banner clears itself on the next successful poll.
  */
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Alert, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -40,6 +40,7 @@ import {
   settleQuestion,
   useLinkedQuestion,
 } from "@/lib/questionLink";
+import { linkStatus, onLinkStatusChange } from "@/lib/remote/linkStatus";
 import { VIEW_NAME } from "@/lib/viewNames";
 import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import {
@@ -62,6 +63,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { BoardFinder } from "./BoardFinder";
 import { isBoardCard, type RunStatus, type RunSummary } from "./board";
@@ -79,6 +81,7 @@ import {
   lostThread,
 } from "./KanbanCardDetail";
 import { keepScroll } from "./keepScroll";
+import { LoadFailed } from "./LoadFailed";
 import { NewCardPanel } from "./NewCard";
 import {
   countCommentsOnce,
@@ -221,6 +224,14 @@ export default function KanbanPage({
     refresh,
   } = useKanbanBoard(client);
   const loading = board === null && boardError === null;
+  // On the phone a read fails because the link to the computer is down, and
+  // the link's own band or dot already says so: the board says nothing more.
+  const linkDown = useSyncExternalStore(
+    onLinkStatusChange,
+    () => linkStatus() === "lost",
+  );
+  const boardFail = linkDown ? null : boardError;
+  const feedFail = linkDown ? null : feedError;
   // THROWAWAY (dev options build): see the C option below.
   const uiOpt = useUiOptions();
   const searchOpen = useSearchOpen();
@@ -511,8 +522,9 @@ export default function KanbanPage({
       // 2). Opaque, so no card shows through it.
       className="sticky top-0 z-10 -mx-4 -mt-4 border-b bg-background px-4 py-2 @min-[48rem]:-mx-6 @min-[48rem]:-mt-6 @min-[48rem]:px-6"
     >
-      {/* Wraps rather than squeezes: in a narrow board the row's own
-          actions drop to a line of their own and the search keeps its room. */}
+      {/* Wraps rather than squeezes. A narrow view folds its own actions
+          into their one menu (`useNarrowView`), so that menu stays on the
+          row beside the search. */}
       <div className="flex min-h-11 flex-wrap items-start gap-x-2">
         {away ? (
           <BackArrow
@@ -521,7 +533,7 @@ export default function KanbanPage({
           />
         ) : null}
         <div
-          className={`flex min-h-11 min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 ${searching ? "basis-[min(100%,24rem)]" : ""}`}
+          className={`flex min-h-11 min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 ${searching ? "basis-[min(calc(100%-2.5rem),24rem)]" : ""}`}
         >
           {searching && board !== null && view !== null ? (
             <div className="min-w-0 flex-1">
@@ -719,15 +731,11 @@ export default function KanbanPage({
         </p>
       )}
 
-      {boardError !== null && (
-        <Alert
-          variant="destructive"
-          data-tone="error"
-          data-testid="kanban-error"
-        >
-          <AlertTitle>Board unavailable</AlertTitle>
-          <AlertDescription>{boardError} — retrying…</AlertDescription>
-        </Alert>
+      {/* Said once, for both feeds. With a card shown it is said inside the
+          card's own scrolling part instead: above the card it took the room
+          the reply box needs, and pushed the box off a small phone. */}
+      {away ? null : (
+        <LoadFailed testId="kanban-error" board={boardFail} feed={feedFail} />
       )}
 
       {linkMissed && (
@@ -747,17 +755,6 @@ export default function KanbanPage({
           >
             Dismiss
           </Button>
-        </Alert>
-      )}
-
-      {feedError !== null && (
-        <Alert
-          variant="destructive"
-          data-tone="error"
-          data-testid="kanban-feed-error"
-        >
-          <AlertTitle>Workflow feed unavailable</AlertTitle>
-          <AlertDescription>{feedError} — retrying…</AlertDescription>
         </Alert>
       )}
 
@@ -927,6 +924,7 @@ export default function KanbanPage({
         reads={reads}
         misses={misses}
         boardError={boardError}
+        loadFailed={boardFail}
       />
     </div>
   );

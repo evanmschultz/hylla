@@ -1,4 +1,8 @@
 // @vitest-environment jsdom
+
+import type { Tab } from "@/modules/tabs/lib/useTabs";
+import { forgetDesktopName } from "@/modules/terminal/lib/desktopName";
+import { rememberMyConnection } from "@/modules/terminal/lib/terminalOwner";
 import {
   act,
   cleanup,
@@ -8,9 +12,6 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Tab } from "@/modules/tabs/lib/useTabs";
-import { forgetDesktopName } from "@/modules/terminal/lib/desktopName";
-import { rememberMyConnection } from "@/modules/terminal/lib/terminalOwner";
 import { TerminalsList } from "./TerminalsList";
 
 type Session = { id: number; cols: number; rows: number; shell_pid: number };
@@ -319,8 +320,10 @@ describe("the phone's terminal list", () => {
     // Refresh asks again, and the answer replaces the error.
     computer.sessions = [session(2, 200), session(3, 300)];
     const refresh = screen.getByRole("button", { name: "Refresh" });
-    // 44 pt at any zoom: `min-h-11` is 44 CSS px, under 44 pt on a zoomed-out phone.
-    expect(refresh.className.split(/\s+/)).toContain("min-h-(--touch-target)");
+    // 44 pt at any zoom: `min-h-11` is 44 CSS px, under 44 pt on a zoomed-out
+    // phone. Drawn as a button, so it reads as one to press.
+    expect(refresh.dataset.size).toBe("touch");
+    expect(refresh.dataset.variant).toBe("outline");
     fireEvent.click(refresh);
     await waitFor(() => expect(allLines()).toHaveLength(2));
     expect(screen.queryByRole("alert")).toBeNull();

@@ -265,7 +265,9 @@ export function TerminalPicker({
           side="bottom"
           showCloseButton={false}
           aria-describedby={undefined}
-          className="max-h-[70dvh] gap-0"
+          // Room under the last row on a phone with no home indicator too,
+          // so it never sits on the glass's edge.
+          className="max-h-[70dvh] gap-0 data-[side=bottom]:pb-[max(var(--safe-bottom,0px),1rem)]"
         >
           <GrabHandle />
           <PickerHead onCancel={() => onOpenChange(false)} titleAs="sheet" />

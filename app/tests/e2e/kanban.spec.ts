@@ -292,18 +292,19 @@ test.describe("kanban board (live devserver)", () => {
   test("backend unreachable → error banners, no crash", async ({ page }) => {
     const pageErrors = collectPageErrors(page);
 
-    // Fail every backend call — both pollers must catch the rejection, each
-    // surface its own retained banner, and keep the page alive.
+    // Fail every backend call — both pollers must catch the rejection, the
+    // page says so once for both, and stays alive.
     await page.route(backendRoute(), (route) => route.abort());
     await page.goto(KANBAN_URL);
 
     const board = page.getByTestId("kanban-error");
-    const feed = page.getByTestId("kanban-feed-error");
     await expect(board).toBeVisible({ timeout: 30_000 });
     await expect(board).toHaveAttribute("role", "alert");
     await expect(board).toHaveAttribute("data-tone", "error");
-    await expect(feed).toBeVisible();
-    await expect(feed).toHaveAttribute("data-tone", "error");
+    await expect(board).toContainText(
+      "Can't load the board or its workflow runs. Trying again.",
+    );
+    await expect(page.getByRole("alert")).toHaveCount(1);
     await expect(page.getByRole("heading", { name: "Board" })).toBeVisible();
     await expect(page.getByTestId("kanban-board")).toHaveCount(0);
     expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);

@@ -134,40 +134,48 @@ export function BoardFinder({
     >
       <div className="flex flex-wrap items-center gap-2">
         {lead}
-        <div className="relative min-w-0 max-w-md flex-[1_1_14rem]">
-          <Input
-            type="search"
-            autoFocus={autoFocus}
-            value={filter.text}
-            onChange={(e) => set({ text: e.target.value })}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && filter.text !== "") {
-                e.preventDefault();
-                e.stopPropagation();
-                set({ text: "" });
-              }
-            }}
-            aria-label="Search cards"
-            placeholder="Search cards"
-            autoCapitalize="off"
-            autoCorrect="off"
-            spellCheck={false}
-            data-testid="kanban-search"
-            // The browser's own clear mark would sit beside ours.
-            className={`${TALL} pr-(--touch-target) [&::-webkit-search-cancel-button]:hidden`}
-          />
-          {filter.text !== "" && (
-            <button
-              type="button"
-              onClick={() => set({ text: "" })}
-              aria-label="Clear search"
-              className="absolute top-1/2 right-0 flex size-(--touch-target) -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-            >
-              <HugeiconsIcon icon={Cancel01Icon} size={14} strokeWidth={2} />
-            </button>
-          )}
+        {/* The field and what closes it stay one piece: wrapped apart, the
+            close mark lands under the field, beside the sort. The piece asks
+            for the close mark's room on top of the field's, so the sort
+            wraps before the field is squeezed under its own placeholder. */}
+        <div
+          className={`flex min-w-0 max-w-md items-center gap-2 ${afterField ? "flex-[1_1_15rem]" : "flex-[1_1_14rem]"}`}
+        >
+          <div className="relative min-w-0 flex-1">
+            <Input
+              type="search"
+              autoFocus={autoFocus}
+              value={filter.text}
+              onChange={(e) => set({ text: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && filter.text !== "") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  set({ text: "" });
+                }
+              }}
+              aria-label="Search cards"
+              placeholder="Search cards"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              data-testid="kanban-search"
+              // The browser's own clear mark would sit beside ours.
+              className={`${TALL} pr-(--touch-target) [&::-webkit-search-cancel-button]:hidden`}
+            />
+            {filter.text !== "" && (
+              <button
+                type="button"
+                onClick={() => set({ text: "" })}
+                aria-label="Clear search"
+                className="absolute top-1/2 right-0 flex size-(--touch-target) -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <HugeiconsIcon icon={Cancel01Icon} size={14} strokeWidth={2} />
+              </button>
+            )}
+          </div>
+          {afterField}
         </div>
-        {afterField}
         <Select
           value={sort}
           onValueChange={(v) => {

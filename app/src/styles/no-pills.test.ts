@@ -87,6 +87,17 @@ const ROUND_BY_NATURE: ReadonlyArray<{
     has: "absolute flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary",
     why: "the bell's unread count",
   },
+  {
+    file: "src/components/ui/count-bubble.tsx",
+    has: "inline-flex h-[1.125rem] min-w-[1.125rem] items-center justify-center rounded-full bg-red-700",
+    why: "a bar icon's notice count",
+  },
+  {
+    file: "src/devOptions/UiOptionParts.tsx",
+    has: "h-1.5 w-10 rounded-full bg-muted-foreground/40",
+    exact: true,
+    why: "a bottom sheet's grab handle, round on every iPhone sheet",
+  },
 ];
 
 let design: Design;

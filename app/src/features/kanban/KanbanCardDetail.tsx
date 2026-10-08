@@ -138,6 +138,7 @@ import {
   SendRefused,
   sendFailure,
 } from "./Composer";
+import { LoadFailed } from "./LoadFailed";
 import { othersCommentsOn } from "./seen";
 import { useCardHeader } from "./useCardHeader";
 
@@ -1069,6 +1070,16 @@ function QuestionItem({
     question.caused_by === null
       ? -1
       : questions.findIndex((q) => q.id === question.caused_by);
+  // The card's own open question, its reply box already pinned below, has
+  // nothing under its line: no fold, and no arrow over nothing.
+  const hasBody =
+    question.caused_by !== null ||
+    detail !== null ||
+    (question.attachments?.length ?? 0) > 0 ||
+    !open ||
+    sent !== null ||
+    !replying ||
+    headline !== null;
   return (
     <li
       id={questionDomId(index)}
@@ -1105,19 +1116,25 @@ function QuestionItem({
                 of the room between the question and its replies. One drawn
                 in none of its own words has nothing to switch. */}
             {!folded && detail === null && headline !== null && switchToRaw}
-            <FoldToggle
-              folded={folded}
-              onToggle={() => setFolded((was) => !was)}
-              what={`question by ${question.author}`}
-              aria-controls={bodyId}
-            />
+            {hasBody ? (
+              <FoldToggle
+                folded={folded}
+                onToggle={() => setFolded((was) => !was)}
+                what={`question by ${question.author}`}
+                aria-controls={bodyId}
+              />
+            ) : null}
           </>
         }
       >
         Question · {open ? "Open" : "Closed"} · asked by {question.author}
       </EntryHead>
       {/* Folded, as a comment is: what it asks and who asked stay. */}
-      <div id={bodyId} hidden={folded} className="flex flex-col gap-2">
+      <div
+        id={bodyId}
+        hidden={folded || !hasBody}
+        className="flex flex-col gap-2"
+      >
         {question.caused_by !== null && (
           <p className="text-sm" data-follows-up={question.caused_by}>
             {priorIndex === -1 ? (
@@ -2178,6 +2195,9 @@ function replyTarget(
  * @param misses board reads failed with the link up; one after a send that got no
  *   reply ends the wait, since the board may not be readable again soon
  * @param boardError why the last board read failed, shown when the wait ends on it
+ * @param loadFailed why the board cannot be read now, said at the top of the
+ *   card's scrolling part; null where the read is fine or where the link's
+ *   own band already says so
  * @param focusQuestionId the question or comment a tapped push opened; focus
  *   lands on it
  */
@@ -2196,6 +2216,7 @@ export function KanbanCardDetail({
   reads = 0,
   misses = 0,
   boardError = null,
+  loadFailed = null,
   focusQuestionId = null,
   columns = NO_COLUMNS,
 }: {
@@ -2215,6 +2236,7 @@ export function KanbanCardDetail({
   reads?: number;
   misses?: number;
   boardError?: string | null;
+  loadFailed?: string | null;
   focusQuestionId?: string | null;
 }): ReactElement | null {
   // The pinned box's text box, whichever question or comment it is on.
@@ -2672,6 +2694,9 @@ export function KanbanCardDetail({
             head.hidden ? "pt-3" : ""
           }`}
         >
+          {/* In the part that scrolls, so it never takes the reply box's
+              room: the card shown is the last one read. */}
+          <LoadFailed testId="kanban-card-load-error" board={loadFailed} />
           {left && (
             // A notice, not an error: nothing here failed. An archived
             // card's questions still take an answer and a deleted card's

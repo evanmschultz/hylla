@@ -9,7 +9,11 @@ import type { HyllaSidebarPanel } from "@/modules/sidebar/panels";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import { runsOn, useDesktopName } from "@/modules/terminal/lib/desktopName";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
-import { Add01Icon, ComputerTerminal02Icon } from "@hugeicons/core-free-icons";
+import {
+  Add01Icon,
+  ComputerTerminal02Icon,
+  RefreshIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useSyncExternalStore } from "react";
 import { TERMINALS_VIEW } from "./usePhoneDrawer";
@@ -112,15 +116,12 @@ export function TerminalsList({
           </p>
         ) : null}
         {desktop === null ? null : (
-          <div className="px-2 pt-1">
-            {/* 44 pt: the smallest target a finger hits reliably. */}
-            <button
-              type="button"
-              onClick={refresh}
-              className="min-h-(--touch-target) rounded-md px-2 text-sm text-muted-foreground hover:text-foreground"
-            >
+          <div className="px-4 pt-2">
+            {/* Drawn as a button, so it reads as one to press. */}
+            <Button variant="outline" size="touch" onClick={refresh}>
+              <HugeiconsIcon icon={RefreshIcon} size={16} strokeWidth={1.75} />
               Refresh
-            </button>
+            </Button>
           </div>
         )}
       </div>

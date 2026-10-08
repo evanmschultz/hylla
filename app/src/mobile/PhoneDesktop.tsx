@@ -11,6 +11,7 @@ import {
   linkNotices,
   onLinkNotices,
   onRedialRequest,
+  setLinkBandShown,
 } from "@/lib/remote/linkStatus";
 import type { PhoneLinkError } from "@/lib/remote/nativeLink";
 import type { RpcClient } from "@/lib/remote/rpcClient";
@@ -578,40 +579,60 @@ export function PhoneDesktop({
     });
   }, [uiOpt, tone, linkState, detailKey]);
   const folded = useLinkFolded();
+  // A stopped link is said once, by the band: its words are the dot's words,
+  // and the dot rides in it, so the row above would only say it again.
+  const lostBand = state.kind === "lost";
+  React.useEffect(() => {
+    setLinkBandShown(lostBand);
+    return () => setLinkBandShown(false);
+  }, [lostBand]);
   const rowHidden =
-    uiOpt !== null &&
-    App !== null &&
-    ((uiOpt.B === 2 && folded) || (uiOpt.B === 3 && tone === "live"));
+    lostBand ||
+    (uiOpt !== null &&
+      App !== null &&
+      ((uiOpt.B === 2 && folded) || (uiOpt.B === 3 && tone === "live")));
+  const detail = uiOpt === null ? detailLines : optionDetail;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {uiOpt !== null && uiOpt.B === 2 ? <FoldedLink /> : null}
+      {uiOpt !== null && uiOpt.B === 2 && !lostBand ? <FoldedLink /> : null}
       <div
         role="status"
         aria-label="Encrypted link"
         data-link-row
         data-link-tone={tone}
-        className={`${rowHidden ? "hidden" : "flex"} shrink-0 items-center justify-center px-3`}
+        className={`${rowHidden ? "hidden" : "flex"} shrink-0 flex-col items-center px-3`}
       >
         <LinkDot
           tone={tone}
           label={linkState}
-          detail={uiOpt === null ? detailLines : optionDetail}
+          detail={detail}
           actions={actions}
           touch
+          inline="center"
         />
       </div>
       {state.kind === "lost" ? (
         <div
           role="alert"
           data-tone="error"
-          className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 bg-destructive/15 px-3 py-1.5 text-xs"
+          data-link-tone={tone}
+          className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 bg-destructive/15 px-3 py-1 text-[0.8125rem]"
         >
-          {/* Its own full line: beside two buttons a phone squeezes it to a
-              word per line. */}
-          <span className="flex min-w-0 basis-full flex-col">
-            <span>{faultTitle(fault) ?? STOPPED_TITLE[state.stopped]}</span>
-            {blockedLine ? <span>{blockedLine}</span> : null}
+          {/* The dot and its words, tappable for the detail, then the one
+              way back. Wraps rather than squeezes: at a big text size the
+              button drops under the words. */}
+          <span className="flex min-w-0 flex-1 basis-[12rem] flex-col items-start">
+            <LinkDot
+              tone={tone}
+              label={faultTitle(fault) ?? STOPPED_TITLE[state.stopped]}
+              detail={detail}
+              actions={actions}
+              touch
+              inline="start"
+              strong
+            />
+            {blockedLine ? <span className="px-1.5">{blockedLine}</span> : null}
           </span>
           <Button size="touch" onClick={dialNow}>
             Try again

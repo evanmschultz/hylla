@@ -261,6 +261,69 @@ describe("one fold control on a card (DL-546 item 1)", () => {
   });
 });
 
+describe("a card that is the question (DL-559 item 3)", () => {
+  it("shows its asked-by line with no arrow over an empty fold, then the one reply box", () => {
+    const shown = boardCard({
+      title: "Which layout?",
+      body: "Pick one of the two.",
+      comments: [],
+      questions: [
+        {
+          id: Q,
+          author: "orchestrator",
+          title: "Which layout?",
+          body: "Pick one of the two.",
+          caused_by: null,
+          answers: [],
+        },
+      ],
+    });
+    render(<KanbanCardDetail card={shown} client={client()} {...props} />);
+    const thread = screen.getByTestId("kanban-thread");
+    expect(thread.textContent).toContain(
+      "Question · Open · asked by orchestrator",
+    );
+    // Nothing under the line to fold, so no arrow says it can.
+    expect(
+      within(thread).queryByRole("button", {
+        name: /question by orchestrator/,
+      }),
+    ).toBeNull();
+    // The question's words are the card's own, shown once, in its header.
+    expect(screen.getAllByText("Which layout?")).toHaveLength(1);
+    expect(
+      screen.getAllByRole("textbox", { name: /^Your reply/ }),
+    ).toHaveLength(1);
+  });
+
+  it("keeps the arrow once the card's question has replies to fold", () => {
+    const shown = boardCard({
+      title: "Which layout?",
+      body: "Pick one of the two.",
+      comments: [],
+      questions: [
+        {
+          id: Q,
+          author: "orchestrator",
+          title: "Which layout?",
+          body: "Pick one of the two.",
+          caused_by: null,
+          answers: [
+            { id: "a-1", author: "developer", body: "The narrow one." },
+          ],
+        },
+      ],
+    });
+    render(<KanbanCardDetail card={shown} client={client()} {...props} />);
+    const thread = screen.getByTestId("kanban-thread");
+    expect(
+      within(thread).getByRole("button", {
+        name: "Hide question by orchestrator",
+      }),
+    ).toBeTruthy();
+  });
+});
+
 /** Opens the shared arrow named "Show more" in `alert`, checking it hides `words` first. */
 function opensMore(alert: HTMLElement, words: string): void {
   const arrow = within(alert).getByRole("button", { name: "Show more" });

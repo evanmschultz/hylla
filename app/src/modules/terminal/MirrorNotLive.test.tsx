@@ -1,4 +1,11 @@
 // @vitest-environment jsdom
+
+import type { RemoteConnection } from "@/lib/remote/connection";
+import {
+  onRedialRequest,
+  setLinkBandShown,
+  setLinkStatus,
+} from "@/lib/remote/linkStatus";
 import {
   act,
   cleanup,
@@ -7,8 +14,6 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { RemoteConnection } from "@/lib/remote/connection";
-import { onRedialRequest, setLinkStatus } from "@/lib/remote/linkStatus";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: async (cmd: string) =>
@@ -121,6 +126,23 @@ describe("a mirrored terminal whose stream is away", () => {
     // Back the moment the stream is, with no wait.
     act(() => v.stream(true));
     expect([cover(), owner() !== null]).toEqual([null, true]);
+  });
+
+  it("offers no second way back while the phone's band offers one", async () => {
+    const v = view();
+    act(() => setLinkBandShown(true));
+    try {
+      render(<MirrorLiveCover connection={v.connection} />);
+      await pass(NOT_LIVE_AFTER_MS + 1);
+      expect(cover()).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
+      // The band goes while the stream is still away: the cover's own way back
+      // is the only one left, so it comes back.
+      act(() => setLinkBandShown(false));
+      expect(screen.getByRole("button", { name: "Reconnect" })).toBeTruthy();
+    } finally {
+      setLinkBandShown(false);
+    }
   });
 
   it("never covers a stream that came back inside the wait", async () => {

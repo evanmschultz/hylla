@@ -939,7 +939,32 @@ describe("the phone reconnects by itself", () => {
       "Auto-reconnect is off: the number of retries is not set.",
     );
     expect(within(settings).queryAllByRole("button")).toEqual([]);
-    expect(within(lost).getAllByRole("button")).toHaveLength(1);
+    // The dot rides in the band and opens its detail; the one way back is
+    // the band's own button.
+    const pressable = within(lost)
+      .getAllByRole("button")
+      .filter((b) => b.getAttribute("aria-expanded") === null);
+    expect(pressable.map((b) => b.textContent)).toEqual(["Try again"]);
+  });
+
+  // The band and the dot said the same drop twice: "Disconnected" over "Can't
+  // reach the desktop". The band now carries the dot, and the row above goes.
+  it("a stopped link is said once, by the band that carries the dot", async () => {
+    boot({ ...DECLARED, retry: NO_RETRY });
+    await live();
+    act(() =>
+      desktop.link.end({ kind: "error", message: "desktop went away" }),
+    );
+    await waitFor(() => expect(button(/try again/i)).not.toBe(null));
+
+    const [lost] = screen.getAllByRole("alert");
+    expect(within(lost).getByTestId("link-dot")).toBeTruthy();
+    expect(
+      within(lost).getByRole("button", { name: "Lost the desktop" }),
+    ).toBeTruthy();
+    expect(
+      document.querySelector("[data-link-row]")?.className.split(/\s+/),
+    ).toContain("hidden");
   });
 
   // A terminal keeps a link failure out of its grid because this screen says
