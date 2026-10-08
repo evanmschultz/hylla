@@ -152,15 +152,17 @@ if [ "${GATE_BLIND_SURFACES:-1}" = 1 ]; then
   # THE REAL-APP FILES TIER (DL-435 item 4): the front end's boundary fakes (`FakeDisk`,
   # `FakeAttachments`) checked call for call against the real desktop, and a real AppKit mouse
   # drag. `real_app_files` starts the app IN THE BACKGROUND on a throwaway home and data dir and
-  # runs `app/tests/real-app/{explorer,attachments}.test.ts` on it; a skipped spec fails it. The
-  # binary embeds the front end, so the front end is built first. The WebDriver build shares
+  # runs `app/tests/real-app/{explorer,attachments}.test.ts` on it; a skipped spec fails it.
+  # `real_app_terminal_drop` drops files on a real terminal through AppKit, a staged screenshot
+  # the drag removes among them, and reads what the shell was typed and the kept copy's bytes.
+  # The binary embeds the front end, so the front end is built first. The WebDriver build shares
   # the standing Tauri dir: features are part of cargo's unit hash, so neither build evicts the
   # other's artifacts, and this step runs after `tauri-test` so its binary is the one at the path.
   step real-app-frontend env -C app pnpm build
   step real-app-files env CARGO_TARGET_DIR="$GATE_ROOT/hylla-gate-tauri" \
     HYLLA_REALAPP_BIN="$GATE_ROOT/hylla-gate-tauri/debug/hylla-app" cargo nextest run \
     --manifest-path app/src-tauri/Cargo.toml --features wdio,tauri/custom-protocol \
-    --run-ignored only -E 'test(real_app_files)' --no-fail-fast
+    --run-ignored only -E 'test(real_app_files) | binary(real_app_terminal_drop)' --no-fail-fast
   # `test:e2e` type-checks only the e2e project; the src project is `frontend-static`'s, above.
   step e2e   env -C app pnpm test:e2e
 else

@@ -112,9 +112,12 @@ matches that name to the clipboard's file and reads the picture. An empty paste
 makes Claude Code read the clipboard's image, and for a copied file that image
 is the file's generic icon.
 
-`real_app_terminal_drop.rs` drops two files on a terminal running `cat` and
-checks the escaped paths it reads. It is opt-in the same way. The drop uses a
-private pasteboard, so it never touches the system clipboard.
+`real_app_terminal_drop.rs` drops files on a terminal running `cat` and checks
+the escaped paths it reads. One is a staged screenshot that is removed as the
+drop returns, as macOS removes it: the path typed must be the app's kept copy
+in the project's `.hylla/drops/`, holding the screenshot's bytes. It is opt-in
+the same way, and the §2.1 gate's `real-app-files` step runs it too. The drop
+uses a private pasteboard, so it never touches the system clipboard.
 
 ## The files tier, and the gate that runs it
 

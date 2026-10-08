@@ -1,25 +1,15 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { DesktopIpc, knowsNoFont } from "./terminalBoundary.test-support";
 
 // The desktop host is the boundary: its lookup has its own tests against Core
 // Text (src-tauri/src/modules/fonts.rs). This one knows no font at all.
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: async (cmd: string, args: { name: string }) => {
-    if (cmd === "installed_font_family") {
-      throw { kind: "not_installed", family: args.name };
-    }
-    return null;
-  },
-}));
-vi.mock("@tauri-apps/api/event", () => ({
-  emit: async () => {},
-  listen: async () => () => {},
-}));
+new DesktopIpc().install().answer = knowsNoFont;
 
-import { loadTerminalFace } from "./lib/terminalFace";
-import { TerminalStack } from "./TerminalStack";
+const { loadTerminalFace } = await import("./lib/terminalFace");
+const { TerminalStack } = await import("./TerminalStack");
 
 afterEach(() => {
   cleanup();

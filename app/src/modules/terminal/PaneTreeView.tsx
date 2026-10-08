@@ -48,6 +48,9 @@ export function PaneTreeView(props: Props) {
           if (!focused) onFocusLeaf(node.id);
         }}
         data-pane-leaf={node.id}
+        // Read by the file drop: a shell on another computer cannot open a
+        // file dropped on this device.
+        data-pane-remote={remote ? "" : undefined}
         className="relative h-full w-full"
       >
         <TerminalPane

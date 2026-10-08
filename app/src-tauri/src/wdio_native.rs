@@ -121,10 +121,6 @@ enum Input {
         x: f64,
         y: f64,
         device_pixel_ratio: f64,
-        /// Each item is the one a screenshot's floating thumbnail drags: its
-        /// staged file's URL beside a file promise and the picture's PNG.
-        #[serde(default)]
-        screenshot_thumbnail: bool,
     },
     /// Plain text dropped at a point given in the page's CSS pixels: a drag
     /// that carries no file path, handed over as `DropFiles` hands its paths.
@@ -391,52 +387,23 @@ unsafe fn find_view(view: *mut AnyObject, kind: &AnyClass) -> *mut AnyObject {
 
 /// What a drag carries on its pasteboard.
 enum Payload<'a> {
-    /// File paths, one file URL per item, as Finder writes them; as a
-    /// screenshot's floating thumbnail writes them when `thumbnail` is set.
-    Paths {
-        paths: &'a [String],
-        thumbnail: bool,
-    },
+    /// File paths, one file URL per item, as Finder writes them.
+    Paths(&'a [String]),
     /// Plain text, with no file path.
     Text(&'a str),
 }
 
-/// The pasteboard types a screenshot's floating thumbnail adds beside its
-/// staged file's URL, with the values it gives them.
-const THUMBNAIL_PROMISE: &[(&str, &str)] = &[
-    ("com.apple.NSFilePromiseItemMetaData", ""),
-    (
-        "com.apple.pasteboard.promised-file-content-type",
-        "public.png",
-    ),
-];
-
-/// The drag item for the file at `path`: its file URL, and for a screenshot
-/// thumbnail also the file promise and the picture's PNG.
+/// The drag item for the file at `path`: its file URL.
 ///
 /// # Safety
 /// Main thread only.
-unsafe fn dragged_file(path: &str, thumbnail: bool) -> Retained<AnyObject> {
+unsafe fn dragged_file(path: &str) -> Retained<AnyObject> {
     let item: Retained<AnyObject> = msg_send![class(c"NSPasteboardItem"), new];
     let path = NSString::from_str(path);
     let url: *mut AnyObject = msg_send![class(c"NSURL"), fileURLWithPath: &*path];
     let url_text: *mut NSString = msg_send![url, absoluteString];
     let _: Bool =
         msg_send![&*item, setString: url_text, forType: &*NSString::from_str("public.file-url")];
-    if thumbnail {
-        for (kind, value) in THUMBNAIL_PROMISE {
-            let _: Bool = msg_send![
-                &*item,
-                setString: &*NSString::from_str(value),
-                forType: &*NSString::from_str(kind)
-            ];
-        }
-        let png: *mut AnyObject = msg_send![class(c"NSData"), dataWithContentsOfFile: &*path];
-        if !png.is_null() {
-            let _: Bool =
-                msg_send![&*item, setData: png, forType: &*NSString::from_str("public.png")];
-        }
-    }
     item
 }
 
@@ -493,9 +460,7 @@ unsafe fn drop_on_webview(
         msg_send![class(c"NSPasteboard"), pasteboardWithUniqueName];
     let _: isize = msg_send![&*pasteboard, clearContents];
     let objects: Vec<Retained<AnyObject>> = match payload {
-        Payload::Paths { paths, thumbnail } => {
-            paths.iter().map(|p| dragged_file(p, thumbnail)).collect()
-        }
+        Payload::Paths(paths) => paths.iter().map(|p| dragged_file(p)).collect(),
         Payload::Text(text) => {
             let item: Retained<AnyObject> = msg_send![class(c"NSPasteboardItem"), new];
             let _: Bool = msg_send![
@@ -927,7 +892,6 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                 x,
                 y,
                 device_pixel_ratio,
-                screenshot_thumbnail,
             } => {
                 let Some(mtm) = MainThreadMarker::new() else {
                     return serde_json::json!({ "error": "not on the main thread" });
@@ -935,10 +899,7 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                 return drop_on_webview(
                     mtm,
                     window,
-                    Payload::Paths {
-                        paths,
-                        thumbnail: *screenshot_thumbnail,
-                    },
+                    Payload::Paths(paths),
                     *x,
                     *y,
                     *device_pixel_ratio,
