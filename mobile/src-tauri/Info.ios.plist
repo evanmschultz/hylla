@@ -15,6 +15,10 @@
 	<string>Hylla uses the camera to scan the pairing code your desktop shows.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Hylla uses Face ID to unlock the key that connects this phone to your desktop.</string>
+	<!-- The web view's own picture menu offers Save to Photos; without this key iOS
+	     aborts the app on that save instead of asking. -->
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Hylla saves a picture to your photos only when you choose Save to Photos.</string>
 	<!-- Export compliance, answered once in App Store Connect (DL-563): standard algorithms
 	     only, no proprietary ones, so no documents are needed. Re-answer before any wider
 	     release (prerelease checklist item 13). -->

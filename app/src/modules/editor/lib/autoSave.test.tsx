@@ -2,15 +2,6 @@
 
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-const prefs = vi.hoisted(() => ({ mode: "off" as string }));
-
-vi.mock("@/modules/settings/preferences", () => ({
-  usePreferencesStore: {
-    getState: () => ({ editorAutoSaveMode: prefs.mode }),
-  },
-}));
-
 import {
   autoSaveFires,
   createSingleFlightSave,
@@ -18,6 +9,14 @@ import {
   useFocusAutoSave,
 } from "@/modules/editor/lib/autoSave";
 import type { AutoSaveMode } from "@/modules/settings/autoSaveMode";
+import { usePreferencesStore } from "@/modules/settings/preferences";
+
+/** The auto save setting, as Settings writes it to the app's own store. */
+const prefs = {
+  set mode(mode: AutoSaveMode) {
+    usePreferencesStore.setState({ editorAutoSaveMode: mode });
+  },
+};
 
 type Deferred = { promise: Promise<boolean>; resolve: (v: boolean) => void };
 function deferred(): Deferred {
@@ -192,7 +191,7 @@ describe("focus auto save in an editor", () => {
   });
 
   it("saves nothing on focus change in the other modes", () => {
-    for (const mode of ["off", "afterDelay", "onWindowChange"]) {
+    for (const mode of ["off", "afterDelay", "onWindowChange"] as const) {
       prefs.mode = mode;
       const { save, view } = mount();
       view.getByTestId("code").focus();
@@ -224,7 +223,7 @@ describe("focus auto save in an editor", () => {
   });
 
   it("saves when the app loses focus, in both window and focus modes", async () => {
-    for (const mode of ["onWindowChange", "onFocusChange"]) {
+    for (const mode of ["onWindowChange", "onFocusChange"] as const) {
       vi.useFakeTimers();
       prefs.mode = mode;
       const { save } = mount();
