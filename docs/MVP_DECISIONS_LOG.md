@@ -18427,3 +18427,18 @@ a daily tool update moves a pinned tool; `cascade` or `cas-` appears in tracked 
 Broken if: an agent reads a Draft; agent-to-agent talk happens outside the board or the audit; an
 escalation cannot reach the orchestrator; any setting changes before the user approves; a denial
 reaches the agent without the user's reason.
+
+## DL-575 · ON A PHONE, A FILE OPENS FULL SCREEN AND ZOOMS LIKE ANY APP; COMPOSE IS THE WAY TO TYPE TO AN AGENT (dev-ruled 2026-10-07)
+
+1. **A file opened on the phone takes the whole screen.** Pinch-zoom, double-tap zoom and pan
+   work. Back, an X, or a swipe closes it. That is the expected behaviour of an app.
+2. **A file attached to a card opens from that card**, on the phone as on the desktop. "Can't
+   show this file" for a card's own image is a defect.
+3. **Zooming never crashes the app**, however often it is repeated.
+4. **The docs, the tutorial and the first-run guidance say plainly:** on iOS, do not type straight
+   into an agent (e.g. Claude Code) in the terminal. Use **Compose**: it gives the natural native
+   keyboard, and from there you insert or send.
+
+Broken if: a card's image shows "Can't show this file" on the phone; a phone file view cannot be
+zoomed or closed by Back, X or swipe; repeated zoom crashes the app; the tutorial does not point
+phone typing to Compose.
