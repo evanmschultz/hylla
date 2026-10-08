@@ -1,3 +1,4 @@
+import { DEFAULT_THEME_ID } from "@/modules/theme/types";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import shippedNotices from "../../../../crates/hylla-settings/seed/notices.json";
 
@@ -11,7 +12,8 @@ export type Answer = (args: Record<string, unknown>) => unknown;
  * The desktop's theme authority (`theme_authority_snapshot` and
  * `theme_authority_mutate`): one revisioned list of custom themes and the
  * theme selected, as the Rust side holds them. A write against a revision
- * that moved is retryable, as there; every other write commits.
+ * that moved is retryable, as there; every other write commits. Deleting the
+ * selected theme selects the shipped default, as there.
  */
 export function themeAuthority(): {
   state: { revision: number; records: { id: string }[]; selected: string };
@@ -57,9 +59,10 @@ export function themeAuthority(): {
         }
         const op = r.operation;
         if (op.kind === "select") state.selected = op.themeId;
-        else if (op.kind === "delete")
+        else if (op.kind === "delete") {
           state.records = state.records.filter((t) => t.id !== op.themeId);
-        else
+          if (state.selected === op.themeId) state.selected = DEFAULT_THEME_ID;
+        } else
           state.records = [
             ...state.records.filter((t) => t.id !== op.record.id),
             op.record,

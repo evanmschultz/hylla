@@ -543,6 +543,37 @@ describe("the search box asks the one board search (DL-531)", () => {
     expect(notice.textContent).toBe("");
   }, 60_000);
 
+  it("never lets an old answer bring back a mode turned off since", async () => {
+    let on = true;
+    meaningWhile(() => on);
+    const meaningOn = answer;
+    // The offer read when the window first comes back is held: it was asked
+    // while meaning was on, and answers after it was turned off.
+    const stale = held();
+    let offers = 0;
+    answer = (request) => {
+      if (request.query === undefined && ++offers === 2) return stale.later;
+      return meaningOn(request);
+    };
+    page();
+    await screen.findByTestId("kanban-search-mode");
+
+    fireEvent.focus(window);
+    await waitFor(() => expect(offers).toBe(2));
+    on = false;
+    fireEvent.focus(window);
+    await waitFor(() =>
+      expect(screen.queryByTestId("kanban-search-mode")).toBeNull(),
+    );
+
+    // The older answer lands last, still offering meaning. It is not the
+    // host's word now.
+    stale.settle({ ...finding(), modes: ["keyword", "vector", "mixed"] });
+    await stale.later;
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByTestId("kanban-search-mode")).toBeNull();
+  }, 60_000);
+
   it("shows no answer for other words: a space after the last word searches again (DL-560)", async () => {
     const whole = held();
     answer = (request) => {

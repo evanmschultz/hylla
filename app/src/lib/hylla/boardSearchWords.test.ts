@@ -75,6 +75,19 @@ describe("a refused board search in the person's words", () => {
     });
   });
 
+  it("says Hylla started without its model settings, and to restart it", async () => {
+    const err = await refused({
+      error:
+        "board embeddings are on, but this host was started without its model declarations; restart it",
+      refusal: "models_not_wired",
+    });
+    expect(boardSearchRefusal(err)?.kind).toBe("models_not_wired");
+    expect(boardSearchWords(err)).toEqual({
+      said: "Hylla started without its model settings. Restart Hylla, then try again.",
+      detail: null,
+    });
+  });
+
   it("says a failure of no known kind in the desktop's own words", async () => {
     for (const refusal of [
       { error: "limit must be greater than zero", refusal: "other" },
