@@ -1,6 +1,8 @@
-//! A paired phone registering for Apple push: its device token and the push host it belongs
-//! to, kept in `settings.db` under the phone's own enrolled id. The id is the connection's,
-//! never one the phone names, so a phone only ever registers itself.
+//! A paired phone registering for Apple push: its device token, the push host it belongs to, and
+//! the bundle id of the app holding it (a development build and a TestFlight build differ, and a
+//! push must name the one the token belongs to), kept in `settings.db` under the phone's own
+//! enrolled id. The id is the connection's, never one the phone names, so a phone only ever
+//! registers itself.
 
 use hylla_settings::ApnsEnvironment;
 use serde_json::Value;
@@ -9,18 +11,21 @@ use tauri::{AppHandle, Manager, Runtime};
 use super::{Args, Reply, Table};
 use crate::hylla::HyllaState;
 
-/// The one command; its arguments are `{token, environment}`.
+/// The one command; its arguments are `{token, environment, topic}`. A phone built before it
+/// sent `topic` omits it and is pushed under the declared topic.
 pub(super) const REGISTER: &str = "phone_push_register";
 /// Names the shape a refused registration broke, never the value: a wrong paste may be
 /// something else.
-const MALFORMED: &str =
-    "phone_push_register takes {token, environment}; environment is sandbox or production";
+const MALFORMED: &str = "phone_push_register takes {token, environment, topic}; environment is \
+     sandbox or production, topic is the app's bundle id";
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Registration {
     token: String,
     environment: ApnsEnvironment,
+    #[serde(default)]
+    topic: Option<String>,
 }
 
 pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
@@ -41,7 +46,12 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
             })?;
             state
                 .settings()
-                .apns_device_set(&device, &wanted.token, wanted.environment)
+                .apns_device_set(
+                    &device,
+                    &wanted.token,
+                    wanted.environment,
+                    wanted.topic.as_deref(),
+                )
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(Reply::Json(Value::Null))
@@ -126,15 +136,18 @@ mod tests {
         db.apns_devices().await.expect("the tokens read")
     }
 
+    const DEV_TOPIC: &str = "io.hylla.mobile.dev";
+    const TESTFLIGHT_TOPIC: &str = "io.hylla.mobile";
+
     /// Exactly what the phone's `push_device_token` hands the webview to send
     /// (`mobile/src-tauri/src/push.rs` pins the same JSON from its side).
-    fn sent(token: &str, environment: &str) -> Value {
-        json!({"token": token, "environment": environment})
+    fn sent(token: &str, environment: &str, topic: &str) -> Value {
+        json!({"token": token, "environment": environment, "topic": topic})
     }
 
     /// Each phone's registration lands under the id this desktop enrolled IT under, whatever
     /// the phone says: two phones never overwrite each other, and a second registration from
-    /// one phone replaces its own token, environment and all.
+    /// one phone replaces its own token, environment, topic and all.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn each_paired_phone_registers_its_own_token_over_the_link() {
         let root = tempfile::tempdir().expect("tempdir");
@@ -146,21 +159,23 @@ mod tests {
         let (mut a, a_id) = phone(&server).await;
         let (mut b, b_id) = phone(&server).await;
 
-        let first = call(&mut a, 1, sent(TOKEN, "sandbox")).await;
-        let other = call(&mut b, 1, sent(OTHER_TOKEN, "production")).await;
+        let first = call(&mut a, 1, sent(TOKEN, "sandbox", DEV_TOPIC)).await;
+        let other = call(&mut b, 1, sent(OTHER_TOKEN, "production", TESTFLIGHT_TOPIC)).await;
         let after_both = registered(&db).await;
-        let again = call(&mut a, 2, sent(OTHER_TOKEN, "production")).await;
+        let again = call(&mut a, 2, sent(OTHER_TOKEN, "production", TESTFLIGHT_TOPIC)).await;
 
         let mut want = vec![
             ApnsDevice {
                 device_id: a_id.clone(),
                 token: OTHER_TOKEN.to_owned(),
                 environment: ApnsEnvironment::Production,
+                topic: Some(TESTFLIGHT_TOPIC.to_owned()),
             },
             ApnsDevice {
                 device_id: b_id.clone(),
                 token: OTHER_TOKEN.to_owned(),
                 environment: ApnsEnvironment::Production,
+                topic: Some(TESTFLIGHT_TOPIC.to_owned()),
             },
         ];
         want.sort_by(|x, y| x.device_id.cmp(&y.device_id));
@@ -169,6 +184,7 @@ mod tests {
                 device_id: a_id,
                 token: TOKEN.to_ascii_lowercase(),
                 environment: ApnsEnvironment::Sandbox,
+                topic: Some(DEV_TOPIC.to_owned()),
             },
             want.iter()
                 .find(|d| d.device_id == b_id)
@@ -203,8 +219,10 @@ mod tests {
 
         let mut refused = Vec::new();
         for (id, args) in (1..).zip([
-            sent(secretish, "sandbox"),
-            sent(TOKEN, "development"),
+            sent(secretish, "sandbox", DEV_TOPIC),
+            sent(TOKEN, "development", DEV_TOPIC),
+            sent(TOKEN, "sandbox", &format!("{secretish}/pasted")),
+            sent(TOKEN, "sandbox", "io.hylla\r\napns-priority: 5"),
             json!({"token": TOKEN}),
             json!({"token": TOKEN, "environment": "sandbox", "device": "someone-else"}),
         ]) {
@@ -220,9 +238,41 @@ mod tests {
         assert_eq!(registered(&db).await, Vec::new());
         // Control: the same phone's well-formed registration is taken.
         assert_eq!(
-            call(&mut ws, 9, sent(TOKEN, "sandbox")).await,
+            call(&mut ws, 9, sent(TOKEN, "sandbox", DEV_TOPIC)).await,
             Ok(Value::Null)
         );
         assert_eq!(registered(&db).await.len(), 1);
+    }
+
+    /// A phone built before it sent its topic still registers; it is pushed under the declared
+    /// topic.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_registration_without_a_topic_is_kept_naming_none() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        let db = app.state::<HyllaState>().settings().clone();
+        let server = served(app.handle(), root.path()).await;
+        let (mut ws, id) = phone(&server).await;
+
+        assert_eq!(
+            call(
+                &mut ws,
+                1,
+                json!({"token": TOKEN, "environment": "production"})
+            )
+            .await,
+            Ok(Value::Null)
+        );
+        assert_eq!(
+            registered(&db).await,
+            vec![ApnsDevice {
+                device_id: id,
+                token: TOKEN.to_ascii_lowercase(),
+                environment: ApnsEnvironment::Production,
+                topic: None,
+            }]
+        );
     }
 }

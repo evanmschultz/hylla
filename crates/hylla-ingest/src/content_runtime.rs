@@ -699,8 +699,7 @@ mod tests {
 
     #[test]
     fn unset_api_key_variable_rejects_naming_only_the_variable() {
-        // NOT `HYLLA_`-prefixed: that namespace is reserved and would reject as
-        // an INVALID name before the unset-variable path could be reached.
+        // A name nothing sets, so the unset-variable path is the one reached.
         const ABSENT: &str = "CONTENT_RUNTIME_TEST_ABSENT_EMBED_KEY";
         assert!(std::env::var_os(ABSENT).is_none(), "{ABSENT} must be unset");
         let cascade = cascade(&format!(

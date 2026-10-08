@@ -1,0 +1,633 @@
+//! What a new terminal window's environment holds, for a process started without it.
+//!
+//! An app opened from Finder, the Dock or Spotlight holds launchd's environment, and a server an
+//! agent harness starts holds whatever that harness passed on. Neither has what a person's shell
+//! startup files export, so a declared variable missing from this process is read from a shell
+//! started the way a terminal starts one, asking it for the declared names and no others. No value
+//! is ever logged or placed in an error.
+
+use std::collections::HashMap;
+use std::process::Command;
+
+use crate::ConfigError;
+use crate::providers::{EnvVarName, resolve_secret_from_env};
+
+/// Printed around what the shell is asked for, each between NULs. Neither can be a variable,
+/// which holds an `=`, so what the user's startup files print before or after is never read as
+/// one.
+const ENV_BEGIN: &[u8] = b"\0HYLLA-ENV-BEGIN\0";
+const ENV_END: &[u8] = b"\0HYLLA-ENV-END\0";
+
+/// Prints the whole environment.
+pub const PRINT_ENV: &str = "/usr/bin/env -0";
+
+/// How long a shell may take to answer. Startup files that wait on something must not hang
+/// whoever asked.
+#[cfg(unix)]
+const CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The places looked, as a refusal names them.
+#[cfg(unix)]
+const LOOKED_IN_BOTH: &str =
+    "this process's environment and a new terminal's (an interactive login shell)";
+#[cfg(unix)]
+const LOOKED_IN_UNREAD_SHELL: &str =
+    "this process's environment, and a new terminal's environment could not be read";
+#[cfg(unix)]
+const LOOKED_IN_NO_SHELL: &str =
+    "this process's environment, and no login shell is known here (`SHELL` is unset)";
+#[cfg(not(unix))]
+const LOOKED_IN_BOTH: &str = "this process's environment";
+
+/// `shell`, started the way a macOS terminal starts it and told to run `body` between the
+/// markers.
+#[must_use]
+pub fn terminal_shell(shell: &str, body: &str) -> Command {
+    let mut cmd = Command::new(shell);
+    // Interactive AND login, as Terminal, iTerm2 and Ghostty start it: zsh then reads
+    // `~/.zprofile` and `~/.zshrc`, bash `~/.bash_profile`. A login shell that is not interactive
+    // skips `~/.zshrc`, where most zsh users set PATH, and reports a PATH no terminal has.
+    cmd.args([
+        "-i",
+        "-l",
+        "-c",
+        &format!(
+            "/usr/bin/printf '\\000%s\\000' HYLLA-ENV-BEGIN; {body}; \
+             /usr/bin/printf '\\000%s\\000' HYLLA-ENV-END"
+        ),
+    ]);
+    cmd
+}
+
+/// The account's login shell as this process's environment names it, when it does.
+#[must_use]
+pub fn account_shell() -> Option<String> {
+    std::env::var("SHELL")
+        .ok()
+        .filter(|shell| !shell.trim().is_empty())
+}
+
+/// What `cmd` printed between the markers, or `None` without both.
+#[cfg(unix)]
+fn between_markers(cmd: &mut Command) -> Option<Vec<u8>> {
+    let out = capture_stdout(cmd, Some(ENV_END))?;
+    let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
+    let start = find(&out, ENV_BEGIN)? + ENV_BEGIN.len();
+    let len = find(&out[start..], ENV_END)?;
+    Some(out[start..start + len].to_vec())
+}
+
+/// The environment `cmd` prints between the markers.
+#[cfg(unix)]
+pub fn read_terminal_env(cmd: &mut Command) -> Option<HashMap<String, String>> {
+    parse_env0(&between_markers(cmd)?)
+}
+
+/// A command printing the environment's entries for `names`, so the rest of what a person's shell
+/// holds mostly stays in it. Not all of it: `grep` matches `^` after any newline, so a variable
+/// whose value holds a newline then `NAME=` is printed whole, and only [`terminal_vars`]'s name
+/// check keeps it out. `None` when a name is not a plain variable name: the shell would read it as
+/// code.
+fn print_only(names: &[&str]) -> Option<String> {
+    let plain = |name: &&str| {
+        let mut bytes = name.bytes();
+        bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+            && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    if names.is_empty() || !names.iter().all(plain) {
+        return None;
+    }
+    Some(format!(
+        "/usr/bin/env -0 | /usr/bin/grep -z -E '^({})='",
+        names.join("|")
+    ))
+}
+
+/// The values `names` have in `shell` started as a terminal starts it, and nothing else from its
+/// environment. A name it does not set is absent from the map. `None` when the shell printed
+/// nothing readable, or a name is not a plain variable name.
+#[cfg(unix)]
+pub fn terminal_vars(shell: &str, names: &[&str]) -> Option<HashMap<String, String>> {
+    let body = print_only(names)?;
+    let printed = env0_pairs(&between_markers(&mut terminal_shell(shell, &body))?);
+    Some(
+        printed
+            .into_iter()
+            .filter(|(name, _)| names.contains(&name.as_str()))
+            .collect(),
+    )
+}
+
+/// Ends `child` and reaps it. Both calls may fail only because it already ended, which is the
+/// state wanted.
+#[cfg(unix)]
+fn end(child: &mut std::process::Child) {
+    // WHY: an error here means the child already exited; there is nothing left to stop.
+    let _ = child.kill();
+    // WHY: the same; waiting only reaps, so a failure leaves nothing behind.
+    let _ = child.wait();
+}
+
+/// What `cmd` prints up to its end, or up to and including `until` when given, or `None` when it
+/// cannot start or outlives the timeout. `until` ends the read without waiting for the pipe to
+/// close, because a background job an interactive shell's startup files launch keeps it open for
+/// its whole life.
+#[cfg(unix)]
+pub fn capture_stdout(cmd: &mut Command, until: Option<&'static [u8]>) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::sync::mpsc;
+
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().ok()?;
+    let Some(mut stdout) = child.stdout.take() else {
+        end(&mut child);
+        return None;
+    };
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::Builder::new()
+        .name("hylla-shell-env".into())
+        .spawn(move || {
+            let mut buf = Vec::with_capacity(8 * 1024);
+            let mut chunk = [0u8; 8 * 1024];
+            loop {
+                match stdout.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+                if until.is_some_and(|end| buf.windows(end.len()).any(|w| w == end)) {
+                    break;
+                }
+            }
+            // WHY: the receiver is gone only after a timeout, when nobody wants the bytes.
+            let _ = tx.send(buf);
+        });
+    if reader.is_err() {
+        end(&mut child);
+        return None;
+    }
+    match rx.recv_timeout(CAPTURE_TIMEOUT) {
+        Ok(bytes) => {
+            if until.is_some() {
+                // The shell may still be running its logout files; what was asked is read.
+                end(&mut child);
+            } else {
+                // WHY: the child closed its output; a failed reap leaves nothing to act on.
+                let _ = child.wait();
+            }
+            Some(bytes)
+        }
+        Err(_) => {
+            end(&mut child);
+            None
+        }
+    }
+}
+
+/// `env -0` output as a map; `None` when it holds no variable.
+#[must_use]
+pub fn parse_env0(bytes: &[u8]) -> Option<HashMap<String, String>> {
+    let env = env0_pairs(bytes);
+    if env.is_empty() {
+        return None;
+    }
+    Some(env)
+}
+
+/// `NAME=value` records separated by NULs, as `env -0` prints them, as a map. Empty when there
+/// are none: a filtered print may rightly hold no variable.
+#[must_use]
+pub fn env0_pairs(bytes: &[u8]) -> HashMap<String, String> {
+    bytes
+        .split(|&b| b == 0)
+        .filter(|chunk| !chunk.is_empty())
+        .filter_map(|chunk| {
+            let s = std::str::from_utf8(chunk).ok()?;
+            let (k, v) = s.split_once('=')?;
+            if k.is_empty() {
+                return None;
+            }
+            Some((k.to_string(), v.to_string()))
+        })
+        .collect()
+}
+
+/// A value that counts: blank is the same as unset, as it is for this process's own environment.
+fn present(value: &str) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+/// Declared variables read from this process's environment, else a new terminal's.
+#[derive(Debug, Clone, Default)]
+pub struct EnvThenLoginShell {
+    /// The shell standing in for a new terminal; `None` is [`account_shell`], found at lookup
+    /// time.
+    shell: Option<String>,
+}
+
+impl EnvThenLoginShell {
+    /// Reads a missing variable from the account's login shell, as `SHELL` names it.
+    #[must_use]
+    pub const fn login_shell() -> Self {
+        Self { shell: None }
+    }
+
+    /// Reads a missing variable from `shell`, started as a terminal starts it.
+    #[must_use]
+    pub fn shell(shell: impl Into<String>) -> Self {
+        Self {
+            shell: Some(shell.into()),
+        }
+    }
+
+    /// The value of each of `names`, in order: this process's own when it has one, so a variable
+    /// it was given always wins; else the one a new terminal holds. Only the missing names are
+    /// asked of the shell, and no shell starts when none is missing. It may block on the shell.
+    ///
+    /// # Errors
+    /// [`ConfigError::DeclaredVarAbsent`] naming the first variable with no value in either place,
+    /// and saying where it looked. Never a value.
+    pub fn values<const N: usize>(
+        &self,
+        names: [&EnvVarName; N],
+    ) -> Result<[String; N], ConfigError> {
+        let mut values: [Option<String>; N] =
+            names.map(|name| resolve_secret_from_env(name).ok().and_then(|v| present(&v)));
+
+        #[cfg(unix)]
+        let looked_in = {
+            let missing: Vec<&str> = names
+                .iter()
+                .zip(&values)
+                .filter(|(_, value)| value.is_none())
+                .map(|(name, _)| name.as_str())
+                .collect();
+            if missing.is_empty() {
+                LOOKED_IN_BOTH
+            } else {
+                match self.shell.clone().or_else(account_shell) {
+                    None => LOOKED_IN_NO_SHELL,
+                    Some(shell) => match terminal_vars(&shell, &missing) {
+                        None => LOOKED_IN_UNREAD_SHELL,
+                        Some(found) => {
+                            for (name, value) in names.iter().zip(values.iter_mut()) {
+                                if value.is_none() {
+                                    *value = found.get(name.as_str()).and_then(|v| present(v));
+                                }
+                            }
+                            LOOKED_IN_BOTH
+                        }
+                    },
+                }
+            }
+        };
+        #[cfg(not(unix))]
+        let looked_in = {
+            // WHY: no terminal environment can be read off unix, so the shell goes unused.
+            let _ = &self.shell;
+            LOOKED_IN_BOTH
+        };
+
+        if let Some(i) = values.iter().position(Option::is_none) {
+            return Err(ConfigError::DeclaredVarAbsent {
+                var: names[i].as_str().to_owned(),
+                looked_in,
+            });
+        }
+        Ok(values.map(Option::unwrap_or_default))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+
+    #[test]
+    fn output_without_both_markers_is_not_an_environment() {
+        let mut no_end = Command::new("/bin/sh");
+        no_end.args([
+            "-c",
+            "/usr/bin/printf '\\000%s\\000' HYLLA-ENV-BEGIN; /usr/bin/env -0",
+        ]);
+        assert_eq!(read_terminal_env(&mut no_end), None);
+        let mut bare = Command::new("/bin/sh");
+        bare.args(["-c", "/usr/bin/env -0"]);
+        assert_eq!(read_terminal_env(&mut bare), None);
+    }
+
+    /// A name is pasted into the shell's command line, so anything but a plain name is refused
+    /// before a shell starts.
+    #[test]
+    fn only_plain_variable_names_reach_the_shell() {
+        assert!(print_only(&["APNS_KEY_ID", "_X1", "lower_ok"]).is_some());
+        for bad in [
+            "",
+            "1ABC",
+            "A-B",
+            "A B",
+            "A;touch x",
+            "A$(x)",
+            "A|B",
+            "A'B",
+            "A=B",
+        ] {
+            assert_eq!(print_only(&["OK", bad]), None, "{bad:?}");
+        }
+        assert_eq!(print_only(&[]), None);
+        assert_eq!(terminal_vars("/bin/sh", &["A;B"]), None);
+    }
+
+    /// The shell is asked for the named variables only; every other one it holds stays in it.
+    #[test]
+    fn only_the_named_variables_come_back_from_the_shell() {
+        let mut cmd = terminal_shell(
+            "/bin/sh",
+            &print_only(&["HYLLA_TV_A", "HYLLA_TV_C"]).expect("plain"),
+        );
+        cmd.env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HYLLA_TV_A", "a value\nwith a newline and = sign")
+            .env("HYLLA_TV_AB", "a longer name sharing the prefix")
+            .env("HYLLA_TV_B", "not asked for")
+            .env("HYLLA_TV_C", "");
+        let printed = env0_pairs(&between_markers(&mut cmd).expect("both markers"));
+        assert_eq!(
+            printed,
+            HashMap::from([
+                (
+                    "HYLLA_TV_A".to_owned(),
+                    "a value\nwith a newline and = sign".to_owned()
+                ),
+                ("HYLLA_TV_C".to_owned(), String::new()),
+            ])
+        );
+    }
+
+    /// A stand-in for a login shell whose environment is exactly `env`, so nothing the test
+    /// process inherited reaches it. It skips the terminal flags and runs the command it is given.
+    fn fake_shell(dir: &Path, env: &[&str]) -> String {
+        use std::os::unix::fs::PermissionsExt as _;
+        let quoted: Vec<String> = env.iter().map(|pair| format!("'{pair}'")).collect();
+        let script = format!(
+            "#!/bin/sh\nwhile [ \"$#\" -gt 0 ] && [ \"$1\" != -c ]; do shift; done\n\
+             exec /usr/bin/env -i PATH=/usr/bin:/bin {} /bin/sh \"$@\"\n",
+            quoted.join(" ")
+        );
+        let path = dir.join("fake-shell");
+        std::fs::write(&path, script).expect("write the shell");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        path.to_str().expect("utf-8").to_owned()
+    }
+
+    /// Another variable whose value holds a newline then an asked name and `=` never comes back as
+    /// that name, nor as itself: `grep` lets its whole entry through, and the name check drops it.
+    #[test]
+    fn a_value_holding_an_asked_name_after_a_newline_never_comes_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let decoy = "HYLLA_TV_OTHER=x\nAPNS_KEY_ID=from-another-value";
+        for (set, want) in [
+            (
+                vec![decoy, "APNS_KEY_ID=from-the-shell"],
+                HashMap::from([("APNS_KEY_ID".to_owned(), "from-the-shell".to_owned())]),
+            ),
+            (vec![decoy], HashMap::new()),
+        ] {
+            let shell = fake_shell(dir.path(), &set);
+
+            // Where grep lets the decoy through, the name check is what drops it.
+            #[cfg(target_os = "macos")]
+            {
+                let raw = env0_pairs(
+                    &between_markers(&mut terminal_shell(
+                        &shell,
+                        &print_only(&["APNS_KEY_ID"]).expect("plain"),
+                    ))
+                    .expect("both markers"),
+                );
+                assert!(
+                    raw.contains_key("HYLLA_TV_OTHER"),
+                    "grep printed the decoy, so this test reaches the name check"
+                );
+            }
+
+            assert_eq!(terminal_vars(&shell, &["APNS_KEY_ID"]), Some(want));
+        }
+    }
+
+    /// Three variable names no other test declares, each unset for the test's life. The caller
+    /// holds `lock_env` for as long as the returned guards live.
+    struct Names {
+        names: [&'static str; 3],
+        _unset: [crate::RestoreVar; 3],
+    }
+
+    impl Names {
+        fn new(names: [&'static str; 3]) -> Self {
+            Self {
+                names,
+                _unset: names.map(crate::RestoreVar::unset),
+            }
+        }
+
+        fn parsed(&self) -> [EnvVarName; 3] {
+            self.names
+                .map(|n| EnvVarName::parse("notify", n.to_owned()).expect("a name"))
+        }
+    }
+
+    /// A stand-in for the person's login shell, written into `dir`. It records the arguments it
+    /// was started with, one per line, in `shell-ran`; exports `exports` as their startup files
+    /// would; then runs the command it was given with `/bin/sh`.
+    fn fake_login_shell(dir: &Path, exports: &[(&str, &str)]) -> (String, PathBuf) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let ran = dir.join("shell-ran");
+        let mut script = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", ran.display());
+        for (name, value) in exports {
+            script.push_str(&format!("export {name}='{value}'\n"));
+        }
+        script.push_str("while [ \"$#\" -gt 0 ] && [ \"$1\" != -c ]; do shift; done\n");
+        script.push_str("exec /bin/sh \"$@\"\n");
+        let path = dir.join("fake-login-shell");
+        std::fs::write(&path, script).expect("write the shell");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        (path.to_str().expect("utf-8").to_owned(), ran)
+    }
+
+    fn values(source: &EnvThenLoginShell, names: &Names) -> Result<[String; 3], ConfigError> {
+        let [a, b, c] = names.parsed();
+        source.values([&a, &b, &c])
+    }
+
+    /// A variable in this process's own environment wins, and no shell starts.
+    #[test]
+    fn this_processs_environment_is_read_first_and_no_shell_starts() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _env = crate::lock_env();
+        let names = Names::new(["LS_OWN_TEAM", "LS_OWN_KID", "LS_OWN_KEY"]);
+        let (shell, ran) = fake_login_shell(
+            dir.path(),
+            &[
+                (names.names[0], "shell-team"),
+                (names.names[1], "shell-kid"),
+                (names.names[2], "shell-key"),
+            ],
+        );
+        let _own = [
+            crate::RestoreVar::set(names.names[0], "own-team"),
+            crate::RestoreVar::set(names.names[1], " own-kid "),
+            crate::RestoreVar::set(names.names[2], "own-key"),
+        ];
+
+        let got = values(&EnvThenLoginShell::shell(shell), &names).expect("all three");
+
+        assert_eq!(got, ["own-team", "own-kid", "own-key"]);
+        assert!(!ran.exists(), "no shell started");
+    }
+
+    /// A variable this process lacks is read from a new terminal, which is asked for the missing
+    /// names alone; one this process holds still wins over the terminal's.
+    #[test]
+    fn a_variable_this_process_lacks_is_read_from_a_new_terminal_asking_for_it_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _env = crate::lock_env();
+        let names = Names::new(["LS_SHELL_TEAM", "LS_SHELL_KID", "LS_SHELL_KEY"]);
+        let (shell, ran) = fake_login_shell(
+            dir.path(),
+            &[
+                (names.names[0], "shell-team"),
+                (names.names[1], "shell-kid"),
+                (names.names[2], "shell-key"),
+            ],
+        );
+        let _own = crate::RestoreVar::set(names.names[0], "own-team");
+
+        let got = values(&EnvThenLoginShell::shell(shell), &names).expect("all three");
+
+        assert_eq!(got, ["own-team", "shell-kid", "shell-key"]);
+        let args = std::fs::read_to_string(&ran).expect("the shell ran");
+        let mut lines = args.lines();
+        assert_eq!(
+            (lines.next(), lines.next(), lines.next()),
+            (Some("-i"), Some("-l"), Some("-c"))
+        );
+        assert!(
+            args.contains(&format!(
+                "grep -z -E '^({}|{})='",
+                names.names[1], names.names[2]
+            )),
+            "the shell is asked for the two missing names alone: {args}"
+        );
+        assert!(!args.contains(names.names[0]), "{args}");
+    }
+
+    /// With no shell given, the one `SHELL` names is the terminal asked: a server started by an
+    /// agent harness finds the person's exports the same way the desktop app does.
+    #[test]
+    fn with_no_shell_given_the_one_shell_names_is_asked() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _env = crate::lock_env();
+        let names = Names::new(["LS_ACCOUNT_TEAM", "LS_ACCOUNT_KID", "LS_ACCOUNT_KEY"]);
+        let (shell, ran) = fake_login_shell(
+            dir.path(),
+            &[
+                (names.names[0], "shell-team"),
+                (names.names[1], "shell-kid"),
+                (names.names[2], "shell-key"),
+            ],
+        );
+        let _shell = crate::RestoreVar::set("SHELL", &shell);
+        let got = values(&EnvThenLoginShell::login_shell(), &names);
+
+        assert_eq!(
+            got.expect("all three"),
+            ["shell-team", "shell-kid", "shell-key"]
+        );
+        assert!(ran.exists(), "the shell SHELL names was started");
+    }
+
+    /// A variable in neither place is a loud failure naming it, never a guess, and the error
+    /// carries no value either place held.
+    #[test]
+    fn a_variable_in_neither_place_fails_naming_it_and_no_value() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _env = crate::lock_env();
+        let names = Names::new(["LS_NOWHERE_TEAM", "LS_NOWHERE_KID", "LS_NOWHERE_KEY"]);
+        let (shell, _) = fake_login_shell(
+            dir.path(),
+            &[
+                (names.names[0], "shell-team"),
+                (names.names[2], "shell-key"),
+            ],
+        );
+        let _own = crate::RestoreVar::set(names.names[2], "own-key");
+
+        let err = values(&EnvThenLoginShell::shell(shell), &names).expect_err("no key id anywhere");
+
+        assert!(
+            matches!(&err, ConfigError::DeclaredVarAbsent { var, looked_in }
+                if *var == names.names[1] && *looked_in == LOOKED_IN_BOTH),
+            "{err}"
+        );
+        let text = err.to_string();
+        assert!(
+            text.contains(names.names[1]) && text.contains("a new terminal's"),
+            "{text}"
+        );
+        for value in ["shell-team", "shell-key", "own-key"] {
+            assert!(!text.contains(value), "{text}");
+            assert!(!format!("{err:?}").contains(value), "{err:?}");
+        }
+    }
+
+    /// A shell that prints nothing readable fails naming the first missing variable, and says the
+    /// terminal could not be read rather than that the variable is unset there.
+    #[test]
+    fn a_terminal_that_cannot_be_read_fails_saying_so() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _env = crate::lock_env();
+        let names = Names::new(["LS_UNREAD_TEAM", "LS_UNREAD_KID", "LS_UNREAD_KEY"]);
+        let broken = dir.path().join("broken-shell");
+        std::fs::write(&broken, "#!/bin/sh\nexit 1\n").expect("write");
+        std::fs::set_permissions(&broken, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("chmod");
+        let _own = crate::RestoreVar::set(names.names[0], "own-team");
+
+        let err = values(
+            &EnvThenLoginShell::shell(broken.to_str().expect("utf-8")),
+            &names,
+        )
+        .expect_err("unreadable");
+
+        assert!(
+            matches!(&err, ConfigError::DeclaredVarAbsent { var, looked_in }
+                if *var == names.names[1] && *looked_in == LOOKED_IN_UNREAD_SHELL),
+            "{err}"
+        );
+        assert!(err.to_string().contains("could not be read"), "{err}");
+    }
+
+    /// With no shell given and `SHELL` unset, nothing is guessed: the failure says no login shell
+    /// is known.
+    #[test]
+    fn with_no_shell_known_the_failure_says_so() {
+        let _env = crate::lock_env();
+        let names = Names::new(["LS_NOSHELL_TEAM", "LS_NOSHELL_KID", "LS_NOSHELL_KEY"]);
+        let _shell = crate::RestoreVar::unset("SHELL");
+        let err =
+            values(&EnvThenLoginShell::login_shell(), &names).expect_err("nothing set, no shell");
+        assert!(
+            matches!(&err, ConfigError::DeclaredVarAbsent { var, looked_in }
+                if *var == names.names[0] && *looked_in == LOOKED_IN_NO_SHELL),
+            "{err}"
+        );
+    }
+}

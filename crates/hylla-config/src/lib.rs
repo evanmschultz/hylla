@@ -27,6 +27,7 @@ pub mod ingest_wait;
 pub mod layered;
 pub mod layers;
 pub mod log_directive;
+pub mod login_shell;
 pub mod models;
 pub mod notify;
 pub mod pdf_gate;
@@ -69,6 +70,7 @@ pub use ingest_wait::{
 pub use layered::resolve_layered;
 pub use layers::{ENV_PREFIX, Layer, PinnedLeaf, hylla_env_names};
 pub use log_directive::{RUST_LOG, resolve_log_directive};
+pub use login_shell::EnvThenLoginShell;
 pub use models::{
     AlgoModelSetting, FallbackPolicy, ModelEntry, ReasoningEffort, resolve_algo_model,
 };
@@ -77,7 +79,7 @@ pub use notify::{
     NOTIFY_APNS_TEAM_ID_ENV_VAR_KEY, NOTIFY_APNS_TOPIC_KEY, NOTIFY_CONNECT_TIMEOUT_MS_KEY,
     NOTIFY_DEFAULTS_TOML, NOTIFY_ENABLED_KEY, NOTIFY_KIND_KEY, NOTIFY_TIMEOUT_MS_KEY,
     NOTIFY_TOKEN_ENV_VAR_KEY, NOTIFY_URL_KEY, NTFY_DEPRECATED_WARNING, NotifyConfig, NotifyKind,
-    NotifySink, NtfySink, resolve_notify_config,
+    NotifySink, NtfySink, is_bundle_id, resolve_notify_config,
 };
 pub use pdf_gate::{PDF_GATE_DEFAULTS_TOML, PdfGateCaps, resolve_pdf_gate_caps};
 pub use prompts::{
@@ -87,9 +89,10 @@ pub use prompts::{
 };
 pub use provenance::{Provenance, Resolved};
 pub use providers::{
-    EMBED_CONTENT_ALGO, EnvVarName, ProviderAuthMode, ProviderBaseUrl, ProviderConfig,
-    ProviderModelRoute, ProviderRef, ProviderSetting, ResolvedProviderModel, WireModel,
-    resolve_provider, resolve_provider_model, resolve_secret_from_env, split_provider_model,
+    EMBED_CONTENT_ALGO, EnvVarName, EnvVarNameRefusal, ProviderAuthMode, ProviderBaseUrl,
+    ProviderConfig, ProviderModelRoute, ProviderRef, ProviderSetting, RESERVED_ENV_NAMES,
+    ResolvedProviderModel, WireModel, resolve_provider, resolve_provider_model,
+    resolve_secret_from_env, split_provider_model,
 };
 pub use skip_list::{
     SKIP_DIRS_FIELD, SKIP_EXTENSIONS_FIELD, SKIP_FILENAMES_FIELD, SKIP_LIST_ROW,
@@ -605,6 +608,18 @@ pub enum ConfigError {
     )]
     NonUtf8EnvVar { var: String },
 
+    /// A DECLARED variable has no value in any place looked: this process's
+    /// environment, then a new terminal's. `looked_in` names those places; the
+    /// value is never rendered.
+    #[error(
+        "`{var}` is unset or blank in {looked_in}; export it in your shell's startup file \
+         (its value is never logged, stored, or placed in an error)"
+    )]
+    DeclaredVarAbsent {
+        var: String,
+        looked_in: &'static str,
+    },
+
     /// `notify.url` has the wrong shape. The URL is never rendered: an ntfy
     /// topic name is itself a credential on a public server.
     #[error("notify.url is invalid: {reason}")]
@@ -622,24 +637,6 @@ pub enum ConfigError {
     /// wrong paste may be something other than a topic.
     #[error("notify.apns_topic is not a bundle id such as `io.hylla.mobile`")]
     InvalidApnsTopic,
-
-    /// A `notify.*_env_var` field declares a variable under Hylla's own
-    /// config prefix, which the cascade reads as configuration. Built only
-    /// when the name without the prefix is itself a valid name, so a pasted
-    /// value that happens to start with the prefix is never rendered.
-    #[error(
-        "`{key}` declares `{name}`, which claims the reserved `{prefix}` config prefix; \
-         rename the variable to `{unprefixed}` and declare that name",
-        prefix = layers::ENV_PREFIX
-    )]
-    NotifyEnvVarReserved {
-        /// The field, e.g. `notify.apns_key_id_env_var`.
-        key: String,
-        /// The declared variable name.
-        name: String,
-        /// The same name without the prefix.
-        unprefixed: String,
-    },
 
     /// A `notify.*_env_var` field declares something that is not a variable
     /// name. The value is never rendered: it may be a pasted secret.
