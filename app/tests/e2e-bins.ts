@@ -150,6 +150,36 @@ export function buildAndPin(
 }
 
 /**
+ * A dir holding every binary of {@link PINNED_BINARIES}, built from the base
+ * commit, for a run whose change touched no Rust: the binaries are pinned from
+ * it and cargo never runs (DL-591 item 3). `lanes.py gate-tier e2e` provides
+ * it, and only when the checkout differs from the base in front-end paths alone.
+ */
+export const PREBUILT_DIR_VAR = "HYLLA_E2E_PREBUILT_DIR";
+
+/**
+ * Pins `binary` from `prebuiltDir` in `dir`, refusing a dir that lacks it:
+ * falling back to a build would hide that the run was handed the wrong dir.
+ */
+export function pinPrebuilt(
+  binary: CargoBinary,
+  prebuiltDir: string,
+  dir: string,
+): string {
+  const source = path.join(prebuiltDir, binary.name);
+  const named = { [binary.envVar]: source };
+  try {
+    pinnedBinary(binary, named);
+  } catch (cause) {
+    throw new Error(
+      `${PREBUILT_DIR_VAR}=${prebuiltDir}: ${source} does not exist or is not an executable file`,
+      { cause },
+    );
+  }
+  return pinCopy(source, dir, binary.name);
+}
+
+/**
  * The pinned copy's path. Throws naming the variable when it is unset or does
  * not name an executable file, because falling back to cargo's own path would
  * bring the race back.

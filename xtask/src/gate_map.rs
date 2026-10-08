@@ -106,9 +106,8 @@ impl Tier {
             Tier::OwnedPins => "no Cargo.toml or Cargo.lock changed",
             Tier::Lint => "only prose changed",
             Tier::LocalOnly => "only prose changed, or tool-suites runs this suite with the rest",
-            Tier::Clippy | Tier::Discovery | Tier::Coverage => {
-                "no changed path reaches a workspace package"
-            }
+            Tier::Clippy | Tier::Discovery => "no changed path reaches a workspace package",
+            Tier::Coverage => COVERAGE_OFF_PUSH,
             Tier::Tests => {
                 "no changed path reaches a workspace package with tests outside the foundation \
                  tier"
@@ -331,6 +330,17 @@ pub const RULES: &[Rule] = &[
         why: "app source the desktop app compiles in as its RPC test vectors",
     },
     Rule {
+        pat: Pat::File("app/src/modules/notices/private-words.json"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            T(Tier::E2e),
+            T(Tier::RealApp),
+            PackageAt("app/src-tauri/"),
+        ],
+        why: "app source the desktop app compiles in as the words its notices keep private",
+    },
+    Rule {
         pat: Pat::Under("app/src/"),
         effects: &[
             T(Tier::FrontendStatic),
@@ -411,10 +421,6 @@ pub const READS: &[(&str, &str)] = &[
     // the desktop crate, so a compiled-in read selects everything it reaches as well.
     ("app/src-tauri/", ".claude/tools/focus.py"),
     ("app/src-tauri/", "app/src/lib/appStore.ts"),
-    (
-        "app/src-tauri/",
-        "app/src/modules/notices/private-words.json",
-    ),
     (
         "app/src-tauri/",
         "app/src/modules/terminal/lib/useTerminalSession.ts",
@@ -615,6 +621,36 @@ pub fn rule_for(path: &str) -> Option<&'static Rule> {
     RULES.iter().find(|r| r.pat.matches(path))
 }
 
+/// Whether the real-app and e2e tiers may run on the base's prebuilt binaries (DL-591 item 3):
+/// only when the map calls every changed path prose or front end, so no byte any binary is built
+/// from differs. A file a crate compiles in has its own rule naming the crate, which is why this
+/// asks the map and never a path's suffix. A file a Tauri crate's checks read holds that crate to
+/// it, so its binary is built from the lane too. `Err` names the first path that may reach a
+/// binary.
+pub fn prebuilt_backend(changed: &[String]) -> Result<String, String> {
+    for path in changed {
+        if let Some((reader, _)) = READS.iter().find(|(reader, file)| {
+            file == path
+                && GRAPHS.iter().any(|(g, m)| {
+                    *g != Graph::Workspace && m.strip_suffix("Cargo.toml") == Some(*reader)
+                })
+        }) {
+            return Err(format!("{path}: the Tauri crate at {reader} reads it"));
+        }
+        match rule_for(path) {
+            None => return Err(format!("{path}: no rule in the map names it")),
+            Some(r) if !is_prose(r) && !is_front_end(r) => {
+                return Err(format!("{path}: {}", r.why));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(format!(
+        "{} path(s), each prose or front end by the gate map",
+        changed.len()
+    ))
+}
+
 /// How much of one vitest project runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Vitest {
@@ -645,6 +681,11 @@ impl Plan {
             .collect()
     }
 }
+
+/// Why the push gate never runs coverage: it reruns every Rust test instrumented, so a push would
+/// run them twice (DL-591 item 2). `cargo xtask ci` and `.github/workflows/coverage.yml` keep it.
+pub const COVERAGE_OFF_PUSH: &str = "nightly on GitHub and before a release (`cargo xtask ci`); \
+     the push gate runs the Rust tests once (DL-591)";
 
 const FOUNDATION: &str = "hylla-foundation";
 const CLI: &str = "hylla-cli";
@@ -847,6 +888,10 @@ fn plan_with(pkgs: &Packages, changed: &[String], reads: &Reads) -> Plan {
 
     let mut decisions: Vec<(Tier, Result<String, String>)> = Vec::new();
     for t in Tier::ALL {
+        if t == Tier::Coverage {
+            decisions.push((t, Err(COVERAGE_OFF_PUSH.to_owned())));
+            continue;
+        }
         // Both would repeat a suite a sibling tier already runs over everything.
         if everything.is_some() && matches!(t, Tier::LocalOnly | Tier::GateTests) {
             let sibling = if t == Tier::LocalOnly {
@@ -867,9 +912,6 @@ fn plan_with(pkgs: &Packages, changed: &[String], reads: &Reads) -> Plan {
         } else {
             match t {
                 Tier::Clippy | Tier::Discovery => ws_why.clone(),
-                Tier::Coverage => ws_why
-                    .as_ref()
-                    .map(|w| format!("{w}; the floor is over the whole workspace")),
                 Tier::Tests => (!tested.is_empty()).then(|| format!("reaches {}", list(&tested))),
                 Tier::Doctests => (!libs.is_empty()).then(|| format!("reaches {}", list(&libs))),
                 Tier::Size => has(CLI).then(|| format!("reaches {CLI}")),
@@ -1067,15 +1109,18 @@ pub fn changed_paths(root: &Path, base: &str) -> Result<Vec<String>> {
     Ok(set.into_iter().collect())
 }
 
-const USAGE: &str = "usage: cargo xtask gate-plan [--base <rev> | --path <p>...] [--shell]";
+const USAGE: &str = "usage: cargo xtask gate-plan [--base <rev> | --path <p>...] [--shell] | --backend [--path <p>...]";
 
 /// `cargo xtask gate-plan [--base <rev> | --path <p>...] [--shell]`. `--path` asks the map about
 /// named paths instead of the change set: for reading the map, never for gating, which is why the
-/// recipe never passes it.
+/// recipe never passes it. `--backend` prints `shared` or `lane`, a tab, and why, for the named
+/// paths: `lanes.py gate-backend` asks it about the tree's diff against the base's TIP, a
+/// different change set from the plan's merge-base one.
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let mut base_arg: Option<String> = None;
     let mut paths: Vec<String> = Vec::new();
     let mut shell_out = false;
+    let mut backend = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -1094,11 +1139,22 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                     .clone(),
             ),
             "--shell" => shell_out = true,
+            "--backend" => backend = true,
             other => bail!("gate-plan: unexpected argument '{other}'\n{USAGE}"),
         }
     }
     if base_arg.is_some() && !paths.is_empty() {
         bail!("gate-plan: --base and --path are two different change sets; pass one\n{USAGE}");
+    }
+    if backend {
+        if base_arg.is_some() || shell_out {
+            bail!("gate-plan: --backend takes only --path\n{USAGE}");
+        }
+        match prebuilt_backend(&paths) {
+            Ok(why) => println!("shared\t{why}"),
+            Err(why) => println!("lane\t{why}"),
+        }
+        return Ok(());
     }
     // The map's vitest half names two projects; a third would be a suite it never selects. Only
     // assignments may reach stdout, since the recipe evaluates it.
@@ -1253,9 +1309,10 @@ mod tests {
         ] {
             let p = of(&pkgs, &[f, "docs/notes.md"]);
             assert!(p.everything.is_some(), "{f}");
-            // Every tier but two whose suites a sibling already runs over everything.
+            // Every tier but two whose suites a sibling already runs over everything, and
+            // coverage, which never runs on a push.
             let runs = run_set(&p);
-            assert_eq!(runs.len(), Tier::ALL.len() - 2, "{f}: {runs:?}");
+            assert_eq!(runs.len(), Tier::ALL.len() - 3, "{f}: {runs:?}");
             assert!(!runs.contains("local-only") && runs.contains("tool-suites"));
             assert!(!runs.contains("gate-tests") && runs.contains("tests"));
             assert_eq!(p.app, Vitest::Full);
@@ -1266,6 +1323,39 @@ mod tests {
             );
             assert!(sh.contains(&"GATE_PARTITIONS=6".to_owned()), "{sh:?}");
         }
+    }
+
+    /// DL-591 item 2: whatever changed, the push gate never selects coverage, which reruns every
+    /// Rust test instrumented, and it names where coverage runs instead.
+    #[test]
+    fn the_push_gate_runs_the_rust_tests_once() {
+        let pkgs = real();
+        for files in [
+            &["crates/mapeq/src/lib.rs"][..],
+            &["Cargo.lock"],
+            &["some/new/dir/file.txt"],
+            &["xtask/src/main.rs"],
+        ] {
+            let p = of(&pkgs, files);
+            let cov = p
+                .decisions
+                .iter()
+                .find(|(t, _)| *t == Tier::Coverage)
+                .expect("the plan decides coverage");
+            assert_eq!(
+                cov.1,
+                Err(COVERAGE_OFF_PUSH.to_owned()),
+                "{files:?} selected coverage on a push"
+            );
+            assert!(run_set(&p).contains("tests"), "{files:?}: no test tier ran");
+        }
+        assert!(COVERAGE_OFF_PUSH.contains("nightly on GitHub and before a release"));
+        // `cargo xtask ci`, the before-a-release run, still owns coverage.
+        let main = std::fs::read_to_string(root().join("xtask/src/main.rs")).unwrap();
+        assert!(
+            main.contains("(\"test + coverage\", |_| coverage())"),
+            "cargo xtask ci no longer runs coverage"
+        );
     }
 
     #[test]
@@ -1438,19 +1528,7 @@ mod tests {
     /// one it asks about that the map never names is a step nobody can select.
     #[test]
     fn the_recipe_asks_the_map_about_exactly_its_tiers() {
-        let text = std::fs::read_to_string(root().join("docs/constitution/gate.md")).unwrap();
-        let recipe: Vec<&str> = text
-            .split("```bash")
-            .skip(1)
-            .map(|b| b.split("```").next().unwrap())
-            .filter(|b| b.contains("GATE_RESULT: PASS"))
-            .collect();
-        assert_eq!(
-            recipe.len(),
-            1,
-            "gate.md holds {} recipe blocks",
-            recipe.len()
-        );
+        let recipe = [recipe()];
         let asked: BTreeSet<String> = recipe[0]
             .lines()
             .map(str::trim)
@@ -1464,6 +1542,91 @@ mod tests {
         let named: BTreeSet<String> = Tier::ALL.iter().map(|t| t.name().to_owned()).collect();
         assert_eq!(asked, named);
         assert!(recipe[0].contains("cargo xtask gate-plan --shell"));
+    }
+
+    /// The one bash block in gate.md that prints the gate's verdict.
+    fn recipe() -> String {
+        let text = std::fs::read_to_string(root().join("docs/constitution/gate.md")).unwrap();
+        let recipe: Vec<&str> = text
+            .split("```bash")
+            .skip(1)
+            .map(|b| b.split("```").next().unwrap())
+            .filter(|b| b.contains("GATE_RESULT: PASS"))
+            .collect();
+        assert_eq!(
+            recipe.len(),
+            1,
+            "gate.md holds {} recipe blocks",
+            recipe.len()
+        );
+        recipe[0].to_owned()
+    }
+
+    /// DL-591 item 3 in the recipe: on a `shared` backend, real-app and e2e run through
+    /// `lanes.py gate-tier` and compile nothing; any other backend compiles them. A recipe that
+    /// always compiles passes every other suite, so this is what holds the branch.
+    #[test]
+    fn the_recipe_runs_real_app_and_e2e_prebuilt_on_a_shared_backend() {
+        let recipe = recipe();
+        let decided = recipe
+            .lines()
+            .find(|l| l.starts_with("GATE_BACKEND=\"$("))
+            .expect("the recipe assigns GATE_BACKEND");
+        assert!(
+            decided.contains("lanes.py gate-backend --checkout ."),
+            "GATE_BACKEND comes from `lanes.py gate-backend`: {decided}"
+        );
+        for tier in ["real-app", "e2e"] {
+            let open = format!("if runs {tier}; then\n");
+            let at = recipe
+                .find(&open)
+                .unwrap_or_else(|| panic!("no `{open}` block"));
+            let block = recipe[at + open.len()..].split("\nfi\n").next().unwrap();
+            let (shared, compiled) = block
+                .split_once("if [ \"$GATE_BACKEND\" = shared ]; then\n")
+                .and_then(|(_, rest)| rest.split_once("\n  else\n"))
+                .unwrap_or_else(|| {
+                    panic!("`{tier}` has no shared-backend branch with an else:\n{block}")
+                });
+            let wants = format!("python3 -B .claude/tools/lanes.py gate-tier {tier} --checkout .");
+            assert!(
+                shared.contains(&wants),
+                "the shared `{tier}` branch does not run `{wants}`:\n{shared}"
+            );
+            assert!(
+                !shared.contains("cargo") && !shared.contains("pnpm test:e2e"),
+                "the shared `{tier}` branch compiles or runs the tier itself:\n{shared}"
+            );
+            assert!(
+                !compiled.contains("gate-tier"),
+                "the lane `{tier}` branch runs on prebuilt binaries:\n{compiled}"
+            );
+        }
+    }
+
+    /// A file a crate compiles in is a Rust change, whatever its suffix or directory; the app's
+    /// own source is front end. The prebuilt backend is the map's answer, never a path pattern.
+    #[test]
+    fn the_prebuilt_backend_is_the_maps_answer() {
+        let ask =
+            |p: &[&str]| prebuilt_backend(&p.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        let lane = ask(&["docs/examples/desktop-settings.toml"]);
+        assert!(
+            lane.as_ref()
+                .is_err_and(|w| w.starts_with("docs/examples/desktop-settings.toml: ")),
+            "{lane:?}"
+        );
+        assert!(
+            ask(&["app/src/App.tsx"]).is_ok(),
+            "{:?}",
+            ask(&["app/src/App.tsx"])
+        );
+        assert!(ask(&["app/src/App.tsx", "docs/DEFERRED.md"]).is_ok());
+        // The recipe is read by lanes_test, so it is dev tooling, not prose.
+        assert!(ask(&["docs/constitution/gate.md"]).is_err());
+        assert!(ask(&["app/src/App.tsx", "crates/hylla-model/src/lib.rs"]).is_err());
+        assert!(ask(&["no/rule/names/this"]).is_err());
+        assert!(ask(&[]).is_ok());
     }
 
     /// A Cargo graph the map does not read is a set of packages no change can select.
@@ -1525,8 +1688,131 @@ mod tests {
         }
     }
 
+    /// A file compiled into a crate's shipped code changes every binary built from that crate.
+    /// `READS` routes a file to the reader's tests alone and says nothing to the prebuilt-backend
+    /// question, so such a file must be routed by a `RULES` entry: with `READS` emptied, a change
+    /// to it still selects every dependent of the reader, and when a Tauri crate reads it, the
+    /// prebuilt backend is refused.
+    #[test]
+    fn every_file_compiled_into_shipped_code_is_routed_by_a_rule() {
+        let pkgs = real();
+        let tauri: BTreeSet<String> = tauri_dirs();
+        let mut checked = BTreeSet::new();
+        let mut problems = Vec::new();
+        for r in scanned_reads(&pkgs) {
+            if !r.compiled || r.test_only {
+                continue;
+            }
+            let p = &pkgs.0[r.reader];
+            checked.insert(r.target.clone());
+            let plan = plan_with(&pkgs, std::slice::from_ref(&r.target), &[]);
+            let routed = plan.everything.is_some()
+                || pkgs
+                    .dependents_closure(&BTreeSet::from([r.reader]))
+                    .is_subset(&plan.reached);
+            if !routed {
+                problems.push(format!(
+                    "{} compiles in {}, which only READS routes to {}",
+                    r.at, r.target, p.name
+                ));
+            }
+            if tauri.contains(&p.dir) && prebuilt_backend(std::slice::from_ref(&r.target)).is_ok() {
+                problems.push(format!(
+                    "{} compiles {} into {}, yet the prebuilt backend is allowed for it",
+                    r.at, r.target, p.name
+                ));
+            }
+        }
+        // The scan sees the desktop crate's compiled-in files, so it is not vacuous.
+        for want in [
+            "app/src/modules/notices/private-words.json",
+            "docs/examples/desktop-settings.toml",
+        ] {
+            assert!(checked.contains(want), "{want} not seen: {checked:#?}");
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    /// The Tauri crates' directories, one per non-workspace graph.
+    fn tauri_dirs() -> BTreeSet<String> {
+        GRAPHS
+            .iter()
+            .filter(|(g, _)| *g != Graph::Workspace)
+            .map(|(_, m)| m.trim_end_matches("Cargo.toml").to_owned())
+            .collect()
+    }
+
+    /// Every path a Tauri crate reads, as `READS` declares it, refuses the prebuilt backend: the
+    /// binary under test would not be the one the reader's checks were held to.
+    #[test]
+    fn a_path_a_tauri_crate_reads_refuses_the_prebuilt_backend() {
+        let tauri = tauri_dirs();
+        let mut n = 0;
+        for (reader, file) in READS {
+            if tauri.contains(*reader) {
+                n += 1;
+                let got = prebuilt_backend(&[(*file).to_owned()]);
+                assert!(got.is_err(), "{file}: {got:?}");
+            }
+        }
+        assert!(n >= 3, "only {n} READS entries name a Tauri crate");
+    }
+
+    struct ScannedRead {
+        reader: usize,
+        at: String,
+        target: String,
+        compiled: bool,
+        /// Seen only by the reader's own tests: in its `tests/` or after its first `#[cfg(test)]`.
+        test_only: bool,
+    }
+
     /// `(reads checked, reads a change would not route to their reader)`.
     fn unrouted(pkgs: &Packages, table: &Reads) -> (usize, Vec<String>) {
+        let mut problems = Vec::new();
+        let mut seen = 0;
+        for r in scanned_reads(pkgs) {
+            seen += 1;
+            let i = r.reader;
+            let p = &pkgs.0[i];
+            let plan = plan_with(pkgs, std::slice::from_ref(&r.target), table);
+            if plan.everything.is_some() {
+                continue;
+            }
+            if p.dir == "xtask/" {
+                // The gate-tests tier runs xtask's suite for every change that is neither
+                // prose nor front end. Those two run no cargo test (DL-440); hosted CI's
+                // test job still runs xtask's suite on every push.
+                continue;
+            }
+            // A test-only read reaches the reader alone; anything else, and every compiled-in
+            // read, reaches its dependents too.
+            let test_only = r.test_only && !r.compiled;
+            let ok = if test_only {
+                plan.reached.contains(&i)
+            } else {
+                pkgs.dependents_closure(&BTreeSet::from([i]))
+                    .is_subset(&plan.reached)
+            };
+            if !ok {
+                problems.push(format!(
+                    "{} ({}) reads {}, and a change to it does not select {}",
+                    r.at,
+                    if test_only {
+                        "in its tests"
+                    } else {
+                        "for its dependents too"
+                    },
+                    r.target,
+                    p.name
+                ));
+            }
+        }
+        (seen, problems)
+    }
+
+    /// Every read out of a package that names a tracked file, found in source.
+    fn scanned_reads(pkgs: &Packages) -> Vec<ScannedRead> {
         let root = root();
         let tracked: BTreeSet<String> = ci_job::git(&root, &["ls-files"])
             .unwrap()
@@ -1535,8 +1821,7 @@ mod tests {
             .map(str::to_owned)
             .collect();
         let line_of = |src: &str, pos: usize| src[..pos].matches('\n').count() + 1;
-        let mut problems = Vec::new();
-        let mut seen = 0;
+        let mut out = Vec::new();
         for (i, p) in pkgs.0.iter().enumerate() {
             let dirs = BTreeSet::from([p.dir.clone()]);
             let mut reads: Vec<(String, String, bool)> =
@@ -1567,46 +1852,21 @@ mod tests {
                 if NOT_READS.iter().any(|(f, t, _)| *f == file && *t == target) {
                     continue;
                 }
-                seen += 1;
-                let plan = plan_with(pkgs, std::slice::from_ref(&target), table);
-                if plan.everything.is_some() {
-                    continue;
-                }
-                if p.dir == "xtask/" {
-                    // The gate-tests tier runs xtask's suite for every change that is neither
-                    // prose nor front end. Those two run no cargo test (DL-440); hosted CI's
-                    // test job still runs xtask's suite on every push.
-                    continue;
-                }
-                // Only the reader's own tests see a read in its `tests/` or after its first
-                // `#[cfg(test)]`; anything else, and every compiled-in read, reaches its
-                // dependents too.
                 let src = std::fs::read_to_string(root.join(file)).unwrap();
                 let test_from = src.find("#[cfg(test)]").map(|pos| line_of(&src, pos));
                 let line: usize = line.parse().unwrap();
-                let test_only = !compiled
-                    && (file.starts_with(&format!("{}tests/", p.dir))
-                        || test_from.is_some_and(|t| line > t));
-                let ok = if test_only {
-                    plan.reached.contains(&i)
-                } else {
-                    pkgs.dependents_closure(&BTreeSet::from([i]))
-                        .is_subset(&plan.reached)
-                };
-                if !ok {
-                    problems.push(format!(
-                        "{at} ({}) reads {target}, and a change to it does not select {}",
-                        if test_only {
-                            "in its tests"
-                        } else {
-                            "for its dependents too"
-                        },
-                        p.name
-                    ));
-                }
+                let test_only = file.starts_with(&format!("{}tests/", p.dir))
+                    || test_from.is_some_and(|t| line > t);
+                out.push(ScannedRead {
+                    reader: i,
+                    at,
+                    target,
+                    compiled,
+                    test_only,
+                });
             }
         }
-        (seen, problems)
+        out
     }
 
     /// Literals the scan finds that name a tracked file the source never reads from the tree.
