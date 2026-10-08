@@ -82,6 +82,10 @@ function answerDesktopFiles(): void {
   internals.invoke = async (cmd, args) => {
     const a = (args ?? {}) as Record<string, unknown>;
     if (cmd === "fs_read_file") {
+      // A linked picture is on the desktop's disk too, and reads as binary.
+      if (String(a.path) === `${ROOT}/${LINKED.image.name}`) {
+        return { kind: "binary", size: 0 };
+      }
       const content = FILES[String(a.path)];
       if (content === undefined) throw "No such file or directory (os error 2)";
       return {
@@ -217,20 +221,25 @@ function Editor() {
   );
 }
 
-const PDF = `${ROOT}/twelve-pages.pdf`;
+/** Files a card links, by name, each read from the fixture of that name. */
+const LINKED = {
+  pdf: { name: "twelve-pages.pdf", mediaType: "application/pdf" },
+  image: { name: "tall-phone-shot.png", mediaType: "image/png" },
+} as const;
 
 /**
- * A PDF a card links, open in the app's own editor stack, as a tap on it
+ * A file a card links, open in the app's own editor stack, as a tap on it
  * opens one on the phone: its bytes come by the link, here the fixture file.
  */
-function Pdf() {
+function Linked({ what }: { what: keyof typeof LINKED }) {
+  const { name } = LINKED[what];
   return (
     <div
-      data-testid="phone-pdf"
+      data-testid={`phone-${what}`}
       style={{ display: "flex", flexDirection: "column", height: "100%" }}
     >
       <header className="flex h-11 shrink-0 items-center px-3 text-sm">
-        twelve-pages.pdf
+        {name}
       </header>
       <div className="min-h-0 flex-1">
         <EditorStack
@@ -239,8 +248,8 @@ function Pdf() {
               id: 1,
               kind: "editor",
               spaceId: "s",
-              title: "twelve-pages.pdf",
-              path: PDF,
+              title: name,
+              path: `${ROOT}/${name}`,
               dirty: false,
               preview: false,
             },
@@ -289,20 +298,25 @@ function Draft() {
   );
 }
 
-/** Mounts the Files drawer, open, the editor, or a linked PDF, over the page. */
+/**
+ * Mounts the Files drawer, open, the editor, or a linked PDF or picture,
+ * over the page.
+ */
 export function mountPhoneFiles(
-  what: "files" | "editor" | "pdf" | "draft",
+  what: "files" | "editor" | "pdf" | "image" | "draft",
 ): void {
   window.__phoneFiles = [];
   answerDesktopFiles();
-  linkFile(PDF, {
-    mediaType: "application/pdf",
-    read: () =>
-      fetch("/tests/e2e/fixtures/twelve-pages.pdf").then((r) => {
-        if (!r.ok) throw new Error(`fixture: ${r.status}`);
-        return r.arrayBuffer();
-      }),
-  });
+  for (const { name, mediaType } of Object.values(LINKED)) {
+    linkFile(`${ROOT}/${name}`, {
+      mediaType,
+      read: () =>
+        fetch(`/tests/e2e/fixtures/${name}`).then((r) => {
+          if (!r.ok) throw new Error(`fixture: ${r.status}`);
+          return r.arrayBuffer();
+        }),
+    });
+  }
   const host = document.createElement("div");
   Object.assign(host.style, {
     position: "fixed",
@@ -320,7 +334,7 @@ export function mountPhoneFiles(
       ) : what === "draft" ? (
         <Draft />
       ) : (
-        <Pdf />
+        <Linked what={what} />
       )}
     </ThemeProvider>,
   );
