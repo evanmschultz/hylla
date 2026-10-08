@@ -34,6 +34,9 @@ pub struct Reaped {
     /// The HOME the app was given, and the one this launch made, if it made one.
     home: PathBuf,
     made_home: Option<PathBuf>,
+    /// The watcher that keeps the app's windows out of the developer's
+    /// AeroSpace workspace ([`keep_parked`]); stopped with the app.
+    parker: Option<Child>,
 }
 
 impl Reaped {
@@ -66,6 +69,12 @@ impl Reaped {
             // A second stop, from the drop, must not signal a pid the system
             // may since have given to another process.
             self.pid = None;
+        }
+        if let Some(mut parker) = self.parker.take() {
+            // The watcher also exits by itself once its app's pid ends, so a kill or wait
+            // that fails here means it is already gone; either way nothing is left running.
+            let _ = parker.kill();
+            let _ = parker.wait();
         }
     }
 
@@ -346,6 +355,7 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
         wrapper: Some((wrapper, id.clone())),
         home: own.home,
         made_home: own.made,
+        parker: None,
     };
     assert!(status.success(), "open -g {}: {status}", bin.display());
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -353,6 +363,7 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
         match app_pids(&id).as_slice() {
             [pid] => {
                 app.pid = Some(*pid);
+                app.parker = Some(keep_parked(*pid, &out));
                 return app;
             }
             [] => assert!(
@@ -396,7 +407,33 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
         wrapper: None,
         home: own.home,
         made_home: own.made,
+        parker: None,
     }
+}
+
+/// Starts the watcher that moves every window of a test app into the lane
+/// workspace the moment it appears anywhere else (`focus.py keep-parked`), so a
+/// window this launch opens never lands where the developer is typing. It ends
+/// with the app; [`Reaped::stop`] ends it sooner. Each move it makes is logged
+/// to `log`.
+#[cfg(target_os = "macos")]
+fn keep_parked(pid: u32, log: &Path) -> Child {
+    let tool = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.claude/tools/focus.py");
+    let out = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .unwrap_or_else(|e| panic!("{}: {e}", log.display()));
+    let err = out.try_clone().expect("share the watcher's log");
+    Command::new("python3")
+        .arg("-B")
+        .arg(&tool)
+        .args(["keep-parked", "--pid", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(out)
+        .stderr(err)
+        .spawn()
+        .unwrap_or_else(|e| panic!("start the window watcher {}: {e}", tool.display()))
 }
 
 /// A minimal `.app` around `bin`, because `open` launches bundles only. Placed

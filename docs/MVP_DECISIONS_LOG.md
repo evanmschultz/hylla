@@ -18299,3 +18299,46 @@ test that hid a real defect is replaced without the defect being fixed.
 
 Broken if: an artifact is refused for package-only imports; an unresolved import is dropped
 without a per-file report.
+
+## DL-568 · BOARD COLUMNS ARE THE USER'S; "DRAFTS" SHIPS AS A DEFAULT; TOOLS AND ERRORS USE WHAT THE USER SET (dev-ruled 2026-10-07, card ad1156cc; applies DL-312 and HARDCODES-NOTHING)
+
+1. A "Drafts" column ships among the default columns: the person's scratch pad for ideas and
+   message starts. Nothing in it reaches anyone until the person sends a card (recipients,
+   DL-554, or a move).
+2. Users may have any columns they like: add, rename, reorder, hide, remove (DL-531).
+3. Every surface follows the user's set, never a compiled list: the MCP tools (through lagom)
+   tell agents the user's columns and which ones need the person; validation checks against the
+   user's set; an error names the column the user set and lists the valid ones as the user named
+   them.
+
+Broken if: a column name is compiled into a check or a tool description; an error names a
+column the user does not have; an agent's tool list omits a column the user added.
+
+## DL-569 · THIS MACHINE'S SETUP STAYS OUT OF THE REPO (dev-ruled 2026-10-07, chat; restates the local-only rule)
+
+1. Nothing specific to the developer's machine is tracked: his window manager (AeroSpace) and its
+   workspaces, his home folder path, his build volume (`/Volumes/HyllaBuild`), his device names.
+   Those live in untracked local files (`.hylla/MACHINE.md` and siblings, `.gitignore`d).
+2. The repo's tooling offers generic, declared hooks instead: e.g. an optional local command run
+   when a test app opens a window; the scratch root read from its declaration, never written as a
+   literal path. With no declaration, the tooling does the plain thing and says so.
+3. Tests use temporary roots and declared values, never this machine's paths. Recorded real-world
+   data (fixtures such as a captured SARIF file) may keep the paths it was captured with.
+
+Broken if: a tracked file names AeroSpace, a workspace letter, `/Volumes/HyllaBuild` or
+`/Users/evanschultz` as something the tooling relies on; the tooling fails on a machine without
+this one's setup instead of doing the plain thing.
+
+## DL-570 · LOGICAL DEFAULTS, SHOWN UP FRONT: A PAIRED DEVICE GETS THE FULL BOARD; NO BOARD-READ-ONLY OPTION (dev-ruled 2026-10-07, card 4d691895)
+
+1. A paired device can use the board fully by default: read it, answer, comment, create and move
+   cards. The person can opt out at pairing or later.
+2. A board-read-only choice does not exist: being away and unable to act on the board is useless.
+3. Every choice that matters is shown at the start: first install of the desktop, first pairing of
+   a device. Nothing is hidden or confusing; each choice says what it does in plain words.
+4. Defaults are what the person would obviously want. A default that is off must have a stated
+   reason; the orchestrator audits every off-by-default setting and brings the list to the
+   developer with a recommendation each.
+
+Broken if: a freshly paired device shows "Board unavailable" until the person declares commands;
+a board-read-only option appears; a first-run or first-pairing choice is buried in settings.
