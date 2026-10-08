@@ -33,19 +33,20 @@ use crate::lsp::symbols::{self, ContainmentDepth, Plan, SymbolError};
 pub const LSP_CALLS_PROVENANCE: &str = "lsp.call_hierarchy@0.1.0";
 
 /// What [`CallEdgeError::TimedOut`] says: which server, about which file, and
-/// which declared bound expired, and the command that declares a longer one.
+/// which declared bound expired; what that bound expiring means; and the
+/// command that declares a longer one.
 #[derive(Debug, Clone, PartialEq, Eq, Error, Serialize)]
 #[error(
     "`{language}` server `{command}` did not answer {request} for {path} within the declared \
-     lsp.session_bounds.{bound} = {} ms{}. This is a time limit on this system, not a defect \
-     in the ingested code, and nothing was published: retry when the machine is less loaded, \
-     or declare a longer bound: `hylla settings set lsp.session_bounds '{{\"{bound}\": <ms>}}'`. \
+     lsp.session_bounds.{bound} = {} ms{}. Nothing was published. {} If it is still loading, \
+     declare a longer bound: `hylla settings set lsp.session_bounds '{{\"{bound}\": <ms>}}'`. \
      Last seen: {cause}",
     after.as_millis(),
     per_attempt.map_or_else(String::new, |each| format!(
         ", each attempt waiting at most lsp.session_bounds.call_timeout_ms = {} ms",
         each.as_millis()
-    ))
+    )),
+    Meaning(bound)
 )]
 pub struct ServerTimedOut {
     /// Parser language name.
@@ -70,6 +71,29 @@ pub struct ServerTimedOut {
     pub cause: String,
 }
 
+/// What one expired bound says about the server, so the message names the
+/// likely cause rather than blaming the machine.
+struct Meaning<'a>(&'a str);
+
+impl std::fmt::Display for Meaning<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            "ready_deadline_ms" => f.write_str(
+                "The server never showed that it had loaded a project holding this file: no name \
+                 used there was followed out of the file, or its ready signal never held. Most \
+                 often the file belongs to a project the server was not told to load, such as a \
+                 workspace nested below the ingest root that is not among the server's linked \
+                 projects (`hylla lsp list` shows the declaration); waiting longer does not cure \
+                 that.",
+            ),
+            _ => f.write_str(
+                "The server is running but did not answer this request. It may still be \
+                 indexing a large project, or be unable to answer for this file.",
+            ),
+        }
+    }
+}
+
 /// A bound as the milliseconds it is declared in.
 fn millis<S: serde::Serializer>(after: &Duration, to: S) -> Result<S::Ok, S::Error> {
     to.serialize_u128(after.as_millis())
@@ -83,61 +107,6 @@ fn optional_millis<S: serde::Serializer>(
         Some(after) => millis(after, to),
         None => to.serialize_none(),
     }
-}
-
-/// One readiness probe a server answered without leaving the file that asked.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ProbeInOwnFile {
-    /// Root-relative file holding the use.
-    pub path: Utf8PathBuf,
-    /// One-based line of the use.
-    pub line: u32,
-    /// The imported name used there.
-    pub name: String,
-    /// How many locations the server gave, every one in `path`; zero when it
-    /// gave none.
-    pub locations: usize,
-}
-
-/// What a server that cannot follow any imported name out of its file says.
-pub(crate) struct OutsideTheProject<'a>(pub(crate) &'a [ProbeInOwnFile]);
-
-impl std::fmt::Display for OutsideTheProject<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(
-            "cannot show that it has loaded the project, and nothing was published.\n\
-             Every imported name these files use comes from outside the ingested tree, and the \
-             server placed each one inside the file that uses it: it cannot find the packages \
-             those names come from.\n\
-             Waiting will not change this, so the ingest stopped without waiting.\n\
-             Asked:",
-        )?;
-        for probe in self.0 {
-            let answer = match probe.locations {
-                0 => "no location".to_owned(),
-                1 => "1 location, in its own file".to_owned(),
-                n => format!("{n} locations, all in its own file"),
-            };
-            write!(
-                f,
-                "\n  {}:{} `{}`: {answer}",
-                probe.path, probe.line, probe.name
-            )?;
-        }
-        Ok(())
-    }
-}
-
-/// What [`CallEdgeError::ImportsOutsideProject`] says.
-#[derive(Debug, Clone, PartialEq, Eq, Error, Serialize)]
-#[error("`{language}` server `{command}` {}", OutsideTheProject(probes))]
-pub struct ImportsOutsideProject {
-    /// Parser language name.
-    pub language: String,
-    /// Executable as declared.
-    pub command: String,
-    /// Every use asked, in the order asked.
-    pub probes: Vec<ProbeInOwnFile>,
 }
 
 /// The call pass could not build its edges.
@@ -164,14 +133,6 @@ pub enum CallEdgeError {
     /// that calls nothing.
     #[error(transparent)]
     TimedOut(Box<ServerTimedOut>),
-    /// A server cannot be shown ready because every imported name its
-    /// language's files use is from outside the project, and it follows none
-    /// out of the file using it.
-    ///
-    /// Its own variant because no wait can cure it, unlike
-    /// [`CallEdgeError::TimedOut`], and it is raised without waiting.
-    #[error(transparent)]
-    ImportsOutsideProject(Box<ImportsOutsideProject>),
     /// A server refused or failed a readiness probe or call-hierarchy query
     /// for a reason other than time.
     #[error("`{language}` server `{command}`: {cause}")]
@@ -383,33 +344,17 @@ pub async fn build(
     })
 }
 
-/// Why one server's share of the pass failed.
-enum Failed {
-    /// A server failure and the root-relative file being asked about when it
-    /// happened. bage's time-bound errors name a request method but not
-    /// always a file, and a refusal a user can act on names both.
-    Server {
-        path: Utf8PathBuf,
-        source: Box<LspError>,
-    },
-    /// The readiness gate found every imported name outside the project.
-    OutsideTheProject(Vec<ProbeInOwnFile>),
-}
+/// Why one server's share of the pass failed: a server failure and the
+/// root-relative file being asked about when it happened. bage's time-bound
+/// errors name a request method but not always a file, and a refusal a user
+/// can act on names both.
+type Failed = NotReady;
 
 /// Binds a file to whatever its request fails with.
 fn about(path: &Utf8Path) -> impl Fn(LspError) -> Failed + '_ {
-    move |source| Failed::Server {
+    move |source| NotReady {
         path: path.to_owned(),
         source: Box::new(source),
-    }
-}
-
-impl From<NotReady> for Failed {
-    fn from(not_ready: NotReady) -> Self {
-        match not_ready {
-            NotReady::Server { path, source } => Self::Server { path, source },
-            NotReady::OutsideTheProject(probes) => Self::OutsideTheProject(probes),
-        }
     }
 }
 
@@ -435,14 +380,9 @@ pub async fn warm_up(
         .await;
     let call_timeout = sessions.call_timeout();
     for answer in waited {
-        answer.output.map_err(|failed| {
-            refusal(
-                &answer.language,
-                &answer.command,
-                failed.into(),
-                call_timeout,
-            )
-        })?;
+        answer
+            .output
+            .map_err(|failed| refusal(&answer.language, &answer.command, failed, call_timeout))?;
     }
     Ok(())
 }
@@ -450,16 +390,7 @@ pub async fn warm_up(
 /// The typed refusal for one server's failure: an expired declared bound is
 /// told apart from every other cause, because only it is cured by time.
 fn refusal(language: &str, command: &str, failed: Failed, call_timeout: Duration) -> CallEdgeError {
-    let (path, source) = match failed {
-        Failed::Server { path, source } => (path, source),
-        Failed::OutsideTheProject(probes) => {
-            return CallEdgeError::ImportsOutsideProject(Box::new(ImportsOutsideProject {
-                language: language.to_owned(),
-                command: command.to_owned(),
-                probes,
-            }));
-        }
-    };
+    let NotReady { path, source } = failed;
     let cause = source.to_string();
     let expired = match *source {
         // One declared bound covers both halves of the readiness gate, so a

@@ -3,10 +3,12 @@
 //!
 //! A use of a name another project file declares is asked first, so a file
 //! importing a package before a project file still opens the gate. When every
-//! imported name comes from a package the server cannot find, the ingest is
-//! refused at once by its own typed refusal, never after the 120 s ready
-//! deadline as a time limit. A server running with its private home cannot
-//! read a per-user typings cache, and one running without it can.
+//! imported name comes from a package the server cannot find, the ingest goes
+//! on at once (DL-567), never waiting out the 120 s ready deadline, and names
+//! each such import per file in its report. A server running with its private
+//! home cannot read a per-user typings cache, and one running without it can.
+//! A committed tree's ingest reaches the checkout's installed `node_modules`,
+//! so the same package import then resolves.
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -142,6 +144,30 @@ impl World {
         }
     }
 
+    /// Makes the tree a git repository with everything `.gitignore` admits
+    /// committed on `main`, so the ingest reads the committed tree.
+    fn commit(&self) {
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(&self.repo)
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "fixture",
+        ]);
+    }
+
     /// `hylla --json ingest repo`, timed.
     fn ingest(&self) -> (Output, Duration) {
         let started = Instant::now();
@@ -176,74 +202,106 @@ fn report(out: &Output) -> String {
     )
 }
 
-/// The ingest was refused at once by the imports-outside-the-project refusal,
-/// asking `names`.
-fn refused_at_once(world: &World, names: &[&str]) {
-    let (out, took) = world.ingest();
-    assert!(!out.status.success(), "the ingest passed: {}", report(&out));
-    assert!(took < AT_ONCE, "refused after {took:?}: {}", report(&out));
-    let json: Value = serde_json::from_slice(&out.stdout)
-        .unwrap_or_else(|e| panic!("no --json failure ({e}): {}", report(&out)));
-    assert_eq!(json["error"]["type"], "imports_outside_project", "{json}");
-    let asked: Vec<&str> = json["error"]["probes"]
+/// Every use the ingest reported as unresolved, as `(path, name)`.
+fn unresolved(json: &Value) -> Vec<(String, String)> {
+    json["unresolved_imports"]
         .as_array()
-        .expect("probes")
+        .unwrap_or_else(|| panic!("no unresolved_imports in the report: {json}"))
         .iter()
-        .map(|probe| probe["name"].as_str().expect("name"))
-        .collect();
-    assert_eq!(asked, names, "{json}");
-    let message = json["message"].as_str().expect("message");
-    assert!(!message.contains("time limit"), "{message}");
-    assert!(
-        message.contains("Waiting will not change this"),
-        "{message}"
-    );
+        .map(|u| {
+            (
+                u["path"].as_str().expect("path").to_owned(),
+                u["name"].as_str().expect("name").to_owned(),
+            )
+        })
+        .collect()
 }
 
-fn passes(world: &World) {
+/// The ingest published at once, well inside the ready deadline, and its
+/// report names exactly `names` in `web/counter.tsx` as unresolved.
+fn ingests_naming(world: &World, names: &[&str]) {
+    let json = passes(world);
+    let expected: Vec<(String, String)> = names
+        .iter()
+        .map(|name| ("web/counter.tsx".to_owned(), (*name).to_owned()))
+        .collect();
+    assert_eq!(unresolved(&json), expected, "{json}");
+}
+
+/// The ingest published at once; its `--json` report.
+fn passes(world: &World) -> Value {
     let (out, took) = world.ingest();
     assert!(
         out.status.success(),
         "refused after {took:?}: {}",
         report(&out)
     );
+    assert!(took < AT_ONCE, "published after {took:?}: {}", report(&out));
+    serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("no --json report ({e}): {}", report(&out)))
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn packages_only_with_a_tsconfig_and_a_private_home_is_refused_at_once() {
+async fn packages_only_with_a_tsconfig_and_a_private_home_ingests_naming_them() {
     let world = World::new(&[
         ("tsconfig.json", TSCONFIG),
         ("web/counter.tsx", PACKAGES_ONLY),
     ]);
     world.private_home(true).await;
-    refused_at_once(&world, &["useState"]);
+    ingests_naming(&world, &["useState", "createRef"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn packages_only_with_a_tsconfig_and_no_private_home_is_refused_at_once() {
+async fn packages_only_with_a_tsconfig_and_no_private_home_ingests_naming_them() {
     let world = World::new(&[
         ("tsconfig.json", TSCONFIG),
         ("web/counter.tsx", PACKAGES_ONLY),
     ]);
     world.private_home(false).await;
-    refused_at_once(&world, &["useState"]);
+    ingests_naming(&world, &["useState", "createRef"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn packages_only_without_a_tsconfig_and_a_private_home_is_refused_at_once() {
+async fn packages_only_without_a_tsconfig_and_a_private_home_ingests_naming_them() {
     let world = World::new(&[("web/counter.tsx", PACKAGES_ONLY)]).with_cached_react_typings();
     world.private_home(true).await;
-    refused_at_once(&world, &["useState"]);
+    ingests_naming(&world, &["useState", "createRef"]);
 }
 
 /// The same tree and home: without the private home, the server reads the
-/// typings cached under the home and follows `useState` into them, so the
-/// gate opens on that answer outside the file.
+/// typings cached under the home and follows `useState` into them, so nothing
+/// is unresolved.
 #[tokio::test(flavor = "multi_thread")]
-async fn packages_only_without_a_private_home_opens_on_cached_typings() {
+async fn packages_only_without_a_private_home_resolves_from_cached_typings() {
     let world = World::new(&[("web/counter.tsx", PACKAGES_ONLY)]).with_cached_react_typings();
     world.private_home(false).await;
-    passes(&world);
+    ingests_naming(&world, &[]);
+}
+
+/// A committed tree holds no installed package, so its copy would resolve
+/// none; the checkout's untracked `node_modules` is linked into the copy
+/// (the shipped `workspace.linked_dirs`), so the same imports resolve, under
+/// the private home. The control is the first test in this file: the same
+/// tree without `node_modules` names both imports.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_committed_tree_resolves_packages_from_the_checkouts_node_modules() {
+    let world = World::new(&[
+        ("tsconfig.json", TSCONFIG),
+        ("web/counter.tsx", PACKAGES_ONLY),
+        (".gitignore", "node_modules/\n"),
+        (
+            "node_modules/@types/react/package.json",
+            "{\"name\":\"@types/react\",\"version\":\"19.0.0\",\"types\":\"index.d.ts\"}\n",
+        ),
+        (
+            "node_modules/@types/react/index.d.ts",
+            "export function useState<S>(initial: S): [S, (next: S) => void];\n\
+             export function createRef<T>(): { current: T | null };\n",
+        ),
+    ]);
+    world.private_home(true).await;
+    world.commit();
+    ingests_naming(&world, &[]);
 }
 
 /// A package name used before a project name: the project name is asked

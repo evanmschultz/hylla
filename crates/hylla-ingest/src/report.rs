@@ -1441,6 +1441,18 @@ pub struct IngestReport {
     /// reports deserialize as zero, which is what they wrote.
     #[serde(default)]
     pub carried_summary_vectors: u64,
+    /// Every use of an imported name its language server could not follow out
+    /// of the file using it, in path and line order (DL-567). Each carries no
+    /// edge and its target is unknown; the ingest went on rather than refuse.
+    /// Older wire reports deserialize as none.
+    #[serde(default)]
+    pub unresolved_imports: Vec<crate::lsp::imports::UnresolvedImport>,
+    /// The rows this ingest found identical to the open ones it would have
+    /// replaced, and so left open instead of writing again. Not counted in
+    /// [`Self::nodes_written`] or [`Self::edges_written`]. Older wire reports
+    /// deserialize as zero: those binaries rewrote every row.
+    #[serde(default)]
+    pub unchanged: UnchangedReport,
     /// The ignore patterns this call declared beyond `.gitignore`. A re-ingest
     /// without one refuses again on what it named; a file ignored now that an
     /// earlier ingest built is evicted like any file gone from the walk.
@@ -1464,6 +1476,20 @@ pub struct IngestReport {
     /// every embedding ingest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structural_only: Option<StructuralOnlyReport>,
+}
+
+/// What a re-ingest kept: files whose every row was identical to the open row
+/// before it, and the node and edge rows of those files and of unchanged nodes
+/// outside any file. Counted work (DL-547): an unchanged re-ingest keeps every
+/// row and writes none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct UnchangedReport {
+    /// Walked files left whole, their eviction skipped.
+    pub files: u64,
+    /// Node rows left open, not rewritten.
+    pub nodes: u64,
+    /// Edge rows left open, not rewritten.
+    pub edges: u64,
 }
 
 /// What a structural-only ingest owes its reader (DL-320 item 4): the graph
@@ -2068,6 +2094,17 @@ mod tests {
                 }],
             },
             carried_summary_vectors: 2,
+            unresolved_imports: vec![crate::lsp::imports::UnresolvedImport {
+                path: Utf8PathBuf::from("web/counter.tsx"),
+                line: 1,
+                name: "useState".to_string(),
+                language: "tsx".to_string(),
+            }],
+            unchanged: UnchangedReport {
+                files: 1,
+                nodes: 4,
+                edges: 3,
+            },
             ignore_patterns: vec!["*.jl".to_owned()],
             files_ignored_by_call: 1,
             not_read: {

@@ -22,7 +22,7 @@ use bage::lsp::{Client, LspError};
 use camino::{Utf8Path, Utf8PathBuf};
 use thiserror::Error;
 
-use crate::lsp::detect::{DetectedServer, ServerCandidate};
+use crate::lsp::detect::{DetectedServer, ProjectDirs, ProjectDiscovery, ServerCandidate};
 use crate::lsp::workspace::{LspWorkspace, WorkspaceError};
 use crate::source::SourceTree;
 
@@ -57,6 +57,23 @@ pub enum LanguageServerSessionError {
     /// The workspace copy the servers are rooted at could not be produced.
     #[error("ingest refused: {0}")]
     Workspace(String),
+    /// The declared command that names a directory's project did not, so the
+    /// server cannot be told to load the files there.
+    #[error(
+        "ingest refused: `{language}` files under {dir} belong to no project the server can be \
+         told to load: the declared `{command}` (lsp_servers workspace.projects.locate) {cause}. \
+         Fix that project, or leave its files out with `--ignore {dir}/`"
+    )]
+    ProjectNotLocated {
+        /// Parser language name.
+        language: String,
+        /// Root-relative directory the command ran in.
+        dir: Utf8PathBuf,
+        /// The command as declared, joined for reading.
+        command: String,
+        /// What went wrong, with the command's own output.
+        cause: String,
+    },
     /// The declared root could not be resolved to the absolute path a server
     /// is rooted at.
     #[error("ingest refused: resolve language server root {root}: {cause}")]
@@ -229,8 +246,15 @@ impl LspSessions {
         workspace_root: &Utf8Path,
         detected: &[DetectedServer],
         bounds: &SessionBounds,
+        projects: &ProjectDirs,
     ) -> Result<Self, LanguageServerSessionError> {
-        let workspace = LspWorkspace::open(workspace_root, source)
+        let mut linked: Vec<String> = detected
+            .iter()
+            .flat_map(|d| d.server.linked_dirs.iter().cloned())
+            .collect();
+        linked.sort();
+        linked.dedup();
+        let workspace = LspWorkspace::open_linking(workspace_root, source, &linked)
             .map_err(|e: WorkspaceError| LanguageServerSessionError::Workspace(e.to_string()))?;
         let absolute = std::fs::canonicalize(workspace.root())
             .map_err(|e| e.to_string())
@@ -245,13 +269,41 @@ impl LspSessions {
                 cause: e.to_string(),
             }
         })?;
+        // Before any server spawns, so a project that cannot be named refuses
+        // the ingest having started nothing.
+        let mut handshakes = Vec::with_capacity(detected.len());
+        for DetectedServer { language, server } in detected {
+            let mut handshake = server.handshake(bounds);
+            if let Some(discovery) = &server.projects {
+                let dirs = projects.get(language).cloned().unwrap_or_default();
+                let root = absolute.clone();
+                let asked = discovery.clone();
+                let language_owned = language.clone();
+                let within = bounds.initialize_timeout;
+                let located = tokio::task::spawn_blocking(move || {
+                    locate_projects(&root, &language_owned, &asked, &dirs, within)
+                })
+                .await
+                .expect("a project locate task panicked")?;
+                // An empty list would switch the server's own discovery off and
+                // name nothing in its place.
+                if !located.is_empty() {
+                    handshake.initialization_options = Some(with_projects(
+                        handshake.initialization_options.take(),
+                        &discovery.option,
+                        located,
+                    ));
+                }
+            }
+            handshakes.push(handshake);
+        }
         let mut started = Self {
             root: absolute,
             sessions: Vec::with_capacity(detected.len()),
             call_timeout: bounds.call_timeout,
             _workspace: workspace,
         };
-        for DetectedServer { language, server } in detected {
+        for (DetectedServer { language, server }, handshake) in detected.iter().zip(handshakes) {
             let argv: Vec<String> = std::iter::once(server.command.clone())
                 .chain(server.args.iter().cloned())
                 .collect();
@@ -275,7 +327,7 @@ impl LspSessions {
                     // owns its own, so the borrow cannot reach the call. The
                     // handshake members come from the CANDIDATE, so two servers
                     // of one language each get the options declared for it.
-                    client.configure(server.handshake(bounds));
+                    client.configure(handshake);
                     started.sessions.push(Session {
                         language: language.clone(),
                         server: server.clone(),
@@ -447,6 +499,146 @@ impl LspSessions {
     }
 }
 
+/// Every distinct project `discovery.locate` names, run in each of `dirs`
+/// under `root`, as absolute paths in sorted order. Each run is bounded by
+/// `within`.
+///
+/// # Errors
+/// [`LanguageServerSessionError::ProjectNotLocated`] for the first directory,
+/// in path order, whose command could not run, failed, printed nothing, or
+/// outran `within`.
+fn locate_projects(
+    root: &Utf8Path,
+    language: &str,
+    discovery: &ProjectDiscovery,
+    dirs: &std::collections::BTreeSet<Utf8PathBuf>,
+    within: Duration,
+) -> Result<Vec<String>, LanguageServerSessionError> {
+    let dirs: Vec<&Utf8PathBuf> = dirs.iter().collect();
+    let width = std::thread::available_parallelism().map_or(4, NonZeroUsize::get);
+    let mut answers: Vec<Result<String, String>> = Vec::with_capacity(dirs.len());
+    for chunk in dirs.chunks(width.max(1)) {
+        let ran: Vec<Result<String, String>> = std::thread::scope(|scope| {
+            let running: Vec<_> = chunk
+                .iter()
+                .map(|dir| {
+                    let at = root.join(dir);
+                    scope.spawn(move || locate_one(&at, &discovery.locate, within))
+                })
+                .collect();
+            running
+                .into_iter()
+                .map(|t| t.join().expect("a project locate thread panicked"))
+                .collect()
+        });
+        answers.extend(ran);
+    }
+    let mut projects = std::collections::BTreeSet::new();
+    for (dir, answer) in dirs.iter().zip(answers) {
+        match answer {
+            Ok(project) => {
+                projects.insert(project);
+            }
+            Err(cause) => {
+                return Err(LanguageServerSessionError::ProjectNotLocated {
+                    language: language.to_owned(),
+                    dir: (*dir).clone(),
+                    command: discovery.locate.join(" "),
+                    cause,
+                });
+            }
+        }
+    }
+    Ok(projects.into_iter().collect())
+}
+
+/// One run of a declared locate command in `dir`: its first non-empty output
+/// line, made absolute against `dir`.
+fn locate_one(dir: &Utf8Path, argv: &[String], within: Duration) -> Result<String, String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    let (program, args) = argv.split_first().ok_or("is empty")?;
+    let mut child = Command::new(program)
+        .args(args)
+        .current_dir(dir.as_std_path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not start: {e}"))?;
+    let deadline = std::time::Instant::now() + within;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                // Killed so no run outlives the ingest that started it; the
+                // reap that follows is the proof it is gone.
+                let killed = child.kill();
+                let reaped = child.wait();
+                return Err(format!(
+                    "did not finish within the declared lsp.session_bounds.initialize_timeout_ms \
+                     = {} ms (kill: {killed:?}, reap: {reaped:?})",
+                    within.as_millis()
+                ));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            Err(e) => return Err(format!("could not be waited on: {e}")),
+        }
+    };
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    if let Some(mut out) = child.stdout.take() {
+        out.read_to_string(&mut stdout)
+            .map_err(|e| format!("printed unreadable output: {e}"))?;
+    }
+    if let Some(mut err) = child.stderr.take() {
+        // Read for the refusal only; an unreadable stream leaves it empty.
+        let _ = err.read_to_string(&mut stderr);
+    }
+    if !status.success() {
+        return Err(format!("exited {status}: {}", stderr.trim()));
+    }
+    let line = stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .ok_or_else(|| format!("printed no project: {}", stderr.trim()))?;
+    Ok(if Utf8Path::new(line).is_absolute() {
+        line.to_owned()
+    } else {
+        dir.join(line).into_string()
+    })
+}
+
+/// `options` with the list of `projects` written at RFC 6901 `pointer`,
+/// making every object on the way.
+fn with_projects(
+    options: Option<serde_json::Value>,
+    pointer: &str,
+    projects: Vec<String>,
+) -> serde_json::Value {
+    let mut root = options.unwrap_or_else(|| serde_json::json!({}));
+    let tokens: Vec<String> = pointer
+        .split('/')
+        .skip(1)
+        .map(|t| t.replace("~1", "/").replace("~0", "~"))
+        .collect();
+    let mut at = &mut root;
+    for token in &tokens {
+        if !at.is_object() {
+            *at = serde_json::json!({});
+        }
+        at = at
+            .as_object_mut()
+            .expect("just made an object")
+            .entry(token.clone())
+            .or_insert(serde_json::Value::Null);
+    }
+    *at = serde_json::Value::from(projects);
+    root
+}
+
 fn not_ready(
     language: &str,
     server: &ServerCandidate,
@@ -550,6 +742,7 @@ mod tests {
             &base,
             &[detected("rust", "sleep", &["3600"])],
             &short_bounds(Duration::from_millis(40)),
+            &ProjectDirs::new(),
         )
         .await
         .expect("sleep spawns");
@@ -594,6 +787,7 @@ mod tests {
                 detected("rust", "sleep", &["3601"]),
             ],
             &short_bounds(Duration::from_millis(40)),
+            &ProjectDirs::new(),
         )
         .await
         .expect("sleep spawns");
@@ -628,10 +822,15 @@ mod tests {
             .map(|l| detected(l, "sleep", &["3600"]))
             .collect();
         for (declared, peak_expected) in [(1, 1), (2, 2), (8, 4)] {
-            let mut sessions =
-                LspSessions::start(&source, &base, &detected, &short_bounds(Duration::MAX))
-                    .await
-                    .expect("sleep spawns");
+            let mut sessions = LspSessions::start(
+                &source,
+                &base,
+                &detected,
+                &short_bounds(Duration::MAX),
+                &ProjectDirs::new(),
+            )
+            .await
+            .expect("sleep spawns");
             let active = Arc::new(AtomicUsize::new(0));
             let peak = Arc::new(AtomicUsize::new(0));
             let (a, p) = (Arc::clone(&active), Arc::clone(&peak));
@@ -673,6 +872,7 @@ mod tests {
                 &["-c", "pwd -P > \"$0\"; exec sleep 3600", &out_arg],
             )],
             &short_bounds(Duration::MAX),
+            &ProjectDirs::new(),
         )
         .await
         .expect("sh spawns");
@@ -725,6 +925,7 @@ mod tests {
                 },
             ],
             &short_bounds(Duration::MAX),
+            &ProjectDirs::new(),
         )
         .await
         .expect("sh spawns");
@@ -779,6 +980,136 @@ mod tests {
         assert!(!home.exists(), "the private home outlived its session");
     }
 
+    /// The projects land at the declared pointer, every other declared option
+    /// kept, every object on the way made.
+    #[test]
+    fn the_project_list_lands_at_the_declared_pointer_and_keeps_the_rest() {
+        let declared = serde_json::json!({"checkOnSave": false});
+        let merged = with_projects(
+            Some(declared),
+            "/linkedProjects",
+            vec!["/w/Cargo.toml".into(), "/w/app/Cargo.toml".into()],
+        );
+        assert_eq!(
+            merged,
+            serde_json::json!({
+                "checkOnSave": false,
+                "linkedProjects": ["/w/Cargo.toml", "/w/app/Cargo.toml"],
+            })
+        );
+        assert_eq!(
+            with_projects(None, "/a/b~1c", vec!["p".into()]),
+            serde_json::json!({"a": {"b/c": ["p"]}})
+        );
+    }
+
+    /// The shipped locate command, `cargo locate-project --workspace`, run
+    /// for real: a member crate names the root workspace, a nested workspace
+    /// the root excludes names itself, so the server is told both and only
+    /// both; a crate inside the root that is neither refuses, naming its
+    /// directory and cargo's own words, before any server would start.
+    #[test]
+    fn cargo_names_each_directorys_own_workspace_and_a_stray_crate_refuses() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let root = Utf8Path::from_path(dir.path()).expect("utf8").to_owned();
+        let package = |name: &str| {
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n")
+        };
+        for (path, body) in [
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"app/tauri\"]\n".to_owned(),
+            ),
+            ("crates/a/Cargo.toml", package("a")),
+            ("crates/a/src/lib.rs", String::new()),
+            ("app/tauri/Cargo.toml", package("tauri_shell")),
+            ("app/tauri/src/lib.rs", String::new()),
+            ("fixtures/stray/Cargo.toml", package("stray")),
+            ("fixtures/stray/src/lib.rs", String::new()),
+        ] {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+            std::fs::write(&path, body).expect("write");
+        }
+        let root = Utf8PathBuf::from_path_buf(std::fs::canonicalize(&root).expect("canonical"))
+            .expect("utf8");
+        let discovery = ProjectDiscovery {
+            locate: [
+                "cargo",
+                "locate-project",
+                "--workspace",
+                "--message-format",
+                "plain",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            option: "/linkedProjects".into(),
+        };
+        let dirs = |list: &[&str]| list.iter().map(Utf8PathBuf::from).collect();
+        let found = locate_projects(
+            &root,
+            "rust",
+            &discovery,
+            &dirs(&["crates/a", "app/tauri", ""]),
+            Duration::from_secs(60),
+        )
+        .expect("both workspaces located");
+        assert_eq!(
+            found,
+            [
+                root.join("Cargo.toml").into_string(),
+                root.join("app/tauri/Cargo.toml").into_string(),
+            ]
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+        );
+
+        let err = locate_projects(
+            &root,
+            "rust",
+            &discovery,
+            &dirs(&["crates/a", "fixtures/stray"]),
+            Duration::from_secs(60),
+        )
+        .expect_err("cargo refuses a crate in no workspace");
+        let LanguageServerSessionError::ProjectNotLocated { dir, cause, .. } = &err else {
+            panic!("expected ProjectNotLocated, got {err:?}");
+        };
+        assert_eq!(dir, "fixtures/stray");
+        assert!(cause.contains("workspace"), "cargo's own words: {cause}");
+        assert!(
+            err.to_string().contains("--ignore fixtures/stray/"),
+            "{err}"
+        );
+    }
+
+    /// A locate command that outruns the declared bound is killed and refuses.
+    #[test]
+    fn a_locate_command_past_its_bound_is_killed_and_refuses() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let root = Utf8Path::from_path(dir.path()).expect("utf8").to_owned();
+        let discovery = ProjectDiscovery {
+            locate: vec!["sleep".into(), "30".into()],
+            option: "/linkedProjects".into(),
+        };
+        let started = std::time::Instant::now();
+        let err = locate_projects(
+            &root,
+            "rust",
+            &discovery,
+            &[Utf8PathBuf::from("")].into_iter().collect(),
+            Duration::from_millis(100),
+        )
+        .expect_err("sleep outruns 100 ms");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(
+            err.to_string().contains("initialize_timeout_ms = 100 ms"),
+            "{err}"
+        );
+    }
+
     /// A spawn failure after other servers started closes those servers.
     #[tokio::test(flavor = "multi_thread")]
     async fn spawn_failure_closes_the_servers_already_started() {
@@ -791,6 +1122,7 @@ mod tests {
                 detected("rust", "hylla-ingest-session-absent-server", &[]),
             ],
             &short_bounds(Duration::from_millis(40)),
+            &ProjectDirs::new(),
         )
         .await
         .err()

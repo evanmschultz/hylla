@@ -84,7 +84,9 @@
 //! `lsp.session_pool` row that predates it, then [`LSP_QUERY_WAIT_STEP`]
 //! raises `lsp.session_bounds` request waits still at the earlier shipped
 //! value, then [`LSP_PRIVATE_HOME_STEP`] `lsp_servers.private_home`, whether a
-//! server runs with a home directory of its own). Each
+//! server runs with a home directory of its own, then [`LSP_WORKSPACE_STEP`]
+//! `lsp_servers.workspace`, what a server's workspace copy needs and how it is
+//! told its projects). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -99,7 +101,11 @@ use crate::db::{Connection, Query, Transaction, TransactionBehavior, Value};
 use crate::{SealDriverError, SettingsError, retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = LSP_PRIVATE_HOME_STEP;
+pub const SCHEMA_VERSION: i64 = LSP_WORKSPACE_STEP;
+
+/// The version the step adding `lsp_servers.workspace` stamps. ONE constant,
+/// so its place in the sequence moves in one place.
+pub(crate) const LSP_WORKSPACE_STEP: i64 = LSP_PRIVATE_HOME_STEP + 1;
 
 /// The version the step adding `lsp_servers.private_home` stamps. ONE
 /// constant, so its place in the sequence moves in one place.
@@ -1270,6 +1276,15 @@ UPDATE settings
 const DDL_LSP_PRIVATE_HOME: &str = r#"
 ALTER TABLE lsp_servers ADD COLUMN private_home INTEGER NOT NULL DEFAULT 0
     CHECK (private_home IN (0, 1));
+"#;
+
+/// The [`LSP_WORKSPACE_STEP`] column: `lsp_servers.workspace`, the PRIMARY
+/// candidate's JSON declaration of what its workspace copy needs and how it is
+/// told its projects. NULL, because no server so far declared either. FROZEN
+/// once shipped.
+const DDL_LSP_WORKSPACE: &str = r#"
+ALTER TABLE lsp_servers ADD COLUMN workspace TEXT
+    CHECK (workspace IS NULL OR json_valid(workspace));
 "#;
 
 /// The [`PROFILE_ENV_NAMES_STEP`] column: `harness_profiles.env_names`, the
@@ -2495,6 +2510,12 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
                 && !column_exists(tx, "lsp_servers", "private_home")?
             {
                 tx.execute_batch(DDL_LSP_PRIVATE_HOME).seal()?;
+            }
+        }
+        from if from == LSP_WORKSPACE_STEP - 1 => {
+            // As on the `LSP_PRIVATE_HOME_STEP` arm.
+            if table_exists(tx, "lsp_servers")? && !column_exists(tx, "lsp_servers", "workspace")? {
+                tx.execute_batch(DDL_LSP_WORKSPACE).seal()?;
             }
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
@@ -6243,10 +6264,11 @@ mod tests {
                 LSP_IN_FLIGHT_STEP,
                 LSP_QUERY_WAIT_STEP,
                 LSP_PRIVATE_HOME_STEP,
+                LSP_WORKSPACE_STEP,
                 SCHEMA_VERSION,
             ],
             [
-                35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 52
+                35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 53
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -6451,6 +6473,40 @@ mod tests {
         assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
         let decl = db.lsp_declaration("typescript").await.expect("reads");
         assert!(!decl.candidates()[0].private_home);
+    }
+
+    /// A file left just before the workspace step gains the column, and a
+    /// server it already declared reads back declaring no workspace needs,
+    /// which is what it ran with.
+    #[tokio::test]
+    async fn workspace_step_upgrades_a_file_to_servers_declaring_none() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let early = Connection::open(path.as_std_path()).await.expect("open");
+        for from in 0..LSP_WORKSPACE_STEP - 1 {
+            advance(&early, from).await.expect("earlier step");
+        }
+        assert!(
+            !column_exists(&early, "lsp_servers", "workspace")
+                .await
+                .expect("probe"),
+            "the prior-version file must lack the column, or this test proves nothing"
+        );
+        early
+            .execute(
+                "INSERT INTO lsp_servers (language, command, args, updated_at)
+                 VALUES ('rust', 'rust-analyzer', '[]', '2026-01-01T00:00:00Z')",
+                (),
+            )
+            .await
+            .expect("server row");
+        drop(early);
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        let decl = db.lsp_declaration("rust").await.expect("reads");
+        assert_eq!(decl.candidates()[0].workspace, None);
     }
 
     /// A file main's build left at its own schema, holding the session rows and

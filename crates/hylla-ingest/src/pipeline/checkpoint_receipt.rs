@@ -9,10 +9,11 @@ use hylla_storage::{EmbeddingApplyReport, INGEST_RECEIPT_PAYLOAD_VERSION, Reconc
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::lsp::imports::UnresolvedImport;
 use crate::report::{
     ContentSplitReport, DeclaredBodyGap, EmbeddingReceiptSeed, EmbeddingRuleProvenance,
     EmbeddingRunReportError, ImplementsGap, IngestReport, ReExportGap, ServerWithoutReadySignal,
-    SkippedFile, UnservedLanguage,
+    SkippedFile, UnchangedReport, UnservedLanguage,
 };
 use crate::skiplist::SkipListReport;
 use crate::surfaces::lockfile::LockfileDependencyReport;
@@ -61,6 +62,13 @@ pub(crate) struct ReceiptSeed {
     /// none.
     #[serde(default)]
     pub(crate) carried_summary_vectors: u64,
+    /// Defaulted for the same reason as `unserved_languages`.
+    #[serde(default)]
+    pub(crate) unresolved_imports: Vec<UnresolvedImport>,
+    /// Defaulted for the same reason as `unserved_languages`: a binary that
+    /// predates it rewrote every row, so it kept none.
+    #[serde(default)]
+    pub(crate) unchanged: UnchangedReport,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -144,6 +152,8 @@ pub(crate) fn assemble_report(
         embedding_rules: seed.embedding_rules,
         content_splits: seed.content_splits,
         carried_summary_vectors: seed.carried_summary_vectors,
+        unresolved_imports: seed.unresolved_imports,
+        unchanged: seed.unchanged,
         // The pipeline sets these from the call itself; a receipt holds neither.
         ignore_patterns: Vec::new(),
         files_ignored_by_call: 0,
@@ -234,6 +244,8 @@ mod tests {
         assert!(seed.declared_body_gaps.is_empty(), "{seed:?}");
         assert!(seed.re_export_gaps.is_empty(), "{seed:?}");
         assert_eq!(seed.carried_summary_vectors, 0);
+        assert!(seed.unresolved_imports.is_empty(), "{seed:?}");
+        assert_eq!(seed.unchanged, UnchangedReport::default());
     }
 
     /// A resumed ingest reports the same `implements` gap the interrupted one
@@ -331,7 +343,37 @@ mod tests {
             embedding_rules: EmbeddingRuleProvenance::default(),
             content_splits: ContentSplitReport::default(),
             carried_summary_vectors,
+            unresolved_imports: Vec::new(),
+            unchanged: UnchangedReport::default(),
         }
+    }
+
+    /// A resumed ingest names the same unresolved imports and the same kept
+    /// rows the interrupted one found: the resume asks no server and reads no
+    /// prior graph, so the seed is the only place either survives the crash.
+    #[test]
+    fn unresolved_imports_and_kept_rows_survive_the_checkpoint_into_the_report() {
+        let unresolved = UnresolvedImport {
+            path: "web/counter.tsx".into(),
+            line: 1,
+            name: "useState".into(),
+            language: "tsx".into(),
+        };
+        let unchanged = UnchangedReport {
+            files: 3,
+            nodes: 40,
+            edges: 70,
+        };
+        let seed = ReceiptSeed {
+            unresolved_imports: vec![unresolved.clone()],
+            unchanged,
+            ..seed_carrying(0)
+        };
+        let decoded = decode_seed(&encode_seed(&seed).expect("encode")).expect("decode");
+        let report =
+            assemble_report(decoded, ApplyReport::default(), applied(0)).expect("assemble");
+        assert_eq!(report.unresolved_imports, [unresolved]);
+        assert_eq!(report.unchanged, unchanged);
     }
 
     fn applied(embedded: u64) -> EmbeddingApplyReport {

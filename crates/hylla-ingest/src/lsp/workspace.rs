@@ -34,6 +34,56 @@ pub enum WorkspaceError {
     /// The source tree could not be copied into the workspace.
     #[error(transparent)]
     Fill(#[from] SourceError),
+    /// A declared directory could not be linked from the checkout.
+    #[error("link {from} into language-server workspace at {to}: {source}")]
+    Link {
+        /// The checkout's directory.
+        from: Utf8PathBuf,
+        /// Where the link was to go.
+        to: Utf8PathBuf,
+        /// The OS refusal, verbatim.
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// Links each of `names` from `checkout/rel` into `copy/rel` where the
+/// checkout holds that directory and the copy does not, then descends into
+/// every directory of the copy at `rel`, never into a linked one.
+fn link_dirs(
+    checkout: &Utf8Path,
+    copy: &Utf8Path,
+    rel: &Utf8Path,
+    names: &[String],
+) -> Result<(), WorkspaceError> {
+    for name in names {
+        let from = checkout.join(rel).join(name);
+        let to = copy.join(rel).join(name);
+        if from.is_dir() && std::fs::symlink_metadata(to.as_std_path()).is_err() {
+            std::os::unix::fs::symlink(from.as_std_path(), to.as_std_path()).map_err(|source| {
+                WorkspaceError::Link {
+                    from: from.clone(),
+                    to: to.clone(),
+                    source,
+                }
+            })?;
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(copy.join(rel).as_std_path()) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if kind.is_dir() && !names.contains(&name) {
+            link_dirs(checkout, copy, &rel.join(&name), names)?;
+        }
+    }
+    Ok(())
 }
 
 /// Distinguishes the workspaces of concurrent ingests inside one process; the
@@ -68,6 +118,47 @@ impl LspWorkspace {
     /// [`WorkspaceError::Create`] when either directory cannot be claimed;
     /// [`WorkspaceError::Fill`] when the source cannot be copied into it.
     pub fn open(base: &Utf8Path, source: &SourceTree) -> Result<Self, WorkspaceError> {
+        Self::open_linking(base, source, &[])
+    }
+
+    /// [`Self::open`], then, for a committed tree, links each directory named
+    /// in `linked_dirs` from the checkout into the copy wherever the checkout
+    /// holds one beside a directory the copy has.
+    ///
+    /// A committed tree carries no installed dependencies, so a server rooted
+    /// at its copy could follow no package import; the checkout's own
+    /// directories are linked, never copied, so what the server reads is what
+    /// the project installed. A directory source is copied whole and needs no
+    /// link.
+    ///
+    /// # Errors
+    /// As [`Self::open`], and [`WorkspaceError::Link`] when a link cannot be
+    /// made.
+    pub fn open_linking(
+        base: &Utf8Path,
+        source: &SourceTree,
+        linked_dirs: &[String],
+    ) -> Result<Self, WorkspaceError> {
+        let workspace = Self::open_copy(base, source)?;
+        if source.is_committed_tree() && !linked_dirs.is_empty() {
+            // Absolute, so each link resolves from wherever it sits.
+            let checkout = std::fs::canonicalize(source.root().as_std_path())
+                .and_then(|path| {
+                    Utf8PathBuf::from_path_buf(path).map_err(|path| {
+                        std::io::Error::other(format!("non-UTF-8 checkout {path:?}"))
+                    })
+                })
+                .map_err(|source_error| WorkspaceError::Link {
+                    from: source.root().to_owned(),
+                    to: workspace.root.clone(),
+                    source: source_error,
+                })?;
+            link_dirs(&checkout, &workspace.root, Utf8Path::new(""), linked_dirs)?;
+        }
+        Ok(workspace)
+    }
+
+    fn open_copy(base: &Utf8Path, source: &SourceTree) -> Result<Self, WorkspaceError> {
         let name = format!(
             "{}-{}",
             std::process::id(),
@@ -206,6 +297,78 @@ mod tests {
         let second = LspWorkspace::open(&base_root, &dir_source(&origin_root)).expect("second");
 
         assert_ne!(first.root(), second.root());
+    }
+
+    /// A committed tree's copy holds the checkout's own `node_modules`, at
+    /// every depth the checkout has one, linked rather than copied, so a
+    /// server reading the copy follows package imports exactly as installed;
+    /// a directory the declaration does not name stays out.
+    #[test]
+    fn declared_dirs_are_linked_from_the_checkout_into_a_committed_copy() {
+        let origin = tempfile::tempdir().expect("tempdir");
+        let base = tempfile::tempdir().expect("tempdir");
+        let root = utf8(&origin);
+        for (path, body) in [
+            ("web/app.ts", "export const a = 1;\n"),
+            (".gitignore", "node_modules/\ntarget/\n"),
+            ("web/node_modules/react/index.d.ts", "export {};\n"),
+            ("node_modules/left-pad/index.js", "module.exports = 1;\n"),
+            ("target/debug/junk", "x"),
+        ] {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().expect("parent").as_std_path()).expect("dirs");
+            std::fs::write(path.as_std_path(), body).expect("write");
+        }
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(root.as_std_path())
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "init",
+        ]);
+        let source = SourceTree::open(&root, "main").expect("git source");
+        assert!(source.is_committed_tree());
+
+        let control = LspWorkspace::open(&utf8(&base), &source).expect("open");
+        assert!(
+            !control.root().join("web/node_modules").exists(),
+            "the control: an untracked directory is in no committed copy"
+        );
+        let workspace =
+            LspWorkspace::open_linking(&utf8(&base), &source, &["node_modules".to_owned()])
+                .expect("open linking");
+        for linked in ["web/node_modules", "node_modules"] {
+            let at = workspace.root().join(linked);
+            assert!(
+                std::fs::symlink_metadata(at.as_std_path())
+                    .expect("linked")
+                    .file_type()
+                    .is_symlink(),
+                "{linked} is a link, never a copy"
+            );
+        }
+        assert!(
+            workspace
+                .root()
+                .join("web/node_modules/react/index.d.ts")
+                .is_file()
+        );
+        assert!(
+            !workspace.root().join("target").exists(),
+            "an undeclared directory stays out"
+        );
     }
 
     #[test]

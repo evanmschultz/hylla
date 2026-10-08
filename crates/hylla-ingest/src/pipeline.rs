@@ -30,7 +30,8 @@ use camino::{Utf8Path, Utf8PathBuf};
 use futures::StreamExt;
 use hylla_doc::DocLoader;
 use hylla_model::{
-    ArtifactRef, ChangeSet, Edge, Node, NodeId, NodeQuery, Scope, Snapshot, SnapshotPredicate,
+    ArtifactRef, ChangeSet, Edge, EdgeQuery, Node, NodeId, NodeQuery, Scope, Snapshot,
+    SnapshotPredicate,
 };
 use hylla_storage::{
     BlobStore, INGEST_RECEIPT_PAYLOAD_VERSION, IngestCandidateApply, IngestCheckpoint,
@@ -1622,9 +1623,11 @@ where
             .map_err(IngestError::ReadCheckpoint)?;
 
         let mut prior_nodes = HashMap::new();
+        let mut prior_edges = Vec::new();
         let checkpoint_started_without_base =
             same_candidate_checkpoint.is_some_and(|checkpoint| checkpoint.base_snapshot.is_none());
         if !checkpoint_started_without_base {
+            let phase = PhaseClock::start(timings, &artifact, "read.prior");
             let mut rows = self.storage.nodes(NodeQuery {
                 scope: Some(Scope::Artifact(artifact.clone())),
                 snapshot: request_base.map(SnapshotPredicate::at),
@@ -1634,6 +1637,19 @@ where
                 let node = node.map_err(IngestError::ReadCheckpointBase)?;
                 prior_nodes.insert(node.core.id.clone(), node);
             }
+            drop(rows);
+            // Only a graph with nodes has edges to compare against.
+            if !prior_nodes.is_empty() {
+                let mut rows = self.storage.edges(EdgeQuery {
+                    scope: Some(Scope::Artifact(artifact.clone())),
+                    snapshot: request_base.map(SnapshotPredicate::at),
+                    ..Default::default()
+                });
+                while let Some(edge) = rows.next().await {
+                    prior_edges.push(edge.map_err(IngestError::ReadCheckpointBase)?);
+                }
+            }
+            phase.finish(prior_nodes.len() + prior_edges.len());
         }
         // Before any build or provider work, and before the first node write.
         if self.structural_only {
@@ -1785,6 +1801,15 @@ where
             source.is_committed_tree(),
             |path| source.has_file(path),
         )?;
+        let project_dirs = lsp_detect::project_dirs(
+            walked.iter().filter_map(|file| match file.route {
+                Route::Bage(lang) => Some((lang.name(), file.path.as_path())),
+                Route::Doc | Route::PlainText | Route::Jsonl | Route::EnvTemplate => None,
+            }),
+            &detected,
+            &self.language_servers,
+            |path| source.has_file(path),
+        );
         // Every declaration a server session needs is checked before the first
         // write and the first spawn, so an ingest that cannot start its servers
         // refuses having changed nothing.
@@ -1875,7 +1900,15 @@ where
             let phase = PhaseClock::start(timings, &artifact, "lsp.start");
             *lease = Some(
                 self.session_pool
-                    .acquire(key, &source, &workspace_root, &detected, bounds, policy)
+                    .acquire(
+                        key,
+                        &source,
+                        &workspace_root,
+                        &detected,
+                        bounds,
+                        policy,
+                        &project_dirs,
+                    )
                     .await?,
             );
             phase.finish(detected.len());
@@ -2117,16 +2150,16 @@ where
         // A matching durable checkpoint can therefore be authenticated without
         // contacting a nondeterministic or costly provider again.
         let phase = PhaseClock::start(timings, &artifact, "embedding.plan");
-        let prepared = match self.content_embedding.as_ref() {
-            None => None,
+        let prepare = |scope: &Scope, nodes: &[Node]| match self.content_embedding.as_ref() {
+            None => Ok(None),
             Some(runtime) => {
                 let plan = plan_content_embeddings(
                     EmbeddingCapability::Configured {
                         dim: runtime.dimension(),
                     },
-                    &cs.scope,
+                    scope,
                     &self.embedding_units,
-                    &cs.nodes,
+                    nodes,
                 )
                 .map_err(|source| IngestError::EmbeddingAfterReconcile {
                     reconcile: Box::new(reconcile.clone()),
@@ -2135,16 +2168,15 @@ where
                 let EmbeddingPlan::Ready(plan) = plan else {
                     unreachable!("configured capability always produces a ready plan")
                 };
-                Some(
-                    resolve_embedding_inputs(plan, |path| source.read(path)).map_err(|source| {
-                        IngestError::EmbeddingAfterReconcile {
-                            reconcile: Box::new(reconcile.clone()),
-                            source: EmbeddingExecutionError::Resolve(Box::new(source)),
-                        }
-                    })?,
-                )
+                resolve_embedding_inputs(plan, |path| source.read(path))
+                    .map(Some)
+                    .map_err(|source| IngestError::EmbeddingAfterReconcile {
+                        reconcile: Box::new(reconcile.clone()),
+                        source: EmbeddingExecutionError::Resolve(Box::new(source)),
+                    })
             }
         };
+        let mut prepared = prepare(&cs.scope, &cs.nodes)?;
 
         // Deterministic and provider-free, so it runs before checkpoint replay
         // and before any request: an over-cap refusal costs no tokens.
@@ -2169,6 +2201,7 @@ where
         let mut implements_gaps = Vec::new();
         let mut declared_body_gaps = Vec::new();
         let mut re_export_gaps = Vec::new();
+        let mut unresolved_imports = Vec::new();
         if let Some(lease) = lease.as_mut() {
             let root = lease.checkout_root().to_owned();
             let parallelism = lease.policy().query_parallelism;
@@ -2235,6 +2268,7 @@ where
                 &self.embedding_units,
                 &documents,
                 &ready,
+                &name_starts,
                 &facts,
                 &artifact,
                 version,
@@ -2250,6 +2284,27 @@ where
                     "go-to-definition: imported names defined outside the ingested tree carry no edge"
                 );
             }
+            // Warn, per file: each is an import whose target is unknown, most
+            // often a package the server cannot find (DL-567).
+            if !imports.unresolved.is_empty() {
+                let mut per_file: BTreeMap<&Utf8Path, Vec<&str>> = BTreeMap::new();
+                for unresolved in &imports.unresolved {
+                    per_file
+                        .entry(&unresolved.path)
+                        .or_default()
+                        .push(&unresolved.name);
+                }
+                for (path, names) in per_file {
+                    tracing::warn!(
+                        artifact = %artifact,
+                        file = %path,
+                        names = ?names,
+                        "imports the language server could not follow out of this file: their \
+                         targets are unknown and carry no edge (a package it cannot find?)"
+                    );
+                }
+            }
+            unresolved_imports = imports.unresolved;
             cs.edges.extend(imports.edges);
 
             let phase = PhaseClock::start(timings, &artifact, "lsp.implements");
@@ -2382,6 +2437,25 @@ where
                 summaries_invalidated = carried.summaries_invalidated,
                 "re-ingest carried unchanged summaries forward"
             );
+        }
+        // After the carry-over, so a node whose summary was dropped differs
+        // from its open row and is restated; before the embedding plan is
+        // final and before the digest, so neither covers a row left open.
+        let phase = PhaseClock::start(timings, &artifact, "unchanged");
+        let unchanged = crate::unchanged::keep_unchanged(&mut cs, &reader.nodes, &prior_edges);
+        drop(prior_edges);
+        phase.finish(usize::try_from(unchanged.nodes).unwrap_or(usize::MAX));
+        if unchanged.nodes > 0 {
+            tracing::info!(
+                artifact = %artifact,
+                files = unchanged.files,
+                nodes = unchanged.nodes,
+                edges = unchanged.edges,
+                "re-ingest left identical rows open instead of rewriting them"
+            );
+            // A kept node keeps its open vector; only what is written is
+            // embedded.
+            prepared = prepare(&cs.scope, &cs.nodes)?;
         }
         // A summary is always embedded, so a carried one owes a vector exactly
         // as eligible content does: no declaration is invalid input, and an
@@ -2585,6 +2659,8 @@ where
                     .count(),
             )
             .expect("usize write count fits stable u64 wire width"),
+            unresolved_imports,
+            unchanged,
         };
         let receipt_seed = encode_seed(&seed).map_err(|source| IngestError::CheckpointReceipt {
             detail: source.to_string(),
@@ -4113,10 +4189,30 @@ mod tests {
         assert_eq!(first.lockfile_dependencies[0].graph.edges_written, 1);
         assert_eq!(first.windows_closed, 0, "nothing to close on first ingest");
 
-        // Re-ingest at the next committed band: surface + deps nodes re-mint at
-        // stable ids → UPSERT, band-1 windows close forward-only, no collision.
-        let second = pl
+        // Unchanged surfaces at the next band are left open: nothing closes,
+        // nothing is written.
+        let unchanged = pl
             .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+            .await
+            .expect("an unchanged re-ingest");
+        assert_eq!(
+            (unchanged.windows_closed, unchanged.nodes_written),
+            (0, 0),
+            "{unchanged:?}"
+        );
+
+        // Changed surfaces at the next committed band: surface + deps nodes
+        // re-mint at stable ids → UPSERT, band-2 windows close forward-only,
+        // no collision.
+        std::fs::write(
+            p.join("Cargo.lock"),
+            "[[package]]\nname = \"root\"\nversion = \"1.0.0\"\ndependencies = [\"a\"]\n\n[[package]]\nname = \"a\"\nversion = \"1.0.1\"\n",
+        )
+        .expect("Cargo.lock");
+        std::fs::write(p.join(".github/workflows/ci.yml"), "name: ci2\n").expect("ci.yml");
+        std::fs::write(p.join("Dockerfile"), "FROM scratch\nUSER 1\n").expect("Dockerfile");
+        let second = pl
+            .ingest(&root, artifact.clone(), Snapshot::committed(3).unwrap())
             .await
             .expect("re-ingest must not DuplicateNodeId on surface/deps nodes");
         assert_eq!(second.lockfile_dependencies.len(), 1);
@@ -4860,6 +4956,19 @@ mod tests {
                 })
                 .collect(),
             private_home: c.private_home,
+            linked_dirs: c
+                .workspace
+                .as_ref()
+                .map(|w| w.linked_dirs.clone())
+                .unwrap_or_default(),
+            projects: c
+                .workspace
+                .as_ref()
+                .and_then(|w| w.projects.as_ref())
+                .map(|p| crate::lsp::detect::ProjectDiscovery {
+                    locate: p.locate.clone(),
+                    option: p.option.clone(),
+                }),
         }
     }
 
@@ -5638,8 +5747,8 @@ while True:
 
     /// A server that does not finish loading within the declared ready
     /// deadline REFUSES the ingest: the refusal names the server, the file,
-    /// the declared bound and its value, says the limit is the system's and
-    /// not the code's, and nothing is published.
+    /// the declared bound and its value, names an unloaded project as the
+    /// likely cause rather than the machine, and nothing is published.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_server_slower_than_the_declared_ready_deadline_refuses_the_ingest() {
         let scripts = TempDir::new().expect("tempdir");
@@ -5674,7 +5783,7 @@ while True:
             "`python3`",
             "lib.rs",
             "ready_deadline_ms = 300 ms",
-            "not a defect in the ingested code",
+            "a project the server was not told to load",
             "experimental/serverStatus did not report",
         ] {
             assert!(text.contains(needle), "missing {needle:?} in {text}");
@@ -5749,12 +5858,12 @@ while True:
         "use std::mem::take;\n\npub fn caller(v: &mut Vec<i32>) -> Vec<i32> {\n    take(v)\n}\n";
 
     /// A server that answers, but places every imported name from a package
-    /// inside the file using it, can never be shown to have loaded the
-    /// project. The ingest is refused WITHOUT waiting out the declared ready
-    /// deadline, by its own refusal that names each name asked and never calls
-    /// itself a time limit; nothing is published.
+    /// inside the file using it, cannot find those packages. The ingest is
+    /// never refused for it (DL-567): it publishes WITHOUT waiting out the
+    /// declared ready deadline, and names each such use, per file, in its
+    /// report.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_server_that_follows_no_package_import_out_of_its_file_is_refused_at_once() {
+    async fn a_server_that_follows_no_package_import_out_of_its_file_ingests_and_names_it() {
         let scripts = TempDir::new().expect("tempdir");
         let artifact = ArtifactRef::new("github.com/me/packages-only", "main").unwrap();
         let mut bounds = session_bounds(std::time::Duration::from_secs(30));
@@ -5769,38 +5878,24 @@ while True:
             &artifact,
         )
         .await;
-        let error = outcome.expect_err("the server follows no import out of its file");
+        let report = outcome.expect("package-only imports are never a refusal");
         assert!(
             started.elapsed() < std::time::Duration::from_secs(20),
-            "the refusal waited {:?} of a 60 s ready deadline",
+            "the ingest waited {:?} of a 60 s ready deadline",
             started.elapsed()
         );
-        let IngestError::CallEdges(CallEdgeError::ImportsOutsideProject(refused)) = &error else {
-            panic!("expected the imports-outside-the-project refusal, got {error:?}");
-        };
         assert_eq!(
-            (refused.language.as_str(), refused.command.as_str()),
-            ("rust", "python3")
-        );
-        assert_eq!(
-            refused.probes,
-            [crate::lsp::calls::ProbeInOwnFile {
+            report.unresolved_imports,
+            [crate::lsp::imports::UnresolvedImport {
                 path: "lib.rs".into(),
                 line: 4,
                 name: "take".into(),
-                locations: 1,
+                language: "rust".into(),
             }]
         );
-        let text = error.to_string();
-        assert!(text.contains("lib.rs:4 `take`"), "{text}");
-        assert!(text.contains("Waiting will not change this"), "{text}");
-        assert!(!text.contains("time limit"), "{text}");
         assert!(
-            matches!(
-                Storage::get_artifact(&storage, &artifact).await,
-                Err(StorageError::ArtifactNotFound(_))
-            ),
-            "a refused ingest published the artifact"
+            Storage::get_artifact(&storage, &artifact).await.is_ok(),
+            "the ingest did not publish the artifact"
         );
     }
 
@@ -5880,6 +5975,177 @@ while True:
     /// ingested with rust-analyzer: every `calls` edge comes from the server's
     /// call hierarchy and joins two declared units of the graph; a callee
     /// outside the graph (std) mints no node and no edge.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unchanged_rows_are_kept_and_a_one_file_change_writes_only_that_file() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        std::fs::create_dir_all(root.join("rust/src")).expect("src dir");
+        for (path, body) in [
+            (
+                "rust/Cargo.toml",
+                "[package]\nname = \"calls_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+            ),
+            ("rust/src/lib.rs", CALLS_LIB),
+            ("rust/src/shapes.rs", CALLS_SHAPES),
+        ] {
+            std::fs::write(root.join(path), body).expect("write fixture");
+        }
+        let (_ws, workspace) = workspace_base();
+        let artifact = ArtifactRef::new("github.com/me/unchanged", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+        bounds.ready_deadline = std::time::Duration::from_secs(120);
+        let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
+            .with_content_embedding(crate::testing::content_embedding_runtime())
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_language_servers(
+                rust_analyzer()
+                    .in_workspace_root(workspace)
+                    .with_session_bounds(bounds)
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+            );
+        let ingest = |at: i64| {
+            let pipeline = &pipeline;
+            let root = root.clone();
+            let artifact = artifact.clone();
+            async move {
+                pipeline
+                    .ingest(&root, artifact, Snapshot::committed(at).unwrap())
+                    .await
+                    .expect("ingest with rust-analyzer")
+            }
+        };
+        // Every row ever written, closed history included, so a rewrite that
+        // closed one window and opened an identical one is counted.
+        let history = || async {
+            let nodes = all_committed_rows(&storage, &scope).await;
+            let mut edges = Vec::new();
+            let mut rows = storage.edges(hylla_model::EdgeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(hylla_model::SnapshotPredicate::AtOrAfter(
+                    Snapshot::committed(0).expect("band zero"),
+                )),
+                ..Default::default()
+            });
+            while let Some(edge) = rows.next().await {
+                edges.push(edge.expect("edge row"));
+            }
+            (nodes, edges)
+        };
+        let embedded = |report: &IngestReport| -> u64 {
+            serde_json::to_value(&report.embedding).expect("report serializes")["embedded"]
+                .as_u64()
+                .unwrap_or(0)
+        };
+
+        let first = ingest(1).await;
+        assert!(
+            first.nodes_written > 0 && first.edges_written > 0,
+            "{first:?}"
+        );
+        assert!(embedded(&first) > 0, "the first ingest embeds: {first:?}");
+        let (nodes_before, edges_before) = history().await;
+
+        // Unchanged bytes at a new snapshot: no row written, no window closed,
+        // nothing embedded again, and the store holds exactly what it held.
+        let second = ingest(2).await;
+        assert_eq!(
+            (
+                second.nodes_written,
+                second.edges_written,
+                second.windows_closed
+            ),
+            (0, 0, 0),
+            "{second:?}"
+        );
+        assert_eq!(embedded(&second), 0, "a kept node keeps its vector");
+        assert_eq!(
+            second.unchanged,
+            crate::report::UnchangedReport {
+                files: first.files_ingested,
+                nodes: first.nodes_written,
+                edges: first.edges_written,
+            }
+        );
+        let (nodes_after, edges_after) = history().await;
+        assert_eq!(
+            nodes_after.len(),
+            nodes_before.len(),
+            "node rows were written"
+        );
+        assert_eq!(
+            edges_after.len(),
+            edges_before.len(),
+            "edge rows were written"
+        );
+        // Still the whole graph at the new head: a kept row stays open.
+        let open = node_rows(&storage, &scope, None).await;
+        assert_eq!(
+            open.len(),
+            nodes_before
+                .iter()
+                .filter(|n| n.version.version_end.is_none())
+                .count()
+        );
+
+        // One file changed: only rows under it are written, and every row
+        // under the other file keeps the window it opened at snapshot 1.
+        std::fs::write(
+            root.join("rust/src/shapes.rs"),
+            CALLS_SHAPES.replace("side * side", "side * side * 1.0"),
+        )
+        .expect("edit fixture");
+        let third = ingest(3).await;
+        assert!(third.nodes_written > 0, "{third:?}");
+        let open = node_rows(&storage, &scope, None).await;
+        let rewritten: Vec<&Node> = open
+            .iter()
+            .filter(|n| n.version.version_start == Snapshot::committed(3).unwrap())
+            .collect();
+        let shapes = Utf8Path::new("rust/src/shapes.rs");
+        let under_shapes = |n: &Node| {
+            n.core
+                .locator
+                .as_ref()
+                .is_some_and(|l| l.file_path == shapes)
+                || n.core.id.as_str().contains("rust/src/shapes.rs")
+        };
+        let stray: Vec<&str> = rewritten
+            .iter()
+            .filter(|n| !under_shapes(n))
+            .map(|n| n.core.id.as_str())
+            .collect();
+        assert!(
+            stray.is_empty(),
+            "rows outside the changed file were rewritten: {stray:?}"
+        );
+        assert_eq!(
+            u64::try_from(rewritten.len()).expect("fits"),
+            third.nodes_written,
+            "the report counts exactly the rows the store opened"
+        );
+        let lib_rows: Vec<&Node> = open
+            .iter()
+            .filter(|n| {
+                n.core
+                    .locator
+                    .as_ref()
+                    .is_some_and(|l| l.file_path == "rust/src/lib.rs")
+            })
+            .collect();
+        assert!(!lib_rows.is_empty());
+        assert!(
+            lib_rows
+                .iter()
+                .all(|n| n.version.version_start == Snapshot::committed(1).unwrap()),
+            "an unchanged file's rows were rewritten"
+        );
+        assert_eq!(third.unchanged.files, first.files_ingested - 1, "{third:?}");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn call_hierarchy_builds_calls_edges_between_declared_units() {
         let dir = TempDir::new().expect("tempdir");

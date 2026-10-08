@@ -854,6 +854,7 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> hylla_ingest::Se
         ready_signals,
         ready_failures,
         private_home,
+        workspace,
     } = declared;
     hylla_ingest::ServerCandidate {
         command: command.clone(),
@@ -881,6 +882,17 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> hylla_ingest::Se
             })
             .collect(),
         private_home: *private_home,
+        linked_dirs: workspace
+            .as_ref()
+            .map(|w| w.linked_dirs.clone())
+            .unwrap_or_default(),
+        projects: workspace
+            .as_ref()
+            .and_then(|w| w.projects.as_ref())
+            .map(|p| hylla_ingest::ProjectDiscovery {
+                locate: p.locate.clone(),
+                option: p.option.clone(),
+            }),
     }
 }
 

@@ -39,6 +39,7 @@ pub mod runner;
 pub mod skiplist;
 pub mod source;
 pub mod split;
+pub mod unchanged;
 pub mod surfaces {
     //! Build-surface walkers: `.github/workflows` CI, `Dockerfile`s, and
     //! dependency lockfiles — flat, whole-file nodes for build artifacts the
@@ -75,8 +76,8 @@ pub use git::{
 };
 pub use ignore_list::{CallIgnore, CallIgnoreError};
 pub use lsp::detect::{
-    DetectedServer, LanguageServerMissing, LanguageServers, ReadyFailure, ReadyMode, ReadySignal,
-    ServerCandidate, UnrunnableServer,
+    DetectedServer, LanguageServerMissing, LanguageServers, ProjectDirs, ProjectDiscovery,
+    ReadyFailure, ReadyMode, ReadySignal, ServerCandidate, UnrunnableServer,
 };
 pub use lsp::pool::{LspSessionPool, SessionKey, SessionLease, SessionPoolPolicy};
 pub use lsp::session::{
@@ -95,7 +96,7 @@ pub use report::{
     ContentSplitReport, DeclaredBodyGap, DeclaredBodyGapReason, ImplementsGap, ImplementsGapReason,
     IngestReport, NO_READY_SIGNAL_WARNING, PlainTextReport, ReExportGap, ReExportGapReason,
     STRUCTURAL_ONLY_WARNING, ServerWithoutReadySignal, SkipReason, SkippedFile,
-    StructuralOnlyReport, UnservedLanguage,
+    StructuralOnlyReport, UnchangedReport, UnservedLanguage,
 };
 pub use retraction::{
     RetractionError, RetractionEvent, RetractionKind, RetractionSource, normalize_doi,

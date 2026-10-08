@@ -10,15 +10,12 @@
 //! one, while a name from a package the server cannot find never leaves the
 //! file however long it waits.
 //!
-//! A language whose files import only names no project file declares can
-//! still be shown ready by an answer inside a package. It is asked once, as
-//! soon as the server answers at a declaration's own name; when every answer
-//! stays inside the asking file the ingest is refused at once, because no
-//! wait would change it ([`NotReady::OutsideTheProject`]).
-//!
-//! A language whose files import no name at all is ready on the server's own
-//! declared signal plus one non-empty answer at a declaration's own name
-//! (DL-528 item 1): it is never refused for lacking a candidate.
+//! A language whose files import only names no project file declares, or no
+//! name at all, is ready on the server's own declared signal plus one
+//! non-empty answer at a declaration's own name (DL-528 item 1, DL-567): it is
+//! never refused for lacking a candidate, nor because its server cannot find
+//! the packages those names come from. Each import the server cannot follow
+//! out of its file is reported per file by the imports pass instead.
 //!
 //! The gates are planned once per ingest; the first wait on each server is its
 //! warm-up, and every later pass passes the same gate at once.
@@ -31,7 +28,6 @@ use bage::lsp::{Client, LspError, ReadyProbe};
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{Node, NodeId};
 
-use crate::lsp::calls::{OutsideTheProject, ProbeInOwnFile};
 use crate::lsp::documents::{Document, Documents};
 use crate::lsp::symbols::SymbolError;
 use crate::parser::FileFacts;
@@ -50,28 +46,13 @@ pub(crate) struct Probe {
     pub(crate) character: u32,
 }
 
-/// A probe at a use of an imported name, and the name, so a refusal can say
-/// which names the server could not follow.
-#[derive(Debug, Clone)]
-struct NamedProbe {
-    probe: Probe,
-    name: String,
-}
-
 #[derive(Debug)]
 enum Gate {
     /// Uses, in up to [`READY_CANDIDATES`] files, of imported names: those
     /// another project file declares first.
-    Imported(Vec<NamedProbe>),
-    /// Uses of imported names, none of which a project file declares. `own`
-    /// is a declaration's own name, asked first so the uses are asked only of
-    /// a server that answers.
-    PackagesOnly {
-        own: Option<Probe>,
-        probes: Vec<NamedProbe>,
-    },
-    /// No file of the language uses an imported name: a declaration's own
-    /// name.
+    Imported(Vec<Probe>),
+    /// No file of the language uses a name another project file declares: a
+    /// declaration's own name.
     OwnName(Probe),
 }
 
@@ -81,46 +62,35 @@ pub struct ReadyGates {
     by_language: BTreeMap<String, Gate>,
 }
 
-/// A gate that never opened.
+/// A gate that never opened: the server refused, failed, or ran out a
+/// declared bound, asked about `path`.
 #[derive(Debug)]
-pub(crate) enum NotReady {
-    /// The server refused, failed, or ran out a declared bound, asked about
-    /// `path`.
-    Server {
-        path: Utf8PathBuf,
-        source: Box<LspError>,
-    },
-    /// Every imported name was from outside the project, and the server
-    /// placed each probed use inside the file that uses it.
-    OutsideTheProject(Vec<ProbeInOwnFile>),
+pub(crate) struct NotReady {
+    pub(crate) path: Utf8PathBuf,
+    pub(crate) source: Box<LspError>,
 }
 
 impl NotReady {
     fn server(path: &Utf8Path) -> impl FnOnce(LspError) -> Self + '_ {
-        move |source| Self::Server {
+        move |source| Self {
             path: path.to_owned(),
             source: Box::new(source),
         }
     }
 }
 
-/// What a pass that passes the gate and then queries its server fails with.
+/// What a pass that passes the gate and then queries its server fails with:
+/// the server refused, failed, or ran out a declared bound.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PassFailure {
-    /// The server refused, failed, or ran out a declared bound.
+    /// See the type.
     #[error(transparent)]
     Server(#[from] LspError),
-    /// See [`NotReady::OutsideTheProject`].
-    #[error("{}", OutsideTheProject(.0))]
-    OutsideTheProject(Vec<ProbeInOwnFile>),
 }
 
 impl From<NotReady> for PassFailure {
     fn from(not_ready: NotReady) -> Self {
-        match not_ready {
-            NotReady::Server { source, .. } => Self::Server(*source),
-            NotReady::OutsideTheProject(probes) => Self::OutsideTheProject(probes),
-        }
+        Self::Server(*not_ready.source)
     }
 }
 
@@ -187,11 +157,7 @@ impl ReadyGates {
             if !served.contains(language) {
                 continue;
             }
-            let wants_own = match by_language.get(language) {
-                None | Some(Gate::PackagesOnly { own: None, .. }) => true,
-                Some(_) => false,
-            };
-            if !wants_own {
+            if by_language.contains_key(language) {
                 continue;
             }
             let (Some(locator), Some(&at)) = (&node.core.locator, name_starts.get(&node.core.id))
@@ -208,12 +174,7 @@ impl ReadyGates {
                 line,
                 character,
             };
-            match by_language.get_mut(language) {
-                Some(Gate::PackagesOnly { own, .. }) => *own = Some(probe),
-                _ => {
-                    by_language.insert(language.to_owned(), Gate::OwnName(probe));
-                }
-            }
+            by_language.insert(language.to_owned(), Gate::OwnName(probe));
         }
         Ok(Self { by_language })
     }
@@ -229,8 +190,8 @@ impl ReadyGates {
         /// One language's uses: from inside the project, then the rest.
         #[derive(Default)]
         struct Uses {
-            inside: Vec<NamedProbe>,
-            outside: Vec<NamedProbe>,
+            inside: Vec<Probe>,
+            outside: Vec<Probe>,
         }
         let mut by_language: BTreeMap<String, Uses> = BTreeMap::new();
         for file in facts {
@@ -263,35 +224,25 @@ impl ReadyGates {
                 let Ok((line, character)) = document.position_at(use_site.start_byte) else {
                     continue;
                 };
-                into.push(NamedProbe {
-                    probe: Probe {
-                        path: file.linkage.file_path.clone(),
-                        document,
-                        line,
-                        character,
-                    },
-                    name: use_site.name.clone(),
+                into.push(Probe {
+                    path: file.linkage.file_path.clone(),
+                    document,
+                    line,
+                    character,
                 });
             }
         }
+        // Only a name another project file declares proves a loaded project:
+        // a package name stays in its file when the package is not installed,
+        // however long the server has had (DL-567).
         Ok(by_language
             .into_iter()
-            .filter_map(|(language, uses)| {
-                let gate = if uses.inside.is_empty() {
-                    if uses.outside.is_empty() {
-                        return None;
-                    }
-                    Gate::PackagesOnly {
-                        own: None,
-                        probes: uses.outside,
-                    }
-                } else {
-                    let mut probes = uses.inside;
-                    probes.extend(uses.outside);
-                    probes.truncate(READY_CANDIDATES);
-                    Gate::Imported(probes)
-                };
-                Some((language, gate))
+            .filter(|(_, uses)| !uses.inside.is_empty())
+            .map(|(language, uses)| {
+                let mut probes = uses.inside;
+                probes.extend(uses.outside);
+                probes.truncate(READY_CANDIDATES);
+                (language, Gate::Imported(probes))
             })
             .collect())
     }
@@ -302,10 +253,8 @@ impl ReadyGates {
     /// it, so nothing waits on it.
     ///
     /// # Errors
-    /// [`NotReady::Server`] carrying bage's refusal, which names every
-    /// candidate and the server's last answer to it;
-    /// [`NotReady::OutsideTheProject`] when a packages-only gate's every
-    /// answer stayed in its own file.
+    /// [`NotReady`] carrying bage's refusal, which names every candidate and
+    /// the server's last answer to it.
     pub(crate) fn wait(
         &self,
         language: &str,
@@ -317,27 +266,22 @@ impl ReadyGates {
             Some(Gate::Imported(probes)) => {
                 let paths: Vec<String> = probes
                     .iter()
-                    .map(|named| root.join(&named.probe.path).into_string())
+                    .map(|probe| root.join(&probe.path).into_string())
                     .collect();
                 let asked: Vec<ReadyProbe<'_>> = probes
                     .iter()
                     .zip(&paths)
-                    .map(|(named, path)| ReadyProbe {
+                    .map(|(probe, path)| ReadyProbe {
                         path,
-                        content: named.probe.document.text(),
-                        line: named.probe.line,
-                        character: named.probe.character,
+                        content: probe.document.text(),
+                        line: probe.line,
+                        character: probe.character,
                     })
                     .collect();
                 client
                     .await_ready_by(&asked)
                     .map(|_| ())
-                    .map_err(NotReady::server(&probes[0].probe.path))
-            }
-            Some(Gate::PackagesOnly { own, probes }) => {
-                let first = own.as_ref().or(fallback).unwrap_or(&probes[0].probe);
-                own_name(client, root, first)?;
-                beyond_own_file(client, root, probes)
+                    .map_err(NotReady::server(&probes[0].path))
             }
             Some(Gate::OwnName(probe)) => own_name(client, root, probe),
             None => fallback.map_or(Ok(()), |probe| own_name(client, root, probe)),
@@ -357,43 +301,9 @@ fn own_name(client: &mut Client, root: &Utf8Path, probe: &Probe) -> Result<(), N
         .map_err(NotReady::server(&probe.path))
 }
 
-/// Asks each probe once, of a server that already answers: ready on the
-/// first answer that leaves the asking file, or — from a server that declared
-/// its ready signals, which then all hold — on any answer, as
-/// [`Client::await_ready_by`] judges one.
-fn beyond_own_file(
-    client: &mut Client,
-    root: &Utf8Path,
-    probes: &[NamedProbe],
-) -> Result<(), NotReady> {
-    let signalled = !client.config().ready_signals.is_empty();
-    let mut stayed = Vec::with_capacity(probes.len());
-    for NamedProbe { probe, name } in probes {
-        let asked = root.join(&probe.path);
-        let found = client
-            .definition(
-                asked.as_str(),
-                probe.document.text(),
-                probe.line,
-                probe.character,
-            )
-            .map_err(NotReady::server(&probe.path))?;
-        if found.iter().any(|at| !same_file(&at.path, &asked)) || (signalled && !found.is_empty()) {
-            return Ok(());
-        }
-        stayed.push(ProbeInOwnFile {
-            path: probe.path.clone(),
-            line: probe.line + 1,
-            name: name.clone(),
-            locations: found.len(),
-        });
-    }
-    Err(NotReady::OutsideTheProject(stayed))
-}
-
 /// Whether a location's `path` is the file `asked`: equal as written, or once
 /// the filesystem resolves both (a symlinked root).
-fn same_file(path: &str, asked: &Utf8Path) -> bool {
+pub(crate) fn same_file(path: &str, asked: &Utf8Path) -> bool {
     path == asked.as_str()
         || matches!(
             (std::fs::canonicalize(path), std::fs::canonicalize(asked)),
@@ -428,13 +338,10 @@ mod tests {
         languages.iter().map(|l| (*l).to_owned()).collect()
     }
 
-    /// The use candidates of `language`, whichever kind of import gate holds
-    /// them.
+    /// The use candidates of `language`'s import gate.
     fn candidates<'g>(gates: &'g ReadyGates, language: &str) -> Vec<&'g Probe> {
         match gates.by_language.get(language) {
-            Some(Gate::Imported(probes) | Gate::PackagesOnly { probes, .. }) => {
-                probes.iter().map(|named| &named.probe).collect()
-            }
+            Some(Gate::Imported(probes)) => probes.iter().collect(),
             other => panic!("{language}: expected imported-name candidates, got {other:?}"),
         }
     }
@@ -493,12 +400,10 @@ mod tests {
         let Some(Gate::Imported(probes)) = gates.by_language.get("typescript") else {
             panic!("expected an import gate, got {:?}", gates.by_language);
         };
-        let asked: Vec<(&str, &str)> = probes
-            .iter()
-            .map(|named| (named.probe.path.as_str(), named.name.as_str()))
-            .collect();
-        assert_eq!(asked, [("counter.ts", "twice"), ("counter.ts", "useState")]);
-        assert!(at(&probes[0].probe, COUNTER).starts_with("twice(n)"));
+        let asked: Vec<&str> = probes.iter().map(|probe| at(probe, COUNTER)).collect();
+        assert!(asked[0].starts_with("twice(n)"), "{asked:?}");
+        assert!(asked[1].starts_with("useState(1)"), "{asked:?}");
+        assert_eq!(asked.len(), 2, "{asked:?}");
     }
 
     /// A name imported under another name is matched by the name it is
@@ -516,12 +421,13 @@ mod tests {
         );
     }
 
-    /// When no imported name is declared by a project file, the gate is the
-    /// packages-only one, so a server that follows none of them is refused at
-    /// once instead of waited on. A name declared only in the file using it
-    /// is not from another file.
+    /// When no imported name is declared by another project file, no import
+    /// gate is planned: a server that cannot find the packages would keep
+    /// every such answer in its file however long it ran (DL-567), so the
+    /// language falls to the own-name gate. A name declared only in the file
+    /// using it is not from another file.
     #[test]
-    fn imports_of_packages_alone_make_a_packages_only_gate() {
+    fn imports_of_packages_alone_plan_no_import_gate() {
         let (_dir, documents, facts) = world(&[("counter.ts", COUNTER)]);
         let gates = plan_imports(
             "typescript",
@@ -529,12 +435,29 @@ mod tests {
             &documents,
             &[("Counter", "counter.ts"), ("useState", "counter.ts")],
         );
-        let Some(Gate::PackagesOnly { own: None, probes }) = gates.by_language.get("typescript")
-        else {
-            panic!("expected a packages-only gate, got {:?}", gates.by_language);
-        };
-        let names: Vec<&str> = probes.iter().map(|named| named.name.as_str()).collect();
-        assert_eq!(names, ["useState"]);
+        assert!(
+            gates.by_language.is_empty(),
+            "a package-only language got an import gate: {:?}",
+            gates.by_language
+        );
+    }
+
+    /// The positive control for the case above: the same file, with `twice`
+    /// declared by another file, does get one.
+    #[test]
+    fn the_same_file_with_a_project_import_plans_an_import_gate() {
+        let (_dir, documents, facts) = world(&[("counter.ts", COUNTER)]);
+        let gates = plan_imports(
+            "typescript",
+            &facts,
+            &documents,
+            &[("Counter", "counter.ts"), ("twice", "helpers.ts")],
+        );
+        assert!(
+            matches!(gates.by_language.get("typescript"), Some(Gate::Imported(_))),
+            "{:?}",
+            gates.by_language
+        );
     }
 
     /// A file reaching another ONLY through a path-qualified call carries no
@@ -545,7 +468,7 @@ mod tests {
     #[test]
     fn only_a_use_of_an_imported_name_is_a_readiness_candidate() {
         let imported =
-            "use std::mem::take;\n\npub fn g(v: &mut Vec<u32>) -> Vec<u32> {\n    take(v)\n}\n";
+            "use crate::c::take;\n\npub fn g(v: &mut Vec<u32>) -> Vec<u32> {\n    take(v)\n}\n";
         let (_dir, documents, facts) = world(&[
             (
                 "a.rs",
@@ -553,8 +476,7 @@ mod tests {
             ),
             ("b.rs", imported),
         ]);
-        let gates = ReadyGates::plan(&served(&["rust"]), &facts, &[], &HashMap::new(), &documents)
-            .expect("plan");
+        let gates = plan_imports("rust", &facts, &documents, &[("take", "c.rs")]);
         let probes = candidates(&gates, "rust");
         assert_eq!(probes.len(), 1, "{probes:?}");
         assert_eq!(probes[0].path, "b.rs");
@@ -569,16 +491,14 @@ mod tests {
     /// skipped for the next imported name the file uses.
     #[test]
     fn a_blank_name_is_never_a_readiness_candidate() {
-        let src = "import _ from 'lodash';\nimport { join } from 'path';\n\nexport function f() {\n  return _.map([join('a', 'b')]);\n}\n";
+        let src = "import _ from './lodash';\nimport { join } from './path';\n\nexport function f() {\n  return _.map([join('a', 'b')]);\n}\n";
         let (_dir, documents, facts) = world(&[("m.ts", src)]);
-        let gates = ReadyGates::plan(
-            &served(&["typescript"]),
+        let gates = plan_imports(
+            "typescript",
             &facts,
-            &[],
-            &HashMap::new(),
             &documents,
-        )
-        .expect("plan");
+            &[("_", "lodash.ts"), ("join", "path.ts")],
+        );
         let probes = candidates(&gates, "typescript");
         let at = probes[0]
             .document
@@ -595,7 +515,7 @@ mod tests {
             .map(|i| {
                 (
                     format!("f{i:02}.rs"),
-                    "use std::mem::take;\n\npub fn g(v: &mut Vec<u32>) -> Vec<u32> {\n    take(v)\n}\n"
+                    "use crate::lib::take;\n\npub fn g(v: &mut Vec<u32>) -> Vec<u32> {\n    take(v)\n}\n"
                         .to_owned(),
                 )
             })
@@ -605,8 +525,7 @@ mod tests {
             .map(|(p, s)| (p.as_str(), s.as_str()))
             .collect();
         let (_dir, documents, facts) = world(&borrowed);
-        let gates = ReadyGates::plan(&served(&["rust"]), &facts, &[], &HashMap::new(), &documents)
-            .expect("plan");
+        let gates = plan_imports("rust", &facts, &documents, &[("take", "lib.rs")]);
         let probes = candidates(&gates, "rust");
         assert_eq!(probes.len(), READY_CANDIDATES);
         let distinct: HashSet<&Utf8PathBuf> = probes.iter().map(|p| &p.path).collect();

@@ -7,7 +7,7 @@
 //! a `--json` caller already parses on success.
 
 use hylla_config::ConfigError;
-use hylla_ingest::lsp::calls::{CallEdgeError, ImportsOutsideProject, ServerTimedOut};
+use hylla_ingest::lsp::calls::{CallEdgeError, ServerTimedOut};
 use hylla_ingest::{
     EditSessionOpen, LanguageServerMissing, TypeDoesNotCover, TypeSplitMismatch, Unparseable,
     UnsupportedLanguage,
@@ -48,12 +48,8 @@ pub enum FailureKind {
     EditSessionOpen(EditSessionOpen),
     /// A language server did not answer within a declared session bound;
     /// carries the server, the file, the bound by its settings name and its
-    /// value. Waiting longer can cure it.
+    /// value.
     ServerTimedOut(ServerTimedOut),
-    /// A language server cannot be shown ready because every imported name is
-    /// from outside the project and it followed none out of its file; carries
-    /// every use asked. No wait can cure it.
-    ImportsOutsideProject(ImportsOutsideProject),
     /// A stored settings row is not a value its reader accepts; `detail`
     /// names the row and what is wrong with it.
     CorruptSettingsRow {
@@ -87,13 +83,10 @@ fn kind_of(cause: &(dyn std::error::Error + 'static)) -> Option<FailureKind> {
     } else if let Some(refusal) = cause.downcast_ref::<TypeDoesNotCover>() {
         Some(FailureKind::TypeDoesNotCover(refusal.clone()))
     } else if let Some(refusal) = cause.downcast_ref::<CallEdgeError>() {
-        // Both refusals are transparent variants, so the box they hold is never
-        // a chain element of its own.
+        // A transparent variant, so the box it holds is never a chain element
+        // of its own.
         match refusal {
             CallEdgeError::TimedOut(timed) => Some(FailureKind::ServerTimedOut((**timed).clone())),
-            CallEdgeError::ImportsOutsideProject(outside) => {
-                Some(FailureKind::ImportsOutsideProject((**outside).clone()))
-            }
             _ => None,
         }
     } else if let Some(SettingsError::CorruptRow(detail)) = cause.downcast_ref::<SettingsError>() {
@@ -218,27 +211,18 @@ mod tests {
             "{}",
             failure.message
         );
-    }
-
-    #[test]
-    fn imports_from_outside_the_project_are_typed_with_every_use_asked() {
-        let err = from_ingest(CallEdgeError::ImportsOutsideProject(Box::new(
-            ImportsOutsideProject {
-                language: "tsx".into(),
-                command: "tsc".into(),
-                probes: vec![hylla_ingest::lsp::calls::ProbeInOwnFile {
-                    path: "web/counter.tsx".into(),
-                    line: 1,
-                    name: "useState".into(),
-                    locations: 1,
-                }],
-            },
-        )));
-        let json = serde_json::to_value(Failure::from_error(&err)).expect("serialize");
-        assert_eq!(json["error"]["type"], "imports_outside_project");
-        assert_eq!(json["error"]["language"], "tsx");
-        assert_eq!(json["error"]["probes"][0]["name"], "useState");
-        assert_eq!(json["error"]["probes"][0]["path"], "web/counter.tsx");
+        // A readiness deadline is most often a project the server never
+        // loaded, which no machine load explains and no wait cures.
+        assert!(
+            failure.message.contains("not told to load"),
+            "{}",
+            failure.message
+        );
+        assert!(
+            !failure.message.contains("time limit on this system"),
+            "{}",
+            failure.message
+        );
     }
 
     #[test]

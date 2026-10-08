@@ -44,7 +44,8 @@
         "initialization_options": {
           "userPreferences": { "disableAutomaticTypeAcquisition": true }
         },
-        "private_home": true
+        "private_home": true,
+        "workspace": { "linked_dirs": ["node_modules"] }
       }
     ]
   },
@@ -81,7 +82,13 @@
             "when": { "health": "error", "quiescent": true },
             "message_pointer": "/message"
           }
-        ]
+        ],
+        "workspace": {
+          "projects": {
+            "locate": ["cargo", "locate-project", "--workspace", "--message-format", "plain"],
+            "option": "/linkedProjects"
+          }
+        }
       }
     ],
     "root_markers": ["Cargo.toml", "rust-project.json"],
@@ -117,7 +124,8 @@
         "initialization_options": {
           "userPreferences": { "disableAutomaticTypeAcquisition": true }
         },
-        "private_home": true
+        "private_home": true,
+        "workspace": { "linked_dirs": ["node_modules"] }
       }
     ]
   },
@@ -131,7 +139,8 @@
         "initialization_options": {
           "userPreferences": { "disableAutomaticTypeAcquisition": true }
         },
-        "private_home": true
+        "private_home": true,
+        "workspace": { "linked_dirs": ["node_modules"] }
       }
     ]
   }

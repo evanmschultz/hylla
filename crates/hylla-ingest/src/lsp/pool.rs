@@ -22,7 +22,7 @@ use std::time::Duration;
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::ArtifactRef;
 
-use crate::lsp::detect::DetectedServer;
+use crate::lsp::detect::{DetectedServer, ProjectDirs};
 use crate::lsp::session::{
     LanguageServerSessionError, LspSessions, SessionBounds, SessionCloseFailure,
 };
@@ -132,13 +132,15 @@ impl LspSessionPool {
     /// Leases the ready sessions of `key`: the warm entry when it serves
     /// `source`'s commit with the same servers and bounds, otherwise a fresh
     /// workspace copy of `source` under `workspace_root` with one server per
-    /// `detected` language, each handshake bounded by `bounds`. `policy`
-    /// governs the entry once the lease is released.
+    /// `detected` language, each handshake bounded by `bounds` and told the
+    /// projects of `projects`. `policy` governs the entry once the lease is
+    /// released.
     ///
     /// # Errors
     /// [`LanguageServerSessionError::SessionInUse`] while another lease holds
     /// `key`; the refusals of [`LspSessions::start`] and
     /// [`LspSessions::initialize`], after which nothing started survives.
+    #[allow(clippy::too_many_arguments)]
     pub async fn acquire(
         self: &Arc<Self>,
         key: SessionKey,
@@ -147,6 +149,7 @@ impl LspSessionPool {
         detected: &[DetectedServer],
         bounds: SessionBounds,
         policy: SessionPoolPolicy,
+        projects: &ProjectDirs,
     ) -> Result<SessionLease, LanguageServerSessionError> {
         let idle = {
             let mut state = self.lock();
@@ -175,7 +178,8 @@ impl LspSessionPool {
             }
             warn_close_failures(entry.close().await);
         }
-        let mut sessions = LspSessions::start(source, workspace_root, detected, &bounds).await?;
+        let mut sessions =
+            LspSessions::start(source, workspace_root, detected, &bounds, projects).await?;
         #[cfg(test)]
         self.spawned
             .lock()
@@ -471,6 +475,7 @@ mod tests {
             &rust_analyzer(),
             bounds(),
             policy,
+            &ProjectDirs::new(),
         )
         .await
         .expect("session ready")
@@ -639,6 +644,7 @@ mod tests {
                 &rust_analyzer(),
                 bounds(),
                 policy,
+                &ProjectDirs::new(),
             )
             .await
             .err()
