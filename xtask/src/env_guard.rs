@@ -14,7 +14,8 @@
 //! Exemptions (all five apply independently):
 //! 1. `crates/hylla-config/**` — the one legitimate reader.
 //! 2. Any file under a `tests/` directory (integration test binaries).
-//! 3. Any line nested inside a `#[cfg(test)]`-attributed item/module.
+//! 3. Any line nested inside a `#[cfg(test)]`-attributed item/module,
+//!    inline or out-of-line (a file its parent declares `#[cfg(test)] mod x;`).
 //! 4. `env::args`/`env::args_os` (process argv, not an env var read) is
 //!    never flagged — only `var`/`var_os`/`vars`/`vars_os`.
 //! 5. `app/src-tauri/src/modules/**` — the vendored terminal shell's OWN
@@ -81,7 +82,7 @@ pub fn scan(workspace_root: &Path) -> Result<Vec<Violation>> {
         let mut files = Vec::new();
         collect_rs_files(&root, &mut files)?;
         for file in files {
-            if is_exempt_path(&file) {
+            if is_exempt_path(&file) || is_cfg_test_module_file(&file)? {
                 continue;
             }
             violations.extend(scan_file(&file)?);
@@ -146,6 +147,97 @@ fn is_exempt_path(path: &Path) -> bool {
     let tauri = components.iter().position(|&c| c == "src-tauri");
     let modules = components.iter().position(|&c| c == "modules");
     matches!((tauri, modules), (Some(t), Some(m)) if m > t)
+}
+
+/// Exemption (3) for the out-of-line form: `path` is the body of a module
+/// that its parent declares as `#[cfg(test)] mod <name>;`, or of a module
+/// nested below one. Decided by the parent's declaration, never the file's
+/// name, so a plain `mod tests;` stays guarded.
+fn is_cfg_test_module_file(path: &Path) -> Result<bool> {
+    let Some((name, dir)) = module_name_and_dir(path) else {
+        return Ok(false);
+    };
+    for parent in parent_module_files(dir) {
+        if !parent.is_file() {
+            continue;
+        }
+        if parent_gates_on_cfg_test(&parent, name)? {
+            return Ok(true);
+        }
+        // `mod.rs`/`lib.rs`/`main.rs` and `<dir>.rs` cannot both be the
+        // parent; the one that declares `name` decides.
+        if declares_module(&parent, name)? {
+            return is_cfg_test_module_file(&parent);
+        }
+    }
+    Ok(false)
+}
+
+/// The module name a file defines and the directory its parent's
+/// `mod <name>;` resolves from: `d/x.rs` → (`x`, `d`); `d/x/mod.rs` → (`x`,
+/// `d`). Crate roots and non-UTF-8 names have no parent declaration.
+fn module_name_and_dir(path: &Path) -> Option<(&str, &Path)> {
+    let stem = path.file_stem()?.to_str()?;
+    let dir = path.parent()?;
+    match stem {
+        "lib" | "main" => None,
+        "mod" => Some((dir.file_name()?.to_str()?, dir.parent()?)),
+        _ => Some((stem, dir)),
+    }
+}
+
+/// The files that may hold `mod <name>;` for a module resolved from `dir`.
+fn parent_module_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = vec![dir.join("mod.rs"), dir.join("lib.rs"), dir.join("main.rs")];
+    if let (Some(up), Some(name)) = (dir.parent(), dir.file_name()) {
+        let mut sibling = name.to_os_string();
+        sibling.push(".rs");
+        out.push(up.join(sibling));
+    }
+    out
+}
+
+/// The `mod <name>;` declaration lines in `parent`, each with whether a
+/// `#[cfg(test)]` sits in the attribute run directly above it.
+fn module_declarations(parent: &Path, name: &str) -> Result<Vec<bool>> {
+    let content =
+        std::fs::read_to_string(parent).with_context(|| format!("read {}", parent.display()))?;
+    let decl = format!("mod {name};");
+    let mut gated = false;
+    let mut out = Vec::new();
+    for line in content.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with("//") {
+            continue;
+        }
+        if t.starts_with("#[") {
+            gated |= t == "#[cfg(test)]";
+            continue;
+        }
+        let is_decl = t == decl
+            || t.strip_prefix("pub").is_some_and(|rest| {
+                let rest = rest.trim_start();
+                let rest = match rest.strip_prefix('(') {
+                    Some(vis) => vis.split_once(')').map_or("", |(_, r)| r).trim_start(),
+                    None => rest,
+                };
+                rest == decl
+            });
+        if is_decl {
+            out.push(gated);
+        }
+        gated = false;
+    }
+    Ok(out)
+}
+
+fn declares_module(parent: &Path, name: &str) -> Result<bool> {
+    Ok(!module_declarations(parent, name)?.is_empty())
+}
+
+fn parent_gates_on_cfg_test(parent: &Path, name: &str) -> Result<bool> {
+    let decls = module_declarations(parent, name)?;
+    Ok(!decls.is_empty() && decls.iter().all(|&g| g))
 }
 
 /// Lexer carry-state for the brace-depth tracker: the token context the
@@ -641,6 +733,68 @@ mod tests {
         assert!(files.contains(&"hylla.rs"));
         assert!(files.contains(&"lib.rs"));
         assert!(!files.contains(&"shell_init.rs"));
+    }
+
+    /// Exemption (3) holds for an out-of-line `#[cfg(test)] mod tests;` file
+    /// under both parent layouts (`foo.rs` + `foo/tests.rs`, `foo/mod.rs` +
+    /// `foo/tests.rs`), and the module tree below it.
+    #[test]
+    fn does_not_flag_an_out_of_line_cfg_test_module_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("crates").join("hylla-fake").join("src");
+        std::fs::create_dir_all(src.join("apns").join("tests")).unwrap();
+        std::fs::create_dir_all(src.join("notices")).unwrap();
+        let read = "pub fn t() { let _ = std::env::var_os(\"X\"); }\n";
+        write_file(&src.join("lib.rs"), "pub mod apns;\npub mod notices;\n");
+        write_file(
+            &src.join("apns.rs"),
+            "pub fn real() {}\n\n#[cfg(test)]\nmod tests;\n",
+        );
+        write_file(
+            &src.join("apns").join("tests.rs"),
+            &format!("mod helpers;\n{read}"),
+        );
+        write_file(&src.join("apns").join("tests").join("helpers.rs"), read);
+        write_file(
+            &src.join("notices").join("mod.rs"),
+            "#[cfg(test)]\n#[allow(dead_code)]\npub(crate) mod tests;\n",
+        );
+        write_file(&src.join("notices").join("tests.rs"), read);
+
+        assert_eq!(scan(dir.path()).unwrap(), vec![]);
+    }
+
+    /// The out-of-line exemption follows the parent's DECLARATION, never the
+    /// file name: a plain `mod tests;`, a sibling of a cfg(test) one, and a
+    /// file no parent declares are all still guarded.
+    #[test]
+    fn flags_an_out_of_line_module_its_parent_does_not_gate_on_cfg_test() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("crates").join("hylla-fake").join("src");
+        std::fs::create_dir_all(src.join("a")).unwrap();
+        std::fs::create_dir_all(src.join("b")).unwrap();
+        std::fs::create_dir_all(src.join("c")).unwrap();
+        let read = "pub fn t() { let _ = std::env::var(\"X\"); }\n";
+        write_file(&src.join("lib.rs"), "mod a;\nmod b;\nmod c;\n");
+        write_file(&src.join("a.rs"), "#[allow(dead_code)]\nmod tests;\n");
+        write_file(&src.join("a").join("tests.rs"), read);
+        write_file(&src.join("b.rs"), "#[cfg(test)]\nmod tests;\nmod prod;\n");
+        write_file(&src.join("b").join("tests.rs"), "");
+        write_file(&src.join("b").join("prod.rs"), read);
+        write_file(&src.join("c.rs"), "#[cfg(test)]\nmod other;\n");
+        write_file(&src.join("c").join("tests.rs"), read);
+
+        let mut flagged: Vec<_> = scan(dir.path())
+            .unwrap()
+            .into_iter()
+            .map(|v| v.file.strip_prefix(&src).unwrap().to_path_buf())
+            .collect();
+        flagged.sort();
+        let want: Vec<PathBuf> = ["a/tests.rs", "b/prod.rs", "c/tests.rs"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        assert_eq!(flagged, want);
     }
 
     fn write_file(path: &Path, content: &str) {

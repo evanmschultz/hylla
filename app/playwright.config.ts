@@ -9,7 +9,9 @@ import {
   buildAndPin,
   DEVSERVER,
   PINNED_BINARIES,
+  PREBUILT_DIR_VAR,
   pinnedBinary,
+  pinPrebuilt,
 } from "./tests/e2e-bins";
 import {
   assertSlotsDisjoint,
@@ -271,6 +273,17 @@ if (mintedRunId) {
  * for file lock" lines in view.
  */
 function prebuildCargoChildren(): void {
+  const prebuilt = process.env[PREBUILT_DIR_VAR];
+  if (prebuilt !== undefined && prebuilt !== "") {
+    for (const binary of PINNED_BINARIES) {
+      process.env[binary.envVar] = pinPrebuilt(binary, prebuilt, pinnedBinDir);
+      console.log(
+        `[hylla-e2e] pinned ${binary.name} from ${PREBUILT_DIR_VAR}=${prebuilt}, no cargo: ` +
+          `${binary.envVar}=${process.env[binary.envVar]}`,
+      );
+    }
+    return;
+  }
   for (const binary of PINNED_BINARIES) {
     console.log(
       `[hylla-e2e] prebuilding ${binary.name}: cargo ${binary.buildArgs.join(" ")}`,
@@ -395,7 +408,10 @@ export default defineConfig({
       // refusal. Declared only when offset, leaving the pinned tier untouched.
       command:
         `${JSON.stringify(pinnedBinary(DEVSERVER))} ` +
-        `--seed-fixture --seed-concepts fixtures/e2e-seed-concepts.json ` +
+        // The fixture dir is named: a prebuilt devserver was compiled in another
+        // checkout, and its built-in path is that checkout's, not this one's.
+        `--seed-fixture --seed-fixture-dir fixtures/e2e-seed ` +
+        `--seed-concepts fixtures/e2e-seed-concepts.json ` +
         `--seed-board fixtures/e2e-seed-board.json ` +
         `--settings-db "${settingsDbPath}" --work-db "${workDbPath}" ` +
         `--open-folder "${openRoot}"` +

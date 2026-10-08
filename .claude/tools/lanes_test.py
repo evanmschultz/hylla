@@ -11,6 +11,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -380,9 +381,10 @@ def in_another_process(fn):
 
 
 def baked_paths_are_rebuilt_in_every_clone():
-    """A registry package whose build script bakes its OUT_DIR into a file is rebuilt in the
-    refresh's clone and in the lane's: left Fresh, a dependant reads paths of the dir the seed was
-    built in, which the swap renamed away."""
+    """A registry package whose build script bakes its OUT_DIR into a file stays FRESH in a lane's
+    clone, its files pointed at the clone with their mtimes kept: unrewritten, a dependant reads
+    paths of the dir the seed was built in, which the swap renamed away; cleaned instead, it and
+    everything above it rebuild in every clone."""
     repo, root = make_baked_case("baked")
     saved = lanes.PATH_BAKED
     lanes.PATH_BAKED = {**saved, "workspace": ["baker"]}
@@ -398,20 +400,68 @@ def baked_paths_are_rebuilt_in_every_clone():
         err = in_another_process(lambda: lanes.refresh(repo, ["workspace"], root))
         if err:
             fail(f"a second refresh, cloned from a seed with baked paths, failed: {err[-600:]}")
+        seed_mtime = os.stat(lists[0]).st_mtime_ns
         lane, targets = new(repo, "baked", ["workspace"], root, pnpm=False)
-        p = subprocess.run(["cargo", "build", "--locked", "--offline"], cwd=lane,
-                           env=lanes.cargo_env(targets["workspace"]), capture_output=True, text=True)
+        target = targets["workspace"]
+        mine = [os.path.join(d, "list") for d, _, files in os.walk(target) if "list" in files]
+        if len(mine) != 1 or not open(mine[0]).read().startswith(target + os.sep) \
+                or os.stat(mine[0]).st_mtime_ns != seed_mtime:
+            fail(f"the clone's baked list is not this dir's, mtime kept: {mine}")
+        p = subprocess.run(["cargo", "build", "-v", "--locked", "--offline"], cwd=lane,
+                           env=lanes.cargo_env(target), capture_output=True, text=True)
         if p.returncode:
             fail(f"a lane cloned from a seed with baked paths cannot build: {p.stderr[-600:]}")
+        if "Fresh baker" not in p.stderr or "Compiling baker" in p.stderr:
+            fail(f"the path-baked package was rebuilt in the clone, not kept Fresh:\n"
+                 f"{p.stderr[-1200:]}")
         lanes.PATH_BAKED = {**saved, "workspace": ["no-such-package"]}
-        _, err = attempt(lambda: lanes.clean_baked(lane, targets["workspace"], "workspace"))
+        _, err = attempt(lambda: lanes.rewrite_baked(target, "workspace"))
         if not isinstance(err, lanes.LaneError):
-            fail("cleaning a path-baked package the resolve does not hold passed quietly")
+            fail("a path-baked package the clone holds no build of passed quietly")
+        lanes.PATH_BAKED = {**saved, "workspace": ["baker"]}
+        run = os.path.dirname(os.path.dirname(mine[0]))
+        write(os.path.join(run, "root-output"), "/elsewhere/out\n")
+        _, err = attempt(lambda: lanes.rewrite_baked(target, "workspace"))
+        if not isinstance(err, lanes.LaneError):
+            fail("a root-output naming some other run dir was rewritten by guesswork")
     finally:
         lanes.PATH_BAKED = saved
     for s in ("tauri", "mobile"):
         if "tauri" not in lanes.PATH_BAKED[s]:
             fail(f"the {s} set no longer cleans tauri, whose permission lists bake its OUT_DIR")
+
+
+def baked_rewrite_touches_only_exported_files():
+    """Only files the run exports as metadata are rewritten, under any target triple: a file it
+    names to cargo (`rerun-if-changed`) and one no dependant is told about (tauri's iOS run keeps
+    a read-only SwiftPM checkout in its OUT_DIR) are left as they are."""
+    base = tempfile.mkdtemp(dir=BOX, prefix="exported-")
+    target = os.path.join(base, "lane")
+    old_root = "/gone/build-tauri-1"
+    run = os.path.join(target, "aarch64-apple-ios-sim", "debug", "build", "tauri-0123456789abcdef")
+    old_out = f"{old_root}/aarch64-apple-ios-sim/debug/build/tauri-0123456789abcdef/out"
+    write(os.path.join(run, "root-output"), old_out + "\n")
+    write(os.path.join(run, "output"), f"cargo:rerun-if-changed={old_out}/watched\n"
+          f"cargo:rustc-link-search=native={old_out}/lib\n"
+          f"cargo:core__PERMISSION_FILES_PATH={old_out}/list\n")
+    for name in ("list", "watched", "swift/.git/config"):
+        write(os.path.join(run, "out", name), f'["{old_out}/x.toml"]')
+    locked = os.path.join(run, "out", "swift/.git/config")
+    os.chmod(locked, 0o444)
+    saved = lanes.PATH_BAKED
+    lanes.PATH_BAKED = {**saved, "workspace": ["tauri"]}
+    try:
+        got, err = attempt(lambda: lanes.rewrite_baked(target, "workspace"))
+    finally:
+        lanes.PATH_BAKED = saved
+    if err or got != 1:
+        return fail(f"rewrite of one exported list returned {got!r} ({err!r})")
+    new_out = os.path.join(run, "out")
+    if open(os.path.join(new_out, "list")).read() != f'["{new_out}/x.toml"]':
+        fail("the exported list was not pointed at the clone")
+    for name in ("watched", "swift/.git/config"):
+        if open(os.path.join(new_out, name)).read() != f'["{old_out}/x.toml"]':
+            fail(f"{name}, which no dependant is told about, was rewritten")
 
 
 def graph_sources(checkout):
@@ -1650,6 +1700,63 @@ def after_merge_refreshes_a_stale_seed_then_reseeds():
         fail(f"after-merge did not reseed the moved lane: {got}")
 
 
+def a_refused_after_merge_is_finished_by_the_next_lane_command():
+    """A merge that lands while cargo builds in the lane leaves the after-merge refused. The next
+    `lanes.py` command on that lane finishes the owed reseed before it does its own work, and while
+    the build still runs it refuses naming the debt. A lane whose state differs only by its own
+    change, with no refused merge behind it, is left alone."""
+    repo, root = make_case("owed")
+    lanes.refresh(repo, ["workspace"], root)
+    lane, targets = new(repo, "owed", ["workspace"], root, pnpm=False)
+    target = targets["workspace"]
+    mark = sentinel(target)
+    saved = reap.REPO
+    reap.REPO = repo
+    try:
+        rc, _ = cli(["env", "owed"])
+        if rc != 0 or not os.path.isfile(mark):
+            fail(f"`env` on a lane that owes nothing touched its dir ({rc!r})")
+        move_mains_lock(repo)
+        lanes.refresh(repo, ["workspace"], root)
+        merge_main_into(lane, "merge: main")
+        lock = os.path.join(target, "debug", ".cargo-lock")
+        write(lock, "")
+        fh = open(lock, "a")
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            _, err = attempt(lambda: lanes.after_merge(repo, lane, root))
+            if not isinstance(err, lanes.LaneError) or not os.path.isfile(mark):
+                return fail(f"control: after-merge under a held cargo lock did not refuse ({err!r})")
+            rc, out = cli(["env", "owed"])
+            if not isinstance(rc, lanes.LaneError) or "owes" not in str(rc) \
+                    or not os.path.isfile(mark):
+                fail(f"`env` while the build still ran did not refuse naming the owed reseed: "
+                     f"{rc!r} {out}")
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+            fh.close()
+        rc, out = cli(["env", "owed"])
+        seed = lanes.read_stamp(lanes.seed_path(root, "workspace"))
+        if rc != 0 or os.path.exists(mark) or not lanes._same_seed(lanes.read_stamp(target), seed):
+            fail(f"`env` after the build ended did not finish the owed reseed: {rc!r} {out}")
+        if not out.startswith("export "):
+            fail(f"`env` printed more than its env line on stdout: {out!r}")
+
+        mark = sentinel(target)
+        write(f"{lane}/app/Cargo.toml", '[package]\nname = "app"\nversion = "0.0.0"\n'
+              f'edition = "2021"\n[dependencies]\ncfg-if = "{CFG_IF}"\n'
+              'util = { path = "../util" }\nryu = "=1.0.20"\n')
+        subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=lane, check=True,
+                       capture_output=True)
+        move_mains_lock(repo, 'ryu = "=1.0.20"', "ryu::Buffer::new().format(1.5f64).len() as u32")
+        rc, _ = cli(["env", "owed"])
+        if rc != 0 or not os.path.isfile(mark) \
+                or lanes.seed_status(root, "workspace", repo)[0] != "stale":
+            fail(f"`env` acted on a lane that owed nothing: {rc!r}")
+    finally:
+        reap.REPO = saved
+
+
 def hooks_keep_what_others_wrote():
     """The block goes in at the top of a hook other tools also own, replaces its own older copy,
     never duplicates, and refuses a hook with no #! line."""
@@ -1767,6 +1874,114 @@ def shared_app_builds_once_per_main_commit():
             fail("building the shared app touched a lane's own tauri build dir")
 
 
+PROBE_TEST = r'''use std::io::{Read, Write};
+
+#[test]
+#[ignore]
+fn real_app_probe() {
+    let url = std::env::var("HYLLA_LANE__DEV_URL").unwrap();
+    let port: u16 = url.rsplit(':').next().unwrap().trim_end_matches('/').parse().unwrap();
+    let mut s = std::net::TcpStream::connect(("localhost", port)).unwrap();
+    s.write_all(b"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n").unwrap();
+    let mut page = String::new();
+    s.read_to_string(&mut page).unwrap();
+    let bin = std::env::var("HYLLA_REALAPP_BIN").unwrap();
+    let ran = std::process::Command::new(&bin).output().unwrap();
+    let facts = format!("{}\n{}\n{}\n", std::env::var("CARGO_MANIFEST_DIR").unwrap(),
+        String::from_utf8_lossy(&ran.stdout).trim(), page.contains("lane-front-end"));
+    std::fs::File::create(std::env::var("PROBE_OUT").unwrap()).unwrap()
+        .write_all(facts.as_bytes()).unwrap();
+}
+'''
+
+
+def gate_tiers_run_on_mains_prebuilt_binaries():
+    """DL-591 item 3 in the gate: for a front-end-only lane the real-app and e2e tiers run on
+    main's prebuilt binaries and compile nothing. The real-app tests come from main's archive,
+    remapped onto the lane's checkout, and get main's wdio app pointed at the lane's own front end;
+    e2e gets main's binaries in its prebuilt dir. A lane whose Rust differs from main's tip is
+    refused, so the gate compiles it."""
+    repo, root = make_case("gatefe")
+    make_desktop(repo)
+    write(f"{repo}/app/src-tauri/tests/real_app_probe.rs", PROBE_TEST)
+    # As the real repository ignores it: `new` pins a tauri lane's cargo there.
+    write(f"{repo}/.gitignore", "/target\ngraphify-out/\n.hylla/*\n")
+    git("add", "-A", cwd=repo)
+    git("commit", "-q", "-m", "test(x): probe", cwd=repo)
+    probe = os.path.join(BOX, f"probe-{os.getpid()}.txt")
+    saved = (lanes.server_argv, lanes.E2E_BINS, lanes.E2E_ARGV, os.environ.get("PROBE_OUT"))
+    lanes.server_argv = lambda app_dir, port: [
+        sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1", "--directory",
+        os.path.join(app_dir, "dist")]
+    lanes.E2E_BINS = (("app", ["build", "-p", "app"], "debug/app"),)
+    lanes.E2E_ARGV = [sys.executable, "-c",
+                      "import os, subprocess; d = os.environ['HYLLA_E2E_PREBUILT_DIR']; "
+                      "open(os.environ['PROBE_OUT'], 'w').write(subprocess.run("
+                      "[os.path.join(d, 'app')], capture_output=True, text=True).stdout)"]
+    os.environ["PROBE_OUT"] = probe
+    try:
+        with cheap_desktop_seed():
+            lanes.refresh(repo, ["workspace", "tauri"], root)
+            lane, targets = new(repo, "gatefe", ["workspace", "tauri"], root, pnpm=False)
+            write(f"{lane}/app/dist/index.html", "<p>lane-front-end</p>\n")
+            write(f"{lane}/app/web/page.tsx", "export const x = 1;\n")
+            before = {s: sorted(os.walk(t)) for s, t in targets.items()}
+            if lanes.gate_backend(lane)[0] != "shared":
+                return fail(f"a front-end-only lane's gate backend: {lanes.gate_backend(lane)}")
+            log_path = os.path.join(BOX, f"gate-tier-{os.getpid()}.log")
+            with open(log_path, "w") as log:
+                rc = lanes.gate_tier(repo, lane, "real-app", root,
+                                     filter_expr="test(real_app_probe)", out=log)
+            text = open(log_path).read()
+            if rc != 0:
+                return fail(f"the prebuilt real-app tier failed ({rc}):\n{text[-1500:]}")
+            if "Compiling" in text or "1 passed" not in text:
+                fail(f"the prebuilt real-app tier compiled, or ran no test:\n{text[-1500:]}")
+            facts = open(probe).read().splitlines()
+            want = os.path.realpath(os.path.join(lane, "app", "src-tauri"))
+            if facts != [want, "wdio", "true"]:
+                fail(f"the archived test did not run on the lane's checkout with main's wdio app "
+                     f"and the lane's front end: {facts} (want {want})")
+            os.remove(probe)
+            with open(log_path, "w") as log:
+                rc = lanes.gate_tier(repo, lane, "e2e", root, out=log)
+            if rc != 0 or open(probe).read().strip() != "1":
+                fail(f"the prebuilt e2e tier did not run main's binary ({rc}): "
+                     f"{open(log_path).read()[-800:]}")
+            if {s: sorted(os.walk(t)) for s, t in targets.items()} != before:
+                fail("a prebuilt tier wrote into the lane's own build dirs")
+            if [p for p in os.listdir(root) if p.startswith("hylla-prebuilt-run-")]:
+                fail("a prebuilt tier left its run dir behind")
+            write(f"{repo}/util/src/lib.rs", "pub fn v() -> u32 { 9 }\n")
+            git("commit", "-q", "-am", "feat(x): main's rust", cwd=repo)
+            _, err = attempt(lambda: lanes.gate_tier(repo, lane, "e2e", root))
+            if not isinstance(err, lanes.LaneError) or "util/src/lib.rs" not in str(err):
+                fail(f"a lane whose Rust differs from main's tip ran on main's binaries ({err!r})")
+    finally:
+        lanes.server_argv, lanes.E2E_BINS, lanes.E2E_ARGV = saved[:3]
+        if saved[3] is None:
+            os.environ.pop("PROBE_OUT", None)
+        else:
+            os.environ["PROBE_OUT"] = saved[3]
+
+
+def e2e_bins_match_the_playwright_declaration():
+    """The shared e2e build makes exactly the binaries `app/tests/e2e-bins.ts` pins, with its
+    buildArgs: a drift would hand the prebuilt tier a binary the compiled tier never runs."""
+    with open(os.path.join(CHECKOUT, "app", "tests", "e2e-bins.ts")) as fh:
+        ts = fh.read()
+    declared = {}
+    for m in re.finditer(r'name: "([^"]+)",\s*kind: "(?:bin|example)",\s*buildArgs: \[([^\]]*)\]',
+                         ts):
+        declared[m.group(1)] = re.findall(r'"([^"]+)"', m.group(2))
+    ours = {name: args for name, args, _ in lanes.E2E_BINS}
+    if not declared or declared != ours:
+        fail(f"lanes.E2E_BINS {ours} differs from e2e-bins.ts {declared}")
+    pinned = re.search(r"PINNED_BINARIES[^=]*=\s*\[([^\]]*)\]", ts)
+    if not pinned or len(re.findall(r"\w+", pinned.group(1))) != len(lanes.E2E_BINS):
+        fail("e2e-bins.ts pins another number of binaries than lanes.E2E_BINS builds")
+
+
 def fe_lane_app_never_builds_rust():
     """DL-591 item 3, held at the verb: `lanes.py app` on a front-end-only lane takes the shared
     bundle and never the lane build; on a lane with Rust changes, the lane build."""
@@ -1809,9 +2024,13 @@ def main():
                  sim_viewer_is_opt_in_reused_and_closed,
                  warm_lane_runs_its_own_code, stale_seed_refreshes_itself,
                  merge_into_a_lane_reseeds_it_by_itself,
-                 after_merge_refreshes_a_stale_seed_then_reseeds, hooks_keep_what_others_wrote,
+                 after_merge_refreshes_a_stale_seed_then_reseeds,
+                 a_refused_after_merge_is_finished_by_the_next_lane_command,
+                 hooks_keep_what_others_wrote,
                  front_end_only_reads_the_tree_against_mains_tip,
                  shared_app_builds_once_per_main_commit, fe_lane_app_never_builds_rust,
+                 gate_tiers_run_on_mains_prebuilt_binaries,
+                 e2e_bins_match_the_playwright_declaration,
                  refresh_builds_from_empty,
                  failed_refresh_keeps_seed, seed_holds_only_dependencies,
                  clone_waits_for_swap, refuses_what_it_did_not_mint,
@@ -1819,7 +2038,9 @@ def main():
                  seed_child_symlink_refused, locked_lane_is_recoverable, owner_is_never_guessed,
                  short_disk_refused_before_any_write, lane_env_matches_the_seed,
                  lane_dirs_carry_cargos_tag, lane_has_its_own_graph,
-                 baked_paths_are_rebuilt_in_every_clone, foreign_lane_builds_cold_on_its_own_base,
+                 baked_paths_are_rebuilt_in_every_clone,
+                 baked_rewrite_touches_only_exported_files,
+                 foreign_lane_builds_cold_on_its_own_base,
                  steps_cover_what_lanes_build, app_wdio_builds_the_seeded_argv,
                  gate_env_is_the_lane_env, seed_stamp_records_profile_tables,
                  reseed_swaps_a_moved_lane_for_the_new_seed):

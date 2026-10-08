@@ -74,6 +74,15 @@ and runs only what it selects.
   push gate would run them twice. The plan always names it SKIP, "nightly on GitHub and before a
   release". It runs in `.github/workflows/coverage.yml` nightly, and in `cargo xtask ci`, the
   before-a-release run. `the_push_gate_runs_the_rust_tests_once` holds the map to this.
+- **A front-end-only change compiles no Rust, and still runs real-app and e2e (DL-591 item 3).**
+  When the checkout differs from the base's tip only in front-end paths (`lanes.py gate-backend`),
+  both tiers run on the base's shared builds, made once per base commit: the wdio dev app plus a
+  nextest archive of the Tauri crate's tests (`hylla-shared-app`), and the three e2e binaries
+  (`hylla-shared-e2e`). The archived tests run remapped onto the checkout, and the app loads the
+  checkout's own `app/dist` through `HYLLA_LANE__DEV_URL`; Playwright pins the binaries from
+  `HYLLA_E2E_PREBUILT_DIR`. The dev app serves the front end over loopback http where a shipped
+  build embeds it, so this tier checks the checkout's front end against the base's backend, not
+  the custom-protocol packaging. Any other change compiles both tiers as before.
 - **The cost of `-p`:** cargo unifies features over the selected packages only, so a dependency
   can resolve to other features than under `--workspace` and build a second time beside the full
   run's copy. Measured with `cargo tree`: a `hylla-model` + `hylla-storage` closure resolves
@@ -225,16 +234,32 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # The binary embeds the front end, so the front end is built first. The WebDriver build shares
 # the Tauri dir: features are part of cargo's unit hash, so neither build evicts the other's
 # artifacts, and this step runs after `tauri-test` so its binary is the one at the path.
+# A checkout that differs from the base's TIP only in front-end paths runs real-app and e2e on the
+# base's shared prebuilt binaries and compiles no Rust (DL-591 item 3): `shared` here, else `lane`.
+GATE_BACKEND="$(python3 -B .claude/tools/lanes.py gate-backend --checkout . --base "${GATE_BASE:-origin/main}")" \
+  || { echo "GATE_RESULT: FAIL (no backend decision)"; exit 1; }
+GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminal_drop) | binary(real_app_card_drop)'
 if runs real-app; then
   step real-app-frontend env -C app pnpm build
-  step real-app-files env CARGO_TARGET_DIR="$GATE_TAURI" \
-    HYLLA_REALAPP_BIN="$GATE_TAURI/debug/hylla-app" cargo nextest run \
-    --manifest-path app/src-tauri/Cargo.toml --features wdio,tauri/custom-protocol \
-    --run-ignored only -E 'test(real_app_files) | binary(real_app_terminal_drop) | binary(real_app_card_drop)' --no-fail-fast
+  if [ "$GATE_BACKEND" = shared ]; then
+    step real-app-files python3 -B .claude/tools/lanes.py gate-tier real-app --checkout . \
+      --base "${GATE_BASE:-origin/main}" --filter "$GATE_REALAPP_FILTER"
+  else
+    step real-app-files env CARGO_TARGET_DIR="$GATE_TAURI" \
+      HYLLA_REALAPP_BIN="$GATE_TAURI/debug/hylla-app" cargo nextest run \
+      --manifest-path app/src-tauri/Cargo.toml --features wdio,tauri/custom-protocol \
+      --run-ignored only -E "$GATE_REALAPP_FILTER" --no-fail-fast
+  fi
 fi
 # `test:e2e` type-checks only the e2e project; the src project is `frontend-static`'s, above. Its
 # devserver sits on hylla-fe-api, so a change reaching that crate runs it (DL-440 item 4).
-runs e2e && step e2e env -C app pnpm test:e2e
+if runs e2e; then
+  if [ "$GATE_BACKEND" = shared ]; then
+    step e2e python3 -B .claude/tools/lanes.py gate-tier e2e --checkout . --base "${GATE_BASE:-origin/main}"
+  else
+    step e2e env -C app pnpm test:e2e
+  fi
+fi
 
 # LAST, after every suite: a .profraw or a nested .hylla/ dir in the tree is a run that wrote
 # where it should not. Both are gitignored, so git status never shows them.
