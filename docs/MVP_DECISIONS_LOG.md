@@ -18657,3 +18657,50 @@ copyright-free book or paper.
 
 Broken if: a declaration naming a `HYLLA_`-prefixed variable is refused for its prefix; the board
 server's Apple push fails because Claude Code's environment lacks a variable the login shell has.
+
+## DL-589 · ONE FONT NUMBER CONTROLS EVERY SURFACE, AND THEY MATCH EXACTLY; BOLD WEIGHT IS A SETTING (dev-ruled 2026-10-08, card 2ada9c59)
+
+1. **One main font size controls the whole app, and every surface set to follow it matches it
+   EXACTLY**: the terminal, the editor and the app's own text show the same size side by side.
+   Each surface keeps its own override; following the main size is the default.
+2. **"12" means 12 px**: the terminal and editor show exactly the main size, and the app's text is
+   scaled to match them, not the other way round.
+3. **Bold text has its own "Bold weight" setting**, next to the weight picker. Its default is
+   **the chosen weight + 300** (Light → Semibold), not a fixed 700. Every place text is drawn
+   honours the chosen weights, the block-mode input line included.
+
+Broken if: with every surface following the main size, two surfaces show text at different sizes
+side by side; bold draws at a weight the settings did not produce.
+
+## DL-590 · FIXTURES FINISHED IN ORDER; THREE NEW PUBLIC FIXTURE REPOS APPROVED (dev-ruled 2026-10-08, card 0dccc9df)
+
+1. **Creating `hylla-fixture-book`, `hylla-fixture-papers` and `hylla-fixture-scale` as public
+   repos in hylla-io is approved**, like the nine fixture repos already there.
+2. **Contents:** the book is *Alice's Adventures in Wonderland* from Standard Ebooks (CC0
+   production, public-domain text), as EPUB plus PDF or text pages until EPUB ingest exists. The
+   papers are arXiv papers whose page shows CC0 or CC BY 4.0, plus one US-government PDF (public
+   domain in the US). Each licence is checked on its source page before it is committed.
+3. **Order of work:** an answer-key runner that ingests each fixture repo commit by commit and checks
+   every line of its answer key (red until each behaviour exists, in the foundation ratchet); then
+   the real-model tier (embeddings and enrichment timed on the fixtures, within the DL-493 cap);
+   then one GDD copy → edit → merge on `hylla-fixture-rust`; then the book and paper repos; then
+   `hylla-fixture-scale`.
+
+Broken if: a fixture's answer key is not checked by any test that a gate runs; a file is committed
+to a fixture repo without its licence checked on its source page.
+
+## DL-591 · BUILDS SHARE THE CACHE AND BUILD AND TEST ONLY WHAT IS NEW; THE PUSH GATE RUNS RUST TESTS ONCE; FRONT-END LANES REUSE ONE BACKEND BUILD (dev-ruled 2026-10-08, card 541a3ac7; amends DL-431's proof line for front-end lanes)
+
+1. **No build starts from fresh**: every lane and gate build starts from the shared warm cache and
+   builds and tests ONLY what is new. Old builds are cleaned by the tooling, automatically, never by
+   memory. A fix to this that later stops being used is the defect: it must be enforced by the
+   tooling and held by a test a gate runs.
+2. **The push gate runs the Rust tests once.** Coverage runs nightly (it already does on GitHub)
+   and before a release, not on every push.
+3. **A front-end-only lane builds no Rust**: it proves itself against one shared desktop build per
+   main commit, still in the real app and on a simulator, seen (DL-431's proof stands; only the
+   per-lane Rust build goes).
+
+Broken if: a lane or gate rebuilds a crate whose inputs did not change; a lane's build dir keeps
+stale builds after a merge of main; a front-end-only lane writes a Rust build dir; the push gate
+runs the Rust tests twice.
