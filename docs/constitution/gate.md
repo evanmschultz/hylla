@@ -196,7 +196,6 @@ runs frontend-static && step frontend-static env CARGO_TARGET_DIR="$GATE_TARGET"
 runs vitest-app && step vitest-app env -C app node_modules/.bin/vitest "${GATE_VITEST_APP[@]}"
 runs vitest-mobile && step vitest-mobile env -C mobile node_modules/.bin/vitest "${GATE_VITEST_MOBILE[@]}"
 
-<<<<<<< HEAD
 # THE TWO TAURI CRATES, outside the workspace and so blind to every `--workspace` step. Each runs
 # when the change reaches it through a path dependency. Clippy COMPILES test targets and never
 # RUNS them: a green check over a red suite is measured, so the run is what counts here.
