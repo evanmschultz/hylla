@@ -227,7 +227,7 @@ holds only `compress-docs` — unrelated to agent-orchestration process.
 
 Scope: HYLLA.md, CLAUDE.md (root and main/, identical), SPEC.md, docs/HANDOFF.md, docs/DEFERRED.md,
 CONTRIBUTING.md, README.md, `.claude/**`, `crates/**` shipped text, docs/MVP_DECISIONS_LOG.md DL-355+
-only. Excludes docs/archive/** and pre-DL-355 decisions-log history (append-only by design, DL-203).
+only. Excludes the archive folder (deleted under DL-540) and pre-DL-355 decisions-log history (append-only by design, DL-203).
 
 **Note on overlap with Part 1:** several of the vocabulary hits below (verdict tokens, BLOCKING,
 lens, twin) live inside blocks Part 1 already marks REMOVE as whole paragraphs — once those go, the

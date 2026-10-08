@@ -12,7 +12,7 @@
 //!
 //! Subcommands:
 //!   ci         env-guard → test-doubles-guard → exact-pins → unused-deps → duplicate-deps
-//!              → doc-counts → doc-foundation → fmt --check → clippy -D warnings
+//!              → doc-counts → doc-foundation → tool-suites → fmt --check → clippy -D warnings
 //!              → test+coverage (floor 70%) → doctests → tree-leaks → size (report only)
 //!   fmt        cargo fmt --all
 //!   lint       cargo clippy --all-targets --all-features -- -D warnings
@@ -35,6 +35,9 @@
 //!   doc-counts the §10 crate table (docs/constitution/crates.md) must match the workspace (DL-203)
 //!   doc-foundation
 //!              HYLLA/SPEC/plan state DL-348's ingest model and its credit, minus superseded text
+//!   tool-suites
+//!              every .claude/tools/*_test.py under the pinned python3; local only, hosted CI
+//!              runs the hook suites in `ci-job lint` instead (tool_suites.rs, DL-533 item 5)
 //!   licences  [--check] write the About page's open-source licence lists (Rust + npm) from
 //!              cargo metadata and pnpm; `--check` fails when the committed file is stale
 //!   owned-pins deny a git dep we own being pinned behind its newest upstream release tag.
@@ -73,6 +76,7 @@ mod prepush;
 mod reclaim;
 mod size;
 mod test_doubles_guard;
+mod tool_suites;
 mod tree_leaks;
 mod workflow_drift;
 
@@ -105,6 +109,7 @@ fn main() -> Result<()> {
         Some("duplicate-deps") => dep_hygiene::duplicates(&workspace_root()?),
         Some("doc-counts") => doc_counts::check(&workspace_root()?),
         Some("doc-foundation") => doc_foundation::check(&workspace_root()?),
+        Some("tool-suites") => tool_suites::check(&workspace_root()?),
         Some("owned-pins") => owned_pins::check(&workspace_root()?),
         Some("licences") => {
             let args: Vec<String> = std::env::args().skip(2).collect();
@@ -139,7 +144,7 @@ fn main() -> Result<()> {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
                  <ci|fmt|lint|test|coverage|doctests|size|env-guard|test-doubles-guard|tree-leaks\
-                 |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation|owned-pins\
+                 |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation|tool-suites|owned-pins\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|pre-push|release-check|list>\
                  |doctor>",
@@ -165,6 +170,7 @@ fn ci_steps() -> Vec<CiStep> {
         ("duplicate-deps", dep_hygiene::duplicates),
         ("doc-counts", doc_counts::check),
         ("doc-foundation", doc_foundation::check),
+        ("tool-suites", tool_suites::check),
         ("fmt --check", fmt_gate::check),
         ("clippy -D warnings", |_| {
             run(
@@ -411,6 +417,20 @@ mod ci_tests {
         assert!(
             tree_leaks::behaves_as_the_leak_check(steps[leaks].1),
             "the tree-leaks step does not run the leak check"
+        );
+    }
+
+    /// DL-533 item 5: the `.claude/tools` suites run in the local gate, and it is the real step.
+    #[test]
+    fn ci_runs_the_tool_suites() {
+        let steps = ci_steps();
+        let (_, check) = steps
+            .iter()
+            .find(|(l, _)| *l == "tool-suites")
+            .expect("cargo xtask ci has no tool-suites step");
+        assert!(
+            std::ptr::fn_addr_eq(*check, tool_suites::check as fn(&Path) -> Result<()>),
+            "the tool-suites step does not run tool_suites::check"
         );
     }
 

@@ -82,6 +82,8 @@ export const KANBAN_ROUTES: Record<string, string> = {
   hylla_card_delete: "POST /card_delete",
   hylla_card_move: "POST /card_move",
   hylla_card_archive: "POST /card_archive",
+  hylla_card_create: "POST /card_create",
+  hylla_card_comment: "POST /card_comment",
 };
 
 /**
@@ -359,6 +361,16 @@ export async function installTauriShellBridge(
           // No Notices row for this context (see noticesUndeclared).
           case "hylla_notices_get":
             return notices;
+          // The desktop's terminal registers an installed font's file because
+          // WKWebView's detached canvas draws only fonts macOS ships. This
+          // page's canvas draws every installed font already, which is what
+          // `system: true` tells the terminal, so it asks for no file.
+          case "installed_font_family":
+            return { family: String(args.name), system: true, bold: true };
+          case "installed_font_face":
+            throw new Error(
+              `e2e bridge serves no font file (asked for ${String(args.family)})`,
+            );
           default:
             if (cmd.startsWith("hylla_"))
               throw new Error(`e2e bridge has no route for ${cmd}`);

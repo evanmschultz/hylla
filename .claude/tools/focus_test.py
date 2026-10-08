@@ -296,30 +296,36 @@ check("park: an unreadable window list raises, never guesses", isinstance(err, f
 
 LANE_ID = "app.hylla.test.nopills"
 LANE_PID = 94376
-# This host's AeroSpace, measured: the developer's own Hylla and Terax on S, the lane app's main
-# window parked on D. AeroSpace's `window-detected` line, byte for byte from `aerospace subscribe`.
-DEV_ROWS = {14777: [98446, "app.hylla", "S"], 25178: [2553, "app.crynta.terax", "S"],
-            25465: [LANE_PID, LANE_ID, "D"]}
-CONNECTED = '{"_event":"mode-changed","mode":"main"}\n'
-
-
-def detected(window, bundle, name="Hylla Test nopills", workspace="S"):
-    return (f'{{"_event":"window-detected","windowId":{window},"workspace":"{workspace}",'
-            f'"appBundleId":"{bundle}","appName":"{name}"}}\n')
+BG_ID = "app.hylla.test.bg-52311"
+# This host's AeroSpace, measured: the developer's own Hylla and Terax on S, a lane app's main
+# window parked on D. Ids that only LOOK like a test app's are the developer's or another vendor's.
+DEV_ROWS = {14777: ["app.hylla", "S"], 25178: ["app.crynta.terax", "S"],
+            25465: [LANE_ID, "D"], 25500: ["app.hylla.test", "S"],
+            25501: ["app.hylla.testing.x", "S"], 25502: ["com.vendor.app.hylla.test.x", "S"],
+            25503: ["", "S"]}
+LIST_ARGV = ["/x/aerospace", "list-windows", "--all", "--format",
+             "%{window-id}|%{app-bundle-id}|%{workspace}"]
 
 
 class FakeAeroRows:
-    """The `aerospace` CLI over windows that carry a bundle id. It IGNORES --pid and
-    --app-bundle-id, so only the watcher's own check keeps other apps' windows out."""
+    """The `aerospace` CLI over windows that carry a bundle id. `opens` maps a list call's number
+    to the windows the apps open just before it; `fail_lists` are list calls AeroSpace refuses."""
 
-    def __init__(self, rows, move_fails=(), close_on_move=()):
+    def __init__(self, rows, move_fails=(), close_on_move=(), opens=None, fail_lists=()):
         self.rows = {w: list(r) for w, r in rows.items()}
         self.calls, self.move_fails, self.close_on_move = [], set(move_fails), set(close_on_move)
+        self.opens, self.fail_lists, self.lists = opens or {}, set(fail_lists), 0
 
     def __call__(self, argv):
         self.calls.append(list(argv))
         if argv[1] == "list-windows":
-            return (0, "".join(f"{w}|{p}|{b}|{ws}\n" for w, (p, b, ws) in self.rows.items()), "")
+            self.lists += 1
+            self.rows.update({w: list(r) for w, r in self.opens.get(self.lists, {}).items()})
+            if argv != LIST_ARGV:
+                return (1, "", f"unexpected {argv}")
+            if self.lists in self.fail_lists:
+                return (1, "", "Can't connect to AeroSpace server")
+            return (0, "".join(f"{w}|{b}|{ws}\n" for w, (b, ws) in self.rows.items()), "")
         if argv[1] == "move-node-to-workspace":
             w = int(argv[3])
             if w in self.close_on_move:
@@ -327,7 +333,7 @@ class FakeAeroRows:
                 return (1, "", f"Invalid <window-id> {w}")
             if w in self.move_fails:
                 return (1, "", "Can't connect to AeroSpace server")
-            self.rows[w][2] = argv[4]
+            self.rows[w][1] = argv[4]
             return (0, "", "")
         return (1, "", f"unexpected {argv}")
 
@@ -335,20 +341,23 @@ class FakeAeroRows:
         return [c[3] for c in self.calls if c[1] == "move-node-to-workspace"]
 
 
-def run_keep(fake, script):
-    """keep_parked over `script`: (line, window opened just before AeroSpace prints it) pairs."""
-    said = []
+def run_keep(fake, polls=6, alive_s=0.0):
+    """keep_parked for `polls` sweeps on a fake clock, the app alive throughout, then gone."""
+    said, clock, asked = [], [0.0], [0]
 
-    def lines():
-        for line, opened in script:
-            fake.rows.update({w: list(r) for w, r in (opened or {}).items()})
-            yield line
+    def alive():
+        asked[0] += 1
+        return clock[0] < polls * focus.PARK_POLL_S
+
+    def sleep(s):
+        clock[0] += s
     got, err = attempt(lambda: focus.keep_parked(
-        LANE_PID, LANE_ID, lines(), "/x/aerospace", fake, lambda m, **kw: said.append(m)))
-    return got, err, said
+        alive, "/x/aerospace", fake, lambda m, **kw: said.append(m), sleep=sleep,
+        clock=lambda: clock[0], alive_s=alive_s))
+    return got, err, said, asked[0]
 
 
-SETTINGS_WIN = {25602: [LANE_PID, LANE_ID, "S"]}
+SETTINGS_WIN = {25602: [LANE_ID, "S"]}
 
 # The defect, reproduced: park moves only what exists at launch; Settings opened later stays on S.
 fake = FakeAero(windows={14777: [98446, "S"], 25465: [LANE_PID, "S"]})
@@ -358,123 +367,111 @@ check("park alone FIRES: a window the app opens after park is left in the develo
       fake.windows[25602][1] == "S" and fake.windows[25465][1] == focus.LANE_WORKSPACE,
       str(fake.windows))
 
-fake = FakeAeroRows(DEV_ROWS)
-got, err, said = run_keep(fake, [(CONNECTED, None), (detected(25602, LANE_ID), SETTINGS_WIN)])
+fake = FakeAeroRows(DEV_ROWS, opens={3: SETTINGS_WIN})
+got, err, said, _ = run_keep(fake)
 check("keep: a Settings window the lane app opens later is moved to the lane workspace",
-      err is None and got == 1 and fake.rows[25602][2] == focus.LANE_WORKSPACE, f"{got} {err}")
-check("keep: the developer's own windows are never moved",
-      fake.rows[14777][2] == "S" and fake.rows[25178][2] == "S" and fake.moves() == ["25602"],
-      str(fake.moves()))
+      err is None and got == 1 and fake.rows[25602][1] == focus.LANE_WORKSPACE, f"{got} {err}")
+check("keep: each move is logged with the window, its app and where it was",
+      any(f"moved window 25602 of {LANE_ID} from workspace S to {focus.LANE_WORKSPACE}" in s
+          for s in said), str(said))
+check("keep: the developer's own windows, and ids that only look like a test app's, never move",
+      all(fake.rows[w][1] == "S" for w in (14777, 25178, 25500, 25501, 25502, 25503))
+      and fake.moves() == ["25602"], str(fake.moves()))
 check("keep: never moves focus with a window",
       not any("--focus-follows-window" in c for c in fake.calls), str(fake.calls))
-check("keep: the window list is filtered to the app's pid and bundle id",
-      all(c[2:8] == ["--monitor", "all", "--pid", str(LANE_PID), "--app-bundle-id", LANE_ID]
-          for c in fake.calls if c[1] == "list-windows"), str(fake.calls))
 
-fake = FakeAeroRows(DEV_ROWS)
-got, err, said = run_keep(fake, [(CONNECTED, None),
-                                 (detected(25999, "app.hylla", "Hylla"),
-                                  {25999: [98446, "app.hylla", "S"]})])
-lists = [c for c in fake.calls if c[1] == "list-windows"]
-check("keep: a new window of another app wakes nothing and moves nothing",
-      err is None and got == 0 and not fake.moves() and len(lists) == 1, f"{fake.calls}")
+fake = FakeAeroRows(DEV_ROWS, opens={2: {26001: [BG_ID, "S"]}})
+got, err, said, _ = run_keep(fake)
+check("keep: a Tauri suite's background launch (app.hylla.test.bg-<port>) is moved too",
+      err is None and fake.rows[26001][1] == focus.LANE_WORKSPACE, f"{got} {err} {said}")
 
-# A pid reused by another app: AeroSpace's filter is the first guard, this check the second.
-fake = FakeAeroRows({**DEV_ROWS, 26000: [LANE_PID, "app.hylla", "S"]})
-got, err, said = run_keep(fake, [(CONNECTED, None)])
-check("keep: a window of the lane's pid under another bundle id is never moved",
-      err is None and fake.rows[26000][2] == "S" and not fake.moves(), str(fake.calls))
+fake = FakeAeroRows({**DEV_ROWS, **SETTINGS_WIN})
+got, err, said, _ = run_keep(fake, polls=1)
+check("keep: a window already outside when the watcher starts is moved on its first sweep",
+      err is None and got == 1 and fake.rows[25602][1] == focus.LANE_WORKSPACE, f"{got} {err}")
 
-fake = FakeAeroRows(DEV_ROWS)
-got, err, said = run_keep(fake, [(CONNECTED, SETTINGS_WIN)])
-check("keep: a window opened between park and the watcher is swept once it is listening",
-      err is None and got == 1 and fake.rows[25602][2] == focus.LANE_WORKSPACE, f"{got} {err}")
+fake = FakeAeroRows(DEV_ROWS, opens={4: {26002: ["app.hylla.test.other", "B"]}})
+got, err, said, _ = run_keep(fake)
+check("keep: a window of ANOTHER lane's test app, in any workspace, is moved too",
+      err is None and fake.rows[26002][1] == focus.LANE_WORKSPACE, f"{got} {err}")
 
-fake = FakeAeroRows(DEV_ROWS, close_on_move={25602})
-got, err, said = run_keep(fake, [(CONNECTED, None), (detected(25602, LANE_ID), SETTINGS_WIN)])
+fake = FakeAeroRows(DEV_ROWS, close_on_move={25602}, opens={2: SETTINGS_WIN})
+got, err, said, _ = run_keep(fake)
 check("keep: a dialog that closed before it could be moved is said, not a failure",
       err is None and got == 0 and any("closed before" in s for s in said), f"{err} {said}")
 
-fake = FakeAeroRows(DEV_ROWS, move_fails={25602})
-got, err, said = run_keep(fake, [(CONNECTED, None), (detected(25602, LANE_ID), SETTINGS_WIN),
-                                 (detected(25603, LANE_ID),
-                                  {25603: [LANE_PID, LANE_ID, "S"]})])
+fake = FakeAeroRows(DEV_ROWS, move_fails={25602},
+                    opens={2: SETTINGS_WIN, 5: {25603: [LANE_ID, "S"]}})
+got, err, said, _ = run_keep(fake, polls=8)
 check("keep FIRES: a window it cannot move is said loudly, and later windows are still parked",
-      err is None and any(s.startswith("NOT PARKED: window 25602") for s in said)
-      and fake.rows[25603][2] == focus.LANE_WORKSPACE, f"{err} {said} {fake.rows}")
+      err is None and any("NOT PARKED: window 25602" in s for s in said)
+      and fake.rows[25603][1] == focus.LANE_WORKSPACE, f"{err} {said} {fake.rows}")
 
-fake = FakeAeroRows(DEV_ROWS)
-got, err, said = run_keep(fake, [(CONNECTED, None), ("not json\n", None)])
-check("keep FIRES: an event line it cannot read raises, never guesses",
+fake = FakeAeroRows(DEV_ROWS, fail_lists={1, 2, 3}, opens={2: SETTINGS_WIN})
+got, err, said, _ = run_keep(fake)
+refusals = [s for s in said if "NOT WATCHING" in s]
+check("keep FIRES: AeroSpace refusing the list is said loudly, once, and the watch goes on",
+      err is None and len(refusals) == 1 and any("recovered" in s for s in said)
+      and fake.rows[25602][1] == focus.LANE_WORKSPACE, f"{err} {said}")
+
+_, err = attempt(lambda: focus._test_windows("/x/aerospace", lambda a: (0, "garbage\n", "")))
+check("keep: an unreadable window list raises inside a sweep, never guesses",
       isinstance(err, focus.FocusError), repr(err))
 
-
-class FakeSubscribe:
-    """`aerospace subscribe` as a process: prints `lines`, then blocks until terminated, unless
-    `ends` says AeroSpace closes the stream itself."""
-
-    def __init__(self, lines, ends=False):
-        import queue
-        self.q, self.returncode, self.terminated = queue.Queue(), None, False
-        for line in lines:
-            self.q.put(line)
-        if ends:
-            self.q.put(None)
-            self.returncode = 0
-        self.stderr = None
-        self.stdout = iter(self.q.get, None)
-
-    def poll(self):
-        return self.returncode
-
-    def terminate(self):
-        if self.returncode is None:
-            self.terminated, self.returncode = True, -15
-            self.q.put(None)
-
-    def wait(self):
-        return self.returncode
+fake = FakeAeroRows(DEV_ROWS)
+got, err, said, asked = run_keep(fake, polls=12, alive_s=1.0)
+check("keep: ends when what it serves ends, asking about that at most once a second",
+      err is None and got == 0 and 3 <= asked <= 5 and fake.lists == 12,
+      f"{got} {err} asked={asked} lists={fake.lists}")
 
 
-def run_watch_parked(sub, alive_for, running=True):
-    """watch_parked with the app alive for `alive_for` checks of `same()`."""
-    calls, argvs, ticks = [], [], iter(range(10_000))
+def run_watch_parked(running=True, cli="/x/aerospace", alive_for=2):
+    """watch_parked over FakeAeroRows, alive for `alive_for` checks."""
+    fake, said, ticks = FakeAeroRows(DEV_ROWS), [], iter(range(10_000))
 
     def runner(argv):
-        calls.append(argv)
         if argv[:2] == ["lsappinfo", "find"]:
             return (0, 'ASN:0x0-0x8c8:-"AeroSpace":\n', "") if running else (0, "", "")
         if argv[:2] == ["lsappinfo", "info"]:
             return (0, '"pid"=2248\n', "")
-        return FakeAeroRows(DEV_ROWS)(argv)
-
-    def popen(argv, **kw):
-        argvs.append(argv)
-        return sub
+        return fake(argv)
     got, err = attempt(lambda: focus.watch_parked(
-        LANE_PID, LANE_ID, runner=runner, which=lambda n: "/x/aerospace", popen=popen,
-        same=lambda: next(ticks) < alive_for, poll_s=0.01, say=lambda m, **kw: None))
-    return got, err, argvs
+        lambda: next(ticks) < alive_for, "pid 1234", runner=runner, which=lambda n: cli,
+        say=lambda m, **kw: said.append(m), sleep=lambda s: None, alive_s=0.0))
+    return got, err, said, fake
 
 
-sub = FakeSubscribe([CONNECTED])
-got, err, argvs = run_watch_parked(sub, alive_for=3)
-check("watcher: subscribes to window-detected, and mode-changed as its connect signal",
-      argvs == [["/x/aerospace", "subscribe", "window-detected", "mode-changed"]], str(argvs))
-check("watcher: ends its subscription and returns when the app exits",
-      err is None and sub.terminated and "exited" in (got or ""), f"{got} {err}")
+got, err, said, fake = run_watch_parked()
+check("watcher: says what it watches and how often, and returns when what it serves ends",
+      err is None and "ended" in (got or "") and any(
+          f"every {focus.PARK_POLL_S:g}s" in s for s in said) and fake.lists >= 1,
+      f"{got} {err} {said}")
 
-got, err, _ = run_watch_parked(FakeSubscribe([CONNECTED], ends=True), alive_for=10_000)
-check("watcher FIRES: AeroSpace ending the stream while the app runs is a failure",
-      isinstance(err, focus.FocusError) and "not parked" in str(err), repr(err))
+got, err, said, fake = run_watch_parked(running=False)
+check("watcher: no AeroSpace running lists nothing and says so",
+      err is None and "no AeroSpace" in got and not fake.calls, f"{got} {err}")
 
-got, err, argvs = run_watch_parked(FakeSubscribe([]), alive_for=1, running=False)
-check("watcher: no AeroSpace running subscribes to nothing and says so",
-      err is None and "no AeroSpace" in got and not argvs, f"{got} {err} {argvs}")
+got, err, said, fake = run_watch_parked(cli=None)
+check("watcher FIRES: AeroSpace running with no CLI is a failure, not a silent watcher",
+      isinstance(err, focus.FocusError) and "CLI" in str(err), repr(err))
 
-_, err = attempt(lambda: focus.main(["keep-parked", "--pid", "98446", "--bundle", "app.hylla"]))
-check("keep-parked REFUSES a bundle id that is not a lane test app's",
-      isinstance(err, focus.FocusError) and "lane test identifier" in str(err), repr(err))
+check("watcher: polls at most every 0.25 s", focus.PARK_POLL_S <= 0.25, str(focus.PARK_POLL_S))
+
+for argv, why in ((["keep-parked"], "names neither a lane nor a pid"),
+                  (["keep-parked", "--job", "x", "--pid", "1"], "names both"),
+                  (["keep-parked", "--job", "Not_A_Job"], "names an invalid lane")):
+    try:
+        focus.main(argv)
+        err = None
+    except SystemExit as e:  # argparse's refusal
+        err = e if e.code else None
+    except Exception as e:  # noqa: BLE001 - the check asserts a refusal of any kind
+        err = e
+    check(f"keep-parked REFUSES a call that {why}", err is not None, repr(err))
+
+got, err = attempt(lambda: focus.parker_argv("parkwin", "/r"))
+check("spawn_parker: the watcher serves the lane, under the lane's own scratch root",
+      got[-5:] == ["keep-parked", "--job", "parkwin", "--root", "/r"], str(got))
 
 # ---------------------------------------------------------------- the background launch
 
@@ -601,6 +598,17 @@ try:
     check("home: `open` runs with the system PATH and none of this shell's other variables",
           env.get("PATH") == focus.OPEN_PATH and "FOCUS_TEST_LEAK" not in env, str(env))
     os.environ.pop("FOCUS_TEST_LEAK")
+
+    _, err = attempt(lambda: focus.check_inherited(home(), {"FOCUS_TEST_INHERITED": "made-up"},
+                                                   real=REAL))
+    check("inherit: a variable the app is not otherwise given passes (control)", err is None,
+          str(err))
+    _, err = attempt(lambda: focus.check_inherited(
+        home(FOCUS_TEST_GIVEN="declared-value"), {"FOCUS_TEST_GIVEN": "made-up-inherited"},
+        real=REAL))
+    check("inherit FIRES: a variable already given to the app is refused, naming it only",
+          isinstance(err, focus.FocusError) and "FOCUS_TEST_GIVEN" in str(err)
+          and "already given" in str(err) and "made-up-inherited" not in str(err), str(err))
 
     real_cargo = os.path.join(REAL, ".cargo", "bin")
     # The developer's home in another letter case: the same folder on a volume that ignores case.

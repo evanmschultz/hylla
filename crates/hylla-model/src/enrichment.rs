@@ -5,8 +5,8 @@
 //! Modeled as flat scalar fields on a struct, NOT a JSON blob: the Go MVP's
 //! rejected `enrichment_metadata` JSON-blob predicate made these fields
 //! unqueryable at the storage layer, which the rebuild explicitly reverses
-//! (`docs/archive/RUST_REWRITE_EVALUATION.md` "no bytes/blobs in the graph" rule
-//! extended to "no opaque JSON blobs for queryable state" either). Concretely
+//! (the "no bytes/blobs in the graph" rule extended to "no opaque JSON blobs
+//! for queryable state" either). Concretely
 //! reversed in the SQLite adapter: `status`, `review_due`, and `review_pass`
 //! are promoted out of the stored `enrichment_json` blob into real
 //! `nodes.enrichment_status`/`review_due`/`review_pass` columns, so

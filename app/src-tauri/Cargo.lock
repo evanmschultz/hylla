@@ -542,8 +542,8 @@ dependencies = [
 
 [[package]]
 name = "bage"
-version = "0.15.0"
-source = "git+https://github.com/hylla-io/bage?tag=v0.15.0#ef590eabeea547917bef39f61988dace0ec6f99f"
+version = "0.16.0"
+source = "git+https://github.com/hylla-io/bage?tag=v0.16.0#fb8ee7cdff16c67326b25527d52f4e38b159559c"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -4238,6 +4238,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.0",
  "thiserror 2.0.20",
+ "time",
  "tokio",
  "uuid",
 ]

@@ -471,7 +471,7 @@ function SpaceRow({
             e.stopPropagation();
             onToggle();
           }}
-          className="flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground/60 hover:text-foreground"
+          className="flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground/60 hover:text-foreground"
         >
           <HugeiconsIcon
             icon={expanded ? ArrowDown01Icon : ArrowRight01Icon}
@@ -621,7 +621,7 @@ function TabRow({
             onClose();
           }}
           aria-label="Close tab"
-          className="flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover/tab:opacity-70 hover:opacity-100"
+          className="flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover/tab:opacity-70 hover:opacity-100"
         >
           <HugeiconsIcon icon={Cancel01Icon} size={11} strokeWidth={2} />
         </button>
@@ -635,7 +635,7 @@ function DropLine({ edge }: { edge: Edge }) {
     <span
       aria-hidden
       className={cn(
-        "pointer-events-none absolute inset-x-1 z-10 h-0.5 rounded-full bg-primary",
+        "pointer-events-none absolute inset-x-1 z-10 h-0.5 bg-primary",
         edge === "top" ? "top-0 -translate-y-1/2" : "bottom-0 translate-y-1/2",
       )}
     />
@@ -688,7 +688,7 @@ function RowAction({
         onClick();
       }}
       className={cn(
-        "flex size-5 items-center justify-center rounded text-muted-foreground/70 transition-colors",
+        "flex size-5 items-center justify-center rounded-sm text-muted-foreground/70 transition-colors",
         destructive
           ? "hover:bg-destructive/10 hover:text-destructive"
           : "hover:bg-accent hover:text-foreground",

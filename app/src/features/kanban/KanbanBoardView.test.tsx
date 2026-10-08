@@ -31,6 +31,7 @@ function board(cardColumns: string[]): KanbanBoard {
       column,
       author: "runtime",
       created_seq: i + 1,
+      topped_seq: i + 1,
       updated_seq: i + 1,
       comments: [],
       questions: [],
@@ -143,6 +144,7 @@ function freeCard(id: string, column: string, seq = 1): KanbanFreeCard {
     version: `${id}-v1`,
     author: "orch",
     created_seq: seq,
+    topped_seq: seq,
     updated_seq: seq,
     comments: [],
     questions: [

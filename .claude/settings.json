@@ -52,17 +52,13 @@
           }
         ]
       }
-    ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/wave_hygiene.py\""
-          }
-        ]
-      }
     ]
+  },
+  "statusLine": {
+    "type": "command",
+    "command": "python3 -B \"${CLAUDE_PROJECT_DIR:-/Users/evanschultz/Developer/hylla/hylla/main}/.claude/tools/statusline.py\"",
+    "padding": 0,
+    "refreshInterval": 30
   },
   "enableAllProjectMcpServers": true,
   "enabledMcpjsonServers": [
@@ -72,6 +68,9 @@
   ],
   "enabledPlugins": {
     "context7@claude-plugins-official": true,
-    "playwright@claude-plugins-official": false
+    "playwright@claude-plugins-official": false,
+    "hylla-lsp@skills-dir": true,
+    "rust-analyzer-lsp@claude-plugins-official": false,
+    "typescript-lsp@claude-plugins-official": false
   }
 }

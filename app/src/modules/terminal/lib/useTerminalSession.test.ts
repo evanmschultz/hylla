@@ -55,18 +55,22 @@ const pool = vi.hoisted(() => {
     adapter: {
       resolveLeaf(id: number): {
         writeToPty(d: string): void;
+        inputRefusal(): string | null;
         resizePty(c: number, r: number): void;
         kickPty(c: number, r: number): void;
       } | null;
     } | null;
     // Each focus asked of the pool, and whether it came from a show or a tap.
     focus: string[];
+    // The installed terminal face's load, held open by a test; null is loaded.
+    faceLoad: Promise<void> | null;
   } = {
     bound: new Map(),
     ownsSize: new Map(),
     fitOnBind: null,
     adapter: null,
     focus: [],
+    faceLoad: null,
   };
   const decode = (d: string | Uint8Array) =>
     typeof d === "string" ? d : new TextDecoder().decode(d);
@@ -158,6 +162,7 @@ vi.mock("./rendererPool", () => {
       pool.state.bound.delete(id);
     },
     discardRetainedSlot: noop,
+    ensureTerminalFace: () => pool.state.faceLoad ?? Promise.resolve(),
     isLeafAltScreen: () => false,
     parkLeafSlot: noop,
     refreshLeafSlot: noop,
@@ -242,7 +247,32 @@ afterEach(() => {
   pool.state.ownsSize.clear();
   pool.state.fitOnBind = null;
   pool.state.focus = [];
+  pool.state.faceLoad = null;
   link.heard = [];
+});
+
+// WebGL draws an installed font only once it is registered as a web font; a
+// terminal bound before that sizes and draws its first screen in another font.
+describe("a terminal's first draw", () => {
+  it("waits for the terminal's installed face to load", async () => {
+    let faceLoaded = () => {};
+    pool.state.faceLoad = new Promise<void>((r) => {
+      faceLoaded = r;
+    });
+    const leafId = nextLeaf++;
+    renderHook(() =>
+      session.useTerminalSession({
+        leafId,
+        container: { current: document.createElement("div") },
+        visible: true,
+      }),
+    );
+    // Long enough for everything else the session waits on to settle.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(pool.state.bound.has(leafId)).toBe(false);
+    faceLoaded();
+    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+  });
 });
 
 // Whether a show may focus is the pool's to say (`focusSlotOnShow`); the
@@ -418,6 +448,22 @@ describe("useTerminalSession remote leaf", () => {
     await waitFor(() =>
       expect(conn.sendInput.mock.calls.map(([d]) => d)).toEqual(["k", "j"]),
     );
+  });
+
+  // A drop pastes through the pool, which asks this before pasting: typing
+  // muted for a replay must never be shown as delivered.
+  it("says it refuses typing while a replay parses, and takes it after", async () => {
+    const { leafId, conn } = await mountRemote();
+    const term = termOf(leafId);
+    term.flush();
+    const bridge = pool.state.adapter?.resolveLeaf(leafId);
+    expect(bridge?.inputRefusal()).toBeNull();
+    conn.emit("frame", { kind: "replay-begin", truncated: false });
+    conn.emit("frame", { kind: "output", data: bytes("hello") });
+    conn.emit("frame", { kind: "replay-end" });
+    expect(bridge?.inputRefusal()).toMatch(/redrawing its screen/);
+    term.flush();
+    expect(bridge?.inputRefusal()).toBeNull();
   });
 
   it("incoming Size sets the phone's cols/rows and grid, sending nothing", async () => {
@@ -1310,6 +1356,9 @@ describe("useTerminalSession desktop leaf", () => {
     expect(shown).toContain("This shell has ended (exit code 3).");
     expect(shown).toContain("Press Enter for a new shell.");
     expect(exits).toEqual([]);
+    expect(pool.state.adapter?.resolveLeaf(leafId)?.inputRefusal()).toMatch(
+      /press Enter in it for a new shell/,
+    );
 
     // Enter starts a new shell, and only then lets the ended one go.
     pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("\r");

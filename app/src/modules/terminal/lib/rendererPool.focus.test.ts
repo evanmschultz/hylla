@@ -89,7 +89,12 @@ beforeAll(() => {
     unobserve() {}
   };
   configureRendererPool({
-    resolveLeaf: () => ({ writeToPty() {}, resizePty() {}, kickPty() {} }),
+    resolveLeaf: () => ({
+      writeToPty() {},
+      inputRefusal: () => null,
+      resizePty() {},
+      kickPty() {},
+    }),
     evictLeaf() {},
     // Every leaf here is the one its tab shows, so the pool would focus it.
     isLeafFocused: () => true,

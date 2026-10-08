@@ -372,7 +372,7 @@ export function CommandPalette({
                     onSelect={() => setQuery(hint.sigil)}
                     className="text-[0.78125rem]"
                   >
-                    <kbd className="rounded bg-muted px-1.5 py-0.5 font-mono text-[0.6875rem]">
+                    <kbd className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[0.6875rem]">
                       {hint.sigil}
                     </kbd>
                     <span>{hint.label}</span>

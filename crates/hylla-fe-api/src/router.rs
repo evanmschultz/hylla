@@ -38,10 +38,10 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::{
-    ArtifactSummary, CardAnswerOutcome, CardAnswerRequest, CardArchiveRequest, CardChangeOutcome,
-    CardDeleteOutcome, CardDeleteRequest, CardMoveRequest, EnrichmentCoverage, FeApi, FeError,
-    GraphView, GraphViewQuery, IngestRequest, IngestSummary, KanbanBoard, NodeDetail,
-    SearchRequest, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest,
+    ArtifactSummary, CardAnswerRequest, CardArchiveRequest, CardChangeOutcome, CardDeleteOutcome,
+    CardDeleteRequest, CardMoveRequest, EnrichmentCoverage, FeApi, FeError, GraphView,
+    GraphViewQuery, IngestRequest, IngestSummary, KanbanBoard, NodeDetail, SearchRequest,
+    WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest,
     card_answer::{CardAnswerError, CardAnswerRunner},
     parse_node_id,
     work_board::{
@@ -82,6 +82,11 @@ pub struct RouterState {
     card_answer: CardAnswerHost,
     /// The runner a start drives, or why this host has none.
     workflow_start: WorkflowStartHost,
+    /// New files arriving in parts.
+    uploads: Arc<crate::attachment_save::Uploads>,
+    /// The folders open on this host, which every new attachment's folder and
+    /// every file a card or an answer links must be inside. None by default.
+    open_folders: Arc<crate::attachment_save::OpenFolders>,
     /// Who a move or an archive made on this host is written as, or `None`
     /// when the host names nobody.
     board_person: Option<hylla_work::Author>,
@@ -149,8 +154,18 @@ impl RouterState {
             work: Arc::new(work),
             card_answer: CardAnswerHost::NotHosted(NO_WORKFLOWS.into()),
             workflow_start: WorkflowStartHost::NotHosted(NO_START.into()),
+            uploads: Arc::default(),
+            open_folders: Arc::default(),
             board_person: None,
         })
+    }
+
+    /// The folders open on this host. Without them every route that names a
+    /// place on the computer for a new attachment refuses.
+    #[must_use]
+    pub fn with_open_folders(mut self, folders: crate::attachment_save::OpenFolders) -> Self {
+        self.open_folders = Arc::new(folders);
+        self
     }
 
     /// Shares `lock` with the api's own settings writes
@@ -278,6 +293,19 @@ pub fn router(state: RouterState) -> Router {
         .route("/attachment_limits_set", post(attachment_limits_set))
         .route("/card_answer", post(card_answer_route))
         .route("/card_delete", post(card_delete_route))
+        .route("/attachment_place", get(attachment_place_route))
+        .route(
+            "/attachment_place_choose",
+            post(attachment_place_choose_route),
+        )
+        // The size limit is the declared one, read per request in the handler.
+        .route(
+            "/attachment_save",
+            post(attachment_save_route).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route("/card_attach", post(card_attach_route))
+        .route("/card_create", post(card_create_route))
+        .route("/card_comment", post(card_comment_route))
         .route("/card_move", post(card_move_route))
         .route("/card_archive", post(card_archive_route))
         .with_state(state)
@@ -696,18 +724,289 @@ async fn card_archive_route(
 async fn card_answer_route(
     State(state): State<RouterState>,
     WireJson(req): WireJson<CardAnswerRequest>,
-) -> Result<Json<CardAnswerOutcome>, SettingsHttpError> {
+) -> Response {
+    if let Err(refusal) = crate::attachment_save::files_inside_open_folders(
+        |real| state.open_folders.contains(real),
+        &req.attachments,
+    ) {
+        return outside_open_folders(refusal);
+    }
     let runner = match &state.card_answer {
         CardAnswerHost::Hosted(runner) => runner,
         CardAnswerHost::NotHosted(why) => {
-            return Err(SettingsHttpError::NotHosted(why.to_string()));
+            return SettingsHttpError::NotHosted(why.to_string()).into_response();
         }
     };
-    Ok(Json(
-        runner
-            .answer(&req.card_id, &req.question_id, &req.text)
-            .await?,
-    ))
+    match runner
+        .answer_with_files(&req.card_id, &req.question_id, &req.text, req.attachments)
+        .await
+    {
+        Ok(outcome) => Json(outcome).into_response(),
+        Err(e) => SettingsHttpError::from(e).into_response(),
+    }
+}
+
+/// The 403 saying `path` is outside the folders open on this host; `None`
+/// when it is inside one.
+fn outside_open_folder(state: &RouterState, path: &str) -> Option<Response> {
+    crate::attachment_save::inside_open_folders(
+        |real| state.open_folders.contains(real),
+        path,
+        crate::attachment_save::OpenFolderUse::Folder,
+    )
+    .err()
+    .map(outside_open_folders)
+}
+
+/// A place outside the folders open on this host: refused before anything is
+/// read or written, in the words every host uses.
+fn outside_open_folders(refusal: crate::attachment_save::AttachmentSaveRefusal) -> Response {
+    (StatusCode::FORBIDDEN, Json(refusal)).into_response()
+}
+
+/// `GET /attachment_place?dir=`: where a new attachment made while working in
+/// `dir` is saved, or that the person must choose a folder first.
+async fn attachment_place_route(
+    State(state): State<RouterState>,
+    Query(q): Query<PlaceQuery>,
+) -> Response {
+    if let Some(refused) = outside_open_folder(&state, &q.dir) {
+        return refused;
+    }
+    match crate::attachment_save::attachment_place(&state.settings, std::path::Path::new(&q.dir))
+        .await
+    {
+        Ok(place) => Json(place).into_response(),
+        Err(e) => save_refused(&e),
+    }
+}
+
+#[derive(Deserialize)]
+struct PlaceQuery {
+    dir: String,
+}
+
+/// `{ "project", "folder" }` for `POST /attachment_place_choose`; a `null`
+/// folder removes the project's choice.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlaceChoice {
+    project: String,
+    folder: Option<String>,
+}
+
+/// `POST /attachment_place_choose`: records where one project saves new
+/// attachments and answers the new place.
+async fn attachment_place_choose_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<PlaceChoice>,
+) -> Response {
+    for place in std::iter::once(&req.project).chain(req.folder.as_ref()) {
+        if let Some(refused) = outside_open_folder(&state, place) {
+            return refused;
+        }
+    }
+    let _write = state.settings_write.lock().await;
+    match crate::attachment_save::attachment_place_choose(
+        &state.work,
+        &state.settings,
+        &req.project,
+        req.folder.as_deref(),
+    )
+    .await
+    {
+        Ok(place) => Json(place).into_response(),
+        Err(e) => save_refused(&e),
+    }
+}
+
+/// `POST /attachment_save?part=<json>` with the part's bytes as the body:
+/// one part of a new file, the whole file when it is one part. The body is
+/// read only up to the declared size limit.
+async fn attachment_save_route(
+    State(state): State<RouterState>,
+    Query(q): Query<SaveQuery>,
+    body: axum::body::Body,
+) -> Response {
+    let part: crate::attachment_save::UploadPart = match serde_json::from_str(&q.part) {
+        Ok(part) => part,
+        Err(e) => {
+            return SettingsHttpError::Bad(format!("`part` is not an upload part: {e}"))
+                .into_response();
+        }
+    };
+    if let Some(refused) = outside_open_folder(&state, &part.dir) {
+        return refused;
+    }
+    let limit = match state.settings.attachment_limits().await {
+        Ok(Some(limits)) => usize::try_from(limits.max_bytes.get()).unwrap_or(usize::MAX),
+        Ok(None) => {
+            return save_refused(&crate::attachment_save::AttachmentSaveError::LimitsUndeclared);
+        }
+        Err(e) => return SettingsHttpError::Settings(e).into_response(),
+    };
+    let bytes = match axum::body::to_bytes(body, limit).await {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            return SettingsHttpError::Bad(format!("the part could not be read: {e}"))
+                .into_response();
+        }
+    };
+    match state
+        .uploads
+        .part(&state.work, &state.settings, part, &bytes)
+        .await
+    {
+        Ok(step) => Json(step).into_response(),
+        Err(e) => save_refused(&e),
+    }
+}
+
+#[derive(Deserialize)]
+struct SaveQuery {
+    part: String,
+}
+
+/// `{ "card_id", "target_id"?, "paths" }` for `POST /card_attach`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CardAttachReq {
+    card_id: String,
+    #[serde(default)]
+    target_id: Option<String>,
+    paths: Vec<String>,
+}
+
+/// `POST /card_attach`: attaches files on this computer to a card, or to a
+/// node on it, as the developer.
+async fn card_attach_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<CardAttachReq>,
+) -> Response {
+    if let Err(refusal) = crate::attachment_save::files_inside_open_folders(
+        |real| state.open_folders.contains(real),
+        &req.paths,
+    ) {
+        return outside_open_folders(refusal);
+    }
+    let runner = match &state.card_answer {
+        CardAnswerHost::Hosted(runner) => runner,
+        CardAnswerHost::NotHosted(why) => {
+            return SettingsHttpError::NotHosted(why.to_string()).into_response();
+        }
+    };
+    // Each file attached is recorded as trusted in settings.db.
+    let _write = state.settings_write.lock().await;
+    match crate::attachment_save::card_attach(
+        &state.work,
+        &state.settings,
+        runner.developer(),
+        &req.card_id,
+        req.target_id.as_deref(),
+        req.paths,
+    )
+    .await
+    {
+        Ok(attached) => Json(attached).into_response(),
+        Err(e) => save_refused(&e),
+    }
+}
+
+/// `POST /card_create`: the person makes a board card with the files they
+/// added.
+async fn card_create_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<crate::dto::CardCreateRequest>,
+) -> Response {
+    if let Err(refusal) = crate::attachment_save::files_inside_open_folders(
+        |real| state.open_folders.contains(real),
+        &req.attachments,
+    ) {
+        return outside_open_folders(refusal);
+    }
+    let person = match board_person(&state) {
+        Ok(person) => person,
+        Err(e) => return e.into_response(),
+    };
+    // Each file attached is recorded as trusted in settings.db.
+    let _write = state.settings_write.lock().await;
+    match crate::card_write::card_create(&state.work, &state.settings, &person, req).await {
+        Ok(made) => Json(made).into_response(),
+        Err(e) => write_refused(&e),
+    }
+}
+
+/// `POST /card_comment`: the person comments on a card with the files they
+/// added.
+async fn card_comment_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<crate::dto::CardCommentRequest>,
+) -> Response {
+    if let Err(refusal) = crate::attachment_save::files_inside_open_folders(
+        |real| state.open_folders.contains(real),
+        &req.attachments,
+    ) {
+        return outside_open_folders(refusal);
+    }
+    let person = match board_person(&state) {
+        Ok(person) => person,
+        Err(e) => return e.into_response(),
+    };
+    let _write = state.settings_write.lock().await;
+    match crate::card_write::card_comment(&state.work, &state.settings, &person, req).await {
+        Ok(said) => Json(said).into_response(),
+        Err(e) => write_refused(&e),
+    }
+}
+
+/// A refused card or comment: a 4xx carrying the person's words, a 500 for a
+/// store fault.
+fn write_refused(e: &crate::card_write::CardWriteError) -> Response {
+    use crate::card_write::CardWriteError as E;
+    let status = match e {
+        E::Attachment(inner) => return save_refused(inner),
+        E::BlankText
+        | E::UndeclaredColumn { .. }
+        | E::Work(
+            hylla_work::WorkError::EmptyTitle
+            | hylla_work::WorkError::BadTitle { .. }
+            | hylla_work::WorkError::InvalidKey { .. }
+            | hylla_work::WorkError::PaddedName { .. },
+        ) => StatusCode::BAD_REQUEST,
+        E::NotACard { .. } => StatusCode::NOT_FOUND,
+        E::AlreadySaved { .. } => StatusCode::CONFLICT,
+        E::Board(_) | E::Settings(_) | E::Work(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (status, Json(crate::card_write::card_write_refusal(e))).into_response()
+}
+
+/// A refused save, attach or folder choice: a 4xx carrying the person's
+/// words, a 500 for a store fault.
+fn save_refused(e: &crate::attachment_save::AttachmentSaveError) -> Response {
+    use crate::attachment_save::AttachmentSaveError as E;
+    let status = match e {
+        E::Settings(_) | E::Board(_) | E::Io { .. } => StatusCode::INTERNAL_SERVER_ERROR,
+        E::Work(
+            hylla_work::WorkError::AttachmentPath { .. }
+            | hylla_work::WorkError::AttachmentTooLarge { .. },
+        ) => StatusCode::CONFLICT,
+        E::Work(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        E::NotACard { .. } | E::TargetNotOnCard { .. } => StatusCode::NOT_FOUND,
+        E::NotAFolder { .. } | E::NotAProject { .. } | E::BadName { .. } | E::Upload { .. } => {
+            StatusCode::BAD_REQUEST
+        }
+        E::NoFolder { .. }
+        | E::OutsideOwnFolder { .. }
+        | E::DefaultUndeclared
+        | E::LimitsUndeclared
+        | E::TooLarge { .. }
+        | E::FolderRefused { .. } => StatusCode::CONFLICT,
+    };
+    (
+        status,
+        Json(crate::attachment_save::attachment_save_refusal(e)),
+    )
+        .into_response()
 }
 
 /// `POST /workflow_run`: starts the DECLARED workflow the request names, under the capability it
@@ -858,6 +1157,10 @@ impl From<CardAnswerError> for SettingsHttpError {
             CardAnswerError::AlreadyAnswered { .. }
             | CardAnswerError::GateNotWaiting { .. }
             | CardAnswerError::GateExpired { .. } => SettingsHttpError::Conflict(e.to_string()),
+            // A file the answer carries was refused; the answer was not written.
+            CardAnswerError::Attachment(inner) => SettingsHttpError::Conflict(
+                crate::attachment_save::attachment_save_refusal(&inner).error,
+            ),
             // Settings here is only the gate read, so none of its 4xx variants is the caller's.
             CardAnswerError::Settings(_)
             | CardAnswerError::Board(_)
@@ -923,6 +1226,9 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::RelativeArtifactRoot { .. }
                     | SettingsError::UnknownTrustDecision { .. }
                     | SettingsError::TrustPathTooBroad { .. }
+                    // An attachments folder the caller named that is not an
+                    // absolute path, or a default that leaves the repository.
+                    | SettingsError::InvalidAttachmentFolder { .. }
                     | SettingsError::InvalidTimeout { .. }
                     // Client sent a profile carrying resolved env VALUES, which
                     // Hylla refuses to persist by design (HYLLA.md §12) → bad
@@ -2381,6 +2687,256 @@ mod tests {
         .expect("work schema")
     }
 
+    /// Every byte of `text` but a letter or digit as `%XX`, for a query value.
+    fn query_value(text: &str) -> String {
+        text.bytes()
+            .map(|b| {
+                if b.is_ascii_alphanumeric() {
+                    char::from(b).to_string()
+                } else {
+                    format!("%{b:02X}")
+                }
+            })
+            .collect()
+    }
+
+    /// Every file under `dir`, at any depth.
+    fn files_in(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(dir).expect("dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                out.extend(files_in(&path));
+            } else {
+                out.push(path);
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Every route that names a place on the computer for a new attachment
+    /// refuses one outside the folders open on this host, in the words the
+    /// desktop uses, before anything is read or written; a link inside an open
+    /// folder that leads out of it is outside. Inside one, the same request
+    /// goes ahead. A host that opened no folder refuses every place.
+    #[tokio::test]
+    async fn new_attachment_routes_refuse_places_outside_the_open_folders() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        settings
+            .seed_default_attachment_limits()
+            .await
+            .expect("limits");
+        settings
+            .seed_default_attachment_folder()
+            .await
+            .expect("folder");
+        let root = tempfile::tempdir().expect("root");
+        let real = std::fs::canonicalize(root.path()).expect("real");
+        let (open, closed) = (real.join("open"), real.join("closed"));
+        for repo in [&open, &closed] {
+            std::fs::create_dir_all(repo.join(".git")).expect("git");
+            std::fs::create_dir_all(repo.join("src")).expect("src");
+        }
+        let secret = closed.join("secret.txt");
+        std::fs::write(&secret, b"outside-the-open-folders-7b2e").expect("secret");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&closed, open.join("src/leads-out")).expect("link");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let state = RouterState::new(api, settings, empty_work().await)
+            .await
+            .expect("state");
+        let unopened = router(state.clone());
+        let app = router(state.with_open_folders(
+            crate::attachment_save::OpenFolders::new([open.clone()]).expect("open folders"),
+        ));
+
+        async fn call(app: &Router, request: Request) -> (StatusCode, serde_json::Value) {
+            let response = oneshot(app.clone(), request).await.expect("infallible");
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .expect("body");
+            (
+                status,
+                serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+            )
+        }
+        let place = |dir: &std::path::Path| {
+            axum::http::Request::get(format!(
+                "/attachment_place?dir={}",
+                query_value(&dir.display().to_string())
+            ))
+            .body(Body::empty())
+            .expect("request")
+        };
+        let save = |dir: &std::path::Path| {
+            let part = serde_json::json!({
+                "upload": "u-1",
+                "dir": dir.display().to_string(),
+                "name": "photo.png",
+                "offset": 0,
+                "total": 4,
+            });
+            axum::http::Request::post(format!(
+                "/attachment_save?part={}",
+                query_value(&part.to_string())
+            ))
+            .body(Body::from(&b"\x89PNG"[..]))
+            .expect("request")
+        };
+        let post = |uri: &str, body: serde_json::Value| {
+            axum::http::Request::post(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("request")
+        };
+        let outside = |what: &str, path: &std::path::Path| {
+            serde_json::json!({
+                "error": format!("That {what} is outside the folders open in Hylla."),
+                "detail": format!(
+                    "{}: {}",
+                    if what == "file" { "File" } else { "Folder" },
+                    path.display()
+                ),
+            })
+        };
+
+        let refused = vec![
+            (
+                place(&closed.join("src")),
+                outside("folder", &closed.join("src")),
+            ),
+            (
+                place(&open.join("src/leads-out/src")),
+                outside("folder", &open.join("src/leads-out/src")),
+            ),
+            (
+                save(&closed.join("src")),
+                outside("folder", &closed.join("src")),
+            ),
+            (
+                post(
+                    "/attachment_place_choose",
+                    serde_json::json!({ "project": closed, "folder": null }),
+                ),
+                outside("folder", &closed),
+            ),
+            (
+                post(
+                    "/attachment_place_choose",
+                    serde_json::json!({ "project": open, "folder": closed.join("files") }),
+                ),
+                outside("folder", &closed.join("files")),
+            ),
+            // Below a folder that does not exist yet, `..` is not resolved, so
+            // the nearest part that exists is inside; the folder made later
+            // would climb out to `closed`.
+            (
+                post(
+                    "/attachment_place_choose",
+                    serde_json::json!({
+                        "project": open,
+                        "folder": open.join("not-yet/../../closed/files"),
+                    }),
+                ),
+                outside("folder", &open.join("not-yet/../../closed/files")),
+            ),
+            (
+                post(
+                    "/card_attach",
+                    serde_json::json!({ "card_id": "card", "paths": [secret] }),
+                ),
+                outside("file", &secret),
+            ),
+            (
+                post(
+                    "/card_answer",
+                    serde_json::json!({
+                        "card_id": "card",
+                        "question_id": "question",
+                        "text": "This one.",
+                        "attachments": [open.join("src/leads-out/secret.txt")],
+                    }),
+                ),
+                outside("file", &open.join("src/leads-out/secret.txt")),
+            ),
+            (
+                post(
+                    "/card_create",
+                    serde_json::json!({
+                        "key": "k", "title": "T", "column": "todo",
+                        "attachments": [secret],
+                    }),
+                ),
+                outside("file", &secret),
+            ),
+            (
+                post(
+                    "/card_comment",
+                    serde_json::json!({
+                        "card_id": "card", "key": "c", "text": "Look.",
+                        "attachments": [open.join("src/leads-out/secret.txt")],
+                    }),
+                ),
+                outside("file", &open.join("src/leads-out/secret.txt")),
+            ),
+        ];
+        for (request, want) in refused {
+            let uri = request.uri().to_string();
+            assert_eq!(
+                call(&app, request).await,
+                (StatusCode::FORBIDDEN, want),
+                "{uri}"
+            );
+        }
+        assert_eq!(
+            files_in(&closed),
+            vec![secret.clone()],
+            "nothing was written outside the open folders"
+        );
+
+        // Inside the open folder the same requests go ahead.
+        let (status, body) = call(&app, place(&open.join("src"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["folder"],
+            open.join(".hylla/attachments").display().to_string()
+        );
+        let (status, body) = call(&app, save(&open.join("src"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            std::fs::read(open.join(".hylla/attachments/photo.png")).expect("saved"),
+            b"\x89PNG"
+        );
+        // Past the folder check, a host that runs no workflows says so.
+        let (status, _) = call(
+            &app,
+            post(
+                "/card_attach",
+                serde_json::json!({
+                    "card_id": "card",
+                    "paths": [open.join(".hylla/attachments/photo.png")],
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+
+        // A host that opened no folder refuses even that one.
+        let (status, body) = call(&unopened, place(&open.join("src"))).await;
+        assert_eq!(
+            (status, body),
+            (StatusCode::FORBIDDEN, outside("folder", &open.join("src")))
+        );
+    }
+
     /// `GET /attachment` serves an attachment's bytes by its id alone, 404s any
     /// other id, and 409s a file changed since it was attached.
     #[tokio::test]
@@ -3045,6 +3601,139 @@ mod tests {
         assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
     }
 
+    /// `/card_create` and `/card_comment` write as the host's person, with the
+    /// files they carry tied to what they made; each refusal is a 4xx in the
+    /// person's words; a host that names nobody answers 501 and writes nothing.
+    #[tokio::test]
+    async fn card_create_and_comment_routes_write_as_the_hosts_person() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        settings
+            .seed_default_attachment_limits()
+            .await
+            .expect("limits");
+        settings.vocab_column_declare("todo", 1000).await.unwrap();
+        let root = tempfile::tempdir().expect("root");
+        let open = std::fs::canonicalize(root.path()).expect("real");
+        let shot = open.join("shot.png");
+        std::fs::write(&shot, b"\x89PNG\r\n\x1a\nroute").expect("png");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let folders =
+            || crate::attachment_save::OpenFolders::new([open.clone()]).expect("open folders");
+        let nobody = router(
+            RouterState::new(api.clone(), settings.clone(), empty_work().await)
+                .await
+                .expect("state")
+                .with_open_folders(folders()),
+        );
+        // Two handles on one store: the router owns its graph, the test reads
+        // what the routes wrote through the other.
+        let store = Arc::new(SqliteStorage::open_in_memory().await.expect("work"));
+        let work = WorkGraph::from_storage(store.clone())
+            .await
+            .expect("work schema");
+        let hosted = router(
+            RouterState::new(
+                api,
+                settings,
+                WorkGraph::from_storage(store).await.expect("work schema"),
+            )
+            .await
+            .expect("state")
+            .with_open_folders(folders())
+            .with_board_person(hylla_work::Author::new("evan").expect("person")),
+        );
+        async fn call(
+            app: &Router,
+            path: &str,
+            body: serde_json::Value,
+        ) -> (StatusCode, serde_json::Value) {
+            let request = axum::http::Request::post(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("request");
+            let response = oneshot(app.clone(), request).await.expect("infallible");
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .expect("body");
+            (
+                status,
+                serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+            )
+        }
+        let new_card = serde_json::json!({
+            "key": "k-1", "title": "From the app", "body": "Details", "column": "todo",
+            "attachments": [shot],
+        });
+
+        let (status, _) = call(&nobody, "/card_create", new_card.clone()).await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+
+        let (status, made) = call(&hosted, "/card_create", new_card.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        assert_eq!(made["attached"], 1);
+        let card_id = made["card_id"].as_str().expect("card id").to_owned();
+        let (status, again) = call(&hosted, "/card_create", new_card).await;
+        assert_eq!(
+            (status, again["error"].as_str()),
+            (
+                StatusCode::CONFLICT,
+                Some("This was already saved. Check the board before sending it again.")
+            )
+        );
+        let (status, blank) = call(
+            &hosted,
+            "/card_create",
+            serde_json::json!({ "key": "k-2", "title": " ", "column": "todo" }),
+        )
+        .await;
+        assert_eq!(
+            (status, blank["error"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("Give the card a title."))
+        );
+
+        let comment = |text: &str| {
+            serde_json::json!({
+                "card_id": card_id, "key": "c-1", "text": text, "attachments": [shot],
+            })
+        };
+        let (status, blank) = call(&hosted, "/card_comment", comment("")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{blank}");
+        let (status, said) = call(&hosted, "/card_comment", comment("See this.")).await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        let (status, _) = call(
+            &hosted,
+            "/card_comment",
+            serde_json::json!({ "card_id": "hylla.work@main/card/none", "key": "c-2", "text": "x" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let read = crate::work_board::kanban_card(&work, &card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("a board card");
+        assert_eq!(read.author, "evan");
+        assert_eq!(read.attachments.len(), 1);
+        assert_eq!(read.attachments[0].author, "evan");
+        assert_eq!(read.comments.len(), 1);
+        assert_eq!(
+            (
+                read.comments[0].author.as_str(),
+                read.comments[0].body.as_str()
+            ),
+            ("evan", "See this.")
+        );
+        assert_eq!(read.comments[0].attachments.len(), 1);
+    }
+
     /// `/ui_layout` round-trips the one layout row, refuses an invalid layout
     /// with a 400 that leaves the saved one standing, and reset forgets it.
     #[tokio::test]
@@ -3681,6 +4370,8 @@ mod tests {
             work: Arc::new(empty_work().await),
             card_answer: CardAnswerHost::NotHosted(NO_WORKFLOWS.into()),
             workflow_start: WorkflowStartHost::NotHosted(NO_START.into()),
+            uploads: Arc::default(),
+            open_folders: Arc::default(),
             board_person: None,
         };
         let delete_claude = || {
@@ -3767,6 +4458,8 @@ mod tests {
             work: Arc::new(empty_work().await),
             card_answer: CardAnswerHost::NotHosted(NO_WORKFLOWS.into()),
             workflow_start: WorkflowStartHost::NotHosted(NO_START.into()),
+            uploads: Arc::default(),
+            open_folders: Arc::default(),
             board_person: None,
         };
         let delete_profile = || {

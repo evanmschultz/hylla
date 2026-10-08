@@ -889,6 +889,8 @@ export interface KanbanCard {
   author: string;
   /** As {@link KanbanFreeCard.created_seq}. */
   created_seq: number;
+  /** As {@link KanbanFreeCard.topped_seq}. */
+  topped_seq: number;
   /** As {@link KanbanFreeCard.updated_seq}. */
   updated_seq: number;
   /** Comments on the card, in the order they were added. */
@@ -914,8 +916,7 @@ export interface KanbanEntry {
  * `hylla_fe_api::KanbanAttachment`. A reference, never a copy: its bytes are
  * read by `attachment_id` alone, and only while they still hash to `sha256`.
  * Optional on every holder because a desktop that serves no attachments sends
- * no field. No desktop path: the phone gets this same record, and the desktop
- * finds the file by id.
+ * no field. The file itself is read by id alone, on the desktop and the phone.
  */
 export interface KanbanAttachment {
   attachment_id: string;
@@ -926,7 +927,53 @@ export interface KanbanAttachment {
   sha256: string;
   /** e.g. `image/png`. */
   media_type: string;
+  /** Who attached it. */
   author: string;
+  /**
+   * When it was attached, RFC 3339 in UTC; `null` for a file attached before
+   * the time was kept, absent from a desktop that sends none.
+   */
+  added_at?: string | null;
+  /** The folder on the desktop the file is in: where it was saved. */
+  folder?: string;
+}
+
+/**
+ * Where a new attachment made while working in one folder is saved — mirror
+ * of `hylla_fe_api::attachment_save::AttachmentPlace`.
+ */
+export interface AttachmentPlace {
+  /** The project's root: its git repository's, or the folder itself. */
+  project: string;
+  /** Whether the project is a git repository. */
+  in_repo: boolean;
+  /**
+   * Where a new file goes; `null` until one is chosen outside a repository,
+   * or while the folder set is not inside the project's `.hylla` folder.
+   */
+  folder: string | null;
+  /** Whether the project has a choice of its own, usable or not. */
+  chosen: boolean;
+  /**
+   * Where Hylla's file browser opens to choose a folder: the attachments
+   * folder inside the project's `.hylla` folder. It may not exist yet.
+   */
+  choose_in: string;
+}
+
+/**
+ * One new file saved on the desktop for attaching — mirror of
+ * `hylla_fe_api::attachment_save::SavedAttachment`.
+ */
+export interface SavedAttachment {
+  /** Absolute path on the desktop. */
+  path: string;
+  /** Its name, which can differ from the one sent when that was taken. */
+  file_name: string;
+  size: number;
+  sha256: string;
+  /** Read off the bytes, e.g. `image/png`. */
+  media_type: string;
 }
 
 /**
@@ -1005,6 +1052,16 @@ export interface CardChangeOutcome {
   column: string;
   /** Whether it is off the board. */
   archived: boolean;
+}
+
+/** What a card or comment the person wrote became — mirror of `hylla_fe_api::CardWriteOutcome`. */
+export interface CardWriteOutcome {
+  /** The card or comment written. */
+  node_id: string;
+  /** The card it is, or is on. */
+  card_id: string;
+  /** How many files were attached with it. */
+  attached: number;
 }
 
 /** What a card delete closed — mirror of `hylla_fe_api::CardDeleteOutcome`. */
@@ -1096,6 +1153,11 @@ export interface KanbanFreeCard {
    * orders cards by age and is not a clock time: `work.db` records none.
    */
   created_seq: number;
+  /**
+   * The `work.db` write that put the card on top: its creation, or the latest
+   * escalation on it. "Newest first" orders by it.
+   */
+  topped_seq: number;
   /**
    * The latest `work.db` write to the card or its thread: an edit, a move, a
    * comment, a question, an answer or an outcome. Files attached later do not

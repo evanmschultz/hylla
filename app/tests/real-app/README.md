@@ -116,6 +116,41 @@ is the file's generic icon.
 checks the escaped paths it reads. It is opt-in the same way. The drop uses a
 private pasteboard, so it never touches the system clipboard.
 
+## The files tier, and the gate that runs it
+
+`explorer.test.ts` and `attachments.test.ts` hold the front end's boundary
+fakes to the real desktop:
+
+- `FakeDisk` (`src/modules/explorer/fsBoundary.test-support.ts`) for
+  `fs_read_dir`, `fs_stat`, `fs_rename`, `fs_copy`, `fs_search` and the watch
+  leases.
+- `FakeAttachments` (`src/features/attachments/attachmentBoundary.test-support.ts`)
+  for `hylla_attachment_place`, `hylla_attachment_place_choose` and
+  `hylla_attachment_save`.
+
+Each call is made on the real app and on the fake, and the answers must match.
+`explorer.test.ts` also drags with the OS's own mouse (`left_mouse` in
+`src-tauri/src/wdio_native.rs`).
+
+`src-tauri/tests/real_app_files.rs` runs both specs on an app it starts in the
+background, on a throwaway home and data dir. A skipped spec fails it. The
+§2.1 gate recipe runs it as `real-app-files` (`docs/constitution/gate.md`).
+Hosted CI does not.
+
+By hand, on a lane app: `lanes.py app <job> --wdio`, then
+
+```
+HYLLA_REALAPP_WEBDRIVER=http://127.0.0.1:<port> \
+HYLLA_REALAPP_HOME=<root>/hylla-lanetest-<job>/home/workspace \
+HYLLA_REALAPP_SHOTS=<dir> \
+node_modules/.bin/vitest run tests/real-app/explorer.test.ts tests/real-app/attachments.test.ts
+```
+
+Run it on a freshly launched app. A second run on the same app fails its tree
+cases: the tree no longer shows folders made after the first run, even after
+Refresh. Measured with the tree case alone; the cause is not found yet.
+
 ## Not in CI
 
-It needs a windowing session and a real corpus, so nothing gates on it yet.
+The rest of the tier needs a windowing session and a real corpus, so no gate
+runs it yet.

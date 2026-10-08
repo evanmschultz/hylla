@@ -13,6 +13,7 @@ use tauri::{AppHandle, Manager, Runtime, State};
 
 use super::{Args, Reply, Table};
 use crate::hylla::{self, HyllaState};
+use crate::modules::workspace::WorkspaceRegistry;
 use crate::{attachments, settings_cmds, settings_groups, trust};
 
 /// One named argument of one command, deserialized as Tauri's `CommandItem`
@@ -163,7 +164,6 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         hylla::hylla_ingest_choices(),
         hylla::hylla_ingest_type_default_set("request"),
         hylla::hylla_enrichment_coverage("artifact"),
-        hylla::hylla_card_answer("request"),
         trust::hylla_trust_check("path"),
         trust::hylla_trust_set("path", "kind", "decision"),
         trust::hylla_trust_list("limit"),
@@ -206,6 +206,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_shipped_differences(),
         settings_cmds::hylla_shipped_reset("id"),
     );
+    register_new_attachments(table, app);
     // The one arm that answers raw bytes. It takes an attachment id and an
     // offset and nothing else, so the phone reaches only files a card already
     // points at, never a path of its own; and it shares the webview command's
@@ -231,6 +232,114 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
     });
 }
 
+/// The desktop's open folders, which a new attachment's folder must be inside,
+/// as its file commands require.
+fn open_folders<R: Runtime>(app: &AppHandle<R>) -> Result<State<'_, WorkspaceRegistry>, String> {
+    app.try_state::<WorkspaceRegistry>()
+        .ok_or_else(|| "the desktop's folder registry is not running".to_owned())
+}
+
+/// The arms that name a place on the computer: where a new file goes,
+/// choosing that place, the file's bytes in parts, and the files a card or an
+/// answer links to. Each takes the desktop's open folders as well as its
+/// graph state, so they are written out rather than made by `remote!`. Files
+/// the phone adds go where the desktop's own go, through the same calls, so
+/// the phone has no path the desktop lacks.
+fn register_new_attachments<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
+    let attach_app = app.clone();
+    table.add("hylla_card_attach", move |args: Args, _| {
+        let app = attach_app.clone();
+        async move {
+            let request = arg("hylla_card_attach", "request", &args)?;
+            let (state, registry) = (managed(&app)?, open_folders(&app)?);
+            answer(attachments::hylla_card_attach(state, registry, request).await)
+        }
+    });
+    let create_app = app.clone();
+    table.add("hylla_card_create", move |args: Args, _| {
+        let app = create_app.clone();
+        async move {
+            let request = arg("hylla_card_create", "request", &args)?;
+            let (state, registry) = (managed(&app)?, open_folders(&app)?);
+            answer(attachments::hylla_card_create(state, registry, request).await)
+        }
+    });
+    let comment_app = app.clone();
+    table.add("hylla_card_comment", move |args: Args, _| {
+        let app = comment_app.clone();
+        async move {
+            let request = arg("hylla_card_comment", "request", &args)?;
+            let (state, registry) = (managed(&app)?, open_folders(&app)?);
+            answer(attachments::hylla_card_comment(state, registry, request).await)
+        }
+    });
+    let answer_app = app.clone();
+    table.add("hylla_card_answer", move |args: Args, _| {
+        let app = answer_app.clone();
+        async move {
+            let request = arg("hylla_card_answer", "request", &args)?;
+            let (state, registry) = (managed(&app)?, open_folders(&app)?);
+            answer(hylla::hylla_card_answer(state, registry, request).await)
+        }
+    });
+    let place_app = app.clone();
+    table.add("hylla_attachment_place", move |args: Args, _| {
+        let app = place_app.clone();
+        async move {
+            const CMD: &str = "hylla_attachment_place";
+            let dir: String = arg(CMD, "dir", &args)?;
+            let (state, registry) = (managed(&app)?, open_folders(&app)?);
+            answer(attachments::attachment_place_impl(&state, &registry, &dir).await)
+        }
+    });
+    let choose_app = app.clone();
+    table.add("hylla_attachment_place_choose", move |args: Args, _| {
+        let app = choose_app.clone();
+        async move {
+            const CMD: &str = "hylla_attachment_place_choose";
+            let project: String = arg(CMD, "project", &args)?;
+            let folder: Option<String> = arg(CMD, "folder", &args)?;
+            let (state, registry) = (managed(&app)?, open_folders(&app)?);
+            answer(
+                attachments::attachment_place_choose_impl(
+                    &state,
+                    &registry,
+                    &project,
+                    folder.as_deref(),
+                )
+                .await,
+            )
+        }
+    });
+    // Raw, as the webview's own call is: the part's bytes are the body, and
+    // which file they belong to rides in a header. One frame carries one
+    // part, so a photo larger than a frame arrives in several.
+    let save_app = app.clone();
+    table.add("hylla_attachment_save", move |args: Args, _| {
+        let app = save_app.clone();
+        async move {
+            let Args::Raw { headers, body } = args else {
+                return Err(
+                    "command hylla_attachment_save expected a raw body with its part header"
+                        .to_owned(),
+                );
+            };
+            let part = headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(attachments::PART_HEADER))
+                .map(|(_, value)| value.clone())
+                .ok_or_else(|| {
+                    format!(
+                        "command hylla_attachment_save is missing its {} header",
+                        attachments::PART_HEADER
+                    )
+                })?;
+            let (state, registry) = (managed(&app)?, open_folders(&app)?);
+            answer(attachments::attachment_save_impl(&state, &registry, &part, &body).await)
+        }
+    });
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::collections::BTreeSet;
@@ -246,6 +355,7 @@ mod tests {
     use crate::hylla::{self, HyllaState};
     use crate::modules::remote::mock_app_handle;
     use crate::modules::remote::testing::{self, Served};
+    use crate::modules::workspace::WorkspaceRegistry;
     use crate::{attachments, settings_cmds, settings_groups, trust};
 
     type Ws = testing::Phone;
@@ -392,12 +502,31 @@ mod tests {
         }
 
         async fn raw(&mut self, cmd: &str) -> Result<Value, String> {
+            self.raw_with(cmd, Vec::new(), b"{}").await
+        }
+
+        async fn raw_with(
+            &mut self,
+            cmd: &str,
+            headers: Vec<(String, String)>,
+            body: &[u8],
+        ) -> Result<Value, String> {
             self.send(|id| PhoneFrame::CallRaw {
                 id,
                 cmd: cmd.to_owned(),
-                headers: Vec::new(),
-                body: b"{}".to_vec(),
+                headers,
+                body: body.to_vec(),
             })
+            .await
+        }
+
+        /// One part of a new attachment, as the phone sends it.
+        async fn save_part(&mut self, part: &Value, body: &[u8]) -> Result<Value, String> {
+            self.raw_with(
+                "hylla_attachment_save",
+                vec![(crate::attachments::PART_HEADER.to_owned(), part.to_string())],
+                body,
+            )
             .await
         }
     }
@@ -446,6 +575,7 @@ mod tests {
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
         app.manage(state);
+        app.manage(WorkspaceRegistry::default());
         let handle = app.handle().clone();
         let st = || handle.state::<HyllaState>();
 
@@ -558,7 +688,10 @@ mod tests {
         let r = p
             .call("hylla_card_answer", json!({"request": answer}))
             .await;
-        let d = seen(hylla::hylla_card_answer(st(), from(&answer)).await);
+        let d = seen(
+            hylla::hylla_card_answer(st(), handle.state::<WorkspaceRegistry>(), from(&answer))
+                .await,
+        );
         assert!(r.is_err(), "an unknown card is refused: {r:?}");
         pairs.push(("hylla_card_answer", r, d));
 
@@ -1055,6 +1188,78 @@ mod tests {
         );
         pairs.push(("hylla_card_archive", r, d));
 
+        // A new attachment's place, and its refusals, read the same on both.
+        let open = || handle.state::<WorkspaceRegistry>();
+        open().authorize(root.path()).expect("open the test folder");
+        let (in_git, plain) = (root.path().join("in-git"), root.path().join("plain"));
+        std::fs::create_dir_all(in_git.join(".git")).expect("repo");
+        std::fs::create_dir_all(&plain).expect("plain");
+        let (in_git, plain) = (
+            std::fs::canonicalize(in_git)
+                .expect("real")
+                .display()
+                .to_string(),
+            std::fs::canonicalize(plain)
+                .expect("real")
+                .display()
+                .to_string(),
+        );
+        let r = p
+            .call("hylla_attachment_place", json!({"dir": in_git}))
+            .await;
+        let d = seen_typed(attachments::attachment_place_impl(&st(), &open(), &in_git).await);
+        assert_eq!(
+            r.as_ref().map(|v| v["folder"].clone()),
+            Ok(json!(format!("{in_git}/.hylla/attachments")))
+        );
+        pairs.push(("hylla_attachment_place", r, d));
+        let chosen = format!("{in_git}/.hylla/files");
+        let r = p
+            .call(
+                "hylla_attachment_place_choose",
+                json!({"project": in_git, "folder": chosen}),
+            )
+            .await;
+        let d = seen_typed(
+            attachments::attachment_place_choose_impl(&st(), &open(), &in_git, Some(&chosen)).await,
+        );
+        assert_eq!(r.as_ref().map(|v| v["chosen"].clone()), Ok(json!(true)));
+        pairs.push(("hylla_attachment_place_choose", r, d));
+        let part = json!({"upload": "p-1", "dir": plain, "name": "a.png", "offset": 0, "total": 1});
+        let r = p.save_part(&part, b"x").await;
+        let d = seen_typed(
+            attachments::attachment_save_impl(&st(), &open(), &part.to_string(), b"x").await,
+        );
+        assert!(
+            matches!(&r, Err(m) if m.contains("choose_folder_for")),
+            "no folder is chosen outside a repository: {r:?}"
+        );
+        pairs.push(("hylla_attachment_save", r, d));
+        let attach = json!({"card_id": never, "paths": []});
+        let r = p
+            .call("hylla_card_attach", json!({"request": attach}))
+            .await;
+        let d = seen_typed(attachments::hylla_card_attach(st(), open(), from(&attach)).await);
+        assert!(r.is_err(), "an unknown card is refused: {r:?}");
+        pairs.push(("hylla_card_attach", r, d));
+        let create = json!({"key": "k-parity", "title": " ", "column": "todo"});
+        let r = p
+            .call("hylla_card_create", json!({"request": create}))
+            .await;
+        let d = seen_typed(attachments::hylla_card_create(st(), open(), from(&create)).await);
+        assert!(
+            matches!(&r, Err(m) if m.contains("Give the card a title.")),
+            "a blank title is refused: {r:?}"
+        );
+        pairs.push(("hylla_card_create", r, d));
+        let comment = json!({"card_id": never, "key": "c-parity", "text": "hello"});
+        let r = p
+            .call("hylla_card_comment", json!({"request": comment}))
+            .await;
+        let d = seen_typed(attachments::hylla_card_comment(st(), open(), from(&comment)).await);
+        assert!(r.is_err(), "an unknown card is refused: {r:?}");
+        pairs.push(("hylla_card_comment", r, d));
+
         // Argument handling matches Tauri's own refusals.
         let r = p.call("hylla_search", json!({})).await;
         pairs.push((
@@ -1110,6 +1315,118 @@ mod tests {
             (Vec::<String>::new(), Vec::<String>::new()),
             "(rpc answers differing from the direct call, commands never called)"
         );
+    }
+
+    /// A photo larger than one part crosses the link in parts, lands in the
+    /// project's attachments folder on the computer as exactly the bytes the
+    /// phone held, and attaches to a card by reference. A folder outside the
+    /// ones open on the computer is refused, and so is a part out of order.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_phone_sends_a_new_file_in_parts_into_the_projects_folder() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+        let repo = root.path().join("project");
+        std::fs::create_dir_all(repo.join(".git")).expect("repo");
+        std::fs::create_dir_all(repo.join("src")).expect("src");
+        let repo = std::fs::canonicalize(repo).expect("real");
+        handle
+            .state::<WorkspaceRegistry>()
+            .authorize(&repo)
+            .expect("open the project");
+        // The board card "shots" the photo is then attached to.
+        seed_attachment(st().work(), root.path()).await;
+
+        let server = testing::serve(
+            &declaration("hylla_attachment_save,hylla_card_attach,hylla_kanban_board"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+
+        let photo: Vec<u8> = b"\xFF\xD8\xFF"
+            .iter()
+            .copied()
+            .chain((0..9000u32).map(|i| (i % 251) as u8))
+            .collect();
+        let total = photo.len();
+        let dir = repo.join("src").display().to_string();
+        let part = |offset: usize| {
+            json!({"upload": "photo-1", "dir": dir, "name": "IMG_0001.jpg",
+                   "offset": offset, "total": total})
+        };
+        let mut saved = Value::Null;
+        for (i, chunk) in photo.chunks(4096).enumerate() {
+            let got = p
+                .save_part(&part(i * 4096), chunk)
+                .await
+                .expect("each part is taken");
+            if got["state"] == "saved" {
+                saved = got["saved"].clone();
+            } else {
+                assert_eq!(got["state"], "receiving", "{got}");
+                assert!(
+                    !repo.join(".hylla/attachments/IMG_0001.jpg").exists(),
+                    "nothing is saved half way"
+                );
+            }
+        }
+        let path = repo.join(".hylla/attachments/IMG_0001.jpg");
+        assert_eq!(saved["path"], json!(path.display().to_string()));
+        assert_eq!(saved["media_type"], "image/jpeg");
+        assert_eq!(std::fs::read(&path).expect("the saved photo"), photo);
+
+        let shots = st()
+            .work()
+            .id_for(hylla_fe_api::WorkNodeKind::Card, "shots")
+            .expect("the card's id");
+        let attached = p
+            .call(
+                "hylla_card_attach",
+                json!({"request": {"card_id": shots.as_str(), "paths": [saved["path"]]}}),
+            )
+            .await
+            .expect("attached");
+        assert_eq!(attached[0]["file_name"], "IMG_0001.jpg");
+        assert_eq!(attached[0]["sha256"], saved["sha256"]);
+        assert_eq!(attached[0]["author"], "developer");
+
+        // A folder the computer has not opened is refused before a byte is kept.
+        let outside = std::fs::canonicalize(elsewhere.path()).expect("real");
+        std::fs::create_dir_all(outside.join(".git")).expect("another repo");
+        let refused = p
+            .save_part(
+                &json!({"upload": "photo-2", "dir": outside.display().to_string(),
+                        "name": "x.jpg", "offset": 0, "total": 1}),
+                b"x",
+            )
+            .await
+            .expect_err("outside the open folders");
+        assert!(
+            refused.contains("outside the folders open in Hylla"),
+            "{refused}"
+        );
+        assert!(!outside.join(".hylla").exists());
+
+        // A part that skips ahead is refused, and nothing is saved.
+        p.save_part(&part(0), &photo[..4096]).await.expect("first");
+        let skipped = p
+            .save_part(&part(8192), &photo[8192..])
+            .await
+            .expect_err("a part was skipped");
+        assert!(skipped.contains("did not arrive whole"), "{skipped}");
+        assert!(!repo.join(".hylla/attachments/IMG_0001 (2).jpg").exists());
+        assert_eq!(st().uploads().held(), 0);
     }
 
     /// A PNG in `dir/desktop` attached to a new board card in `work`.
@@ -1393,6 +1710,7 @@ mod tests {
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
         app.manage(state);
+        app.manage(WorkspaceRegistry::default());
         let handle = app.handle().clone();
         let work = hylla::test_runner_work(root.path()).await;
         let (card, question) = hylla::seed_board_question(&work, "phone").await;
@@ -1432,12 +1750,241 @@ mod tests {
             .call("hylla_card_answer", json!({"request": request("again")}))
             .await;
         let d = seen(
-            hylla::hylla_card_answer(handle.state::<HyllaState>(), from(&request("again"))).await,
+            hylla::hylla_card_answer(
+                handle.state::<HyllaState>(),
+                handle.state::<WorkspaceRegistry>(),
+                from(&request("again")),
+            )
+            .await,
         );
         assert!(
             matches!(&r, Err(m) if m.contains("already answered")),
             "{r:?}"
         );
         assert_eq!(r, d, "the phone and the desktop refuse alike");
+    }
+
+    /// Bytes no file in these tests holds by chance.
+    const SECRET: &[u8] = b"outside-every-open-folder-5d0c2a";
+
+    /// A file in its own temporary folder, which no test opens.
+    fn secret_file() -> (tempfile::TempDir, String) {
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        let secret = elsewhere.path().join("secret.txt");
+        std::fs::write(&secret, SECRET).expect("secret");
+        let secret = std::fs::canonicalize(secret).expect("real");
+        (elsewhere, secret.display().to_string())
+    }
+
+    /// Every attachment id under `value` whose file is named `file_name`.
+    fn attachment_ids(value: &Value, file_name: &str) -> Vec<String> {
+        match value {
+            Value::Object(map) => {
+                let mut ids: Vec<String> = map
+                    .values()
+                    .flat_map(|v| attachment_ids(v, file_name))
+                    .collect();
+                if map.get("file_name").and_then(Value::as_str) == Some(file_name) {
+                    ids.extend(
+                        map.get("attachment_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                    );
+                }
+                ids
+            }
+            Value::Array(items) => items
+                .iter()
+                .flat_map(|v| attachment_ids(v, file_name))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// What the phone gets back when it trusts and then reads each of `ids`:
+    /// the bytes of the first that reads, or why none did.
+    async fn read_back(p: &mut Phone, ids: &[String]) -> Result<Value, String> {
+        let mut last = Err("nothing was attached to read".to_owned());
+        for id in ids {
+            let _trusted = p
+                .call(
+                    "hylla_attachment_trust_set",
+                    json!({"attachmentId": id, "decision": "trusted"}),
+                )
+                .await;
+            last = p
+                .call(
+                    "hylla_attachment_read",
+                    json!({"attachmentId": id, "offset": 0}),
+                )
+                .await;
+            if last.is_ok() {
+                return last;
+            }
+        }
+        last
+    }
+
+    /// The phone may name a path when it attaches a file to a card, so that
+    /// path must sit inside a folder open on the computer, as a new file's
+    /// folder must. A file elsewhere is refused, and so is a link inside an
+    /// open folder that leads out of it; nothing is attached, and the phone
+    /// cannot read the file back. A file inside the open folder still attaches.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_phone_cannot_attach_a_file_outside_the_open_folders() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (_elsewhere, secret) = secret_file();
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+        seed_attachment(st().work(), root.path()).await;
+        let shots = st()
+            .work()
+            .id_for(hylla_fe_api::WorkNodeKind::Card, "shots")
+            .expect("the card's id")
+            .as_str()
+            .to_owned();
+
+        let server = testing::serve(
+            &declaration("hylla_card_attach,hylla_attachment_read,hylla_attachment_trust_set"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let attach = |path: &str| json!({"request": {"card_id": shots, "paths": [path]}});
+        let on_card = || async {
+            let card = settings_cmds::hylla_kanban_card(st(), shots.clone())
+                .await
+                .expect("the card reads");
+            serde_json::to_value(card).expect("the card serializes")
+        };
+
+        // No folder is open on the computer.
+        let attached = p.call("hylla_card_attach", attach(&secret)).await;
+        let ids = attached
+            .as_ref()
+            .map(|v| attachment_ids(v, "secret.txt"))
+            .unwrap_or_default();
+        let read = read_back(&mut p, &ids).await;
+        assert!(
+            read.is_err(),
+            "the phone read a file outside the open folders: {read:?}"
+        );
+        assert!(
+            matches!(&attached, Err(m) if m.contains("outside the folders open in Hylla")),
+            "{attached:?}"
+        );
+        assert_eq!(
+            attachment_ids(&on_card().await, "secret.txt"),
+            Vec::<String>::new()
+        );
+
+        // A folder is open, and a link in it leads to the file outside.
+        let project = root.path().join("project");
+        std::fs::create_dir_all(&project).expect("project");
+        let project = std::fs::canonicalize(project).expect("real");
+        handle
+            .state::<WorkspaceRegistry>()
+            .authorize(&project)
+            .expect("open the project");
+        let link = project.join("secret.txt");
+        std::os::unix::fs::symlink(&secret, &link).expect("link");
+        let through_link = p
+            .call("hylla_card_attach", attach(&link.display().to_string()))
+            .await;
+        assert!(
+            matches!(&through_link, Err(m) if m.contains("outside the folders open in Hylla")),
+            "{through_link:?}"
+        );
+        assert_eq!(
+            attachment_ids(&on_card().await, "secret.txt"),
+            Vec::<String>::new()
+        );
+
+        // The positive control: a file inside the open folder attaches.
+        let inside = project.join("inside.txt");
+        std::fs::write(&inside, b"inside").expect("inside");
+        let attached = p
+            .call("hylla_card_attach", attach(&inside.display().to_string()))
+            .await
+            .expect("a file in an open folder attaches");
+        assert_eq!(attached[0]["file_name"], "inside.txt");
+    }
+
+    /// An answer's files are paths the phone names too, so they meet the same
+    /// rule: a file outside the open folders refuses the whole answer before
+    /// it is written, and the phone cannot read the file back. An answer
+    /// with no files needs no folder open.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_phone_cannot_send_an_answer_with_a_file_outside_the_open_folders() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (_elsewhere, secret) = secret_file();
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+        let work = hylla::test_runner_work(root.path()).await;
+        let (card, question) = hylla::seed_board_question(&work, "files").await;
+
+        let server = testing::serve(
+            &declaration("hylla_card_answer,hylla_attachment_read,hylla_attachment_trust_set"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let on_card = || async {
+            let read = settings_cmds::hylla_kanban_card(st(), card.clone())
+                .await
+                .expect("the card reads");
+            serde_json::to_value(read).expect("the card serializes")
+        };
+
+        let answered = p
+            .call(
+                "hylla_card_answer",
+                json!({"request": {"card_id": card, "question_id": question,
+                                   "text": "with a file", "attachments": [secret]}}),
+            )
+            .await;
+        let read = read_back(&mut p, &attachment_ids(&on_card().await, "secret.txt")).await;
+        assert!(
+            read.is_err(),
+            "the phone read a file outside the open folders: {read:?}"
+        );
+        assert!(
+            matches!(&answered, Err(m) if m.contains("outside the folders open in Hylla")),
+            "{answered:?}"
+        );
+        let answers = on_card().await;
+        assert!(
+            !answers.to_string().contains("with a file"),
+            "a refused answer is not written: {answers}"
+        );
+
+        let plain = p
+            .call(
+                "hylla_card_answer",
+                json!({"request": {"card_id": card, "question_id": question, "text": "no files"}}),
+            )
+            .await;
+        assert!(
+            plain.is_ok(),
+            "an answer with no files needs no folder: {plain:?}"
+        );
     }
 }

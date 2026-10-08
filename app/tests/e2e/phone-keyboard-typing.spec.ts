@@ -124,13 +124,13 @@ async function lastLine(page: Page) {
       textPx -
       Number.parseFloat(style.paddingBottom) -
       box.scrollTop;
-    const scroller = box
-      .closest('[data-testid="kanban-card-body"]')
-      ?.getBoundingClientRect();
-    if (scroller === undefined) throw new Error("no scroller");
+    // The pinned box's own area, which scrolls when the box and what is
+    // under it outgrow it.
+    const scroller = box.closest("[data-card-dock]")?.getBoundingClientRect();
+    if (scroller === undefined) throw new Error("no pinned box area");
     const vv = window.visualViewport;
     if (vv === null) throw new Error("no visual viewport");
-    // What shows of the screen: inside the panel's scroller, above the keyboard.
+    // What shows of the screen: inside the box's area, above the keyboard.
     const shownTop = Math.max(scroller.top, vv.offsetTop);
     const shownBottom = Math.min(scroller.bottom, vv.offsetTop + vv.height);
     // What shows of the box's own text, which scrolls inside it.
@@ -199,10 +199,10 @@ async function expectSendShown(page: Page, what: string): Promise<void> {
           const send = box
             .closest("form")
             ?.querySelector<HTMLButtonElement>('button[type="submit"]');
-          if (!send) return "no Send in the answer's form";
+          if (!send) return "no Send in the reply's form";
           const at = send.getBoundingClientRect();
           const scroller = box
-            .closest('[data-testid="kanban-card-body"]')
+            .closest("[data-card-dock]")
             ?.getBoundingClientRect();
           const vv = window.visualViewport;
           if (!scroller || !vv) return "no scroller or visual viewport";
@@ -259,11 +259,11 @@ async function openOnPhone(page: Page, card: FreeCard) {
   await expect(page.locator("html")).toHaveAttribute("data-keyboard", "closed");
   const detail = page.getByTestId("kanban-card-detail");
   const question = detail.getByRole("listitem", { name: HEADLINE });
-  const box = question.getByRole("textbox", {
-    name: `Your answer to: ${HEADLINE}`,
+  const box = detail.getByRole("textbox", {
+    name: `Your reply to: ${HEADLINE}`,
   });
   await expect(box).toBeFocused();
-  await question.getByText("Show full question").click();
+  await question.getByRole("button", { name: /^Show full question/ }).click();
   await box.focus();
   return { detail, box };
 }
@@ -430,7 +430,7 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     );
     const detail = page.getByTestId("kanban-card-detail");
     const box = detail.getByRole("textbox", {
-      name: "Your answer to: Fjord or Lagom?",
+      name: "Your reply to: Fjord or Lagom?",
     });
     // The box takes focus on opening, which is what raises the keyboard.
     await expect(box).toBeFocused();
@@ -473,7 +473,7 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     await expectLineShown(page, "after one line");
     await expectSendShown(page, "Send after one line");
     await expect(
-      detail.getByRole("button", { name: "Send answer" }),
+      detail.getByRole("button", { name: "Send reply" }),
     ).toBeEnabled();
     await typeLines(page, true);
     await page.screenshot({
@@ -713,7 +713,7 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
       STRIP / 2,
     );
     await showKeyboard(page, viewport.width - STRIP);
-    const send = detail.getByRole("button", { name: "Send answer" });
+    const send = detail.getByRole("button", { name: "Send reply" });
 
     /** Box and Send both wholly inside the strip, nothing drawn over Send. */
     const inStrip = async (): Promise<string> =>
@@ -750,7 +750,7 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
       (await title.textContent()) ?? "",
     );
     await expect(detail).toHaveAttribute("data-card-head", "hidden");
-    await expect(detail.locator('form > [data-slot="label"]')).toBeHidden();
+    await expect(detail.locator("form [data-composer-head]")).toBeHidden();
     await expectLineShown(page, "on opening the keyboard");
 
     await typeLines(page);
@@ -797,7 +797,7 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     await showKeyboard(page, viewport.width - 320);
     await expect(page.locator("html")).toHaveAttribute("data-keyboard", "open");
     await expect(detail).toHaveAttribute("data-card-head", "hidden");
-    await expect(detail.locator('form > [data-slot="label"]')).toBeVisible();
+    await expect(detail.locator("form [data-composer-head]")).toBeVisible();
     await expectLineShown(page, "on opening the keyboard");
     expect(errors, errors.join("\n")).toHaveLength(0);
   });

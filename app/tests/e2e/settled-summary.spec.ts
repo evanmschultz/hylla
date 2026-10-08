@@ -178,7 +178,10 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-card-in-place.spec.ts": "not-readiness",
   "board-card-markdown.spec.ts": "not-readiness",
   "board-long-question.spec.ts": "not-readiness",
+  "board-new-attachment.spec.ts": "not-readiness",
   "board-open-card-stays.spec.ts": "not-readiness",
+  // Its `Ready` is a comment's own words, never the graph renderer.
+  "board-phone-compose.spec.ts": "not-readiness",
   "board-poll.spec.ts": "not-readiness",
   "board-send-once.spec.ts": "not-readiness",
   "board-sort-filter.spec.ts": "not-readiness",
@@ -188,6 +191,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "console-errors.spec.ts": "not-readiness",
   "corpus-scope.ts": "not-readiness",
   "cors.spec.ts": "not-readiness",
+  "entry-head.ts": "not-readiness",
   "fake-keyboard.ts": "not-readiness",
   "fixtures/ask-first-desktop-1280x800.pdf": "not-readiness",
   "fixtures/ask-first-mobile-375x667.pdf": "not-readiness",

@@ -35,7 +35,6 @@ export const tide: Theme = {
         sidebarAccentForeground: "#cdd9da",
         sidebarBorder: "rgba(205,217,218,0.09)",
         sidebarRing: "#6cb6b0",
-        radius: "0.5rem",
       },
       terminal: {
         cursor: "#6cb6b0",
@@ -90,7 +89,6 @@ export const tide: Theme = {
         sidebarAccentForeground: "#2b3a39",
         sidebarBorder: "rgba(43,58,57,0.12)",
         sidebarRing: "#2f7d76",
-        radius: "0.5rem",
       },
       terminal: {
         cursor: "#2f7d76",

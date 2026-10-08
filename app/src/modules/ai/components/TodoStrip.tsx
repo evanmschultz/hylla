@@ -60,11 +60,11 @@ function TodoRow({ todo }: { todo: Todo }) {
   const row = (
     <li
       className={cn(
-        "flex items-start gap-2 rounded px-1.5 py-1 text-[0.6875rem] leading-snug",
+        "flex items-start gap-2 rounded-sm px-1.5 py-1 text-[0.6875rem] leading-snug",
         isInProgress && "border-l-2 border-foreground/50 bg-muted/40",
       )}
     >
-      <span className="mt-[2px] inline-flex size-3.5 shrink-0 items-center justify-center">
+      <span className="mt-0.5 inline-flex size-3.5 shrink-0 items-center justify-center">
         {isInProgress ? (
           <Spinner className="size-3" />
         ) : (

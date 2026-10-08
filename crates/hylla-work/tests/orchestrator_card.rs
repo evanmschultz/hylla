@@ -505,3 +505,60 @@ async fn card_operations_refuse_other_kinds() {
         Err(WorkError::WrongKind { .. })
     ));
 }
+
+/// An escalation is a comment marked as one, and the mark survives a reopen of
+/// `work.db`; only a comment can be one, and anything else is refused with
+/// nothing written. A plain comment carries no mark, and only the desktop's
+/// author is the developer.
+#[tokio::test]
+async fn only_a_comment_is_an_escalation_and_the_mark_is_stored() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let card = work
+        .create_card(card("esc", "todo"), &columns())
+        .await
+        .expect("card");
+    let note = |kind, key: &str| NewWorkNode {
+        kind,
+        key: key.to_owned(),
+        author: orch(),
+        body: "please look".to_owned(),
+    };
+    let up = work
+        .escalate(note(WorkNodeKind::Comment, "up"), card.id.clone())
+        .await
+        .expect("escalation");
+    let plain = work
+        .create(
+            note(WorkNodeKind::Comment, "plain"),
+            &[(WorkEdgeKind::On, card.id.clone())],
+        )
+        .await
+        .expect("comment");
+    let refused = work
+        .escalate(note(WorkNodeKind::Outcome, "out"), card.id.clone())
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(WorkError::WrongKind {
+                expected: WorkNodeKind::Comment,
+                found: WorkNodeKind::Outcome,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    let outcome = work.id_for(WorkNodeKind::Outcome, "out").expect("id");
+    assert!(
+        work.node(&outcome).await.is_err(),
+        "a refused escalation writes nothing"
+    );
+
+    drop(work);
+    let work = open(&dir).await;
+    assert!(work.node(&up.id).await.expect("read").escalated);
+    assert!(!work.node(&plain.id).await.expect("read").escalated);
+    assert!(Author::new(hylla_work::DEVELOPER).unwrap().is_developer());
+    assert!(!orch().is_developer());
+}

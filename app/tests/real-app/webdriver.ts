@@ -4,6 +4,8 @@
  * Plain HTTP, so this tier needs nothing the app's own tests do not.
  */
 
+import { existsSync, readFileSync, rmSync } from "node:fs";
+
 /** The W3C name of an element reference in a reply. */
 const ELEMENT = "element-6066-11e4-a52e-4f735466cecf";
 
@@ -63,6 +65,57 @@ export class WebDriver {
          .catch((err) => done({ err: err === undefined ? null : err }));`,
       cmd,
       args,
+    );
+  }
+
+  /**
+   * `invoke` for a command that takes raw bytes, as the app sends a file:
+   * `bytes` as the body and `headers` beside it.
+   */
+  async invokeRaw(
+    cmd: string,
+    bytes: Uint8Array,
+    headers: Record<string, string>,
+  ): Promise<{ ok: unknown } | { err: unknown }> {
+    return this.runAsync(
+      `const done = arguments[arguments.length - 1];
+       window.__TAURI_INTERNALS__.invoke(arguments[0], new Uint8Array(arguments[1]), { headers: arguments[2] })
+         .then((ok) => done({ ok: ok === undefined ? null : ok }))
+         .catch((err) => done({ err: err === undefined ? null : err }));`,
+      cmd,
+      Array.from(bytes),
+      headers,
+    );
+  }
+
+  /**
+   * Sends `input` through AppKit (`src-tauri/src/wdio_native.rs`): WebDriver's
+   * own pointer actions are page events, and a page event never shows what
+   * the OS's own mouse does. Returns what AppKit reported, read from
+   * `report`, a file this test may write.
+   */
+  async nativeInput(
+    report: string,
+    input: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    rmSync(report, { force: true });
+    const asked = await this.invoke("plugin:event|emit", {
+      event: "wdio-native-input",
+      payload: { input, report },
+    });
+    if (!("ok" in asked)) {
+      throw new Error(`native input ${JSON.stringify(input)}: ${asked.err}`);
+    }
+    return this.until(
+      `AppKit's report for ${JSON.stringify(input)}`,
+      async () => {
+        if (!existsSync(report)) return null;
+        const answer = JSON.parse(readFileSync(report, "utf8"));
+        rmSync(report, { force: true });
+        if (answer.error) throw new Error(`native input: ${answer.error}`);
+        return answer;
+      },
+      20_000,
     );
   }
 

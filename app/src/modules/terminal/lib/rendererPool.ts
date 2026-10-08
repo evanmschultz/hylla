@@ -21,6 +21,7 @@ import {
   readTerminalClipboard,
   writeTerminalClipboard,
 } from "./terminalClipboard";
+import { loadTerminalFace, terminalStack } from "./terminalFace";
 
 export const POOL_MAX_SIZE = 5;
 const FIT_DEBOUNCE_MS = 8;
@@ -39,6 +40,9 @@ export type SlotAdapter = {
 
 export type LeafBridge = {
   writeToPty(data: string): void;
+  // Why typing sent now would reach no shell, in words for the person; null
+  // when it would. A paste must not report success for bytes dropped here.
+  inputRefusal(): string | null;
   resizePty(cols: number, rows: number): void;
   // Force a SIGWINCH on the underlying PTY at the given dims. Implemented
   // as a +1 row / restore bump because the Linux kernel suppresses winsize
@@ -117,13 +121,39 @@ export function configureRendererPool(a: SlotAdapter): void {
 }
 
 let terminalFontBound = false;
+let lastTerminalFont: string | null = null;
 
 /** The terminal's font on this build, after the override rule, as xterm takes it. */
 function terminalFontNow(
   prefs: ReturnType<typeof usePreferencesStore.getState>,
 ): TerminalFont {
   const font = terminalFont(prefs, isPhoneBuild());
-  return { ...font, family: resolveFontFamily(font.family) };
+  const stack = resolveFontFamily(font.family);
+  return { ...font, family: terminalStack(stack, font.weight) };
+}
+
+/**
+ * Brings every slot to the font now. Only a change to the font itself: a
+ * mirrored grid's font is the fit's, and an unrelated setting must not put it
+ * back to the reader's.
+ */
+function syncTerminalFont(): void {
+  const font = terminalFontNow(usePreferencesStore.getState());
+  const key = JSON.stringify(font);
+  if (key === lastTerminalFont) return;
+  lastTerminalFont = key;
+  applyTerminalFont(font);
+}
+
+/**
+ * Registers the installed face the terminal font names, then brings every
+ * slot onto it. The phone mirrors a desktop and has no installed faces.
+ */
+export async function ensureTerminalFace(): Promise<void> {
+  if (isPhoneBuild()) return;
+  const font = terminalFont(usePreferencesStore.getState(), false);
+  await loadTerminalFace(resolveFontFamily(font.family), font.weight);
+  syncTerminalFont();
 }
 
 /**
@@ -134,16 +164,14 @@ function terminalFontNow(
 function bindTerminalFont(): void {
   if (terminalFontBound) return;
   terminalFontBound = true;
-  // Only a change to the font itself: a mirrored grid's font is the fit's,
-  // and an unrelated setting must not put it back to the reader's.
-  let last = JSON.stringify(terminalFontNow(usePreferencesStore.getState()));
-  usePreferencesStore.subscribe((now) => {
-    const font = terminalFontNow(now);
-    const key = JSON.stringify(font);
-    if (key === last) return;
-    last = key;
-    applyTerminalFont(font);
+  lastTerminalFont = JSON.stringify(
+    terminalFontNow(usePreferencesStore.getState()),
+  );
+  usePreferencesStore.subscribe(() => {
+    syncTerminalFont();
+    void ensureTerminalFace();
   });
+  void ensureTerminalFace();
 }
 
 export function forEachSlot(fn: (slot: Slot) => void): void {
@@ -180,13 +208,25 @@ export function poolSlotStats(): PoolSlotStat[] {
   }));
 }
 
+export type PasteOutcome =
+  | { reached: true }
+  | { reached: false; reason: string };
+
 // Bracketed paste via xterm, so an app that enabled it (Claude Code) treats a
 // dropped path as a real paste while a plain shell gets the literal text.
-export function pasteIntoLeaf(leafId: number, text: string): boolean {
+// xterm discards a paste while stdin is disabled and the bridge drops typing
+// it cannot deliver, both silently, so either is reported rather than pasted.
+export function pasteIntoLeaf(leafId: number, text: string): PasteOutcome {
   const slot = slots.find((s) => s.currentLeafId === leafId);
-  if (!slot) return false;
+  if (!slot) return { reached: false, reason: "it is not open" };
+  const bridge = adapter?.resolveLeaf(leafId);
+  const reason = bridge
+    ? (bridge.inputRefusal() ??
+      (slot.term.options.disableStdin ? "it is not accepting typing" : null))
+    : "it has no shell";
+  if (reason !== null) return { reached: false, reason };
   slot.term.paste(text);
-  return true;
+  return { reached: true };
 }
 
 function getRecycler(): HTMLDivElement {

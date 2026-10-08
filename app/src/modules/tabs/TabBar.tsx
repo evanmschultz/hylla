@@ -723,7 +723,7 @@ export function TabBar({
                       e.stopPropagation();
                       onClose(t.id);
                     }}
-                    className="shrink-0 rounded p-0.5 opacity-0 transition-opacity hover:bg-accent hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-60"
+                    className="shrink-0 rounded-sm p-0.5 opacity-0 transition-opacity hover:bg-accent hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-60"
                   >
                     <HugeiconsIcon
                       icon={Cancel01Icon}
@@ -744,7 +744,7 @@ export function TabBar({
                     onCloseAutoFocus={(e) => e.preventDefault()}
                   >
                     <ContextMenuItem
-                      className="gap-2 rounded-xl px-2.5 py-1.5 text-[0.8125rem]"
+                      className="gap-2 rounded-sm px-2.5 py-1.5 text-[0.8125rem]"
                       onSelect={() => setEditingId(t.id)}
                     >
                       <HugeiconsIcon
@@ -756,7 +756,7 @@ export function TabBar({
                     </ContextMenuItem>
                     {onSetLaunch && launchable(t) && (
                       <ContextMenuItem
-                        className="gap-2 rounded-xl px-2.5 py-1.5 text-[0.8125rem]"
+                        className="gap-2 rounded-sm px-2.5 py-1.5 text-[0.8125rem]"
                         onSelect={() => setLaunchTabId(t.id)}
                       >
                         <HugeiconsIcon
@@ -771,7 +771,7 @@ export function TabBar({
                       <>
                         <ContextMenuSeparator />
                         <ContextMenuItem
-                          className="gap-2 rounded-xl px-2.5 py-1.5 text-[0.8125rem]"
+                          className="gap-2 rounded-sm px-2.5 py-1.5 text-[0.8125rem]"
                           onSelect={() => onClose(t.id)}
                         >
                           <HugeiconsIcon
@@ -1011,7 +1011,7 @@ function DropIndicator() {
     <span
       aria-hidden
       data-drop-indicator
-      className="my-0.5 w-0.5 shrink-0 self-stretch rounded-full bg-primary"
+      className="my-0.5 w-0.5 shrink-0 self-stretch bg-primary"
     />
   );
 }
