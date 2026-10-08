@@ -61,7 +61,6 @@
   },
   "enableAllProjectMcpServers": true,
   "enabledMcpjsonServers": [
-    "hylla_researcher",
     "graphify",
     "playwright"
   ],

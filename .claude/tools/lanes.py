@@ -955,7 +955,8 @@ def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH
     """Launch the lane app in the BACKGROUND, start the lane's watcher that keeps every test
     window parked (`focus.spawn_parker`), park the app's first window (`focus.park`), and prove it
     did not take the front. The watcher starts before the park, so a window that appears after a
-    park gave up is still parked.
+    park gave up is still parked. With no window hook declared there is no watcher, and `park`
+    says once that nothing is parked.
 
     Returns (pid, verdict, parked). The app gets HYLLA_DATA_DIR, `env`, and the job's own HOME,
     ZDOTDIR, HISTFILE and XDG dirs, and opens on a folder inside that HOME (`focus.lane_env`); never
@@ -975,8 +976,9 @@ def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH
         lanetest.record(job, pid, "app", root)
         w.pids.add(pid)
         parker = keep(job, root)
-        parked = park(pid, conf["identifier"]) + (f"; later windows kept parked by watcher pid "
-                                                  f"{parker}")
+        parked = park(pid, conf["identifier"])
+        if parker is not None:
+            parked += f"; later windows kept parked by watcher pid {parker}"
         sleep(watch_s)
     finally:
         verdict = w.stop()

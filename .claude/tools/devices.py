@@ -16,9 +16,10 @@ having run at shutdown.
     container  act-*                   created by act; act removes its own ONLY on success
     volume     act-*                   created by act; act never removes these
 
-WHY EVERY OTHER NAME IS UNTOUCHABLE, measured on this host and not hypothetical:
-- `iPhone 17 Pro` and `iPhone 17e` were BOOTED and are the developer's. A rule keyed on "booted but
-  idle" would have deleted them.
+WHY EVERY OTHER NAME IS UNTOUCHABLE, measured and not hypothetical:
+- A developer's own simulators are found BOOTED and idle beside agent ones. A rule keyed on "booted
+  but idle" would delete them; a list of his device names would be this machine's, and would miss
+  the next one he makes. A name this tool did not mint is his, with nothing declared.
 - `hylla-lin-target` is a DANGLING docker volume holding 4.07 GiB of Linux cargo output — a cache,
   deliberately kept between runs. `docker volume prune` takes it, because prune's ONLY filter is
   `label` (/docker/cli, "volume prune > Filtering") and act labels nothing. So this NEVER prunes;

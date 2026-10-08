@@ -1034,6 +1034,51 @@ def app_launch_parks_its_window():
             app.wait()
 
 
+def app_launch_without_a_hook_starts_no_watcher():
+    """With no window hook declared a watcher has nothing to call, so it exits at once; one that
+    exits before `record()` reads it failed the launch it served, on any machine without this
+    one's setup. The launch starts no watcher, says once that nothing is parked, and succeeds.
+    The race is made certain: the stand-in spawn records a watcher that has already exited."""
+    import lanetest
+    lanetest.LIBRARY = os.path.join(BOX, "Library")
+    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
+    _, root = fake_xcode_root("nohook")
+    conf = {"identifier": "app.hylla.test.nohook"}
+    app = subprocess.Popen(["/bin/sleep", "300"])
+    spawned = []
+
+    def racing_spawn(job, argv, role, r=None, **kw):
+        spawned.append(list(argv))
+        gone = subprocess.Popen(["/usr/bin/true"])
+        gone.wait()
+        lanetest.record(job, gone.pid, role, r)
+        return gone.pid
+    saved_spawn, saved_hook = lanetest.spawn, os.environ.pop(lanes.focus.PARK_HOOK_VAR, None)
+    lanetest.spawn = racing_spawn
+    try:
+        got, err = attempt(lambda: lanes.launch_app(
+            "nohook", "/x/App.app", conf, "/x/data", root=root, watch_s=0,
+            launch=lambda bundle, env, logf, args=(): app.pid,
+            sleep=lambda s: None, watch=lambda ids: FakeWatch([])))
+        if err or spawned:
+            fail(f"a launch with no window hook declared started a watcher, or failed: "
+                 f"{err!r} spawned={spawned}")
+        parked = got[2] if got else ""
+        if parked.count(lanes.focus.PARK_HOOK_VAR) != 1 or "watcher" in parked:
+            fail(f"a launch with no hook did not say once that nothing is parked: {parked!r}")
+        roles = [r.get("role") for r in lanetest.records(lanetest.testdir("nohook", root))]
+        if roles != ["app"]:
+            fail(f"a launch with no hook recorded more than its app: {roles}")
+        lanetest.release("nohook", root, sim_runner=sims, lsof=unheld)
+    finally:
+        lanetest.spawn = saved_spawn
+        if saved_hook is not None:
+            os.environ[lanes.focus.PARK_HOOK_VAR] = saved_hook
+        app.kill()
+        app.wait()
+
+
 HOME_VARS = ("ZDOTDIR", "HISTFILE", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME",
              "XDG_STATE_HOME")
 
@@ -1233,6 +1278,7 @@ def main():
         return 0
     for case in (app_env_from_reaches_the_app_outside_argv,
                  app_launch_gets_a_lane_home, app_launch_parks_its_window,
+                 app_launch_without_a_hook_starts_no_watcher,
                  sim_viewer_is_opt_in_reused_and_closed,
                  warm_lane_runs_its_own_code, stale_seed_refused, refresh_builds_from_empty,
                  failed_refresh_keeps_seed, seed_holds_only_dependencies,

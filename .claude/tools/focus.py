@@ -726,14 +726,21 @@ def parker_argv(job, root):
             "--root", root]
 
 
-def spawn_parker(job, root=None, spawn=None, stop=None):
+def spawn_parker(job, root=None, spawn=None, stop=None, environ=None):
     """Starts the lane's one watcher (`keep-parked --job`), detached and recorded under `job`, so
     `release` stops it. A watcher the lane already runs is stopped first: two would race each
-    other, and one that is about to exit could be mistaken for a live one. Returns its pid."""
+    other, and one that is about to exit could be mistaken for a live one. Returns its pid.
+
+    No hook declared: starts nothing and returns None. Such a watcher would exit at once, and one
+    that exits before it is recorded fails the launch it was started for; `park` says the one
+    line that nothing is parked."""
+    hook = park_hook(environ)
     root = reap._root(root)
     report = (stop or lanetest.stop_role)(job, "parker", root)
     if report["failed"]:
         raise FocusError(f"the lane's previous watcher could not be stopped: {report['failed']}")
+    if hook is None:
+        return None
     return (spawn or lanetest.spawn)(job, parker_argv(job, root), "parker", root)
 
 
@@ -843,7 +850,9 @@ def main(argv):
         lanetest.record(args.job, pid, "app")
         w.pids.add(pid)
         # Before the park, so a window that appears after a park gave up is still moved.
-        print(f"keep-parked pid {spawn_parker(args.job)}", flush=True)
+        parker = spawn_parker(args.job)
+        if parker is not None:
+            print(f"keep-parked pid {parker}", flush=True)
         print(park(pid, args.bundle_id), flush=True)
         time.sleep(args.seconds)
     finally:

@@ -1,13 +1,5 @@
 {
   "mcpServers": {
-    "hylla_researcher": {
-      "type": "stdio",
-      "command": "sh",
-      "args": [
-        "-c",
-        "HYLLA_DATA_DIR=\"$CLAUDE_PROJECT_DIR/.hylla/codex-researcher\" exec lagom serve --config \"$CLAUDE_PROJECT_DIR/packaging/lagom/researcher.toml\" -- hylla --config \"$CLAUDE_PROJECT_DIR/.codex/hylla-researcher.toml\" serve"
-      ]
-    },
     "playwright": {
       "type": "stdio",
       "command": "sh",
