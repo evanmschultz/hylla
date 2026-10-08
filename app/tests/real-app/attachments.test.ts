@@ -5,6 +5,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -17,7 +18,8 @@ import { WebDriver } from "./webdriver";
 /**
  * THE ATTACHMENT COMMANDS ON THE REAL DESKTOP APP, against what the app's
  * tests answer for them (`attachmentBoundary.test-support.ts`): where a new
- * file goes, choosing a folder for it, and saving it. Each call is made on
+ * file goes, choosing a folder for it, saving it, and copying in one dropped
+ * from this computer. Each call is made on
  * the real desktop and on the fake, and the answers must be the same.
  *
  * Opt-in, as every test that opens a window is: it needs a desktop built with
@@ -179,6 +181,36 @@ describe.skipIf(!declared)("the real desktop app's attachment commands", () => {
     const fake = new FakeAttachments(project, true);
     expect(await wd.invoke("hylla_attachment_place", { dir: inner })).toEqual(
       fakeSays(() => fake.place()),
+    );
+  });
+
+  it("a file dropped from this computer is copied in as a save of it would be", async () => {
+    const dropped = path.join(folder("finder"), "drop me.png");
+    writeFileSync(dropped, PNG);
+    const source = realpathSync(dropped);
+
+    const loose = folder("loose");
+    const nowhere = new FakeAttachments(loose, false);
+    nowhere.offer(source, PNG);
+    expect(
+      await wd.invoke("hylla_attachment_copy_in", { dir: loose, source }),
+      "a copy-in with nowhere to go",
+    ).toEqual(fakeSays(() => nowhere.copyIn(source)));
+
+    const project = folder("repo", true);
+    const fake = new FakeAttachments(project, true);
+    fake.offer(source, PNG);
+    for (const what of ["the first copy", "a second copy, numbered"]) {
+      expect(
+        await wd.invoke("hylla_attachment_copy_in", { dir: project, source }),
+        what,
+      ).toEqual(fakeSays(() => fake.copyIn(source)));
+    }
+    expect(
+      Array.from(readFileSync(`${project}/.hylla/attachments/drop me (2).png`)),
+    ).toEqual(Array.from(PNG));
+    expect(existsSync(source), "the dropped file is left where it was").toBe(
+      true,
     );
   });
 });

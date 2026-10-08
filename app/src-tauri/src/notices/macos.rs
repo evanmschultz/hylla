@@ -181,8 +181,7 @@ fn open(app: tauri::AppHandle, opened: Result<Option<NoticeTarget>, LostReason>)
                     return Ok(());
                 };
                 main.unminimize()
-                    .and_then(|()| main.show())
-                    .and_then(|()| main.set_focus())
+                    .and_then(|()| crate::focus::bring_forward(&main))
                     .map_err(|e| e.to_string())
             },
             || {

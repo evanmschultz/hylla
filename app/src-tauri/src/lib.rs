@@ -3,6 +3,7 @@ pub mod attachments;
 pub mod cli_install;
 pub mod desktop_settings;
 pub mod file_drop;
+pub mod focus;
 pub mod hylla;
 pub mod instance;
 pub mod modules;
@@ -119,9 +120,12 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     };
 
     if let Some(window) = app.get_webview_window("settings") {
-        let _ = window.set_always_on_top(true);
-        let _ = window.show();
-        let _ = window.set_focus();
+        if let Err(e) = focus::float_over_main(&window) {
+            log::error!("settings: the open window's level could not be set: {e}");
+        }
+        if let Err(e) = focus::bring_forward(&window) {
+            log::error!("settings: the open window could not be brought forward: {e}");
+        }
         if let Some(t) = tab.as_deref().filter(|s| !s.is_empty()) {
             // emit() serializes via JSON — no string-escape footgun, unlike
             // eval() with format!(). Frontend listens via Tauri event API.
@@ -135,10 +139,7 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
         .inner_size(900.0, 700.0)
         .min_inner_size(820.0, 620.0)
         .resizable(true)
-        .visible(false)
-        // Keep settings above the main app window so it doesn't get hidden
-        // when the user clicks back into the editor or terminal (#33).
-        .always_on_top(true);
+        .visible(false);
 
     // Tie lifecycle to the main window so settings minimizes/closes with it.
     // macOS: skip parent() — child + always_on_top leaves the settings webview
@@ -161,6 +162,9 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     let builder = builder.decorations(false).transparent(true);
 
     let window = builder.build().map_err(|e| e.to_string())?;
+    // Kept above the main app window so it is not hidden when the user
+    // clicks back into the editor or terminal (#33). Set before it is shown.
+    focus::float_over_main(&window).map_err(|e| e.to_string())?;
 
     // Some Linux compositors (GNOME/Mutter with CSD-by-default) ignore the
     // builder-time decorations flag — re-assert it after realize.
@@ -1380,7 +1384,8 @@ fn app_context() -> tauri::Context<tauri::Wry> {
 fn show_windowless(text: String) -> ! {
     let mut context = app_context();
     context.config_mut().app.windows.clear();
-    let built = tauri::Builder::default()
+    let identifier = context.config().identifier.clone();
+    let built = focus::at_launch(tauri::Builder::default(), &identifier)
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -1550,7 +1555,9 @@ pub fn run() {
         log::error!("hylla: the data directory was claimed twice; the first claim is kept");
     }
 
-    let builder = tauri::Builder::default();
+    let context = app_context();
+    let identifier = context.config().identifier.clone();
+    let builder = focus::at_launch(tauri::Builder::default(), &identifier);
     // Serves W3C WebDriver over HTTP against the real WKWebView, which is the
     // only way a test reaches this app's real `invoke()` path on macOS. Behind
     // an off-by-default feature so it cannot reach a shipped binary.
@@ -1678,7 +1685,7 @@ pub fn run() {
         .manage(hylla_state)
         .manage(desktop)
         .invoke_handler(hylla_invoke_handler())
-        .build(app_context())
+        .build(context)
         // Plugin initialisation reads per-user state files; its failure is the
         // operator's to fix, so it gets the same refusal as ours.
         .unwrap_or_else(|e| {
@@ -1828,6 +1835,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         desktop_platform,
         desktop_name,
         open_settings_window,
+        focus::focus_this_window,
+        focus::call_attention_to_window,
         remote_pairing_show,
         remote_device_revoke,
         remote_link_rotate,
