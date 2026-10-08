@@ -1054,6 +1054,21 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Sqlit
     )
 }
 
+/// [`test_state`] with `declared` (TOML) laid over its cascade, as models a
+/// user declared before launch are: the app resolves models from the cascade
+/// it opened with.
+#[cfg(test)]
+pub(crate) async fn test_state_declaring(
+    root: &std::path::Path,
+    declared: &str,
+) -> (HyllaState, Arc<SqliteStorage>) {
+    let (mut state, storage) = test_state(root).await;
+    state
+        .cascade
+        .push(Layer::defaults(declared).expect("valid toml"));
+    (state, storage)
+}
+
 #[cfg(test)]
 mod tests {
     use hylla_config::PathProvenance;

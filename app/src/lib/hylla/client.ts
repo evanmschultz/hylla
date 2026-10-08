@@ -28,6 +28,7 @@ import type {
   AttachmentTrust,
   BoardSearchAnswer,
   BoardSearchRequest,
+  BoardSearchSettings,
   CardAnswerOutcome,
   CardChangeOutcome,
   CardDeleteOutcome,
@@ -621,6 +622,16 @@ export interface HyllaClient {
    * a mode it does not offer is refused naming the `board.search` setting.
    */
   boardSearch(request: BoardSearchRequest): Promise<BoardSearchAnswer>;
+  /** The declared `board.search` setting; `null` when none is declared. */
+  boardSearchSettingsGet(): Promise<BoardSearchSettings | null>;
+  /**
+   * Declares the `board.search` setting, resolving to the row read back.
+   * Turning embeddings on checks the named model first; a refusal names the
+   * field or the model, and nothing is written.
+   */
+  boardSearchSettingsSet(
+    settings: BoardSearchSettings,
+  ): Promise<BoardSearchSettings>;
   /**
    * One board attachment's bytes, by its id alone, size-checked against the
    * declared limit and verified against the hash recorded when it was
@@ -1282,6 +1293,33 @@ class HyllaTransportClient implements HyllaClient {
         ? await tauriInvoke("hylla_board_search", { request })
         : await httpRequest(t.baseUrl, "/board_search", { body: request }),
     );
+  }
+
+  async boardSearchSettingsGet(): Promise<BoardSearchSettings | null> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? await tauriInvoke<BoardSearchSettings | null>(
+          "hylla_board_search_settings_get",
+        )
+      : (
+          await httpRequest<{ settings: BoardSearchSettings | null }>(
+            t.baseUrl,
+            "/board_search_settings",
+          )
+        ).settings;
+  }
+
+  async boardSearchSettingsSet(
+    settings: BoardSearchSettings,
+  ): Promise<BoardSearchSettings> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke<BoardSearchSettings>("hylla_board_search_settings_set", {
+          settings,
+        })
+      : httpRequest<BoardSearchSettings>(t.baseUrl, "/board_search_settings", {
+          body: settings,
+        });
   }
 
   async attachmentRead(

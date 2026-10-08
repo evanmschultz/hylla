@@ -2,6 +2,7 @@ import { expect, type Page, test } from "@playwright/test";
 
 import {
   answerAttachmentLimits,
+  answerBoardSearchSettings,
   answerCommands,
   BACKEND,
   SETTINGS_ROUTES,
@@ -191,6 +192,7 @@ async function openSettings(
     ],
   });
   await answerAttachmentLimits(page);
+  await answerBoardSearchSettings(page);
   await page.goto(`/settings.html?tab=${tab}`);
   await expect(page.getByRole("tab", { name: label })).toHaveAttribute(
     "aria-selected",

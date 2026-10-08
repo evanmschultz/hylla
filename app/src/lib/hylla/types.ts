@@ -1232,6 +1232,24 @@ export interface BoardSearchAnswer {
   modes: BoardSearchMode[];
 }
 
+/**
+ * How the board is searched — mirror of `hylla_settings::BoardSearchSettings`,
+ * the `board.search` settings row. The desktop holds the one validation
+ * domain; a field it refuses is named in its message, with nothing written.
+ */
+export interface BoardSearchSettings {
+  /** Whether card text is embedded, so search by meaning is offered. */
+  embeddings: boolean;
+  /** The `models.<id>` row that embeds the board; needed while on. */
+  embedding_model?: string;
+  /** The least cosine similarity, -1 to 1, a card needs; needed while on. */
+  similarity_threshold?: number;
+  /** How much the word ranking counts in a mixed search, 0 to 1. */
+  keyword_weight: number;
+  /** How much the meaning ranking counts in a mixed search, 0 to 1. */
+  vector_weight: number;
+}
+
 /** One card tied to no run — mirror of `hylla_fe_api::KanbanFreeCard`. */
 export interface KanbanFreeCard {
   /** Work-graph node id. */

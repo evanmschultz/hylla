@@ -34,8 +34,10 @@ await vi.hoisted(async () => {
 let board: KanbanBoard;
 /** Every board search the page asked the desktop, in order. */
 let asked: BoardSearchRequest[];
-/** What the desktop's board search answers. */
-let answer: (request: BoardSearchRequest) => BoardSearchAnswer;
+/** What the desktop's board search answers, now or when it settles. */
+let answer: (
+  request: BoardSearchRequest,
+) => BoardSearchAnswer | Promise<BoardSearchAnswer>;
 beforeEach(() => {
   stubDraftStorage();
   board = five();
@@ -349,6 +351,92 @@ describe("the search box asks the one board search (DL-531)", () => {
     const a = screen.getByRole("button", { name: /^Open Heron count/ });
     expect(a.querySelector("[data-match-mark]")).toBeNull();
     expect(a.getAttribute("aria-label")).not.toContain("found");
+  }, 60_000);
+
+  /** The desktop's answer finding only `keys`, found in a comment. */
+  const finding = (...keys: string[]): BoardSearchAnswer => ({
+    at_seq: 1,
+    cards: keys.map((key) => ({
+      id: `hylla.work@main/card/${key}`,
+      key,
+      score: 1,
+      reasons: [
+        {
+          via: "keyword" as const,
+          field: "comment",
+          node: `hylla.work@main/comment/${key}`,
+          score: 1,
+          terms: [],
+        },
+      ],
+    })),
+    matched: keys.length,
+    truncated: false,
+    next_cursor: null,
+    modes: ["keyword"],
+  });
+
+  /** An answer the test hands the page when it chooses. */
+  function held() {
+    let settle: (a: BoardSearchAnswer) => void = () => {};
+    const later = new Promise<BoardSearchAnswer>((resolve) => {
+      settle = resolve;
+    });
+    return { later, settle };
+  }
+
+  it("drops a late answer to older words when the newer one came first", async () => {
+    // No card's own text holds these words: everything shown is the answer's.
+    const heron = held();
+    answer = (request) => {
+      if (request.query === "heron") return heron.later;
+      if (request.query === "heron sighting") return finding("d");
+      return finding();
+    };
+    page();
+    const box = await screen.findByRole("searchbox", { name: "Search cards" });
+    fireEvent.change(box, { target: { value: "heron" } });
+    await waitFor(() => expect(asked[asked.length - 1]?.query).toBe("heron"));
+    fireEvent.change(box, { target: { value: "heron sighting" } });
+    await waitFor(() => expect(shownIds()).toEqual(["d"]));
+    const shown = screen.getByTestId("kanban-shown");
+    expect(shown.textContent).toBe("1 of 5 cards");
+
+    // The answer to the old words lands last. It is not for the box.
+    heron.settle(finding("a", "b"));
+    await heron.later;
+    // Let the page take whatever it would from it.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(shownIds()).toEqual(["d"]);
+    expect(shown.textContent).toBe("1 of 5 cards");
+  }, 60_000);
+
+  it("shows no answer for other words: a space after the last word searches again (DL-560)", async () => {
+    const whole = held();
+    answer = (request) => {
+      if (request.query === "pel") return finding("d");
+      if (request.query === "pel ") return whole.later;
+      return finding();
+    };
+    page();
+    const box = await screen.findByRole("searchbox", { name: "Search cards" });
+    fireEvent.change(box, { target: { value: "pel" } });
+    await waitFor(() => expect(shownIds()).toEqual(["d"]));
+    const shown = screen.getByTestId("kanban-shown");
+    expect(shown.textContent).toBe("1 of 5 cards");
+
+    // The same letters, now a whole word: the answer for "pel" is not its
+    // answer, so it shows nothing of it and says the search is coming.
+    fireEvent.change(box, { target: { value: "pel " } });
+    expect(shownIds()).toEqual([]);
+    expect(shown.textContent).toBe("0 of 5 cards. Searching more…");
+    await waitFor(() => expect(asked[asked.length - 1]?.query).toBe("pel "));
+    expect(shownIds()).toEqual([]);
+    expect(shown.textContent).toBe("0 of 5 cards. Searching more…");
+
+    whole.settle(finding("c"));
+    await waitFor(() => expect(shownIds()).toEqual(["c"]));
+    expect(shown.textContent).toBe("1 of 5 cards");
   }, 60_000);
 
   it("says a refused search out loud and shows no card as a match", async () => {
