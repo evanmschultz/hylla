@@ -32,7 +32,10 @@ import { KanbanCardDetail } from "./KanbanCardDetail";
 await vi.hoisted(async () => {
   const mocks = await import("@tauri-apps/api/mocks");
   mocks.mockWindows("main");
-  mocks.mockIPC(() => null);
+  // Until a test's own desktop answers, a command is refused, never null.
+  mocks.mockIPC((cmd) => {
+    throw `the test's desktop has no ${cmd}`;
+  });
 });
 
 /**

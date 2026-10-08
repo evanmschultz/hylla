@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { entryHeadClashes } from "../e2e/entry-head";
 import { foldBarFaults } from "../e2e/fold-bars";
+import { threadBesideNewComment, typedLineFaults } from "../e2e/typed-line";
 import { workWrite, workWrites } from "../e2e/work-writes";
 import { WebDriver } from "./webdriver";
 
@@ -1475,4 +1476,175 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     ).toBe(0);
     await shot("board-22-card-pdf-in-editor");
   }, 180_000);
+
+  /**
+   * In the app's own window sizes, where the board is a side column: however
+   * many lines are typed into a card's pinned box, with the card's header
+   * opened by its arrow, the line being typed and Send stay inside the card;
+   * and a comment arriving while the reader is higher up is offered on a
+   * band that leaves no comment cut round it.
+   */
+  it("keeps the typed line and Send in sight, and the New comment band clear, in narrow windows", async () => {
+    await showBoard();
+    const was = await wd.size();
+    const faultsIn = (form: string) =>
+      wd.run<string[]>(
+        `return (${typedLineFaults.toString()})(document.querySelector(arguments[0]));`,
+        form,
+      );
+    /** Opens a fresh card on the board and returns once it is shown. */
+    const openCard = async (what: string, comments: string[]) => {
+      const key = `realapp-${what}-${stamp}`;
+      const card = workWrite("hylla_card_create", {
+        card_id: key,
+        author: ORCH,
+        column: "backlog",
+        title: `Real app ${what}`,
+        body: "Made by the real-app board test.",
+      }) as { node_id: string };
+      for (const body of comments)
+        workWrite("hylla_card_comment", { card_key: key, author: ORCH, body });
+      await wd.click(
+        await wd.until(
+          "the card on the board",
+          () => wd.find(`[data-board-card-id="${card.node_id}"]`),
+          30_000,
+        ),
+      );
+      await wd.until("the card open", () =>
+        wd.find('[data-testid="kanban-card-detail"]'),
+      );
+      return key;
+    };
+    const back = async () => {
+      await wd.click(
+        await wd.until("Back", () =>
+          wd.find('[data-testid="kanban-card-back"]'),
+        ),
+      );
+      await wd.until("the board again", async () =>
+        (await wd.find('[data-testid="kanban-card-detail"]')) === null
+          ? true
+          : null,
+      );
+    };
+    const head = () =>
+      wd.run<string | null>(
+        `return document.querySelector('[data-testid="kanban-card-detail"]')?.getAttribute("data-card-head") ?? null;`,
+      );
+    try {
+      for (const [width, height] of [
+        [800, 600],
+        [480, 700],
+        [360, 640],
+      ]) {
+        await wd.setSize(width, height);
+        const at = await wd.size();
+        const size = `${at.width}x${at.height}`;
+        await showBoard();
+        await openCard(`typed-${width}`, []);
+        // Folded, then opened again by its arrow: kept open for reading. The
+        // driver clicks by calling the element's own click, which only the
+        // bar's button has.
+        const arrow = '[data-testid="kanban-card-head-toggle"]';
+        await wd.click(
+          await wd.until("the header's arrow", () => wd.find(arrow)),
+        );
+        await wd.until("the header folded", async () =>
+          (await head()) === "hidden" ? true : null,
+        );
+        await wd.click(
+          await wd.until("the header's arrow", () => wd.find(arrow)),
+        );
+        await wd.until("the header open", async () =>
+          (await head()) === "shown" ? true : null,
+        );
+        await shot(`board-30-typed-${size}-0-header-open`);
+        const form = '[data-testid="kanban-comment-form"]';
+        const box = await wd.until("the comment box", () =>
+          wd.find(`${form} textarea`),
+        );
+        await wd.click(box);
+        for (let i = 1; i <= 8; i++) {
+          if (i > 1) await wd.press("");
+          await wd.keys(`Line ${i} of what I am writing.`);
+          let faults: string[] = [];
+          await wd
+            .until(
+              `line ${i} and Send in sight at ${size}`,
+              async () => {
+                faults = await faultsIn(form);
+                return faults.length === 0 ? true : null;
+              },
+              5_000,
+            )
+            .catch(async (e: unknown) => {
+              await shot(`board-30-typed-${size}-hidden-line-${i}`);
+              throw new Error(`${String(e)}: ${faults.join("; ")}`);
+            });
+        }
+        await shot(`board-30-typed-${size}-8-lines`);
+        await wd.clear(box);
+        await back();
+      }
+
+      // A comment arriving while the reader is higher up, at 800x600.
+      await wd.setSize(800, 600);
+      await showBoard();
+      const long = Array.from(
+        { length: 12 },
+        (_, i) => `Line ${i + 1} of an earlier note.`,
+      ).join("\n\n");
+      const key = await openCard("band", [
+        `First note.\n\n${long}`,
+        `Second note.\n\n${long}`,
+      ]);
+      await wd.until(
+        "its thread",
+        async () =>
+          (await wd.run<number>(
+            `return document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]').length;`,
+          )) === 2
+            ? true
+            : null,
+        30_000,
+      );
+      await wd.run(
+        `const b = document.querySelector('[data-testid="kanban-card-body"]');
+         b.scrollTop = 0;
+         b.dispatchEvent(new Event("scroll"));`,
+      );
+      workWrite("hylla_card_comment", {
+        card_key: key,
+        author: "realapp-builder",
+        body: "One more thing.",
+      });
+      const besideBand = () =>
+        wd.run<string[] | null>(
+          `const b = [...document.querySelectorAll('[data-testid="kanban-card-detail"] button')]
+             .find((b) => (b.textContent ?? "").startsWith("New comment"));
+           return b ? (${threadBesideNewComment.toString()})(b) : null;`,
+        );
+      const beside = await wd.until(
+        "the New comment button",
+        besideBand,
+        30_000,
+      );
+      expect(beside).toEqual([]);
+      // Wherever the thread is scrolled to under it.
+      for (const top of [40, 80, 120]) {
+        await wd.run(
+          `document.querySelector('[data-testid="kanban-card-body"]').scrollTop = arguments[0];`,
+          top,
+        );
+        const now = await besideBand();
+        if (now === null) break;
+        expect(now, `scrolled to ${top}`).toEqual([]);
+      }
+      await shot("board-31-new-comment-band-800x600");
+      await back();
+    } finally {
+      await wd.setSize(was.width, was.height);
+    }
+  }, 240_000);
 });

@@ -10,11 +10,8 @@
  * and on the RENDERED TEXT, because that is what the person typing sees.
  */
 
-import {
-  type HyllaClient,
-  HyllaClientError,
-  type SearchHit,
-} from "@/lib/hylla";
+import type { SearchHit } from "@/lib/hylla";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   cleanup,
   fireEvent,
@@ -33,24 +30,21 @@ import { SEARCH_DEBOUNCE_MS } from "./useSearch";
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-const failure = vi.hoisted(() => ({
-  err: null as unknown,
-  hits: [] as SearchHit[],
-}));
-
-vi.mock("@/lib/hylla", async (importOriginal) => {
-  const original = await importOriginal<typeof import("@/lib/hylla")>();
-  return {
-    ...original,
-    createHyllaClient: (): HyllaClient =>
-      ({
-        search: vi.fn(async () => {
-          if (failure.err !== null) throw failure.err;
-          return { items: failure.hits, next_cursor: null, truncated: false };
-        }),
-      }) as unknown as HyllaClient,
-  };
-});
+/**
+ * The desktop behind Hylla's own client, at the true boundary: Tauri's IPC
+ * mock answers `hylla_search` with `hits`, or refuses it with `refusal`, the
+ * words the desktop's command returns. The pane, its search runner and the
+ * client run for real. Any other command is refused, so a pane that starts
+ * asking for something new fails loud.
+ */
+function desktop(answer: { hits?: SearchHit[]; refusal?: string }): void {
+  mockWindows("main");
+  mockIPC((cmd) => {
+    if (cmd !== "hylla_search") throw `the test's desktop has no ${cmd}`;
+    if (answer.refusal !== undefined) throw answer.refusal;
+    return { items: answer.hits ?? [], next_cursor: null, truncated: false };
+  });
+}
 
 /** Types a query and lets the runner's debounce plus its rejection settle. */
 async function searchFor(text: string): Promise<HTMLElement> {
@@ -66,15 +60,18 @@ async function searchFor(text: string): Promise<HTMLElement> {
   return screen.getByTestId("search-error");
 }
 
-describe("SearchPane failure copy", () => {
-  afterEach(() => {
-    cleanup();
-    vi.useRealTimers();
-  });
+afterEach(() => {
+  cleanup();
+  clearMocks();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
+describe("SearchPane failure copy", () => {
   it("renders title, cause and action, with the wire text behind a disclosure", async () => {
     vi.useFakeTimers();
-    failure.err = new HyllaClientError("tauri", "invoke hylla_search failed");
+    const refusal = "the corpus database could not be opened";
+    desktop({ refusal });
 
     const alert = await searchFor("SearchRunner");
 
@@ -85,7 +82,7 @@ describe("SearchPane failure copy", () => {
     expect(alert.textContent).toContain("Restart Hylla");
     // Jargon is kept, but never first: it lives inside the disclosure.
     const detail = screen.getByTestId("search-error-detail");
-    expect(detail.textContent).toBe("invoke hylla_search failed");
+    expect(detail.textContent).toBe(refusal);
     expect(detail.closest("[hidden]")).not.toBeNull();
     fireEvent.click(within(alert).getByText("Technical detail"));
     expect(detail.closest("[hidden]")).toBeNull();
@@ -93,25 +90,28 @@ describe("SearchPane failure copy", () => {
 
   it("names the unreachable backend rather than the transport verb", async () => {
     vi.useFakeTimers();
-    failure.err = new HyllaClientError("network", "request to /search failed");
+    // No desktop: the browser build reaches Hylla over the network, and the
+    // network refuses, as a stopped Hylla does.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("Failed to fetch");
+      }),
+    );
 
     const alert = await searchFor("anything");
 
     expect(alert.textContent).toContain("Can't reach Hylla");
     expect(alert.textContent).toContain("Check it is running");
+    expect(screen.getByTestId("search-error-detail").textContent).toBe(
+      "request to /search failed",
+    );
   });
 });
 
 describe("SearchPane hit location", () => {
-  afterEach(() => {
-    cleanup();
-    vi.useRealTimers();
-    failure.hits = [];
-  });
-
   it("shows a parent whose name holds '/' whole, and never splits a hit's own name", async () => {
     vi.useFakeTimers();
-    failure.err = null;
     const hit = (id: string, name: string): SearchHit => ({
       id,
       name,
@@ -119,10 +119,12 @@ describe("SearchPane hit location", () => {
       language: null,
       score: 1,
     });
-    failure.hits = [
-      hit('local/m@main/ambient.d.ts/anonymous/"pkg%2Fsub"/helper', "helper"),
-      hit("local/m@main/frac.cpp/num/Frac/operator%2F", "operator/"),
-    ];
+    desktop({
+      hits: [
+        hit('local/m@main/ambient.d.ts/anonymous/"pkg%2Fsub"/helper', "helper"),
+        hit("local/m@main/frac.cpp/num/Frac/operator%2F", "operator/"),
+      ],
+    });
 
     render(<SearchPane focusNode={() => true} />);
     await act(async () => {

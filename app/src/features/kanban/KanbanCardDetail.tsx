@@ -206,7 +206,8 @@ function BackToBoard({
  * `THREAD_MIN_PX`, or the box no longer fits its own area and scrolls inside
  * it. `phoneInputs.css` then gives most of the header's height back while the
  * keyboard is up: a title that wraps, on a zoomed phone, otherwise leaves
- * Send out of sight.
+ * Send out of sight. The pinned box says who it goes to on its label line in
+ * place of its "To" row while nothing in it has focus (`Composer`).
  *
  * Decided with the header whole, so the header giving way never feeds back
  * into the decision. The flip is read and undone inside one task, before any
@@ -2967,13 +2968,19 @@ export function KanbanCardDetail({
             empty={board ? null : "No outcome yet."}
           />
           {arriving.waiting !== null && (
-            // Held at the bottom of what shows while the reader is higher
-            // up, so the comment below is one press away.
-            <div className="pointer-events-none sticky bottom-2 z-10 flex shrink-0 justify-center">
+            // Held at the foot of what shows while the reader is higher up,
+            // so the comment below is one press away. A band the thread's
+            // full width, ruled off above, that the thread scrolls under as
+            // under the card's edge: a button floating on its own left a
+            // comment's first line showing round it, cut through. Inside the
+            // thread, so it never takes room a short card does not have.
+            <div
+              data-new-comment-band=""
+              className="sticky bottom-0 z-10 -mx-4 flex shrink-0 justify-center border-t bg-card px-4 py-1"
+            >
               <Button
                 variant="default"
                 size={isPhoneBuild() ? "touch" : "sm"}
-                className="pointer-events-auto shadow-md"
                 onClick={arriving.goToWaiting}
               >
                 New comment

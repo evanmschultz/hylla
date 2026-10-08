@@ -5,11 +5,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The tabs module pulls in the terminal module, which listens for a desktop
 // event as it imports. Only the desktop answers, through Tauri's own IPC mock
-// at the true boundary, installed before that import runs.
-await vi.hoisted(async () => {
+// at the true boundary, installed before that import runs. Its events are
+// Tauri's own mock. Going to a space saves which one is open in the desktop's
+// app store, which answers nothing; any other command is refused, so a
+// switcher that starts asking for something new fails loud.
+const saved = await vi.hoisted(async () => {
   const mocks = await import("@tauri-apps/api/mocks");
+  const writes: Record<string, unknown>[] = [];
   mocks.mockWindows("main");
-  mocks.mockIPC(() => null, { shouldMockEvents: true });
+  mocks.mockIPC(
+    (cmd, args) => {
+      if (cmd !== "hylla_app_store_set")
+        throw `the test's desktop has no ${cmd}`;
+      writes.push(args as Record<string, unknown>);
+      return null;
+    },
+    { shouldMockEvents: true },
+  );
+  return writes;
 });
 
 const { SpaceSwitcher } = await import("./SpaceSwitcher");
@@ -137,10 +150,13 @@ describe("a space's row in the list", () => {
     // jsdom has no pointer capture; the row asks for it as a drag may start.
     row.setPointerCapture = () => {};
     row.releasePointerCapture = () => {};
+    saved.length = 0;
     fireEvent.pointerDown(row, { button: 0, pointerId: 1 });
     fireEvent.pointerUp(row, { button: 0, pointerId: 1 });
     expect(useSpaces.getState().activeId).toBe("s2");
     expect(onOpenChange).toHaveBeenCalledWith(false);
+    // Saved on the desktop, so a relaunch opens on it.
+    expect(saved).toEqual([{ store: "spaces", key: "activeId", value: "s2" }]);
   });
 
   // jsdom lays nothing out: this says what the arrow is asked to be, and the

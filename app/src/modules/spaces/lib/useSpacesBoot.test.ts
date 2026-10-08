@@ -13,11 +13,17 @@ import { hydrateSpaces } from "./useSpacesBoot";
 // to. Only the native side answers, through Tauri's own IPC mock, at the true
 // boundary: the desktop's commands, and on a phone the store plugin's file.
 // Installed before any module loads: the terminal module listens as it
-// imports.
+// imports. Until a test's own desktop answers, a command is refused, so a
+// module that starts asking as it loads fails loud.
 await vi.hoisted(async () => {
   const mocks = await import("@tauri-apps/api/mocks");
   mocks.mockWindows("main");
-  mocks.mockIPC(() => null, { shouldMockEvents: true });
+  mocks.mockIPC(
+    (cmd) => {
+      throw `the test's desktop has no ${cmd}`;
+    },
+    { shouldMockEvents: true },
+  );
 });
 
 function space(id: string): SpaceMeta {
@@ -150,6 +156,11 @@ function answerNative(): void {
         case "pty_write":
           typed.push(decoder.decode(raw as Uint8Array));
           return null;
+        // Each answers nothing on the desktop either.
+        case "pty_resize":
+        case "pty_close":
+        case "hylla_app_store_set":
+          return null;
         case "hylla_app_store_entries":
           return args.store === "spaces" ? savedEntries() : [];
         case "plugin:store|load": {
@@ -162,7 +173,7 @@ function answerNative(): void {
             ? savedEntries()
             : [];
         default:
-          return null;
+          throw `the test's desktop has no ${cmd}`;
       }
     },
     { shouldMockEvents: true },

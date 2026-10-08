@@ -43,12 +43,15 @@ import { KanbanCardDetail } from "./KanbanCardDetail";
 
 // The card, its files, the trust question and Hylla's own client run for
 // real. Only the desktop answers, through Tauri's own IPC mock, at the true
-// boundary. Installed before any module loads: some ask the desktop as they
-// import.
+// boundary, each test its own. Between them, and as modules load, a command
+// nobody answered is refused, so a page that asks for something new fails
+// loud.
 await vi.hoisted(async () => {
   const mocks = await import("@tauri-apps/api/mocks");
   mocks.mockWindows("main");
-  mocks.mockIPC(() => null);
+  mocks.mockIPC((cmd) => {
+    throw `the test's desktop has no ${cmd}`;
+  });
 });
 
 afterEach(() => {

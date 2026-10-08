@@ -19,11 +19,18 @@ import { hydrateSpaces } from "./useSpacesBoot";
 // Every Hylla module here is the real one: the spaces store and its saved
 // file, the terminal session and its renderer. Only the desktop answers,
 // through Tauri's own IPC mock, at the true boundary. Installed before any
-// module loads: the terminal module listens as it imports.
+// module loads: the terminal module listens as it imports. Until a test's own
+// desktop answers, a command is refused, so a module that starts asking as it
+// loads fails loud.
 await vi.hoisted(async () => {
   const mocks = await import("@tauri-apps/api/mocks");
   mocks.mockWindows("main");
-  mocks.mockIPC(() => null, { shouldMockEvents: true });
+  mocks.mockIPC(
+    (cmd) => {
+      throw `the test's desktop has no ${cmd}`;
+    },
+    { shouldMockEvents: true },
+  );
 });
 
 /** Every write to the saved spaces file, as the desktop received it. */
@@ -81,9 +88,12 @@ beforeEach(() => {
           calls.push(value);
           file.set(key.slice(STATE.length), value);
         }
+        return null;
       }
       if (cmd === "pty_open") return PTY;
-      return null;
+      // Each answers nothing on the desktop either.
+      if (cmd === "pty_resize" || cmd === "pty_close") return null;
+      throw `the test's desktop has no ${cmd}`;
     },
     { shouldMockEvents: true },
   );

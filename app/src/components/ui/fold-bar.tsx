@@ -201,9 +201,10 @@ export function FoldBar({
           control, they wrap among themselves, each line at the right, and the
           arrow stays last. Where even the widest control leaves the arrow no
           room beside it, the arrow takes the line under them, still at the
-          right, rather than be drawn over one. A control wider than its line
-          starts at the line's left, inside the bar: pushed out on the left,
-          it left the bar and its card. */}
+          right, rather than be drawn over one. The controls' own row is
+          never narrower than its widest control (`min-w-min`), so no control
+          overflows it: a row lined up at its right end pushes what overflows
+          it out past its left edge, out of the bar and its card. */}
       <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-y-1">
         {/* Above the button, so each takes its own press. Their room on the
             right is the gap before the arrow, and with the arrow under them
@@ -212,7 +213,7 @@ export function FoldBar({
         {hasControls && (
           <div
             data-fold-controls=""
-            className="pointer-events-auto mr-3 flex min-w-min grow basis-0 flex-wrap items-center justify-end-safe gap-x-3 gap-y-1"
+            className="pointer-events-auto mr-3 flex min-w-min grow basis-0 flex-wrap items-center justify-end gap-x-3 gap-y-1"
           >
             {controls}
           </div>

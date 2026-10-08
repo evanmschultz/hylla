@@ -5,11 +5,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 // The tabs module pulls in the terminal module, which listens for a desktop
 // event as it imports. Only the desktop answers, through Tauri's own IPC mock
-// at the true boundary, installed before that import runs.
+// at the true boundary, installed before that import runs. Its events are
+// Tauri's own mock; a command is asked of no desktop here, so any is refused
+// and a switcher that starts asking fails loud.
 await vi.hoisted(async () => {
   const mocks = await import("@tauri-apps/api/mocks");
   mocks.mockWindows("main");
-  mocks.mockIPC(() => null, { shouldMockEvents: true });
+  mocks.mockIPC(
+    (cmd) => {
+      throw `the test's desktop has no ${cmd}`;
+    },
+    { shouldMockEvents: true },
+  );
 });
 
 const { SpaceSwitcher } = await import("./SpaceSwitcher");

@@ -45,12 +45,15 @@ import {
 } from "./KanbanCardDetail";
 
 // The panel and Hylla's own client run for real; only the desktop answers,
-// through Tauri's own IPC mock (`desktop.test-support.ts`). Installed before
-// any module loads: some ask the desktop as they import.
+// through Tauri's own IPC mock (`desktop.test-support.ts`), each test its own.
+// Between them, and as modules load, a command nobody answered is refused,
+// so a page that asks for something new fails loud.
 await vi.hoisted(async () => {
   const mocks = await import("@tauri-apps/api/mocks");
   mocks.mockWindows("main");
-  mocks.mockIPC(() => null);
+  mocks.mockIPC((cmd) => {
+    throw `the test's desktop has no ${cmd}`;
+  });
 });
 
 // An unsent answer is kept on the device: each test gets a store of its own,
