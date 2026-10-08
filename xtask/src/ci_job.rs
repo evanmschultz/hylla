@@ -349,7 +349,22 @@ pub const JOBS: &[Job] = &[
         hosted: Hosted::EntryPoint,
         per_push: true,
         filter: Filter::SkipOnlyIf(TAURI_UNAFFECTED),
-        tools: &[CLIPPY, NEXTEST],
+        // Node and app's vitest: `app/src-tauri/tests/phone_link_client.rs` runs the phone's
+        // TypeScript link client against the real desktop it serves, and no other job has both.
+        tools: &[
+            CLIPPY,
+            NEXTEST,
+            Tool {
+                what: "node",
+                probe: Probe::OnPath(&["node"]),
+                hint: "install the Node version app/package.json's engines declare",
+            },
+            Tool {
+                what: "app/node_modules/.bin/vitest",
+                probe: Probe::File("app/node_modules/.bin/vitest"),
+                hint: "cd app && pnpm install --frozen-lockfile",
+            },
+        ],
     },
     Job {
         name: "coverage",

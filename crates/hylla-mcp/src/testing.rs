@@ -10,10 +10,7 @@ use std::sync::Arc;
 
 use futures::stream::BoxStream;
 use hylla_ingest::embedding::ContentEmbeddingRuntime;
-use hylla_llm::{
-    BatchLimits, BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError,
-    TokenCounter,
-};
+use hylla_llm::{BatchLimits, CL100K_BASE, FallbackPolicy, GuardConfig, TokenCounter};
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, EdgeQuery, Node, NodeId,
     NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot,
@@ -43,11 +40,6 @@ const MODEL: &str = "hylla-mcp-test-embedding-model";
 /// Declared test vector width.
 const DIMENSION: u32 = 8;
 
-/// Value of every component of the fixture vector. One repeated component makes
-/// a persisted row exactly predictable, so a probe can assert identity rather
-/// than proximity.
-const COMPONENT: f32 = 0.125;
-
 /// Declared width in the form the SQLite vector index is configured with. A
 /// store built at any other width rejects on the runtime/storage dimension
 /// match before an embed is ever attempted.
@@ -56,53 +48,22 @@ pub(crate) fn dimension() -> NonZeroU32 {
 }
 
 /// Exact vector [`content_embedding_runtime`] produces, for probes that query
-/// or assert on persisted rows.
+/// or assert on persisted rows: one repeated component makes a persisted row
+/// exactly predictable, so a probe can assert identity rather than proximity.
 pub(crate) fn expected_vector() -> Vec<f32> {
-    vec![COMPONENT; DIMENSION as usize]
-}
-
-/// In-process fixed-vector [`Embedder`].
-///
-/// In-process is what makes "reaches no network" a property of the TYPE rather
-/// than a bet on an address being unroutable — there is no client here to make
-/// a request with.
-struct FixedEmbedder;
-
-#[async_trait::async_trait]
-impl Embedder for FixedEmbedder {
-    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
-        Ok(inputs.iter().map(|_| expected_vector()).collect())
-    }
-
-    fn model_id(&self) -> &str {
-        MODEL
-    }
+    vec![LOOPBACK_COMPONENT; DIMENSION as usize]
 }
 
 /// A resolved [`ContentEmbeddingRuntime`] carrying declared TEST values that
-/// also EMBEDS: an ingest executes the embedder, so a runtime that only
-/// constructs is not a usable fixture.
+/// also EMBEDS, through Hylla's own client against a loopback model: an ingest
+/// executes the embedder, so a runtime that only constructs is not a usable
+/// fixture, and the client is Hylla's code, so it is never stood in for.
 ///
 /// # Panics
 /// On a failure that can only be a defect in this file's own declared values —
 /// an unwired tokenizer, or a model/embedder mismatch.
 pub(crate) fn content_embedding_runtime() -> ContentEmbeddingRuntime {
-    ContentEmbeddingRuntime::new(
-        BoundedEmbedder::from_double_for_tests(
-            Arc::new(FixedEmbedder),
-            std::time::Duration::from_secs(5),
-        ),
-        GuardConfig {
-            max_input_tokens: 8_192,
-            margin: 0,
-            batch: one_request_limits(),
-        },
-        TokenCounter::resolve(CL100K_BASE).expect("wired tokenizer"),
-        MODEL,
-        dimension(),
-        FallbackPolicy::Reject,
-    )
-    .expect("test runtime values are self-consistent")
+    loopback_declared(MODEL, dimension(), 8_192, FallbackPolicy::Reject).0
 }
 
 /// A `split`-policy runtime capped at `max_input_tokens`, for the per-ingest
@@ -116,22 +77,7 @@ pub(crate) fn content_embedding_runtime() -> ContentEmbeddingRuntime {
 pub(crate) fn splitting_content_embedding_runtime(
     max_input_tokens: usize,
 ) -> ContentEmbeddingRuntime {
-    ContentEmbeddingRuntime::new(
-        BoundedEmbedder::from_double_for_tests(
-            Arc::new(FixedEmbedder),
-            std::time::Duration::from_secs(5),
-        ),
-        GuardConfig {
-            max_input_tokens,
-            margin: 0,
-            batch: one_request_limits(),
-        },
-        TokenCounter::resolve(CL100K_BASE).expect("wired tokenizer"),
-        MODEL,
-        dimension(),
-        FallbackPolicy::Split,
-    )
-    .expect("test runtime values are self-consistent")
+    loopback_declared(MODEL, dimension(), max_input_tokens, FallbackPolicy::Split).0
 }
 
 /// A declaration for hand-built fixtures: every node routes to language
@@ -275,6 +221,17 @@ pub(crate) fn loopback_runtime(
     model: &str,
     width: NonZeroU32,
 ) -> (ContentEmbeddingRuntime, Arc<std::sync::atomic::AtomicUsize>) {
+    loopback_declared(model, width, 8_192, FallbackPolicy::Reject)
+}
+
+/// [`loopback_runtime`] with the guard's cap and fallback declared by the
+/// caller.
+fn loopback_declared(
+    model: &str,
+    width: NonZeroU32,
+    max_input_tokens: usize,
+    fallback: FallbackPolicy,
+) -> (ContentEmbeddingRuntime, Arc<std::sync::atomic::AtomicUsize>) {
     let (base, requests) =
         hylla_test_support::fixture_server::spawn_counting_echo_embeddings_server(
             width.get() as usize
@@ -294,14 +251,14 @@ pub(crate) fn loopback_runtime(
     let runtime = ContentEmbeddingRuntime::new(
         embedder,
         GuardConfig {
-            max_input_tokens: 8_192,
+            max_input_tokens,
             margin: 0,
             batch: one_request_limits(),
         },
         TokenCounter::resolve(CL100K_BASE).expect("wired tokenizer"),
         model,
         width,
-        FallbackPolicy::Reject,
+        fallback,
     )
     .expect("loopback runtime values are self-consistent");
     (runtime, requests)
@@ -653,20 +610,31 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn content_embedding_runtime_embeds_in_process_at_the_declared_width() {
+    async fn content_embedding_runtime_embeds_over_the_wire_at_the_declared_width() {
         let runtime = content_embedding_runtime();
 
         let vectors = runtime
             .embedder()
             .embed(&["alpha", "beta"])
             .await
-            .expect("in-process embedder cannot fail");
+            .expect("the loopback model answers");
 
         assert_eq!(vectors, vec![expected_vector(), expected_vector()]);
         assert_eq!(vectors[0].len(), runtime.dimension().get() as usize);
         assert_eq!(runtime.dimension(), dimension());
         assert_eq!(runtime.guard().effective_cap(), 8_192);
         assert_eq!(runtime.fallback(), ContentFallback::Reject);
+    }
+
+    /// The splitting fixture carries the caller's cap and the split policy, so
+    /// a split-size test is never green on a cap nothing reaches.
+    #[test]
+    fn the_splitting_runtime_holds_the_callers_cap_and_splits() {
+        let runtime = splitting_content_embedding_runtime(37);
+        assert_eq!(
+            (runtime.guard().effective_cap(), runtime.fallback()),
+            (37, ContentFallback::Split)
+        );
     }
 
     /// GUARD: [`Faulty`] forwards EVERY [`Storage`] method, so outside the one

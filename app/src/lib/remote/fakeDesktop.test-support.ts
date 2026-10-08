@@ -3,8 +3,9 @@
  * every frame the webview hands `link_send` is decoded and answered by id.
  * The link's native commands are the boundary (`FakeNativeLink`); what answers
  * behind it is the desktop. Its frames are pinned to the desktop's codec by
- * `rpc-vectors.json`, which both sides test against, and each command answered
- * here mirrors the desktop handler named beside it, which has its own Rust tier.
+ * `rpc-vectors.json`, which both sides test against, and its answers are held to
+ * the real desktop's by `desktopContract.test.ts`, whose gated twin runs the same
+ * calls against the real `/rpc` (`app/src-tauri/tests/phone_link_client.rs`).
  */
 
 import { FakeNativeLink } from "./nativeLinkFake.test-support";

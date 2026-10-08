@@ -76,6 +76,12 @@ const PHONE_SPECS_ON_THE_DESKTOP_GRAPH = [
   "src/mobile/ipc/**/*.test.{ts,tsx}",
   "src/mobile/phoneAiSettings.test.ts",
 ];
+/**
+ * Specs against a real desktop, which a Rust test starts and names in
+ * `HYLLA_DESKTOP_RPC_BRIDGE`; their project exists only then, so the unit run
+ * never meets a spec it has no desktop for.
+ */
+const DESKTOP_LINK_SPECS = ["src/**/*.desktop-link.test.ts"];
 const SPEC_EXCLUDE = [...configDefaults.exclude, "**/tests/e2e/**"];
 
 const PDFJS_ROOT = path.dirname(require.resolve("pdfjs-dist/package.json"));
@@ -165,7 +171,7 @@ export default defineConfig(
           extends: true,
           test: {
             name: "app",
-            exclude: [...SPEC_EXCLUDE, ...PHONE_SPECS],
+            exclude: [...SPEC_EXCLUDE, ...PHONE_SPECS, ...DESKTOP_LINK_SPECS],
           },
         },
         {
@@ -185,6 +191,17 @@ export default defineConfig(
             server: { deps: { inline: [/[\\/]@tauri-apps[\\/]/] } },
           },
         },
+        ...(process.env.HYLLA_DESKTOP_RPC_BRIDGE
+          ? [
+              {
+                extends: true,
+                test: {
+                  name: "desktop-link",
+                  include: DESKTOP_LINK_SPECS,
+                },
+              },
+            ]
+          : []),
       ],
     },
     plugins: [

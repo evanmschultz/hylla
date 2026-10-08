@@ -78,12 +78,7 @@ function bandTexts(): string[] {
 
 let desktop: FakeDesktop;
 
-/**
- * Stands in for the desktop's own App, which `PhoneDesktop` mounts on the
- * first live link. These specs count the link's own frames, and the real App's
- * traffic over the same link is indistinguishable from them on the wire; the
- * real App through this screen is `MobileApp.test.tsx`'s "phone boot".
- */
+/** Stands in for the mounted App so these specs count only the link's own frames; the real App through this screen is `MobileApp.test.tsx`'s "phone boot". */
 function Stub() {
   return <div data-testid="desktop-app" />;
 }
