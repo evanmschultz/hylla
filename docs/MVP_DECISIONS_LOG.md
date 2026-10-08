@@ -18657,3 +18657,17 @@ copyright-free book or paper.
 
 Broken if: a declaration naming a `HYLLA_`-prefixed variable is refused for its prefix; the board
 server's Apple push fails because Claude Code's environment lacks a variable the login shell has.
+
+## DL-589 · ONE FONT NUMBER CONTROLS EVERY SURFACE, AND THEY MATCH EXACTLY; BOLD WEIGHT IS A SETTING (dev-ruled 2026-10-08, card 2ada9c59)
+
+1. **One main font size controls the whole app, and every surface set to follow it matches it
+   EXACTLY**: the terminal, the editor and the app's own text show the same size side by side.
+   Each surface keeps its own override; following the main size is the default.
+2. **"12" means 12 px**: the terminal and editor show exactly the main size, and the app's text is
+   scaled to match them, not the other way round.
+3. **Bold text has its own "Bold weight" setting**, next to the weight picker. Its default is
+   **the chosen weight + 300** (Light → Semibold), not a fixed 700. Every place text is drawn
+   honours the chosen weights, the block-mode input line included.
+
+Broken if: with every surface following the main size, two surfaces show text at different sizes
+side by side; bold draws at a weight the settings did not produce.
