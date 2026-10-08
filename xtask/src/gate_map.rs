@@ -614,6 +614,26 @@ pub fn rule_for(path: &str) -> Option<&'static Rule> {
     RULES.iter().find(|r| r.pat.matches(path))
 }
 
+/// Whether the real-app and e2e tiers may run on the base's prebuilt binaries (DL-591 item 3):
+/// only when the map calls every changed path prose or front end, so no byte any binary is built
+/// from differs. A file a crate compiles in has its own rule naming the crate, which is why this
+/// asks the map and never a path's suffix. `Err` names the first path that may reach a binary.
+pub fn prebuilt_backend(changed: &[String]) -> Result<String, String> {
+    for path in changed {
+        match rule_for(path) {
+            None => return Err(format!("{path}: no rule in the map names it")),
+            Some(r) if !is_prose(r) && !is_front_end(r) => {
+                return Err(format!("{path}: {}", r.why));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(format!(
+        "{} path(s), each prose or front end by the gate map",
+        changed.len()
+    ))
+}
+
 /// How much of one vitest project runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Vitest {
@@ -1072,15 +1092,18 @@ pub fn changed_paths(root: &Path, base: &str) -> Result<Vec<String>> {
     Ok(set.into_iter().collect())
 }
 
-const USAGE: &str = "usage: cargo xtask gate-plan [--base <rev> | --path <p>...] [--shell]";
+const USAGE: &str = "usage: cargo xtask gate-plan [--base <rev> | --path <p>...] [--shell] | --backend [--path <p>...]";
 
 /// `cargo xtask gate-plan [--base <rev> | --path <p>...] [--shell]`. `--path` asks the map about
 /// named paths instead of the change set: for reading the map, never for gating, which is why the
-/// recipe never passes it.
+/// recipe never passes it. `--backend` prints `shared` or `lane`, a tab, and why, for the named
+/// paths: `lanes.py gate-backend` asks it about the tree's diff against the base's TIP, a
+/// different change set from the plan's merge-base one.
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let mut base_arg: Option<String> = None;
     let mut paths: Vec<String> = Vec::new();
     let mut shell_out = false;
+    let mut backend = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -1099,11 +1122,22 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                     .clone(),
             ),
             "--shell" => shell_out = true,
+            "--backend" => backend = true,
             other => bail!("gate-plan: unexpected argument '{other}'\n{USAGE}"),
         }
     }
     if base_arg.is_some() && !paths.is_empty() {
         bail!("gate-plan: --base and --path are two different change sets; pass one\n{USAGE}");
+    }
+    if backend {
+        if base_arg.is_some() || shell_out {
+            bail!("gate-plan: --backend takes only --path\n{USAGE}");
+        }
+        match prebuilt_backend(&paths) {
+            Ok(why) => println!("shared\t{why}"),
+            Err(why) => println!("lane\t{why}"),
+        }
+        return Ok(());
     }
     // The map's vitest half names two projects; a third would be a suite it never selects. Only
     // assignments may reach stdout, since the recipe evaluates it.
@@ -1477,19 +1511,7 @@ mod tests {
     /// one it asks about that the map never names is a step nobody can select.
     #[test]
     fn the_recipe_asks_the_map_about_exactly_its_tiers() {
-        let text = std::fs::read_to_string(root().join("docs/constitution/gate.md")).unwrap();
-        let recipe: Vec<&str> = text
-            .split("```bash")
-            .skip(1)
-            .map(|b| b.split("```").next().unwrap())
-            .filter(|b| b.contains("GATE_RESULT: PASS"))
-            .collect();
-        assert_eq!(
-            recipe.len(),
-            1,
-            "gate.md holds {} recipe blocks",
-            recipe.len()
-        );
+        let recipe = [recipe()];
         let asked: BTreeSet<String> = recipe[0]
             .lines()
             .map(str::trim)
@@ -1503,6 +1525,91 @@ mod tests {
         let named: BTreeSet<String> = Tier::ALL.iter().map(|t| t.name().to_owned()).collect();
         assert_eq!(asked, named);
         assert!(recipe[0].contains("cargo xtask gate-plan --shell"));
+    }
+
+    /// The one bash block in gate.md that prints the gate's verdict.
+    fn recipe() -> String {
+        let text = std::fs::read_to_string(root().join("docs/constitution/gate.md")).unwrap();
+        let recipe: Vec<&str> = text
+            .split("```bash")
+            .skip(1)
+            .map(|b| b.split("```").next().unwrap())
+            .filter(|b| b.contains("GATE_RESULT: PASS"))
+            .collect();
+        assert_eq!(
+            recipe.len(),
+            1,
+            "gate.md holds {} recipe blocks",
+            recipe.len()
+        );
+        recipe[0].to_owned()
+    }
+
+    /// DL-591 item 3 in the recipe: on a `shared` backend, real-app and e2e run through
+    /// `lanes.py gate-tier` and compile nothing; any other backend compiles them. A recipe that
+    /// always compiles passes every other suite, so this is what holds the branch.
+    #[test]
+    fn the_recipe_runs_real_app_and_e2e_prebuilt_on_a_shared_backend() {
+        let recipe = recipe();
+        let decided = recipe
+            .lines()
+            .find(|l| l.starts_with("GATE_BACKEND=\"$("))
+            .expect("the recipe assigns GATE_BACKEND");
+        assert!(
+            decided.contains("lanes.py gate-backend --checkout ."),
+            "GATE_BACKEND comes from `lanes.py gate-backend`: {decided}"
+        );
+        for tier in ["real-app", "e2e"] {
+            let open = format!("if runs {tier}; then\n");
+            let at = recipe
+                .find(&open)
+                .unwrap_or_else(|| panic!("no `{open}` block"));
+            let block = recipe[at + open.len()..].split("\nfi\n").next().unwrap();
+            let (shared, compiled) = block
+                .split_once("if [ \"$GATE_BACKEND\" = shared ]; then\n")
+                .and_then(|(_, rest)| rest.split_once("\n  else\n"))
+                .unwrap_or_else(|| {
+                    panic!("`{tier}` has no shared-backend branch with an else:\n{block}")
+                });
+            let wants = format!("python3 -B .claude/tools/lanes.py gate-tier {tier} --checkout .");
+            assert!(
+                shared.contains(&wants),
+                "the shared `{tier}` branch does not run `{wants}`:\n{shared}"
+            );
+            assert!(
+                !shared.contains("cargo") && !shared.contains("pnpm test:e2e"),
+                "the shared `{tier}` branch compiles or runs the tier itself:\n{shared}"
+            );
+            assert!(
+                !compiled.contains("gate-tier"),
+                "the lane `{tier}` branch runs on prebuilt binaries:\n{compiled}"
+            );
+        }
+    }
+
+    /// A file a crate compiles in is a Rust change, whatever its suffix or directory; the app's
+    /// own source is front end. The prebuilt backend is the map's answer, never a path pattern.
+    #[test]
+    fn the_prebuilt_backend_is_the_maps_answer() {
+        let ask =
+            |p: &[&str]| prebuilt_backend(&p.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        let lane = ask(&["docs/examples/desktop-settings.toml"]);
+        assert!(
+            lane.as_ref()
+                .is_err_and(|w| w.starts_with("docs/examples/desktop-settings.toml: ")),
+            "{lane:?}"
+        );
+        assert!(
+            ask(&["app/src/App.tsx"]).is_ok(),
+            "{:?}",
+            ask(&["app/src/App.tsx"])
+        );
+        assert!(ask(&["app/src/App.tsx", "docs/DEFERRED.md"]).is_ok());
+        // The recipe is read by lanes_test, so it is dev tooling, not prose.
+        assert!(ask(&["docs/constitution/gate.md"]).is_err());
+        assert!(ask(&["app/src/App.tsx", "crates/hylla-model/src/lib.rs"]).is_err());
+        assert!(ask(&["no/rule/names/this"]).is_err());
+        assert!(ask(&[]).is_ok());
     }
 
     /// A Cargo graph the map does not read is a set of packages no change can select.

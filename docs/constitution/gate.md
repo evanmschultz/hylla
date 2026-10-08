@@ -75,7 +75,8 @@ and runs only what it selects.
   release". It runs in `.github/workflows/coverage.yml` nightly, and in `cargo xtask ci`, the
   before-a-release run. `the_push_gate_runs_the_rust_tests_once` holds the map to this.
 - **A front-end-only change compiles no Rust, and still runs real-app and e2e (DL-591 item 3).**
-  When the checkout differs from the base's tip only in front-end paths (`lanes.py gate-backend`),
+  When the checkout differs from the base's tip only in paths the map calls prose or front end
+  (`lanes.py gate-backend`, which asks `cargo xtask gate-plan --backend`),
   both tiers run on the base's shared builds, made once per base commit: the wdio dev app plus a
   nextest archive of the Tauri crate's tests (`hylla-shared-app`), and the three e2e binaries
   (`hylla-shared-e2e`). The archived tests run remapped onto the checkout, and the app loads the
@@ -234,15 +235,16 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # The binary embeds the front end, so the front end is built first. The WebDriver build shares
 # the Tauri dir: features are part of cargo's unit hash, so neither build evicts the other's
 # artifacts, and this step runs after `tauri-test` so its binary is the one at the path.
-# A checkout that differs from the base's TIP only in front-end paths runs real-app and e2e on the
-# base's shared prebuilt binaries and compiles no Rust (DL-591 item 3): `shared` here, else `lane`.
-GATE_BACKEND="$(python3 -B .claude/tools/lanes.py gate-backend --checkout . --base "${GATE_BASE:-origin/main}")" \
+# A checkout that differs from the base's TIP only in what the map calls prose or front end runs
+# real-app and e2e on the base's shared prebuilt binaries and compiles no Rust (DL-591 item 3):
+# `shared` here, else `lane`. The map's xtask builds in the gate's own dir.
+GATE_BACKEND="$(env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-backend --checkout . --base "${GATE_BASE:-origin/main}")" \
   || { echo "GATE_RESULT: FAIL (no backend decision)"; exit 1; }
 GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminal_drop) | binary(real_app_card_drop)'
 if runs real-app; then
   step real-app-frontend env -C app pnpm build
   if [ "$GATE_BACKEND" = shared ]; then
-    step real-app-files python3 -B .claude/tools/lanes.py gate-tier real-app --checkout . \
+    step real-app-files env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-tier real-app --checkout . \
       --base "${GATE_BASE:-origin/main}" --filter "$GATE_REALAPP_FILTER"
   else
     step real-app-files env CARGO_TARGET_DIR="$GATE_TAURI" \
@@ -255,7 +257,7 @@ fi
 # devserver sits on hylla-fe-api, so a change reaching that crate runs it (DL-440 item 4).
 if runs e2e; then
   if [ "$GATE_BACKEND" = shared ]; then
-    step e2e python3 -B .claude/tools/lanes.py gate-tier e2e --checkout . --base "${GATE_BASE:-origin/main}"
+    step e2e env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-tier e2e --checkout . --base "${GATE_BASE:-origin/main}"
   else
     step e2e env -C app pnpm test:e2e
   fi

@@ -56,7 +56,8 @@
 //!   gate-plan  [--base <rev> | --path <p>...] [--shell]: the DL-440 map — which local gate tiers
 //!              the change set since the merge-base can affect, every skipped tier named;
 //!              `--path` asks about named paths instead; `--shell` prints the assignments the
-//!              §2.1 recipe evaluates (gate_map.rs)
+//!              §2.1 recipe evaluates; `--backend --path <p>...` prints `shared` or `lane`, the
+//!              prebuilt-binaries answer `lanes.py gate-backend` asks for (gate_map.rs)
 
 mod act;
 mod action_pins;
@@ -156,7 +157,7 @@ fn main() -> Result<()> {
                  |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation|tool-suites|owned-pins\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|pre-push|release-check|list>\
-                 |doctor|gate-plan [--base <rev> | --path <p>...] [--shell]>",
+                 |doctor|gate-plan [--base <rev> | --path <p>...] [--shell] | --backend [--path <p>...]>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);

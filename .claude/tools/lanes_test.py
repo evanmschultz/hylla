@@ -42,6 +42,9 @@ DECLARED_STEPS = lanes.STEPS
 STEPS = {"workspace": [("cli", ["cargo", "build", "--locked", "--offline"])]}
 lanes.STEPS = STEPS
 CHECKOUT = os.path.dirname(os.path.dirname(TOOLS))
+# Where this checkout's xtask builds when a case asks the real gate map: the caller's own dir, as
+# the gate's `tool-suites` step passes it.
+MAP_TARGET = os.environ.get("CARGO_TARGET_DIR")
 CFG_IF = "=1.0.4"
 PAST = 946684800  # 2000-01-01: older than any seed output
 
@@ -1779,6 +1782,46 @@ def hooks_keep_what_others_wrote():
         fail(f"a hook with no #! line was edited ({err!r})")
 
 
+def gate_backend_is_the_gate_maps_answer():
+    """DL-440: whether a change may run on main's prebuilt binaries is the gate map's answer, on
+    this checkout's real map. The desktop app compiles docs/examples/desktop-settings.toml in, so
+    it is a Rust change though it sits under docs/; the app's own source is front end."""
+    if not MAP_TARGET:
+        return fail("gate_backend_is_the_gate_maps_answer needs CARGO_TARGET_DIR for the map's "
+                    "xtask build, as the gate's tool-suites step passes it")
+    for paths, want in ((["docs/examples/desktop-settings.toml"], False),
+                        (["app/src/App.tsx"], True),
+                        (["app/src/App.tsx", "docs/DEFERRED.md"], True),
+                        (["app/src/App.tsx", "docs/examples/desktop-settings.toml"], False)):
+        got, why = lanes.map_backend(CHECKOUT, paths, MAP_TARGET)
+        if got is not want:
+            fail(f"the gate map's backend for {paths}: {'shared' if got else 'lane'} ({why})")
+        elif not want and "desktop-settings.toml" not in why:
+            fail(f"a lane answer does not name the path that reaches a binary: {why}")
+
+
+@contextlib.contextmanager
+def toy_map():
+    """The toy repo has no xtask, so its cases get a classifier with the real map's shape: front
+    end under app/ outside app/src-tauri/, or prose in .md, and any .rs or other path a Rust
+    change. The real map is held by gate_backend_is_the_gate_maps_answer."""
+    saved = lanes.map_backend
+
+    def front(p):
+        return (p.startswith("app/") and not p.startswith("app/src-tauri/")) or p.endswith(".md")
+
+    def classify(checkout, paths, target):
+        rust = [p for p in paths if p.endswith(".rs") or not front(p)]
+        return (False, f"{rust[0]}: toy rule") if rust else (True, f"{len(paths)} toy path(s)")
+
+    lanes.map_backend = classify
+    try:
+        yield
+    finally:
+        lanes.map_backend = saved
+
+
+@toy_map()
 def front_end_only_reads_the_tree_against_mains_tip():
     """DL-591 item 3's selector: a lane whose tree differs from main's TIP only in front-end paths
     takes main's shared build; a Rust change anywhere, untracked or committed, or Rust main gained
@@ -1895,6 +1938,7 @@ fn real_app_probe() {
 '''
 
 
+@toy_map()
 def gate_tiers_run_on_mains_prebuilt_binaries():
     """DL-591 item 3 in the gate: for a front-end-only lane the real-app and e2e tiers run on
     main's prebuilt binaries and compile nothing. The real-app tests come from main's archive,
@@ -1982,6 +2026,7 @@ def e2e_bins_match_the_playwright_declaration():
         fail("e2e-bins.ts pins another number of binaries than lanes.E2E_BINS builds")
 
 
+@toy_map()
 def fe_lane_app_never_builds_rust():
     """DL-591 item 3, held at the verb: `lanes.py app` on a front-end-only lane takes the shared
     bundle and never the lane build; on a lane with Rust changes, the lane build."""
@@ -2026,7 +2071,7 @@ def main():
                  merge_into_a_lane_reseeds_it_by_itself,
                  after_merge_refreshes_a_stale_seed_then_reseeds,
                  a_refused_after_merge_is_finished_by_the_next_lane_command,
-                 hooks_keep_what_others_wrote,
+                 hooks_keep_what_others_wrote, gate_backend_is_the_gate_maps_answer,
                  front_end_only_reads_the_tree_against_mains_tip,
                  shared_app_builds_once_per_main_commit, fe_lane_app_never_builds_rust,
                  gate_tiers_run_on_mains_prebuilt_binaries,

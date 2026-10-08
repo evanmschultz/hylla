@@ -119,7 +119,8 @@ like the stable `[cache] auto-clean-frequency` (default daily), covers only the 
 cache under CARGO_HOME (cargo reference: config `cache.auto-clean-frequency`, unstable `gc`).
 
 THE GATE'S PREBUILT TIERS (DL-591 item 3): a checkout whose tree differs from <base>'s tip only in
-front-end paths runs the gate's real-app and e2e tiers on <base>'s shared builds (`gate-tier`): the
+paths the gate map calls prose or front end (`cargo xtask gate-plan --backend`, DL-440; it builds in
+$CARGO_TARGET_DIR) runs the gate's real-app and e2e tiers on <base>'s shared builds (`gate-tier`): the
 wdio dev app and a nextest archive of the Tauri crate's tests, and the e2e binaries, each built once
 per <base> commit. A run clones what it uses into its own `hylla-prebuilt-run-*` dir, so a rebuild
 for a newer commit never swaps a binary under it, and removes that dir when it ends.
@@ -1406,9 +1407,6 @@ SHARED_STAMP = ".hylla-shared.json"
 SHARED_IDENTITY = {"identifier": "app.hylla.test.shared", "productName": "Hylla Test shared"}
 SHARED_VARIANTS = {False: ("hylla-app-plain", []), True: ("hylla-app-wdio", ["--features", "wdio"])}
 DEV_URL_VAR = "HYLLA_LANE__DEV_URL"
-# Whatever a path outside these changes may reach the binary, so it is Rust until shown otherwise.
-FRONT_END = "app/"
-NOT_FRONT_END = "app/src-tauri/"
 SERVER_WAIT_S = 60.0
 
 
@@ -1416,25 +1414,37 @@ def shared_app_dir(root):
     return os.path.join(root, SHARED_APP)
 
 
-def _is_front_end(path):
-    name = os.path.basename(path)
-    if path.endswith(".rs") or name in ("Cargo.toml", "Cargo.lock", "build.rs"):
-        return False
-    return (path.startswith(FRONT_END) and not path.startswith(NOT_FRONT_END)) \
-        or path.startswith("docs/") or path.endswith(".md")
+def map_backend(checkout, paths, target):
+    """(True, why) when the gate map (DL-440) calls every one of `paths` prose or front end, else
+    (False, the first path that may reach a binary and the map's reason). `target` is the cargo
+    target dir the checkout's xtask builds in. The map is the one answer the gate's tier plan
+    also gives, so a file a crate compiles in can never be front end here and Rust there."""
+    if not target:
+        raise LaneError("asking the gate map needs a cargo target dir: set CARGO_TARGET_DIR")
+    argv = ["cargo", "xtask", "gate-plan", "--backend"]
+    for p in paths:
+        argv += ["--path", p]
+    out = subprocess.run(argv, cwd=checkout, env=cargo_env(target), capture_output=True, text=True)
+    answer, _, why = out.stdout.strip().partition("\t")
+    if out.returncode or answer not in ("shared", "lane") or not why:
+        tail = "\n".join((out.stderr or out.stdout).strip().splitlines()[-15:])
+        raise LaneError(f"`cargo xtask gate-plan --backend` in {checkout} gave no answer "
+                        f"(exit {out.returncode}):\n{tail}")
+    return answer == "shared", why
 
 
-def front_end_only(lane, base="main"):
-    """(True, why) when the lane's tree differs from `base`'s TIP only in front-end paths, so
-    `base`'s build is byte for byte this lane's backend; else (False, the first other path).
-    Against the tip, not the merge-base: Rust main gained since the fork is Rust the lane lacks."""
+def front_end_only(lane, base="main", target=None):
+    """(True, why) when the lane's tree differs from `base`'s TIP only in paths the gate map calls
+    prose or front end, so `base`'s build is byte for byte this lane's backend; else (False, why).
+    Against the tip, not the merge-base: Rust main gained since the fork is Rust the lane lacks.
+    `target` defaults to $CARGO_TARGET_DIR, where the map's xtask builds."""
     changed = set(_git(lane, "diff", "--name-only", base).splitlines())
     changed |= set(_git(lane, "ls-files", "--others", "--exclude-standard").splitlines())
     changed.discard("")
-    other = sorted(p for p in changed if not _is_front_end(p))
-    if other:
-        return False, f"{other[0]} differs from {base} and may reach the binary"
-    return True, f"{len(changed)} path(s) differ from {base}, all front end"
+    if not changed:
+        return True, f"nothing differs from {base}"
+    fe, why = map_backend(lane, sorted(changed), target or os.environ.get("CARGO_TARGET_DIR"))
+    return fe, f"against {base}'s tip: {why}"
 
 
 @contextlib.contextmanager
@@ -1721,7 +1731,8 @@ def shared_bundle(repo, job, root=None, wdio=False, base="main"):
 
 def app_backend(repo, job, choice="auto", base="main"):
     """(shared?, why) for `app`: a front-end-only lane never builds Rust (DL-591 item 3)."""
-    fe, why = front_end_only(_lane_path(repo, job), base)
+    fe, why = front_end_only(_lane_path(repo, job), base,
+                             lane_target(reap._root(None), job, "workspace"))
     if choice == "lane":
         return False, f"--backend lane; {why}"
     if choice == "main" and not fe:
@@ -2599,7 +2610,8 @@ def main(argv):
                                             "state moved, refreshing a stale seed first")
     am.add_argument("--checkout", required=True)
     gb = sub.add_parser("gate-backend", help="print `shared` when <checkout> differs from <base>'s "
-                                             "tip only in front end, else `lane`; why on stderr")
+                                             "tip only in what the gate map calls prose or front "
+                                             "end, else `lane`; why on stderr")
     gb.add_argument("--checkout", required=True)
     gb.add_argument("--base", default="main")
     gt = sub.add_parser("gate-tier", help="run the gate's real-app or e2e tier for a front-end-only "
