@@ -22,12 +22,18 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { vi } from "vitest";
 import type { RemoteTarget } from "./lib/remote-bridge";
-import type { AcquireParams, SlotAdapter } from "./lib/rendererPool";
 
 export type IpcCall = { cmd: string; args: unknown };
 export type IpcAnswer = (cmd: string, args: unknown) => unknown;
 
-type Internals = { runCallback(id: number, data: unknown): void };
+type Internals = {
+  runCallback(id: number, data: unknown): void;
+  invoke(
+    cmd: string,
+    args?: unknown,
+    options?: { headers?: HeadersInit },
+  ): Promise<unknown>;
+};
 
 function internals(): Internals {
   return (window as unknown as { __TAURI_INTERNALS__: Internals })
@@ -52,11 +58,25 @@ export class DesktopIpc {
   /** Why the desktop refuses a subscription to `event`; null subscribes. */
   refuseListen: (event: string) => unknown = () => null;
   private readonly heard = new Map<string, number[]>();
+  private readonly headers = new WeakMap<IpcCall, Record<string, string>>();
+
+  /** The headers `call` carried, as the desktop reads them. */
+  headersOf(call: IpcCall): Record<string, string> {
+    return this.headers.get(call) ?? {};
+  }
 
   /** Answers for the webview `label`, which `getCurrentWebview` reads. */
   install(label = "main"): this {
-    mockIPC((cmd, args) => this.handle(cmd, args));
+    mockIPC((cmd, args) => this.handle(cmd, args, {}));
     mockWindows(label);
+    // `mockIPC` drops a command's options, and the desktop routes a
+    // keystroke to its shell by the `x-pty-id` header they carry.
+    internals().invoke = async (cmd, args, options) =>
+      this.handle(
+        cmd,
+        args,
+        Object.fromEntries(new Headers(options?.headers ?? {})),
+      );
     return this;
   }
 
@@ -66,7 +86,11 @@ export class DesktopIpc {
     this.answer = answer;
   }
 
-  private handle(cmd: string, raw: unknown): unknown {
+  private handle(
+    cmd: string,
+    raw: unknown,
+    headers: Record<string, string>,
+  ): unknown {
     const args = (raw ?? {}) as Record<string, unknown>;
     switch (cmd) {
       case "plugin:event|listen": {
@@ -90,7 +114,9 @@ export class DesktopIpc {
         this.emit(args.event as string, args.payload);
         return null;
     }
-    this.calls.push({ cmd, args: raw });
+    const call = { cmd, args: raw };
+    this.headers.set(call, headers);
+    this.calls.push(call);
     return this.answer(cmd, raw);
   }
 
@@ -632,43 +658,197 @@ export function bufferText(term: Terminal): string {
   return lines.join("\n");
 }
 
-/** What the pool asks of the session for a leaf, recorded; `over` replaces any part. */
-export function slotAdapter(over: Partial<SlotAdapter> = {}): SlotAdapter {
-  return {
-    resolveLeaf: () => ({
-      writeToPty() {},
-      inputRefusal: () => null,
-      resizePty() {},
-      kickPty() {},
-    }),
-    evictLeaf() {},
-    isLeafFocused: () => false,
-    isLeafBlocks: () => false,
-    isLeafBusy: () => false,
-    isLeafVisible: () => true,
-    storeSnapshot() {},
-    ...over,
-  };
+/** A channel the webview handed the desktop, and how many messages it carried. */
+type Wire = { id: number; sent: number };
+
+/**
+ * The desktop's terminal service as the webview reaches it: `pty_open` starts
+ * a shell, numbered from `first` on, whose output and exit ride the channels
+ * the open handed over; typing arrives on `pty_write`, sent to the shell its
+ * `x-pty-id` header names, as the desktop routes it. Whether a hidden tab's
+ * shell is running something is `busy`. Every other command goes to `other`.
+ */
+export class DesktopShells {
+  busy = false;
+  /** Why the desktop refuses to start a shell; null starts it. */
+  openRefusal: unknown = null;
+  /**
+   * `pty_reattach`'s reply, handing a reloaded page back the shell it held;
+   * null refuses. The shell's replay rides `output` after it.
+   */
+  reattachReply: Record<string, unknown> | null = null;
+  private next: number;
+  private readonly shells = new Map<number, { data: Wire; exit: Wire }>();
+
+  constructor(
+    private readonly ipc: DesktopIpc,
+    first = 41,
+  ) {
+    this.next = first;
+  }
+
+  /** The desktop's answer to every command, its shells' first. */
+  answering(other: IpcAnswer = refuse): IpcAnswer {
+    return (cmd, args) => {
+      switch (cmd) {
+        case "pty_open": {
+          if (this.openRefusal !== null) throw this.openRefusal;
+          const id = this.next++;
+          this.wire(id, args);
+          return id;
+        }
+        case "pty_reattach": {
+          if (this.reattachReply === null) {
+            throw new Error("the desktop has no shell to hand back");
+          }
+          this.wire((args as { id: number }).id, args);
+          return this.reattachReply;
+        }
+        case "pty_write":
+        case "pty_resize":
+        case "pty_close":
+          return null;
+        case "pty_has_foreground_job":
+        case "pty_has_foreground_process":
+          return this.busy;
+        // A desktop with no phone link declared: every shell is this window's.
+        case "terminal_owner":
+          return null;
+      }
+      return other(cmd, args);
+    };
+  }
+
+  private wire(pty: number, args: unknown): void {
+    const a = args as { onData: { id: number }; onExit: { id: number } };
+    this.shells.set(pty, {
+      data: { id: a.onData.id, sent: 0 },
+      exit: { id: a.onExit.id, sent: 0 },
+    });
+  }
+
+  private shell(pty: number) {
+    const s = this.shells.get(pty);
+    if (!s) throw new Error(`the desktop opened no shell ${pty}`);
+    return s;
+  }
+
+  /** Shell `pty` printing `text`. */
+  output(pty: number, text: string): void {
+    const wire = this.shell(pty).data;
+    internals().runCallback(wire.id, {
+      message: new TextEncoder().encode(text).buffer,
+      index: wire.sent++,
+    });
+  }
+
+  /** Shell `pty` ending with `code`. */
+  exit(pty: number, code: number): void {
+    const wire = this.shell(pty).exit;
+    internals().runCallback(wire.id, { message: code, index: wire.sent++ });
+  }
+
+  /** What reached shell `pty`, write by write. */
+  typed(pty: number): string[] {
+    return this.ipc.calls
+      .filter(
+        (c) =>
+          c.cmd === "pty_write" &&
+          this.ipc.headersOf(c)["x-pty-id"] === `${pty}`,
+      )
+      .map((c) => new TextDecoder().decode(c.args as Uint8Array));
+  }
+
+  /** Each size shell `pty` was given, in order. */
+  sizes(pty: number): [number, number][] {
+    return this.ipc
+      .argsOf("pty_resize")
+      .map((a) => a as { id: number; cols: number; rows: number })
+      .filter((a) => a.id === pty)
+      .map((a) => [a.cols, a.rows]);
+  }
 }
 
-/** A leaf with no history coming on screen in a detached container. */
-export function slotParams(
+async function until(what: string, ok: () => boolean): Promise<void> {
+  await vi.waitFor(() => {
+    if (!ok()) throw new Error(what);
+  });
+}
+
+/**
+ * A terminal pane's session for `leafId`, as `TerminalPane` holds it: the real
+ * `useTerminalSession`, drawing into `container`. Resolves once a shown leaf
+ * has its grid, and once its shell is open unless `shell` is false. `show` is
+ * the pane coming on or off screen; `close` is its tab closing.
+ */
+export async function mountSession(
   leafId: number,
-  over: Partial<AcquireParams> = {},
-): AcquireParams {
+  {
+    container = document.createElement("div"),
+    visible = true,
+    focused = true,
+    blocks = false,
+    remote,
+    shell = true,
+  }: {
+    container?: HTMLDivElement;
+    visible?: boolean;
+    focused?: boolean;
+    blocks?: boolean;
+    remote?: RemoteTarget;
+    shell?: boolean;
+  } = {},
+) {
+  const [{ renderHook }, session, pool] = await Promise.all([
+    import("@testing-library/react"),
+    import("./lib/useTerminalSession"),
+    import("./lib/rendererPool"),
+  ]);
+  const ref = { current: container };
+  const hook = renderHook(
+    (p: { visible: boolean; focused: boolean }) =>
+      session.useTerminalSession({
+        leafId,
+        container: ref,
+        visible: p.visible,
+        focused: p.focused,
+        blocks,
+        remote,
+      }),
+    { initialProps: { visible, focused } },
+  );
+  if (visible) {
+    await until(`leaf ${leafId} has no grid yet`, () =>
+      Boolean(pool.getSlotForLeaf(leafId)),
+    );
+  }
+  if (shell && !remote) {
+    await until(
+      `leaf ${leafId} has no shell yet`,
+      () => session.ptyIdForLeaf(leafId) !== null,
+    );
+  }
   return {
     leafId,
-    container: document.createElement("div"),
-    snapshot: null,
-    altScreen: false,
-    drainRing: () => {},
-    shellExited: false,
-    searchQuery: null,
-    cols: 80,
-    rows: 24,
-    ownsSize: true,
-    registerOsc: () => [],
-    onSearchReady: () => {},
-    ...over,
+    hook,
+    /** The shell this leaf types into. */
+    get pty(): number {
+      const id = session.ptyIdForLeaf(leafId);
+      if (id === null) throw new Error(`leaf ${leafId} has no shell`);
+      return id;
+    },
+    /** The xterm this leaf draws in, bound or kept. */
+    get term(): Terminal {
+      const term = pool.getLiveSlotForLeaf(leafId)?.term;
+      if (!term) throw new Error(`leaf ${leafId} has no grid`);
+      return term;
+    },
+    show(shown: boolean, isFocused = focused): void {
+      hook.rerender({ visible: shown, focused: isFocused });
+    },
+    close(): void {
+      hook.unmount();
+      session.disposeSession(leafId);
+    },
   };
 }

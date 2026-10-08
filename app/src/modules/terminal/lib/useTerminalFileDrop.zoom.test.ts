@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { cleanup, renderHook } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DesktopIpc,
+  DesktopShells,
   installTerminalHost,
-  slotAdapter,
-  slotParams,
+  mountSession,
 } from "../terminalBoundary.test-support";
 
 // The pool reads the platform once, at import.
@@ -20,36 +20,23 @@ vi.hoisted(() => {
 vi.mock("@xterm/addon-webgl", () => import("../terminalBoundary.test-support"));
 
 // The app's side across IPC: it kept nothing of these drops, so Tauri's paths
-// are typed.
-const answer = (cmd: string) => {
+// are typed. Before the session module loads: it subscribes as it does.
+const ipc = new DesktopIpc().install();
+const shells = new DesktopShells(ipc);
+const answer = shells.answering((cmd) => {
   if (cmd === "file_drop_kept") return null;
   throw new Error(`unexpected ${cmd}`);
-};
-const ipc = new DesktopIpc().install();
+});
 ipc.reset(answer);
 
 installTerminalHost();
-const { acquireSlot, configureRendererPool } = await import("./rendererPool");
+const session = await import("./useTerminalSession");
 const { useTerminalFileDrop } = await import("./useTerminalFileDrop");
-
-/** Each leaf's typing since the last ask. */
-const typed = new Map<number, string[]>();
-
-beforeAll(() => {
-  configureRendererPool(
-    slotAdapter({
-      resolveLeaf: (leafId) => ({
-        writeToPty: (d: string) => typed.get(leafId)?.push(d),
-        inputRefusal: () => null,
-        resizePty() {},
-        kickPty() {},
-      }),
-    }),
-  );
-});
 
 afterEach(() => {
   cleanup();
+  for (const s of session.terminalDebugStats().sessions)
+    session.disposeSession(s.leafId);
   ipc.reset(answer);
   document.body.innerHTML = "";
   document.documentElement.style.removeProperty("--app-zoom");
@@ -57,30 +44,40 @@ afterEach(() => {
 });
 
 let nextLeaf = 100;
-function bind(leafId: number) {
-  typed.set(leafId, []);
-  acquireSlot(slotParams(leafId));
+
+/** A pane on the page holding a terminal tab, its shell open. */
+async function paneWithTerminal(leafId: number) {
+  const pane = document.createElement("div");
+  pane.dataset.paneLeaf = String(leafId);
+  document.body.appendChild(pane);
+  const tab = await mountSession(leafId, { container: pane });
+  return { pane, pty: tab.pty };
 }
 
 /** Two terminals side by side, split at CSS x=`split`. */
-function twoPanes(split: number) {
+async function twoPanes(split: number) {
   const left = nextLeaf++;
   const right = nextLeaf++;
-  bind(left);
-  bind(right);
-  document.body.innerHTML = `<div data-pane-leaf="${left}" id="left"></div><div data-pane-leaf="${right}" id="right"></div>`;
-  const leftEl = document.getElementById("left") as HTMLElement;
-  const rightEl = document.getElementById("right") as HTMLElement;
+  const l = await paneWithTerminal(left);
+  const r = await paneWithTerminal(right);
   const hits: [number, number][] = [];
   document.elementFromPoint = (x: number, y: number) => {
     hits.push([x, y]);
-    return x < split ? leftEl : rightEl;
+    return x < split ? l.pane : r.pane;
   };
-  /** The leaves whose terminal was typed into since the last ask. */
+  const seen = new Map([
+    [left, 0],
+    [right, 0],
+  ]);
+  /** The leaves whose shell was typed into since the last ask. */
   const typedInto = () =>
-    [left, right].flatMap((leaf) => {
-      const got = typed.get(leaf)?.length ? [leaf] : [];
-      typed.set(leaf, []);
+    [
+      [left, l.pty],
+      [right, r.pty],
+    ].flatMap(([leaf, pty]) => {
+      const now = shells.typed(pty).length;
+      const got = now > (seen.get(leaf) ?? 0) ? [leaf] : [];
+      seen.set(leaf, now);
       return got;
     });
   return { left, right, hits, typedInto };
@@ -109,7 +106,7 @@ describe("a native file drop under page zoom", () => {
     vi.stubGlobal("innerHeight", 400);
     vi.stubGlobal("devicePixelRatio", 3);
     document.documentElement.style.setProperty("--app-zoom", "1.5");
-    const panes = twoPanes(200);
+    const panes = await twoPanes(200);
     await listening();
     // The cursor is over the LEFT pane at CSS (150, 100): window point (225, 150).
     await dropAt(225, 150);
@@ -129,7 +126,7 @@ describe("a native file drop under page zoom", () => {
     vi.stubGlobal("devicePixelRatio", dpr);
     document.documentElement.style.setProperty("--app-zoom", String(zoom));
     const split = 200;
-    const panes = twoPanes(split);
+    const panes = await twoPanes(split);
     await listening();
     await dropAt((split - 10) * zoom, 50 * zoom);
     expect(panes.typedInto()).toEqual([panes.left]);

@@ -974,6 +974,16 @@ function sayGone(leafId: number, s: Session, why: string): void {
 
 const QUEUE_MARK = new Uint8Array(0);
 
+/**
+ * Whether `term` is still this leaf's grid. A reset or resize queued behind a
+ * write runs from xterm's parse timer, which outlives the terminal's dispose
+ * (a closed pane, an idle reap) and a pool grid passing to another leaf; on a
+ * disposed terminal it asks for a frame that reads a renderer that is gone.
+ */
+function isLeafGrid(leafId: number, term: Terminal): boolean {
+  return getLiveSlotForLeaf(leafId)?.term === term;
+}
+
 // The reset rides the write queue: a bare reset() runs before output already
 // queued is parsed, and that stale output would land on the fresh screen.
 function resetForReplay(leafId: number, s: Session): void {
@@ -981,7 +991,9 @@ function resetForReplay(leafId: number, s: Session): void {
   s.dormantRing = new DormantRing();
   s.altScreenAtRelease = false;
   const term = getLiveSlotForLeaf(leafId)?.term;
-  term?.write(QUEUE_MARK, () => term.reset());
+  term?.write(QUEUE_MARK, () => {
+    if (isLeafGrid(leafId, term)) term.reset();
+  });
 }
 
 /**
@@ -1021,7 +1033,9 @@ function applyRemoteSize(
   if (cols <= 0 || rows <= 0) return;
   // Queued so output produced at the previous size is parsed at that size.
   const term = getLiveSlotForLeaf(leafId)?.term;
-  term?.write(QUEUE_MARK, () => term.resize(cols, rows));
+  term?.write(QUEUE_MARK, () => {
+    if (isLeafGrid(leafId, term)) term.resize(cols, rows);
+  });
 }
 
 function endRemoteSession(
@@ -1137,12 +1151,13 @@ function writeReplay(
   if (term) {
     let back: [number, number] | null = null;
     term.write(QUEUE_MARK, () => {
+      if (!isLeafGrid(leafId, term)) return;
       back = [term.cols, term.rows];
       if (got.cols > 0 && got.rows > 0) term.resize(got.cols, got.rows);
     });
     term.write(bytes, () => {
       s.replyMute = Math.max(0, s.replyMute - 1);
-      if (back) term.resize(back[0], back[1]);
+      if (back && isLeafGrid(leafId, term)) term.resize(back[0], back[1]);
     });
   } else {
     s.dormantRing.pushWhole(bytes);
@@ -1483,7 +1498,7 @@ function lockRemoteGrid(leafId: number, s: Session): void {
   if (!s.remote || !term) return;
   const sub = term.onResize(() => {
     queueMicrotask(() => {
-      if (s.disposed || getLiveSlotForLeaf(leafId)?.term !== term) return;
+      if (s.disposed || !isLeafGrid(leafId, term)) return;
       snapToDesktopSize(s, term);
     });
   });
@@ -1527,7 +1542,9 @@ function snapToOwnerSize(leafId: number, s: Session): void {
   const size = s.takenElsewhere?.size;
   if (!size) return;
   const term = getLiveSlotForLeaf(leafId)?.term;
-  term?.write(QUEUE_MARK, () => term.resize(size.cols, size.rows));
+  term?.write(QUEUE_MARK, () => {
+    if (isLeafGrid(leafId, term)) term.resize(size.cols, size.rows);
+  });
 }
 
 function attachSession(

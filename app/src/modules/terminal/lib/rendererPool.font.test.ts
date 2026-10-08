@@ -1,13 +1,22 @@
 // @vitest-environment jsdom
 
+import { cleanup } from "@testing-library/react";
 import { FitAddon } from "@xterm/addon-fit";
 import type { Terminal } from "@xterm/xterm";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import {
   DesktopIpc,
+  DesktopShells,
   installTerminalHost,
-  slotAdapter,
-  slotParams,
+  mountSession,
 } from "../terminalBoundary.test-support";
 
 vi.mock("@xterm/addon-webgl", () => import("../terminalBoundary.test-support"));
@@ -21,7 +30,8 @@ const FACE_BYTES: Record<number, ArrayBuffer> = {
 // The desktop host is the boundary: its lookup has its own tests against Core
 // Text and real font files (src-tauri/src/modules/fonts.rs).
 const ipc = new DesktopIpc().install();
-ipc.answer = (cmd, raw) => {
+const shells = new DesktopShells(ipc);
+ipc.answer = shells.answering((cmd, raw) => {
   const args = raw as { family: string; weight: number; name: string };
   if (cmd === "installed_font_family") {
     if (args.name === INSTALLED) {
@@ -33,7 +43,7 @@ ipc.answer = (cmd, raw) => {
   const bytes = FACE_BYTES[args.weight];
   if (args.family === INSTALLED && bytes) return bytes;
   throw { kind: "not_installed", family: args.family };
-};
+});
 const asked = () =>
   ipc.argsOf("installed_font_face").map((a) => {
     const { family, weight } = a as { family: string; weight: number };
@@ -67,6 +77,7 @@ installTerminalHost();
 const { usePreferencesStore } = await import("@/modules/settings/preferences");
 const { resolveFontFamily } = await import("@/lib/fonts");
 const pool = await import("./rendererPool");
+const session = await import("./useTerminalSession");
 const { terminalFontRefusal } = await import("./terminalFace");
 
 beforeAll(() => {
@@ -83,12 +94,30 @@ beforeAll(() => {
   });
   globalThis.requestAnimationFrame = () => 0;
   globalThis.cancelAnimationFrame = () => {};
-  pool.configureRendererPool(slotAdapter());
 });
 
-function acquire(leafId: number) {
-  const slot = pool.acquireSlot(slotParams(leafId));
+afterEach(() => {
+  cleanup();
+  for (const s of session.terminalDebugStats().sessions)
+    session.disposeSession(s.leafId);
+});
+
+/** A terminal tab on screen; returns the grid it draws in. */
+async function acquire(leafId: number) {
+  await mountSession(leafId);
+  const slot = pool.getSlotForLeaf(leafId);
+  if (!slot) throw new Error(`leaf ${leafId} has no grid`);
   fitTerm.set(slot.fitAddon, slot.term);
+  return slot;
+}
+
+/** A tab out of sight: its idle grid is handed back to the pool, kept. */
+async function pooled(leafId: number) {
+  const tab = await mountSession(leafId);
+  const slot = pool.getSlotForLeaf(leafId);
+  tab.show(false);
+  await vi.waitFor(() => expect(pool.getSlotForLeaf(leafId)).toBeNull());
+  if (!slot) throw new Error(`leaf ${leafId} had no grid`);
   return slot;
 }
 
@@ -110,10 +139,9 @@ beforeEach(() => {
 });
 
 describe("with the terminal switch off, every terminal follows the General font", () => {
-  it("open and pooled terminals take General size, face and weight in one change, with no pane mounted", () => {
-    const shown = acquire(1);
-    const pooled = acquire(2);
-    pool.releaseSlot(2);
+  it("open and pooled terminals take General size, face and weight in one change, with no pane mounted", async () => {
+    const shown = await acquire(1);
+    const kept = await pooled(2);
     expect(shown.term.options.fontSize).toBe(12);
     fitCalls.mockClear();
 
@@ -125,7 +153,7 @@ describe("with the terminal switch off, every terminal follows the General font"
       codeFontWeight: "300",
     });
 
-    for (const slot of [shown, pooled]) {
+    for (const slot of [shown, kept]) {
       expect(slot.term.options).toMatchObject({
         fontSize: 18,
         fontFamily: resolveFontFamily("Hack Nerd Font"),
@@ -137,8 +165,8 @@ describe("with the terminal switch off, every terminal follows the General font"
     expect(fitsOf(shown.term)).toBe(1);
   });
 
-  it("each slot's cell is measured from the page's own advance", () => {
-    const slot = acquire(3);
+  it("each slot's cell is measured from the page's own advance", async () => {
+    const slot = await acquire(3);
     const strategy = (
       slot.term as unknown as {
         _core: {
@@ -154,7 +182,7 @@ describe("an installed face reaches the terminal as a web font", () => {
   // WKWebView draws xterm's WebGL glyph atlas, a canvas outside the page, with
   // web and system fonts only: a face the user installed has to become one.
   it("registers the face's regular and bold bytes and draws every terminal with them", async () => {
-    const slot = acquire(10);
+    const slot = await acquire(10);
     await pool.ensureTerminalFace();
 
     // Once per weight since the pool started, however often it was asked.
@@ -174,7 +202,7 @@ describe("an installed face reaches the terminal as a web font", () => {
       `"${alias}", ${resolveFontFamily(INSTALLED)}`,
     );
     // A terminal made after the load starts on it.
-    expect(acquire(11).term.options.fontFamily).toBe(
+    expect((await acquire(11)).term.options.fontFamily).toBe(
       slot.term.options.fontFamily,
     );
   });
@@ -182,7 +210,7 @@ describe("an installed face reaches the terminal as a web font", () => {
   it("a family the host does not have keeps the declared stack", async () => {
     added.length = 0;
     usePreferencesStore.setState({ terminalFontFamily: "No Such Font Xyz" });
-    const slot = acquire(12);
+    const slot = await acquire(12);
     await pool.ensureTerminalFace();
     expect(added).toEqual([]);
     expect(slot.term.options.fontFamily).toBe(

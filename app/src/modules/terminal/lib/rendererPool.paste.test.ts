@@ -1,21 +1,14 @@
 // @vitest-environment jsdom
 
-import {
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
+import { cleanup } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DesktopIpc,
+  DesktopShells,
   installTerminalHost,
   keyHandlerOf,
+  mountSession,
   recordKeyHandlers,
-  slotAdapter,
-  slotParams,
 } from "../terminalBoundary.test-support";
 
 // The pool reads the platform once, at import.
@@ -32,48 +25,39 @@ vi.mock("@xterm/addon-webgl", () => import("../terminalBoundary.test-support"));
 // Tauri's clipboard plugin, across IPC: what the native clipboard answers.
 const clipboard = { read: (): unknown => "" };
 const ipc = new DesktopIpc().install();
-const answer = (cmd: string) => {
+const shells = new DesktopShells(ipc);
+const answer = shells.answering((cmd) => {
   if (cmd === "plugin:clipboard-manager|read_text") return clipboard.read();
   throw new Error(`unexpected ${cmd}`);
-};
+});
+ipc.reset(answer);
 
 installTerminalHost();
 recordKeyHandlers();
-const { acquireSlot, configureRendererPool } = await import("./rendererPool");
+const session = await import("./useTerminalSession");
 const { NO_TEXT_ON_CLIPBOARD, clipboardFailure, dismissClipboardFailure } =
   await import("./terminalClipboard");
-
-/** What reached each leaf's shell. */
-const shell = new Map<number, string[]>();
-
-beforeAll(() => {
-  configureRendererPool(
-    slotAdapter({
-      resolveLeaf: (leafId) => ({
-        writeToPty: (d: string) => shell.get(leafId)?.push(d),
-        inputRefusal: () => null,
-        resizePty() {},
-        kickPty() {},
-      }),
-    }),
-  );
-});
 
 beforeEach(() => {
   ipc.reset(answer);
   dismissClipboardFailure();
 });
 afterEach(() => {
+  cleanup();
+  for (const s of session.terminalDebugStats().sessions)
+    session.disposeSession(s.leafId);
   vi.unstubAllEnvs();
 });
 
 let nextLeaf = 1;
-function bind() {
-  const leafId = nextLeaf++;
-  const typed: string[] = [];
-  shell.set(leafId, typed);
-  const { term } = acquireSlot(slotParams(leafId));
-  return { keyHandler: keyHandlerOf(term), typed };
+/** A terminal tab on screen, its shell open and nothing sent since. */
+async function open() {
+  const tab = await mountSession(nextLeaf++);
+  ipc.calls.length = 0;
+  return {
+    keyHandler: keyHandlerOf(tab.term),
+    typed: () => shells.typed(tab.pty),
+  };
 }
 
 const cmdV = () =>
@@ -89,20 +73,20 @@ const settle = () => new Promise((r) => setTimeout(r, 0));
 describe("Cmd+V in the Mac desktop app", () => {
   it("pastes what the native clipboard holds", async () => {
     clipboard.read = () => "HYLLA-MARKER";
-    const term = bind();
+    const term = await open();
     const e = cmdV();
     expect(term.keyHandler(e)).toBe(false);
     expect(e.defaultPrevented).toBe(true);
-    await vi.waitFor(() => expect(term.typed).toEqual(["HYLLA-MARKER"]));
+    await vi.waitFor(() => expect(term.typed()).toEqual(["HYLLA-MARKER"]));
   });
 
   it("sends an empty paste for an image, so Claude Code fetches it", async () => {
     clipboard.read = () => {
       throw NO_TEXT_ON_CLIPBOARD;
     };
-    const term = bind();
+    const term = await open();
     term.keyHandler(cmdV());
-    await vi.waitFor(() => expect(term.typed).toEqual([""]));
+    await vi.waitFor(() => expect(term.typed()).toEqual([""]));
     expect(clipboardFailure()).toBeNull();
   });
 
@@ -110,7 +94,7 @@ describe("Cmd+V in the Mac desktop app", () => {
     clipboard.read = () => {
       throw "clipboard busy";
     };
-    const term = bind();
+    const term = await open();
     term.keyHandler(cmdV());
     await vi.waitFor(() =>
       expect(clipboardFailure()?.reason).toBe("clipboard busy"),
@@ -118,12 +102,12 @@ describe("Cmd+V in the Mac desktop app", () => {
     await settle();
     // Control: the native clipboard was asked.
     expect(ipc.commands()).toEqual(["plugin:clipboard-manager|read_text"]);
-    expect(term.typed).toEqual([]);
+    expect(term.typed()).toEqual([]);
   });
 
   it("the phone build leaves Cmd+V to WebKit's own paste", async () => {
     vi.stubEnv("MODE", "mobile");
-    const term = bind();
+    const term = await open();
     const e = cmdV();
     expect(term.keyHandler(e)).toBe(true);
     expect(e.defaultPrevented).toBe(false);

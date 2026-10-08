@@ -13,7 +13,6 @@ import {
   parsed,
   recordTerminals,
   resized,
-  slotParams,
   terminalEvents,
   terminalSent,
 } from "../terminalBoundary.test-support";
@@ -60,9 +59,6 @@ function sayOwner(word: unknown): void {
   ipc.emit(OWNER_EVENT, word);
 }
 
-/** Leaves the session knows nothing of, holding slots the way a tab would. */
-let nextPhantom = 900_000;
-
 /** Two animation frames: whatever xterm scheduled to draw has drawn. */
 const frames = async () => {
   for (let i = 0; i < 2; i++) {
@@ -84,10 +80,8 @@ beforeEach(() => {
   });
 });
 
-afterEach(async () => {
+afterEach(() => {
   cleanup();
-  // xterm's own draw callbacks outlive a terminal disposed under them.
-  await frames();
   for (const s of session.terminalDebugStats().sessions)
     session.disposeSession(s.leafId);
   vi.unstubAllEnvs();
@@ -157,12 +151,17 @@ function termOf(leafId: number) {
   };
 }
 
-/** Another tab taking a grid at `cols`x`rows`, then closing. */
-function anotherTabUsedAGrid(cols: number, rows: number) {
-  const leaf = nextPhantom++;
-  pool.acquireSlot(slotParams(leaf, { cols, rows }));
-  pool.releaseSlot(leaf);
-  pool.discardRetainedSlot(leaf);
+/**
+ * Another tab, its grid fitted to the phone at `cols`x`rows`, gone out of
+ * sight in a full pool: its kept grid is the only one the next tab can take.
+ */
+async function anotherTabKeptAGrid(cols: number, rows: number) {
+  fitMeasures({ cols, rows });
+  const other = await mount();
+  fitMeasures(null);
+  other.hook.rerender({ shown: false });
+  await waitFor(() => expect(shownLeaf(other.leafId)).toBe(false));
+  while (pool.poolSize() < pool.POOL_MAX_SIZE) await mount();
 }
 
 const bytes = (s: string) => new TextEncoder().encode(s);
@@ -531,11 +530,7 @@ describe("useTerminalSession remote leaf", () => {
   it("binding a remote leaf snaps a grid fitted to the phone to the desktop size", async () => {
     const { leafId, desktop, hook } = await mountRemote(false);
     desktop.send({ kind: "size", cols: 120, rows: 40 });
-    // Every grid it could be handed was last fitted to the phone.
-    anotherTabUsedAGrid(40, 12);
-    pool.forEachSlot((slot) => {
-      if (slot.currentLeafId === null) slot.term.resize(40, 12);
-    });
+    await anotherTabKeptAGrid(40, 12);
     hook.rerender({ shown: true });
     await waitFor(() => expect(shownLeaf(leafId)).toBe(true));
     const term = termOf(leafId);
