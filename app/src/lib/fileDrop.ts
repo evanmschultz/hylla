@@ -1,3 +1,4 @@
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { invoke } from "@tauri-apps/api/core";
 
 /** The files a drop left, and what to tell the person about the rest. */
@@ -14,6 +15,9 @@ export async function keptDrop(
   tauriPaths: string[],
   cwd: string | null,
 ): Promise<KeptDrop> {
+  // WHY the phone never asks: its commands run on the paired computer, whose
+  // catcher holds that computer's own last drop, never this phone's.
+  if (isPhoneBuild()) return { paths: tauriPaths, problems: [] };
   try {
     const kept = await invoke<KeptDrop | null>("file_drop_kept", { cwd });
     return kept ?? { paths: tauriPaths, problems: [] };

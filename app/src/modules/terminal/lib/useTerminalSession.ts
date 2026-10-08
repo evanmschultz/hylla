@@ -375,13 +375,6 @@ export function leafCwd(leafId: number): string | null {
   return sessions.get(leafId)?.lastCwd ?? null;
 }
 
-/** The cwd of a shell on this machine; null for a remote one, whose folders
- * this machine's files cannot be put in. */
-export function leafLocalCwd(leafId: number): string | null {
-  const s = sessions.get(leafId);
-  return s && !s.remote ? s.lastCwd : null;
-}
-
 export function navigateFocusedBlocks(dir: -1 | 1): boolean {
   for (const [, s] of sessions) {
     if (!s.visibleNow || !s.focusedNow || !s.blockDecorations) continue;

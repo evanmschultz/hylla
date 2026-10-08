@@ -208,6 +208,20 @@ async fn real_app_types_dropped_paths_into_a_terminal() {
         PNG_1X1,
         "the kept copy holds the screenshot's bytes"
     );
+    // The app held its copy in its data dir's `drops/` (here the same folder)
+    // and moved it: nothing is left behind for a later start to sweep.
+    let holding = project.join("drops");
+    assert!(
+        holding.is_dir(),
+        "the copy was held in {}",
+        holding.display()
+    );
+    let left: Vec<_> = std::fs::read_dir(&holding)
+        .expect("holding folder")
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    assert!(left.is_empty(), "the held copy was left behind: {left:?}");
 
     // A drag with no file path in it (text, or a picture not yet saved to a
     // file) types nothing, and the person is told why.

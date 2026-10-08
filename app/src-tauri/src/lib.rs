@@ -1555,6 +1555,10 @@ pub fn run() {
         .setup(move |_app| {
             #[cfg(all(feature = "wdio", target_os = "macos"))]
             wdio_native::install(_app.handle());
+            // Here, after the log plugin, so each removal is logged; before
+            // the catcher, so no drop of this run is ever old enough to go.
+            #[cfg(target_os = "macos")]
+            file_drop::sweep_held(&drops, file_drop::HELD_FOR);
             // Before the page loads, so no drop reaches it uncaught.
             #[cfg(target_os = "macos")]
             file_drop::macos::install(_app.handle(), drops);

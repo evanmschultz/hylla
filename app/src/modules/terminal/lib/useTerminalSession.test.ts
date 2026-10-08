@@ -1128,12 +1128,16 @@ describe("useTerminalSession desktop leaf", () => {
     term.flush();
     await microtasks();
     expect([copied, dirs]).toEqual([[], []]);
+    // A file dropped on it goes to the folder the shell reports now, never one
+    // a replay re-parsed.
+    expect(mod.leafCwd(leafId)).toBeNull();
 
     // Live output after the replay still reaches both.
     send(onData, `${clip("new-copy")}${cwd("/new/dir")}new$ `);
     term.flush();
     await microtasks();
     expect([copied, dirs]).toEqual([["new-copy"], ["/new/dir"]]);
+    expect(mod.leafCwd(leafId)).toBe("/new/dir");
   });
 
   it("a restored shell that is gone falls back to a new one", async () => {

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { cleanup, renderHook } from "@testing-library/react";
 import {
   afterEach,
@@ -92,24 +93,23 @@ vi.mock("@tauri-apps/api/webview", () => ({
     },
   }),
 }));
-// The app's answer to `file_drop_kept`: null where it kept nothing, as on a
-// drop of files that stay.
-const app = vi.hoisted(() => ({
+// The app's answer to `file_drop_kept` across IPC: null where it kept nothing,
+// as on a drop of files that stay.
+const app = {
   kept: null as { paths: string[]; problems: string[] } | null,
   asked: [] as unknown[],
-}));
-// Each shell's folder, as its OSC 7 reports it.
-const cwds = vi.hoisted(() => new Map<number, string>());
-vi.mock("./useTerminalSession", () => ({
-  leafLocalCwd: (leaf: number) => cwds.get(leaf) ?? null,
-}));
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: async (cmd: string, args: unknown) => {
+};
+function answerIpc() {
+  mockIPC((cmd, args) => {
+    // The terminal session's event subscriptions are module wiring.
+    if (cmd.startsWith("plugin:event|")) return null;
     if (cmd !== "file_drop_kept") throw new Error(`unexpected ${cmd}`);
     app.asked.push(args);
     return app.kept;
-  },
-}));
+  });
+}
+// Before the imports below: the session module subscribes as it loads.
+answerIpc();
 
 const { acquireSlot, configureRendererPool } = await import("./rendererPool");
 const { clipboardFailure, dismissClipboardFailure, reportDropFailure } =
@@ -118,7 +118,9 @@ const { clipboardFailure, dismissClipboardFailure, reportDropFailure } =
 // The session's side of the bridge: what reached the shell, and why typing
 // would not right now (null when it would).
 const shell = { written: [] as string[], refusal: null as string | null };
-const { useTerminalFileDrop } = await import("./useTerminalFileDrop");
+const { REMOTE_DROP, useTerminalFileDrop } = await import(
+  "./useTerminalFileDrop"
+);
 
 beforeAll(() => {
   globalThis.ResizeObserver = class {
@@ -152,9 +154,11 @@ beforeEach(() => {
   shell.refusal = null;
   app.kept = null;
   app.asked = [];
+  answerIpc();
 });
 afterEach(() => {
   cleanup();
+  clearMocks();
   document.body.innerHTML = "";
 });
 
@@ -180,9 +184,11 @@ function bind(leafId: number, shellExited = false) {
   return term;
 }
 
-/** A pane for `leafId` filling the window, so every drop point lands on it. */
-function paneOnScreen(leafId: number) {
-  document.body.innerHTML = `<div data-pane-leaf="${leafId}" id="pane"></div>`;
+/** A pane for `leafId` filling the window, so every drop point lands on it;
+ * `remote` marks it as `PaneTreeView` marks a shell on another computer. */
+function paneOnScreen(leafId: number, remote = false) {
+  const mark = remote ? " data-pane-remote" : "";
+  document.body.innerHTML = `<div data-pane-leaf="${leafId}"${mark} id="pane"></div>`;
   const pane = document.getElementById("pane") as HTMLElement;
   document.elementFromPoint = () => pane;
 }
@@ -259,19 +265,21 @@ describe("a file dropped on a terminal", () => {
     const leaf = nextLeaf++;
     const term = bind(leaf);
     paneOnScreen(leaf);
-    cwds.set(leaf, "/p/src");
     await listening();
     app.kept = {
-      paths: ["/p/.hylla/drops/Screenshot 2026-10-05 at 19.21.34.png"],
+      paths: ["/data/drops/1-ab/Screenshot 2026-10-05 at 19.21.34.png"],
       problems: [],
     };
     await drop([
       "/var/folders/79/x/T/TemporaryItems/NSIRD_screencaptureui_1obfAZ/Screenshot 2026-10-05 at 19.21.34.png",
     ]);
-    // The shell's folder decides which project the copy goes in.
-    expect(app.asked).toEqual([{ cwd: "/p/src" }]);
+    // The shell's folder decides which project the copy goes in; this pane's
+    // shell has reported none, so the app keeps the copy in its own folder.
+    // The real app's tier (`real_app_terminal_drop`) drops on a shell that
+    // has, and reads the copy from that project's `.hylla/drops/`.
+    expect(app.asked).toEqual([{ cwd: null }]);
     expect(term.pasted).toEqual([
-      "/p/.hylla/drops/Screenshot\\ 2026-10-05\\ at\\ 19.21.34.png ",
+      "/data/drops/1-ab/Screenshot\\ 2026-10-05\\ at\\ 19.21.34.png ",
     ]);
     expect(clipboardFailure()).toBeNull();
   });
@@ -337,5 +345,20 @@ describe("a file dropped on a terminal", () => {
     await listening();
     await drop(["/tmp/a.png"]);
     expect(clipboardFailure()).toBeNull();
+  });
+
+  // A phone's terminal, or any shell on another computer: a path on this
+  // device names nothing there, so typing one would hand its agent nothing.
+  it("types nothing on a terminal whose shell is on another computer, and says so", async () => {
+    const leaf = nextLeaf++;
+    const term = bind(leaf);
+    paneOnScreen(leaf, true);
+    await listening();
+    app.kept = { paths: ["/data/drops/1-ab/s.png"], problems: [] };
+    await drop(["/var/folders/x/T/TemporaryItems/s.png"]);
+    expect(term.pasted).toEqual([]);
+    expect(app.asked).toEqual([]);
+    expect(clipboardFailure()).toMatchObject({ action: "drop" });
+    expect(clipboardFailure()?.reason).toBe(REMOTE_DROP);
   });
 });

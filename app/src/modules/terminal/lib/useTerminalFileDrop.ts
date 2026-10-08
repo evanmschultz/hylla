@@ -10,24 +10,37 @@ import {
   reasonOf,
   reportDropFailure,
 } from "./terminalClipboard";
-import { leafLocalCwd } from "./useTerminalSession";
+import { leafCwd } from "./useTerminalSession";
 
-function leafIdAt(position: { x: number; y: number }): number | null {
+/** Said for a file dropped on a terminal whose shell is on another computer. */
+export const REMOTE_DROP =
+  "This terminal runs on another computer. It cannot open a file dropped here, so nothing was typed.";
+
+type Leaf = { id: number; remote: boolean };
+
+function leafAt(position: { x: number; y: number }): Leaf | null {
   const { x, y } = dropPointToCss(position);
   const el = document.elementFromPoint(x, y);
   const leafEl = el?.closest<HTMLElement>("[data-pane-leaf]");
   if (!leafEl) return null;
   const id = Number(leafEl.dataset.paneLeaf);
-  return Number.isFinite(id) ? id : null;
+  if (!Number.isFinite(id)) return null;
+  return { id, remote: leafEl.dataset.paneRemote !== undefined };
 }
 
-async function dropOnLeaf(leafId: number, tauriPaths: string[]) {
-  const { paths, problems } = await keptDrop(tauriPaths, leafLocalCwd(leafId));
+async function dropOnLeaf(leaf: Leaf, tauriPaths: string[]) {
+  // WHY nothing is asked or typed: a path on this device names nothing on the
+  // shell's computer, and the app's kept copy is on this device too.
+  if (leaf.remote) {
+    reportDropFailure(tauriPaths.length ? REMOTE_DROP : NO_PATH_DROP);
+    return;
+  }
+  const { paths, problems } = await keptDrop(tauriPaths, leafCwd(leaf.id));
   if (!paths.length) {
     reportDropFailure(problems.join(" ") || NO_PATH_DROP);
     return;
   }
-  const pasted = pasteIntoLeaf(leafId, formatDroppedPaths(paths));
+  const pasted = pasteIntoLeaf(leaf.id, formatDroppedPaths(paths));
   if (!pasted.reached) {
     reportDropFailure(
       `The terminal is not taking input right now: ${pasted.reason}.`,
@@ -43,8 +56,9 @@ async function dropOnLeaf(leafId: number, tauriPaths: string[]) {
  * drop overlay on that pane while dragging, and bracketed-pastes the
  * shell-quoted path(s) on drop, a file macOS removes after the drag typed as
  * the copy the app kept. Drops outside any terminal leaf are left to what is
- * there; a drop that cannot be typed, or with an item that could not be kept,
- * is shown, never dropped silently. */
+ * there; a drop that cannot be typed, with an item that could not be kept, or
+ * on a terminal whose shell is on another computer, is shown, never dropped
+ * silently. */
 export function useTerminalFileDrop(): void {
   useEffect(() => {
     let disposed = false;
@@ -55,7 +69,7 @@ export function useTerminalFileDrop(): void {
       .onDragDropEvent((e) => {
         const p = e.payload;
         if (p.type === "enter" || p.type === "over") {
-          setTarget(leafIdAt(p.position));
+          setTarget(leafAt(p.position)?.id ?? null);
           return;
         }
         if (p.type === "leave") {
@@ -64,8 +78,8 @@ export function useTerminalFileDrop(): void {
         }
         if (p.type === "drop") {
           setTarget(null);
-          const leafId = leafIdAt(p.position);
-          if (leafId !== null) void dropOnLeaf(leafId, p.paths);
+          const leaf = leafAt(p.position);
+          if (leaf !== null) void dropOnLeaf(leaf, p.paths);
         }
       })
       .then((fn) => {
