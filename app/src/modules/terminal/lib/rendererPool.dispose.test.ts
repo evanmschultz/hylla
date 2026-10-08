@@ -422,6 +422,40 @@ describe("a hidden tab's output still queued when another tab opens", () => {
     expect(said()).toEqual([]);
   });
 
+  it("a tab shown again before its own output parses keeps its own grid", async () => {
+    const hidden = await mountSession(nextLeaf++);
+    await fillPool();
+    const grid = hidden.term;
+    const slots = pool.poolSize();
+    const held = () =>
+      pool
+        .poolSlotStats()
+        .filter(
+          (s) =>
+            s.leafId === hidden.leafId || s.retainedLeafId === hidden.leafId,
+        ).length;
+    shells.output(hidden.pty, "queued-output");
+    // Hidden, then shown again, all before xterm parses.
+    hidden.show(false);
+    await microtasks();
+    hidden.show(true);
+    await microtasks();
+    // Control: the output was still queued when the tab came back.
+    expect(bufferText(grid)).not.toContain("queued-output");
+    // It took its own grid back: no second grid made for it.
+    expect(gridOf(hidden.leafId)).toBe(grid);
+    expect(held()).toBe(1);
+    expect(pool.poolSize()).toBe(slots);
+    await parsed(grid);
+    await settle();
+    // The output the tab was sent is on the grid it shows, once.
+    const shown = bufferText(gridOf(hidden.leafId));
+    expect(shown.split("queued-output")).toHaveLength(2);
+    expect(held()).toBe(1);
+    expect(pool.poolSize()).toBe(slots);
+    expect(said()).toEqual([]);
+  });
+
   it("no pane on screen gives up its grid while the hidden tab's still parses", async () => {
     const hidden = await mountSession(nextLeaf++);
     await fillPool();
