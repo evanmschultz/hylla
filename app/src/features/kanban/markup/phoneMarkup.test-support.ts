@@ -1,12 +1,14 @@
 /**
  * The phone's markup commands as the webview sees them, for Tauri's
  * `mockIPC`: the store `mobile/src-tauri/src/markup.rs` keeps, answered in
- * each command's own reply shape. What Apple's viewer saves is the test's to
- * say, as the person's markup is.
+ * each command's own reply shape and refused in its own words. What Apple's
+ * viewer saves is the test's to say, as the person's markup is.
  *
- * Its Rust tests hold the store's own rules; the real viewer is driven on a
- * simulator in the lane's check, which is where this fake's answers are
- * compared with the real thing.
+ * Held to the real commands by `phoneMarkupContract.test-support.ts`: the
+ * same run is made here (`phoneMarkupContract.test.ts`) and against the real
+ * commands (`mobile/src-tauri/src/markup_contract.rs`), so a test that relies
+ * on an answer here relies on the phone's. Apple's viewer itself is driven on
+ * a simulator in the lane's check.
  */
 
 import type { PhoneMarkup } from "./phoneMarkup";
@@ -25,6 +27,27 @@ interface Kept {
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/** Rust's `{:?}` of a string, as the phone's refusals quote one. */
+function quoted(s: string): string {
+  return JSON.stringify(s);
+}
+
+/** The phone's `check_id`: a lowercase UUID, so no id names a path. */
+function checkId(id: string): void {
+  if (!ID.test(id)) throw `${quoted(id)} is not a markup id`;
+}
+
+/** The phone's `check_name`: one plain, visible file name. */
+function checkName(name: string): void {
+  const bad =
+    name === "" ||
+    name === "." ||
+    name === ".." ||
+    name.startsWith(".") ||
+    /[/\\\0]/.test(name);
+  if (bad) throw `${quoted(name)} is not a plain file name`;
+}
+
 export class FakePhoneMarkup {
   readonly kept = new Map<string, Kept>();
   /** Every command the webview sent, in order. */
@@ -34,8 +57,21 @@ export class FakePhoneMarkup {
 
   private view(id: string): PhoneMarkup {
     const k = this.kept.get(id);
-    if (k === undefined) throw `markup ${id} is not kept`;
+    if (k === undefined) throw `could not read markup ${id}: not kept`;
     return structuredClone(k.markup);
+  }
+
+  /** What the viewer does when the person saves: a copy beside the others. */
+  private saves(id: string, save: ViewerSave): void {
+    const k = this.kept.get(id);
+    if (k === undefined) throw `could not write markup ${id}: not kept`;
+    if (!k.bytes.has(save.name)) {
+      k.markup.copies.push({ name: save.name, size: save.bytes.byteLength });
+    } else {
+      const copy = k.markup.copies.find((c) => c.name === save.name);
+      if (copy !== undefined) copy.size = save.bytes.byteLength;
+    }
+    k.bytes.set(save.name, save.bytes);
   }
 
   /** Keeps a markup as a kill would have left it, copies and all. */
@@ -60,9 +96,19 @@ export class FakePhoneMarkup {
       case "markup_stage": {
         this.sent.push(cmd);
         const header = options?.headers?.["hylla-markup"];
-        if (header === undefined) throw "markup_stage is missing its header";
+        if (header === undefined) {
+          throw "markup_stage is missing its hylla-markup header";
+        }
         const head = JSON.parse(header) as Omit<PhoneMarkup, "copies">;
-        if (!ID.test(head.id)) throw `${head.id} is not a markup id`;
+        checkName(head.file_name);
+        for (const field of [
+          "card_id",
+          "attachment_id",
+          "media_type",
+        ] as const) {
+          if (head[field].trim() === "") throw `${field} must not be blank`;
+        }
+        checkId(head.id);
         if (this.kept.has(head.id)) throw `markup ${head.id} is already kept`;
         this.kept.set(head.id, {
           markup: { ...head, copies: [] },
@@ -74,16 +120,22 @@ export class FakePhoneMarkup {
       case "markup_open": {
         this.sent.push(cmd);
         const id = String(a.id);
+        checkId(id);
         const k = this.kept.get(id);
-        if (k === undefined) throw `markup ${id} is not kept`;
+        if (k === undefined) throw `could not read markup ${id}: not kept`;
         for (const save of this.viewer(k.markup.file_name)) {
-          k.bytes.set(save.name, save.bytes);
-          k.markup.copies.push({
-            name: save.name,
-            size: save.bytes.byteLength,
-          });
+          this.saves(id, save);
         }
         return this.view(id);
+      }
+      case "test_viewer_saves": {
+        const id = String(a.id);
+        checkId(id);
+        this.saves(id, {
+          name: String(a.name),
+          bytes: new Uint8Array(a.bytes as number[]),
+        });
+        return null;
       }
       case "markup_pending": {
         this.sent.push(cmd);
@@ -94,14 +146,21 @@ export class FakePhoneMarkup {
       }
       case "markup_read": {
         this.sent.push(cmd);
-        const bytes = this.kept.get(String(a.id))?.bytes.get(String(a.name));
-        if (bytes === undefined) throw `no copy ${String(a.name)}`;
+        const id = String(a.id);
+        const name = String(a.name);
+        checkName(name);
+        checkId(id);
+        const bytes = this.kept.get(id)?.bytes.get(name);
+        if (bytes === undefined) throw `could not read ${id}/copies/${name}`;
         return bytes.slice().buffer;
       }
-      case "markup_discard":
+      case "markup_discard": {
         this.sent.push(cmd);
-        this.kept.delete(String(a.id));
+        const id = String(a.id);
+        checkId(id);
+        this.kept.delete(id);
         return null;
+      }
       default:
         return undefined;
     }

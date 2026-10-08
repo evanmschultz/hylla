@@ -12,26 +12,32 @@ struct OpenAnswer: Encodable {
   let saved: Int
 }
 
+/// The file being shown and the folder its copies go to, together, so a save always knows where
+/// its copy belongs whatever the plugin is doing by then.
 final class PreviewItem: NSObject, QLPreviewItem {
   let previewItemURL: URL?
   let previewItemTitle: String?
+  let saveDir: URL
 
-  init(url: URL) {
+  init(url: URL, saveDir: URL) {
     previewItemURL = url
     previewItemTitle = url.lastPathComponent
+    self.saveDir = saveDir
   }
 }
 
 /// Apple's viewer, full screen, with its markup tools working on a copy (DL-577, DL-585). Each
 /// copy the person saves is moved out of the viewer's temporary file into the caller's folder the
 /// moment it is saved: the viewer may remove that file, and the app may be killed before the
-/// viewer closes.
+/// viewer closes. A copy that cannot be kept is said to the app as an error, never dropped.
 class MarkupPlugin: Plugin, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
   private var item: PreviewItem?
   private var pending: Invoke?
-  private var saveDir: URL?
   private var saved = 0
   private var failures: [String] = []
+  /// Copies lost after the viewer closed, when no open was waiting to be told: said with the
+  /// next open's answer.
+  private var lateFailures: [String] = []
 
   @objc public func open(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(OpenArgs.self)
@@ -49,11 +55,12 @@ class MarkupPlugin: Plugin, QLPreviewControllerDataSource, QLPreviewControllerDe
         invoke.reject("The app has no screen to show the file on.")
         return
       }
-      self.item = PreviewItem(url: url)
+      self.item = PreviewItem(
+        url: url, saveDir: URL(fileURLWithPath: args.saveDir, isDirectory: true))
       self.pending = invoke
-      self.saveDir = URL(fileURLWithPath: args.saveDir, isDirectory: true)
       self.saved = 0
-      self.failures = []
+      self.failures = self.lateFailures
+      self.lateFailures = []
       let viewer = QLPreviewController()
       viewer.dataSource = self
       viewer.delegate = self
@@ -81,13 +88,35 @@ class MarkupPlugin: Plugin, QLPreviewControllerDataSource, QLPreviewControllerDe
     .createCopy
   }
 
+  /// A copy that could not be kept, in words the person reads: with this open's answer while it
+  /// is waiting, else with the next one's.
+  private func lost(_ why: String) {
+    if pending != nil {
+      failures.append(why)
+    } else {
+      lateFailures.append(why)
+    }
+  }
+
   /// Named `<name>-markup.<ext>` from the type the viewer saved, which may differ from the
   /// original's (a `.jpg` comes back as `.jpeg`); a second save in one open is numbered.
   func previewController(
     _ controller: QLPreviewController, didSaveEditedCopyOf previewItem: QLPreviewItem,
     at modifiedContentsURL: URL
   ) {
-    guard let original = item?.previewItemURL, let dir = saveDir else { return }
+    guard let shown = previewItem as? PreviewItem, let original = shown.previewItemURL else {
+      lost("The viewer saved a marked copy of a file Hylla did not open, so it was not kept.")
+      return
+    }
+    // Once the open has answered, the app may already have let this file's folder go, so a
+    // copy written there now would be swept away unseen.
+    guard pending != nil else {
+      lost(
+        "A marked copy of \(original.lastPathComponent) was saved after the viewer closed, so it was not kept. Open the file and mark it up again."
+      )
+      return
+    }
+    let dir = shown.saveDir
     let fm = FileManager.default
     let stem = original.deletingPathExtension().lastPathComponent + "-markup"
     let ext =
@@ -110,7 +139,7 @@ class MarkupPlugin: Plugin, QLPreviewControllerDataSource, QLPreviewControllerDe
       try fm.moveItem(at: part, to: dest)
       saved += 1
     } catch {
-      failures.append(error.localizedDescription)
+      lost("Hylla could not keep a marked copy: \(error.localizedDescription)")
     }
   }
 
@@ -120,11 +149,11 @@ class MarkupPlugin: Plugin, QLPreviewControllerDataSource, QLPreviewControllerDe
     let count = saved
     pending = nil
     item = nil
-    saveDir = nil
+    failures = []
     if failed.isEmpty {
       invoke?.resolve(OpenAnswer(saved: count))
     } else {
-      invoke?.reject("Hylla could not keep a marked copy: \(failed.joined(separator: "; "))")
+      invoke?.reject(failed.joined(separator: " "))
     }
   }
 }

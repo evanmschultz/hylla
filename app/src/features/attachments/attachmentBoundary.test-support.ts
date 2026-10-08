@@ -10,8 +10,8 @@
  * through `real_app_files` in `src-tauri/tests`.
  */
 
-import type { AttachmentPlace, SavedAttachment } from "@/lib/hylla";
 import { createHash } from "node:crypto";
+import type { AttachmentPlace, SavedAttachment } from "@/lib/hylla";
 
 /**
  * Where a project's new files go when nothing else is chosen: the shipped
@@ -50,12 +50,14 @@ type Part = {
   name: string;
   offset: number;
   total: number;
+  /** The comment the file is saved for, when it is saved only for one. */
+  send?: string;
 };
 
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 /** What the bytes declare, as the desktop reads it off them. */
-function mediaType(name: string, bytes: Uint8Array): string {
+export function mediaType(name: string, bytes: Uint8Array): string {
   if (PNG.every((b, i) => bytes[i] === b)) return "image/png";
   try {
     new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -66,12 +68,19 @@ function mediaType(name: string, bytes: Uint8Array): string {
 }
 
 /** `name`, then `stem (2).ext` and on: an existing file is never replaced. */
-function numbered(name: string, n: number): string {
+export function numbered(name: string, n: number): string {
   if (n === 1) return name;
   const dot = name.lastIndexOf(".");
   return dot > 0
     ? `${name.slice(0, dot)} (${n})${name.slice(dot)}`
     : `${name} (${n})`;
+}
+
+/** `candidate` is `name` or a numbered form of it, as a save names a file. */
+function namedAs(candidate: string, name: string): boolean {
+  if (candidate === name) return true;
+  const n = /^.* \((\d+)\)(\.[^.]*)?$/.exec(candidate)?.[1];
+  return n !== undefined && numbered(name, Number(n)) === candidate;
 }
 
 export class FakeAttachments {
@@ -83,6 +92,8 @@ export class FakeAttachments {
   readonly choices: (string | null)[] = [];
   /** The project's own choice: absent until one is made. */
   private chosen: string | undefined;
+  /** The files saved for each comment, by its key. */
+  private readonly forSend = new Map<string, SavedAttachment[]>();
   /** The declared size limit. */
   readonly maxBytes: number;
 
@@ -181,6 +192,18 @@ export class FakeAttachments {
       throw new Error("the fake takes a file in one part");
     }
     const folder = place.folder;
+    // The same file saved again for the same comment is the file already
+    // saved: same folder, same name or a numbered form of it, same bytes.
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const before = (this.forSend.get(part.send ?? "") ?? []).find(
+      (s) =>
+        s.path === `${folder}/${s.file_name}` &&
+        s.sha256 === sha256 &&
+        namedAs(s.file_name, part.name),
+    );
+    if (part.send !== undefined && before !== undefined) {
+      return { state: "saved", saved: before };
+    }
     const taken = (name: string) =>
       this.saved.some((s) => s.path === `${folder}/${name}`);
     let n = 1;
@@ -190,10 +213,16 @@ export class FakeAttachments {
       path: `${folder}/${fileName}`,
       file_name: fileName,
       size: bytes.byteLength,
-      sha256: createHash("sha256").update(bytes).digest("hex"),
+      sha256,
       media_type: mediaType(fileName, bytes),
     };
     this.saved.push(saved);
+    if (part.send !== undefined) {
+      this.forSend.set(part.send, [
+        ...(this.forSend.get(part.send) ?? []),
+        saved,
+      ]);
+    }
     return { state: "saved", saved };
   }
 

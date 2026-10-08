@@ -1,0 +1,462 @@
+//! Settling the files saved for a send (`UploadPart::send`): once the send's
+//! comment is written, whether now or by an earlier try, or once the send has
+//! waited past the declared keep, each file saved for it that nothing links is
+//! removed and the send's record goes.
+//!
+//! Only a file the record names is ever removed, and never one any attachment
+//! on the board points at, whoever attached it.
+
+use std::collections::HashSet;
+use std::time::SystemTime;
+
+use hylla_settings::{SettingsDb, SettingsError};
+use hylla_work::{WorkError, WorkGraph, WorkNodeKind};
+
+/// Why a send's files were not settled.
+#[derive(Debug, thiserror::Error)]
+pub enum UnsentUploadError {
+    /// The record or the declared keep could not be read or written.
+    #[error(transparent)]
+    Settings(#[from] SettingsError),
+    /// The board's attachments could not be read.
+    #[error(transparent)]
+    Work(#[from] WorkError),
+    /// No keep is declared, so no waiting send can be judged too old.
+    #[error("no keep is declared for files saved for a send")]
+    KeepUndeclared,
+    /// A file saved for the send could not be removed; the record stays, so
+    /// the next settling tries again.
+    #[error("could not remove {path}, saved for a send that never linked it: {source}")]
+    Remove {
+        /// The file.
+        path: String,
+        /// The failure.
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// Every file an attachment on the board points at now.
+async fn linked_paths(work: &WorkGraph) -> Result<HashSet<String>, WorkError> {
+    Ok(work
+        .nodes_of(WorkNodeKind::Attachment)
+        .await?
+        .into_iter()
+        .filter_map(|node| node.attachment.map(|file| file.path().to_owned()))
+        .collect())
+}
+
+/// Removes each file saved for the send `key` that nothing links, then
+/// forgets the send. Answers how many files went. A key with nothing saved
+/// settles to nothing.
+///
+/// # Errors
+/// Reading the record or the board, or removing a file; a failed removal
+/// keeps the record.
+pub async fn settle(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    key: &str,
+) -> Result<usize, UnsentUploadError> {
+    let Some(unsent) = settings.unsent_upload(key).await? else {
+        return Ok(0);
+    };
+    let linked = linked_paths(work).await?;
+    let stray: Vec<String> = unsent
+        .paths
+        .into_iter()
+        .filter(|path| !linked.contains(path))
+        .collect();
+    let removed = tokio::task::spawn_blocking(move || {
+        let mut removed = 0;
+        for path in stray {
+            match std::fs::remove_file(&path) {
+                Ok(()) => removed += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => return Err(UnsentUploadError::Remove { path, source }),
+            }
+        }
+        Ok(removed)
+    })
+    .await
+    .map_err(|e| UnsentUploadError::Remove {
+        path: String::new(),
+        source: std::io::Error::other(e.to_string()),
+    })??;
+    settings.unsent_upload_forget(key).await?;
+    Ok(removed)
+}
+
+/// Settles every send that has waited past the declared keep, as of now.
+/// Answers how many files went.
+///
+/// # Errors
+/// [`UnsentUploadError::KeepUndeclared`], or as [`settle`].
+pub async fn sweep(work: &WorkGraph, settings: &SettingsDb) -> Result<usize, UnsentUploadError> {
+    sweep_at(work, settings, SystemTime::now()).await
+}
+
+/// [`sweep`] as of `now`.
+pub(crate) async fn sweep_at(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    now: SystemTime,
+) -> Result<usize, UnsentUploadError> {
+    let waited = settings
+        .unsent_uploads_past_keep(now)
+        .await?
+        .ok_or(UnsentUploadError::KeepUndeclared)?;
+    let mut removed = 0;
+    for unsent in waited {
+        removed += settle(work, settings, &unsent.key).await?;
+    }
+    Ok(removed)
+}
+
+/// [`settle`] where a send has just been written: the send itself stands
+/// whatever happens here, and a file left behind is settled again by the
+/// next sweep, so a failure is logged rather than refused.
+pub(crate) async fn settle_logged(work: &WorkGraph, settings: &SettingsDb, key: &str) {
+    if let Err(e) = settle(work, settings, key).await {
+        tracing::warn!(key, error = %e, "a sent marked copy's leftover files were not removed");
+    }
+}
+
+/// [`sweep`] on the way to a send: the send does not wait on files other
+/// sends left, and the next send sweeps again, so a failure is logged.
+pub(crate) async fn sweep_logged(work: &WorkGraph, settings: &SettingsDb) {
+    if let Err(e) = sweep(work, settings).await {
+        tracing::warn!(error = %e, "files saved for sends that never landed were not swept");
+    }
+}
+
+/// A phone's marked copy sent over the real upload and comment paths, with
+/// the send dropped at each point a link or a kill can drop it.
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use hylla_storage_sqlite::SqliteStorage;
+    use hylla_work::Author;
+
+    use super::*;
+    use crate::attachment_save::{SavedAttachment, UploadPart, UploadStep, Uploads};
+    use crate::card_write::{CardWriteError, card_comment, card_create};
+    use crate::dto::{CardCommentRequest, CardCreateRequest, MarkupCopy, MarkupOriginal};
+
+    const SEND: &str = "0f1e2d3c-4b5a-4968-8776-655443322110";
+    const DEFAULT: &str = "planner";
+    const ORIGINAL: &[u8] = b"\x89PNG\r\n\x1a\noriginal";
+    const INKED: &[u8] = b"\x89PNG\r\n\x1a\ninked";
+
+    struct Scene {
+        _root: tempfile::TempDir,
+        project: PathBuf,
+        folder: PathBuf,
+        work: WorkGraph,
+        settings: SettingsDb,
+        uploads: Uploads,
+        card_id: String,
+        original_id: String,
+    }
+
+    /// A git project with a card holding `shot.png`, on settings as a fresh
+    /// install declares them.
+    async fn scene() -> Scene {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let work = WorkGraph::from_storage(std::sync::Arc::new(storage))
+            .await
+            .expect("schema");
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_attachment_limits()
+            .await
+            .expect("limits");
+        settings
+            .seed_default_attachment_folder()
+            .await
+            .expect("folder");
+        settings
+            .seed_default_unsent_upload_keep()
+            .await
+            .expect("keep");
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: vec![DEFAULT.to_owned()],
+            })
+            .await
+            .expect("recipients");
+        settings
+            .vocab_column_declare("todo", 1000)
+            .await
+            .expect("todo");
+        let root = tempfile::tempdir().expect("root");
+        let project = std::fs::canonicalize(root.path())
+            .expect("real")
+            .join("project");
+        std::fs::create_dir_all(project.join(".git")).expect("git");
+        let folder = project.join(".hylla/attachments");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let shot = folder.join("shot.png");
+        std::fs::write(&shot, ORIGINAL).expect("shot");
+        let card = card_create(
+            &work,
+            &settings,
+            &developer(),
+            CardCreateRequest {
+                key: "11111111-2222-4333-8444-555555555555".to_owned(),
+                title: "Title cut off".to_owned(),
+                body: "See the shot".to_owned(),
+                column: "todo".to_owned(),
+                to: vec![DEFAULT.to_owned()],
+                attachments: vec![shot.display().to_string()],
+            },
+        )
+        .await
+        .expect("card");
+        let original_id = crate::work_board::kanban_card(&work, &card.card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card")
+            .attachments[0]
+            .attachment_id
+            .clone();
+        Scene {
+            _root: root,
+            project,
+            folder,
+            work,
+            settings,
+            uploads: Uploads::default(),
+            card_id: card.card_id,
+            original_id,
+        }
+    }
+
+    fn developer() -> Author {
+        Author::new("developer").expect("author")
+    }
+
+    impl Scene {
+        /// The phone sends its copy for `send` in one part, under a fresh
+        /// upload id, as a relaunched phone does.
+        async fn upload(&self, upload: &str, bytes: &[u8]) -> SavedAttachment {
+            let part = UploadPart {
+                upload: upload.to_owned(),
+                dir: self.project.display().to_string(),
+                name: "shot-markup.png".to_owned(),
+                offset: 0,
+                total: bytes.len() as u64,
+                send: Some(SEND.to_owned()),
+            };
+            match self
+                .uploads
+                .part(&self.work, &self.settings, part, bytes)
+                .await
+                .expect("saved")
+            {
+                UploadStep::Saved { saved } => saved,
+                UploadStep::Receiving { .. } => panic!("one part is the whole file"),
+            }
+        }
+
+        async fn comment(&self, path: &str) -> Result<String, CardWriteError> {
+            card_comment(
+                &self.work,
+                &self.settings,
+                &developer(),
+                CardCommentRequest {
+                    card_id: self.card_id.clone(),
+                    key: SEND.to_owned(),
+                    text: "Cut off here".to_owned(),
+                    to: vec![DEFAULT.to_owned()],
+                    attachments: Vec::new(),
+                    markups: vec![MarkupCopy {
+                        path: path.to_owned(),
+                        original: MarkupOriginal::Attachment {
+                            attachment_id: self.original_id.clone(),
+                        },
+                    }],
+                },
+            )
+            .await
+            .map(|made| made.node_id)
+        }
+
+        /// The names in the attachments folder, sorted.
+        fn names(&self) -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(&self.folder)
+                .expect("list")
+                .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        }
+
+        /// The marked copies on the card's comments, by file name.
+        async fn sent_copies(&self) -> Vec<String> {
+            crate::work_board::kanban_card(&self.work, &self.card_id)
+                .await
+                .expect("read")
+                .free_card
+                .expect("card")
+                .comments
+                .iter()
+                .flat_map(|c| c.attachments.iter())
+                .filter(|a| a.copy_of.is_some())
+                .map(|a| a.file_name.clone())
+                .collect()
+        }
+    }
+
+    /// The reported drop: the copy is uploaded, the comment never written
+    /// (the desktop froze, the phone was killed), and after a relaunch the
+    /// phone sends again under a new upload id. The desktop answers with the
+    /// copy it already holds: one file, never `(2)`, and nothing left over.
+    #[tokio::test]
+    async fn a_send_dropped_after_its_upload_reuses_the_saved_copy() {
+        let s = scene().await;
+        let first = s.upload("u-before-kill", INKED).await;
+        assert_eq!(s.names(), ["shot-markup.png", "shot.png"]);
+
+        let again = s.upload("u-after-relaunch", INKED).await;
+        assert_eq!(again, first, "the copy already saved, not a second one");
+        assert_eq!(s.names(), ["shot-markup.png", "shot.png"], "no (2)");
+
+        s.comment(&again.path).await.expect("sent");
+        assert_eq!(s.sent_copies().await, ["shot-markup.png"]);
+        assert_eq!(s.names(), ["shot-markup.png", "shot.png"]);
+        assert_eq!(
+            s.settings.unsent_upload(SEND).await.expect("read"),
+            None,
+            "a landed send is settled"
+        );
+    }
+
+    /// The link dropped while the desktop was saving the copy, after it named
+    /// the file and before every byte was in it (seen on the simulator: the
+    /// desktop frozen as the file appeared, the phone killed). The retry
+    /// finishes that same file rather than saving a numbered second one.
+    #[tokio::test]
+    async fn a_save_cut_off_part_way_is_finished_by_the_retry() {
+        let s = scene().await;
+        let cut = s.folder.join("shot-markup.png");
+        for written in [0, 4] {
+            std::fs::write(&cut, &INKED[..written]).expect("an unfinished save");
+            s.settings
+                .unsent_upload_record(SEND, cut.to_str().expect("utf8"))
+                .await
+                .expect("recorded before its bytes");
+            let again = s.upload(&format!("u-retry-{written}"), INKED).await;
+            assert_eq!(again.path, cut.display().to_string(), "{written} bytes in");
+            assert_eq!(std::fs::read(&cut).expect("finished"), INKED);
+            assert_eq!(s.names(), ["shot-markup.png", "shot.png"], "no (2)");
+            std::fs::remove_file(&cut).expect("next case");
+        }
+    }
+
+    /// The comment landed but its reply never reached the phone: the phone
+    /// sends again, is told it is already saved, and the file its second try
+    /// saved is removed. The copy the comment links stays.
+    #[tokio::test]
+    async fn a_send_that_landed_unseen_and_is_tried_again_leaves_nothing() {
+        let s = scene().await;
+        let first = s.upload("u-1", INKED).await;
+        s.comment(&first.path).await.expect("landed");
+
+        let retried = s.upload("u-2", INKED).await;
+        let refused = s.comment(&retried.path).await.expect_err("already saved");
+        assert!(
+            matches!(refused, CardWriteError::AlreadySaved { .. }),
+            "{refused:?}"
+        );
+        assert_eq!(s.names(), ["shot-markup.png", "shot.png"]);
+        assert_eq!(s.sent_copies().await, ["shot-markup.png"]);
+        assert_eq!(s.settings.unsent_upload(SEND).await.expect("read"), None);
+    }
+
+    /// The person saved the copy again between the drop and the retry: the
+    /// new bytes are a new file, and the stale upload is removed once the
+    /// comment links the new one.
+    #[tokio::test]
+    async fn a_copy_changed_before_the_retry_replaces_the_stale_upload() {
+        let s = scene().await;
+        s.upload("u-1", INKED).await;
+        let changed = s.upload("u-2", b"\x89PNG\r\n\x1a\nINKED").await;
+        assert_eq!(changed.file_name, "shot-markup (2).png");
+        s.comment(&changed.path).await.expect("sent");
+        assert_eq!(s.names(), ["shot-markup (2).png", "shot.png"]);
+    }
+
+    /// A send never tried again, its markup discarded on the phone or the
+    /// phone never back: its copy stays through the declared keep, then the
+    /// next sweep removes it. A file an attachment points at is never
+    /// removed, even one recorded for a send.
+    #[tokio::test]
+    async fn an_upload_never_linked_goes_once_its_keep_has_passed() {
+        let s = scene().await;
+        let stray = s.upload("u-1", INKED).await;
+        let now = SystemTime::now();
+        let hours = |h: u64| Duration::from_secs(h * 3600);
+
+        assert_eq!(
+            sweep_at(&s.work, &s.settings, now + hours(23))
+                .await
+                .expect("sweep"),
+            0
+        );
+        assert!(Path::new(&stray.path).exists(), "kept within the keep");
+
+        let shot = s.folder.join("shot.png").display().to_string();
+        s.settings
+            .unsent_upload_record(SEND, &shot)
+            .await
+            .expect("a recorded file that is attached");
+        assert_eq!(
+            sweep_at(&s.work, &s.settings, now + hours(25))
+                .await
+                .expect("sweep"),
+            1
+        );
+        assert_eq!(s.names(), ["shot.png"], "the attached original stays");
+        assert_eq!(s.settings.unsent_upload(SEND).await.expect("read"), None);
+    }
+
+    /// Without a declared keep no file is saved for a send, since none could
+    /// ever be removed, and nothing is swept.
+    #[tokio::test]
+    async fn without_a_declared_keep_nothing_is_saved_for_a_send() {
+        let s = scene().await;
+        s.settings
+            .setting_delete(hylla_settings::UNSENT_UPLOAD_KEEP_KEY)
+            .await
+            .expect("undeclare");
+        let part = UploadPart {
+            upload: "u-1".to_owned(),
+            dir: s.project.display().to_string(),
+            name: "shot-markup.png".to_owned(),
+            offset: 0,
+            total: INKED.len() as u64,
+            send: Some(SEND.to_owned()),
+        };
+        let err = s
+            .uploads
+            .part(&s.work, &s.settings, part, INKED)
+            .await
+            .expect_err("no keep");
+        assert!(
+            matches!(
+                err,
+                crate::attachment_save::AttachmentSaveError::UnsentKeepUndeclared
+            ),
+            "{err:?}"
+        );
+        assert_eq!(s.names(), ["shot.png"]);
+        assert!(matches!(
+            sweep(&s.work, &s.settings).await,
+            Err(UnsentUploadError::KeepUndeclared)
+        ));
+    }
+}

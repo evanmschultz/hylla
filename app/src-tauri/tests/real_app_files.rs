@@ -1,7 +1,8 @@
 //! The real-app tier's file and attachment specs, run against the REAL desktop
-//! app: `app/tests/real-app/explorer.test.ts` and `attachments.test.ts`. They
-//! hold the front end's boundary fakes (`FakeDisk`, `FakeAttachments`) to the
-//! real commands, call for call, and drive a mouse drag through AppKit.
+//! app: `app/tests/real-app/explorer.test.ts`, `attachments.test.ts` and
+//! `markup.test.ts`. They hold the front end's boundary fakes (`FakeDisk`,
+//! `FakeAttachments`, `FakeMarkupDesktop`) to the real commands, call for
+//! call, and drive a mouse drag through AppKit.
 //!
 //! WHY a Rust test runs vitest: the fakes are only honest while something
 //! compares them with the app, and a comparison no gate runs compares nothing.
@@ -23,9 +24,10 @@ use std::time::{Duration, Instant};
 use real_app::{wdio_bin, RealApp};
 
 /// The specs this test runs, relative to `app/`.
-const SPECS: [&str; 2] = [
+const SPECS: [&str; 3] = [
     "tests/real-app/explorer.test.ts",
     "tests/real-app/attachments.test.ts",
+    "tests/real-app/markup.test.ts",
 ];
 
 /// Where the specs write the screenshots they take, when set. Read them.

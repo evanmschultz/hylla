@@ -53,9 +53,11 @@ export const useDesktopMarkup = create<DesktopMarkup>((set) => ({
   failed: null,
   begin: async (client, cardId, a) => {
     set({ failed: null });
+    // The copy is saved for this send; one it never links is removed.
+    const id = newKey();
     let copy: SavedAttachment;
     try {
-      copy = await client.markupCopy(a.attachment_id);
+      copy = await client.markupCopy(a.attachment_id, id);
     } catch (e) {
       set({ failed: { cardId, fileName: a.file_name, message: messageOf(e) } });
       return;
@@ -66,7 +68,7 @@ export const useDesktopMarkup = create<DesktopMarkup>((set) => ({
     } catch (e) {
       notOpened = messageOf(e);
     }
-    set({ draft: { id: newKey(), cardId, original: a, copy, notOpened } });
+    set({ draft: { id, cardId, original: a, copy, notOpened } });
   },
   clear: () => set({ draft: null }),
   dismiss: () => set({ failed: null }),

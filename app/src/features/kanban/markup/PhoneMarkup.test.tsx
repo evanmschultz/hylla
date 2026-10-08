@@ -286,6 +286,29 @@ describe("marking up a file from a card on the phone", () => {
     expect(d.files.saved).toHaveLength(1);
   });
 
+  it("opens the sheet again from the card when it was closed unsent, as a second Done closes it", async () => {
+    vi.stubEnv("MODE", "mobile");
+    const d = desk();
+    d.phone.viewer = () => [{ name: "shot-markup.png", bytes: INKED }];
+    open(d, [file("shot.png", "image/png")]);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open linked file shot.png" }),
+    );
+    const sheet = await screen.findByTestId("markup-sheet");
+    fireEvent.keyDown(sheet, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByTestId("markup-sheet")).toBeNull(),
+    );
+    expect(d.phone.kept.size).toBe(1);
+
+    const offer = (await screen.findByText("Unsent markup: shot.png")).closest(
+      "[data-markup-id]",
+    ) as HTMLElement;
+    fireEvent.click(within(offer).getByRole("button", { name: "Send" }));
+    expect(await screen.findByTestId("markup-sheet")).toBeTruthy();
+    expect(screen.queryByText("Unsent markup: shot.png")).toBeNull();
+  });
+
   it("discards the copy only after asking", async () => {
     vi.stubEnv("MODE", "mobile");
     const d = desk();

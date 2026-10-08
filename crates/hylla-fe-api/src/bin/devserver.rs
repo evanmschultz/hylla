@@ -635,6 +635,8 @@ async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
     }
     // Insert-if-absent: an attachment read refuses without a declared limit.
     settings.seed_default_attachment_limits().await?;
+    // Insert-if-absent: a marked copy is saved only where its keep is declared.
+    settings.seed_default_unsent_upload_keep().await?;
     // Insert-if-absent: a new attachment refuses without a declared folder.
     settings.seed_default_attachment_folder().await?;
     // Insert-if-absent: what the person writes starts addressed to these.

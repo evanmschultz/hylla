@@ -91,6 +91,10 @@ pub enum AttachmentSaveError {
     /// No attachment size limit is declared, so no file can be sized.
     #[error("no attachment size limit is declared")]
     LimitsUndeclared,
+    /// No keep is declared for a file saved for a send, so one the send
+    /// never links could never be removed.
+    #[error("no keep is declared for files saved for a send")]
+    UnsentKeepUndeclared,
     /// The file is over the declared size limit.
     #[error("{name} is {size} bytes, over the {max_bytes} byte limit")]
     TooLarge {
@@ -262,6 +266,10 @@ pub fn attachment_save_refusal(e: &AttachmentSaveError) -> AttachmentSaveRefusal
         )),
         E::LimitsUndeclared => plain(
             "No size limit is set for attachments, so Hylla cannot add this file. Set \"Largest attachment\" in Settings."
+                .to_owned(),
+        ),
+        E::UnsentKeepUndeclared => with_detail(
+            "Hylla is not set up to keep a marked copy until it is sent, so it saved nothing. Restart Hylla on your computer."
                 .to_owned(),
         ),
         E::DefaultUndeclared => plain(
@@ -595,6 +603,15 @@ fn numbered(name: &str, n: u32) -> String {
 /// Writes `bytes` as a new file in `folder` under `name`, or the first free
 /// numbered form of it. An existing file is never replaced.
 fn write_new(folder: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, AttachmentSaveError> {
+    let (path, file) = claim_new(folder, name)?;
+    write_claimed(folder, name, &path, file, bytes)?;
+    Ok(path)
+}
+
+/// Creates an empty new file in `folder` under `name`, or the first free
+/// numbered form of it, and answers it open for writing. An existing file is
+/// never replaced.
+fn claim_new(folder: &Path, name: &str) -> Result<(PathBuf, std::fs::File), AttachmentSaveError> {
     let io = |source| AttachmentSaveError::Io {
         folder: folder.display().to_string(),
         name: name.to_owned(),
@@ -603,25 +620,59 @@ fn write_new(folder: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, Attachm
     std::fs::create_dir_all(folder).map_err(io)?;
     for n in 1..=MAX_SAME_NAME {
         let path = folder.join(numbered(name, n));
-        let mut file = match std::fs::OpenOptions::new()
+        match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)
         {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(io(e)),
-        };
-        if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-            remove_written(&path);
-            return Err(io(e));
         }
-        return Ok(path);
     }
     Err(AttachmentSaveError::BadName {
         name: name.to_owned(),
         reason: "the folder already holds too many files of that name",
     })
+}
+
+/// Writes `bytes` whole into `file`, claimed at `path`; a failed write removes
+/// the file.
+fn write_claimed(
+    folder: &Path,
+    name: &str,
+    path: &Path,
+    mut file: std::fs::File,
+    bytes: &[u8],
+) -> Result<(), AttachmentSaveError> {
+    if let Err(source) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        remove_written(path);
+        return Err(AttachmentSaveError::Io {
+            folder: folder.display().to_string(),
+            name: name.to_owned(),
+            source,
+        });
+    }
+    Ok(())
+}
+
+/// `candidate` is `name` or a numbered form of it, as [`claim_new`] names a
+/// file saved as `name`.
+fn named_as(candidate: &str, name: &str) -> bool {
+    if candidate == name {
+        return true;
+    }
+    let (stem, ext) = match name.rfind('.') {
+        Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
+        _ => (name, ""),
+    };
+    candidate
+        .strip_prefix(stem)
+        .and_then(|rest| rest.strip_prefix(" ("))
+        .and_then(|rest| rest.strip_suffix(ext))
+        .and_then(|rest| rest.strip_suffix(')'))
+        .and_then(|n| n.parse::<u32>().ok())
+        .is_some_and(|n| (2..=MAX_SAME_NAME).contains(&n) && numbered(name, n) == candidate)
 }
 
 /// Removes a file this module wrote and could not finish.
@@ -736,6 +787,12 @@ pub struct UploadPart {
     pub offset: u64,
     /// The whole file's size.
     pub total: u64,
+    /// The key of the send this file is saved for, when it is saved only to
+    /// be linked by that send, as a marked copy is. The same file sent again
+    /// for the same send is the file already saved, and a file the send never
+    /// links is removed when the send settles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send: Option<String>,
 }
 
 /// What a part did: the file is still arriving, or it is whole and saved.
@@ -812,6 +869,16 @@ impl Uploads {
                 "its id is not 1 to 64 letters, digits or dashes".to_owned(),
             ));
         }
+        if part
+            .send
+            .as_deref()
+            .is_some_and(|key| !hylla_settings::is_send_key(key))
+        {
+            return Err(refuse(
+                &part,
+                "its send is not 1 to 64 letters, digits or dashes".to_owned(),
+            ));
+        }
         let len = bytes.len() as u64;
         if part.offset == 0 {
             self.lock().remove(&part.upload);
@@ -824,7 +891,7 @@ impl Uploads {
             }
             if len == part.total {
                 return Ok(UploadStep::Saved {
-                    saved: save(admitted, bytes.to_vec()).await?,
+                    saved: save_whole(work, settings, admitted, bytes.to_vec(), &part).await?,
                 });
             }
             let mut held = self.lock();
@@ -857,8 +924,10 @@ impl Uploads {
                     "its first part never arrived, or it waited too long".to_owned(),
                 ));
             };
-            let same =
-                h.part.dir == part.dir && h.part.name == part.name && h.part.total == part.total;
+            let same = h.part.dir == part.dir
+                && h.part.name == part.name
+                && h.part.total == part.total
+                && h.part.send == part.send;
             if !same {
                 return Err(refuse(&part, "a part named another file".to_owned()));
             }
@@ -888,9 +957,174 @@ impl Uploads {
             h
         };
         Ok(UploadStep::Saved {
-            saved: save(whole.admitted, whole.bytes).await?,
+            saved: save_whole(work, settings, whole.admitted, whole.bytes, &whole.part).await?,
         })
     }
+}
+
+/// Saves a file that arrived whole: for its send when it names one, else as
+/// any new attachment.
+async fn save_whole(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    admitted: Admitted,
+    bytes: Vec<u8>,
+    part: &UploadPart,
+) -> Result<SavedAttachment, AttachmentSaveError> {
+    match part.send.as_deref() {
+        Some(key) => save_for_send(work, settings, admitted, bytes, key).await,
+        None => save(admitted, bytes).await,
+    }
+}
+
+/// Saves `bytes` for the send `key`, to be linked only by it.
+///
+/// The send's own file comes back when it is already saved: a send whose
+/// reply was lost, or which was dropped before its comment was written, tried
+/// again, saves no second file and numbers none. Otherwise the new file is
+/// recorded under the send before a byte is written, so no file is ever on
+/// disk that the send's settling cannot remove.
+///
+/// # Errors
+/// [`AttachmentSaveError::UnsentKeepUndeclared`] when no keep is declared;
+/// otherwise as [`save`].
+pub(crate) async fn save_for_send(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    admitted: Admitted,
+    bytes: Vec<u8>,
+    key: &str,
+) -> Result<SavedAttachment, AttachmentSaveError> {
+    if settings.unsent_upload_keep().await?.is_none() {
+        return Err(AttachmentSaveError::UnsentKeepUndeclared);
+    }
+    crate::unsent_upload::sweep_logged(work, settings).await;
+    // Its own task: a sender whose link drops mid-save drops this call, and a
+    // save cut off between naming its file and filling it is what leaves a
+    // stray. Spawned, the save finishes whoever is still waiting.
+    let settings = settings.clone();
+    let key = key.to_owned();
+    tokio::spawn(async move { save_recorded(&settings, admitted, bytes, &key).await })
+        .await
+        .map_err(|e| AttachmentSaveError::Upload {
+            name: String::new(),
+            reason: format!("the save stopped: {e}"),
+        })?
+}
+
+/// [`save_for_send`] once it is past its checks: the file already saved for
+/// the send, else a new one, recorded before its bytes.
+async fn save_recorded(
+    settings: &SettingsDb,
+    admitted: Admitted,
+    bytes: Vec<u8>,
+    key: &str,
+) -> Result<SavedAttachment, AttachmentSaveError> {
+    let saved_before = settings
+        .unsent_upload(key)
+        .await?
+        .map(|unsent| unsent.paths)
+        .unwrap_or_default();
+    let (admitted, bytes, reused) = tokio::task::spawn_blocking(move || {
+        let reused = already_saved(&admitted, &saved_before, &bytes);
+        (admitted, bytes, reused)
+    })
+    .await
+    .map_err(|e| AttachmentSaveError::Upload {
+        name: String::new(),
+        reason: format!("the save stopped: {e}"),
+    })?;
+    if let Some(saved) = reused? {
+        return Ok(saved);
+    }
+
+    let (folder, name) = (admitted.folder.clone(), admitted.name.clone());
+    let (path, file) = tokio::task::spawn_blocking(move || claim_new(&folder, &name))
+        .await
+        .map_err(|e| AttachmentSaveError::Upload {
+            name: String::new(),
+            reason: format!("the save stopped: {e}"),
+        })??;
+    let recorded = match path.to_str() {
+        Some(text) => settings
+            .unsent_upload_record(key, text)
+            .await
+            .map_err(AttachmentSaveError::from),
+        None => Err(AttachmentSaveError::NotAFolder {
+            dir: admitted.folder.display().to_string(),
+            reason: "its path is not UTF-8".to_owned(),
+        }),
+    };
+    if let Err(e) = recorded {
+        remove_written(&path);
+        return Err(e);
+    }
+    tokio::task::spawn_blocking(move || {
+        write_claimed(&admitted.folder, &admitted.name, &path, file, &bytes)?;
+        match AttachmentFile::probe(&path, None, &admitted.policy) {
+            Ok(file) => Ok(SavedAttachment::from(&file)),
+            Err(e) => {
+                remove_written(&path);
+                Err(e.into())
+            }
+        }
+    })
+    .await
+    .map_err(|e| AttachmentSaveError::Upload {
+        name: String::new(),
+        reason: format!("the save stopped: {e}"),
+    })?
+}
+
+/// The file among `saved` that is this one, saved before for the same send:
+/// in the same folder, under the same name or a numbered form of it, holding
+/// exactly `bytes`, or the start of them where that save was cut off before
+/// its last byte, which is then finished here. A file since removed, or since
+/// changed, is not it.
+fn already_saved(
+    admitted: &Admitted,
+    saved: &[String],
+    bytes: &[u8],
+) -> Result<Option<SavedAttachment>, AttachmentSaveError> {
+    let io = |source| AttachmentSaveError::Io {
+        folder: admitted.folder.display().to_string(),
+        name: admitted.name.clone(),
+        source,
+    };
+    for candidate in saved {
+        let path = Path::new(candidate);
+        let named = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| named_as(n, &admitted.name));
+        if path.parent() != Some(admitted.folder.as_path()) || !named {
+            continue;
+        }
+        let fits = match std::fs::symlink_metadata(path) {
+            Ok(meta) => meta.is_file() && meta.len() <= bytes.len() as u64,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(source) => return Err(io(source)),
+        };
+        if !fits {
+            continue;
+        }
+        let on_disk = std::fs::read(path).map_err(io)?;
+        if !bytes.starts_with(&on_disk) {
+            continue;
+        }
+        if on_disk.len() < bytes.len() {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(path)
+                .map_err(io)?;
+            file.write_all(&bytes[on_disk.len()..])
+                .and_then(|()| file.sync_all())
+                .map_err(io)?;
+        }
+        let file = AttachmentFile::probe(path, None, &admitted.policy)?;
+        return Ok(Some(SavedAttachment::from(&file)));
+    }
+    Ok(None)
 }
 
 /// Saves a copy of `source`, a file on this computer dropped into the app,
@@ -1044,6 +1278,7 @@ mod tests {
             name: name.to_owned(),
             offset,
             total,
+            send: None,
         }
     }
 

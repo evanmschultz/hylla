@@ -672,11 +672,17 @@ export interface HyllaClient {
    * parts so it fits the phone's link; resolves once the desktop holds all
    * of it. A refusal raises a {@link HyllaClientError} whose `body` carries
    * `choose_folder_for` when a folder must be chosen first.
+   *
+   * `send` is the key of the comment the file is saved for, when it is saved
+   * only to be linked by that comment, as a marked copy is: the same file
+   * sent again for it is the file already saved, never a numbered second,
+   * and a file the comment never links is removed on the desktop.
    */
   attachmentSave(
     dir: string,
     file: Blob,
     name: string,
+    send?: string,
   ): Promise<SavedAttachment>;
   /**
    * Saves a copy of `source`, a file dropped from the desktop's own folders,
@@ -686,9 +692,10 @@ export interface HyllaClient {
   /**
    * Saves a copy of attachment `attachmentId` beside it, as
    * `<name>-markup`, for another app to mark up (DL-585 item 3). The file
-   * is read as an open reads it: trusted, and as attached.
+   * is read as an open reads it: trusted, and as attached. `send` is the key
+   * the copy's comment is written under; a copy it never links is removed.
    */
-  markupCopy(attachmentId: string): Promise<SavedAttachment>;
+  markupCopy(attachmentId: string, send: string): Promise<SavedAttachment>;
   /** The marked copy at `path` as it is now; its hash moves once saved. */
   markupCopyNow(path: string): Promise<SavedAttachment>;
   /** Opens the marked copy at `path` in Preview. The desktop app only. */
@@ -1474,6 +1481,7 @@ class HyllaTransportClient implements HyllaClient {
     dir: string,
     file: Blob,
     name: string,
+    send?: string,
   ): Promise<SavedAttachment> {
     const t = this.transport;
     const upload = uploadId();
@@ -1484,7 +1492,14 @@ class HyllaTransportClient implements HyllaClient {
       const part = new Uint8Array(
         await file.slice(offset, offset + SAVE_PART_BYTES).arrayBuffer(),
       );
-      const header = asciiJson({ upload, dir, name, offset, total });
+      const header = asciiJson({
+        upload,
+        dir,
+        name,
+        offset,
+        total,
+        ...(send !== undefined ? { send } : {}),
+      });
       const step = await refusedInWords(() =>
         t.kind === "tauri"
           ? tauriInvokeRaw<UploadStepWire>(
@@ -1532,13 +1547,19 @@ class HyllaTransportClient implements HyllaClient {
     );
   }
 
-  async markupCopy(attachmentId: string): Promise<SavedAttachment> {
+  async markupCopy(
+    attachmentId: string,
+    send: string,
+  ): Promise<SavedAttachment> {
     const t = this.transport;
     return refusedInWords(() =>
       t.kind === "tauri"
-        ? tauriInvoke<SavedAttachment>("hylla_markup_copy", { attachmentId })
+        ? tauriInvoke<SavedAttachment>("hylla_markup_copy", {
+            attachmentId,
+            send,
+          })
         : httpRequest<SavedAttachment>(t.baseUrl, "/markup_copy", {
-            body: { attachment_id: attachmentId },
+            body: { attachment_id: attachmentId, send },
           }),
     );
   }

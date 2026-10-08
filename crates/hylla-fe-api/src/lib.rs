@@ -28,6 +28,9 @@ pub mod markup;
 /// build links no `hylla-settings`/`hylla-workflow`.
 #[cfg(feature = "router")]
 pub mod router;
+/// Files saved for a send, settled once it lands or waits past its keep.
+#[cfg(feature = "work-board")]
+pub mod unsent_upload;
 /// The kanban board read over `work.db`, feature-gated because `hylla-work`
 /// binds the storage adapter.
 #[cfg(feature = "work-board")]

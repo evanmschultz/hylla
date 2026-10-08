@@ -1057,6 +1057,64 @@ fn is_gdd_working_band(s: Snapshot) -> bool {
     s.value() >= Snapshot::SCALE && s.value() % Snapshot::SCALE != 0
 }
 
+/// The adapter's `validate_create_group_batch`: every member open, committed,
+/// non-blank and at the gated member's `version_start` with every edge; every
+/// edge open and sourced at a member; the gated node among them; no eviction.
+fn validate_create_group_batch(cs: &ChangeSet, gated: &NodeId) -> Result<(), StorageError> {
+    let malformed = |detail: String| {
+        Err(StorageError::CasDrift {
+            id: gated.clone(),
+            cause: CasDriftCause::MalformedIntent,
+            detail,
+        })
+    };
+    if !cs.evict_file_paths.is_empty() {
+        return malformed("CreateGroup batch carries evict_file_paths".to_string());
+    }
+    let Some(created_at) = cs
+        .nodes
+        .iter()
+        .find(|n| n.core.id == *gated)
+        .map(|n| n.version.version_start)
+    else {
+        return malformed("CreateGroup batch does not contain the gated node".to_string());
+    };
+    if is_gdd_working_band(created_at) {
+        return malformed("CreateGroup nodes must use a committed version_start".to_string());
+    }
+    for node in &cs.nodes {
+        if node.version.version_start != created_at || node.version.version_end.is_some() {
+            return malformed(format!(
+                "CreateGroup node {} must be open at the group's version_start",
+                node.core.id.as_str()
+            ));
+        }
+        if node
+            .core
+            .content
+            .as_deref()
+            .is_none_or(|content| content.trim().is_empty())
+        {
+            return malformed(format!(
+                "CreateGroup node {} content must be non-blank",
+                node.core.id.as_str()
+            ));
+        }
+    }
+    if let Some(edge) = cs.edges.iter().find(|edge| {
+        edge.version.version_end.is_some()
+            || edge.version.version_start != created_at
+            || !cs.nodes.iter().any(|n| n.core.id == edge.from)
+    }) {
+        return malformed(format!(
+            "CreateGroup edge {} -> {} must be an open edge FROM a created node at its version_start",
+            edge.from.as_str(),
+            edge.to.as_str()
+        ));
+    }
+    Ok(())
+}
+
 /// Scope-parity guard (H3, K2): every node/edge must declare the batch's scope,
 /// the single-scope invariant the SQLite adapter's `validate_batch` enforces
 /// (`SqliteError::ScopeMismatch`, mapped to `Backend`). Factored so BOTH the
@@ -1611,6 +1669,10 @@ impl Storage for InMemoryStorage {
             }
         }
 
+        if let CasIntent::CreateGroup = &expect.intent {
+            validate_create_group_batch(&cs, &expect.node_id)?;
+        }
+
         // Pre-transaction fail-loud guards mirroring the SQLite adapter (DL-46.5,
         // making this double a FULL mirror):
         if let CasIntent::VeracityWrite { anchors } = &expect.intent {
@@ -2029,6 +2091,56 @@ impl Storage for InMemoryStorage {
                             id: expect.node_id.clone(),
                             cause: CasDriftCause::AnchorDrift,
                             detail: "open row already has non-blank content".to_string(),
+                        });
+                    }
+                }
+            }
+            CasIntent::CreateGroup => {
+                // The `Missing` gate per member, mirroring the adapter's
+                // `gate_create_group`: a member's links may point at siblings
+                // the same write creates, so only links leaving the group are
+                // read for an open target.
+                for node in &cs.nodes {
+                    let id = &node.core.id;
+                    let physical = inner
+                        .rows
+                        .iter()
+                        .filter(|stored| {
+                            stored.node.core.scope == cs_scope && stored.node.core.id == *id
+                        })
+                        .count();
+                    if physical != 0 {
+                        return Err(StorageError::CasDrift {
+                            id: id.clone(),
+                            cause: CasDriftCause::AnchorDrift,
+                            detail: format!(
+                                "CreateGroup expected physical absence but found {physical} physical row(s), including closed history"
+                            ),
+                        });
+                    }
+                    if cs.edges.iter().any(|edge| edge.from == *id)
+                        && inner
+                            .edges
+                            .iter()
+                            .any(|stored| stored.edge.scope == cs_scope && stored.edge.from == *id)
+                    {
+                        return Err(StorageError::CasDrift {
+                            id: id.clone(),
+                            cause: CasDriftCause::AnchorDrift,
+                            detail: "CreateGroup expected no edge sourced at a created node"
+                                .to_string(),
+                        });
+                    }
+                }
+                for edge in &cs.edges {
+                    if cs.nodes.iter().any(|node| node.core.id == edge.to) {
+                        continue;
+                    }
+                    if open_row(&inner, &edge.to)?.is_none() {
+                        return Err(StorageError::CasDrift {
+                            id: edge.to.clone(),
+                            cause: CasDriftCause::TargetAbsent,
+                            detail: "CreateGroup edge targets a node with no open row".to_string(),
                         });
                     }
                 }
@@ -2465,6 +2577,7 @@ impl Storage for InMemoryStorage {
                     CasIntent::VeracityWrite { anchors } => anchors.contains_key(&node.core.id),
                     // EnrichmentSubmit returned above; listed for exhaustiveness.
                     CasIntent::InitializeContent { .. }
+                    | CasIntent::CreateGroup
                     | CasIntent::Structural { .. }
                     | CasIntent::ConceptMutation { .. }
                     | CasIntent::EnrichmentSubmit { .. }

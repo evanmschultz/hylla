@@ -12,9 +12,10 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { desktop } from "../desktop.test-support";
+import { type Answer, desktop } from "../desktop.test-support";
 import { KanbanCardDetail } from "../KanbanCardDetail";
 import { useDesktopMarkup } from "./DesktopMarkup";
+import { FakeMarkupDesktop } from "./desktopMarkup.test-support";
 
 // The card, its sheet and Hylla's own client run for real; the desktop
 // answers through Tauri's IPC mock. Preview itself is the real-app tier's.
@@ -68,30 +69,31 @@ function card(): KanbanFreeCard {
   };
 }
 
-function saved(sha: string) {
-  return {
-    path: COPY,
-    file_name: "shot-markup.png",
-    size: 9,
-    sha256: sha,
-    media_type: "image/png",
-  };
-}
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
+const INKED = new Uint8Array([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 9,
+]);
 
-/** The desktop, with the copy's hash as Preview last left it. */
-function desk(open: () => unknown = () => null) {
-  const copy = { sha: "b".repeat(64) };
+/**
+ * The desktop: the card's file in its project's attachments folder, and the
+ * markup commands answered as the real desktop answers them. `open` stands
+ * in for Preview opening, the one thing outside the app.
+ */
+function desk(open?: () => unknown) {
+  const markup = new FakeMarkupDesktop(FOLDER, [
+    { attachment_id: SHOT, file_name: "shot.png", bytes: PNG },
+  ]);
+  const answer =
+    (cmd: string): Answer =>
+    (args) =>
+      markup.handle(cmd, args);
   const d = desktop({
-    hylla_markup_copy: () => saved("b".repeat(64)),
-    hylla_markup_open_elsewhere: open,
-    hylla_markup_copy_now: () => saved(copy.sha),
-    hylla_card_comment: () => ({
-      node_id: "hylla.work@main/comment/m",
-      card_id: CARD,
-      attached: 1,
-    }),
+    hylla_markup_copy: answer("hylla_markup_copy"),
+    hylla_markup_open_elsewhere: open ?? answer("hylla_markup_open_elsewhere"),
+    hylla_markup_copy_now: answer("hylla_markup_copy_now"),
+    hylla_card_comment: answer("hylla_card_comment"),
   });
-  return { ...d, copy };
+  return { ...d, markup };
 }
 
 function show(d: ReturnType<typeof desk>, onAnswered = vi.fn()) {
@@ -117,8 +119,13 @@ describe("marking up a file on the desktop", () => {
     const onAnswered = show(d);
     fireEvent.click(screen.getByRole("button", { name: "Mark up shot.png" }));
     const sheet = await screen.findByTestId("markup-sheet");
-    expect(d.calls("hylla_markup_copy")).toEqual([{ attachmentId: SHOT }]);
-    expect(d.calls("hylla_markup_open_elsewhere")).toEqual([{ path: COPY }]);
+    const [made] = d.calls("hylla_markup_copy");
+    expect(made).toEqual({
+      attachmentId: SHOT,
+      send: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    });
+    expect(d.markup.opened).toEqual([COPY]);
+    expect(d.markup.disk.get(COPY)).toEqual(PNG);
     expect(
       within(sheet).getByText("Save there, then press Send here."),
     ).toBeTruthy();
@@ -129,7 +136,7 @@ describe("marking up a file on the desktop", () => {
     const send = within(sheet).getByRole("button", { name: "Send" });
     expect(send.hasAttribute("disabled")).toBe(true);
 
-    d.copy.sha = "c".repeat(64);
+    d.markup.saveInPreview(COPY, INKED);
     await within(sheet).findByText("Saved. Ready to send.", undefined, {
       timeout: 4000,
     });
@@ -140,7 +147,8 @@ describe("marking up a file on the desktop", () => {
         {
           request: {
             card_id: CARD,
-            key: expect.stringMatching(/^[0-9a-f-]{36}$/),
+            // The comment is the send the copy was saved for.
+            key: made.send,
             text: "Cut off here",
             to: ["lead"],
             markups: [
@@ -155,6 +163,7 @@ describe("marking up a file on the desktop", () => {
     );
     await waitFor(() => expect(onAnswered).toHaveBeenCalled());
     expect(screen.queryByTestId("markup-sheet")).toBeNull();
+    expect(d.markup.disk.get(COPY)).toEqual(INKED);
   });
 
   it("says where the copy is when Preview does not open", async () => {

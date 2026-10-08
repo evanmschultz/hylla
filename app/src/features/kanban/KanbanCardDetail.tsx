@@ -151,7 +151,11 @@ import {
 } from "./markup/DesktopMarkup";
 import { useMarkupStore } from "./markup/markupStore";
 // The extension tells this module from `phoneMarkup.ts` on a case-blind disk.
-import { MarkupStatus, PhoneMarkupSheet } from "./markup/PhoneMarkup.tsx";
+import {
+  MarkupStatus,
+  PhoneMarkupSheet,
+  UnsentMarkup,
+} from "./markup/PhoneMarkup.tsx";
 import { canMarkUp } from "./markup/phoneMarkup";
 import {
   defaultRecipients,
@@ -2886,6 +2890,8 @@ export function KanbanCardDetail({
           {/* While a file from this card opens for markup, or why it did not. */}
           <MarkupStatus cardId={card.id} />
           <DesktopMarkupStatus cardId={card.id} />
+          {/* A copy from this card whose sheet was closed unsent. */}
+          {isPhoneBuild() && <UnsentMarkup cardId={card.id} />}
           {isBoardCard(card) && card.body.trim() !== "" && (
             <More title="Details">
               <CardBody key={card.id} text={card.body} />

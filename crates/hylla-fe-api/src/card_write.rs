@@ -306,7 +306,8 @@ pub async fn card_comment(
         markup_files(work, settings, markup, &mut files).await?;
     }
     let key = request.key;
-    let (comment, attached) = work
+    crate::unsent_upload::sweep_logged(work, settings).await;
+    let written = work
         .comment_with_files(
             NewWorkNode {
                 kind: WorkNodeKind::Comment,
@@ -318,8 +319,13 @@ pub async fn card_comment(
             &card.id,
             files,
         )
-        .await
-        .map_err(|e| already_saved("comment", &key, e))?;
+        .await;
+    // The send under this key is over, whether it landed now or on an
+    // earlier try: a file saved for it that it did not link goes now.
+    if matches!(&written, Ok(_) | Err(WorkError::AlreadyExists { .. })) {
+        crate::unsent_upload::settle_logged(work, settings, &key).await;
+    }
+    let (comment, attached) = written.map_err(|e| already_saved("comment", &key, e))?;
     trust_all(settings, &attached).await?;
     Ok(CardWriteOutcome {
         node_id: comment.id.as_str().to_owned(),

@@ -90,9 +90,14 @@ body {
   height: var(--vv-height, 100dvh);
 }
 
+/*
+ * A bottom sheet as tall as its content may be: never taller than the space
+ * below the status bar, or its title and close sit under the clock and the
+ * battery, where a tap reaches neither.
+ */
 [data-slot="sheet-content"][data-side="bottom"] {
   bottom: var(--vv-bottom, 0px);
-  max-height: var(--vv-height, 100dvh);
+  max-height: calc(var(--vv-height, 100dvh) - var(--safe-top, 0px));
   overflow-y: auto;
 }
 

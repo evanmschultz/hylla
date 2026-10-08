@@ -1,9 +1,9 @@
-import babel from "@rolldown/plugin-babel";
-import tailwindcss from "@tailwindcss/vite";
-import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import { readdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
+import babel from "@rolldown/plugin-babel";
+import tailwindcss from "@tailwindcss/vite";
+import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import {
   defineConfig,
   type Plugin,
@@ -144,7 +144,15 @@ function pdfjsData(): Plugin {
 export default defineConfig(
   async ({ mode }): Promise<UserConfig> => ({
     test: {
-      exclude: [...configDefaults.exclude, "**/tests/e2e/**"],
+      exclude: [
+        ...configDefaults.exclude,
+        "**/tests/e2e/**",
+        // Specs against the real phone commands, which a Rust test builds and
+        // names in `HYLLA_PHONE_MARKUP_BRIDGE`: the unit run has none to meet.
+        ...(process.env.HYLLA_PHONE_MARKUP_BRIDGE
+          ? []
+          : ["**/*.phone-markup.test.ts"]),
+      ],
     },
     plugins: [
       babel({

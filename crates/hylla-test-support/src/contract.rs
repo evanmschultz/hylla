@@ -167,6 +167,9 @@ where
     .await;
     initialize_content_refuses_a_link_to_a_node_with_no_open_row_through_the_port(&mk_fresh_store)
         .await;
+    create_group_lands_every_member_and_link_through_the_port(&mk_fresh_store).await;
+    create_group_refuses_whole_group_on_any_gate_failure_through_the_port(&mk_fresh_store).await;
+    create_group_refuses_malformed_batches_through_the_port(&mk_fresh_store).await;
     retire_closes_anchored_nodes_and_their_edges_through_the_port(&mk_fresh_store).await;
     retire_refuses_to_leave_an_open_edge_naming_a_closed_node_through_the_port(&mk_fresh_store)
         .await;
@@ -589,6 +592,293 @@ async fn initialize_content_refuses_a_link_to_a_node_with_no_open_row_through_th
             open_edges_from(&store, &id).await,
             0,
             "closed_first={closed_first}"
+        );
+    }
+}
+
+fn group_member(segment: &str, content: &str, band: i64) -> Node {
+    let mut node = make_node(&test_artifact(), segment, 0);
+    node.version = SnapshotWindow::open(Snapshot::committed(band).expect("committed"));
+    node.core.content = Some(content.to_string());
+    node
+}
+
+fn group_id(segment: &str) -> NodeId {
+    NodeIdBuilder::new(&test_artifact())
+        .segment(segment)
+        .build()
+}
+
+fn group_link(from: &str, to: &str, band: i64) -> Edge {
+    let mut edge = contract_contains(
+        Scope::Artifact(test_artifact()),
+        group_id(from),
+        group_id(to),
+        Snapshot::committed(band).expect("committed"),
+    );
+    edge.edge_family = EdgeFamily::DependsOn;
+    edge.relation_kind = Some("attached_to".into());
+    edge
+}
+
+fn group_expectation(gated: &str, band: i64) -> CasExpectation {
+    CasExpectation {
+        node_id: group_id(gated),
+        expected_version_start: Snapshot::committed(band).expect("committed"),
+        intent: CasIntent::CreateGroup,
+    }
+}
+
+/// A comment with a file and a marked copy of it, sent to `card`: the shape a
+/// group exists for. The copy links to both the comment and its original, so
+/// the batch carries links whose targets the same write creates.
+fn group_batch(band: i64, tag: &str) -> ChangeSet {
+    let comment = format!("comment-{tag}");
+    let original = format!("original-{tag}");
+    let copy = format!("copy-{tag}");
+    ChangeSet {
+        scope: Scope::Artifact(test_artifact()),
+        evict_file_paths: Vec::new(),
+        nodes: vec![
+            group_member(&comment, "what should change", band),
+            group_member(&original, "shot.png", band),
+            group_member(&copy, "shot-markup.png", band),
+        ],
+        edges: vec![
+            group_link(&comment, "card", band),
+            group_link(&original, &comment, band),
+            group_link(&copy, &comment, band),
+            group_link(&copy, &original, band),
+        ],
+    }
+}
+
+async fn seed_group_card<S: Storage>(store: &S) {
+    store
+        .apply(make_changeset(
+            Scope::Artifact(test_artifact()),
+            vec![group_member("card", "the card", 1)],
+        ))
+        .await
+        .expect("seed the card");
+}
+
+/// Physical presence of a group member, open or closed: a refused group must
+/// leave no row of any member, not merely no open one.
+async fn group_member_rows(store: &dyn Storage, segment: &str) -> (bool, usize) {
+    let scope = Scope::Artifact(test_artifact());
+    let id = group_id(segment);
+    let present = store
+        .nodes(NodeQuery {
+            scope: Some(scope),
+            snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::new(0))),
+            ..Default::default()
+        })
+        .map(|row| row.expect("node"))
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .any(|node| node.core.id == id);
+    (present, open_edges_from(store, &id).await)
+}
+
+/// Every member and every link of a group lands in the one write, including
+/// links whose targets the same write creates.
+async fn create_group_lands_every_member_and_link_through_the_port<S, F, Fut>(mk_fresh_store: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk_fresh_store().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    seed_group_card(&store).await;
+
+    store
+        .apply_cas(group_batch(2, "a"), group_expectation("comment-a", 2))
+        .await
+        .expect("the group lands");
+
+    for (segment, links) in [("comment-a", 1), ("original-a", 1), ("copy-a", 2)] {
+        assert_eq!(
+            group_member_rows(&store, segment).await,
+            (true, links),
+            "{segment}"
+        );
+    }
+}
+
+/// One gate failing refuses the whole group: a member already present (closed
+/// history included), a rival edge already sourced at a member's id, or a link
+/// out of the group to a node with no open row. The free members are not
+/// written either, and the drift names the member or target that failed.
+async fn create_group_refuses_whole_group_on_any_gate_failure_through_the_port<S, F, Fut>(
+    mk_fresh_store: &F,
+) where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    enum Seed {
+        OpenMember,
+        ClosedMember,
+        RivalEdge,
+        NoCard,
+    }
+    let cases = [
+        (
+            "open member",
+            Seed::OpenMember,
+            CasDriftCause::AnchorDrift,
+            "copy-b",
+        ),
+        (
+            "closed member",
+            Seed::ClosedMember,
+            CasDriftCause::AnchorDrift,
+            "copy-b",
+        ),
+        (
+            "rival edge",
+            Seed::RivalEdge,
+            CasDriftCause::AnchorDrift,
+            "original-b",
+        ),
+        (
+            "absent target",
+            Seed::NoCard,
+            CasDriftCause::TargetAbsent,
+            "card",
+        ),
+    ];
+    let scope = Scope::Artifact(test_artifact());
+    for (label, seed, want, named) in cases {
+        let store = mk_fresh_store().await;
+        store.ensure_schema().await.expect("ensure_schema");
+        if !matches!(seed, Seed::NoCard) {
+            seed_group_card(&store).await;
+        }
+        let mut seeded_member = None;
+        match seed {
+            Seed::OpenMember | Seed::ClosedMember => {
+                let mut copy = group_member("copy-b", "already here", 1);
+                if matches!(seed, Seed::ClosedMember) {
+                    copy.version = copy
+                        .version
+                        .close(Snapshot::committed(2).expect("c2"))
+                        .expect("closable");
+                }
+                store
+                    .apply(make_changeset(scope.clone(), vec![copy]))
+                    .await
+                    .expect("seed a member");
+                seeded_member = Some("copy-b");
+            }
+            Seed::RivalEdge => {
+                store
+                    .apply(ChangeSet {
+                        scope: scope.clone(),
+                        evict_file_paths: Vec::new(),
+                        nodes: Vec::new(),
+                        edges: vec![group_link("original-b", "card", 1)],
+                    })
+                    .await
+                    .expect("a rival edge from a future member");
+            }
+            Seed::NoCard => {}
+        }
+
+        let err = store
+            .apply_cas(group_batch(3, "b"), group_expectation("comment-b", 3))
+            .await
+            .expect_err(label);
+        assert!(
+            matches!(
+                &err,
+                StorageError::CasDrift { id, cause, .. }
+                    if *cause == want && *id == group_id(named)
+            ),
+            "{label}: drift {want:?} naming {named}, got {err:?}"
+        );
+        for segment in ["comment-b", "original-b", "copy-b"] {
+            let (present, links) = group_member_rows(&store, segment).await;
+            assert_eq!(
+                present,
+                seeded_member == Some(segment),
+                "{label}: {segment} row written by a refused group"
+            );
+            let rival = usize::from(matches!(seed, Seed::RivalEdge) && segment == "original-b");
+            assert_eq!(links, rival, "{label}: {segment} links");
+        }
+    }
+}
+
+/// A batch no create of new nodes makes is refused as malformed, with nothing
+/// written.
+async fn create_group_refuses_malformed_batches_through_the_port<S, F, Fut>(mk_fresh_store: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk_fresh_store().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    seed_group_card(&store).await;
+    let c3 = Snapshot::committed(3).expect("c3");
+
+    let mut from_outside = group_batch(2, "e");
+    from_outside.edges.push(group_link("card", "comment-e", 2));
+    let mut mixed_bands = group_batch(2, "e");
+    mixed_bands.nodes[2].version = SnapshotWindow::open(c3);
+    let mut blank = group_batch(2, "e");
+    blank.nodes[1].core.content = Some("  ".into());
+    let mut closed_node = group_batch(2, "e");
+    closed_node.nodes[1].version = closed_node.nodes[1].version.close(c3).expect("closable");
+    let mut closed_edge = group_batch(2, "e");
+    closed_edge.edges[0].version = closed_edge.edges[0].version.close(c3).expect("closable");
+    let mut late_edge = group_batch(2, "e");
+    late_edge.edges[0].version = SnapshotWindow::open(c3);
+    let mut evicting = group_batch(2, "e");
+    evicting.evict_file_paths.push("src/lib.rs".into());
+    let cases = [
+        (
+            "an edge sourced outside the group",
+            from_outside,
+            "comment-e",
+        ),
+        ("a node at another version", mixed_bands, "comment-e"),
+        ("a blank node", blank, "comment-e"),
+        ("a closed node", closed_node, "comment-e"),
+        ("a closed edge", closed_edge, "comment-e"),
+        ("an edge at another version", late_edge, "comment-e"),
+        ("an eviction", evicting, "comment-e"),
+        (
+            "a gated node not in the batch",
+            group_batch(2, "e"),
+            "elsewhere",
+        ),
+    ];
+    for (label, cs, gated) in cases {
+        let err = store
+            .apply_cas(cs, group_expectation(gated, 2))
+            .await
+            .expect_err(label);
+        assert!(
+            matches!(
+                &err,
+                StorageError::CasDrift {
+                    cause: CasDriftCause::MalformedIntent,
+                    ..
+                }
+            ),
+            "{label}: malformed, got {err:?}"
+        );
+    }
+    for segment in ["comment-e", "original-e", "copy-e"] {
+        assert_eq!(
+            group_member_rows(&store, segment).await,
+            (false, 0),
+            "{segment}"
         );
     }
 }

@@ -969,11 +969,13 @@ async fn card_comment_route(
     }
 }
 
-/// `{ "attachment_id" }` for `POST /markup_copy`.
+/// `{ "attachment_id", "send" }` for `POST /markup_copy`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MarkupCopyBody {
     attachment_id: String,
+    /// The key the copy's comment is written under.
+    send: String,
 }
 
 /// `POST /markup_copy`: saves a copy of a card's file beside it, for another
@@ -982,7 +984,9 @@ async fn markup_copy_route(
     State(state): State<RouterState>,
     WireJson(req): WireJson<MarkupCopyBody>,
 ) -> Response {
-    match crate::markup::markup_copy(&state.work, &state.settings, &req.attachment_id).await {
+    match crate::markup::markup_copy(&state.work, &state.settings, &req.attachment_id, &req.send)
+        .await
+    {
         Ok(saved) => Json(saved).into_response(),
         Err(e) => markup_refused(&e),
     }
@@ -1083,6 +1087,7 @@ fn save_refused(e: &crate::attachment_save::AttachmentSaveError) -> Response {
         | E::OutsideOwnFolder { .. }
         | E::DefaultUndeclared
         | E::LimitsUndeclared
+        | E::UnsentKeepUndeclared
         | E::TooLarge { .. }
         | E::FolderRefused { .. } => StatusCode::CONFLICT,
     };

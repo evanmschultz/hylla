@@ -608,13 +608,15 @@ pub async fn hylla_card_comment(
 
 /// Saves a copy of a card's file beside it, for the person to mark up in
 /// another app (DL-585 item 3). The file is read as an open reads it: by id,
-/// trusted, and only while it still hashes as attached.
+/// trusted, and only while it still hashes as attached. `send` is the key the
+/// copy's comment is written under; a copy it never links is removed.
 #[tauri::command]
 pub async fn hylla_markup_copy(
     state: State<'_, HyllaState>,
     attachment_id: String,
+    send: String,
 ) -> Result<SavedAttachment, AttachmentSaveRefusal> {
-    hylla_fe_api::markup::markup_copy(state.work(), state.settings(), &attachment_id)
+    hylla_fe_api::markup::markup_copy(state.work(), state.settings(), &attachment_id, &send)
         .await
         .map_err(|e| hylla_fe_api::markup::markup_copy_refusal(&e))
 }

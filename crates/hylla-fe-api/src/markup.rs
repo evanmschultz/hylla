@@ -68,6 +68,10 @@ pub fn markup_name(file_name: &str) -> String {
 /// it in its project's attachments folder, for another app to mark up. A
 /// file the person has not trusted is refused as an open would be.
 ///
+/// The copy is saved for the send `send`, the key its comment is written
+/// under: a copy that send never links, because the person discarded it or
+/// walked away, is removed when the send settles.
+///
 /// # Errors
 /// [`MarkupCopyError::Original`] for an original that cannot be read, or
 /// [`MarkupCopyError::Save`] for a copy that cannot be saved.
@@ -75,7 +79,15 @@ pub async fn markup_copy(
     work: &WorkGraph,
     settings: &SettingsDb,
     attachment_id: &str,
+    send: &str,
 ) -> Result<SavedAttachment, MarkupCopyError> {
+    if !hylla_settings::is_send_key(send) {
+        return Err(AttachmentSaveError::Upload {
+            name: String::new(),
+            reason: format!("{send:?} is not a send key: 1 to 64 letters, digits or dashes"),
+        }
+        .into());
+    }
     let (original, bytes) = work_board::attachment_read(work, settings, attachment_id).await?;
     let admitted = attachment_save::admit(
         work,
@@ -85,7 +97,7 @@ pub async fn markup_copy(
         bytes.len() as u64,
     )
     .await?;
-    Ok(attachment_save::save(admitted, bytes).await?)
+    Ok(attachment_save::save_for_send(work, settings, admitted, bytes, send).await?)
 }
 
 /// The marked copy at `path` as it is now: Send waits until its hash is no
@@ -145,8 +157,12 @@ mod tests {
         let db = SettingsDb::open_in_memory().await.expect("settings");
         db.seed_default_attachment_limits().await.expect("limits");
         db.seed_default_attachment_folder().await.expect("folder");
+        db.seed_default_unsent_upload_keep().await.expect("keep");
         db
     }
+
+    const SEND: &str = "0f1e2d3c-4b5a-4968-8776-655443322110";
+    const OTHER_SEND: &str = "11111111-2222-4333-8444-555555555555";
 
     /// A git project with a trusted PNG on a card, in its attachments folder.
     async fn scene(
@@ -203,7 +219,9 @@ mod tests {
         let root = tempfile::tempdir().expect("root");
         let (id, shot) = scene(&work, &settings, root.path()).await;
 
-        let copy = markup_copy(&work, &settings, &id).await.expect("copy");
+        let copy = markup_copy(&work, &settings, &id, SEND)
+            .await
+            .expect("copy");
         assert_eq!(copy.file_name, "shot-markup.png");
         assert_eq!(
             Path::new(&copy.path).parent(),
@@ -214,7 +232,13 @@ mod tests {
             std::fs::read(&copy.path).expect("copy"),
             b"\x89PNG\r\n\x1a\noriginal"
         );
-        let again = markup_copy(&work, &settings, &id).await.expect("again");
+        let retried = markup_copy(&work, &settings, &id, SEND)
+            .await
+            .expect("retried");
+        assert_eq!(retried.path, copy.path, "one send makes one copy");
+        let again = markup_copy(&work, &settings, &id, OTHER_SEND)
+            .await
+            .expect("again");
         assert_eq!(again.file_name, "shot-markup (2).png");
 
         let before = markup_copy_now(&work, &settings, &copy.path)
@@ -244,7 +268,7 @@ mod tests {
             .file_trust_revoke(shot.to_str().expect("utf8"))
             .await
             .expect("revoke");
-        let err = markup_copy(&work, &settings, &id)
+        let err = markup_copy(&work, &settings, &id, SEND)
             .await
             .expect_err("untrusted");
         assert!(

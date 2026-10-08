@@ -19,7 +19,12 @@ import { copyMediaType, type PhoneMarkup, readCopy } from "./phoneMarkup";
 const NO_FOLDER =
   "Hylla does not know where to save the marked copy. Open a terminal or folder.";
 
-/** Each kept copy saved on the desktop beside its original, then linked to it. */
+/**
+ * Each kept copy saved on the desktop beside its original, then linked to it.
+ * Each is saved for this markup's comment: a send dropped before the comment
+ * landed and tried again, even after a relaunch, gets the copy the desktop
+ * already holds, and one the comment never links is removed there.
+ */
 async function uploadCopies(
   client: HyllaClient,
   markup: PhoneMarkup,
@@ -30,7 +35,12 @@ async function uploadCopies(
   const sent: MarkupCopySend[] = [];
   for (const copy of markup.copies) {
     const blob = await readCopy(markup.id, copy.name);
-    const saved = await client.attachmentSave(folder, blob, copy.name);
+    const saved = await client.attachmentSave(
+      folder,
+      blob,
+      copy.name,
+      markup.id,
+    );
     sent.push({
       path: saved.path,
       original: { kind: "attachment", attachment_id: markup.attachment_id },
@@ -149,27 +159,41 @@ export function MarkupStatus({
 }
 
 /**
- * The board's offer for every marked copy not yet sent, read from the phone
- * at launch: Send opens its card with the sheet, Discard asks first.
+ * The offer for every marked copy not yet sent, read from the phone: Send
+ * opens the "What should change?" sheet again, Discard asks first. On the
+ * board it lists every card's copies and Send opens the card; on a card it
+ * lists that card's copies whose sheet is closed, so a sheet closed by
+ * mistake (a Done pressed twice) opens again where the file is.
  *
- * @param onOpenCard opens the card a copy was made on
+ * @param cardId the card whose copies are offered; every card's when absent
+ * @param onOpenCard opens the card a copy was made on, from the board
  */
 export function UnsentMarkup({
+  cardId,
   onOpenCard,
 }: {
-  onOpenCard: (cardId: string) => void;
+  cardId?: string;
+  onOpenCard?: (cardId: string) => void;
 }): ReactElement | null {
-  const pending = useMarkupStore((s) => s.pending);
+  const all = useMarkupStore((s) => s.pending);
+  const sending = useMarkupStore((s) => s.sending);
   const load = useMarkupStore((s) => s.load);
   const resume = useMarkupStore((s) => s.resume);
   const forget = useMarkupStore((s) => s.forget);
   const [asking, setAsking] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  // The board reads what the phone keeps; a card offers what is already read,
+  // which holds every copy opened from it since.
   useEffect(() => {
+    if (cardId !== undefined) return;
     load().catch((e: unknown) =>
       setProblem(e instanceof Error ? e.message : String(e)),
     );
-  }, [load]);
+  }, [load, cardId]);
+  const pending =
+    cardId === undefined
+      ? all
+      : all.filter((m) => m.card_id === cardId && m.id !== sending);
   if (pending.length === 0 && problem === null) return null;
   return (
     <section
@@ -222,7 +246,7 @@ export function UnsentMarkup({
                     size="touch"
                     onClick={() => {
                       resume(m.id);
-                      onOpenCard(m.card_id);
+                      onOpenCard?.(m.card_id);
                     }}
                   >
                     Send
