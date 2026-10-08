@@ -328,7 +328,7 @@ async fn card_answer_with_files_attaches_them_or_writes_nothing() {
                 shot.clone(),
                 files.path().join("gone.png").display().to_string(),
             ],
-            vec!["orchestrator".to_owned()],
+            Some(vec!["orchestrator".to_owned()]),
         )
         .await
         .expect_err("one file is missing");
@@ -347,7 +347,7 @@ async fn card_answer_with_files_attaches_them_or_writes_nothing() {
             &question,
             ANSWER,
             vec![shot],
-            vec!["orchestrator".to_owned()],
+            Some(vec!["orchestrator".to_owned()]),
         )
         .await
         .expect("answered with the file");
@@ -406,7 +406,7 @@ async fn card_answer_goes_to_exactly_the_names_picked() {
         ),
     ] {
         let err = runner
-            .answer_with_files(&card, &question, ANSWER, Vec::new(), to.clone())
+            .answer_with_files(&card, &question, ANSWER, Vec::new(), Some(to.clone()))
             .await
             .expect_err("refused");
         let CardAnswerError::Recipients(inner) = &err else {
@@ -432,7 +432,7 @@ async fn card_answer_goes_to_exactly_the_names_picked() {
             &question,
             ANSWER,
             Vec::new(),
-            names(&["orchestrator", "planner"]),
+            Some(names(&["orchestrator", "planner"])),
         )
         .await
         .expect("the asker and a default may both be picked");
@@ -442,6 +442,49 @@ async fn card_answer_goes_to_exactly_the_names_picked() {
         .expect("the answer");
     assert_eq!(answer.to, names(&["orchestrator", "planner"]));
     assert!(answer.sent_at.is_some());
+}
+
+/// A client built before `to` existed sends none. Its answer goes where the reply box sends one
+/// untouched: whoever asked, then the declared defaults, each once and never the developer.
+#[tokio::test(flavor = "multi_thread")]
+async fn card_answer_that_names_no_one_goes_to_the_asker_and_the_defaults() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    fixture
+        .settings()
+        .await
+        .board_recipients_set(&hylla_settings::BoardRecipients {
+            default: vec![
+                "planner".to_owned(),
+                "orchestrator".to_owned(),
+                DEVELOPER.to_owned(),
+            ],
+        })
+        .await
+        .expect("recipients");
+    let work = fixture.work().await;
+    let (card, question) = board_card_with_question(&work, "old").await;
+    let request: hylla_fe_api::CardAnswerRequest = serde_json::from_value(serde_json::json!({
+        "card_id": card, "question_id": question, "text": ANSWER,
+    }))
+    .expect("an answer with no `to` decodes");
+
+    let outcome = fixture
+        .runner()
+        .await
+        .answer_with_files(
+            &request.card_id,
+            &request.question_id,
+            &request.text,
+            request.attachments,
+            request.to,
+        )
+        .await
+        .expect("an old client's answer is written");
+    let answer = work
+        .node(&parse_node_id(&outcome.answer_id).expect("answer id"))
+        .await
+        .expect("the answer");
+    assert_eq!(answer.to, ["orchestrator", "planner"]);
 }
 
 /// An archived card's questions still take a reply, and the reply may go to whoever asked: the
@@ -466,7 +509,7 @@ async fn card_answer_on_an_archived_card_goes_to_whoever_asked() {
             &question,
             ANSWER,
             Vec::new(),
-            vec!["orchestrator".to_owned()],
+            Some(vec!["orchestrator".to_owned()]),
         )
         .await
         .expect("an archived card's question takes a reply to its asker");

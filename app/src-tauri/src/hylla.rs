@@ -2190,7 +2190,7 @@ mod tests {
                 card_id: card_id.to_owned(),
                 question_id: "hylla.work@main/question/q".to_owned(),
                 text: "yes".to_owned(),
-                to: vec!["orchestrator".to_owned()],
+                to: Some(vec!["orchestrator".to_owned()]),
                 attachments: Vec::new(),
             },
         )
@@ -2226,7 +2226,7 @@ mod tests {
                 card_id,
                 question_id,
                 text: "yes".to_owned(),
-                to: vec!["orchestrator".to_owned()],
+                to: Some(vec!["orchestrator".to_owned()]),
                 attachments: Vec::new(),
             },
         )
@@ -2246,7 +2246,7 @@ mod tests {
             card_id: card_id.clone(),
             question_id: question_id.to_owned(),
             text: text.to_owned(),
-            to: vec!["orchestrator".to_owned()],
+            to: Some(vec!["orchestrator".to_owned()]),
             attachments: Vec::new(),
         };
 
@@ -2287,6 +2287,62 @@ mod tests {
         .await
         .expect_err("unknown question");
         assert!(err.contains("no question"), "{err}");
+    }
+
+    /// A phone installed before `to` existed sends an answer naming no one;
+    /// the command takes it, addressed as the reply box would address it.
+    /// An explicit empty or unknown pick is still refused, writing nothing.
+    #[tokio::test]
+    async fn card_answer_command_takes_an_answer_that_names_no_one() {
+        let (state, _storage, dir) = state().await;
+        state
+            .settings()
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: vec!["orchestrator".to_owned(), "planner".to_owned()],
+            })
+            .await
+            .expect("recipients");
+        let work = test_runner_work(dir.path()).await;
+        let (card_id, question_id) = seed_board_question(&work, "old-phone").await;
+        let none_open = WorkspaceRegistry::default();
+        let decode = |v: serde_json::Value| -> CardAnswerRequest {
+            serde_json::from_value(v).expect("the request decodes")
+        };
+
+        for (to, refused) in [
+            (serde_json::json!([]), "Pick who gets this."),
+            (
+                serde_json::json!(["stranger"]),
+                "stranger cannot get this. Pick from the list.",
+            ),
+        ] {
+            let err = card_answer_impl(
+                state.card_answer(),
+                &none_open,
+                decode(serde_json::json!({
+                    "card_id": card_id, "question_id": question_id, "text": "no", "to": to,
+                })),
+            )
+            .await
+            .expect_err("an explicit pick is checked");
+            assert_eq!(err, refused);
+        }
+
+        let outcome = card_answer_impl(
+            state.card_answer(),
+            &none_open,
+            decode(serde_json::json!({
+                "card_id": card_id, "question_id": question_id, "text": "from an old phone",
+            })),
+        )
+        .await
+        .expect("an answer naming no one is taken");
+        let answer = work
+            .node(&hylla_fe_api::parse_node_id(&outcome.answer_id).expect("answer id"))
+            .await
+            .expect("the answer node exists");
+        assert_eq!(answer.body, "from an old phone");
+        assert_eq!(answer.to, ["orchestrator", "planner"]);
     }
 
     /// A settings.db from a newer build is refused naming the file and both
