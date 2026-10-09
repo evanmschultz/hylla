@@ -77,9 +77,12 @@ describe("SearchPane failure copy", () => {
 
     expect(alert.getAttribute("role")).toBe("alert");
     expect(alert.getAttribute("data-tone")).toBe("error");
-    expect(alert.textContent).toContain("Search did not run");
-    expect(alert.textContent).toContain("could not reach its own backend");
-    expect(alert.textContent).toContain("Restart Hylla");
+    // The desktop answered, so the pane never says it could not be reached.
+    expect(alert.textContent).toContain("Search was refused");
+    expect(alert.textContent).toContain("refused the search");
+    expect(alert.textContent).toContain("Technical detail below says why.");
+    expect(alert.textContent).not.toContain("could not reach");
+    expect(alert.textContent).not.toContain("Restart");
     // Jargon is kept, but never first: it lives inside the disclosure.
     const detail = screen.getByTestId("search-error-detail");
     expect(detail.textContent).toBe(refusal);

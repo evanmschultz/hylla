@@ -2243,8 +2243,7 @@ mod tests {
             upstream_command: "claude".into(),
             // "b c" holds an embedded space: a join/split round trip would tear it.
             upstream_args: vec!["-p".into(), "b c".into()],
-            // Synthetic NAME outside the reserved `HYLLA_` prefix; no real
-            // credential appears here.
+            // Synthetic NAME; no real credential appears here.
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".into()],
             deny_set_ref: Some("claude-default".into()),
             effort: Some("low".into()),

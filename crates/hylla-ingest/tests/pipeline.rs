@@ -163,13 +163,13 @@ async fn ingest_pipeline_rejects_a_re_ingest_at_a_non_forward_version() {
 async fn rejected_reingest_is_a_pure_no_op_against_storage() {
     let storage = embedding_store().await;
     let (blobs, _blob_dir) = blob_store();
-    let pipeline = embedding_pipeline(storage, blobs);
+    let pipeline = embedding_pipeline(storage.clone(), blobs);
 
     let repo = fixture_repo();
     let root = utf8_root(&repo);
     let artifact = ArtifactRef::new("github.com/me/fixture-noop", "main").unwrap();
 
-    pipeline
+    let first = pipeline
         .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
         .await
         .expect("first ingest at committed band 2 succeeds");
@@ -180,16 +180,35 @@ async fn rejected_reingest_is_a_pure_no_op_against_storage() {
         .expect_err("backward re-ingest must be rejected");
 
     // A FORWARD ingest after the rejected backward attempt still succeeds
-    // and closes prior windows (real time-travel, not silently overwritten
-    // in place) — proving the rejected call left no corrupted intermediate
-    // state behind for the next valid ingest to trip over.
+    // and finds exactly the graph the first ingest wrote — every row
+    // identical, so every row kept open and none written — proving the
+    // rejected call left no intermediate state behind for the next valid
+    // ingest to trip over.
     let third = pipeline
         .ingest(&root, artifact.clone(), Snapshot::committed(3).unwrap())
         .await
         .expect("a forward ingest after a rejected backward one still succeeds");
-    assert!(
-        third.windows_closed > 0,
-        "re-ingesting the artifact's known content at a new version must close prior windows: {third:?}"
+    assert_eq!(
+        (
+            third.nodes_written,
+            third.edges_written,
+            third.windows_closed
+        ),
+        (0, 0, 0),
+        "{third:?}"
+    );
+    assert_eq!(
+        (third.unchanged.nodes, third.unchanged.edges),
+        (first.nodes_written, first.edges_written),
+        "the forward ingest found other rows than the first wrote: {third:?}"
+    );
+    assert_eq!(
+        Storage::get_artifact(&storage, &artifact)
+            .await
+            .expect("artifact")
+            .latest_version,
+        Snapshot::committed(3).unwrap(),
+        "the head advanced to the forward ingest"
     );
 }
 

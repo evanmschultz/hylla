@@ -4,6 +4,9 @@
     python3 -B lanes.py seed refresh [--set S]... [--steps a,b] [--base main]
     python3 -B lanes.py new <job> [--set S]... [--allow-stale-seed] [--no-pnpm] [--owner-pid P]
     python3 -B lanes.py env <job>
+    python3 -B lanes.py reseed <job> [--set S]... [--base main]
+                                                       after merging main into the lane: swap its
+                                                       build dirs for the current seed's
     python3 -B lanes.py graph <job>                    rebuild the lane's own graphify graph
     python3 -B lanes.py cli <job>                      build the lane's `hylla`; print how to run it
     python3 -B lanes.py app <job> [--no-launch] [--wdio] [--env K=V]... [--env-from NAME]...
@@ -69,14 +72,32 @@ so a clone serves paths of the dir the seed was BUILT in (`build-<set>-<pid>`), 
 renamed away. Measured in a lane and in a refresh: `failed to read plugin permissions ... No such
 file`. Cleaning the package makes its script run again where the clone lives.
 
-WHY A STAMP: a seed built from another Cargo.lock, toolchain or profile env rebuilds silently in
-every lane. `<seed>/.hylla-seed.json` records the lock hash, `rustc -vV`, the profile env, main's
-commit and the steps built. `new` REFUSES a stale seed and names `seed refresh`;
-`--allow-stale-seed` uses it with a warning.
+WHY A STAMP: a seed built from another Cargo.lock, toolchain, `[profile]` tables or profile env
+rebuilds silently in every lane. `<seed>/.hylla-seed.json` records the lock hash, `rustc -vV`, a
+hash of the set manifest's `[profile.*]` tables, the profile env, main's commit and the steps
+built. `new` REFUSES a stale seed and names `seed refresh`; `--allow-stale-seed` uses it with a
+warning. A clone carries the stamp, so a lane's build dir records which seed it came from.
 
 WHY ONE PROFILE ENV EVERYWHERE: a unit's fingerprint includes its profile, so a seed built under
 one env and a lane building under another share nothing. The seed, every cargo this tool runs and
-the env line a lane's agent exports all carry the gate's PROFILE_ENV (docs/constitution/gate.md).
+the env line a lane's agent exports all carry the gate's PROFILE_ENV (docs/constitution/gate.md),
+and lanes_test fails when the two differ. A lane agent takes its env from `lanes.py env <job>`
+and nowhere else.
+
+WHY THE SEED BUILDS EVERY STEP A LANE RUNS: cargo hashes features, profile and target into each
+unit, so a step the seed never ran shares no dependency unit with it and the lane builds that
+step's dependencies cold. STEPS lists what lanes and the gate run per set: the Tauri app plain and
+with `wdio`, its tests plain and with the real-app features, check and clippy; mobile's tests,
+clippy and the iOS simulator build.
+
+MERGING MAIN INTO A LANE, THEN `reseed <job>`: cargo never deletes a stale generation, so a lane
+dir whose lock, toolchain, `[profile]` tables or profile env moved keeps every old unit beside the
+new ones. `reseed` compares each of the lane's build dirs with the lane's checkout, and where they
+differ and the current seed is not the one the dir was cloned from, `cargo clean`s the dir, clones
+the seed and cleans the local packages, as `new` does. It refuses a stale seed, a dir whose cargo
+lock is held (a build is running) and a lane whose recorded app still runs, touching nothing. Run
+twice, it does nothing the second time. Its order after a landing that moved a lock: `seed refresh`
+(the orchestrator), merge main into the lane, `reseed <job>`.
 
 WHY CARGO_BUILD_JOBS: cargo defaults to one job per core, so every lane demands the whole machine
 and N lanes thrash it. Each lane takes a slice instead; `cargo_target_guard.py` refuses a compiling
@@ -221,14 +242,34 @@ STEPS = {
     # them (cc, objc2, tauri, libsqlite3-sys, the tree-sitter grammars) reran on a plain-cargo seed —
     # measured, 65 dependency units recompiled in the lane. `{override}` is the seed's own
     # identity; a lane passes its own.
+    # `app-wdio` is what `lanes.py app --wdio` runs; `tests-realapp` is the gate's real-app tier
+    # (docs/constitution/gate.md); `check` is the gate's tauri-check; `clippy` is ci-job
+    # tauri-suites'. Each has its own feature set or mode, so each its own dependency units.
     "tauri": [
         ("app", ["pnpm", "tauri", "build", "--debug", "--no-bundle", "--config", "{override}"]),
+        ("app-wdio", ["pnpm", "tauri", "build", "--debug", "--no-bundle", "--config", "{override}",
+                      "--features", "wdio"]),
         ("tests", ["cargo", "nextest", "run", "--locked", "--no-run"]),
+        ("tests-realapp", ["cargo", "nextest", "run", "--locked", "--no-run", "--features",
+                           "wdio,tauri/custom-protocol"]),
+        ("check", ["cargo", "check", "--locked", "--all-targets"]),
+        ("clippy", ["cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"]),
     ],
+    # `ios-sim` is mobile/package.json's `ios:build:sim:dev`, unsigned: signing is Xcode's step, and
+    # switching the identity (dev to `ios:build:sim`'s) was measured to rebuild hylla-mobile alone,
+    # so it warms every simulator build a lane makes. It rewrites the tracked gen/apple project,
+    # which in a seed's throwaway checkout is nobody's.
     "mobile": [
         ("tests", ["cargo", "nextest", "run", "--locked", "--no-run"]),
+        ("clippy", ["cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"]),
+        ("ios-sim", ["pnpm", "tauri", "ios", "build", "--debug", "--target", "aarch64-sim",
+                     "--no-sign", "--config", "src-tauri/tauri.dev.conf.json", "--config",
+                     "{override}"]),
     ],
 }
+
+# Where a set's non-cargo step runs: the dir holding the tauri CLI that set's package.json pins.
+TOOL_DIR = {"tauri": "app", "mobile": "mobile"}
 
 # Registry packages whose build script bakes its absolute OUT_DIR into files a dependant reads:
 # stale in every clone, so cleaned in every clone (module docstring). A name the set's resolve
@@ -282,18 +323,26 @@ def cargo_env(target, extra=None):
 
 
 def _argv(set_name, argv, override=None):
-    """(argv, cwd relative to the checkout). Cargo runs from the root with the set's manifest; the
-    tauri CLI runs from `app/`, where its package.json is."""
+    """(argv, cwd relative to the checkout). Cargo runs from the root with the set's manifest,
+    placed before any `--`, past which every word is the compiler's; the tauri CLI runs from the
+    set's TOOL_DIR, where its package.json is."""
     if argv[0] != "cargo":
-        return [override if a == "{override}" else a for a in argv], "app"
+        return [override if a == "{override}" else a for a in argv], TOOL_DIR[set_name]
     manifest = SETS[set_name]["manifest"]
-    return argv + (["--manifest-path", manifest] if manifest else []), ""
+    if not manifest:
+        return list(argv), ""
+    cut = argv.index("--") if "--" in argv else len(argv)
+    return list(argv[:cut]) + ["--manifest-path", manifest] + list(argv[cut:]), ""
 
 
-SEED_OVERRIDE = {"identifier": "app.hylla.test.seed", "productName": "Hylla Test seed",
-                 "mainBinaryName": "Hylla Test seed",
-                 # The app crate is local, so every lane rebuilds it against its own frontend.
-                 "build": {"beforeBuildCommand": "true"}}
+# The app crate is local, so every lane rebuilds it against its own frontend: the seed's build
+# command does nothing. The desktop seed takes an identity no lane or installed app has; the
+# phone's keeps the dev config's, the one `ios:build:sim:dev` builds.
+SEED_OVERRIDES = {
+    "tauri": {"identifier": "app.hylla.test.seed", "productName": "Hylla Test seed",
+              "mainBinaryName": "Hylla Test seed", "build": {"beforeBuildCommand": "true"}},
+    "mobile": {"build": {"beforeBuildCommand": "true"}},
+}
 
 
 def _run(argv, cwd, env=None, log=None):
@@ -324,6 +373,57 @@ def _sha256(path):
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def manifest_of(set_name):
+    """The manifest whose `[profile.*]` tables the set builds under."""
+    return SETS[set_name]["manifest"] or "Cargo.toml"
+
+
+def profile_sha(text, where):
+    """sha256 of a manifest's `[profile.*]` tables, key order ignored. A unit's hash includes its
+    profile, so a seed built under other tables shares nothing with a lane though the lock agrees."""
+    # Imported here: lsp.py imports this module under macOS's own python3, a 3.9 without tomllib,
+    # and never reaches a seed.
+    import tomllib
+    try:
+        profiles = tomllib.loads(text).get("profile", {})
+    except tomllib.TOMLDecodeError as e:
+        raise LaneError(f"{where} is not valid TOML ({e})") from None
+    return hashlib.sha256(json.dumps(profiles, sort_keys=True).encode()).hexdigest()
+
+
+def profile_sha_in(checkout, set_name):
+    path = os.path.join(checkout, manifest_of(set_name))
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return profile_sha(fh.read(), path)
+    except OSError as e:
+        raise LaneError(f"{path} unreadable ({e})") from None
+
+
+def profile_sha_at(repo, base, set_name):
+    rel = manifest_of(set_name)
+    p = subprocess.run(["git", "-C", repo, "show", f"{base}:{rel}"], capture_output=True, text=True)
+    if p.returncode:
+        raise LaneError(f"git show {base}:{rel}: {p.stderr.strip()}")
+    return profile_sha(p.stdout, f"{base}:{rel}")
+
+
+# What a build dir's dependency units rest on besides the sources: what a stamp records, and what
+# `reseed` compares a lane's checkout against.
+STATE_KEYS = ("lock_sha256", "toolchain", "profile_sha256", "profile_env")
+
+
+def checkout_state(checkout, set_name):
+    """The STATE_KEYS of `checkout` for one set, read from its files as they are now."""
+    lock = os.path.join(checkout, SETS[set_name]["lock"])
+    try:
+        lock_sha = _sha256(lock)
+    except OSError as e:
+        raise LaneError(f"{lock} unreadable ({e})") from None
+    return {"lock_sha256": lock_sha, "toolchain": toolchain(checkout),
+            "profile_sha256": profile_sha_in(checkout, set_name), "profile_env": dict(PROFILE_ENV)}
 
 
 def toolchain(cwd):
@@ -444,6 +544,13 @@ def seed_status(root, set_name, repo, base="main"):
                          f"{want[:12]}")
     if stamp.get("toolchain") != toolchain(repo):
         return "stale", "built by a different rustc than this checkout resolves"
+    # No field means the seed predates it, and nothing then says which tables it was built under.
+    recorded_profile = stamp.get("profile_sha256")
+    if recorded_profile != profile_sha_at(repo, base, set_name):
+        return "stale", (f"built under other [profile] tables than {base}'s "
+                         f"{manifest_of(set_name)}" if recorded_profile else
+                         f"{STAMP} records no [profile] hash: the tables it was built under are "
+                         "unknown")
     # A stamp with no profile env predates the field. Measured: its registry units are all Fresh
     # under PROFILE_ENV (the manifest's `[profile.dev.package."*"]` outranks the test-debug
     # override), so only a DIFFERENT recorded env is stale.
@@ -451,9 +558,14 @@ def seed_status(root, set_name, repo, base="main"):
     if recorded is not None and recorded != PROFILE_ENV:
         return "stale", (f"built under profile env {recorded}; lanes build under {PROFILE_ENV}, "
                          "so its units may not match")
+    # Fresh, not stale: `seed refresh --steps` builds a subset on purpose, and what it lacks only
+    # starts cold.
+    lacking = [n for n, _ in STEPS[set_name] if n not in stamp.get("steps", [])]
     return "fresh", f"lock {stamp['lock_sha256'][:12]}, commit {stamp.get('commit', '?')[:12]}, " \
                     f"steps {','.join(stamp.get('steps', []))}" \
-                    + ("" if recorded is not None else ", profile env not recorded")
+                    + ("" if recorded is not None else ", profile env not recorded") \
+                    + (f"; lacks steps {','.join(lacking)}, which build cold in a lane"
+                       if lacking else "")
 
 
 def _placeholder_frontend(src, set_name):
@@ -549,13 +661,13 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
         env = cargo_env(build)
         override = os.path.join(src, f".seed-override-{set_name}.json")
         with open(override, "w", encoding="utf-8") as fh:
-            json.dump(SEED_OVERRIDE, fh)
-        installed = False
+            json.dump(SEED_OVERRIDES.get(set_name, {}), fh)
+        installed = set()
         for name, argv in wanted:
             argv, rel = _argv(set_name, argv, override)
-            if rel and not installed:
+            if rel and rel not in installed:
                 _run(["pnpm", "install", "--frozen-lockfile"], os.path.join(src, rel), env, log)
-                installed = True
+                installed.add(rel)
             _say(f"seed {set_name}: {name} ...")
             times[name] = _run(argv, os.path.join(src, rel), env, log)
             _say(f"seed {set_name}: {name} {times[name]:.0f}s")
@@ -563,10 +675,8 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
         # are only disk — Hylla's test binaries alone ran to tens of GiB. The stamp's steps still
         # hold: the dependencies those steps need stay warm.
         clean_local(src, build, set_name)
-        lock_sha, rustc = _sha256(os.path.join(src, SETS[set_name]["lock"])), toolchain(src)
         with open(os.path.join(build, STAMP), "w", encoding="utf-8") as fh:
-            json.dump({"lock_sha256": lock_sha, "toolchain": rustc, "profile_env": PROFILE_ENV,
-                       "commit": commit, "steps": sorted(times),
+            json.dump({**checkout_state(src, set_name), "commit": commit, "steps": sorted(times),
                        "built_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, fh, indent=1)
     except BaseException:
         shutil.rmtree(build, ignore_errors=True)
@@ -730,6 +840,91 @@ def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main", o
     return lane, targets
 
 
+def _same_seed(a, b):
+    """True when two stamps are one seed build: a clone carries its seed's stamp verbatim."""
+    keys = ("built_at", "commit", "lock_sha256")
+    return a is not None and b is not None and all(a.get(k) == b.get(k) for k in keys)
+
+
+def running_apps(job, root):
+    """Pids of the job's recorded lane apps that still run as the process recorded."""
+    path = lanetest.testdir(job, root)
+    if not os.path.isdir(path):
+        return []
+    pids = []
+    for rec in lanetest.records(path):
+        pid = rec.get("pid")
+        if rec.get("role") == "app" and isinstance(pid, int) \
+                and lanetest.identity(pid) == (rec.get("start"), rec.get("comm")):
+            pids.append(pid)
+    return pids
+
+
+def reseed(repo, job, sets=None, root=None, base="main"):
+    """Swap each of the lane's build dirs whose checkout moved for the current seed. Returns
+    {set: (outcome, why)}, outcome one of "current", "kept", "reseeded".
+
+    "current": the dir's stamp matches the lane's lock, toolchain, `[profile]` tables and profile
+    env. "kept": it does not, but the dir already came from the current seed, so the difference is
+    the lane's own change and cargo rebuilds it. Every refusal comes before the first delete.
+    """
+    worktrees._check_job(job)
+    reap._check_id("lane", job)
+    lanetest.check_job(job)
+    root = reap._root(root)
+    lane = _lane_path(repo, job)
+    if not os.path.isdir(lane):
+        raise LaneError(f"no lane at {lane}")
+    sets = sets or [s for s in sorted(SETS) if os.path.isdir(lane_target(root, job, s))]
+    if not sets:
+        raise LaneError(f"lane {job} has no build dir under {root}: nothing to reseed")
+    plan = {}
+    for s in sets:
+        target = lane_target(root, job, s)
+        if os.path.islink(target) or not os.path.isdir(target):
+            raise LaneError(f"{target} is not lane {job}'s {s} build dir; refusing")
+        had = read_stamp(target)
+        state = checkout_state(lane, s)
+        moved = [k for k in STATE_KEYS if (had or {}).get(k) != state[k]]
+        if not moved:
+            plan[s] = ("current", "matches the lane's checkout")
+            continue
+        verdict, why = seed_status(root, s, repo, base)
+        if verdict != "fresh":
+            raise LaneError(f"{s}: the lane's {', '.join(moved)} moved, but the seed is {verdict} "
+                            f"({why}): run `lanes.py seed refresh --set {s}` first; nothing touched")
+        if _same_seed(had, read_stamp(seed_path(root, s))):
+            plan[s] = ("kept", f"already the current seed's clone; its {', '.join(moved)} differ by "
+                               "the lane's own change, which cargo rebuilds")
+            continue
+        plan[s] = ("reseed", ", ".join(moved))
+    todo = [s for s, (what, _) in plan.items() if what == "reseed"]
+    if todo:
+        apps = running_apps(job, root)
+        if apps:
+            raise LaneError(f"lane {job}'s app still runs (pid {', '.join(map(str, apps))}): "
+                            f"`lanes.py release {job}` first; nothing touched")
+    for s in todo:
+        why = reap.cargo_lock_refusal(lane_target(root, job, s))
+        if why:
+            raise LaneError(f"{lane_target(root, job, s)}: {why}; refusing to reseed while the "
+                            "lane builds; nothing touched")
+    for s in todo:
+        target = lane_target(root, job, s)
+        status, detail = reap.cargo_clean(target, lane)
+        if status != "cleaned":
+            raise LaneError(f"cargo clean {target}: {status}: {detail}")
+        if os.path.lexists(target):
+            raise LaneError(f"cargo clean left {target} in place; refusing to clone over it")
+        with _seed_lock(root, exclusive=False):
+            clone(seed_path(root, s), target)
+        names = clean_local(lane, target, s)
+        clean_baked(lane, target, s)
+        plan[s] = ("reseeded", f"{plan[s][1]} moved; cloned the current seed, cleaned "
+                               f"{len(names)} local packages")
+    return plan
+
+
 def foreign_target(root, job, repo):
     """Another repository's lane build dir: `<root>/<name>-gate-lane-<job>`."""
     try:
@@ -841,6 +1036,11 @@ def env_lines(job, root=None, repo=None, foreign=False):
         lines.append(f"# {s}: CARGO_TARGET_DIR={lane_target(root, job, s)} {shared}")
     lines.append(f"# test data: HYLLA_DATA_DIR={os.path.join(lanetest.testdir(job, root), lanetest.DATA)}")
     lines.append("# " + lanegraph.query_line(_lane_path(repo or reap.REPO, job)))
+    lines.append(f"# after merging main into this lane: python3 -B .claude/tools/lanes.py reseed {job}")
+    # The §2.1 recipe names its dirs `<GATE_NAME>`, `-tauri`, `-mobile`: these are this lane's.
+    lines.append(f"# gate: GATE_NAME={reap.LANE_PREFIX}{job} GATE_BASE=main, then the recipe in "
+                 "docs/constitution/gate.md §2.1; `cargo xtask gate-plan --base main` lists what "
+                 "it will run")
     return lines
 
 
@@ -911,10 +1111,8 @@ def build_app(repo, job, root=None, wdio=False):
     target = lane_target(root, job, "tauri")
     override, conf, data, port = write_override(job, root)
     # The seed's own argv, so the dependency build is Fresh; only the bundle step is added.
-    argv, rel = _argv("tauri", _step("tauri", "app"), override)
+    argv, rel = _argv("tauri", _step("tauri", "app-wdio" if wdio else "app"), override)
     argv = [x for a in argv for x in (["--bundles", "app"] if a == "--no-bundle" else [a])]
-    if wdio:
-        argv += ["--features", "wdio"]
     secs = _run(argv, os.path.join(lane, rel), cargo_env(target, {"HYLLA_VITE_PORT": str(port)}),
                 log=os.path.join(os.path.dirname(override), "app-build.log"))
     bundle = os.path.join(target, "debug", "bundle", "macos", conf["productName"] + ".app")
@@ -1783,6 +1981,11 @@ def main(argv):
     n.add_argument("--owner-pid", type=int)
     for verb in ("env", "cli", "release", "graph"):
         sub.add_parser(verb).add_argument("job")
+    rs = sub.add_parser("reseed", help="after merging main into a lane: swap each build dir whose "
+                                       "checkout moved for the current seed")
+    rs.add_argument("job")
+    rs.add_argument("--set", action="append", choices=sorted(SETS), dest="sets")
+    rs.add_argument("--base", default="main", help="what the seed must be fresh against")
     a = sub.add_parser("app")
     a.add_argument("job")
     a.add_argument("--no-launch", action="store_true")
@@ -1895,6 +2098,10 @@ def main(argv):
         return 0
     if args.cmd == "env":
         print("\n".join(env_lines(args.job, repo=repo, foreign=foreign)))
+        return 0
+    if args.cmd == "reseed":
+        for set_name, (outcome, why) in reseed(repo, args.job, args.sets, base=args.base).items():
+            print(f"{outcome} {set_name}: {why}")
         return 0
     if args.cmd == "graph":
         lane = _lane_path(repo, args.job)

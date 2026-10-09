@@ -1,5 +1,6 @@
 {
   "idle_timeout_ms": 600000,
   "max_idle_sessions": 4,
-  "query_parallelism": 4
+  "query_parallelism": 4,
+  "query_in_flight": 8
 }

@@ -254,15 +254,24 @@ export function ThemeProvider({
 
   useEffect(() => {
     let alive = true;
-    void loadPreferences().then((p) => {
-      if (!alive) return;
-      setModeState(p.theme);
-      writeFastMode(p.theme);
-      if (!authorityReadyRef.current) {
-        setThemeIdState(p.themeId);
-        writeFastThemeId(p.themeId);
-      }
-    });
+    loadPreferences().then(
+      (p) => {
+        if (!alive) return;
+        setModeState(p.theme);
+        writeFastMode(p.theme);
+        if (!authorityReadyRef.current) {
+          setThemeIdState(p.themeId);
+          writeFastThemeId(p.themeId);
+        }
+      },
+      // The same read fails the settings load, which tells the person; the
+      // theme keeps the last look this window drew until a change arrives.
+      (error: unknown) => {
+        console.error(
+          `The theme could not read the saved settings: ${errorMessage(error)}`,
+        );
+      },
+    );
     const unlistenP = onPreferencesChange((key, value) => {
       if (
         key === "theme" &&

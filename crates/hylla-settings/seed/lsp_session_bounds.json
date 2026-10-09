@@ -1,9 +1,9 @@
 {
   "initialize_timeout_ms": 30000,
-  "call_timeout_ms": 30000,
+  "call_timeout_ms": 120000,
   "rename_deadline_ms": 30000,
   "rename_retry_ms": 300,
-  "query_deadline_ms": 30000,
+  "query_deadline_ms": 120000,
   "query_retry_ms": 300,
   "ready_deadline_ms": 120000,
   "ready_retry_ms": 500,

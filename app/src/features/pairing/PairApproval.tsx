@@ -66,7 +66,7 @@ function isRequest(v: unknown): v is PairRequest {
 /** A malformed payload is a backend fault, and is thrown rather than read as nobody waiting. */
 function requests(v: unknown): PairRequest[] {
   if (Array.isArray(v) && v.every(isRequest)) return v;
-  throw new Error(`Phones waiting came back malformed: ${JSON.stringify(v)}`);
+  throw new Error(`Devices waiting came back malformed: ${JSON.stringify(v)}`);
 }
 
 export const tauriPairApprovalClient: PairApprovalClient = {
@@ -80,7 +80,7 @@ export const tauriPairApprovalClient: PairApprovalClient = {
   },
   alert: async (request) => {
     await osNotify(
-      "A phone wants to pair",
+      "A device wants to pair",
       `Code ${request.code}. Open Hylla to allow or deny.`,
     );
     // Through the desktop, which never bounces a test build's dock icon.
@@ -91,7 +91,7 @@ export const tauriPairApprovalClient: PairApprovalClient = {
     const where = await invoke<unknown>("remote_pair_answered_in");
     if (isAnsweredIn(where)) return where;
     throw new Error(
-      `Where a phone is answered came back malformed: ${JSON.stringify(where)}`,
+      `Where a device is answered came back malformed: ${JSON.stringify(where)}`,
     );
   },
   onFocus: (listener) => {
@@ -120,19 +120,19 @@ function Asking({
     <>
       <AlertDialogTitle className="text-[0.9375rem] font-semibold">
         {asking.length > 1
-          ? `${asking.length} phones are waiting. Allow only yours.`
-          : `Allow “${asking[0]?.label || "A phone"}” to use this computer?`}
+          ? `${asking.length} devices are waiting. Allow only yours.`
+          : `Allow “${asking[0]?.label || "A device"}” to use this computer?`}
       </AlertDialogTitle>
       <AlertDialogDescription className="text-[0.75rem]">
         {asking.length > 1
-          ? "Allow only the one whose code your phone shows."
-          : "Allow only if your phone shows:"}
+          ? "Allow only the one whose code your device shows."
+          : "Allow only if your device shows:"}
       </AlertDialogDescription>
       {asking.map((request, i) => (
         <div key={request.id} className="flex flex-col gap-3">
           {asking.length > 1 ? (
             <p className="text-[0.8125rem] font-medium">
-              {request.label || "A phone"}
+              {request.label || "A device"}
             </p>
           ) : null}
           <p
@@ -156,7 +156,7 @@ function Asking({
             </Button>
           </div>
           <Fold
-            title="Phone fingerprint"
+            title="Device fingerprint"
             className="text-[0.6875rem] text-muted-foreground"
           >
             <code className="select-text break-all font-mono">
@@ -291,7 +291,7 @@ export function PairApproval({
           ask = startsNothing(await scope.settings());
         } catch (e) {
           // Unknown means ask: an explicit question beats a list nobody chose.
-          setProblem(`Couldn't read what the phone may start.\n${message(e)}`);
+          setProblem(`Couldn't read what the device may start.\n${message(e)}`);
         }
         setAfter(ask ? { label, ask: true } : null);
       }
@@ -349,7 +349,7 @@ export function PairApproval({
               role="status"
               className="text-[0.9375rem] font-semibold"
             >
-              Allowed “{view.after.label || "A phone"}”.
+              Allowed “{view.after.label || "A device"}”.
             </AlertDialogTitle>
           )
         ) : (

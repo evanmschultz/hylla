@@ -11,6 +11,7 @@ import { HTTP_TIMEOUT_MS } from "@/lib/hylla/transport";
 import { RemoteError } from "@/lib/remote/rpcClient";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import { KeyboardBar } from "@/mobile/KeyboardKeysBar";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -20,7 +21,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { questionText } from "./board";
 import { wordsOf } from "./CardText.test-support";
@@ -422,6 +422,33 @@ describe("the header gives its room to the question", () => {
     ) as HTMLElement;
     act(() => box.focus());
     fireEvent.pointerDown(question);
+    act(() => panel.focus());
+    expect(head()).toBe("shown");
+  });
+
+  it("stays folded while Send is pressed, where WebKit hands the press's focus to the card itself", () => {
+    const { panel, head } = opened();
+    laidOut(panel);
+    const dock = panel.querySelector("[data-card-dock]") as HTMLElement;
+    Object.defineProperty(dock, "scrollHeight", { value: 260 });
+    Object.defineProperty(dock, "clientHeight", { value: 120 });
+    const box = screen.getByLabelText(Q_BOX);
+    act(() => panel.focus());
+    fireEvent.pointerDown(box);
+    act(() => box.focus());
+    fireEvent.pointerUp(box);
+    expect(head()).toBe("hidden");
+    // WebKit gives a pressed button no focus: the card takes it instead.
+    // Opening the header here moved Send from under the pointer, and the
+    // release landed elsewhere, so the press sent nothing.
+    const send = screen.getByRole("button", { name: "Send reply" });
+    fireEvent.pointerDown(send);
+    act(() => panel.focus());
+    expect(head()).toBe("hidden");
+    fireEvent.pointerUp(send);
+    expect(head()).toBe("hidden");
+    // Pressed and let go: focus reaching the card later is the writer done.
+    act(() => box.focus());
     act(() => panel.focus());
     expect(head()).toBe("shown");
   });
@@ -1831,7 +1858,7 @@ describe("an answer that fails", () => {
 
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain(
-      "The link is downThe phone can't reach your computer right now. Your text is kept.",
+      "The link is downThis device can't reach your computer right now. Your text is kept.",
     );
     // An earlier send of the same text may have landed.
     expect(alert.textContent).not.toMatch(/not sent|send it again/i);

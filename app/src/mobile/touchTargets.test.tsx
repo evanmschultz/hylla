@@ -73,7 +73,7 @@ describe("the pair screen", () => {
     const controls = {
       scan: screen.getByRole("button", { name: "Scan QR code" }),
       more,
-      name: screen.getByLabelText("Phone name"),
+      name: screen.getByLabelText("Device name"),
       link: screen.getByLabelText("No camera? Paste the pairing link"),
       pair: screen.getByRole("button", { name: "Pair" }),
     };

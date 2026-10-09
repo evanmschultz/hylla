@@ -4,7 +4,8 @@
 //! spawns starts from a cleared one. Unbound, it would open the platform default — the
 //! developer's real store — while the run it serves reads another. So the run passes the root IT
 //! resolved, the same way it hands over the run dir: not declared, not overridable, and not a
-//! name a route may list (the reserved `HYLLA_` prefix is refused on `upstream_env_names`).
+//! name a route may list (it is one of `hylla_config::RESERVED_ENV_NAMES`, refused on
+//! `upstream_env_names`).
 //!
 //! The prompt profile is the one the run's artifact was INGESTED under — the ingest's
 //! declaration, read back, never a compiled default. An artifact with none recorded binds none,
@@ -13,8 +14,8 @@
 //! A server refuses to start without its embedding provider's key, so the run passes the variable
 //! its OWN embedding declaration names (`providers.<p>.key_env_var`), by that name, with the value
 //! read from this process's environment when the server environment is built. The name is the
-//! declaration's, never compiled; the provider-key parser already refuses the reserved `HYLLA_`
-//! prefix, so it can never shadow the root.
+//! declaration's, never compiled; the provider-key parser refuses the root's own name, so it can
+//! never shadow the root.
 
 use std::collections::BTreeMap;
 

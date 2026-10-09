@@ -397,7 +397,7 @@ export function decodePhoneFrame(b: Uint8Array): PhoneFrame {
       };
     }
     default:
-      throw new Error(`unreachable phone kind ${kind}`);
+      throw new Error(`unreachable device frame kind ${kind}`);
   }
 }
 

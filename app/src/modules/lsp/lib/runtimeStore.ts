@@ -9,6 +9,12 @@ export type LspRuntimeSession = {
   status: LspSessionStatus;
 };
 
+/**
+ * Why a file has no language server: `why` in words a person can act on,
+ * `details` the raw reason for whoever needs it, shown folded.
+ */
+export type Unserved = { why: string; details?: string };
+
 type State = {
   sessions: Record<string, LspRuntimeSession>;
   /** command -> absolute path, null when not found, absent while unknown */
@@ -17,6 +23,10 @@ type State = {
   generations: Record<string, number>;
   /** presetId -> reason the server was given up on (crash loop, budget) */
   failed: Record<string, string>;
+  /** file path -> why it has no language server */
+  unserved: Record<string, Unserved>;
+  setUnserved: (path: string, why: string, details?: string) => void;
+  clearUnserved: (path: string) => void;
   upsertSession: (s: LspRuntimeSession) => void;
   removeSession: (key: string, presetId: string) => void;
   removeSessionQuiet: (key: string) => void;
@@ -32,6 +42,21 @@ export const useLspRuntimeStore = create<State>((set) => ({
   detected: {},
   generations: {},
   failed: {},
+  unserved: {},
+  setUnserved: (path, why, details) =>
+    set((state) => {
+      const was = state.unserved[path];
+      if (was && was.why === why && was.details === details) return state;
+      const next: Unserved = details === undefined ? { why } : { why, details };
+      return { unserved: { ...state.unserved, [path]: next } };
+    }),
+  clearUnserved: (path) =>
+    set((state) => {
+      if (!(path in state.unserved)) return state;
+      const unserved = { ...state.unserved };
+      delete unserved[path];
+      return { unserved };
+    }),
   upsertSession: (s) =>
     set((state) => ({ sessions: { ...state.sessions, [s.key]: s } })),
   removeSession: (key, presetId) =>

@@ -100,7 +100,7 @@ async function pairWith(value: string, label?: string): Promise<void> {
   const input = await screen.findByLabelText(/pairing link/i);
   fireEvent.change(input, { target: { value } });
   if (label !== undefined) {
-    fireEvent.change(screen.getByRole("textbox", { name: /phone name/i }), {
+    fireEvent.change(screen.getByRole("textbox", { name: /device name/i }), {
       target: { value: label },
     });
   }
@@ -232,7 +232,7 @@ describe("mobile entry", () => {
           message: "no desktop address answered: 192.168.1.81:4960: x",
           hint: "local-network",
         },
-        /^Can't reach your computer\. Turn on Local Network for Hylla Dev in iPhone Settings, then scan again\.$/,
+        /^Can't reach your computer\. On this device, turn on Settings › Privacy & Security › Local Network › Hylla Dev\. Then scan again\.$/,
       ],
     ];
     const said: boolean[] = [];
@@ -252,6 +252,31 @@ describe("mobile entry", () => {
     }
 
     expect(said).toEqual([true, true, true, true, true]);
+  });
+
+  it("on an iPad, the Local Network line says iPad and never iPhone", async () => {
+    const platform = vi
+      .spyOn(Navigator.prototype, "platform", "get")
+      .mockReturnValue("iPad");
+    try {
+      const link = new FakeNativeLink();
+      link.refusePair = {
+        kind: "unreachable",
+        message: "no desktop address answered: 192.168.1.81:4960: x",
+        hint: "local-network",
+      } as typeof link.refusePair;
+      mockPhone({}, link);
+      const MobileApp = await freshMobileApp();
+      render(<MobileApp />);
+      await pairWith(LINK);
+      const said = (await screen.findByRole("alert")).textContent ?? "";
+      expect(said).toContain(
+        "On this iPad, turn on Settings › Privacy & Security › Local Network › Hylla Dev.",
+      );
+      expect(said).not.toMatch(/iPhone/);
+    } finally {
+      platform.mockRestore();
+    }
   });
 
   it("waits on 'Approve on your computer' with the native side's match code, and Cancel returns to the first screen with no error", async () => {
@@ -293,7 +318,7 @@ describe("mobile entry", () => {
     render(<MobileApp />);
     const more = await screen.findByTestId("pair-more");
     fireEvent.click(within(more).getByText("More"));
-    fireEvent.change(screen.getByRole("textbox", { name: /phone name/i }), {
+    fireEvent.change(screen.getByRole("textbox", { name: /device name/i }), {
       target: { value: "Evan's iPhone" },
     });
     fireEvent.click(screen.getByRole("button", { name: /scan qr code/i }));
@@ -548,7 +573,7 @@ describe("mobile entry", () => {
     render(<MobileApp />);
 
     expect((await screen.findByRole("alert")).textContent).toMatch(
-      /can't read this phone's pairing/i,
+      /can't read this device's pairing/i,
     );
   });
 

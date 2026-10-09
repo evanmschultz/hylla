@@ -25,12 +25,12 @@
  * status line opens it, so a keyboard or a screen reader is never left on
  * something that is not drawn.
  *
- * Folded by the reader, folding never moves the line being read: the body is
- * scrolled by what the header gave up, and at the top of the card, where it
- * cannot scroll that far, the difference is held as room above the text until
- * it scrolls away. Folded or opened for writing, the body keeps its scroll:
- * the room goes to the box and the thread around it, and the thread stays
- * where the writer left it, so the round trip puts everything back.
+ * Folding never moves the line being read: the body is scrolled by what the
+ * header gave up. Folded by the reader at the top of the card, where it cannot
+ * scroll that far, the difference is held as room above the text until it
+ * scrolls away. Folded or opened for writing, the thread stays where the
+ * writer left it on screen while the card settles, so the round trip puts
+ * everything back.
  *
  * Only the reader's own scrolling counts. The panel scrolls by itself to keep
  * the typed line in view and to reach a linked question, and a header that
@@ -197,21 +197,20 @@ export function useCardHeader(
   // is read whole, and holding room above it would leave a gap for good.
   const scrolledBefore = useRef(false);
   const settleUntil = useRef(0);
-  // The body's scroll as the header folded or opened for writing, kept as it
-  // was: the writer's eye is on the box, and a thread scrolled under it as
-  // they type reads as the box jumping.
-  const heldTop = useRef<number | null>(null);
-  // That scroll, kept while the card settles: the box's own area resizes a
-  // frame later as its rows rearrange for the room, and WebKit pulls the
-  // body's scroll back the moment it is briefly taller.
+  // Whether the header is folding or opening for writing: never held room
+  // above the text, which the writer would see as the thread jumping.
+  const forWriting = useRef(false);
+  // The body's scroll once folded for writing, kept while the card settles:
+  // the box's own area resizes a frame later as its rows rearrange for the
+  // room, and WebKit pulls the body's scroll back the moment it is briefly
+  // taller.
   const keptTop = useRef<number | null>(null);
 
   /** Notes where things are as the header moves `was` → `next`. */
   const noteBefore = useCallback(
     (was: Folded | null, next: Folded | null) => {
       const body = panel?.querySelector<HTMLElement>(BODY);
-      const writing = next === "typing" || was === "typing";
-      heldTop.current = body != null && writing ? body.scrollTop : null;
+      forWriting.current = next === "typing" || was === "typing";
       textTopBefore.current = body == null ? null : textTop(body);
       scrolledBefore.current =
         body != null && body.scrollHeight > body.clientHeight;
@@ -267,7 +266,7 @@ export function useCardHeader(
     setFolded(null);
     kept.current = false;
     textTopBefore.current = null;
-    heldTop.current = null;
+    forWriting.current = false;
   }, [cardId]);
 
   /** Gives back the room held above the text, keeping the text where it is. */
@@ -279,26 +278,27 @@ export function useCardHeader(
     body.scrollTop = Math.max(0, body.scrollTop - was);
   }, []);
 
-  // The header folding for the reader hands its height to the body, which
-  // would slide the text up by that much; the body is scrolled back by the
-  // same amount, so the line being read stays where it is. For writing, the
-  // body keeps the scroll it had. Before paint, so nothing is seen to jump.
+  // The header folding hands its height to the body, which would slide the
+  // text up by that much; the body is scrolled back by the same amount, so the
+  // line being read stays where it is. Before paint, so nothing is seen to
+  // jump.
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the header moved.
   useLayoutEffect(() => {
     const was = textTopBefore.current;
-    const held = heldTop.current;
+    const writing = forWriting.current;
     textTopBefore.current = null;
-    heldTop.current = null;
+    forWriting.current = false;
     keptTop.current = null;
     const body = panel?.querySelector<HTMLElement>(BODY);
     if (body == null || was === null) return;
     settleUntil.current = performance.now() + SETTLE_MS;
     if (!hidden) dropLead(body);
-    if (held !== null) {
-      body.scrollTop = held;
+    if (writing) {
+      // Where the body cannot scroll that far, as far as it can.
+      body.scrollTop = Math.max(0, body.scrollTop + textTop(body) - was);
       // Only while folding for the writing: opened again, the card may then
       // scroll on purpose, to the line saying a reply was sent.
-      if (hidden) keptTop.current = held;
+      if (hidden) keptTop.current = body.scrollTop;
       return;
     }
     const moved = textTop(body) - was;
@@ -407,17 +407,20 @@ export function useCardHeader(
     // card gives its box unasked as it opens is not them starting to write,
     // and the header they came to read stays.
     let movedAt = Number.NEGATIVE_INFINITY;
-    // Where the person last pressed, until they next use a key. WebKit gives
-    // a pressed button no focus and moves it to the card itself instead, so
-    // a press on Send would read as the writer leaving the box, and the
-    // header opening under the pointer moved Send away before the press
-    // ended.
-    let pressedOn: Element | null = null;
-    const onOwnMove = (e: Event) => {
+    const onOwnMove = () => {
       movedAt = performance.now();
-      if (e.type === "pointerdown")
-        pressedOn = e.target instanceof Element ? e.target : null;
-      else if (e.type === "keydown") pressedOn = null;
+    };
+    // Whether the press now held down began in the box's form. WebKit gives
+    // a pressed button no focus: it hands focus to the card itself, which is
+    // not the writer leaving. Opening the header then would move Send from
+    // under the pointer before the release, and the press would send nothing.
+    let pressInComposer = false;
+    const onPressStart = (e: PointerEvent) => {
+      pressInComposer =
+        e.target instanceof Element && e.target.closest(COMPOSER) !== null;
+    };
+    const onPressEnd = () => {
+      pressInComposer = false;
     };
 
     const onFocusIn = (e: FocusEvent) => {
@@ -441,12 +444,12 @@ export function useCardHeader(
       }
       // With no keyboard to go away, focus going back to the card, the thread
       // or the card itself, is the writer done for now. The box's own "To"
-      // row and Send are still the writing, pressed or reached by the keys.
-      const went =
-        el === panel && pressedOn !== null && panel.contains(pressedOn)
-          ? pressedOn
-          : el;
-      if (!keyboardUp() && went.closest(COMPOSER) === null) doneWriting();
+      // row and Send are still the writing.
+      if (keyboardUp() || el.closest(COMPOSER) !== null) return;
+      // The card taking the focus of a press in the box's form is WebKit's
+      // doing, not the writer's.
+      if (el === panel && pressInComposer) return;
+      doneWriting();
     };
     // On the next frame, never inside the event: React has not yet read the
     // key just typed, and a render made here puts the box's old text back
@@ -487,6 +490,10 @@ export function useCardHeader(
     // caught on the way down too, ahead of the control that moves focus.
     panel.addEventListener("scroll", onScroll, true);
     panel.addEventListener("pointerdown", onOwnMove, true);
+    panel.addEventListener("pointerdown", onPressStart, true);
+    // A press can be let go anywhere on the page.
+    document.addEventListener("pointerup", onPressEnd, true);
+    document.addEventListener("pointercancel", onPressEnd, true);
     panel.addEventListener("keydown", onOwnMove, true);
     panel.addEventListener("click", onOwnMove, true);
     panel.addEventListener("wheel", onWheel, { passive: true });
@@ -504,6 +511,9 @@ export function useCardHeader(
       keyboard.disconnect();
       panel.removeEventListener("scroll", onScroll, true);
       panel.removeEventListener("pointerdown", onOwnMove, true);
+      panel.removeEventListener("pointerdown", onPressStart, true);
+      document.removeEventListener("pointerup", onPressEnd, true);
+      document.removeEventListener("pointercancel", onPressEnd, true);
       panel.removeEventListener("keydown", onOwnMove, true);
       panel.removeEventListener("click", onOwnMove, true);
       panel.removeEventListener("wheel", onWheel);

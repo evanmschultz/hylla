@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
 import { foldOpen } from "@/components/ui/fold-bar.test-support";
+import { REMOTE_FAULT_EVENT } from "@/lib/remote/PhoneLinkFault";
+import { REMOTE_CONNECTIONS_EVENT } from "@/lib/remote/phoneLink";
 import {
   cleanup,
   fireEvent,
@@ -11,18 +13,27 @@ import {
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  type Answer,
+  clearDesktop,
+  NEVER,
+  type PairingDesktop,
+  pairingDesktop,
+} from "./desktop.test-support";
+import {
   type AutoRevoked,
-  type FaultListener,
   type LiveConnection,
   type PairedDevice,
-  type PairingClient,
   PairingPanel,
   type PairingView,
   type PairRequest,
+  REMOTE_PAIR_REQUESTS_EVENT,
 } from "./PairingPanel";
-import type { PhoneLinkSettingsClient } from "./PhoneLinkSettings";
+import type { PhoneLinkSettingsView } from "./PhoneLinkSettings";
 
-afterEach(cleanup);
+afterEach(async () => {
+  cleanup();
+  await clearDesktop();
+});
 
 const LINK = `http://192.168.1.20:4960/#v=2&k=${"cd".repeat(32)}&p=${"ab".repeat(32)}`;
 const DESKTOP_FP = "aaaa:bbbb:cccc:dddd:eeee:ffff:0000:1111";
@@ -86,9 +97,11 @@ const LISTENING_ROW = {
   tuning: {},
 };
 
-/** Pairing on and listening, and never saving: these tests are about pairing. */
-const QUIET_SETTINGS: PhoneLinkSettingsClient = {
-  settings: async () => ({
+/** `remote_link_settings_show`'s answer: on and listening, unless told otherwise. */
+function settingsView(
+  over: Partial<PhoneLinkSettingsView> = {},
+): PhoneLinkSettingsView {
+  return {
     settings: LISTENING_ROW,
     unreadable: null,
     listening: true,
@@ -99,62 +112,34 @@ const QUIET_SETTINGS: PhoneLinkSettingsClient = {
     missingShipped: [],
     suggestedPort: 4960,
     alwaysAllowed: [],
-  }),
-  saveSettings: () => new Promise(() => {}),
-  addresses: () => new Promise(() => {}),
+    ...over,
+  };
+}
+
+/** Pairing on and listening, and never saving: these tests are about pairing. */
+const QUIET_SETTINGS: Record<string, Answer> = {
+  remote_link_settings_show: () => settingsView(),
+  remote_link_settings_save: NEVER,
+  remote_link_addresses: NEVER,
 };
 
-function client(
+/**
+ * The desktop with pairing answering `view` to every read and action, and
+ * `live` on the link; `settings` answers the phone link row.
+ */
+function desktop(
   view: PairingView = on(),
   live: LiveConnection[] = [],
-): PairingClient & {
-  push: FaultListener;
-  pushConnections: (live: LiveConnection[]) => void;
-  pushRequests: () => void;
-  held: () => boolean;
-} {
-  let listener: FaultListener = () => {};
-  let asked: () => void = () => {};
-  // The panel's list and its header dot both subscribe, as they do live.
-  const present = new Set<(live: LiveConnection[]) => void>();
-  let held = false;
-  const holders = new Set<(paused: boolean) => void>();
-  return {
-    paused: vi.fn(async () => held),
-    onPaused: vi.fn(async (next: (paused: boolean) => void) => {
-      holders.add(next);
-      return () => holders.delete(next);
-    }),
-    setPaused: vi.fn(async (next: boolean) => {
-      held = next;
-      for (const fn of holders) fn(held);
-      return held;
-    }),
-    held: () => held,
-    show: vi.fn(async () => view),
-    revokeDevice: vi.fn(async () => view),
-    rotate: vi.fn(async () => view),
-    decide: vi.fn(async () => view),
-    onFault: vi.fn(async (next: FaultListener) => {
-      listener = next;
-      return () => {};
-    }),
-    onRequests: vi.fn(async (next: () => void) => {
-      asked = next;
-      return () => {};
-    }),
-    connections: vi.fn(async () => live),
-    onConnections: vi.fn(async (next: (live: LiveConnection[]) => void) => {
-      present.add(next);
-      return () => present.delete(next);
-    }),
-    push: (fault) => listener(fault),
-    pushConnections: (next) => {
-      for (const fn of present) fn(next);
-    },
-    pushRequests: () => asked(),
-    showing: vi.fn(async () => {}),
-  };
+  settings: Record<string, Answer> = QUIET_SETTINGS,
+): PairingDesktop {
+  return pairingDesktop({
+    remote_pairing_show: () => view,
+    remote_device_revoke: () => view,
+    remote_link_rotate: () => view,
+    remote_pairing_decide: () => view,
+    remote_connections: () => live,
+    ...settings,
+  });
 }
 
 function connected(): (string | null)[] {
@@ -193,21 +178,20 @@ async function openMore() {
   expect(foldOpen(screen.getByTestId("pairing-more"))).toBe(true);
 }
 
-async function mount(fake: PairingClient, copy?: (t: string) => Promise<void>) {
+async function mount() {
   await act(async () => {
-    render(
-      <PairingPanel
-        settingsClient={QUIET_SETTINGS}
-        client={fake}
-        copy={copy}
-      />,
-    );
+    render(<PairingPanel />);
   });
 }
 
 describe("PairingPanel: the first screen", () => {
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, "clipboard");
+  });
+
   it("shows the QR at once, large, with one line saying what to do", async () => {
-    await mount(client(on([])));
+    desktop(on([]));
+    await mount();
 
     const qr = screen.getByRole("img", {
       name: "Pairing QR code for this computer",
@@ -219,30 +203,59 @@ describe("PairingPanel: the first screen", () => {
     }).toEqual({
       src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(QR_SVG)}`,
       reveal: null,
-      next: "On your phone, open Hylla and tap Scan QR code.No camera?Copy link",
+      next: "On your iPhone or iPad, open Hylla and tap Scan QR code.No camera?Copy link",
     });
   });
 
   it("never draws the link's secret as text; Copy link puts it on the clipboard", async () => {
-    const copy = vi.fn(async (_t: string) => {});
-    await mount(client(on([])), copy);
+    const writeText = vi.fn(async (_t: string) => {});
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    desktop(on([]));
+    await mount();
     const drawn = document.body.textContent ?? "";
 
     await click("Copy link");
 
     expect({
       drawn: drawn.includes("ab".repeat(32)) || drawn.includes("#v=2"),
-      copied: copy.mock.calls,
+      copied: writeText.mock.calls,
       said: screen.getByTestId("pairing-copied").textContent,
     }).toEqual({
       drawn: false,
       copied: [[LINK]],
-      said: "Copied. Paste it in Hylla on your phone.",
+      said: "Copied. Paste it in Hylla on your iPhone or iPad.",
+    });
+  });
+
+  it("a copy the system refuses says so and claims nothing", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: async () => {
+          throw new Error("Write permission denied.");
+        },
+      },
+      configurable: true,
+    });
+    desktop(on([]));
+    await mount();
+
+    await click("Copy link");
+
+    expect({
+      alert: screen.getByRole("alert").textContent,
+      said: screen.getByTestId("pairing-copied").textContent,
+    }).toEqual({
+      alert: "Couldn't copy the link.",
+      said: "",
     });
   });
 
   it("keeps fingerprints, the key rotation and the address form folded under More settings", async () => {
-    await mount(client(on([])));
+    desktop(on([]));
+    await mount();
     const more = screen.getByTestId("pairing-more");
 
     expect({
@@ -251,7 +264,7 @@ describe("PairingPanel: the first screen", () => {
       // Folded away, so out of what a screen reader is given until opened.
       rotate: more.contains(
         screen.getByRole("button", {
-          name: "Rotate key (unpair every phone)",
+          name: "Rotate key (unpair every device)",
           hidden: true,
         }),
       ),
@@ -260,10 +273,13 @@ describe("PairingPanel: the first screen", () => {
   });
 
   it("labels no link as plaintext: the sealed link is the only one served", async () => {
-    await mount(client());
+    desktop();
+    await mount();
     const onText = document.body.textContent;
     cleanup();
-    await mount(client(OFF));
+    await clearDesktop();
+    desktop(OFF);
+    await mount();
 
     expect({
       on: /insecure|plaintext/i.test(onText ?? ""),
@@ -272,7 +288,8 @@ describe("PairingPanel: the first screen", () => {
   });
 
   it("off shows no code and nothing to act on but the switch", async () => {
-    await mount(client(OFF));
+    desktop(OFF);
+    await mount();
 
     expect({
       qr: screen.queryByTestId("pairing-qr"),
@@ -280,7 +297,7 @@ describe("PairingPanel: the first screen", () => {
       file: /\.toml|relaunch/i.test(document.body.textContent ?? ""),
       rotate: screen
         .getByRole("button", {
-          name: "Rotate key (unpair every phone)",
+          name: "Rotate key (unpair every device)",
           hidden: true,
         })
         .hasAttribute("disabled"),
@@ -290,13 +307,11 @@ describe("PairingPanel: the first screen", () => {
 
 describe("PairingPanel: a phone that scanned", () => {
   it("asks Allow or Deny in the code's place the moment a phone waits", async () => {
-    const fake = client(on([]));
-    await mount(fake);
-    vi.mocked(fake.show).mockResolvedValue(on([], [], [ASKING]));
+    const d = desktop(on([]));
+    await mount();
+    d.answer("remote_pairing_show", () => on([], [], [ASKING]));
 
-    await act(async () => {
-      fake.pushRequests();
-    });
+    await d.broadcast(REMOTE_PAIR_REQUESTS_EVENT, [ASKING]);
     const ask = screen.getByTestId("pairing-request");
 
     expect({
@@ -306,16 +321,16 @@ describe("PairingPanel: a phone that scanned", () => {
       buttons: [...ask.querySelectorAll("button")].map(
         (b) => b.textContent || b.getAttribute("aria-label"),
       ),
-      fingerprintFolded: !foldOpen(within(ask).getByText("Phone fingerprint")),
+      fingerprintFolded: !foldOpen(within(ask).getByText("Device fingerprint")),
       live: ask.closest("[aria-live]")?.getAttribute("aria-live"),
       count: screen.queryByTestId("pairing-request-count"),
       // Deny, never Allow, takes Enter.
       focused: document.activeElement?.textContent,
     }).toEqual({
       question: "Allow “Evan's iPhone” to use this computer?",
-      check: ["Allow only if your phone shows:", "482 913"],
+      check: ["Allow only if your device shows:", "482 913"],
       qr: null,
-      buttons: ["Allow", "Deny", "Show phone fingerprint"],
+      buttons: ["Allow", "Deny", "Show device fingerprint"],
       fingerprintFolded: true,
       live: "polite",
       count: null,
@@ -325,24 +340,24 @@ describe("PairingPanel: a phone that scanned", () => {
 
   // The main window stays quiet only while this panel says it is up.
   it("says it is showing while mounted and that it is gone once unmounted", async () => {
-    const fake = client(on([]));
-    await mount(fake);
-    const mounted = vi.mocked(fake.showing).mock.calls.map((c) => c[0]);
+    const d = desktop(on([]));
+    await mount();
+    const mounted = d.calls("remote_pairing_panel");
     cleanup();
-    expect({
-      mounted,
-      after: vi.mocked(fake.showing).mock.calls.map((c) => c[0]),
-    }).toEqual({ mounted: [true], after: [true, false] });
+    expect({ mounted, after: d.calls("remote_pairing_panel") }).toEqual({
+      mounted: [{ shown: true }],
+      after: [{ shown: true }, { shown: false }],
+    });
   });
 
   // Names are whatever a phone sends: two cards named alike differ only by
   // the code, so each shows its own and the owner allows by the code.
   it("with two phones waiting, says how many and gives each its own code and answer", async () => {
-    const fake = client(on([], [], [ASKING, RACER]));
-    vi.mocked(fake.decide).mockResolvedValue(
+    const d = desktop(on([], [], [ASKING, RACER]));
+    d.answer("remote_pairing_decide", () =>
       on([{ ...IPHONE, label: RACER.label }]),
     );
-    await mount(fake);
+    await mount();
     const cards = screen.getAllByTestId("pairing-request");
     const shown = {
       count: screen.getByTestId("pairing-request-count").textContent,
@@ -361,24 +376,24 @@ describe("PairingPanel: a phone that scanned", () => {
 
     expect({
       shown,
-      sent: vi.mocked(fake.decide).mock.calls,
+      sent: d.calls("remote_pairing_decide"),
       left: screen.queryAllByTestId("pairing-request").length,
     }).toEqual({
       shown: {
-        count: "2 phones are waiting. Allow only yours.",
+        count: "2 devices are waiting. Allow only yours.",
         codes: ["482 913", "071 556"],
       },
-      sent: [[RACER.id, true]],
+      sent: [{ id: RACER.id, allow: true }],
       left: 0,
     });
   });
 
   it("an Allow that did not land says so and pairs nothing", async () => {
-    const fake = client(on([], [], [ASKING]));
-    vi.mocked(fake.decide).mockRejectedValue(
-      "That code no longer works. Scan the new one.",
-    );
-    await mount(fake);
+    const d = desktop(on([], [], [ASKING]));
+    d.answer("remote_pairing_decide", () => {
+      throw "That code no longer works. Scan the new one.";
+    });
+    await mount();
 
     await click("Allow");
 
@@ -394,22 +409,22 @@ describe("PairingPanel: a phone that scanned", () => {
   // A paired line that outlives its phone says something false, and hides
   // the code the next pairing needs.
   it.each([
-    ["Revoke", "revokeDevice"],
-    ["Rotate key", "rotate"],
-  ] as const)("the paired line leaves with the phone on %s", async (_, act_) => {
+    ["Revoke", "remote_device_revoke"],
+    ["Rotate key", "remote_link_rotate"],
+  ] as const)("the paired line leaves with the phone on %s", async (_, cmd) => {
     const paired = { ...IPHONE, label: ASKING.label };
-    const fake = client(on([], [], [ASKING]));
-    vi.mocked(fake.decide).mockResolvedValue(on([paired]));
-    vi.mocked(fake[act_]).mockResolvedValue(on([]));
-    await mount(fake);
+    const d = desktop(on([], [], [ASKING]));
+    d.answer("remote_pairing_decide", () => on([paired]));
+    d.answer(cmd, () => on([]));
+    await mount();
     await click("Allow");
     const before = screen.getByTestId("pairing-just-paired").textContent;
 
-    if (act_ === "revokeDevice") {
+    if (cmd === "remote_device_revoke") {
       await click(`Revoke ${paired.label}`);
     } else {
       await openMore();
-      await click("Rotate key (unpair every phone)");
+      await click("Rotate key (unpair every device)");
       await click("Rotate key");
     }
 
@@ -421,49 +436,53 @@ describe("PairingPanel: a phone that scanned", () => {
   });
 
   it("Allow sends the answer, then names the phone and puts the code away", async () => {
-    const fake = client(on([], [], [ASKING]));
-    vi.mocked(fake.decide).mockResolvedValue(
+    const d = desktop(on([], [], [ASKING]));
+    d.answer("remote_pairing_decide", () =>
       on([{ ...IPHONE, label: ASKING.label }]),
     );
-    await mount(fake);
+    await mount();
 
     await click("Allow");
 
     expect({
-      sent: vi.mocked(fake.decide).mock.calls,
+      sent: d.calls("remote_pairing_decide"),
       said: screen.getByTestId("pairing-just-paired").textContent,
       qr: screen.queryByTestId("pairing-qr"),
-      another: screen.getByRole("button", { name: "Pair another phone" })
+      another: screen.getByRole("button", { name: "Pair another device" })
         .textContent,
     }).toEqual({
-      sent: [[ASKING.id, true]],
+      sent: [{ id: ASKING.id, allow: true }],
       said: "✓ Evan's iPhone is paired.",
       qr: null,
-      another: "Pair another phone",
+      another: "Pair another device",
     });
   });
 
   it("Deny sends the answer and the code comes back, nothing paired", async () => {
-    const fake = client(on([], [], [ASKING]));
-    vi.mocked(fake.decide).mockResolvedValue(on([]));
-    await mount(fake);
+    const d = desktop(on([], [], [ASKING]));
+    d.answer("remote_pairing_decide", () => on([]));
+    await mount();
 
     await click("Deny");
 
     expect({
-      sent: vi.mocked(fake.decide).mock.calls,
+      sent: d.calls("remote_pairing_decide"),
       qr: screen.queryByTestId("pairing-qr") !== null,
       paired: listed(),
-    }).toEqual({ sent: [[ASKING.id, false]], qr: true, paired: [] });
+    }).toEqual({
+      sent: [{ id: ASKING.id, allow: false }],
+      qr: true,
+      paired: [],
+    });
   });
 
-  // With a phone paired the code sits behind "Pair another phone", so a Deny
+  // With a phone paired the code sits behind "Pair another device", so a Deny
   // would leave nothing on screen to show it worked.
   it("Deny says it worked and shows the new code, even with a phone paired", async () => {
     const onLink = [{ connection: 1, deviceId: IPHONE.id, label: "iphone" }];
-    const fake = client(on([IPHONE], [], [ASKING]), onLink);
-    vi.mocked(fake.decide).mockResolvedValue(on([IPHONE]));
-    await mount(fake);
+    const d = desktop(on([IPHONE], [], [ASKING]), onLink);
+    d.answer("remote_pairing_decide", () => on([IPHONE]));
+    await mount();
 
     await click("Deny");
     const after = {
@@ -471,10 +490,8 @@ describe("PairingPanel: a phone that scanned", () => {
       role: screen.queryByTestId("pairing-denied")?.getAttribute("role"),
       qr: screen.queryByTestId("pairing-qr") !== null,
     };
-    vi.mocked(fake.show).mockResolvedValue(on([IPHONE], [], [ASKING]));
-    await act(async () => {
-      fake.pushRequests();
-    });
+    d.answer("remote_pairing_show", () => on([IPHONE], [], [ASKING]));
+    await d.broadcast(REMOTE_PAIR_REQUESTS_EVENT, [ASKING]);
 
     expect({
       after,
@@ -486,11 +503,11 @@ describe("PairingPanel: a phone that scanned", () => {
   });
 
   it("a Deny that did not land claims nothing", async () => {
-    const fake = client(on([], [], [ASKING]));
-    vi.mocked(fake.decide).mockRejectedValue(
-      "Denied, but the code could not be replaced and still works. Turn Pairing off and on.",
-    );
-    await mount(fake);
+    const d = desktop(on([], [], [ASKING]));
+    d.answer("remote_pairing_decide", () => {
+      throw "Denied, but the code could not be replaced and still works. Turn Pairing off and on.";
+    });
+    await mount();
 
     await click("Deny");
 
@@ -498,13 +515,13 @@ describe("PairingPanel: a phone that scanned", () => {
   });
 
   it("Pair another phone shows a fresh code", async () => {
-    const fake = client(on([IPHONE]), [
+    desktop(on([IPHONE]), [
       { connection: 1, deviceId: IPHONE.id, label: "iphone" },
     ]);
-    await mount(fake);
+    await mount();
     const before = screen.queryByTestId("pairing-qr");
 
-    await click("Pair another phone");
+    await click("Pair another device");
 
     expect([before, screen.queryByTestId("pairing-qr") !== null]).toEqual([
       null,
@@ -515,17 +532,15 @@ describe("PairingPanel: a phone that scanned", () => {
 
 describe("PairingPanel: paired phones", () => {
   it("marks which paired phones are on the link, and follows them live", async () => {
-    const fake = client(on(), [
+    const d = desktop(on(), [
       { connection: 3, deviceId: IPHONE.id, label: "iphone" },
     ]);
-    await mount(fake);
+    await mount();
     const first = connected();
 
-    await act(async () => {
-      fake.pushConnections([
-        { connection: 4, deviceId: IPAD.id, label: "ipad" },
-      ]);
-    });
+    await d.broadcast(REMOTE_CONNECTIONS_EVENT, [
+      { connection: 4, deviceId: IPAD.id, label: "ipad" },
+    ]);
 
     expect([first, connected()]).toEqual([
       [null, "Connected"],
@@ -535,29 +550,40 @@ describe("PairingPanel: paired phones", () => {
 
   // The desktop's own half of the ruling: pause and revoke in BOTH apps.
   it("pauses the link from the connected phone's dot and resumes from the same place", async () => {
-    const fake = client(on(), [
+    const d = desktop(on(), [
       { connection: 3, deviceId: IPHONE.id, label: "iphone" },
     ]);
-    await mount(fake);
+    await mount();
 
     await click("iphone connected");
     await click("Pause");
-    const paused = [fake.held(), screen.getByTestId("phone-link").textContent];
+    const paused = [d.held(), screen.getByTestId("phone-link").textContent];
 
-    await click("Phones paused");
+    await click("Devices paused");
     await click("Resume");
 
-    expect([paused, fake.held()]).toEqual([[true, "Phones paused"], false]);
+    expect({
+      paused,
+      resumed: d.held(),
+      sent: d.calls("remote_set_paused"),
+    }).toEqual({
+      paused: [true, "Devices paused"],
+      resumed: false,
+      sent: [{ paused: true }, { paused: false }],
+    });
   });
 
   it("lists every paired device with its label and fingerprint, and lists nothing when none is", async () => {
-    await mount(client());
+    desktop();
+    await mount();
     const full = listed();
     const revokes = screen
       .getAllByRole("button", { name: /^Revoke / })
       .map((b) => b.getAttribute("aria-label"));
     cleanup();
-    await mount(client(on([])));
+    await clearDesktop();
+    desktop(on([]));
+    await mount();
 
     expect({ full, revokes, empty: listed() }).toEqual({
       full: [
@@ -575,7 +601,8 @@ describe("PairingPanel: paired phones", () => {
       fingerprint: IPAD.fingerprint,
       failures: 3,
     };
-    await mount(client(on([IPHONE], [gone])));
+    desktop(on([IPHONE], [gone]));
+    await mount();
     const notice = screen.getByTestId("pairing-auto-revoked");
 
     expect({
@@ -590,7 +617,7 @@ describe("PairingPanel: paired phones", () => {
     }).toEqual({
       lines: [
         "Hylla unpaired ipad.",
-        "Something failed 3 times to prove it was that phone.",
+        "Something failed 3 times to prove it was that device.",
         "Scan the code again to pair it.",
       ],
       qr: true,
@@ -621,9 +648,8 @@ describe("PairingPanel: paired phones", () => {
       ...IPAD,
       lastFault: { kind: "desktopPaused", atUnix: AT },
     };
-    await act(async () => {
-      render(<PairingPanel client={client(on([held, IPHONE]))} />);
-    });
+    desktop(on([held, IPHONE]));
+    await mount();
     const surface = screen.getByTestId("pairing-device-fault");
 
     expect([
@@ -633,8 +659,8 @@ describe("PairingPanel: paired phones", () => {
     ]).toEqual([
       [
         [
-          "You had phones held off.",
-          "Open Hylla on the phone to reconnect.",
+          "You had devices held off.",
+          "Open Hylla on the device to reconnect.",
           LAST_TRIED,
         ],
         [],
@@ -651,27 +677,27 @@ describe("PairingPanel: paired phones", () => {
       ...IPAD,
       lastFault: { kind: "desktopPaused", atUnix: AT },
     };
-    const fake = client(on([held]));
-    await mount(fake);
+    desktop(on([held]));
+    await mount();
 
-    await click("Waiting for your phone");
+    await click("Waiting for your device");
     await click("Pause");
     const during = faults();
-    await click("Phones paused");
+    await click("Devices paused");
     await click("Resume");
 
     expect([during, faults()]).toEqual([
       [
         [
-          "Phones are held off right now.",
-          "Choose Resume to let this phone back on.",
+          "Devices are held off right now.",
+          "Choose Resume to let this device back on.",
           LAST_TRIED,
         ],
       ],
       [
         [
-          "You had phones held off.",
-          "Open Hylla on the phone to reconnect.",
+          "You had devices held off.",
+          "Open Hylla on the device to reconnect.",
           LAST_TRIED,
         ],
       ],
@@ -679,19 +705,19 @@ describe("PairingPanel: paired phones", () => {
   });
 
   it("revokes only the chosen device and shows the list the backend returns", async () => {
-    const fake = client();
-    vi.mocked(fake.revokeDevice).mockResolvedValue(on([IPHONE]));
-    await mount(fake);
+    const d = desktop();
+    d.answer("remote_device_revoke", () => on([IPHONE]));
+    await mount();
 
     await click("Revoke ipad");
 
     expect({
-      calls: vi.mocked(fake.revokeDevice).mock.calls,
-      rotated: vi.mocked(fake.rotate).mock.calls.length,
-      list: listed().map((d) => d.label),
+      calls: d.calls("remote_device_revoke"),
+      rotated: d.calls("remote_link_rotate").length,
+      list: listed().map((x) => x.label),
       alert: screen.queryByRole("alert"),
     }).toEqual({
-      calls: [[IPAD.id]],
+      calls: [{ id: IPAD.id }],
       rotated: 0,
       list: ["iphone"],
       alert: null,
@@ -699,11 +725,11 @@ describe("PairingPanel: paired phones", () => {
   });
 
   it("a failed revoke renders an alert and keeps the list", async () => {
-    const fake = client();
-    vi.mocked(fake.revokeDevice).mockRejectedValue(
-      `no enrolled device has id ${IPAD.id}`,
-    );
-    await mount(fake);
+    const d = desktop();
+    d.answer("remote_device_revoke", () => {
+      throw `no enrolled device has id ${IPAD.id}`;
+    });
+    await mount();
 
     await click("Revoke ipad");
     const alert = screen.getByRole("alert");
@@ -711,7 +737,7 @@ describe("PairingPanel: paired phones", () => {
     expect({
       alert: alert.textContent,
       tone: alert.getAttribute("data-tone"),
-      list: listed().map((d) => d.label),
+      list: listed().map((x) => x.label),
     }).toEqual({
       alert: `no enrolled device has id ${IPAD.id}`,
       tone: "error",
@@ -722,49 +748,49 @@ describe("PairingPanel: paired phones", () => {
 
 describe("PairingPanel: More settings", () => {
   it("rotates the key only after the confirm step, and cancel rotates nothing", async () => {
-    const fake = client();
-    vi.mocked(fake.rotate).mockResolvedValue(on([]));
-    await mount(fake);
+    const d = desktop();
+    d.answer("remote_link_rotate", () => on([]));
+    await mount();
 
     await openMore();
-    await click("Rotate key (unpair every phone)");
+    await click("Rotate key (unpair every device)");
     const asked = screen.getByTestId("pairing-rotate-confirm").textContent;
-    const afterAsk = vi.mocked(fake.rotate).mock.calls.length;
+    const afterAsk = d.calls("remote_link_rotate").length;
     await click("Cancel");
     const cancelled = {
-      calls: vi.mocked(fake.rotate).mock.calls.length,
+      calls: d.calls("remote_link_rotate").length,
       prompt: screen.queryByTestId("pairing-rotate-confirm"),
     };
     await openMore();
-    await click("Rotate key (unpair every phone)");
+    await click("Rotate key (unpair every device)");
     await click("Rotate key");
 
     expect({
-      asked: asked?.includes("Every paired phone"),
+      asked: asked?.includes("Every paired device"),
       afterAsk,
       cancelled,
-      calls: vi.mocked(fake.rotate).mock.calls.length,
+      calls: d.calls("remote_link_rotate"),
       list: listed(),
       prompt: screen.queryByTestId("pairing-rotate-confirm"),
     }).toEqual({
       asked: true,
       afterAsk: 0,
       cancelled: { calls: 0, prompt: null },
-      calls: 1,
+      calls: [{}],
       list: [],
       prompt: null,
     });
   });
 
   it("a failed rotation renders an alert", async () => {
-    const fake = client();
-    vi.mocked(fake.rotate).mockRejectedValue(
-      new Error("key rotation did not land"),
-    );
-    await mount(fake);
+    const d = desktop();
+    d.answer("remote_link_rotate", () => {
+      throw "key rotation did not land";
+    });
+    await mount();
 
     await openMore();
-    await click("Rotate key (unpair every phone)");
+    await click("Rotate key (unpair every device)");
     await click("Rotate key");
 
     expect(screen.getByRole("alert").textContent).toBe(
@@ -784,36 +810,28 @@ describe("PairingPanel: faults", () => {
       tuning: {},
     };
     let listening = false;
-    const settings: PhoneLinkSettingsClient = {
-      settings: async () => ({
-        settings: row,
-        unreadable: null,
-        listening,
-        stopped: false,
-        problem: listening ? null : cant,
-        shipped: { ...row, enabled: false, listen: null },
-        fullAppCommands: [],
-        missingShipped: [],
-        suggestedPort: 4960,
-        alwaysAllowed: [],
-      }),
-      saveSettings: () => new Promise(() => {}),
-      addresses: async () => [],
-    };
-    const fake = client();
-    vi.mocked(fake.show).mockRejectedValue(cant);
-    await act(async () => {
-      render(<PairingPanel settingsClient={settings} client={fake} />);
+    const d = desktop(on(), [], {
+      remote_link_settings_show: () =>
+        settingsView({
+          settings: row,
+          listening,
+          problem: listening ? null : cant,
+          shipped: { ...row, enabled: false, listen: null },
+        }),
+      remote_link_settings_save: NEVER,
+      remote_link_addresses: () => [],
     });
+    d.answer("remote_pairing_show", () => {
+      throw cant;
+    });
+    await mount();
     const shown = screen
       .queryAllByText(cant)
       .map((n) => n.getAttribute("data-testid"));
 
     listening = true;
-    vi.mocked(fake.show).mockResolvedValue(on());
-    await act(async () => {
-      fake.push(null);
-    });
+    d.answer("remote_pairing_show", () => on());
+    await d.broadcast(REMOTE_FAULT_EVENT, null);
 
     expect({
       shown,
@@ -829,24 +847,19 @@ describe("PairingPanel: faults", () => {
   });
 
   it("shows no header dot until the row is read, so it never guesses", async () => {
-    let answer: (
-      v: Awaited<ReturnType<PhoneLinkSettingsClient["settings"]>>,
-    ) => void = () => {};
-    const settings: PhoneLinkSettingsClient = {
+    let answer: (v: PhoneLinkSettingsView) => void = () => {};
+    desktop(on(), [], {
       ...QUIET_SETTINGS,
-      settings: () =>
+      remote_link_settings_show: () =>
         new Promise((resolve) => {
           answer = resolve;
         }),
-    };
-    const shipped = await QUIET_SETTINGS.settings();
-    await act(async () => {
-      render(<PairingPanel settingsClient={settings} client={client()} />);
     });
+    await mount();
     const before = screen.queryByTestId("phone-link");
 
     await act(async () => {
-      answer(shipped);
+      answer(settingsView());
     });
     const name = screen
       .getByTestId("phone-link")
@@ -855,33 +868,24 @@ describe("PairingPanel: faults", () => {
 
     expect({ before, name }).toEqual({
       before: null,
-      name: "Waiting for your phone",
+      name: "Waiting for your device",
     });
   });
 
   it("the header dot is green only while Pairing listens", async () => {
     let row = { ...LISTENING_ROW, enabled: false };
     let listening = false;
-    const settings: PhoneLinkSettingsClient = {
-      settings: async () => ({
-        settings: row,
-        unreadable: null,
-        listening,
-        stopped: false,
-        problem: row.enabled && !listening ? "Can't listen." : null,
-        shipped: { ...LISTENING_ROW, enabled: false, listen: null },
-        fullAppCommands: [],
-        missingShipped: [],
-        suggestedPort: 4960,
-        alwaysAllowed: [],
-      }),
-      saveSettings: () => new Promise(() => {}),
-      addresses: async () => [],
-    };
-    const fake = client(OFF);
-    await act(async () => {
-      render(<PairingPanel settingsClient={settings} client={fake} />);
+    const d = desktop(OFF, [], {
+      remote_link_settings_show: () =>
+        settingsView({
+          settings: row,
+          listening,
+          problem: row.enabled && !listening ? "Can't listen." : null,
+        }),
+      remote_link_settings_save: NEVER,
+      remote_link_addresses: () => [],
     });
+    await mount();
     const dot = () => {
       const button = screen
         .getByTestId("phone-link")
@@ -896,42 +900,34 @@ describe("PairingPanel: faults", () => {
     const off = dot();
 
     row = { ...LISTENING_ROW };
-    await act(async () => {
-      fake.push("Can't listen.");
-    });
+    await d.broadcast(REMOTE_FAULT_EVENT, "Can't listen.");
     const failing = dot();
 
     listening = true;
-    await act(async () => {
-      fake.push(null);
-    });
+    await d.broadcast(REMOTE_FAULT_EVENT, null);
 
     expect({ off, failing, on: dot() }).toEqual({
       off: { name: "Pairing off", tone: "off" },
       failing: { name: "Pairing error", tone: "fault" },
-      on: { name: "Waiting for your phone", tone: "off" },
+      on: { name: "Waiting for your device", tone: "off" },
     });
   });
 
   it("shows a fault the backend pushes, then the fresh code once it clears", async () => {
-    const fake = client(on([]));
-    await mount(fake);
+    const d = desktop(on([]));
+    await mount();
 
-    await act(async () => {
-      fake.push("remote link file x is unreadable");
-    });
+    await d.broadcast(REMOTE_FAULT_EVENT, "remote link file x is unreadable");
     const alert = screen.queryByRole("alert");
     const codeDuringFault = screen.queryByTestId("pairing-qr");
 
-    await act(async () => {
-      fake.push(null);
-    });
+    await d.broadcast(REMOTE_FAULT_EVENT, null);
 
     expect({
       alert: alert?.textContent,
       tone: alert?.getAttribute("data-tone"),
       codeDuringFault,
-      shows: vi.mocked(fake.show).mock.calls.length,
+      shows: d.calls("remote_pairing_show").length,
       code: screen.queryByTestId("pairing-qr") !== null,
       alertAfter: screen.queryByRole("alert"),
     }).toEqual({
@@ -948,45 +944,37 @@ describe("PairingPanel: faults", () => {
 describe("PairingPanel: allowing a phone that may start nothing", () => {
   const FULL_APP = ["pty_open", "shell_run_command"];
 
+  /** The row as the backend keeps it: a save is what the next read answers. */
   function saving(commands: string[]) {
     let row = { ...LISTENING_ROW, commands };
-    const view = () => ({
-      settings: row,
-      unreadable: null,
-      listening: true,
-      stopped: false,
-      problem: null,
-      shipped: { ...LISTENING_ROW, enabled: false, listen: null },
-      fullAppCommands: FULL_APP,
-      missingShipped: [],
-      suggestedPort: 4960,
-      alwaysAllowed: [],
-    });
+    const view = () =>
+      settingsView({ settings: row, fullAppCommands: FULL_APP });
     return {
-      settings: vi.fn(async () => view()),
-      saveSettings: vi.fn(async (s: typeof row) => {
-        row = s;
-        return view();
-      }),
-      addresses: vi.fn(async () => []),
+      answers: {
+        remote_link_settings_show: () => view(),
+        remote_link_settings_save: ({ settings }) => {
+          row = settings as typeof row;
+          return view();
+        },
+        remote_link_addresses: () => [],
+      } satisfies Record<string, Answer>,
       commands: () => row.commands,
     };
   }
 
-  async function allowWith(settings: PhoneLinkSettingsClient) {
-    const fake = client(on([], [], [ASKING]));
-    vi.mocked(fake.decide).mockResolvedValue(
+  async function allowWith(settings: Record<string, Answer>) {
+    const d = desktop(on([], [], [ASKING]), [], settings);
+    d.answer("remote_pairing_decide", () =>
       on([{ ...IPHONE, label: ASKING.label }]),
     );
-    await act(async () => {
-      render(<PairingPanel settingsClient={settings} client={fake} />);
-    });
+    await mount();
     await click("Allow");
+    return d;
   }
 
   it("asks right then whether it may use the whole app, and Allow saves that", async () => {
     const settings = saving([]);
-    await allowWith(settings);
+    await allowWith(settings.answers);
     const asked = screen.getByTestId("phone-scope-ask").textContent;
 
     await click("Allow");
@@ -1006,8 +994,7 @@ describe("PairingPanel: allowing a phone that may start nothing", () => {
   });
 
   it("Choose less opens the list and saves nothing", async () => {
-    const settings = saving([]);
-    await allowWith(settings);
+    const d = await allowWith(saving([]).answers);
 
     vi.useFakeTimers();
     try {
@@ -1020,7 +1007,7 @@ describe("PairingPanel: allowing a phone that may start nothing", () => {
     }
 
     expect({
-      saves: settings.saveSettings.mock.calls.length,
+      saves: d.calls("remote_link_settings_save").length,
       open: foldOpen(screen.getByTestId("pairing-more")),
       focused: document.activeElement,
     }).toEqual({
@@ -1031,7 +1018,27 @@ describe("PairingPanel: allowing a phone that may start nothing", () => {
   });
 
   it("a phone that may already start something is not asked", async () => {
-    await allowWith(saving(["pty_open"]));
+    await allowWith(saving(["pty_open"]).answers);
     expect(screen.queryByTestId("phone-scope-ask")).toBe(null);
+  });
+
+  it("a row that cannot be read after Allow says why and still asks", async () => {
+    await allowWith({
+      ...saving([]).answers,
+      remote_link_settings_show: () => {
+        throw "settings.db is locked";
+      },
+    });
+
+    expect({
+      asked: screen.queryByTestId("phone-scope-ask") !== null,
+      alerts: screen
+        .queryAllByRole("alert")
+        .map((a) => a.textContent)
+        .filter((t) => t?.startsWith("Couldn't read")),
+    }).toEqual({
+      asked: true,
+      alerts: ["Couldn't read what the device may start."],
+    });
   });
 });

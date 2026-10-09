@@ -44,12 +44,12 @@ interface Reason {
  */
 const FAULT: Record<FaultKind, Reason> = {
   wrongKey: {
-    what: "Couldn't prove it was this phone.",
+    what: "Couldn't prove it was this device.",
     fix: "Pair it again: scan the code.",
   },
   desktopPaused: {
-    what: "You had phones held off.",
-    fix: "Open Hylla on the phone to reconnect.",
+    what: "You had devices held off.",
+    fix: "Open Hylla on the device to reconnect.",
   },
 };
 
@@ -59,8 +59,8 @@ const FAULT: Record<FaultKind, Reason> = {
  * state this row is read in most often, so it gets its own wording.
  */
 const HELD_OFF_NOW: Reason = {
-  what: "Phones are held off right now.",
-  fix: "Choose Resume to let this phone back on.",
+  what: "Devices are held off right now.",
+  fix: "Choose Resume to let this device back on.",
 };
 
 /** `DeviceView` in `src-tauri/src/lib.rs`; both instants are unix seconds. */
@@ -239,7 +239,7 @@ function ScanCode({
         className="size-56 rounded-lg bg-white p-3"
       />
       <p className="text-[0.8125rem] font-medium">
-        On your phone, open Hylla and tap Scan QR code.
+        On your iPhone or iPad, open Hylla and tap Scan QR code.
       </p>
       <p className="flex flex-wrap items-center gap-x-2 text-[0.75rem] text-muted-foreground">
         <span>No camera?</span>
@@ -252,7 +252,7 @@ function ScanCode({
           Copy link
         </Button>
         <span role="status" data-testid="pairing-copied">
-          {copied ? "Copied. Paste it in Hylla on your phone." : ""}
+          {copied ? "Copied. Paste it in Hylla on your iPhone or iPad." : ""}
         </span>
       </p>
     </div>
@@ -288,10 +288,10 @@ function Ask({
       className="flex flex-col gap-3 rounded-lg border border-primary/40 p-4"
     >
       <p className="text-[0.9375rem] font-semibold">
-        Allow “{request.label || "A phone"}” to use this computer?
+        Allow “{request.label || "A device"}” to use this computer?
       </p>
       <div className="flex flex-col gap-1">
-        <p className="text-[0.75rem]">Allow only if your phone shows:</p>
+        <p className="text-[0.75rem]">Allow only if your device shows:</p>
         <p
           data-testid="pairing-request-code"
           className="font-mono text-3xl font-semibold tracking-wider"
@@ -315,7 +315,7 @@ function Ask({
         </Button>
       </div>
       <Fold
-        title="Phone fingerprint"
+        title="Device fingerprint"
         className="text-[0.6875rem] text-muted-foreground"
       >
         <code
@@ -489,7 +489,7 @@ export function PairingPanel({
     try {
       if (startsNothing(await settingsClient.settings())) setScopeFor(label);
     } catch (e) {
-      setActionError(`Couldn't read what the phone may start.\n${message(e)}`);
+      setActionError(`Couldn't read what the device may start.\n${message(e)}`);
       setScopeFor(label);
     }
   };
@@ -537,7 +537,7 @@ export function PairingPanel({
           data-testid="pairing-rotate-confirm"
           className="flex flex-col gap-2 rounded-md border border-destructive/50 px-3 py-2 text-[0.75rem]"
         >
-          <span>Every paired phone is unpaired and must scan again.</span>
+          <span>Every paired device is unpaired and must scan again.</span>
           <div className="flex gap-2">
             <Button
               variant="destructive"
@@ -564,7 +564,7 @@ export function PairingPanel({
             disabled={busy || on === null}
             onClick={() => setConfirming(true)}
           >
-            Rotate key (unpair every phone)
+            Rotate key (unpair every device)
           </Button>
         </div>
       )}
@@ -576,7 +576,7 @@ export function PairingPanel({
       <div className="flex items-start justify-between gap-3">
         <SectionHeader
           title="Pairing"
-          description="Use this computer's terminals from your phone."
+          description="Use this computer's terminals from your iPhone or iPad."
         />
         {pairing !== null && (
           <PhoneLinkDot client={client} always pairing={pairing} />
@@ -615,7 +615,8 @@ export function PairingPanel({
           >
             <span className="font-medium">Hylla unpaired {gone.label}.</span>
             <span>
-              Something failed {gone.failures} times to prove it was that phone.
+              Something failed {gone.failures} times to prove it was that
+              device.
             </span>
             <span>Scan the code again to pair it.</span>
             <Fold
@@ -666,7 +667,7 @@ export function PairingPanel({
                     data-testid="pairing-request-count"
                     className="text-[0.8125rem] font-medium"
                   >
-                    {asking.length} phones are waiting. Allow only yours.
+                    {asking.length} devices are waiting. Allow only yours.
                   </p>
                 )}
                 {asking.map((request, i) => (
@@ -706,7 +707,7 @@ export function PairingPanel({
                     setJustPaired(null);
                   }}
                 >
-                  Pair another phone
+                  Pair another device
                 </Button>
               </div>
             )}
@@ -714,7 +715,7 @@ export function PairingPanel({
         )}
         {on !== null && on.devices.length > 0 && (
           <div className="flex flex-col gap-2">
-            <h2 className="text-[0.75rem] font-medium">Paired phones</h2>
+            <h2 className="text-[0.75rem] font-medium">Paired devices</h2>
             <ul className="flex flex-col gap-2">
               {on.devices.map((device) => (
                 <li

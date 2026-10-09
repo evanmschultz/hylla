@@ -52,7 +52,7 @@ export function PhoneLinkDot({
           label={off ? "Pairing off" : "Pairing error"}
           detail={
             off
-              ? ["No phone can reach this computer.", "Turn Pairing on below."]
+              ? ["No device can reach this computer.", "Turn Pairing on below."]
               : [
                   "Pairing is on but not listening.",
                   "The reason is under the switch.",
@@ -65,14 +65,14 @@ export function PhoneLinkDot({
 
   const names = live.map((c) => c.label || c.deviceId);
   const label = paused
-    ? "Phones paused"
+    ? "Devices paused"
     : live.length === 0
       ? pairing === "on"
-        ? "Waiting for your phone"
-        : "No phone connected"
+        ? "Waiting for your device"
+        : "No device connected"
       : live.length === 1
         ? `${names[0]} connected`
-        : `${live.length} phones connected`;
+        : `${live.length} devices connected`;
 
   return (
     <span className="flex shrink-0 items-center" data-testid="phone-link">
@@ -86,9 +86,9 @@ export function PhoneLinkDot({
           // after a restart with nothing on screen saying why, so the honest
           // move is to say how long it lasts where it is pressed.
           paused
-            ? "No phone can reach this desktop until you resume, or until Hylla restarts."
+            ? "No device can reach this desktop until you resume, or until Hylla restarts."
             : names.length === 0
-              ? "No phone is on the link."
+              ? "No device is on the link."
               : "On the link now:",
           ...names,
           ...(error === null ? [] : [error]),

@@ -3023,13 +3023,18 @@ mod phone_link_host_tests {
         let mut ids: Vec<String> = devices.iter().map(|d| d.id.clone()).collect();
         ids.sort();
         for (id, hex) in ids.iter().zip(["a", "b"]) {
-            db.apns_device_set(id, &hex.repeat(64), ApnsEnvironment::Sandbox)
+            db.apns_device_set(id, &hex.repeat(64), ApnsEnvironment::Sandbox, None)
                 .await
                 .expect("a token");
         }
-        db.apns_device_set("never-paired", &"c".repeat(64), ApnsEnvironment::Production)
-            .await
-            .expect("a stray token");
+        db.apns_device_set(
+            "never-paired",
+            &"c".repeat(64),
+            ApnsEnvironment::Production,
+            None,
+        )
+        .await
+        .expect("a stray token");
 
         host.view().await.expect("a reconcile");
         let after_view = push_registered(&db).await;

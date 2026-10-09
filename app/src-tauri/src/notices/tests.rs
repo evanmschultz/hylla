@@ -404,12 +404,13 @@ mod apple_push {
     //! Apple push from the desktop app, observed on the wire: a loopback HTTPS + HTTP/2 server
     //! stands in for Apple's, and everything on this side of it is the real sender, the real
     //! settings store and a real signing key. A script stands in for the person's login shell.
+    //! The lookup itself (`hylla_config::login_shell`) is proven where it lives; these prove the
+    //! app sends with it.
 
     use std::path::{Path, PathBuf};
 
-    use hylla_config::EnvVarName;
-    use hylla_mcp::notify::apns::{ApnsEndpoints, ApnsSender, ApnsVars};
-    use hylla_mcp::notify::NotifyError;
+    use hylla_config::EnvThenLoginShell;
+    use hylla_mcp::notify::apns::{ApnsEndpoints, ApnsSender};
     use hylla_test_support::apns_server::{self, CA_PEM, SIGNING_KEY_P8};
 
     use super::*;
@@ -431,19 +432,10 @@ mod apple_push {
                 kid: format!("NOTICE_{tag}_KID"),
                 key: format!("NOTICE_{tag}_KEY"),
             };
-            for name in names.all() {
+            for name in [&names.team, &names.kid, &names.key] {
                 assert!(std::env::var_os(name).is_none(), "{name} must start unset");
             }
             names
-        }
-
-        fn all(&self) -> [&str; 3] {
-            [&self.team, &self.kid, &self.key]
-        }
-
-        fn parsed(&self) -> [EnvVarName; 3] {
-            self.all()
-                .map(|n| EnvVarName::parse("notify.apns_key_id_env_var", n.to_owned()).expect(n))
         }
     }
 
@@ -465,124 +457,6 @@ mod apple_push {
         (path.to_str().expect("utf-8").to_owned(), ran)
     }
 
-    fn values(source: &AppThenTerminal, names: &Names) -> Result<[String; 3], Box<NotifyError>> {
-        let [a, b, c] = names.parsed();
-        source.values([&a, &b, &c]).map_err(Box::new)
-    }
-
-    /// The command line the fake shell was handed, which says what it was asked to print.
-    fn asked(ran: &Path) -> String {
-        std::fs::read_to_string(ran).expect("the shell ran")
-    }
-
-    #[test]
-    fn the_apps_own_environment_is_read_first_and_no_shell_starts() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let names = Names::new("OWN");
-        let (shell, ran) = fake_login_shell(
-            dir.path(),
-            &[
-                (&names.team, "shell-team"),
-                (&names.kid, "shell-kid"),
-                (&names.key, "shell-key"),
-            ],
-        );
-        std::env::set_var(&names.team, "app-team");
-        std::env::set_var(&names.kid, " app-kid ");
-        std::env::set_var(&names.key, "app-key");
-
-        let got = values(&AppThenTerminal::shell(shell), &names).expect("all three");
-
-        assert_eq!(got, ["app-team", "app-kid", "app-key"]);
-        assert!(!ran.exists(), "no shell started");
-    }
-
-    /// Opened from Finder or the Dock, the app has none of the variables; a new terminal does.
-    /// The shell is asked for the missing names and no other variable.
-    #[test]
-    fn a_variable_the_app_lacks_is_read_from_a_new_terminal_asking_for_it_alone() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let names = Names::new("SHELL");
-        let (shell, ran) = fake_login_shell(
-            dir.path(),
-            &[
-                (&names.team, "shell-team"),
-                (&names.kid, "shell-kid"),
-                (&names.key, "shell-key"),
-            ],
-        );
-        std::env::set_var(&names.team, "app-team");
-
-        let got = values(&AppThenTerminal::shell(shell), &names).expect("all three");
-
-        assert_eq!(got, ["app-team", "shell-kid", "shell-key"]);
-        let args = asked(&ran);
-        let mut lines = args.lines();
-        assert_eq!(
-            (lines.next(), lines.next(), lines.next()),
-            (Some("-i"), Some("-l"), Some("-c"))
-        );
-        assert!(
-            args.contains(&format!("grep -z -E '^({}|{})='", names.kid, names.key)),
-            "the shell is asked for the two missing names alone: {args}"
-        );
-        assert!(!args.contains(&names.team), "{args}");
-    }
-
-    /// A variable in neither place is a loud failure naming it, never a guess, and the error
-    /// carries no value either place held.
-    #[test]
-    fn a_variable_in_neither_place_fails_naming_it_and_no_value() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let names = Names::new("NOWHERE");
-        let (shell, _) = fake_login_shell(
-            dir.path(),
-            &[(&names.team, "shell-team"), (&names.key, "shell-key")],
-        );
-        std::env::set_var(&names.key, "app-key");
-
-        let err = values(&AppThenTerminal::shell(shell), &names).expect_err("no key id anywhere");
-
-        assert!(
-            matches!(&*err, NotifyError::ApnsCredentialAbsent { var, .. } if *var == names.kid),
-            "{err}"
-        );
-        let text = err.to_string();
-        assert!(
-            text.contains(&names.kid) && text.contains("a new terminal's"),
-            "{text}"
-        );
-        for value in ["shell-team", "shell-key", "app-key"] {
-            assert!(!text.contains(value), "{text}");
-            assert!(!format!("{err:?}").contains(value), "{err:?}");
-        }
-    }
-
-    /// A shell that prints nothing readable fails naming the first missing variable, and says the
-    /// terminal could not be read rather than that the variable is unset there.
-    #[test]
-    fn a_terminal_that_cannot_be_read_fails_saying_so() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let names = Names::new("UNREAD");
-        let broken = dir.path().join("broken-shell");
-        std::fs::write(&broken, "#!/bin/sh\nexit 1\n").expect("write");
-        std::fs::set_permissions(&broken, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .expect("chmod");
-        std::env::set_var(&names.team, "app-team");
-
-        let err = values(
-            &AppThenTerminal::shell(broken.to_str().expect("utf-8")),
-            &names,
-        )
-        .expect_err("unreadable");
-
-        assert!(
-            matches!(&*err, NotifyError::ApnsCredentialAbsent { var, .. } if *var == names.kid),
-            "{err}"
-        );
-        assert!(err.to_string().contains("could not be read"), "{err}");
-    }
-
     /// The notify row declaring Apple push with `names`, one phone registered, and the tap
     /// link seeded, in a real settings store.
     async fn store(names: &Names) -> SettingsDb {
@@ -597,13 +471,22 @@ mod apple_push {
         .await
         .expect("notify row");
         db.seed_question_link(DataFlavor::Dev).await.expect("link");
-        db.apns_device_set("phone-1", TOKEN, hylla_settings::ApnsEnvironment::Sandbox)
-            .await
-            .expect("register");
+        db.apns_device_set(
+            "phone-1",
+            TOKEN,
+            hylla_settings::ApnsEnvironment::Sandbox,
+            Some(DEV_TOPIC),
+        )
+        .await
+        .expect("register");
         db
     }
 
-    fn sender_to(base: &str, vars: AppThenTerminal) -> ApnsSender {
+    /// The development build's bundle id, which the phone registered under; the declared topic
+    /// is the TestFlight build's.
+    const DEV_TOPIC: &str = "io.hylla.mobile.dev";
+
+    fn sender_to(base: &str, vars: EnvThenLoginShell) -> ApnsSender {
         let base = reqwest::Url::parse(base).expect("a URL");
         desktop_sender(
             ApnsEndpoints::trusting(base.clone(), base, CA_PEM).expect("roots"),
@@ -627,7 +510,7 @@ mod apple_push {
         let (base, log) = apns_server::spawn_apns(apns_server::accept_all());
 
         let pushed = push_to_phone_via(
-            &sender_to(&base, AppThenTerminal::shell(shell)),
+            &sender_to(&base, EnvThenLoginShell::shell(shell)),
             &db,
             &request(NoticeKind::Attention),
             |_| None,
@@ -645,7 +528,11 @@ mod apple_push {
             ),
             ("POST", format!("/3/device/{TOKEN}"), "HTTP/2.0")
         );
-        assert_eq!(seen[0].header("apns-topic"), Some("io.hylla.mobile"));
+        assert_eq!(
+            seen[0].header("apns-topic"),
+            Some(DEV_TOPIC),
+            "the phone's own topic, not the declared one"
+        );
         let payload: serde_json::Value = serde_json::from_slice(&seen[0].body).expect("json");
         assert_eq!(
             payload,
@@ -678,7 +565,7 @@ mod apple_push {
         let (base, log) = apns_server::spawn_apns(apns_server::accept_all());
 
         let pushed = push_to_phone_via(
-            &sender_to(&base, AppThenTerminal::shell(shell)),
+            &sender_to(&base, EnvThenLoginShell::shell(shell)),
             &db,
             &request(NoticeKind::Attention),
             |_| None,
@@ -698,7 +585,7 @@ mod apple_push {
         let db = store(&names).await;
         let (base, log) = apns_server::spawn_apns(apns_server::accept_all());
         let (route, error) = push_to_phone_via(
-            &sender_to(&base, AppThenTerminal::shell(shell)),
+            &sender_to(&base, EnvThenLoginShell::shell(shell)),
             &db,
             &request(NoticeKind::Attention),
             |_| None,

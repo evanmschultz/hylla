@@ -1,9 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { createServer } from "node:net";
 import path from "node:path";
-
 import { expect, type Page, test } from "@playwright/test";
-
 import { answerCommands, BACKEND, SETTINGS_ROUTES, settled } from "./a11y-ipc";
 import {
   colourAlpha,
@@ -73,7 +71,7 @@ const SCREENS: readonly Screen[] = [
         page.getByRole("heading", { name: "Pair with your computer" }),
       ).toBeVisible();
       await pressOn(page, page.getByText("More", { exact: true }));
-      await expect(page.getByLabel("Phone name")).toBeVisible();
+      await expect(page.getByLabel("Device name")).toBeVisible();
     },
     hasError: false,
   },

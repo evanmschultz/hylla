@@ -166,6 +166,7 @@ export async function runContract(
     rpc.invoke("phone_push_register", {
       token: PUSH_TOKEN,
       environment: "sandbox",
+      topic: "io.hylla.mobile.dev",
     }),
   );
   contract.undeclared = await outcome(rpc.invoke("secrets_get", {}));

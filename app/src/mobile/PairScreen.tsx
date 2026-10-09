@@ -175,7 +175,7 @@ export function PairScreen({
           {/* Prefilled, so it is a thing to change rather than a thing to do. */}
           <div className="flex flex-col gap-2">
             <label htmlFor="device-name" className="font-medium">
-              Phone name
+              Device name
             </label>
             <Input
               id="device-name"

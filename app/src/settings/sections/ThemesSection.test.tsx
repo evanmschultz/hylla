@@ -8,8 +8,8 @@ import {
 } from "@/modules/theme/indexedDb.test-support";
 import { LEGACY_THEME_FILE_EXT } from "@/modules/theme/themeFileExt";
 import type { Theme } from "@/modules/theme/types";
-import { act, cleanup, render } from "@testing-library/react";
 import { clearMocks } from "@tauri-apps/api/mocks";
+import { act, cleanup, render } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -51,10 +51,11 @@ installFakeIndexedDb();
 // revision it saw for as long as the page lives, as it does in the app.
 const themes = themeAuthority();
 
-/** The desktop's app-config folder and its path joins. */
+/** The desktop's app-config folder, its path joins and its file delete. */
 const PATHS: Record<string, Answer> = {
   "plugin:path|resolve_directory": () => "/config",
   "plugin:path|join": ({ paths }) => (paths as string[]).join("/"),
+  fs_delete: () => null,
 };
 
 /** Where background images live in the browser. */

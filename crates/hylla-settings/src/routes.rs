@@ -870,8 +870,7 @@ mod tests {
             base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
             upstream_args: vec!["-p".to_owned(), "--json".to_owned()],
-            // Synthetic NAME, outside the reserved `HYLLA_` config prefix
-            // `EnvVarName::parse` refuses; no real credential appears here.
+            // Synthetic NAME; no real credential appears here.
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
             updated_at: OffsetDateTime::UNIX_EPOCH,
             deny_set_ref: Some("claude-default".to_owned()),

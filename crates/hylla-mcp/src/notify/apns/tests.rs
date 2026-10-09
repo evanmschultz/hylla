@@ -133,7 +133,7 @@ fn question() -> QuestionSummary {
 async fn phones(entries: &[(&str, &str, ApnsEnvironment)]) -> SettingsDb {
     let db = SettingsDb::open_in_memory().await.expect("open");
     for (id, token, environment) in entries {
-        db.apns_device_set(id, token, *environment)
+        db.apns_device_set(id, token, *environment, None)
             .await
             .expect("register");
     }
@@ -233,6 +233,177 @@ async fn each_phone_gets_the_fixed_payload_on_its_own_host_under_a_verified_toke
         assert!(unix_now().abs_diff(iat) < 60, "iat {iat} is now");
         assert_eq!(claims.as_object().map(serde_json::Map::len), Some(2));
     }
+}
+
+/// A development build and a TestFlight build carry different bundle ids, so each phone is sent
+/// under the topic its own registration names; a phone registered before it named one is sent
+/// under the declared topic.
+#[tokio::test]
+async fn each_phone_is_sent_under_its_own_topic_and_an_older_one_under_the_declared() {
+    const DECLARED: &str = "io.hylla.declared";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (key_path, _) = throwaway_key(dir.path());
+    let vars = Vars::set("TOPICS", &key_path);
+    let (production, production_log) = spawn_apns(accept_all());
+    let (sandbox, sandbox_log) = spawn_apns(accept_all());
+    let sender = ApnsSender::new(
+        ApnsEndpoints::trusting(production, sandbox, CA_PEM).expect("trusted roots"),
+    );
+    let devices = SettingsDb::open_in_memory().await.expect("open");
+    let older_token = "ab".repeat(32);
+    for (id, token, environment, topic) in [
+        (
+            "dev-phone",
+            SANDBOX_TOKEN,
+            ApnsEnvironment::Sandbox,
+            Some("io.hylla.mobile.dev"),
+        ),
+        (
+            "testflight-phone",
+            PRODUCTION_TOKEN,
+            ApnsEnvironment::Production,
+            Some("io.hylla.mobile"),
+        ),
+        (
+            "older-phone",
+            older_token.as_str(),
+            ApnsEnvironment::Production,
+            None,
+        ),
+    ] {
+        devices
+            .apns_device_set(id, token, environment, topic)
+            .await
+            .expect("register");
+    }
+
+    let receipt = ask(
+        &sender,
+        &config(&vars.toml("apns", "").replace(TOPIC, DECLARED)),
+        Some(&devices),
+    )
+    .await
+    .expect("sent");
+
+    assert_eq!(
+        receipt,
+        NotifyReceipt::Sent {
+            sinks: vec![SinkReceipt::Apns { phones: 3 }]
+        }
+    );
+    let topics = |log: &Log| -> Vec<(String, Option<String>)> {
+        let mut seen: Vec<(String, Option<String>)> = log
+            .lock()
+            .expect("log")
+            .iter()
+            .map(|s| (s.path.clone(), s.header("apns-topic").map(str::to_owned)))
+            .collect();
+        seen.sort();
+        seen
+    };
+    assert_eq!(
+        (topics(&sandbox_log), topics(&production_log)),
+        (
+            vec![(
+                format!("/3/device/{SANDBOX_TOKEN}"),
+                Some("io.hylla.mobile.dev".to_owned())
+            )],
+            vec![
+                (
+                    format!("/3/device/{older_token}"),
+                    Some(DECLARED.to_owned())
+                ),
+                (
+                    format!("/3/device/{PRODUCTION_TOKEN}"),
+                    Some("io.hylla.mobile".to_owned())
+                ),
+            ]
+        )
+    );
+}
+
+/// A fake login shell in `dir`: it exports `exports` as a person's startup files would, then runs
+/// the command it is handed with `/bin/sh`. Records that it ran in `shell-ran`.
+#[cfg(unix)]
+fn fake_login_shell(dir: &Path, exports: &[(&str, &str)]) -> (String, PathBuf) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let ran = dir.join("shell-ran");
+    let mut script = format!("#!/bin/sh\n: > '{}'\n", ran.display());
+    for (name, value) in exports {
+        script.push_str(&format!("export {name}='{value}'\n"));
+    }
+    script.push_str("while [ \"$#\" -gt 0 ] && [ \"$1\" != -c ]; do shift; done\n");
+    script.push_str("exec /bin/sh \"$@\"\n");
+    let path = dir.join("fake-login-shell");
+    std::fs::write(&path, script).expect("write the shell");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    (path.to_str().expect("utf-8").to_owned(), ran)
+}
+
+/// `hylla serve` started by an agent harness may lack what the person's terminal exports. The
+/// sender serve uses reads a variable missing from its own environment from the login shell
+/// `SHELL` names, and one its environment holds wins over the shell's.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_serve_sender_reads_a_missing_variable_from_the_login_shell_and_its_own_wins() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (key_path, public) = throwaway_key(dir.path());
+    let names = Vars {
+        team: "APNS_TEST_TEAM_LOGIN".to_owned(),
+        key_id: "APNS_TEST_KID_LOGIN".to_owned(),
+        key_path: "APNS_TEST_KEY_LOGIN".to_owned(),
+    };
+    for name in [&names.team, &names.key_id, &names.key_path] {
+        assert!(std::env::var_os(name).is_none(), "{name} starts unset");
+    }
+    let key = key_path.to_str().expect("utf-8");
+    let (shell, ran) = fake_login_shell(
+        dir.path(),
+        &[
+            (&names.team, TEAM),
+            (&names.key_id, "SHELLKID01"),
+            (&names.key_path, key),
+        ],
+    );
+    // SAFETY: nextest runs each test in its own process, and these names are this test's own.
+    unsafe {
+        std::env::set_var("SHELL", &shell);
+        std::env::set_var(&names.key_id, KEY_ID);
+    }
+    let (production, log) = spawn_apns(accept_all());
+    let sender = ApnsSender::reading_login_shell(
+        ApnsEndpoints::trusting(production.clone(), production, CA_PEM).expect("roots"),
+    );
+    let devices = phones(&[("p", PRODUCTION_TOKEN, ApnsEnvironment::Production)]).await;
+
+    ask(&sender, &config(&names.toml("apns", "")), Some(&devices))
+        .await
+        .expect("sent with the shell's team and key path");
+
+    assert!(ran.exists(), "the login shell was read");
+    let seen = log.lock().expect("log").clone();
+    assert_eq!(seen.len(), 1);
+    let (header, claims) = verified_claims(seen[0].bearer(), &public);
+    assert_eq!(
+        (header["kid"].as_str(), claims["iss"].as_str()),
+        (Some(KEY_ID), Some(TEAM)),
+        "this process's key id wins over the shell's; the team came from the shell"
+    );
+
+    // SAFETY: as above.
+    unsafe { std::env::remove_var(&names.key_path) };
+    let (shell, _) = fake_login_shell(dir.path(), &[(&names.team, TEAM)]);
+    // SAFETY: as above.
+    unsafe { std::env::set_var("SHELL", &shell) };
+    let err = ask(&sender, &config(&names.toml("apns", "")), Some(&devices))
+        .await
+        .expect_err("no key path anywhere");
+    assert!(
+        matches!(&err, NotifyError::ApnsCredentialAbsent { var, .. } if *var == names.key_path),
+        "{err}"
+    );
+    assert!(!err.to_string().contains(key), "{err}");
+    assert_eq!(log.lock().expect("log").len(), 1, "nothing more was sent");
 }
 
 #[tokio::test]
@@ -409,7 +580,7 @@ async fn apple_refusals_are_typed_and_only_a_dead_token_is_forgotten() {
     let devices = SettingsDb::open_in_memory().await.expect("open");
     for (id, t) in &registered {
         devices
-            .apns_device_set(id, t, ApnsEnvironment::Production)
+            .apns_device_set(id, t, ApnsEnvironment::Production, None)
             .await
             .expect("register");
     }

@@ -5,6 +5,7 @@ import {
   type ChordContext,
   type ChordMods,
   chordAction,
+  ctrlChord,
   getModifiers,
   NO_MODS,
   pasteBytes,
@@ -34,7 +35,31 @@ const sent = (m: ChordMods, key: string, ctx: ChordContext = TUI) => {
   return action.kind === "bytes" ? action.data : action.kind;
 };
 
+describe("ctrlChord", () => {
+  it("maps letters to C0 and refuses multi-char input", () => {
+    expect(ctrlChord("c")).toBe("\x03");
+    expect(ctrlChord("C")).toBe("\x03");
+    expect(ctrlChord(" ")).toBe("\x00");
+    expect(ctrlChord("?")).toBe("\x7f");
+    expect(ctrlChord("1")).toBeNull();
+    expect(ctrlChord("ab")).toBeNull();
+  });
+});
+
 describe("chordAction", () => {
+  it("arrows follow DECCKM; Ctrl+Esc and Tab pass through", () => {
+    const pc: ChordContext = { ...TUI, desktopIsMac: false };
+    expect(sent(NO_MODS, "up", pc)).toBe("\x1b[A");
+    expect(sent(NO_MODS, "up", { ...pc, applicationCursor: true })).toBe(
+      "\x1bOA",
+    );
+    expect(sent(mods("ctrl"), "left", { ...pc, applicationCursor: true })).toBe(
+      "\x1b[1;5D",
+    );
+    expect(sent(mods("ctrl"), "esc", pc)).toBe("\x1b");
+    expect(sent(NO_MODS, "tab", pc)).toBe("\t");
+  });
+
   it("encodes Shift-Tab, Alt and Ctrl+Alt the way xterm does", () => {
     expect(sent(mods("shift"), "tab")).toBe("\x1b[Z");
     expect(sent(mods("alt"), "left")).toBe("\x1b[1;3D");
