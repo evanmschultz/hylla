@@ -3,11 +3,19 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, type TestContext } from "vitest";
 import { linkStubTool } from "./keychainFixture";
 import { fixtureRepo, genRel, git, roots, TEAM } from "./signedRepoFixture";
 
 const mobile = dirname(dirname(fileURLToPath(import.meta.url)));
+
+// The script's checks are only as good as the plist reads behind them, so they
+// run against the real plutil, which only macOS has; a stand-in would test a
+// parser of ours instead. Elsewhere every case that reaches plutil is skipped,
+// with this note in the report.
+const onMac = process.platform === "darwin";
+const needsPlutil = (ctx: TestContext) =>
+  ctx.skip(!onMac, "needs the real plutil, which only macOS has; the pre-push gate's vitest-mobile tier runs it on macOS");
 
 /**
  * The TestFlight upload, run on the real bytes in a fixture repo. tauri, codesign
@@ -96,7 +104,8 @@ describe("ios-testflight.sh", () => {
 
   const ipaRel = "src-tauri/gen/apple/build/arm64/Hylla.ipa";
 
-  it("builds the App Store export with a new build number and uploads it with the API key", () => {
+  it("builds the App Store export with a new build number and uploads it with the API key", (ctx) => {
+    needsPlutil(ctx);
     const r = runUpload();
     expect(r.run.stderr).not.toContain("not starting");
     expect(r.run.status).toBe(0);
@@ -163,7 +172,8 @@ describe("ios-testflight.sh", () => {
   });
 
   // Registering a device changes the Apple team, so it happens only when asked.
-  it("never lets xcodebuild register a device by default", () => {
+  it("never lets xcodebuild register a device by default", (ctx) => {
+    needsPlutil(ctx);
     const r = runUpload();
     expect(r.run.status).toBe(0);
     expect(r.xcodebuild).toBe(
@@ -171,7 +181,8 @@ describe("ios-testflight.sh", () => {
     );
   });
 
-  it("lets xcodebuild register the connected device with --register-devices, on portal calls only", () => {
+  it("lets xcodebuild register the connected device with --register-devices, on portal calls only", (ctx) => {
+    needsPlutil(ctx);
     const r = runUpload({ args: ["--register-devices"] });
     expect(r.run.stderr).not.toContain("not starting");
     expect(r.run.status).toBe(0);
@@ -187,7 +198,8 @@ describe("ios-testflight.sh", () => {
     expect(git(r.root, "status", "--porcelain", "--untracked-files=all")).toBe("");
   });
 
-  it("does not upload a development-push build", () => {
+  it("does not upload a development-push build", (ctx) => {
+    needsPlutil(ctx);
     const r = runUpload({ aps: "development" });
     expect(r.run.status).toBe(1);
     expect(r.run.stderr).toContain("aps-environment is development, not production");
@@ -195,21 +207,24 @@ describe("ios-testflight.sh", () => {
     expect(r.out).not.toContain(TEAM);
   });
 
-  it("does not upload a debuggable build", () => {
+  it("does not upload a debuggable build", (ctx) => {
+    needsPlutil(ctx);
     const r = runUpload({ debuggable: true });
     expect(r.run.status).toBe(1);
     expect(r.run.stderr).toContain("get-task-allow");
     expect(r.altool).toBeNull();
   });
 
-  it("does not upload an app with another bundle id", () => {
+  it("does not upload an app with another bundle id", (ctx) => {
+    needsPlutil(ctx);
     const r = runUpload({ ipaId: "io.hylla.mobile.dev" });
     expect(r.run.status).toBe(1);
     expect(r.run.stderr).toContain("bundle id is io.hylla.mobile.dev, not io.hylla.mobile");
     expect(r.altool).toBeNull();
   });
 
-  it("never uploads an IPA an earlier build left behind", () => {
+  it("never uploads an IPA an earlier build left behind", (ctx) => {
+    needsPlutil(ctx);
     // This build exports nothing, so the only IPA on disk is the stale one.
     const r = runUpload({ staleIpa: true, env: { TAURI_IPA_ID: "" } });
     expect(r.run.status).toBe(1);
@@ -217,7 +232,8 @@ describe("ios-testflight.sh", () => {
     expect(r.altool).toBeNull();
   });
 
-  it("fails when the upload fails", () => {
+  it("fails when the upload fails", (ctx) => {
+    needsPlutil(ctx);
     const r = runUpload({ env: { ALTOOL_EXIT: "1" } });
     expect(r.altool).not.toBeNull();
     expect(r.run.status).toBe(1);
@@ -228,7 +244,8 @@ describe("ios-testflight.sh", () => {
 describe("what the upload leaves to the app it uploads", () => {
   // The script says the export-compliance answer lives in the app's plist, so
   // an upload is never held for the question; read with the real plutil.
-  it("the shipped iOS plist declares the app's export compliance", () => {
+  it("the shipped iOS plist declares the app's export compliance", (ctx) => {
+    needsPlutil(ctx);
     const read = spawnSync(
       "plutil",
       ["-extract", "ITSAppUsesNonExemptEncryption", "raw", "-o", "-", join(mobile, "src-tauri/Info.ios.plist")],

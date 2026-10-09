@@ -32,7 +32,9 @@ const PACKAGE_FIRST: &str = "import { useState } from \"react\";\nimport { twice
 const TSCONFIG: &str =
     "{\"compilerOptions\":{\"target\":\"ES2022\",\"strict\":true},\"include\":[\"web/**\"]}\n";
 
-fn require_tsc_7() {
+/// The `major.minor` of the TypeScript 7 `tsc` on PATH, which names its
+/// typings cache directory.
+fn require_tsc_7() -> String {
     let version = Command::new("tsc")
         .arg("--version")
         .output()
@@ -47,6 +49,25 @@ fn require_tsc_7() {
         version.trim_start().starts_with("Version 7."),
         "precondition: `tsc` on PATH must be TypeScript 7, which serves `--lsp`; got {version:?}"
     );
+    let full = version.trim_start().trim_start_matches("Version ").trim();
+    let mut parts = full.split('.');
+    match (parts.next(), parts.next()) {
+        (Some(major), Some(minor)) => format!("{major}.{minor}"),
+        _ => panic!("precondition: no major.minor in `tsc --version`: {version:?}"),
+    }
+}
+
+/// The per-user cache directory `tsc` reads under `home`: Go's
+/// `os.UserCacheDir`, which typescript-go's typings cache sits in. macOS
+/// fixes it under `Library/Caches`; elsewhere it is `XDG_CACHE_HOME`, which
+/// [`World::hylla`] points at `home/.cache` so the runner's own value never
+/// decides it.
+fn user_cache_dir(home: &std::path::Path) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        home.join("Library/Caches")
+    } else {
+        home.join(".cache")
+    }
 }
 
 /// A data root, a home, and a tree to ingest, all inside one temp dir.
@@ -55,11 +76,12 @@ struct World {
     data: PathBuf,
     home: PathBuf,
     repo: PathBuf,
+    tsc_major_minor: String,
 }
 
 impl World {
     fn new(files: &[(&str, &str)]) -> Self {
-        require_tsc_7();
+        let tsc_major_minor = require_tsc_7();
         let dir = tempfile::tempdir().expect("tempdir");
         let data = dir.path().join("state");
         let home = dir.path().join("home");
@@ -75,6 +97,7 @@ impl World {
             data,
             home,
             repo,
+            tsc_major_minor,
         };
         let seeded = world
             .hylla()
@@ -94,14 +117,17 @@ impl World {
         command
             .current_dir(self.data.parent().expect("root"))
             .env("HOME", &self.home)
+            .env("XDG_CACHE_HOME", self.home.join(".cache"))
             .env("HYLLA_DATA_DIR", &self.data);
         command
     }
 
     /// TypeScript typings for `react` where `tsc` looks for its per-user
-    /// cache under this world's home.
+    /// cache under this world's home, on this platform.
     fn with_cached_react_typings(self) -> Self {
-        let cache = self.home.join("Library/Caches/typescript/7.0");
+        let cache = user_cache_dir(&self.home)
+            .join("typescript")
+            .join(&self.tsc_major_minor);
         let types = cache.join("node_modules/@types/react");
         std::fs::create_dir_all(&types).expect("cache dirs");
         std::fs::write(cache.join("package.json"), "{\"private\":true}\n").expect("cache");
