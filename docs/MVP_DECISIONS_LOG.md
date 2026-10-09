@@ -18753,3 +18753,25 @@ enters the build; a used or inspiring source is uncredited.
 
 Broken if: a file of an MPL or EPL dependency is modified, vendored with changes, or forked into
 Hylla.
+
+## DL-595 · TIMES AND IDS ON EVERY ROW: PER-SNAPSHOT TIMES, ONE UTC FORMAT, BACKUPS, A CARD INFO FOLD (dev-ruled 2026-10-09, card 894d3317, "all recs"; enforces DL-321 and DL-217)
+
+1. **Corpus and work rows take their time from their snapshot**: each snapshot records when it was
+   made, so every versioned row (node, edge, embedding, card, comment) dates itself from its window's
+   start and end. No time column on millions of rows.
+2. **One time format at rest in every database: RFC 3339 UTC with milliseconds**, converted only at
+   the edges (display, wire formats that require otherwise).
+3. **work.db and settings.db are backed up before MVP**: a scheduled copy through SQLite's backup API,
+   with the location and how many to keep declared as settings.
+4. **Recording who changed each setting comes after MVP**; agent setting writes are already in the
+   audit stream.
+5. **A card "Info" fold, in MVP**: created (when, who), last changed (when, who, what), archived
+   when, in this column since, card key and version uuid with copy buttons, parent and links, and a
+   history list; every comment, question and answer shows its sent time even when sent to no one.
+6. **The ruled uuid gap is closed** (DL-321, DL-217): code-graph and work nodes and edges carry a uuid
+   column per version row (FTS index tables exempt); settings tables lacking `created_at` gain it; the
+   graph and work databases carry a schema version.
+
+Broken if: a versioned row cannot be dated; two databases store times in different formats; no
+backup of work.db exists after a scheduled run; a card's Info fold lacks a listed item; a corpus or
+work row has no uuid.
