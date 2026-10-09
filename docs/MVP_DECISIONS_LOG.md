@@ -18720,3 +18720,23 @@ runs the Rust tests twice.
 
 Broken if: with no per-surface override, any text surface draws at a size not derived from the one
 global number; a shipped default differs from the developer's own setting without a named reason.
+
+## DL-593 · BOARD EMBEDDINGS ON FOR THE DEVELOPER, OFF BY DEFAULT; LATEST DEPS UNDER THE 72-HOUR RULE; NO EPL; CREDITS KEPT CURRENT (dev-ruled 2026-10-09, card 01985495; DL-592 item 1 exception)
+
+1. **Board embeddings are ON for the developer** (model `embed_content`, OpenRouter
+   `text-embedding-3-small`) and **OFF by default for new users**: it sends card text to a provider,
+   so it is opt-in. The tutorial and the docs tell people it exists and how to turn it on. This is
+   the named exception DL-592 item 1 allows.
+2. **Dependencies move to the latest stable, always under the 72-hour rule** (HYLLA §2). cosmos
+   goes to the latest stable older than 72 hours, superseding the ruled 3.4.1 (DL-323 item 3).
+3. **The ELK layout library is refused**: EPL-2.0 is copyleft, and the board graph needs no extra
+   layout engine — it must match the code graph (cosmos), and the board graph and flow are not
+   slow.
+4. **Licences:** new dependencies are generally MIT or Apache-2.0, credited properly. Copyleft —
+   strong (GPL/AGPL, DL-254) or weak (EPL) — is refused. Taking an idea or reading code without using
+   it ("inspiration") happens only from MIT (maybe Apache-2.0) sources, and is credited too. Every
+   credit is kept current and accurate.
+
+Broken if: board text is embedded for a user who never turned it on; a dependency is moved to a
+release younger than 72 hours without a named security patch; an EPL or GPL-family dependency
+enters the build; a used or inspiring source is uncredited.
