@@ -110,6 +110,10 @@ class AppCrash extends React.Component<
   }
 }
 
+/** A run of failed dials: how many, and how many of them the desktop refused. */
+type Run = { readonly tries: number; readonly refused: number };
+const FRESH_RUN: Run = { tries: 0, refused: 0 };
+
 const STOPPED_TITLE: Record<Stopped, string> = {
   unreachable: "Can't reach the desktop",
   paused: "The desktop paused this link",
@@ -259,12 +263,14 @@ export function PhoneDesktop({
   }, [blocked, pushDenied]);
   const blockedLine = blocked ? localNetworkFix(appLabel) : null;
 
-  // Failed tries in a row; the drop that started them is the first.
-  const failures = React.useRef(0);
+  // Failed tries in a row, the drop that started them the first, and how many
+  // of them the desktop refused. The stop is named for the whole run, so one
+  // no after a string of drops still reads as a desktop out of reach.
+  const run = React.useRef(FRESH_RUN);
   const client = React.useRef<RpcClient | null>(null);
   const reconnect = React.useCallback(() => setGeneration((g) => g + 1), []);
   const dialNow = React.useCallback(() => {
-    failures.current = 0;
+    run.current = FRESH_RUN;
     reconnect();
   }, [reconnect]);
 
@@ -300,8 +306,9 @@ export function PhoneDesktop({
       // The desktop's no is uniform on the wire: a revoked phone, a busy
       // handshake gate, a handshake slower than the desktop's bound and a
       // listener going down all close with the same 4000. One refusal is no
-      // evidence this phone was turned away, so it is redialled like a drop
-      // and named only once the declared redials have all been refused too.
+      // evidence this phone was turned away, so it is redialled like a drop.
+      // The stop says "refused" only when every failure in the run was one; a
+      // run with any other failure in it stops as out of reach.
       const refused = refusedBy(close) && close?.kind !== "desktop-paused";
       if (!refused) noteFault(cause);
       // A phone that cannot start a link, and a desktop whose owner paused it,
@@ -323,26 +330,30 @@ export function PhoneDesktop({
         });
         return;
       }
-      failures.current += 1;
-      const tries = failures.current;
+      const now = {
+        tries: run.current.tries + 1,
+        refused: run.current.refused + (refused ? 1 : 0),
+      };
+      run.current = now;
+      const allRefused = now.refused === now.tries;
       void decl.then(({ retry }) => {
         if (!live) return;
         if (!retry.ok) {
-          if (refused) noteFault(cause);
+          if (allRefused) noteFault(cause);
           setState({
             kind: "lost",
             reason,
-            stopped: refused ? "refused" : "undeclared",
+            stopped: allRefused ? "refused" : "undeclared",
           });
           return;
         }
-        const wait = retryDelay(retry.policy, tries);
+        const wait = retryDelay(retry.policy, now.tries);
         if (wait === null) {
-          if (refused) noteFault(cause);
+          if (allRefused) noteFault(cause);
           setState({
             kind: "lost",
             reason,
-            stopped: refused ? "refused" : "unreachable",
+            stopped: allRefused ? "refused" : "unreachable",
           });
           return;
         }
@@ -373,7 +384,7 @@ export function PhoneDesktop({
         setApp(() => DesktopApp);
       }
       if (live && !link.closed) {
-        failures.current = 0;
+        run.current = FRESH_RUN;
         noteFault(null);
         setBlocked(false);
         setState({ kind: "live" });
@@ -404,7 +415,7 @@ export function PhoneDesktop({
       onRedialRequest(() => {
         if (lockedRef.current) return;
         if (pausedRef.current) {
-          failures.current = 0;
+          run.current = FRESH_RUN;
           setPaused(false);
           return;
         }
@@ -526,7 +537,7 @@ export function PhoneDesktop({
       ? {
           label: "Resume",
           onClick: () => {
-            failures.current = 0;
+            run.current = FRESH_RUN;
             setPaused(false);
           },
         }

@@ -471,6 +471,64 @@ describe("the phone reconnects by itself", () => {
     await live();
   });
 
+  // One no at the end of a run of drops is still mostly drops: the stop names
+  // the run, never only its last dial.
+  it("a run of drops that ends in one refusal says it cannot reach the desktop, never that it refused", async () => {
+    boot(stored({ [RETRY_KEYS.firstMs]: 300, [RETRY_KEYS.maxMs]: 300 }));
+    await live();
+    desktop.link.unreachable = true;
+    act(() => desktop.link.end({ kind: "error", message: "wifi dropped" }));
+
+    // The drop and two redials have failed unreachable; the last redial is refused.
+    await waitFor(() => expect(desktop.dials).toBe(1 + POLICY.attempts - 1), {
+      timeout: 2000,
+    });
+    desktop.link.refuseOpen = REFUSED;
+
+    await waitFor(
+      () =>
+        expect(screen.getByRole("alert").textContent).toContain(
+          "Can't reach the desktop",
+        ),
+      { timeout: 2000 },
+    );
+    expect(desktop.dials).toBe(1 + POLICY.attempts);
+    expect(bands()).not.toMatch(/refused/i);
+    expect(detail()).not.toMatch(/refused/i);
+    // A run that was not all refusals is not settled: a hint may still dial it.
+    setVisibility("hidden");
+    act(() => setVisibility("visible"));
+    await waitFor(() => expect(desktop.dials).toBe(2 + POLICY.attempts));
+  });
+
+  it("a run of refusals that ends in one unreachable dial says it cannot reach the desktop", async () => {
+    boot(stored({ [RETRY_KEYS.firstMs]: 300, [RETRY_KEYS.maxMs]: 300 }));
+    await live();
+    desktop.link.refusing = REFUSED;
+    act(() =>
+      desktop.link.end({
+        kind: "close",
+        code: CLOSE.REJECTED,
+        reason: "rejected",
+      }),
+    );
+
+    await waitFor(() => expect(desktop.dials).toBe(1 + POLICY.attempts - 1), {
+      timeout: 2000,
+    });
+    desktop.link.refusing = null;
+    desktop.link.unreachable = true;
+
+    await waitFor(
+      () =>
+        expect(screen.getByRole("alert").textContent).toContain(
+          "Can't reach the desktop",
+        ),
+      { timeout: 2000 },
+    );
+    expect(bands()).not.toMatch(/refused/i);
+  });
+
   // The same 4000 closes a live link when the desktop's listener goes down
   // without a restart, so it is retried like any other no before it is believed.
   it("a live link the desktop closes with its no is redialled, and comes back once the desktop admits", async () => {
