@@ -18,6 +18,7 @@
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { More } from "@/components/ui/fold-more";
 import { Input } from "@/components/ui/input";
 import { RemovableChip } from "@/components/ui/removable-chip";
 import {
@@ -467,12 +468,11 @@ export function BoardFinder({
         >
           <p>{searchError.said}</p>
           {searchError.detail !== null && (
-            <details className="font-normal">
-              <summary className="cursor-pointer py-1 focus-visible:outline-2 focus-visible:outline-ring">
-                What Hylla said
-              </summary>
-              <p>{searchError.detail}</p>
-            </details>
+            // Set in a little: the fold's bar reaches left of its words, and
+            // the panel is narrow enough that it has no edge to spare.
+            <div className="pl-2 font-normal">
+              <More title="What Hylla said">{searchError.detail}</More>
+            </div>
           )}
         </div>
       )}

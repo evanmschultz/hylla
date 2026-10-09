@@ -11,6 +11,7 @@ import { HTTP_TIMEOUT_MS } from "@/lib/hylla/transport";
 import { RemoteError } from "@/lib/remote/rpcClient";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import { KeyboardBar } from "@/mobile/KeyboardKeysBar";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -20,7 +21,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { questionText } from "./board";
 import { wordsOf } from "./CardText.test-support";
@@ -45,12 +45,15 @@ import {
 } from "./KanbanCardDetail";
 
 // The panel and Hylla's own client run for real; only the desktop answers,
-// through Tauri's own IPC mock (`desktop.test-support.ts`). Installed before
-// any module loads: some ask the desktop as they import.
+// through Tauri's own IPC mock (`desktop.test-support.ts`), each test its own.
+// Between them, and as modules load, a command nobody answered is refused,
+// so a page that asks for something new fails loud.
 await vi.hoisted(async () => {
   const mocks = await import("@tauri-apps/api/mocks");
   mocks.mockWindows("main");
-  mocks.mockIPC(() => null);
+  mocks.mockIPC((cmd) => {
+    throw `the test's desktop has no ${cmd}`;
+  });
 });
 
 // An unsent answer is kept on the device: each test gets a store of its own,
@@ -391,6 +394,35 @@ describe("the header gives its room to the question", () => {
         panel.querySelector(`[data-question-id="${FIRST_Q}"]`) as HTMLElement
       ).focus(),
     );
+    expect(head()).toBe("shown");
+  });
+
+  it("stays folded through a press on Send that WebKit hands to the card itself, and opens for a press on the thread", async () => {
+    const { panel, head } = opened();
+    laidOut(panel);
+    const dock = panel.querySelector("[data-card-dock]") as HTMLElement;
+    Object.defineProperty(dock, "scrollHeight", { value: 260 });
+    Object.defineProperty(dock, "clientHeight", { value: 120 });
+    const box = screen.getByLabelText(Q_BOX);
+    act(() => panel.focus());
+    fireEvent.pointerDown(box);
+    act(() => box.focus());
+    expect(head()).toBe("hidden");
+    // WebKit gives a pressed button no focus: it goes to the nearest thing
+    // that takes it, the card. Opening the header there moved Send from
+    // under the pointer before the press ended, and the send was lost.
+    const send = screen.getByRole("button", { name: "Send reply" });
+    fireEvent.pointerDown(send);
+    act(() => panel.focus());
+    expect(head()).toBe("hidden");
+    // A press on the thread, focus going to the card the same way, is the
+    // writer done.
+    const question = panel.querySelector(
+      `[data-question-id="${FIRST_Q}"] h4`,
+    ) as HTMLElement;
+    act(() => box.focus());
+    fireEvent.pointerDown(question);
+    act(() => panel.focus());
     expect(head()).toBe("shown");
   });
 
@@ -1343,8 +1375,10 @@ describe("deleting a card", () => {
       '[data-slot="card-header"]',
     );
     if (header === null) throw new Error("no card header");
+    // The header's fold button first, as on every fold bar: it is the bar,
+    // and what sits on the bar comes after it.
     expect(within(header).getAllByRole("button")).toEqual(
-      ["Back to board", "Card actions", "Hide header"].map((name) =>
+      ["Hide header", "Back to board", "Card actions"].map((name) =>
         within(header).getByRole("button", { name }),
       ),
     );

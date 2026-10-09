@@ -13,6 +13,11 @@
  * does, once the person moves into the box or types in it. Focus the card
  * gives its box unasked as it opens leaves the header to be read.
  *
+ * Where the open header leaves the box's pinned area too short to show the
+ * line being typed and Send together, it folds whenever the box has focus,
+ * focus given unasked and a header the reader opened included: the person
+ * always sees what they type and how to send it.
+ *
  * The down arrow opens it and keeps it open until the reader folds it again.
  * Folded for writing, it opens when the keyboard goes, or, with no keyboard
  * up, when focus goes back to the card outside the box or what was written is
@@ -21,8 +26,11 @@
  * something that is not drawn.
  *
  * Folding never moves the line being read: the body is scrolled by what the
- * header gave up, and at the top of the card, where it cannot scroll that far,
- * the difference is held as room above the text until it scrolls away.
+ * header gave up. Folded by the reader at the top of the card, where it cannot
+ * scroll that far, the difference is held as room above the text until it
+ * scrolls away. Folded or opened for writing, the thread stays where the
+ * writer left it on screen while the card settles, so the round trip puts
+ * everything back.
  *
  * Only the reader's own scrolling counts. The panel scrolls by itself to keep
  * the typed line in view and to reach a linked question, and a header that
@@ -36,12 +44,13 @@ import {
   useRef,
   useState,
 } from "react";
+import { heldFoot } from "./Composer";
 
 const BODY = '[data-testid="kanban-card-body"]';
 const HEADER = '[data-slot="card-header"]';
 const DOCK = "[data-card-dock]";
-/** The header's arrow: pressing it is not the reader reaching the header. */
-export const HEAD_TOGGLE = "[data-card-head-toggle]";
+/** The header's fold button: pressing it is not the reader reaching the header. */
+const HEAD_TOGGLE = "[data-card-head-bar] > [data-fold-press]";
 /** A box being typed in: an answer's, a comment's, or a new card's. */
 const ANSWER_BOX = "[data-composer] textarea";
 /** The form around a box: its "To" row and Send are part of writing it. */
@@ -65,6 +74,41 @@ export function leavesTooLittleRoom(panel: HTMLElement): boolean {
     dock.scrollHeight > dock.clientHeight + 1
   );
 }
+
+/**
+ * Whether the box being written in cannot show its last line and Send
+ * together, however its pinned area scrolls: the area is shorter than the
+ * span from the top of that line to the foot of Send, plus what is held over
+ * the box at the area's top (`heldFoot`). The caret is at the end of what is being typed,
+ * on that last line. Nothing laid out, as while hidden, says nothing.
+ */
+export function typedLineOutOfRoom(panel: HTMLElement): boolean {
+  const dock = panel.querySelector<HTMLElement>(DOCK);
+  const box = document.activeElement;
+  if (
+    dock === null ||
+    !(box instanceof HTMLTextAreaElement) ||
+    !box.matches(ANSWER_BOX) ||
+    !dock.contains(box) ||
+    dock.clientHeight === 0
+  )
+    return false;
+  const style = getComputedStyle(box);
+  const b = box.getBoundingClientRect();
+  if (b.height === 0) return false;
+  const lineTop =
+    b.bottom -
+    (Number.parseFloat(style.paddingBottom) || 0) -
+    (Number.parseFloat(style.lineHeight) || 0);
+  const send = box
+    .closest(COMPOSER)
+    ?.querySelector('[data-composer-send-row] button[type="submit"]');
+  const foot = send?.getBoundingClientRect().bottom ?? b.bottom;
+  const held =
+    heldFoot(box, dock) - dock.getBoundingClientRect().top - dock.clientTop;
+  return dock.clientHeight + 1 < foot - lineTop + held;
+}
+
 /** A key pressed on one of these is its own, not a scroll of the card. */
 const CONTROLS =
   'button, a, summary, input, textarea, select, label, [role="separator"], [role="button"], [contenteditable]';
@@ -153,6 +197,26 @@ export function useCardHeader(
   // is read whole, and holding room above it would leave a gap for good.
   const scrolledBefore = useRef(false);
   const settleUntil = useRef(0);
+  // Whether the header is folding or opening for writing: never held room
+  // above the text, which the writer would see as the thread jumping.
+  const forWriting = useRef(false);
+  // The body's scroll once folded for writing, kept while the card settles:
+  // the box's own area resizes a frame later as its rows rearrange for the
+  // room, and WebKit pulls the body's scroll back the moment it is briefly
+  // taller.
+  const keptTop = useRef<number | null>(null);
+
+  /** Notes where things are as the header moves `was` → `next`. */
+  const noteBefore = useCallback(
+    (was: Folded | null, next: Folded | null) => {
+      const body = panel?.querySelector<HTMLElement>(BODY);
+      forWriting.current = next === "typing" || was === "typing";
+      textTopBefore.current = body == null ? null : textTop(body);
+      scrolledBefore.current =
+        body != null && body.scrollHeight > body.clientHeight;
+    },
+    [panel],
+  );
 
   const flip = useCallback(
     (next: Folded | null) => {
@@ -161,18 +225,28 @@ export function useCardHeader(
         // swipe while typing is reading on, not asking it to stay away.
         if (was !== null && next !== null) return was;
         if (was === next) return was;
-        const body = panel?.querySelector<HTMLElement>(BODY);
-        textTopBefore.current = body == null ? null : textTop(body);
-        scrolledBefore.current =
-          body != null && body.scrollHeight > body.clientHeight;
+        noteBefore(was, next);
         return next;
       });
     },
-    [panel],
+    [noteBefore],
   );
   const fold = useCallback(
     (why: Folded) => {
       if (!kept.current) flip(why);
+    },
+    [flip],
+  );
+  /**
+   * Folds for the writing where the line being typed and Send cannot both
+   * show with the header open, even one the reader opened: what they type
+   * must stay in sight. Kept, it opens again when the writing is done.
+   */
+  const foldIfTypingHidden = useCallback(
+    (panel: HTMLElement): boolean => {
+      if (!typedLineOutOfRoom(panel)) return false;
+      flip("typing");
+      return true;
     },
     [flip],
   );
@@ -181,11 +255,10 @@ export function useCardHeader(
     () =>
       setFolded((was) => {
         if (was !== "typing") return was;
-        const body = panel?.querySelector<HTMLElement>(BODY);
-        textTopBefore.current = body == null ? null : textTop(body);
+        noteBefore(was, null);
         return null;
       }),
-    [panel],
+    [noteBefore],
   );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new card resets it.
@@ -193,6 +266,7 @@ export function useCardHeader(
     setFolded(null);
     kept.current = false;
     textTopBefore.current = null;
+    forWriting.current = false;
   }, [cardId]);
 
   /** Gives back the room held above the text, keeping the text where it is. */
@@ -206,19 +280,30 @@ export function useCardHeader(
 
   // The header folding hands its height to the body, which would slide the
   // text up by that much; the body is scrolled back by the same amount, so the
-  // line being read stays where it is. Before paint, so nothing is seen to jump.
+  // line being read stays where it is. Before paint, so nothing is seen to
+  // jump.
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the header moved.
   useLayoutEffect(() => {
     const was = textTopBefore.current;
+    const writing = forWriting.current;
     textTopBefore.current = null;
+    forWriting.current = false;
+    keptTop.current = null;
     const body = panel?.querySelector<HTMLElement>(BODY);
     if (body == null || was === null) return;
     settleUntil.current = performance.now() + SETTLE_MS;
     if (!hidden) dropLead(body);
+    if (writing) {
+      // Where the body cannot scroll that far, as far as it can.
+      body.scrollTop = Math.max(0, body.scrollTop + textTop(body) - was);
+      // Only while folding for the writing: opened again, the card may then
+      // scroll on purpose, to the line saying a reply was sent.
+      if (hidden) keptTop.current = body.scrollTop;
+      return;
+    }
     const moved = textTop(body) - was;
     if (moved === 0) return;
     const want = body.scrollTop + moved;
-    // Folded for typing, the room is the point: the text may move up into it.
     if (want < 0 && folded === "reader" && scrolledBefore.current) {
       // The top of a card being read down: the body cannot scroll back that
       // far, so the text is held down by the difference instead.
@@ -241,6 +326,8 @@ export function useCardHeader(
     const own = (way: "up" | "down") => {
       ownWay = way;
       ownScrollUntil = performance.now() + OWN_SCROLL_MS;
+      // The reader scrolling is theirs to keep.
+      keptTop.current = null;
     };
     const body = () => panel.querySelector<HTMLElement>(BODY);
     let lastTop = body()?.scrollTop ?? 0;
@@ -248,6 +335,16 @@ export function useCardHeader(
     const onScroll = (e: Event) => {
       const el = body();
       if (el === null || e.target !== el) return;
+      // Once: the browser's own pull is one scroll.
+      const kept = keptTop.current;
+      keptTop.current = null;
+      if (kept !== null && performance.now() < settleUntil.current) {
+        // Put back where the writer left it; where the body can no longer
+        // scroll that far, as much as it can.
+        if (Math.abs(el.scrollTop - kept) > 1) el.scrollTop = kept;
+        lastTop = el.scrollTop;
+        return;
+      }
       const top = el.scrollTop;
       const by = top - lastTop;
       lastTop = top;
@@ -330,6 +427,9 @@ export function useCardHeader(
       const el = e.target;
       if (!(el instanceof HTMLElement)) return;
       if (isAnswerBox(panel, el)) {
+        // A box given focus where it cannot be seen, even unasked, would
+        // take keys typed out of sight.
+        if (foldIfTypingHidden(panel)) return;
         const theirs = performance.now() - movedAt < OWN_SCROLL_MS;
         if (keyboardUp() || (theirs && leavesTooLittleRoom(panel)))
           fold("typing");
@@ -355,17 +455,17 @@ export function useCardHeader(
     // key just typed, and a render made here puts the box's old text back
     // over it, so the key is lost.
     let typedFrame = 0;
+    // Judged once the box has grown with the key: a line that wraps or an
+    // Enter can take Send out of sight with no other change.
     const onInput = (e: Event) => {
-      if (!isAnswerBox(panel, e.target) || !writingNeedsRoom(panel)) return;
+      if (!isAnswerBox(panel, e.target)) return;
       if (typedFrame !== 0) return;
       typedFrame = requestAnimationFrame(() => {
         typedFrame = 0;
         // Focus may have moved on in that frame, to a control in the header.
-        if (
-          writingNeedsRoom(panel) &&
-          isAnswerBox(panel, document.activeElement)
-        )
-          fold("typing");
+        if (!isAnswerBox(panel, document.activeElement)) return;
+        if (foldIfTypingHidden(panel)) return;
+        if (writingNeedsRoom(panel)) fold("typing");
       });
     };
 
@@ -426,7 +526,7 @@ export function useCardHeader(
       panel.removeEventListener("focusin", onFocusIn);
       panel.removeEventListener("input", onInput);
     };
-  }, [panel, flip, fold, dropLead, doneWriting]);
+  }, [panel, flip, fold, foldIfTypingHidden, dropLead, doneWriting]);
 
   const show = useCallback(() => {
     kept.current = true;

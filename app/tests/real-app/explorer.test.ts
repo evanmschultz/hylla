@@ -952,7 +952,7 @@ describe.skipIf(!declared)("the real desktop app's files", () => {
       await wd.click(detail);
       const named = await wd.until("the skipped folder named", () =>
         wd.run<boolean | null>(
-          `const b = document.querySelector('[data-testid="explorer-search-skipped-protected"]');
+          `const b = document.querySelector('[data-testid="explorer-search-skipped-protected"] [data-fold-press]');
            const list = document.getElementById(b.getAttribute("aria-controls"));
            if (!list || !list.textContent.includes(arguments[0])) return null;
            // Opened into view, not below the fold of the long list.

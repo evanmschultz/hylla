@@ -1,6 +1,7 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { BACKEND_ADDR, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
+import { pressOn } from "./press-on";
 
 /**
  * FE4c — prompt-templates settings e2e. Locks the PromptTemplatesSection CRUD +
@@ -861,28 +862,29 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
     await expect(empty).toContainText("Miss any one and the run stops.");
 
     // Detail on request, collapsed by default — never a wall of text first.
-    // VISIBILITY, not text: a closed `<details>` keeps its body in the DOM, so
-    // `toContainText` reads it either way and would pass over a disclosure that
-    // never collapsed at all.
-    const why = empty.locator("details");
+    // VISIBILITY, not text: a folded body stays in the DOM, so `toContainText`
+    // reads it either way and would pass over a fold that never collapsed.
+    const why = empty.getByTestId("prompt-empty-why");
     const detail = why.locator("p");
-    const summary = why.locator("summary");
-    await expect(summary).toBeVisible();
-    await expect(summary).toHaveText("Why it stops instead of guessing");
+    const bar = why.locator("[data-fold-bar]");
+    const press = why.locator("[data-fold-press]");
+    await expect(bar).toBeVisible();
+    await expect(bar).toHaveText("Why it stops instead of guessing");
     await expect(detail).toBeHidden();
-    await summary.click();
+    // Its words open it, not only its arrow (DL-564).
+    await pressOn(page, why.getByText("Why it stops instead of guessing"));
     await expect(detail).toBeVisible();
     await expect(detail).toContainText("Nothing falls back.");
 
     // Reachable and operable from the keyboard alone. The Enter also sets the
     // keyboard modality, which is what makes `:focus-visible` match below.
+    await press.focus();
     await page.keyboard.press("Enter");
     await expect(detail).toBeHidden();
-    // Focused like every other control here: the UA's full-width outline is
-    // suppressed AND a ring replaces it. Asserting only the suppression would
-    // pass over a disclosure with no focus indicator at all.
-    await expect(summary).toHaveCSS("outline-style", "none");
-    await expect(summary).not.toHaveCSS("box-shadow", "none");
+    // The bar's one button is the size of all of it, so its ring goes round the
+    // whole bar.
+    await expect(press).not.toHaveCSS("outline-style", "none");
+    expect(await press.boundingBox()).toEqual(await bar.boundingBox());
 
     // No fallback affordance hides in the empty state either.
     await expect(

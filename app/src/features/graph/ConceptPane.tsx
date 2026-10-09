@@ -46,6 +46,7 @@
  * could not fetch concepts.
  */
 
+import { FoldBar } from "@/components/ui/fold-bar";
 import type { ConceptGroup, NodeId } from "@/lib/hylla";
 import { useMemo, useState } from "react";
 import { idSegments } from "./hitLocation";
@@ -146,29 +147,26 @@ export function ConceptPane({
             const expanded = open === group.concept_id;
             return (
               <li key={group.concept_id}>
-                <button
-                  type="button"
-                  aria-expanded={expanded}
-                  aria-controls={listId}
+                <FoldBar
+                  folded={!expanded}
+                  onToggle={() => setOpen(expanded ? null : group.concept_id)}
+                  what={`${conceptLabel(group.slug)}, ${group.members.length}`}
+                  bodyId={listId}
                   title={group.slug}
-                  onClick={() => setOpen(expanded ? null : group.concept_id)}
-                  className="flex w-full items-center gap-2 rounded-sm px-1 py-1 text-left hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  // A whole row of a list that scrolls: its own padding keeps
+                  // the focus ring off the words.
+                  bleed={false}
+                  className="gap-x-2 pl-2"
                   data-testid="concept-row"
                   data-slug={group.slug}
                 >
-                  <span
-                    aria-hidden="true"
-                    className="shrink-0 text-muted-foreground"
-                  >
-                    {expanded ? "▾" : "▸"}
-                  </span>
                   <span className="min-w-0 flex-1 truncate font-medium">
                     {conceptLabel(group.slug)}
                   </span>
                   <span className="shrink-0 text-muted-foreground">
                     {group.members.length}
                   </span>
-                </button>
+                </FoldBar>
                 {/* ALWAYS rendered, hidden when collapsed: `aria-controls` must
                     name an element that exists, and a conditionally mounted
                     body leaves it dangling — the exact defect a prior attempt

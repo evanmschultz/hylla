@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button";
+import { Fold } from "@/components/ui/fold-bar";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
@@ -80,13 +81,13 @@ export function ProblemDetails({
   const rest = problem.slice(problemHeadline(problem).length).trim();
   if (rest === "") return null;
   return (
-    <details
-      data-testid="problem-details"
+    <Fold
+      title="Details"
+      testId="problem-details"
       className="text-[0.6875rem] text-muted-foreground"
     >
-      <summary className="cursor-pointer">Details</summary>
       <code className="select-text break-all font-mono">{rest}</code>
-    </details>
+    </Fold>
   );
 }
 
@@ -614,15 +615,17 @@ export function PhoneLinkSettingsForm({
               {missing.join(", ")}
             </code>
           ) : (
-            <details className="text-[0.6875rem] text-muted-foreground">
-              <summary className="cursor-pointer">Show them</summary>
+            <Fold
+              title="Their names"
+              className="self-stretch text-[0.6875rem] text-muted-foreground"
+            >
               <code
                 data-testid="phone-link-missing-names"
                 className="select-text break-all font-mono"
               >
                 {missing.join(", ")}
               </code>
-            </details>
+            </Fold>
           )}
           <Button
             variant="outline"
@@ -690,15 +693,14 @@ export function PhoneLinkSettingsForm({
         </p>
       ) : null}
 
-      <details
-        data-testid="pairing-more"
-        open={moreOpen}
-        onToggle={(e) => setMoreOpen(e.currentTarget.open)}
-        className="rounded-md border px-4 py-2"
+      <Fold
+        title="More settings"
+        testId="pairing-more"
+        folded={!moreOpen}
+        onFoldedChange={(folded) => setMoreOpen(!folded)}
+        className="rounded-md border px-4 py-1"
+        labelClassName="text-[0.75rem] font-medium"
       >
-        <summary className="cursor-pointer py-1 text-[0.75rem] font-medium">
-          More settings
-        </summary>
         <div className="flex flex-col gap-4 pt-3 pb-2">
           <div className="flex flex-col gap-1.5">
             <label htmlFor={addressId} className="text-[0.75rem] font-medium">
@@ -814,8 +816,10 @@ export function PhoneLinkSettingsForm({
                 Allow the whole app
               </Button>
             </div>
-            <details className="text-[0.6875rem] text-muted-foreground">
-              <summary className="cursor-pointer">Edit the list</summary>
+            <Fold
+              title="The list to edit"
+              className="text-[0.6875rem] text-muted-foreground"
+            >
               <label htmlFor={commandsId} className="mt-1 block">
                 Commands, one per line
               </label>
@@ -827,7 +831,7 @@ export function PhoneLinkSettingsForm({
                 onChange={(e) => editCommands(e.target.value)}
                 className="mt-1 font-mono text-[0.6875rem]"
               />
-            </details>
+            </Fold>
           </fieldset>
 
           <div className="flex items-center gap-3">
@@ -863,7 +867,7 @@ export function PhoneLinkSettingsForm({
 
           {more}
         </div>
-      </details>
+      </Fold>
     </section>
   );
 }

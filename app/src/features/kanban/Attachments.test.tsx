@@ -43,12 +43,15 @@ import { KanbanCardDetail } from "./KanbanCardDetail";
 
 // The card, its files, the trust question and Hylla's own client run for
 // real. Only the desktop answers, through Tauri's own IPC mock, at the true
-// boundary. Installed before any module loads: some ask the desktop as they
-// import.
+// boundary, each test its own. Between them, and as modules load, a command
+// nobody answered is refused, so a page that asks for something new fails
+// loud.
 await vi.hoisted(async () => {
   const mocks = await import("@tauri-apps/api/mocks");
   mocks.mockWindows("main");
-  mocks.mockIPC(() => null);
+  mocks.mockIPC((cmd) => {
+    throw `the test's desktop has no ${cmd}`;
+  });
 });
 
 afterEach(() => {
@@ -636,11 +639,17 @@ describe("trust this file?", () => {
     expect(within(open).queryByRole("alert")).toBeNull();
 
     // Two answers, the safe one holding focus; Close leaves it undecided.
+    // The reasons' fold comes first, above the answers.
     expect(
       within(open)
         .getAllByRole("button")
-        .map((b) => b.textContent?.trim()),
-    ).toEqual(["Don't open", "Trust and open", "Close"]);
+        .map((b) => b.textContent?.trim() || b.getAttribute("aria-label")),
+    ).toEqual([
+      "Show why does Hylla ask?",
+      "Don't open",
+      "Trust and open",
+      "Close",
+    ]);
     const deny = within(open).getByRole("button", { name: "Don't open" });
     expect(document.activeElement).toBe(deny);
     expect(deny.hasAttribute("data-focus-ring")).toBe(true);
@@ -663,13 +672,16 @@ describe("trust this file?", () => {
     gatedDesktop();
     panel();
     fireEvent.click(screen.getByRole("button", { name: PAPER_CHIP }));
-    const why = (await screen.findByTestId(
-      "file-trust-why",
-    )) as HTMLDetailsElement;
-    expect(why.open).toBe(false);
-    const summary = why.querySelector("summary");
-    expect(summary?.textContent).toBe("Why does Hylla ask?");
-    expect(summary?.className.split(/\s+/)).toContain("min-h-11");
+    const why = await screen.findByTestId("file-trust-why");
+    const press = within(why).getByRole("button", {
+      name: "Show why does Hylla ask?",
+    });
+    expect(press.getAttribute("aria-expanded")).toBe("false");
+    const bar = why.querySelector<HTMLElement>("[data-fold-bar]");
+    expect(bar?.textContent).toBe("Why does Hylla ask?");
+    expect(bar?.className.split(/\s+/)).toContain("min-h-(--touch-target)");
+    const body = why.querySelector<HTMLElement>("[data-fold-body]");
+    expect(body?.hidden).toBe(true);
     expect([...why.querySelectorAll("li")].map((li) => li.textContent)).toEqual(
       [
         "A file can carry code that attacks the program that opens it.",
@@ -679,12 +691,13 @@ describe("trust this file?", () => {
         "So Hylla does not open a file until you say you trust it.",
       ],
     );
-    expect(why.lastElementChild?.textContent).toBe(
+    expect(body?.lastElementChild?.textContent).toBe(
       "Know how to make this safe for any file? Help build it at github.com/evanmschultz/hylla.",
     );
     expect(why.querySelector("a")).toBeNull();
     fireEvent.click(within(why).getByText("Why does Hylla ask?"));
-    expect(why.open).toBe(true);
+    expect(press.getAttribute("aria-expanded")).toBe("true");
+    expect(body?.hidden).toBe(false);
   });
 
   it("Escape answers nothing: the file stays unopened and is asked about again", async () => {

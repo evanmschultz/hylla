@@ -13,6 +13,7 @@ import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
 import { picture } from "./picture";
+import { pressOn } from "./press-on";
 import { expectInsideScroller, expectNoOverlap, expectSteady } from "./steady";
 import { installTauriStub } from "./tauri-stub";
 
@@ -502,7 +503,43 @@ for (const zoom of [1, 1.5, 1.55]) {
       await sheet.getByRole("button", { name: "Control", exact: true }).click();
       const open = (await sheet.boundingBox())?.height ?? 0;
 
-      await sheet.getByRole("button", { name: "Hide keys" }).click();
+      // The sheet's top line is its fold bar (DL-564): the room between the
+      // held keys and Close folds it, where a finger lands.
+      const head = sheet.locator("[data-keys-head]");
+      const fold = sheet.getByTestId("terminal-keys-fold");
+      await expect(fold).toHaveAccessibleName("Hide keys");
+      const gap = await head.evaluate((el) => {
+        const keys = [
+          ...el.querySelectorAll<HTMLElement>("[data-keys-hold] button"),
+        ];
+        const close = el.querySelector<HTMLElement>("[data-keys-close]");
+        const last = keys[keys.length - 1]?.getBoundingClientRect();
+        const end = close?.getBoundingClientRect();
+        if (last === undefined || end === undefined) return null;
+        // Past the last held key, on its line: the room before Close, or
+        // the rest of the line where Close has wrapped under it.
+        const x = last.right + 6;
+        const y = last.top + last.height / 2;
+        const top = document.elementFromPoint(x, y);
+        return {
+          x,
+          y,
+          room: (end.top > last.bottom || x < end.left - 6) && top !== null,
+          on: top?.hasAttribute("data-fold-press") ?? false,
+        };
+      });
+      expect(gap, "the held keys and Close laid out").not.toBeNull();
+      expect(gap?.room, "room on the line past the held keys").toBe(true);
+      expect(gap?.on, "that room is the bar's own").toBe(true);
+      await page.mouse.click(gap?.x ?? 0, gap?.y ?? 0);
+      await expect(fold).toHaveAccessibleName("Show keys");
+      await pressOn(page, head.locator("[data-fold-arrow]"));
+      await expect(fold).toHaveAccessibleName("Hide keys");
+      await expect(
+        sheet.getByRole("button", { name: "Control", exact: true }),
+      ).toHaveAttribute("aria-pressed", "true");
+      // The arrow: the bar's middle can lie on a held key, which is its own.
+      await pressOn(page, head.locator("[data-fold-arrow]"));
       await expect(page.getByTestId(key("Left"))).toHaveCount(0);
       const folded = await sheet.boundingBox();
       const close = await sheet
@@ -548,7 +585,7 @@ for (const zoom of [1, 1.5, 1.55]) {
       await page.getByRole("button", { name: "Keys" }).click();
       const sheet = page.getByRole("dialog", { name: "Keys" });
       await expect(sheet).toBeVisible();
-      await sheet.getByRole("button", { name: "Hide keys" }).click();
+      await pressOn(page, sheet.locator("[data-keys-head] [data-fold-arrow]"));
       await expect(page.getByTestId(key("Left"))).toHaveCount(0);
       await transitionsDone(page);
       const bar = page.getByTestId("phone-tab-bar");

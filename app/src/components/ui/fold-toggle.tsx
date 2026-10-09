@@ -1,8 +1,11 @@
 /**
- * The one control that folds a part of the screen away and brings it back
- * (DL-546 item 1): an up or down arrow at the part's right edge. The arrow
- * points the way the part moves: a part at the top folds up, a part pinned at
- * the bottom folds down, and each comes back the other way.
+ * The fold arrow (DL-546 item 1): an up or down arrow at a part's right edge.
+ * The arrow points the way the part moves: a part at the top folds up, a part
+ * pinned at the bottom folds down, and each comes back the other way.
+ *
+ * A section under a bar naming it folds from the whole bar (`fold-bar.tsx`,
+ * DL-564). This button alone is for a row of worded toggles, one open at a
+ * time: each toggle, its word and its arrow, is a whole bar by itself.
  *
  * A press never takes focus, so text being typed keeps the keyboard.
  */
@@ -38,6 +41,30 @@ type FoldToggleProps = Omit<
   label?: string;
 };
 
+/**
+ * The arrow itself: it points the way the part moves, and says nothing a
+ * screen reader hears.
+ */
+export function FoldArrow({
+  folded,
+  foldsTo = "top",
+  className,
+}: {
+  folded: boolean;
+  foldsTo?: "top" | "bottom";
+  className?: string;
+}): ReactElement {
+  const up = (foldsTo === "top") !== folded;
+  return (
+    <HugeiconsIcon
+      icon={up ? ArrowUp01Icon : ArrowDown01Icon}
+      aria-hidden="true"
+      data-fold-arrow=""
+      className={className}
+    />
+  );
+}
+
 export function FoldToggle({
   folded,
   onToggle,
@@ -51,7 +78,6 @@ export function FoldToggle({
   // On a finger's lift: iOS WebKit can hold the click back, and the lift's
   // own default, a press that moves focus, is stopped.
   const tap = useTap(onToggle);
-  const up = (foldsTo === "top") !== folded;
   return (
     <Button
       type="button"
@@ -73,9 +99,9 @@ export function FoldToggle({
       )}
     >
       {label}
-      <HugeiconsIcon
-        icon={up ? ArrowUp01Icon : ArrowDown01Icon}
-        aria-hidden="true"
+      <FoldArrow
+        folded={folded}
+        foldsTo={foldsTo}
         // Beside a word, the word's size: a row of them fits a phone's width.
         className={label ? "size-4" : "size-5"}
       />

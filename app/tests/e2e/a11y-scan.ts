@@ -7,6 +7,7 @@ import {
 } from "@playwright/test";
 import type { AxeResults, NodeResult, Result } from "axe-core";
 import { transitionsDone } from "./a11y-ipc";
+import { foldBarFaults } from "./fold-bars";
 
 /**
  * The one axe instrument every accessibility spec uses. Shared so that the
@@ -313,6 +314,11 @@ export async function judgePage(
     await page.screenshot({ path: testInfo.outputPath(`${shot}.png`) });
   });
   await assertJudged(page, testInfo, name, scan, JSON.stringify(scope ?? ""));
+  // Every fold bar the surface shows keeps its focus ring off its words, and
+  // nothing it sits in cuts off its ring.
+  expect(await page.evaluate(foldBarFaults), `fold bars on ${name}`).toEqual(
+    [],
+  );
 }
 
 /** {@link judgePage} for a region that scrolls sideways; see {@link scanSideways}. */
@@ -497,6 +503,9 @@ export interface FocusState extends Ring {
  */
 export async function snapshotRest(page: Page): Promise<void> {
   await page.mouse.move(0, 0);
+  // A ring that was on a moment ago fades out over its transition: read
+  // mid-fade, it would be recorded as the element's rest.
+  await transitionsDone(page);
   await page.evaluate(() => {
     const rest = new WeakMap<Element, Ring>();
     for (const el of document.querySelectorAll("*")) {
@@ -635,7 +644,24 @@ export function hasVisibleIndicator(state: FocusState): boolean {
  * FAILS past `limit` — a walk that never cycles is a trap, not a pass.
  */
 export async function tabStops(page: Page, limit = 120): Promise<FocusState[]> {
+  // Rest is measured with nothing focused: a control holding focus from
+  // before the walk would have its focus ring recorded as its rest, and
+  // read as no indicator when the walk reaches it.
+  await page.evaluate(() =>
+    (document.activeElement as HTMLElement | null)?.blur?.(),
+  );
   await snapshotRest(page);
+  const refocused = await page.evaluate(() => {
+    const el = document.activeElement;
+    return el === null || el === document.body
+      ? null
+      : `${el.tagName.toLowerCase()} "${(el.textContent ?? "").trim().slice(0, 60)}"`;
+  });
+  if (refocused !== null) {
+    throw new Error(
+      `${refocused} took focus back before the walk, so its rest holds its ring`,
+    );
+  }
   await page.evaluate(() => {
     let i = 0;
     for (const el of document.querySelectorAll<HTMLElement>("*")) {

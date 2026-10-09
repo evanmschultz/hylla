@@ -5,6 +5,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Fold } from "@/components/ui/fold-bar";
 import { REMOTE_PAIR_REQUESTS_EVENT } from "@/lib/remote/PhoneWaiting";
 import { osNotify } from "@/modules/agents/lib/notify";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
@@ -154,12 +155,14 @@ function Asking({
               Deny
             </Button>
           </div>
-          <details className="text-[0.6875rem] text-muted-foreground">
-            <summary className="cursor-pointer">Device fingerprint</summary>
+          <Fold
+            title="Device fingerprint"
+            className="text-[0.6875rem] text-muted-foreground"
+          >
             <code className="select-text break-all font-mono">
               {request.fingerprint}
             </code>
-          </details>
+          </Fold>
         </div>
       ))}
     </>

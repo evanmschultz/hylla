@@ -29,6 +29,7 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Fold } from "@/components/ui/fold-bar";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { codeFontStack } from "@/lib/fonts";
@@ -332,20 +333,17 @@ export function PromptTemplatesSection() {
                 >
                   New template
                 </Button>
-                <details className="mt-3">
-                  {/* Focus ring stated, so the disclosure focuses like every
-                      other control here instead of the UA's full-width outline. */}
-                  {/* `w-fit`: a block summary draws its focus ring across the
-                      whole card, which reads as a stray input field. */}
-                  <summary className="w-fit cursor-pointer rounded-sm focus-visible:outline-hidden focus-visible:ring-4 focus-visible:ring-ring/30">
-                    Why it stops instead of guessing
-                  </summary>
+                <Fold
+                  title="Why it stops instead of guessing"
+                  className="mt-3"
+                  testId="prompt-empty-why"
+                >
                   <p className="mt-1">
                     Nothing falls back. A profile never borrows another
                     profile&rsquo;s wording, so a summary can never be written
                     from a prompt you did not choose.
                   </p>
-                </details>
+                </Fold>
               </AlertDescription>
             </Alert>
           </li>

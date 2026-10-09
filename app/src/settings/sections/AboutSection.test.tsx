@@ -619,8 +619,18 @@ describe("licence lists", () => {
     expect(dialog.textContent).toContain("standard mit text");
   });
 
+  /** Opens one list from its bar, as a person does with no search typed. */
+  async function openList(title: "Rust crates" | "npm packages") {
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: new RegExp(`^Show ${title} `),
+      }),
+    );
+  }
+
   it("shows a package's own text and the standard text of a licence it ships none of, each labelled", async () => {
     render(<LicenceLists load={async () => file} loadTexts={loadTexts} />);
+    await openList("Rust crates");
     fireEvent.click(
       await screen.findByRole("button", {
         name: "MIT OR Apache-2.0: licence text of shlex 2.0.1",
@@ -731,6 +741,7 @@ describe("licence lists", () => {
 
   it("names a no-file package's declared authors without calling them holders, and says when it declares none", async () => {
     render(<LicenceLists load={async () => file} loadTexts={loadTexts} />);
+    await openList("npm packages");
     fireEvent.click(
       await screen.findByRole("button", {
         name: "MIT: licence text of react 19.0.0",
@@ -811,6 +822,7 @@ describe("licence lists", () => {
       npm: [],
     };
     render(<LicenceLists load={async () => broken} loadTexts={loadTexts} />);
+    await openList("Rust crates");
     fireEvent.click(
       await screen.findByRole("button", {
         name: "MIT OR Apache-2.0: licence text of serde 1.0.0",

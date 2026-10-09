@@ -156,6 +156,26 @@ export class WebDriver {
     });
   }
 
+  /**
+   * Types `text` into whatever has focus, key by key, as a person does.
+   * Element Send Keys also scrolls its element into view after typing, which
+   * hides what the page itself does with the scroll as text is typed.
+   */
+  async keys(text: string): Promise<void> {
+    await call(this.base, "POST", `/session/${this.id}/actions`, {
+      actions: [
+        {
+          type: "key",
+          id: "keyboard",
+          actions: [...text].flatMap((key) => [
+            { type: "keyDown", value: key },
+            { type: "keyUp", value: key },
+          ]),
+        },
+      ],
+    });
+  }
+
   /** Types `text` into an element, as WebDriver's Element Send Keys does. */
   async type(element: string, text: string): Promise<void> {
     await call(

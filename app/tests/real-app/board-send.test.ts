@@ -457,16 +457,21 @@ describe.skipIf(!declared)(
          .filter((el) => (detail.contains(el) || dock?.contains(el)) && el.tabIndex >= 0 && !el.disabled && shown(el));
        const from = seq.findIndex((el) => entry.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING || entry.contains(el));
        const inDock = seq.filter((el) => dock.contains(el));
-       return [name(seq[from]), "|", ...inDock.slice(0, 4).map((el) => el.tagName === "TEXTAREA" ? "the box" : name(el))];`,
+       return [name(seq[from]), name(seq[from + 1]), "|", ...inDock.slice(0, 4).map((el) => el.tagName === "TEXTAREA" ? "the box" : name(el))];`,
       );
-      expect(order[0]).toBe(`Respond to ${BUILDER}`);
+      // The entry's own bar first, its fold arrow, as on every fold bar; then
+      // what sits on the bar.
+      expect(order.slice(0, 2)).toEqual([
+        `Hide comment by ${BUILDER}`,
+        `Respond to ${BUILDER}`,
+      ]);
       // The pinned box's own line first, its fold arrow; then who it goes to,
       // then the box: the order they are drawn in. In a pane too narrow for
       // the chip and Add on one line, the row is one button naming everyone.
       const folded = await wd.run<boolean>(
         `return document.querySelector('[data-testid="kanban-comment-form"] [data-composer-to]').hasAttribute("data-composer-to-folded");`,
       );
-      expect(order.slice(1, folded ? 5 : 6)).toEqual([
+      expect(order.slice(2, folded ? 6 : 7)).toEqual([
         "|",
         "Hide comment box",
         ...(folded

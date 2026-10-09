@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { foldOpen } from "@/components/ui/fold-bar.test-support";
 import {
   cleanup,
   fireEvent,
@@ -138,6 +139,14 @@ async function flip() {
   });
 }
 
+/** Opens More settings from its bar, as a person does before using what it holds. */
+async function openMore() {
+  await act(async () => {
+    fireEvent.click(screen.getByText("More settings", { exact: true }));
+  });
+  expect(foldOpen(screen.getByTestId("pairing-more"))).toBe(true);
+}
+
 function switchState() {
   return {
     checked: screen.getByRole("switch").getAttribute("aria-checked"),
@@ -165,7 +174,7 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
       using,
       sent: d.saves().map((s) => [s.enabled, s.listen]),
       reopened: switchState(),
-      more: (screen.getByTestId("pairing-more") as HTMLDetailsElement).open,
+      more: foldOpen(screen.getByTestId("pairing-more")),
       alerts: screen.queryAllByRole("alert").length,
     }).toEqual({
       off: { checked: "false", says: OFF_SAYS },
@@ -220,7 +229,7 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
         alert.compareDocumentPosition(screen.getByLabelText("Address")) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ),
-      open: (screen.getByTestId("pairing-more") as HTMLDetailsElement).open,
+      open: foldOpen(screen.getByTestId("pairing-more")),
       focused: document.activeElement === screen.getByLabelText("Address"),
       invalid: screen.getByLabelText("Address").getAttribute("aria-invalid"),
       state: switchState(),
@@ -250,7 +259,7 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
     });
 
     expect({
-      open: (screen.getByTestId("pairing-more") as HTMLDetailsElement).open,
+      open: foldOpen(screen.getByTestId("pairing-more")),
       focused: document.activeElement === screen.getByLabelText("Address"),
     }).toEqual({ open: true, focused: true });
   });
@@ -261,6 +270,7 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
       FOUND,
     );
     await mount();
+    await openMore();
 
     await act(async () => {
       fireEvent.click(
@@ -291,6 +301,7 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
       FOUND,
     );
     await mount();
+    await openMore();
     await act(async () => {
       fireEvent.click(
         screen.getByRole("button", { name: "Allow the whole app" }),
@@ -345,6 +356,7 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
     });
     const saved = () => screen.queryByText("Saved.") !== null;
     await mount();
+    await openMore();
     const pressSave = async () => {
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -616,6 +628,7 @@ describe("PhoneLinkSettingsForm: the address field", () => {
       { kind: "other", ip: "100.72.3.4", take: false },
     ]);
     await mount();
+    await openMore();
 
     const other = screen.getByRole("button", {
       name: "Use address 100.72.3.4:4960",
@@ -631,6 +644,7 @@ describe("PhoneLinkSettingsForm: the address field", () => {
       remote_link_settings_show: () => view(null, null, null, 5151),
     });
     await mount();
+    await openMore();
 
     expect(
       screen
@@ -650,6 +664,7 @@ describe("PhoneLinkSettingsForm: the address field", () => {
       },
     });
     await mount();
+    await openMore();
 
     expect({
       group: screen.queryByRole("group", { name: "This computer's addresses" }),
@@ -697,6 +712,7 @@ describe("PhoneLinkSettingsForm", () => {
       commands: ["pty_open"],
     });
     await mount();
+    await openMore();
     const listed = summaryLines();
 
     await act(async () => {
@@ -724,6 +740,7 @@ describe("PhoneLinkSettingsForm", () => {
   it("warns on the summary line when the whole app is allowed", async () => {
     desktop({ ...SHIPPED, listen: "100.64.0.1:4960" });
     await mount();
+    await openMore();
 
     await act(async () => {
       fireEvent.click(
@@ -748,6 +765,7 @@ describe("PhoneLinkSettingsForm", () => {
   it("labels the list's group and its text box, each with its own name", async () => {
     desktop(SHIPPED);
     await mount();
+    await openMore();
 
     expect({
       group: screen
@@ -760,6 +778,7 @@ describe("PhoneLinkSettingsForm", () => {
   it("marks an edit as not saved until it is saved", async () => {
     const d = desktop({ ...SHIPPED, listen: "100.64.0.1:4960" });
     await mount();
+    await openMore();
     const before = screen.queryByTestId("phone-link-unsaved");
 
     await act(async () => {
@@ -832,6 +851,7 @@ describe("PhoneLinkSettingsForm", () => {
       rerender(<PhoneLinkSettingsForm refresh={1} />);
     });
     const told = switchState();
+    await openMore();
     await act(async () => {
       fireEvent.change(screen.getByLabelText("Commands, one per line"), {
         target: { value: "pty_open" },
@@ -864,6 +884,7 @@ describe("PhoneLinkSettingsForm", () => {
 
     // Turned off elsewhere, and this panel was never told.
     d.set({ ...SHIPPED, enabled: false, listen: "100.64.0.9:4960" });
+    await openMore();
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Allow nothing" }));
     });
@@ -885,6 +906,7 @@ describe("PhoneLinkSettingsForm", () => {
       remote_link_settings_save: save.answer,
     });
     await mount();
+    await openMore();
     const press = screen.getByRole("button", { name: "Save" });
     const off = screen.getByRole("button", { name: "Turn off" });
 
@@ -956,7 +978,7 @@ describe("PhoneLinkSettingsForm", () => {
         .getAttribute("aria-describedby")
         ?.split(" ")
         .map((id) => document.getElementById(id)?.textContent),
-      open: details.hasAttribute("open"),
+      open: foldOpen(details),
       detail: details.querySelector("code")?.textContent,
     }).toEqual({
       alerts: ["The new key did not save. Pairing is off until it does."],
@@ -1016,7 +1038,7 @@ describe("PhoneLinkSettingsForm: a list that leaves out what the app ships", () 
     expect({
       says: notice.querySelector("p")?.textContent,
       names: screen.getByTestId("phone-link-missing-names").textContent,
-      folded: screen.getByTestId("pairing-more").hasAttribute("open"),
+      folded: foldOpen(screen.getByTestId("pairing-more")),
     }).toEqual({
       says: "A paired device can't use 1 thing this app does.Your list of what a paired device may start leaves it out, so Hylla kept your list as it is.",
       names: "shell_run_command",
@@ -1093,7 +1115,7 @@ describe("PhoneLinkSettingsForm: a link on with nothing a phone may start", () =
     const line = screen.getByTestId("phone-link-starts-nothing");
     expect({
       says: line.textContent,
-      folded: screen.getByTestId("pairing-more").hasAttribute("open"),
+      folded: foldOpen(screen.getByTestId("pairing-more")),
     }).toEqual({
       says: "A paired device may start nothing yet.It can only watch and type in terminals opened here.Choose what it may start",
       folded: false,
@@ -1113,7 +1135,7 @@ describe("PhoneLinkSettingsForm: a link on with nothing a phone may start", () =
       });
 
       expect({
-        open: screen.getByTestId("pairing-more").hasAttribute("open"),
+        open: foldOpen(screen.getByTestId("pairing-more")),
         focused: document.activeElement,
       }).toEqual({
         open: true,

@@ -56,8 +56,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { FoldBar } from "@/components/ui/fold-bar";
 import { More } from "@/components/ui/fold-more";
-import { FoldToggle } from "@/components/ui/fold-toggle";
 import { Textarea } from "@/components/ui/textarea";
 import { useAttachmentPlace } from "@/features/attachments/AddFiles";
 import { useBack } from "@/lib/back";
@@ -219,7 +219,8 @@ function BackToBoard({
  * `THREAD_MIN_PX`, or the box no longer fits its own area and scrolls inside
  * it. `phoneInputs.css` then gives most of the header's height back while the
  * keyboard is up: a title that wraps, on a zoomed phone, otherwise leaves
- * Send out of sight.
+ * Send out of sight. The pinned box says who it goes to on its label line in
+ * place of its "To" row while nothing in it has focus (`Composer`).
  *
  * Decided with the header whole, so the header giving way never feeds back
  * into the decision. The flip is read and undone inside one task, before any
@@ -240,22 +241,34 @@ export function answerDraftKey(cardId: string, questionId: string): string {
 
 /**
  * The first line of a thread item, a comment's or a question's: who wrote it,
- * then its controls at the right edge, the fold arrow last. A long name wraps
- * within its own room and never runs under the controls; where the line is
- * too narrow for both, the controls go to the line under it, still at the
- * right.
+ * then its controls at the right edge, the fold arrow last. The whole line
+ * folds the item (DL-564). A long name wraps within its own room and never
+ * runs under the controls; where the line is too narrow for both, the
+ * controls go to the line under it, still at the right.
  */
 function EntryHead({
   children,
   controls,
+  folded,
+  onToggle,
+  what,
+  bodyId,
 }: {
   children: ReactNode;
-  controls: ReactNode;
+  controls?: ReactNode;
+  folded: boolean;
+  onToggle: () => void;
+  what: string;
+  bodyId: string;
 }): ReactElement {
   return (
-    <div
+    <FoldBar
       data-entry-head=""
-      className="flex flex-wrap items-center gap-x-3 gap-y-0.5"
+      folded={folded}
+      onToggle={onToggle}
+      what={what}
+      bodyId={bodyId}
+      controls={controls}
     >
       {/* A name of one word, an agent's id among them, breaks anywhere
           rather than running out of its room. Room for a short name first,
@@ -266,13 +279,7 @@ function EntryHead({
       >
         {children}
       </p>
-      {/* Wider than a narrow phone's line with Respond and Respond all in
-          it: the controls then wrap among themselves, each line at the
-          right, the fold arrow still last. */}
-      <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-x-3 gap-y-1">
-        {controls}
-      </div>
-    </div>
+    </FoldBar>
   );
 }
 
@@ -322,25 +329,26 @@ function Entry({
       }`}
     >
       <EntryHead
+        folded={folded}
+        onToggle={() => setFolded((was) => !was)}
+        what={what}
+        bodyId={bodyId}
         controls={
-          <>
-            {respond !== undefined && (
-              <RespondButtons respond={respond} author={entry.author} />
-            )}
-            {!folded && rendersDifferently(entry.body) && (
-              <ShownAsSwitch
-                shownAs={shownAs}
-                onChange={setShownAs}
-                of={what}
-              />
-            )}
-            <FoldToggle
-              folded={folded}
-              onToggle={() => setFolded((was) => !was)}
-              what={what}
-              aria-controls={bodyId}
-            />
-          </>
+          (respond !== undefined ||
+            (!folded && rendersDifferently(entry.body))) && (
+            <>
+              {respond !== undefined && (
+                <RespondButtons respond={respond} author={entry.author} />
+              )}
+              {!folded && rendersDifferently(entry.body) && (
+                <ShownAsSwitch
+                  shownAs={shownAs}
+                  onChange={setShownAs}
+                  of={what}
+                />
+              )}
+            </>
+          )
         }
       >
         {fresh && (
@@ -1223,19 +1231,15 @@ function QuestionItem({
         <p className="text-base font-medium">{ASKS_THE_CARD}</p>
       )}
       <EntryHead
+        folded={folded}
+        onToggle={() => setFolded((was) => !was)}
+        what={`question by ${question.author}`}
+        bodyId={bodyId}
+        // A question with more to it has its switch with that text, out of
+        // the room between the question and its replies. One drawn in none
+        // of its own words has nothing to switch.
         controls={
-          <>
-            {/* A question with more to it has its switch with that text, out
-                of the room between the question and its replies. One drawn
-                in none of its own words has nothing to switch. */}
-            {!folded && detail === null && headline !== null && switchToRaw}
-            <FoldToggle
-              folded={folded}
-              onToggle={() => setFolded((was) => !was)}
-              what={`question by ${question.author}`}
-              aria-controls={bodyId}
-            />
-          </>
+          !folded && detail === null && headline !== null && switchToRaw
         }
       >
         Question · {open ? "Open" : "Closed"} · asked by {question.author}
@@ -1574,7 +1578,13 @@ function useArrivingComments(
   useLayoutEffect(() => {
     if (landing === null) return;
     const el = entryIn(scroller, landing);
-    el?.scrollIntoView?.({ block: "center" });
+    // Centred where it fits; taller than the thread's room, from its start,
+    // so the reader lands on its first line rather than its middle.
+    const tall =
+      el != null &&
+      scroller !== null &&
+      el.offsetHeight > scroller.clientHeight;
+    el?.scrollIntoView?.({ block: tall ? "start" : "center" });
     el?.focus({ preventScroll: true });
     setLanding(null);
   }, [landing, scroller]);
@@ -2651,6 +2661,23 @@ export function KanbanCardDetail({
 
   if (card === null) return null;
   const title = isBoardCard(card) ? card.title : card.step_key;
+  // On the header's folded line, or under its top row while it is open:
+  // drawn once, in one place or the other.
+  const cardTitle = (
+    <h2
+      id={titleId}
+      data-slot="card-title"
+      className={
+        head.hidden
+          ? "min-w-0 flex-1 truncate text-sm font-medium text-foreground"
+          : isBoardCard(card)
+            ? "text-lg font-medium break-words text-foreground"
+            : "text-base font-medium text-foreground"
+      }
+    >
+      {title}
+    </h2>
+  );
   const cardWords = { title, body: isBoardCard(card) ? card.body : null };
   const replyName =
     replyTo === null
@@ -2737,76 +2764,74 @@ export function KanbanCardDetail({
           data-slot="card-header"
           className={
             head.hidden
-              ? "flex min-h-[44px] shrink-0 items-center gap-2 border-b pl-4 pr-1"
-              : "relative flex flex-col gap-1.5 p-4"
+              ? // The card's own side room: the arrow lines up with every
+                // other fold's on the card, open or folded, and the hover
+                // tint reaching past the bar stays inside the card's edge.
+                "flex shrink-0 flex-col border-b px-4"
+              : "flex flex-col gap-1.5 p-4"
           }
         >
-          {/* Back, and on a board card the one control that changes its
-              state (DL-434 item 2), share the top row: the header is no
-              taller for it, and the arrow keeps its corner. */}
-          <div
-            data-card-head-top=""
-            className={
-              head.hidden
-                ? undefined
-                : "flex flex-wrap items-center gap-2 pr-12"
-            }
-            // Inline, so no stylesheet outranks it.
-            style={head.hidden ? HEADER_AWAY : undefined}
-          >
-            <Button
-              variant="outline"
-              size={isPhoneBuild() ? "touch" : "default"}
-              onClick={onClose}
-              data-testid="kanban-card-back"
-            >
-              <HugeiconsIcon icon={ArrowLeft01Icon} aria-hidden="true" />
-              {BACK_TO_BOARD}
-            </Button>
-            {/* Only a board card changes state here; a run's card is its
-                run's projection. It stays while an answer is typed: with the
-                keyboard leaving little room it keeps Back's row by showing
-                its mark alone (`phoneInputs.css`). */}
-            {shownCard !== null && isBoardCard(shownCard) && (
-              <span data-card-actions="" className="contents">
-                <CardActions
-                  key={shownCard.id}
-                  card={shownCard}
-                  columns={columns}
-                  client={client}
-                  onMoved={afterMove}
-                  onArchived={onArchived}
-                  onDeleted={onDeleted}
-                  onTakingOff={setTakingOff}
-                  onFailed={setActionFailure}
-                />
-              </span>
-            )}
-          </div>
-          <h2
-            id={titleId}
-            data-slot="card-title"
-            className={
-              head.hidden
-                ? "min-w-0 flex-1 truncate text-sm font-medium text-foreground"
-                : isBoardCard(card)
-                  ? "text-lg font-medium break-words text-foreground"
-                  : "text-base font-medium text-foreground"
-            }
-          >
-            {title}
-          </h2>
-          {/* Open, in the header's top corner beside Back; folded, at the
-              end of its one line. */}
-          <FoldToggle
+          {/* The header's fold bar (DL-564): open, its top row; folded, its
+              one line. The whole of it folds the header; Back and the card's
+              actions on it keep their own presses. */}
+          <FoldBar
             folded={head.hidden}
             onToggle={head.hidden ? head.show : head.hide}
             what="header"
             foldsTo="top"
-            data-testid="kanban-card-head-toggle"
-            data-card-head-toggle=""
-            className={head.hidden ? "shrink-0" : "absolute top-2 right-2"}
-          />
+            pressTestId="kanban-card-head-toggle"
+            data-card-head-bar=""
+            // Back and the actions wrap inside their own row, beside the
+            // arrow. Where the card is too narrow for even Back and the arrow
+            // side by side, the arrow takes the line under them, clear of
+            // both, rather than be drawn over Back.
+            className="gap-x-2"
+          >
+            {/* Back, and on a board card the one control that changes its
+                state (DL-434 item 2), share the top row: the header is no
+                taller for it. */}
+            <div
+              data-card-head-top=""
+              className={
+                head.hidden
+                  ? undefined
+                  : "flex min-w-min grow basis-0 flex-wrap items-center gap-2"
+              }
+              // Inline, so no stylesheet outranks it.
+              style={head.hidden ? HEADER_AWAY : undefined}
+            >
+              <Button
+                variant="outline"
+                size={isPhoneBuild() ? "touch" : "default"}
+                onClick={onClose}
+                data-testid="kanban-card-back"
+              >
+                <HugeiconsIcon icon={ArrowLeft01Icon} aria-hidden="true" />
+                {BACK_TO_BOARD}
+              </Button>
+              {/* Only a board card changes state here; a run's card is its
+                  run's projection. It stays while an answer is typed: with
+                  the keyboard leaving little room it keeps Back's row by
+                  showing its mark alone (`phoneInputs.css`). */}
+              {shownCard !== null && isBoardCard(shownCard) && (
+                <span data-card-actions="" className="contents">
+                  <CardActions
+                    key={shownCard.id}
+                    card={shownCard}
+                    columns={columns}
+                    client={client}
+                    onMoved={afterMove}
+                    onArchived={onArchived}
+                    onDeleted={onDeleted}
+                    onTakingOff={setTakingOff}
+                    onFailed={setActionFailure}
+                  />
+                </span>
+              )}
+            </div>
+            {head.hidden && cardTitle}
+          </FoldBar>
+          {!head.hidden && cardTitle}
           {shownCard !== null && isBoardCard(shownCard) ? (
             <div
               data-card-head-extra=""
@@ -2973,13 +2998,19 @@ export function KanbanCardDetail({
             empty={board ? null : "No outcome yet."}
           />
           {arriving.waiting !== null && (
-            // Held at the bottom of what shows while the reader is higher
-            // up, so the comment below is one press away.
-            <div className="pointer-events-none sticky bottom-2 z-10 flex shrink-0 justify-center">
+            // Held at the foot of what shows while the reader is higher up,
+            // so the comment below is one press away. A band the thread's
+            // full width, ruled off above, that the thread scrolls under as
+            // under the card's edge: a button floating on its own left a
+            // comment's first line showing round it, cut through. Inside the
+            // thread, so it never takes room a short card does not have.
+            <div
+              data-new-comment-band=""
+              className="sticky bottom-0 z-10 -mx-4 flex shrink-0 justify-center border-t bg-card px-4 py-1"
+            >
               <Button
                 variant="default"
                 size={isPhoneBuild() ? "touch" : "sm"}
-                className="pointer-events-auto shadow-md"
                 onClick={arriving.goToWaiting}
               >
                 New comment

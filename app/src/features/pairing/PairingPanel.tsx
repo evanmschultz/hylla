@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button";
+import { Fold } from "@/components/ui/fold-bar";
 import { LinkDot } from "@/lib/remote/LinkDot";
 import { PhoneLinkDot } from "@/lib/remote/PhoneLinkDot";
 import { REMOTE_FAULT_EVENT } from "@/lib/remote/PhoneLinkFault";
@@ -10,6 +11,9 @@ import {
   usePhoneLink,
 } from "@/lib/remote/phoneLink";
 import { SectionHeader } from "@/settings/components/SectionHeader";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { type JSX, useEffect, useRef, useState } from "react";
 import {
   type PhoneLinkSettingsClient,
   PhoneLinkSettingsForm,
@@ -18,9 +22,6 @@ import {
   tauriPhoneLinkSettingsClient,
 } from "./PhoneLinkSettings";
 import { PhoneScopeAsk, startsNothing } from "./PhoneScope";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-import { type JSX, useEffect, useRef, useState } from "react";
 
 /** `FaultKind::name` in `src-tauri/src/modules/remote/pairing.rs`. */
 export type FaultKind = "wrongKey" | "desktopPaused";
@@ -313,15 +314,17 @@ function Ask({
           Deny
         </Button>
       </div>
-      <details className="text-[0.6875rem] text-muted-foreground">
-        <summary className="cursor-pointer">Device fingerprint</summary>
+      <Fold
+        title="Device fingerprint"
+        className="text-[0.6875rem] text-muted-foreground"
+      >
         <code
           data-testid="pairing-request-fingerprint"
           className="select-text break-all font-mono"
         >
           {request.fingerprint}
         </code>
-      </details>
+      </Fold>
     </div>
   );
 }
@@ -616,15 +619,17 @@ export function PairingPanel({
               device.
             </span>
             <span>Scan the code again to pair it.</span>
-            <details className="text-[0.6875rem] text-muted-foreground">
-              <summary className="cursor-pointer">Details</summary>
+            <Fold
+              title="Details"
+              className="text-[0.6875rem] text-muted-foreground"
+            >
               <code
                 data-testid="pairing-auto-revoked-fingerprint"
                 className="select-text break-all font-mono"
               >
                 {gone.fingerprint}
               </code>
-            </details>
+            </Fold>
           </div>
         ))}
         {on !== null && justPaired !== null && (
@@ -752,8 +757,10 @@ export function PairingPanel({
                     {device.lastFault ? (
                       <DeviceFault fault={device.lastFault} paused={paused} />
                     ) : null}
-                    <details className="text-[0.6875rem] text-muted-foreground">
-                      <summary className="cursor-pointer">Details</summary>
+                    <Fold
+                      title="Details"
+                      className="text-[0.6875rem] text-muted-foreground"
+                    >
                       <code
                         data-testid="pairing-device-fingerprint"
                         className="select-text break-all font-mono"
@@ -764,7 +771,7 @@ export function PairingPanel({
                         Paired {when(device.enrolledAt)}; expires{" "}
                         {when(device.expiresAt)}
                       </span>
-                    </details>
+                    </Fold>
                   </div>
                   <Button
                     variant="outline"

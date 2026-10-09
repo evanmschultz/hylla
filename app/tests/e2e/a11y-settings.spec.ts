@@ -1,5 +1,11 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
-
+import type { PairingView } from "../../src/features/pairing/PairingPanel";
+import type {
+  PhoneLinkSettings,
+  PhoneLinkSettingsView,
+} from "../../src/features/pairing/PhoneLinkSettings";
 import {
   answerAttachmentLimits,
   answerBoardSearchSettings,
@@ -19,6 +25,7 @@ import {
   selectionMark,
   tabStops,
 } from "./a11y-scan";
+import { pressOn } from "./press-on";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 
 /**
@@ -45,42 +52,80 @@ const QR_SVG =
   '<path fill="#000" d="M0 0h7v7H0zM14 0h7v7h-7zM0 14h7v7H0zM9 9h3v3H9zM15 15h2v2h-2z"/>' +
   "</svg>";
 
-const SHIPPED = { enabled: false, listen: null, commands: [], tuning: {} };
+/** What this release ships, read from the files `hylla-settings` compiles in. */
+function seed<T>(name: string): T {
+  return JSON.parse(
+    readFileSync(
+      path.resolve(
+        import.meta.dirname,
+        "../../../crates/hylla-settings/seed",
+        name,
+      ),
+      "utf8",
+    ),
+  ) as T;
+}
 
-const LINK_OFF = {
+const SHIPPED = seed<PhoneLinkSettings>("phone_link.json");
+
+/** `VIEW_AND_TYPE` in `src-tauri/src/phone_link.rs`, a constant no file holds. */
+const VIEW_AND_TYPE = [
+  "remote_sessions",
+  "theme_authority_snapshot",
+  "remote_pty_attach",
+  "remote_pty_reattach",
+  "terminal_owner",
+  "terminal_take",
+  "pty_write",
+  "pty_resize",
+  "plugin:event|listen",
+  "plugin:event|unlisten",
+];
+
+const LISTEN = "100.101.102.103:47823";
+
+type PhoneLinkView = PhoneLinkSettingsView;
+
+/** `PhoneLinkSettingsView` with no row saved: the link is off. */
+const LINK_OFF: PhoneLinkView = {
   settings: null,
   unreadable: null,
   listening: false,
   stopped: false,
   problem: null,
   shipped: SHIPPED,
-  fullAppCommands: ["pty_spawn", "pty_write", "pty_resize"],
+  fullAppCommands: seed<string[]>("phone_link_full_app.json"),
+  // Empty while the row lets a phone start nothing, as here.
   missingShipped: [],
-  suggestedPort: 47823,
-  alwaysAllowed: [],
+  suggestedPort: seed<number>("phone_link_suggested_port.json"),
+  alwaysAllowed: VIEW_AND_TYPE,
 };
 
-const LINK_ON = {
+/** The shipped row turned on at one address, and listening there. */
+const LINK_ON: PhoneLinkView = {
   ...LINK_OFF,
-  settings: {
-    enabled: true,
-    listen: "100.101.102.103:47823",
-    commands: [],
-    tuning: {},
-  },
+  settings: { ...SHIPPED, enabled: true, listen: LISTEN },
   listening: true,
 };
 
-const LINK_FAILED = {
+/** The listener's own refusal, as `server.rs` words it. */
+const LISTEN_FAULT = `Can't listen on ${LISTEN}. This computer doesn't have that address. Choose Change address.`;
+
+/** On, but nothing listens: the fault is the line under the switch. */
+const LINK_FAILED: PhoneLinkView = {
   ...LINK_ON,
   listening: false,
-  problem:
-    "Couldn't listen on 100.101.102.103:47823. Pick another address.\nos error 49: can't assign requested address",
+  problem: LISTEN_FAULT,
 };
 
 const FINGERPRINT = "SHA256:q8V0cM1n4sZr6xYw2kLp9TtUe3HfGjB7aD5oRiNm0Qs";
 
-const PAIRING_ON = {
+type PairingOn = Extract<PairingView, { state: "on" }>;
+
+/** `null`: the link is on but not listening, so the view refuses. */
+type Pairing = PairingView | null;
+
+const PAIRING_ON: PairingOn = {
   state: "on",
   link: "http://100.101.102.103:47823/pair#v=2&o=offer",
   qrSvg: QR_SVG,
@@ -92,7 +137,7 @@ const PAIRING_ON = {
 };
 
 /** Every row the pairing panel can draw at once. */
-const PAIRING_BUSY = {
+const PAIRING_BUSY: PairingOn = {
   ...PAIRING_ON,
   devices: [
     {
@@ -110,8 +155,17 @@ const PAIRING_BUSY = {
   ],
 };
 
-/** Native answers every settings tab may ask for on mount. */
-function nativeAnswers(link: object, pairing: object): Record<string, unknown> {
+/**
+ * Native answers every settings tab may ask for on mount, each as its command
+ * in `src-tauri/src/lib.rs` would give it for the same desktop: the waiting
+ * phones are the ones the pairing view lists, the fault is the one the link
+ * view reports, and a link that is on but not listening shows no code at all
+ * — `remote_pairing_show` refuses with the fault instead.
+ */
+function nativeAnswers(
+  link: PhoneLinkView,
+  pairing: Pairing,
+): Record<string, unknown> {
   return {
     pty_list_shells: [],
     wsl_list_distros: [],
@@ -120,12 +174,13 @@ function nativeAnswers(link: object, pairing: object): Record<string, unknown> {
       { kind: "tailscale", ip: "100.101.102.103", take: true },
       { kind: "lan", ip: "192.168.1.20", take: true },
     ],
-    remote_pairing_show: pairing,
+    remote_pairing_show: pairing ?? { __reject: link.problem },
     remote_pairing_panel: null,
     remote_connections: [],
     remote_paused: false,
-    remote_link_fault: null,
-    remote_pair_requests: [],
+    remote_link_fault: link.listening ? null : link.problem,
+    remote_pair_requests:
+      pairing !== null && pairing.state === "on" ? pairing.requests : [],
   };
 }
 
@@ -151,8 +206,8 @@ async function openSettings(
   page: Page,
   tab: string,
   label: string,
-  link: object = LINK_ON,
-  pairing: object = PAIRING_ON,
+  link: PhoneLinkView = LINK_ON,
+  pairing: Pairing = PAIRING_ON,
 ): Promise<void> {
   await installTauriShellBridge(page, BACKEND, SETTINGS_ROUTES);
   await answerCommands(page, {
@@ -281,10 +336,15 @@ test.describe("settings and pairing accessibility floor", () => {
         {
           name: "failed",
           link: LINK_FAILED,
-          pairing: { state: "off" },
+          pairing: null,
           hasError: true,
         },
-      ] as const) {
+      ] satisfies {
+        name: string;
+        link: PhoneLinkView;
+        pairing: Pairing;
+        hasError: boolean;
+      }[]) {
         test(`pairing ${state.name}: zero WCAG A/AA and target-size violations`, async ({
           page,
         }, testInfo) => {
@@ -296,8 +356,10 @@ test.describe("settings and pairing accessibility floor", () => {
             state.pairing,
           );
           const more = page.getByTestId("pairing-more");
-          await more.getByText("More settings", { exact: true }).click();
-          await expect(more).toHaveAttribute("open", "");
+          await pressOn(page, more.getByText("More settings", { exact: true }));
+          await expect(
+            more.locator("[data-fold-press]").first(),
+          ).toHaveAttribute("aria-expanded", "true");
           if (state.name === "asking") {
             await expect(page.getByTestId("pairing-request")).toBeVisible();
             await expect(page.getByTestId("pairing-device")).toBeVisible();
@@ -320,10 +382,18 @@ test.describe("settings and pairing accessibility floor", () => {
     page,
   }, testInfo) => {
     await openSettings(page, "pairing", "Pairing", LINK_ON, PAIRING_BUSY);
-    await page
-      .getByTestId("pairing-more")
-      .getByText("More settings", { exact: true })
-      .click();
+    await pressOn(
+      page,
+      page
+        .getByTestId("pairing-more")
+        .getByText("More settings", { exact: true }),
+    );
+    // The phone's request takes focus to its Deny as it arrives. A press on
+    // a fold bar takes no focus, so nothing else has moved it: the walk waits
+    // for it, or its rest would be read with Deny's ring on.
+    await expect(
+      page.getByTestId("pairing-request").getByRole("button", { name: "Deny" }),
+    ).toBeFocused();
     const stops = await tabStops(page);
     await testInfo.attach("pairing-tab-stops.json", {
       body: JSON.stringify(stops, null, 2),
@@ -350,7 +420,6 @@ test.describe("settings and pairing accessibility floor", () => {
     await installTauriShellBridge(page, BACKEND, {});
     await answerCommands(page, {
       ...nativeAnswers(LINK_ON, PAIRING_BUSY),
-      remote_pair_requests: PAIRING_BUSY.requests,
       remote_pair_answered_in: { panel: false, focused: true },
     });
     await page.goto("/", { waitUntil: "load" });
@@ -459,7 +528,12 @@ test.describe("settings and pairing accessibility floor", () => {
    * buttons, walked by Tab like any other stop: one whose focus draws
    * Tailwind's `ring-0` stack (zero shadows, the false green this check once
    * gave), one that wears the same ring at rest and at focus, and one with a
-   * real 3px ring. Only the last may pass. DOM-only, in the page.
+   * real 3px ring. Only the last may pass.
+   *
+   * A fourth holds focus as the walk starts and fades its real ring out over
+   * two seconds, holding the full ring until the end: its rest must be read
+   * once the fade is over, or the ring still fading is taken for its rest and
+   * a working indicator reads as absent. DOM-only, in the page.
    */
   test("the focus check fires — a ring-0 or unchanged ring is red, a real ring is green", async ({
     page,
@@ -476,20 +550,46 @@ test.describe("settings and pairing accessibility floor", () => {
         "#a11y-ring-same,#a11y-ring-same:focus-visible{outline:none;box-shadow:0 0 0 3px rgb(0 0 0/.5)}",
         "#a11y-ring-real{outline:none}",
         "#a11y-ring-real:focus-visible{box-shadow:0 0 0 3px rgb(0 0 0/.5)}",
+        "#a11y-ring-faded{outline:none;transition:box-shadow 2s steps(1,end)}",
+        "#a11y-ring-faded:focus{box-shadow:0 0 0 3px rgb(0 0 0/.5)}",
       ].join("\n");
       document.head.append(style);
       const panel = document.querySelector('[role="tabpanel"]');
-      for (const id of ["a11y-ring-zero", "a11y-ring-same", "a11y-ring-real"]) {
+      for (const id of [
+        "a11y-ring-zero",
+        "a11y-ring-same",
+        "a11y-ring-real",
+        "a11y-ring-faded",
+      ]) {
         const b = document.createElement("button");
         b.id = id;
         b.type = "button";
         b.textContent = id;
         panel?.prepend(b);
       }
+      document.getElementById("a11y-ring-faded")?.focus();
     });
+    // Its ring is fully drawn before the walk, so the walk starts from it.
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            () =>
+              getComputedStyle(
+                document.getElementById("a11y-ring-faded") as HTMLElement,
+              ).boxShadow,
+          ),
+        { timeout: 10_000 },
+      )
+      .toBe("rgba(0, 0, 0, 0.5) 0px 0px 0px 3px");
     const stops = await tabStops(page);
     const verdict = Object.fromEntries(
-      ["a11y-ring-zero", "a11y-ring-same", "a11y-ring-real"].map((id) => {
+      [
+        "a11y-ring-zero",
+        "a11y-ring-same",
+        "a11y-ring-real",
+        "a11y-ring-faded",
+      ].map((id) => {
         const stop = stops.find((s) => s.name === id);
         return [
           id,
@@ -501,6 +601,7 @@ test.describe("settings and pairing accessibility floor", () => {
       "a11y-ring-zero": false,
       "a11y-ring-same": false,
       "a11y-ring-real": true,
+      "a11y-ring-faded": true,
     });
   });
 });

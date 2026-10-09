@@ -4,6 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { BACKEND_ADDR, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
+import { pressOn } from "./press-on";
 import { makeStandaloneRepo } from "./standalone-repo";
 
 /**
@@ -60,7 +61,7 @@ test.describe("ingest needs no trust (live devserver)", () => {
 
     const warning = page.getByTestId("ingest-untrusted-warning");
     await expect(warning).toBeVisible({ timeout: 30_000 });
-    await expect(warning.locator("summary")).toHaveText(
+    await expect(warning.locator("[data-fold-bar]")).toHaveText(
       "Do not ingest untrusted code.",
     );
     const reason = warning.getByText(
@@ -70,7 +71,8 @@ test.describe("ingest needs no trust (live devserver)", () => {
     await page.screenshot({
       path: `.playwright-mcp/ingest-warning-${testInfo.project.name}.png`,
     });
-    await warning.locator("summary").click();
+    // Its words open it, not only its arrow (DL-564).
+    await pressOn(page, warning.getByText("Do not ingest untrusted code."));
     await expect(reason).toBeVisible();
     await page.screenshot({
       path: `.playwright-mcp/ingest-warning-open-${testInfo.project.name}.png`,

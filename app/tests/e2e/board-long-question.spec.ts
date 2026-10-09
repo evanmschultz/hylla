@@ -201,7 +201,11 @@ test.describe("long board question (live devserver)", () => {
       Math.abs(after - before),
       `the last line moved from y ${before} to ${after} with the header ${await detail.getAttribute("data-card-head")}`,
     ).toBeLessThanOrEqual(1);
-    await expect(question.getByText(LAST_LINE, { exact: false })).toBeVisible();
+    // In view as the thread clips it, not merely laid out.
+    await expect(
+      question.getByText(LAST_LINE, { exact: false }),
+    ).toBeInViewport({ ratio: 1 });
+    await expect(box).toBeInViewport({ ratio: 1 });
     await shot("long-question-typing");
 
     // Untouched, the box is one line and grows with its text, measured from

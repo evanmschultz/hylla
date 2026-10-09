@@ -250,10 +250,15 @@ test.describe("who the person's writes go to (live devserver)", () => {
     await page.keyboard.press("Escape");
     await expect(menu).toBeHidden();
 
-    // Keyboard only: Tab from the builder's comment reaches its Respond, and
-    // Enter puts focus in the box, addressed to the builder alone.
+    // Keyboard only: Tab from the builder's comment reaches its line's fold
+    // button, the line itself, then its Respond; Enter puts focus in the box,
+    // addressed to the builder alone.
     const built = entry(detail, "Built it.");
     await built.focus();
+    await page.keyboard.press("Tab");
+    await expect(
+      built.getByRole("button", { name: `Hide comment by ${builder}` }),
+    ).toBeFocused();
     await page.keyboard.press("Tab");
     const respond = built.getByRole("button", {
       name: `Respond to ${builder}`,

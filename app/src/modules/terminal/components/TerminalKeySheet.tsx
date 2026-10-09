@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button";
+import { FoldBar } from "@/components/ui/fold-bar";
 import { FoldToggle } from "@/components/ui/fold-toggle";
 import {
   Sheet,
@@ -521,11 +522,25 @@ export function TerminalKeySheet({
           data-keys-body
           className="flex min-h-0 flex-col gap-2 pt-2 pr-(--sheet-pad-right) pb-(--sheet-pad-bottom) pl-(--sheet-pad-left)"
         >
-          {/* One line: what is held, and the fold and Close at its end. The
-            title shows only folded, where it is all the line says. */}
-          <div
-            data-keys-head
-            className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2"
+          {/* One line: what is held, and Close and the fold's arrow at its
+            end. The whole line folds the keys (DL-564); the held keys and
+            Close on it keep their own presses. The title shows only folded,
+            where it is all the line says. */}
+          <FoldBar
+            data-keys-head=""
+            folded={folded}
+            onToggle={() => setFolded((now) => !now)}
+            what="keys"
+            foldsTo="bottom"
+            pressTestId="terminal-keys-fold"
+            controls={
+              <SheetClose asChild>
+                <Button data-keys-close variant="outline" size="touch">
+                  Close
+                </Button>
+              </SheetClose>
+            }
+            className="shrink-0 gap-y-2"
           >
             <SheetTitle className={folded ? undefined : "sr-only"}>
               Keys
@@ -562,21 +577,7 @@ export function TerminalKeySheet({
                 </Group>
               </div>
             )}
-            <div className="ml-auto flex shrink-0 items-center gap-1">
-              <FoldToggle
-                folded={folded}
-                onToggle={() => setFolded((now) => !now)}
-                what="keys"
-                foldsTo="bottom"
-                data-testid="terminal-keys-fold"
-              />
-              <SheetClose asChild>
-                <Button data-keys-close variant="outline" size="touch">
-                  Close
-                </Button>
-              </SheetClose>
-            </div>
-          </div>
+          </FoldBar>
           <SheetDescription className="sr-only">
             Send a key or a key combination to the terminal.
           </SheetDescription>

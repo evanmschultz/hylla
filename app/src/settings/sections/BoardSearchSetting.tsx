@@ -6,6 +6,7 @@
  * nothing is saved.
  */
 
+import { More } from "@/components/ui/fold-more";
 import {
   Select,
   SelectContent,
@@ -260,12 +261,7 @@ export function BoardSearchSetting({ client: injected }: Props = {}) {
         >
           <p id={problemId}>{problem.said}</p>
           {problem.detail !== null && (
-            <details>
-              <summary className="cursor-pointer py-1 focus-visible:outline-2 focus-visible:outline-ring">
-                What Hylla said
-              </summary>
-              <p>{problem.detail}</p>
-            </details>
+            <More title="What Hylla said">{problem.detail}</More>
           )}
         </div>
       )}

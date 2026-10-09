@@ -304,10 +304,14 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
       // the top of the page, so in a short viewport its foot cannot be
       // scrolled to and clicked; what is measured is its layout.
       if (state.error?.detail) {
-        await panel.locator("details").evaluate((d) => {
-          (d as HTMLDetailsElement).open = true;
+        const more = panel.getByRole("button", {
+          name: "Show what Hylla said",
         });
-        await expect(panel.getByText(state.error.detail)).toBeAttached();
+        await more.evaluate((b) => (b as HTMLButtonElement).click());
+        await expect(
+          panel.getByRole("button", { name: "Hide what Hylla said" }),
+        ).toHaveAttribute("aria-expanded", "true");
+        await expect(panel.getByText(state.error.detail)).toBeVisible();
       }
       for (const { width, look } of looks()) {
         await setLook(page, look);

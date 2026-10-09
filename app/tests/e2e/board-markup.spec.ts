@@ -11,6 +11,7 @@ import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
+import { pressOn } from "./press-on";
 import { workWrite } from "./work-writes";
 
 /**
@@ -151,7 +152,9 @@ test.describe("marking up a card's file (live devserver)", () => {
     expect(readFileSync(copy).equals(PNG)).toBe(true);
     // A page cannot open Preview: it says so, and where the copy is on asking.
     await expect(sheet).toContainText("Preview did not open.");
-    await sheet.getByText("Where the copy is").click();
+    // Pressed where a person's finger lands, so the sheet must have stopped moving.
+    await transitionsDone(page);
+    await pressOn(page, sheet.getByText("Where the copy is"));
     await expect(sheet).toContainText(copy);
 
     const box = sheet.getByRole("textbox", { name: "Comment" });

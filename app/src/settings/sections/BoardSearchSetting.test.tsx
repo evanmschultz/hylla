@@ -229,12 +229,16 @@ describe("search by meaning, in Settings", () => {
       "Not saved. That meaning model can't be used. Check it under Settings › Models.",
     );
     // The desktop's own words stay one step away, for whoever needs them.
-    const more = within(alert).getByText("What Hylla said");
-    expect(more.tagName).toBe("SUMMARY");
-    expect(alert.querySelector("details")?.textContent).toContain(
-      "OPENROUTER_API_KEY",
-    );
-    expect(alert.querySelector("details")?.hasAttribute("open")).toBe(false);
+    const more = within(alert).getByRole("button", {
+      name: "Show what Hylla said",
+    });
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      alert.querySelector("[data-fold-body]")?.textContent ?? "",
+    ).toContain("OPENROUTER_API_KEY");
+    // The whole bar opens it, its words included.
+    fireEvent.click(within(alert).getByText("What Hylla said"));
+    expect(more.getAttribute("aria-expanded")).toBe("true");
   });
 
   it("refuses words that are not a number before asking the desktop", async () => {

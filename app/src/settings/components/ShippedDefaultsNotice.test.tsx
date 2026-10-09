@@ -85,21 +85,30 @@ describe("ShippedDefaultsNotice", () => {
     const { client, resets } = fake([RUST]);
     render(<ShippedDefaultsNotice client={client} />);
 
-    await screen.findByText("1 setting differs from the new defaults");
-    expect(screen.queryByText("Your edit")).toBeNull();
+    const line = await screen.findByText(
+      "1 setting differs from the new defaults",
+    );
+    const shown = () =>
+      screen
+        .queryAllByText("Your edit")
+        .filter((el) => el.closest("[hidden]") === null);
+    expect(shown()).toHaveLength(0);
 
-    const review = screen.getByRole("button", { name: "Review" });
+    const review = screen.getByRole("button", {
+      name: "Show 1 setting differs from the new defaults",
+    });
     expect(review.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(review);
+    // The line's own words open it, not only its arrow (DL-564).
+    fireEvent.click(line);
     expect(review.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getAllByText("Your edit")).toHaveLength(2);
+    expect(shown()).toHaveLength(2);
     expect(screen.getByText("root_markers")).toBeTruthy();
     expect(screen.getByText("Language server", { exact: false })).toBeTruthy();
-    // A disclosure keeps its name; the state is aria-expanded, so a second press closes it.
-    fireEvent.click(screen.getByRole("button", { name: "Review" }));
-    expect(review.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByText("Your edit")).toBeNull();
+    // The state is aria-expanded, so a second press closes it.
     fireEvent.click(review);
+    expect(review.getAttribute("aria-expanded")).toBe("false");
+    expect(shown()).toHaveLength(0);
+    fireEvent.click(line);
 
     fireEvent.click(screen.getByRole("button", { name: "Use new default" }));
     expect(resets()).toEqual([]);
@@ -115,7 +124,9 @@ describe("ShippedDefaultsNotice", () => {
   it("keeps the edit when the user backs out", async () => {
     const { client, resets } = fake([RUST]);
     render(<ShippedDefaultsNotice client={client} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^Show 1 setting differs/ }),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Use new default" }));
     // The pressed button is gone; focus lands on the safe answer, not the page.
     const keep = screen.getByRole("button", { name: "Keep mine" });
@@ -145,7 +156,9 @@ describe("ShippedDefaultsNotice", () => {
       },
     });
     render(<ShippedDefaultsNotice client={refusing.client} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^Show 1 setting differs/ }),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Use new default" }));
     fireEvent.click(screen.getByRole("button", { name: "Replace" }));
     const failed = await screen.findByRole("alert");
