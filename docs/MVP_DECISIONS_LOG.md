@@ -18775,3 +18775,17 @@ Hylla.
 Broken if: a versioned row cannot be dated; two databases store times in different formats; no
 backup of work.db exists after a scheduled run; a card's Info fold lacks a listed item; a corpus or
 work row has no uuid.
+
+## DL-596 · TERMINAL NAME LIMIT; MCP COLUMN CHANGES NEED THE DEVELOPER'S ANSWER; THE BOARD MCP NEVER WRITES AS HIM (orchestrator-ruled 2026-10-09 under DL-337 item 10; implements DL-462 and DL-574 item 6)
+
+1. **A terminal name has a declared maximum**, in the `terminal_sessions` bounds row of settings.db
+   (default 120 characters). A longer name is refused on every path, naming the limit; display
+   truncates visually only, and the full name stays in the accessible name.
+2. **An MCP column change** (add, rename, reorder, hide/show, colour, remove) **carries `approved_by`**:
+   the id of an answer the developer wrote to a question naming that exact change. One answer
+   approves one change; a missing, foreign, mismatched or reused answer is refused, saying which.
+3. **The board MCP refuses author `developer` on every write**; the person writes through the app,
+   the phone or the CLI.
+
+Broken if: a terminal name over the declared limit is stored; an MCP column change lands without a
+matching, unused developer answer; an MCP write is credited to the developer.
