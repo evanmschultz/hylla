@@ -17,6 +17,8 @@ import { detectMonoFontFamily, resolveFontFamily } from "@/lib/fonts";
 import { cn } from "@/lib/utils";
 import { UnlockWithSetting } from "@/mobile/UnlockWithSetting";
 import {
+  BOLD_WEIGHT_AUTO,
+  boldWeight,
   FONT_SIZES,
   type TerminalFontField,
   terminalFontField,
@@ -25,10 +27,12 @@ import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import type { ThemePref } from "@/modules/settings/store";
 import {
+  BOLD_WEIGHTS,
   clearTerminalFontNotice,
   FONT_WEIGHTS,
   setAgentNotifications,
   setAutostart,
+  setCodeFontBoldWeight,
   setCodeFontFamily,
   setCodeFontWeight,
   setDefaultWorkspaceEnv,
@@ -41,6 +45,7 @@ import {
   setTerminalCursorBlink,
   setTerminalFontFamily,
   setTerminalFontOverride,
+  setTerminalFontBoldWeight,
   setTerminalFontSize,
   setTerminalFontWeight,
   setTerminalLetterSpacing,
@@ -51,6 +56,7 @@ import {
   TERMINAL_FONT_SIZES,
   TERMINAL_SCROLLBACK_PRESETS,
   terminalOwnFontSize,
+  weightLabel,
 } from "@/modules/settings/store";
 import { terminalFontProblem } from "@/modules/terminal/lib/terminalFace";
 import { useTheme } from "@/modules/theme";
@@ -106,6 +112,9 @@ export function GeneralSection() {
   const terminalCursorBlink = usePreferencesStore((s) => s.terminalCursorBlink);
   const terminalFontFamily = usePreferencesStore((s) => s.terminalFontFamily);
   const terminalFontWeight = usePreferencesStore((s) => s.terminalFontWeight);
+  const terminalFontBoldWeight = usePreferencesStore(
+    (s) => s.terminalFontBoldWeight,
+  );
   const terminalShell = usePreferencesStore((s) => s.terminalShell);
   const [shells, setShells] = useState<ShellInfo[]>([]);
   const [wslDistros, setWslDistros] = useState<{ name: string }[]>([]);
@@ -368,8 +377,8 @@ export function GeneralSection() {
           title="Own font for the terminal"
           description={
             terminalFontOverride
-              ? "On: the terminal uses the four settings below."
-              : "Off: the terminal uses Font size, Code font and Code font weight from Fonts above."
+              ? "On: the terminal uses the settings below."
+              : "Off: the terminal uses Font size, Code font and the code weights from Fonts above."
           }
         >
           <Switch
@@ -420,6 +429,17 @@ export function GeneralSection() {
                 label="Terminal font weight"
                 value={terminalFontWeight}
                 onChange={(v) => void setTerminalFontWeight(v)}
+              />
+            </SettingRow>
+            <SettingRow
+              title="Terminal bold weight"
+              description="How thick bold terminal text is, like a prompt's bold parts. Auto is the weight above, plus 300."
+            >
+              <BoldWeightSelect
+                label="Terminal bold weight"
+                weight={terminalFontWeight}
+                value={terminalFontBoldWeight}
+                onChange={(v) => void setTerminalFontBoldWeight(v)}
               />
             </SettingRow>
             <SettingRow
@@ -581,12 +601,13 @@ function FontSettings({ codeProblem }: { codeProblem: string | null }) {
   const uiFontFamily = usePreferencesStore((s) => s.uiFontFamily);
   const codeFontFamily = usePreferencesStore((s) => s.codeFontFamily);
   const codeFontWeight = usePreferencesStore((s) => s.codeFontWeight);
+  const codeFontBoldWeight = usePreferencesStore((s) => s.codeFontBoldWeight);
   return (
     <div className="flex flex-col gap-2">
       <Label>Fonts</Label>
       <SettingRow
         title="Font size"
-        description="Text in the whole app: terminal, editor, board, graph, settings. The terminal uses this exact size; other text keeps its proportion."
+        description="Text in the whole app. The terminal, the editor and the app's main text all draw at exactly this size; headings and small labels keep their proportion."
       >
         <SizeSelect
           label="Font size"
@@ -623,6 +644,17 @@ function FontSettings({ codeProblem }: { codeProblem: string | null }) {
           label="Code font weight"
           value={codeFontWeight}
           onChange={(v) => void setCodeFontWeight(v)}
+        />
+      </SettingRow>
+      <SettingRow
+        title="Code bold weight"
+        description="How thick bold code is, in the editor and the terminal. Auto is the weight above, plus 300."
+      >
+        <BoldWeightSelect
+          label="Code bold weight"
+          weight={codeFontWeight}
+          value={codeFontBoldWeight}
+          onChange={(v) => void setCodeFontBoldWeight(v)}
         />
       </SettingRow>
       <p className="text-[0.6875rem] text-muted-foreground">
@@ -681,6 +713,43 @@ function WeightSelect({
       </SelectTrigger>
       <SelectContent>
         {FONT_WEIGHTS.map((w) => (
+          <SelectItem key={w.value} value={w.value} className="text-[0.75rem]">
+            {w.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+/** Auto names the weight it resolves to, so the reader sees what bold draws at. */
+function BoldWeightSelect({
+  label,
+  weight,
+  value,
+  onChange,
+}: {
+  label: string;
+  /** The text weight beside it, which Auto follows. */
+  weight: string;
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  const auto = `Auto: ${weightLabel(boldWeight(weight, BOLD_WEIGHT_AUTO))}`;
+  return (
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger
+        aria-label={label}
+        value={value}
+        className="h-8 w-36 text-[0.75rem]"
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={BOLD_WEIGHT_AUTO} className="text-[0.75rem]">
+          {auto}
+        </SelectItem>
+        {BOLD_WEIGHTS.map((w) => (
           <SelectItem key={w.value} value={w.value} className="text-[0.75rem]">
             {w.label}
           </SelectItem>

@@ -2,7 +2,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
-  EDITOR_DESIGN_SIZE,
+  APP_TEXT_DESIGN_PX,
+  BOLD_WEIGHT_AUTO,
+  boldWeight,
   editorFontSize,
   editorFontSizeCss,
   FONT_SIZE_DEFAULT,
@@ -20,37 +22,120 @@ const BASE: FontPrefs = {
   uiFontFamily: "",
   codeFontFamily: "",
   codeFontWeight: "normal",
+  codeFontBoldWeight: BOLD_WEIGHT_AUTO,
   terminalFontOverride: false,
   terminalFontSize: 14,
   phoneTerminalFontSize: 14,
   terminalFontFamily: "",
   terminalFontWeight: "normal",
+  terminalFontBoldWeight: BOLD_WEIGHT_AUTO,
   terminalLetterSpacing: 0,
   editorFontOverride: false,
   editorFontSize: 13,
 };
 
-describe("the General size decides every area while no override is on", () => {
-  it("at the design size, every area draws as it always has", () => {
-    expect(fontScale(BASE)).toBe(1);
-    // The browser's own root size: every rem draws at its design px.
-    expect(rootFontSize(BASE)).toBe("100%");
-    expect(editorFontSizeCss(BASE)).toBe("0.8125rem");
-    expect(terminalFont(BASE, false).size).toBe(14);
-    expect(editorFontSize(BASE)).toBe(EDITOR_DESIGN_SIZE);
+/** The root's px on a desktop window, from the percentage the app writes. */
+const rootPx = (p: Pick<FontPrefs, "fontSize">) =>
+  (Number.parseFloat(rootFontSize(p)) / 100) * 16;
+/** A rem length drawn against that root, in px. */
+const remPx = (css: string, p: Pick<FontPrefs, "fontSize">) => {
+  expect(css).toMatch(/^[0-9.]+rem$/);
+  return Number.parseFloat(css) * rootPx(p);
+};
+/** The app's main text: `text-xs` / `0.75rem`, its most-used size. */
+const APP_TEXT = `${APP_TEXT_DESIGN_PX / 16}rem`;
+
+describe("one General size, and every area following it draws at exactly that size", () => {
+  it.each(
+    FONT_SIZES.map((s) => [s]),
+  )("at %i px, the terminal, the editor and the app's text all draw that size", (s) => {
+    const p = { ...BASE, fontSize: s };
+    expect(terminalFont(p, false).size).toBe(s);
+    expect(editorFontSize(p)).toBe(s);
+    expect(remPx(editorFontSizeCss(p), p)).toBeCloseTo(s, 6);
+    expect(remPx(APP_TEXT, p)).toBeCloseTo(s, 6);
+  });
+
+  it("12 means 12 px: the app's text is scaled to the terminal, not the other way round", () => {
+    const p = { ...BASE, fontSize: 12 };
+    expect(terminalFont(p, false).size).toBe(12);
+    expect(remPx(APP_TEXT, p)).toBeCloseTo(12, 6);
+    expect(remPx(editorFontSizeCss(p), p)).toBeCloseTo(12, 6);
+  });
+
+  it("the app's text is `text-xs`, the size the interface uses most", () => {
+    expect(APP_TEXT).toBe("0.75rem");
   });
 
   it("a bigger General size grows the interface, the terminal and the editor together", () => {
     const p = { ...BASE, fontSize: 18 };
-    expect(fontScale(p)).toBeCloseTo(18 / 14);
-    expect(Number.parseFloat(rootFontSize(p))).toBeCloseTo((18 / 14) * 100);
+    expect(fontScale(p)).toBeCloseTo(18 / APP_TEXT_DESIGN_PX);
     // Rem, so the root carries it; no second multiplication.
-    expect(editorFontSizeCss(p)).toBe("0.8125rem");
+    expect(editorFontSizeCss(p)).toBe(APP_TEXT);
     expect(terminalFont(p, false).size).toBe(18);
     expect(terminalFont(p, true).size).toBe(18);
-    expect(editorFontSize(p)).toBeCloseTo((13 * 18) / 14);
+    expect(editorFontSize(p)).toBe(18);
+  });
+});
+
+describe("bold has its own weight: the chosen weight + 300 unless set", () => {
+  it.each([
+    ["100", "400"],
+    ["200", "500"],
+    ["300", "600"],
+    ["normal", "700"],
+    ["500", "800"],
+    ["600", "900"],
+    // No CSS weight is heavier than 900: the font's heaviest face draws it.
+    ["bold", "900"],
+  ])("auto bold for %s is %s", (weight, bold) => {
+    expect(boldWeight(weight, BOLD_WEIGHT_AUTO)).toBe(bold);
   });
 
+  it("a chosen bold weight is used as it is, even lighter than the text", () => {
+    expect(boldWeight("300", "300")).toBe("300");
+    expect(boldWeight("normal", "500")).toBe("500");
+    expect(boldWeight("300", "bold")).toBe("700");
+    expect(boldWeight("300", "900")).toBe("900");
+  });
+
+  it("Light with auto bold draws bold Semi-Bold in the terminal, not 700", () => {
+    const p = { ...BASE, codeFontWeight: "300" };
+    expect(terminalFont(p, false)).toMatchObject({
+      weight: "300",
+      boldWeight: "600",
+    });
+  });
+
+  it("the General bold reaches the terminal while it follows General", () => {
+    const p = {
+      ...BASE,
+      codeFontWeight: "300",
+      codeFontBoldWeight: "500",
+      terminalFontBoldWeight: "900",
+    };
+    expect(terminalFont(p, false).boldWeight).toBe("500");
+  });
+
+  it("the terminal's own bold applies only while its switch is on", () => {
+    const p = {
+      ...BASE,
+      terminalFontOverride: true,
+      codeFontBoldWeight: "500",
+      terminalFontWeight: "200",
+      terminalFontBoldWeight: BOLD_WEIGHT_AUTO,
+    };
+    expect(terminalFont(p, false)).toMatchObject({
+      weight: "200",
+      boldWeight: "500",
+    });
+    expect(
+      terminalFont({ ...p, terminalFontBoldWeight: "800" }, false).boldWeight,
+    ).toBe("800");
+  });
+});
+
+describe("the General size decides every area while no override is on", () => {
   it("the area's own values are ignored, however they are set", () => {
     const p: FontPrefs = {
       ...BASE,
@@ -67,9 +152,10 @@ describe("the General size decides every area while no override is on", () => {
       size: 12,
       family: "Fira Code",
       weight: "normal",
+      boldWeight: "700",
       letterSpacing: 0,
     });
-    expect(editorFontSize(p)).toBeCloseTo((13 * 12) / 14);
+    expect(editorFontSize(p)).toBe(12);
   });
 
   it("the terminal draws with the General code weight, not a fixed one", () => {
@@ -84,13 +170,16 @@ describe("the General size decides every area while no override is on", () => {
       size: 16,
       family: "Fira Code",
       weight: "300",
+      boldWeight: "600",
       letterSpacing: 0,
     });
   });
 
   it("a stored General size outside the range is clamped, never trusted", () => {
     expect(terminalFont({ ...BASE, fontSize: 400 }, false).size).toBe(24);
-    expect(fontScale({ fontSize: Number.NaN })).toBe(1);
+    expect(fontScale({ fontSize: Number.NaN })).toBeCloseTo(
+      FONT_SIZE_DEFAULT / APP_TEXT_DESIGN_PX,
+    );
   });
 
   it("every offered size is inside the clamp", () => {
@@ -116,6 +205,7 @@ describe("an override wins only while its switch is on", () => {
       size: 11,
       family: "Hack",
       weight: "300",
+      boldWeight: "600",
       letterSpacing: -1,
     });
     // The phone keeps its own override size.
@@ -134,7 +224,7 @@ describe("an override wins only while its switch is on", () => {
 
   it("the editor's own size applies only when on", () => {
     const p = { ...BASE, fontSize: 20, editorFontSize: 11 };
-    expect(editorFontSize(p)).toBeCloseTo((13 * 20) / 14);
+    expect(editorFontSize(p)).toBe(20);
     expect(editorFontSize({ ...p, editorFontOverride: true })).toBe(11);
     // The user's own px, which the root size must not move.
     expect(editorFontSizeCss({ ...p, editorFontOverride: true })).toBe("11px");
@@ -247,7 +337,7 @@ describe("no surface draws from an area's raw font setting", () => {
   it("every reader goes through the override rule", () => {
     const src = fileURLToPath(new URL("../../", import.meta.url));
     const raw =
-      /\.(terminalFontFamily|terminalFontWeight|terminalLetterSpacing|editorFontSize|phoneTerminalFontSize)\b/;
+      /\.(terminalFontFamily|terminalFontWeight|terminalFontBoldWeight|terminalLetterSpacing|editorFontSize|phoneTerminalFontSize)\b/;
     const offenders: string[] = [];
     const walk = (dir: string): void => {
       for (const e of readdirSync(dir, { withFileTypes: true })) {

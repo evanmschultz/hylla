@@ -29,7 +29,7 @@ describe("the terminal surface", () => {
       />,
     );
     await act(async () => {
-      await loadTerminalFace('"Missing Mono", monospace', "normal");
+      await loadTerminalFace('"Missing Mono", monospace', "normal", "700");
     });
     const alert = within(container as HTMLElement).getByTestId(
       "terminal-font-alert",

@@ -24,7 +24,9 @@ vi.mock("@xterm/addon-webgl", () => import("../terminalBoundary.test-support"));
 /** The one installed family the host knows, by weight; every other is absent. */
 const INSTALLED = "IosevkaTerm Nerd Font Mono";
 const FACE_BYTES: Record<number, ArrayBuffer> = {
+  300: new ArrayBuffer(3),
   400: new ArrayBuffer(4),
+  600: new ArrayBuffer(6),
   700: new ArrayBuffer(8),
 };
 // The desktop host is the boundary: its lookup has its own tests against Core
@@ -126,10 +128,12 @@ const SEEDED = {
   fontSize: 12,
   codeFontFamily: "",
   codeFontWeight: "normal",
+  codeFontBoldWeight: "auto",
   terminalFontOverride: true,
   terminalFontSize: 12,
   terminalFontFamily: "IosevkaTerm Nerd Font Mono",
   terminalFontWeight: "normal",
+  terminalFontBoldWeight: "auto",
   terminalLetterSpacing: 0,
 };
 
@@ -158,6 +162,8 @@ describe("with the terminal switch off, every terminal follows the General font"
         fontSize: 18,
         fontFamily: resolveFontFamily("Hack Nerd Font"),
         fontWeight: "300",
+        // Light's bold is Semi-Bold, not xterm's 700.
+        fontWeightBold: "600",
         letterSpacing: 0,
       });
     }
@@ -205,6 +211,28 @@ describe("an installed face reaches the terminal as a web font", () => {
     expect((await acquire(11)).term.options.fontFamily).toBe(
       slot.term.options.fontFamily,
     );
+  });
+
+  it("Light text with auto bold registers and draws bold at Semi-Bold, a new grid included", async () => {
+    added.length = 0;
+    usePreferencesStore.setState({ terminalFontWeight: "300" });
+    const slot = await acquire(13);
+    await pool.ensureTerminalFace();
+    const alias = added.find((a) => a.weight === "300")?.family;
+    expect(alias).toBeTruthy();
+    expect(
+      added.filter((a) => a.family === alias).map((a) => a.weight),
+    ).toEqual(["300", "600"]);
+    for (const s of [slot, await acquire(14)]) {
+      expect(s.term.options).toMatchObject({
+        fontWeight: "300",
+        fontWeightBold: "600",
+        fontFamily: `"${alias}", ${resolveFontFamily(INSTALLED)}`,
+      });
+    }
+    // A chosen bold weight replaces it everywhere at once.
+    usePreferencesStore.setState({ terminalFontBoldWeight: "300" });
+    expect(slot.term.options.fontWeightBold).toBe("300");
   });
 
   it("a family the host does not have keeps the declared stack", async () => {
