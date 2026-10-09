@@ -1,6 +1,3 @@
-import { type ChildProcess, spawn } from "node:child_process";
-import { createServer } from "node:net";
-import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { answerCommands, BACKEND, SETTINGS_ROUTES, settled } from "./a11y-ipc";
 import {
@@ -13,6 +10,7 @@ import {
   selectionMark,
   tabStops,
 } from "./a11y-scan";
+import { phoneOrigin, stopPhoneVite } from "./phone-vite";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 import { installTauriStub } from "./tauri-stub";
 
@@ -153,77 +151,14 @@ const SCREENS: readonly Screen[] = [
   },
 ];
 
-async function freePort(): Promise<number> {
-  return await new Promise((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() =>
-        typeof address === "object" && address !== null
-          ? resolve(address.port)
-          : reject(new Error("no port")),
-      );
-    });
-  });
-}
-
-let vite: ChildProcess | null = null;
-let started: Promise<string> | null = null;
-
 /**
- * ONE project, ONE server. The phone screens have no desktop viewport, and
- * every Vite in mobile mode shares the phone's dependency cache: two starting
- * at once re-optimize it out from under each other. Widths are covered inside
- * the test instead. Started on first use, so a project that skips every test
- * here starts nothing.
+ * ONE project, ONE server (`phone-vite.ts`). The phone screens have no desktop
+ * viewport, so widths are covered inside the test instead, and a project that
+ * skips every test here starts nothing.
  */
 test.describe.configure({ mode: "serial", timeout: 180_000 });
 
-function phoneOrigin(): Promise<string> {
-  started ??= startVite();
-  return started;
-}
-
-async function startVite(): Promise<string> {
-  const port = await freePort();
-  const origin = `http://localhost:${port}`;
-  const app = path.resolve(import.meta.dirname, "../..");
-  // Detached, so the whole group — Vite and its esbuild children — goes on kill.
-  vite = spawn(
-    path.join(app, "node_modules/.bin/vite"),
-    ["--mode", "mobile", "--port", String(port), "--strictPort"],
-    { cwd: app, detached: true, stdio: ["ignore", "pipe", "pipe"] },
-  );
-  const log: string[] = [];
-  vite.stdout?.on("data", (d) => log.push(String(d)));
-  vite.stderr?.on("data", (d) => log.push(String(d)));
-  const deadline = Date.now() + 60_000;
-  for (;;) {
-    if (vite.exitCode !== null) {
-      throw new Error(`phone Vite exited ${vite.exitCode}:\n${log.join("")}`);
-    }
-    try {
-      if ((await fetch(`${origin}/mobile.html`)).ok) return origin;
-    } catch {
-      // Not bound yet.
-    }
-    if (Date.now() > deadline) {
-      throw new Error(
-        `phone Vite never answered on ${origin}:\n${log.join("")}`,
-      );
-    }
-    await new Promise((r) => setTimeout(r, 250));
-  }
-}
-
-test.afterAll(() => {
-  if (vite?.pid !== undefined && vite.exitCode === null) {
-    process.kill(-vite.pid, "SIGTERM");
-  }
-  vite = null;
-  started = null;
-});
+test.afterAll(stopPhoneVite);
 
 async function openPhone(page: Page, screen: Screen): Promise<void> {
   const origin = await phoneOrigin();
@@ -707,7 +642,7 @@ for (const scheme of ["light", "dark"] as const) {
         await expect(alert).toContainText(
           reason === "not-open"
             ? `Hylla on your Mac can't save this copy. The folder ${MARKUP_FOLDER} isn't open there. On your Mac, open it in Hylla, then press Send again.`
-            : "Hylla on your Mac can't save this copy. No folder is chosen there for files from /Users/someone/notes. On your Mac, add a file to a card and choose a folder when Hylla asks, then press Send again.",
+            : "Hylla on your Mac can't save this copy. Files from /Users/someone/notes need a folder inside its .hylla folder. On your Mac, add a file to a card and choose one there when Hylla asks, then press Send again.",
         );
         await expect(alert).toContainText("Your drawing and text are kept.");
         await expect(alert).not.toContainText("outside the folders");

@@ -113,9 +113,9 @@ export function retryDelay(
 }
 
 /**
- * A desktop that refused this phone, or paused every phone, has answered: a
- * redial asks the same question again. Only the owner's own act changes that,
- * so the phone waits for a person rather than retrying.
+ * The desktop answered no: it refused this phone, or paused every phone. A
+ * pause is the owner's act and waits for a person. A refusal is uniform on the
+ * wire, so the caller redials it within the declared bounds before believing it.
  */
 export function refusedBy(close: CloseInfo | undefined): boolean {
   return close?.kind === "rejected" || close?.kind === "desktop-paused";
