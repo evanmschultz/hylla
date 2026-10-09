@@ -1,7 +1,8 @@
 //! The real-app tier's file and attachment specs, run against the REAL desktop
-//! app: `app/tests/real-app/explorer.test.ts` and `attachments.test.ts`. They
-//! hold the front end's boundary fakes (`FakeDisk`, `FakeAttachments`) to the
-//! real commands, call for call, and drive a mouse drag through AppKit.
+//! app: `app/tests/real-app/explorer.test.ts`, `attachments.test.ts` and
+//! `markup.test.ts`. They hold the front end's boundary fakes (`FakeDisk`,
+//! `FakeAttachments`, `FakeMarkupDesktop`) to the real commands, call for
+//! call, and drive a mouse drag through AppKit.
 //!
 //! WHY a Rust test runs vitest: the fakes are only honest while something
 //! compares them with the app, and a comparison no gate runs compares nothing.
@@ -16,16 +17,16 @@
 
 mod real_app;
 
-use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use real_app::{wdio_bin, RealApp};
 
 /// The specs this test runs, relative to `app/`.
-const SPECS: [&str; 2] = [
+const SPECS: [&str; 3] = [
     "tests/real-app/explorer.test.ts",
     "tests/real-app/attachments.test.ts",
+    "tests/real-app/markup.test.ts",
 ];
 
 /// Where the specs write the screenshots they take, when set. Read them.
@@ -46,7 +47,7 @@ async fn real_app_files_specs_pass_against_the_real_desktop() {
     // The specs open a session of their own.
     let mut running = app.end().await;
 
-    let app_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let app_dir = real_app::manifest_dir()
         .parent()
         .expect("app/src-tauri has a parent")
         .to_path_buf();

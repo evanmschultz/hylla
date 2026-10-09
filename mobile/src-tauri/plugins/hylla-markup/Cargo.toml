@@ -1,0 +1,20 @@
+[package]
+name = "tauri-plugin-hylla-markup"
+version = "0.0.1"
+description = "Apple's own viewer, full screen, with its markup tools; each marked copy is written into a folder the app names"
+authors = ["Evan Schultz <evan@hylla.io>"]
+license = "Apache-2.0"
+edition = "2021"
+publish = false
+# Tauri's plugin build reads its own name from `links` (tauri-plugin 2.6.3, build/mod.rs).
+links = "tauri-plugin-hylla-markup"
+
+[dependencies]
+tauri = { version = "=2.12.0", features = [] }
+# The viewer's arguments and answer cross to Swift as JSON (iOS only).
+serde_json = "=1.0.151"
+
+[build-dependencies]
+# WHY: the documented Tauri v2 mobile plugin build — it links the Swift package under ios/ into
+# the app (DL-585 item 7, approved under DL-382); the exact version already in both lockfiles.
+tauri-plugin = { version = "=2.6.3", features = ["build"] }

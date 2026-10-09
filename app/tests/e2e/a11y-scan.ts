@@ -503,6 +503,9 @@ export interface FocusState extends Ring {
  */
 export async function snapshotRest(page: Page): Promise<void> {
   await page.mouse.move(0, 0);
+  // A ring that was on a moment ago fades out over its transition: read
+  // mid-fade, it would be recorded as the element's rest.
+  await transitionsDone(page);
   await page.evaluate(() => {
     const rest = new WeakMap<Element, Ring>();
     for (const el of document.querySelectorAll("*")) {
@@ -648,6 +651,17 @@ export async function tabStops(page: Page, limit = 120): Promise<FocusState[]> {
     (document.activeElement as HTMLElement | null)?.blur?.(),
   );
   await snapshotRest(page);
+  const refocused = await page.evaluate(() => {
+    const el = document.activeElement;
+    return el === null || el === document.body
+      ? null
+      : `${el.tagName.toLowerCase()} "${(el.textContent ?? "").trim().slice(0, 60)}"`;
+  });
+  if (refocused !== null) {
+    throw new Error(
+      `${refocused} took focus back before the walk, so its rest holds its ring`,
+    );
+  }
   await page.evaluate(() => {
     let i = 0;
     for (const el of document.querySelectorAll<HTMLElement>("*")) {

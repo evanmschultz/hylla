@@ -300,8 +300,9 @@ jobs:
                   tool: cargo-nextest@0.9.146
                   fallback: none
 
-            # app/node_modules: one Tauri test runs the phone's TypeScript link
-            # client against the real desktop it serves.
+            # app/node_modules: two Tauri tests run the phone's TypeScript
+            # clients against the real commands, its link client against the
+            # desktop and its markup client against the phone.
             - name: Install pnpm
               uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
               with:

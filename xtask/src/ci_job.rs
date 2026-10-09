@@ -353,8 +353,9 @@ pub const JOBS: &[Job] = &[
         per_push: true,
         filter: Filter::SkipOnlyIf(TAURI_UNAFFECTED),
         // Node and app's vitest: `app/src-tauri/src/modules/remote/link_contract.rs` runs the
-        // phone's TypeScript link client against the real desktop it serves, and no other job
-        // has both.
+        // phone's TypeScript link client against the real desktop it serves, and
+        // `mobile/src-tauri/src/markup_contract.rs` its markup client against the real phone
+        // commands; no other job has both.
         tools: &[
             CLIPPY,
             NEXTEST,

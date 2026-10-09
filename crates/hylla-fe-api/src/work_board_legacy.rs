@@ -13,7 +13,7 @@ use hylla_work::{
 };
 
 use super::{
-    BoardEntry, CardThread, KanbanBoardError, WORK_ARTIFACT_ID, WORK_BRANCH, attachment_of,
+    BoardEntry, CardThread, KanbanBoardError, WORK_ARTIFACT_ID, WORK_BRANCH, attachment_read_back,
     card_writers, corrupt, default_recipients, step_of_card, unescape, write_number,
 };
 use crate::dto::{
@@ -41,11 +41,11 @@ async fn attachments(
     work: &WorkGraph,
     on: &NodeId,
 ) -> Result<Vec<KanbanAttachment>, KanbanBoardError> {
-    work.attachments_of(on)
-        .await?
-        .iter()
-        .map(attachment_of)
-        .collect()
+    let mut out = Vec::new();
+    for node in work.attachments_of(on).await? {
+        out.push(attachment_read_back(work, &node).await?);
+    }
+    Ok(out)
 }
 
 async fn entry(work: &WorkGraph, node: WorkNode) -> Result<KanbanEntry, KanbanBoardError> {

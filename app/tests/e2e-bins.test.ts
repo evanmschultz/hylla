@@ -16,8 +16,10 @@ import {
   type CargoBinary,
   DEVSERVER,
   KANBAN_DEMO,
+  PREBUILT_DIR_VAR,
   pinCopy,
   pinnedBinary,
+  pinPrebuilt,
 } from "./e2e-bins";
 
 const dirs: string[] = [];
@@ -94,6 +96,26 @@ describe("pinCopy", () => {
     unlinkSync(source);
     expect(readFileSync(pinned, "utf8")).toBe("#!/bin/sh\necho pinned\n");
     expect(statSync(pinned).mode & 0o777).toBe(0o755);
+  });
+});
+
+describe("pinPrebuilt", () => {
+  it("pins the named binary from the prebuilt dir, never building", () => {
+    const dir = scratch();
+    const prebuilt = join(dir, "prebuilt");
+    mkdirSync(prebuilt);
+    writeFileSync(join(prebuilt, "devserver"), "#!/bin/sh\necho main\n");
+    chmodSync(join(prebuilt, "devserver"), 0o755);
+    const pinned = pinPrebuilt(DEVSERVER, prebuilt, join(dir, "bin"));
+    expect(pinned).toBe(join(dir, "bin", "devserver"));
+    expect(readFileSync(pinned, "utf8")).toBe("#!/bin/sh\necho main\n");
+  });
+
+  it("refuses a dir that lacks the binary, naming it and the variable", () => {
+    const dir = scratch();
+    expect(() => pinPrebuilt(KANBAN_DEMO, dir, join(dir, "bin"))).toThrow(
+      new RegExp(`${PREBUILT_DIR_VAR}=.*kanban_demo does not exist`),
+    );
   });
 });
 

@@ -634,3 +634,53 @@ async fn attachments_and_thread_entries_list_in_the_order_they_were_added() {
         .collect();
     assert_eq!(thread, keys);
 }
+
+/// A card made with files is one write, and its files read back in the order
+/// they were given, though they share one snapshot.
+#[tokio::test]
+async fn a_card_made_with_files_is_one_write_and_keeps_their_order() {
+    let data = tempfile::tempdir().expect("data dir");
+    let outside = tempfile::tempdir().expect("desktop dir");
+    let work = open(data.path()).await;
+    let names: Vec<String> = (0..12).map(|i| format!("shot-{i:02}.png")).collect();
+    let files = names
+        .iter()
+        .map(|name| {
+            let path = outside.path().join(name);
+            std::fs::write(&path, PNG).expect("write png");
+            AttachmentFile::probe(&path, None, &policy()).expect("probe")
+        })
+        .collect();
+    let before = work.high_water().await.expect("mark");
+    let (card, attached) = work
+        .create_card_with_files(
+            NewCard {
+                key: "made-with".into(),
+                author: orch(),
+                title: "Made with files".into(),
+                column: "todo".into(),
+                body: String::new(),
+                to: Vec::new(),
+            },
+            &DeclaredColumns::new(["todo"]).expect("columns"),
+            files,
+        )
+        .await
+        .expect("card");
+    let after = work.high_water().await.expect("mark");
+    let scale = hylla_model::Snapshot::SCALE;
+    assert_eq!(
+        after.value() / scale - before.value() / scale,
+        1,
+        "one write"
+    );
+    assert_eq!(attached.len(), names.len());
+    let listed: Vec<String> = work
+        .attachments_of(&card.id)
+        .await
+        .expect("list")
+        .iter()
+        .map(|n| n.body.clone())
+        .collect();
+    assert_eq!(listed, names);
+}

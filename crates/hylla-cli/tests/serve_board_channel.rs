@@ -119,6 +119,7 @@ impl Fixture {
                 text: text.to_owned(),
                 to: Some(names(to)),
                 attachments: Vec::new(),
+                markups: Vec::new(),
             },
         )
         .await

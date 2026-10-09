@@ -260,6 +260,15 @@ pub struct Activation {
 /// Edges pointing AT the target are not checked: the batch never writes them.
 /// Any other edge, and any edge on a `Blank` heal, drifts.
 ///
+/// `CreateGroup` is `InitializeContent`'s `Missing` create for several new
+/// nodes that only make sense together, such as a comment and the files sent
+/// with it: every node of the batch is gated exactly as a `Missing` create is,
+/// and every edge must be sourced at a batch node at its `version_start`. An
+/// edge target outside the batch must have an open row under the write lock;
+/// one inside it is created by the same write. Any one gate failing writes
+/// nothing, so a reader sees all of the group or none of it. `expect.node_id`
+/// names the node whose drift reports a rival create of the group.
+///
 /// `ConceptMutation` is the cross-scope concept-coordination substrate. Its
 /// anchors name exact live corpus `concept.Concept` identities and the precise
 /// open lineage + live alias inventory the caller observed. An artifact-scoped
@@ -296,6 +305,9 @@ pub enum CasIntent {
         /// physically created the row.
         expected: InitializeContentExpected,
     },
+    /// Atomically create every node of the batch, each physically absent, with
+    /// their own outgoing edges.
+    CreateGroup,
     /// GDD structural re-ingest: graft the open row's `veracity` forward; gate
     /// `expect.node_id` on `expect.expected_version_start` + this
     /// `expected_region_hash` (the pre-edit region anchor the file leg resolved
@@ -1936,8 +1948,13 @@ pub trait Storage: Send + Sync {
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError>;
 
     /// The compare-and-set variant of [`Storage::apply`] (SPEC §6.7.6.2),
-    /// serving six writers selected by [`CasExpectation::intent`]:
+    /// serving seven writers selected by [`CasExpectation::intent`]:
     ///
+    /// - [`CasIntent::CreateGroup`] — the `Missing` create below, for every node
+    ///   of the batch at once: each physically absent with no edge sourced at
+    ///   it, every edge sourced at a batch node, and every target the batch does
+    ///   not create open when the transaction runs (`TargetAbsent`). All of the
+    ///   group lands or none of it.
     /// - [`CasIntent::InitializeContent`] — atomically initializes exactly one
     ///   target node's first non-blank content. The eviction-free one-node batch
     ///   must carry an open committed payload; under `Missing` it may also carry

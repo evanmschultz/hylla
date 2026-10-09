@@ -50,6 +50,8 @@ export class FakeNativeLink {
   refuseForget: string | null = null;
   /** Set to make the next `link_open` reject with this `LinkCommandError`. */
   refuseOpen: FakeLinkError | null = null;
+  /** While set, every `link_open` is refused with this, as a desktop that keeps saying no. */
+  refusing: FakeLinkError | null = null;
   /** While set, every `link_open` fails as a desktop nobody can reach. */
   unreachable = false;
   /** The `hint` an unreachable `link_open` carries, as a blocked LAN dial does. */
@@ -87,6 +89,7 @@ export class FakeNativeLink {
           this.refuseOpen = null;
           throw why;
         }
+        if (this.refusing !== null) throw this.refusing;
         if (this.unreachable) {
           throw {
             kind: "unreachable",

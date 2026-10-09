@@ -683,6 +683,10 @@ impl SqliteStorage {
             }
         }
 
+        if let CasIntent::CreateGroup = &expect.intent {
+            validate_create_group_batch(&cs, &expect.node_id)?;
+        }
+
         // A VeracityWrite (§14.4) targets a COMMITTED paper root, so — unlike the
         // legitimate working-band Structural GDD edit this CAS otherwise exempts —
         // a working-band snapshot in its batch is a caller bug that `reconcile`
@@ -2935,6 +2939,7 @@ fn graft_open_carryforward(
             CasIntent::VeracityWrite { anchors } => anchors.contains_key(&node.core.id),
             // EnrichmentSubmit returned above; listed for exhaustiveness.
             CasIntent::InitializeContent { .. }
+            | CasIntent::CreateGroup
             | CasIntent::Structural { .. }
             | CasIntent::ConceptMutation { .. }
             | CasIntent::EnrichmentSubmit { .. }
@@ -3011,6 +3016,119 @@ fn reject_existing_edges_from(
             version_end.map_or_else(|| "open".to_string(), |end| end.to_string()),
         ),
     })
+}
+
+/// Refuses a [`CasIntent::CreateGroup`] batch no create of new nodes makes:
+/// every node open, committed, non-blank and at one `version_start` with every
+/// edge, every edge sourced at a batch node, the gated node among them, and no
+/// eviction.
+///
+/// # Errors
+/// [`SqliteError::CasDrift`] with [`CasDriftCause::MalformedIntent`].
+fn validate_create_group_batch(cs: &ChangeSet, gated: &NodeId) -> Result<(), SqliteError> {
+    let malformed = |detail: String| {
+        Err(SqliteError::CasDrift {
+            id: gated.clone(),
+            cause: CasDriftCause::MalformedIntent,
+            detail,
+        })
+    };
+    if !cs.evict_file_paths.is_empty() {
+        return malformed("CreateGroup batch carries evict_file_paths".to_string());
+    }
+    let Some(created_at) = cs
+        .nodes
+        .iter()
+        .find(|n| n.core.id == *gated)
+        .map(|n| n.version.version_start)
+    else {
+        return malformed("CreateGroup batch does not contain the gated node".to_string());
+    };
+    if is_gdd_working_band(created_at) {
+        return malformed("CreateGroup nodes must use a committed version_start".to_string());
+    }
+    for node in &cs.nodes {
+        if node.version.version_start != created_at || node.version.version_end.is_some() {
+            return malformed(format!(
+                "CreateGroup node {} must be open at the group's version_start",
+                node.core.id.as_str()
+            ));
+        }
+        if node
+            .core
+            .content
+            .as_deref()
+            .is_none_or(|content| content.trim().is_empty())
+        {
+            return malformed(format!(
+                "CreateGroup node {} content must be non-blank",
+                node.core.id.as_str()
+            ));
+        }
+    }
+    if let Some(edge) = cs.edges.iter().find(|edge| {
+        edge.version.version_end.is_some()
+            || edge.version.version_start != created_at
+            || !cs.nodes.iter().any(|n| n.core.id == edge.from)
+    }) {
+        return malformed(format!(
+            "CreateGroup edge {} -> {} must be an open edge FROM a created node at its version_start",
+            edge.from.as_str(),
+            edge.to.as_str()
+        ));
+    }
+    Ok(())
+}
+
+/// The `Missing` gate for every node of a [`CasIntent::CreateGroup`] batch:
+/// no row of any of them, no edge sourced at any of them, and every edge
+/// target the batch does not create open now, under the write lock.
+///
+/// # Errors
+/// [`SqliteError::CasDrift`] naming the first node or target that fails.
+fn gate_create_group(
+    tx: &Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    batch_nodes: &[Node],
+    batch_edges: &[Edge],
+) -> Result<(), SqliteError> {
+    for node in batch_nodes {
+        let id = &node.core.id;
+        // No edges: only the row gate, since this node's own links may point
+        // at its siblings, which that gate would read as absent targets.
+        gate_initialize_content(
+            tx,
+            scope_kind,
+            artifact_id,
+            branch,
+            id,
+            InitializeContentExpected::Missing,
+            node.version.version_start,
+            &[],
+        )?;
+        if batch_edges.iter().any(|edge| edge.from == *id) {
+            reject_existing_edges_from(tx, scope_kind, artifact_id, branch, id)?;
+        }
+    }
+    for edge in batch_edges {
+        if batch_nodes.iter().any(|n| n.core.id == edge.to) {
+            continue;
+        }
+        if open_row_version_start(tx, scope_kind, artifact_id, branch, &edge.to)?.is_none() {
+            return Err(SqliteError::CasDrift {
+                id: edge.to.clone(),
+                cause: CasDriftCause::TargetAbsent,
+                detail: format!(
+                    "CreateGroup edge {} -> {} targets a node with no open row",
+                    edge.from.as_str(),
+                    edge.to.as_str()
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// The create-or-heal state gate, taken by identity + scope columns rather than
@@ -3141,6 +3259,8 @@ fn gate_initialize_content(
 ///   ([`reject_existing_edges_from`]); `Blank` permits closed history
 ///   but requires exactly one committed open trim-blank row at
 ///   `expect.expected_version_start`.
+/// - [`CasIntent::CreateGroup`] — the `Missing` gate on every batch node, with
+///   each edge target outside the batch read for an open row.
 /// - [`CasIntent::Structural`] — gates the SINGLE node `expect.node_id` on BOTH
 ///   `version_start` (§3.1.2 monotonic lineage — closes ABA, since content
 ///   A→B→A restores `region_hash` but never `version_start`) AND the intent's
@@ -3191,6 +3311,14 @@ fn cas_gate(
             &expect.node_id,
             *expected,
             expect.expected_version_start,
+            batch_edges,
+        ),
+        CasIntent::CreateGroup => gate_create_group(
+            tx,
+            scope_kind,
+            artifact_id,
+            branch,
+            batch_nodes,
             batch_edges,
         ),
         CasIntent::Structural {

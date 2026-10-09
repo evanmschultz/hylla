@@ -10,15 +10,15 @@ import { makeStandaloneRepo, type StandaloneRepo } from "./standalone-repo";
  * against the LIVE devserver.
  *
  * The slow case holds the real `/ingest` reply past 10 s and shows the form
- * counting up, then landing. Only the tablet project sends the ingest to the
- * backend (it mutates the shared corpus); the others hold a reply of the same
- * shape, so every viewport renders the wait.
+ * counting up, then landing, at every viewport.
  *
  * The timeout case declares a 2 s wait in the `/ingest_choices` reply and holds
  * `/ingest` forever, so no request reaches the corpus. That a stored
  * `ingest.wait` row reaches `/ingest_choices` is proven in `hylla-fe-api`.
  *
- * PROVISIONS ITS OWN tree: the launcher names the artifact after the directory.
+ * PROVISIONS ITS OWN tree per test: the launcher names the artifact after the
+ * directory, so every real ingest here adds a new artifact and touches none
+ * another spec reads.
  */
 
 /** Pinned to the seeded fixture, so the page never waits on a large corpus. */
@@ -83,37 +83,24 @@ async function fillForm(page: Page, path: string): Promise<void> {
 test.describe("an ingest waits the declared time", () => {
   let repo: StandaloneRepo;
 
-  test.beforeAll(() => {
+  test.beforeEach(() => {
     repo = makeStandaloneRepo("ingest-wait");
-  });
-
-  test.afterAll(() => {
-    repo.remove();
   });
 
   test.afterEach(async ({ page }) => {
     await page.unrouteAll({ behavior: "ignoreErrors" });
+    repo.remove();
   });
 
   test("an ingest slower than 10 s counts up, then lands", async ({
     page,
   }, testInfo) => {
     test.setTimeout(180_000);
-    const real = testInfo.project.name === "tablet-768x1024";
     const consoleErrors = collectBrowserErrors(page);
     await routeBackend(page, async (route, path) => {
       if (path !== "/ingest") return false;
       const asked = Date.now();
-      const body = real
-        ? await (await route.fetch({ timeout: 0 })).text()
-        : JSON.stringify({
-            files_walked: 2,
-            files_ingested: 2,
-            files_skipped: 0,
-            nodes_written: 4,
-            edges_written: 1,
-            not_read: { groups: [] },
-          });
+      const body = await (await route.fetch({ timeout: 0 })).text();
       const left = HOLD_MS - (Date.now() - asked);
       if (left > 0) await new Promise((r) => setTimeout(r, left));
       await route.fulfill({
@@ -152,24 +139,27 @@ test.describe("an ingest waits the declared time", () => {
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
   });
 
-  // The reply is held here, never sent on: the form's rendering is the
-  // property, and which servers a real ingest names is proven in `hylla-ingest`.
+  // The devserver's real reply, with servers named in the one field a tiny
+  // Rust tree cannot fill on every machine: which servers lack a ready signal
+  // depends on what is installed. That the field reaches this wire from the
+  // ingest report is `ingest_summary_names_every_server_without_a_ready_signal`
+  // in `hylla-fe-api`, run by the gate's Rust test tier.
   test("a landed ingest names the servers queried without a ready signal", async ({
     page,
   }, testInfo) => {
+    test.setTimeout(180_000);
     const consoleErrors = collectBrowserErrors(page);
+    let real: { status: number; reply: Record<string, unknown> } | null = null;
     await routeBackend(page, async (route, path) => {
       if (path !== "/ingest") return false;
+      const res = await route.fetch({ timeout: 0 });
+      const reply = (await res.json()) as Record<string, unknown>;
+      real = { status: res.status(), reply };
       await route.fulfill({
-        status: 200,
+        status: res.status(),
         headers: { "content-type": "application/json", ...CORS },
         body: JSON.stringify({
-          files_walked: 2,
-          files_ingested: 2,
-          files_skipped: 0,
-          nodes_written: 4,
-          edges_written: 1,
-          not_read: { groups: [] },
+          ...reply,
           servers_without_ready_signal: [
             { language: "python", command: "pyright-langserver" },
             { language: "typescript", command: "tsc" },
@@ -184,14 +174,26 @@ test.describe("an ingest waits the declared time", () => {
     await page.getByTestId("ingest-submit").click();
 
     const warning = page.getByTestId("ingest-no-ready-signal");
-    await expect(warning).toBeVisible({ timeout: 10_000 });
+    await expect.poll(() => real, { timeout: 150_000 }).not.toBeNull();
+    const landed = real as unknown as {
+      status: number;
+      reply: Record<string, unknown>;
+    };
+    expect(landed.status, JSON.stringify(landed.reply)).toBe(200);
+    // Nothing named by the real ingest, so every name shown is the one added.
+    expect(landed.reply.servers_without_ready_signal).toEqual([]);
+    const written = landed.reply.nodes_written;
+    await expect(warning).toBeVisible();
     await expect(warning).toHaveAttribute("role", "alert");
     await expect(warning).toHaveAttribute("data-tone", "warning");
     await expect(warning).toContainText("Edges may be missing");
     await expect(warning).toContainText("python (pyright-langserver)");
     await expect(warning).toContainText("typescript (tsc)");
+    expect(typeof written === "number" && written > 0, "nodes written").toBe(
+      true,
+    );
     await expect(page.getByTestId("ingest-status")).toContainText(
-      "Ingested 4 nodes",
+      `Ingested ${written} nodes`,
     );
     await pressOn(page, warning.getByText("What this means"));
     await expect(warning).toContainText(

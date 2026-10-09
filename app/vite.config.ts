@@ -1,9 +1,9 @@
-import babel from "@rolldown/plugin-babel";
-import tailwindcss from "@tailwindcss/vite";
-import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import { readdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
+import babel from "@rolldown/plugin-babel";
+import tailwindcss from "@tailwindcss/vite";
+import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import {
   defineConfig,
   type Plugin,
@@ -85,6 +85,11 @@ const PHONE_SPECS_ON_THE_DESKTOP_GRAPH = [
  * never meets a spec it has no desktop for.
  */
 const DESKTOP_LINK_SPECS = ["src/**/*.desktop-link.test.ts"];
+/**
+ * Specs against the real phone markup commands, which a Rust test builds and
+ * names in `HYLLA_PHONE_MARKUP_BRIDGE`; gated as the desktop-link project is.
+ */
+const PHONE_MARKUP_SPECS = ["src/**/*.phone-markup.test.ts"];
 const SPEC_EXCLUDE = [...configDefaults.exclude, "**/tests/e2e/**"];
 
 const PDFJS_ROOT = path.dirname(require.resolve("pdfjs-dist/package.json"));
@@ -174,7 +179,12 @@ export default defineConfig(
           extends: true,
           test: {
             name: "app",
-            exclude: [...SPEC_EXCLUDE, ...PHONE_SPECS, ...DESKTOP_LINK_SPECS],
+            exclude: [
+              ...SPEC_EXCLUDE,
+              ...PHONE_SPECS,
+              ...DESKTOP_LINK_SPECS,
+              ...PHONE_MARKUP_SPECS,
+            ],
           },
         },
         {
@@ -203,6 +213,17 @@ export default defineConfig(
                 test: {
                   name: "desktop-link",
                   include: DESKTOP_LINK_SPECS,
+                },
+              } satisfies TestProjectInlineConfiguration,
+            ]
+          : []),
+        ...(process.env.HYLLA_PHONE_MARKUP_BRIDGE
+          ? [
+              {
+                extends: true,
+                test: {
+                  name: "phone-markup",
+                  include: PHONE_MARKUP_SPECS,
                 },
               } satisfies TestProjectInlineConfiguration,
             ]

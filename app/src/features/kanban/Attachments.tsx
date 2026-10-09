@@ -47,6 +47,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { canMarkUp } from "./markup/phoneMarkup";
 
 /** What kind of file a media type is, which decides thumbnail or chip. */
 export type AttachmentView = "image" | "text" | "pdf" | "other";
@@ -196,6 +197,30 @@ interface AttachmentHost {
    * name; `null` while it is not known.
    */
   project?: string | null;
+  /**
+   * Marks up a copy of a file in another app, where the device has no markup
+   * tools in Hylla itself (DL-585 item 3); absent where a file is marked up
+   * as it opens, or not at all.
+   */
+  markUp?: (a: KanbanAttachment) => void;
+}
+
+/** "Mark up" under a file the host can mark up a copy of. */
+function MarkUpButton({ a }: { a: KanbanAttachment }): ReactElement | null {
+  const markUp = useContext(AttachmentContext)?.markUp;
+  if (markUp === undefined || !canMarkUp(a.media_type)) return null;
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      className="self-start"
+      aria-label={`Mark up ${a.file_name}`}
+      onClick={() => markUp(a)}
+    >
+      Mark up
+    </Button>
+  );
 }
 
 /** The file being opened and the control that asked for it. */
@@ -343,6 +368,14 @@ function FileFacts({ a }: { a: KanbanAttachment }): ReactElement {
       <span>
         {typeLabel(a.media_type)} · {formatSize(a.size)}
       </span>
+      {a.copy_of != null && (
+        <span
+          data-testid="attachment-copy-of"
+          className="font-medium text-foreground"
+        >
+          Marked copy of {a.copy_of.file_name}
+        </span>
+      )}
       <span>
         Added by {a.author} · {addedLabel(a.added_at)}
       </span>
@@ -378,7 +411,10 @@ export function AttachmentList({
           className="flex min-w-0 items-start gap-2"
         >
           <Thumbnail a={a} />
-          <FileFacts a={a} />
+          <div className="flex min-w-0 flex-col gap-1">
+            <FileFacts a={a} />
+            <MarkUpButton a={a} />
+          </div>
         </li>
       ))}
       {others.map((a) => (
@@ -389,6 +425,7 @@ export function AttachmentList({
         >
           <Chip a={a} />
           <FileFacts a={a} />
+          <MarkUpButton a={a} />
         </li>
       ))}
     </ul>
@@ -440,15 +477,19 @@ type Step =
  * @param onOpenFile the app's own way to open a file by its path, told which
  *   attachment it is so its bytes can be read by id; absent where the board
  *   runs alone, which then says so
+ * @param onMarkup opens a file the device's own viewer can mark up there, in
+ *   place of `onOpenFile` (DL-577): given for the files `canMarkUp` takes
  * @param onDone the open is over: the file opened, or the person left it
  */
 export function CardFileOpen({
   opening,
   onOpenFile,
+  onMarkup,
   onDone,
 }: {
   opening: Opening | null;
   onOpenFile?: (path: string, attachment: KanbanAttachment) => void;
+  onMarkup?: MarkupOpener;
   onDone: () => void;
 }): ReactElement | null {
   if (opening === null) return null;
@@ -458,18 +499,28 @@ export function CardFileOpen({
       key={opening.attachment.attachment_id}
       opening={opening}
       onOpenFile={onOpenFile}
+      onMarkup={onMarkup}
       onDone={onDone}
     />
   );
 }
 
+/** Opens a file in the device's own viewer with its markup tools. */
+export interface MarkupOpener {
+  /** Whether a file of this media type opens there. */
+  takes: (mediaType: string) => boolean;
+  open: (attachment: KanbanAttachment) => void;
+}
+
 function OpenOneFile({
   opening,
   onOpenFile,
+  onMarkup,
   onDone,
 }: {
   opening: Opening;
   onOpenFile?: (path: string, attachment: KanbanAttachment) => void;
+  onMarkup?: MarkupOpener;
   onDone: () => void;
 }): ReactElement | null {
   const { attachment, opener } = opening;
@@ -484,12 +535,22 @@ function OpenOneFile({
   // The latest of each, so the read below runs once per open.
   const open = useRef(onOpenFile);
   open.current = onOpenFile;
+  const markup = useRef(onMarkup);
+  markup.current = onMarkup;
   const done = useRef(onDone);
   done.current = onDone;
 
   // Opens the file at `path` where every file opens; where the board runs
-  // alone there is no such place, and that is said instead.
+  // alone there is no such place, and that is said instead. A file the
+  // device's own viewer marks up opens there instead (DL-577).
   const openAt = (path: string): void => {
+    const marks = markup.current;
+    if (marks?.takes(attachment.media_type)) {
+      setStep({ kind: "done" });
+      marks.open(attachment);
+      done.current();
+      return;
+    }
     const opener = open.current;
     if (opener === undefined) {
       setStep({ kind: "nowhere" });

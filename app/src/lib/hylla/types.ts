@@ -954,6 +954,29 @@ export interface KanbanAttachment {
   added_at?: string | null;
   /** The folder on the desktop the file is in: where it was saved. */
   folder?: string;
+  /**
+   * The file this one is a marked copy of, always on the same card; absent
+   * for a file that is not a copy.
+   */
+  copy_of?: KanbanCopyOf | null;
+}
+
+/** The file a marked copy was made from — mirror of `hylla_fe_api::KanbanCopyOf`. */
+export interface KanbanCopyOf {
+  attachment_id: string;
+  /** The original's name, for "marked copy of …". */
+  file_name: string;
+}
+
+/**
+ * One marked copy sent with a comment — mirror of `hylla_fe_api::MarkupCopy`:
+ * the copy's path on the desktop and the file it was made from.
+ */
+export interface MarkupCopySend {
+  path: string;
+  original:
+    | { kind: "attachment"; attachment_id: string }
+    | { kind: "file"; path: string };
 }
 
 /**

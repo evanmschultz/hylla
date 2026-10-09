@@ -24,10 +24,17 @@ pub mod card_answer;
 #[cfg(feature = "work-board")]
 pub mod card_write;
 pub mod dto;
+/// A copy of a card's file for another app to mark up, where the desktop has
+/// no markup tools of its own (DL-585 item 3).
+#[cfg(feature = "work-board")]
+pub mod markup;
 /// The HTTP route table over [`FeApi`], feature-gated so the default contract
 /// build links no `hylla-settings`/`hylla-workflow`.
 #[cfg(feature = "router")]
 pub mod router;
+/// Files saved for a send, settled once it lands or waits past its keep.
+#[cfg(feature = "work-board")]
+pub mod unsent_upload;
 /// The kanban board read over `work.db`, feature-gated because `hylla-work`
 /// binds the storage adapter.
 #[cfg(feature = "work-board")]
@@ -69,10 +76,11 @@ pub use dto::{
     CardMoveRequest, CardWriteOutcome, DECL_LEVEL_EXCLUDED_KINDS, EnrichmentCoverage, FeError,
     GraphExclusions, GraphNode, GraphView, GraphViewQuery, IngestChoices, IngestRequest,
     IngestSummary, IngestTypeDefaultRequest, KanbanAttachment, KanbanBoard, KanbanBoardMark,
-    KanbanCard, KanbanCardRead, KanbanColumn, KanbanEntry, KanbanFreeCard, KanbanQuestion,
-    KanbanReceipt, KanbanRun, NodeDetail, PromptSetChoice, SearchRequest, ServerWithoutReadySignal,
-    UnservedLanguage, VectorMode, VectorRefusal, WorkflowEvent, WorkflowEventPage,
-    WorkflowStartOutcome, WorkflowStartRequest, parse_node_id, passes_decl_level_filter,
+    KanbanCard, KanbanCardRead, KanbanColumn, KanbanCopyOf, KanbanEntry, KanbanFreeCard,
+    KanbanQuestion, KanbanReceipt, KanbanRun, MarkupCopy, MarkupOriginal, NodeDetail,
+    PromptSetChoice, SearchRequest, ServerWithoutReadySignal, UnservedLanguage, VectorMode,
+    VectorRefusal, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest,
+    parse_node_id, passes_decl_level_filter,
 };
 /// DL-163: the ONE path by which `app/src-tauri` reaches the shared
 /// content-embedding resolver.

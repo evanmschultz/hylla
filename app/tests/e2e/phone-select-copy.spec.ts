@@ -189,10 +189,22 @@ async function doubleClickWord(page: Page): Promise<string> {
     .getByTestId("kanban-card-detail")
     .getByRole("heading", { name: HEADLINE });
   await page.evaluate(() => getSelection()?.removeAllRanges());
+  // The thread scrolls under the card's own header, and a long question opened
+  // above the reply box leaves its heading scrolled out of sight. A person
+  // scrolls to the word before pressing it; a press at the coordinates of text
+  // nobody can see lands on whatever covers them.
+  await heading.scrollIntoViewIfNeeded();
   const box = await heading.boundingBox();
   if (box === null) throw new Error("heading not laid out");
   // Inside the first word, whatever the line wraps to.
-  await page.mouse.dblclick(box.x + 12, box.y + 10);
+  const x = box.x + 12;
+  const y = box.y + 10;
+  const hit = await heading.evaluate(
+    (el, at) => el.contains(document.elementFromPoint(at.x, at.y)),
+    { x, y },
+  );
+  expect(hit, "the press lands on the question's heading").toBe(true);
+  await page.mouse.dblclick(x, y);
   return page.evaluate(() => (getSelection()?.toString() ?? "").trim());
 }
 

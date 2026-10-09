@@ -18,6 +18,11 @@ use std::time::{Duration, Instant};
 use background::free_port;
 pub use background::Reaped;
 
+/// This package's dir as the test runner names it (`background::manifest_dir`).
+pub fn manifest_dir() -> std::path::PathBuf {
+    background::manifest_dir()
+}
+
 /// Path to a binary built with `--features wdio`.
 pub const BIN_ENV: &str = "HYLLA_REALAPP_BIN";
 

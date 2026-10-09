@@ -63,13 +63,20 @@ describe.skipIf(!declared)("the real desktop app's attachment commands", () => {
   }
 
   /** One file sent whole, as the client sends it, on the desktop. */
-  function save(dir: string, name: string, bytes: Uint8Array, total?: number) {
+  function save(
+    dir: string,
+    name: string,
+    bytes: Uint8Array,
+    total?: number,
+    send?: string,
+  ) {
     const part = {
       upload: randomUUID().replaceAll("-", ""),
       dir,
       name,
       offset: 0,
       total: total ?? bytes.byteLength,
+      ...(send !== undefined ? { send } : {}),
     };
     return {
       part,
@@ -172,6 +179,55 @@ describe.skipIf(!declared)("the real desktop app's attachment commands", () => {
       () => fake.choose(project, null),
       "the choice removed",
     );
+  });
+
+  it("a file saved for a comment and sent again for it is the file already saved", async () => {
+    const project = folder("send", true);
+    const own = `${project}/.hylla/attachments`;
+    const fake = new FakeAttachments(project, true);
+    const send = randomUUID();
+    const same = async (
+      call: ReturnType<typeof save>,
+      bytes: Uint8Array,
+      what: string,
+    ) => {
+      expect(await call.real(), what).toEqual(
+        fakeSays(() => fake.save(call.part, bytes)),
+      );
+    };
+
+    await same(
+      save(project, "shot-markup.png", PNG, undefined, send),
+      PNG,
+      "saved for the comment",
+    );
+    // A send dropped before its comment landed, tried again under a new upload.
+    await same(
+      save(project, "shot-markup.png", PNG, undefined, send),
+      PNG,
+      "sent again: the same file",
+    );
+    expect(existsSync(`${own}/shot-markup (2).png`)).toBe(false);
+    // The saved bytes and more, as a save cut short leaves them and as an
+    // app that appends its saves writes them: the saved file, finished.
+    const more = new Uint8Array([...PNG, 0x09]);
+    await same(
+      save(project, "shot-markup.png", more, undefined, send),
+      more,
+      "the saved bytes and more",
+    );
+    expect(Array.from(readFileSync(`${own}/shot-markup.png`))).toEqual(
+      Array.from(more),
+    );
+    expect(existsSync(`${own}/shot-markup (2).png`)).toBe(false);
+    // Changed bytes are a new file, as any second file of one name is.
+    const changed = new Uint8Array([...PNG.slice(0, -1), 0x7f]);
+    await same(
+      save(project, "shot-markup.png", changed, undefined, send),
+      changed,
+      "changed bytes",
+    );
+    expect(existsSync(`${own}/shot-markup (2).png`)).toBe(true);
   });
 
   it("in a repository: the project's attachments folder, from any folder in it", async () => {

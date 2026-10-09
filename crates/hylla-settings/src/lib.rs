@@ -71,6 +71,7 @@ mod terminal_sessions;
 mod trust;
 mod trust_request;
 mod unit_rules;
+mod unsent_uploads;
 mod util;
 mod vocab;
 mod workbench;
@@ -157,6 +158,9 @@ pub use terminal_sessions::{
 pub use trust::{Acquired, TrustBinding, TrustDecision, TrustKind, TrustedPath};
 pub use trust_request::TrustRequest;
 pub use unit_rules::{IngestSeedReport, shipped_language_requirements, shipped_unit_rules};
+pub use unsent_uploads::{
+    UNSENT_UPLOAD_KEEP_KEY, UnsentUpload, UnsentUploadKeep, is_send_key, shipped_unsent_upload_keep,
+};
 pub use util::Listing;
 pub use vocab::{BoardColumnDecl, EventNameDecl};
 pub use workbench::{
