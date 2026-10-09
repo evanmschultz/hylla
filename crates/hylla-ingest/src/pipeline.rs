@@ -9594,6 +9594,7 @@ while True:
         let observer = storage.clone();
         let (blobs, _bd) = blob_store();
         let (runtime, calls) = crate::testing::counting_text_embedding_runtime(
+            crate::testing::MODEL,
             8_192,
             hylla_llm::FallbackPolicy::Split,
         );
@@ -9643,6 +9644,7 @@ while True:
         let observer = storage.clone();
         let (blobs, _bd) = blob_store();
         let (runtime, calls) = crate::testing::counting_text_embedding_runtime(
+            crate::testing::MODEL,
             8_192,
             hylla_llm::FallbackPolicy::Split,
         );
