@@ -18740,3 +18740,16 @@ global number; a shipped default differs from the developer's own setting withou
 Broken if: board text is embedded for a user who never turned it on; a dependency is moved to a
 release younger than 72 hours without a named security patch; an EPL or GPL-family dependency
 enters the build; a used or inspiring source is uncredited.
+
+## DL-594 · WEAK COPYLEFT (MPL, EPL) IS PERMITTED; WE NEVER MODIFY ITS FILES (dev-ruled 2026-10-09, card 01985495; amends DL-593 items 3-4)
+
+1. **MPL-2.0 and EPL-2.0 dependencies are permitted** (DL-308 stands; DL-593's "EPL is refused" is
+   superseded). Their copyleft reaches only the files themselves, and **Hylla never modifies those
+   files**: no vendored patch, no fork of an MPL/EPL source file.
+2. Strong copyleft (GPL/AGPL) stays refused (DL-254). New dependencies still lean to MIT or
+   Apache-2.0, credited, with credits kept current (DL-593 item 4).
+3. ELK stays out, for need, not licence: the board graph matches the code graph on cosmos and is
+   not slow (DL-593 item 3's reason now rests on that alone).
+
+Broken if: a file of an MPL or EPL dependency is modified, vendored with changes, or forked into
+Hylla.
