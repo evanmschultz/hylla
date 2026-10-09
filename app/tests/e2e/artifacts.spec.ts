@@ -64,10 +64,15 @@ function uniqueVersion(): string {
   return `0.${Math.floor(ms / field) % field}.${ms % field}`;
 }
 
-/** Ingests {@link SCOPE_REPO} into {@link SCOPE_ARTIFACT}; returns nodes_written. */
+/**
+ * Changes {@link SCOPE_REPO} and ingests it into {@link SCOPE_ARTIFACT};
+ * returns nodes_written. Another project or a retry ingests into the same
+ * artifact, and an unchanged tree's rows would all be kept.
+ */
 async function provisionScopeArtifact(
   request: APIRequestContext,
 ): Promise<number> {
+  scopeRepo.change();
   const res = await request.post(`http://${BACKEND}/ingest`, {
     data: {
       ...CODE_DECLARATION,

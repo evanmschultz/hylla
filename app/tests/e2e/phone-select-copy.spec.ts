@@ -91,8 +91,10 @@ interface Survey {
  */
 function survey(page: Page, rootSelector: string): Promise<Survey> {
   return page.evaluate((selector) => {
+    // A fold bar is one button the size of the bar (DL-564): its words are
+    // that button's label, drawn above it, not text beside it.
     const CONTROL =
-      'button, label, summary, select, nav, canvas, [role="button"], [role="tab"], [role="tablist"], [role="menu"], [role="option"], [role="switch"], [role="checkbox"], [role="radio"], [role="slider"], [role="separator"], [draggable="true"], .xterm';
+      'button, label, summary, select, nav, canvas, [role="button"], [role="tab"], [role="tablist"], [role="menu"], [role="option"], [role="switch"], [role="checkbox"], [role="radio"], [role="slider"], [role="separator"], [draggable="true"], [data-fold-bar], .xterm';
     const FIELD = 'input, textarea, [contenteditable="true"]';
     // `auto` takes the parent's answer, and engines differ on whether the
     // computed value already says so.

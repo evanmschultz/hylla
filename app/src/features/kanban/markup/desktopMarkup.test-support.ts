@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import {
   mediaType,
   numbered,
+  type Refusal,
 } from "@/features/attachments/attachmentBoundary.test-support";
 import type { SavedAttachment } from "@/lib/hylla";
 
@@ -24,9 +25,6 @@ export interface CardFile {
   file_name: string;
   bytes: Uint8Array;
 }
-
-/** A refusal as a desktop command rejects with it. */
-type Refusal = { error: string; detail?: string };
 
 /** The name a marked copy is saved under: `<name>-markup` (DL-585 item 5). */
 export function markupName(fileName: string): string {
@@ -86,6 +84,7 @@ export class FakeMarkupDesktop {
       throw {
         error: "That file is outside the folders open in Hylla.",
         detail: `File: ${path}`,
+        open_folder: path,
       } satisfies Refusal;
     }
   }

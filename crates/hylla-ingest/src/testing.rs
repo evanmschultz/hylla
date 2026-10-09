@@ -135,8 +135,9 @@ pub fn text_vector(text: &str) -> Vec<f32> {
         .collect()
 }
 
-/// In-process [`Embedder`] returning [`text_vector`] of each input.
-struct TextEmbedder;
+/// In-process [`Embedder`] returning [`text_vector`] of each input, under the
+/// model it names.
+struct TextEmbedder(String);
 
 #[async_trait::async_trait]
 impl Embedder for TextEmbedder {
@@ -145,7 +146,7 @@ impl Embedder for TextEmbedder {
     }
 
     fn model_id(&self) -> &str {
-        MODEL
+        &self.0
     }
 }
 
@@ -154,6 +155,7 @@ fn runtime(
     max_input_tokens: usize,
     fallback: FallbackPolicy,
 ) -> ContentEmbeddingRuntime {
+    let model = embedder.model_id().to_owned();
     ContentEmbeddingRuntime::new(
         BoundedEmbedder::from_double_for_tests(embedder, std::time::Duration::from_secs(5)),
         GuardConfig {
@@ -162,7 +164,7 @@ fn runtime(
             batch: one_request_limits(),
         },
         TokenCounter::resolve(CL100K_BASE).expect("wired tokenizer"),
-        MODEL,
+        &model,
         dimension(),
         fallback,
     )
@@ -173,7 +175,18 @@ fn runtime(
 /// input.
 #[must_use]
 pub fn text_embedding_runtime() -> ContentEmbeddingRuntime {
-    runtime(Arc::new(TextEmbedder), 8_192, FallbackPolicy::Reject)
+    text_embedding_runtime_for_model(MODEL)
+}
+
+/// [`text_embedding_runtime`] declaring `model` instead of [`MODEL`], at the
+/// same width, so a re-ingest can run under another embedding declaration.
+#[must_use]
+pub fn text_embedding_runtime_for_model(model: &str) -> ContentEmbeddingRuntime {
+    runtime(
+        Arc::new(TextEmbedder(model.to_owned())),
+        8_192,
+        FallbackPolicy::Reject,
+    )
 }
 
 /// [`text_embedding_runtime`] with a declared token cap and fallback, for
@@ -183,36 +196,47 @@ pub fn capped_text_embedding_runtime(
     max_input_tokens: usize,
     fallback: FallbackPolicy,
 ) -> ContentEmbeddingRuntime {
-    runtime(Arc::new(TextEmbedder), max_input_tokens, fallback)
+    runtime(
+        Arc::new(TextEmbedder(MODEL.to_owned())),
+        max_input_tokens,
+        fallback,
+    )
 }
 
 /// [`TextEmbedder`] that counts provider calls, so a test can prove a refusal
 /// spent nothing.
-struct CountingTextEmbedder(Arc<AtomicUsize>);
+struct CountingTextEmbedder {
+    inner: TextEmbedder,
+    calls: Arc<AtomicUsize>,
+}
 
 #[async_trait::async_trait]
 impl Embedder for CountingTextEmbedder {
     async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        TextEmbedder.embed(inputs).await
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.embed(inputs).await
     }
 
     fn model_id(&self) -> &str {
-        MODEL
+        self.inner.model_id()
     }
 }
 
-/// [`capped_text_embedding_runtime`] plus the count of provider calls it
-/// makes.
+/// [`capped_text_embedding_runtime`] under `model`, plus the count of
+/// provider calls it makes.
 #[must_use]
 pub fn counting_text_embedding_runtime(
+    model: &str,
     max_input_tokens: usize,
     fallback: FallbackPolicy,
 ) -> (ContentEmbeddingRuntime, Arc<AtomicUsize>) {
     let calls = Arc::new(AtomicUsize::new(0));
     (
         runtime(
-            Arc::new(CountingTextEmbedder(Arc::clone(&calls))),
+            Arc::new(CountingTextEmbedder {
+                inner: TextEmbedder(model.to_owned()),
+                calls: Arc::clone(&calls),
+            }),
             max_input_tokens,
             fallback,
         ),
