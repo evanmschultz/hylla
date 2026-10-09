@@ -1,3 +1,5 @@
+import { RemoteError } from "@/lib/remote/rpcClient";
+import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import { invoke } from "@tauri-apps/api/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHyllaClient } from "./client";
@@ -7,7 +9,9 @@ import {
   HTTP_TIMEOUT_MS,
   HyllaClientError,
   httpRequest,
+  LINK_DOWN,
   tauriInvoke,
+  tauriInvokeRaw,
 } from "./transport";
 
 // Stub the v2 IPC bridge so the `invoke` leg is drivable under vitest's node env
@@ -344,6 +348,37 @@ describe("tauriInvoke deadline (offline)", () => {
       message: "FeError: no such workflow",
       body: undefined,
     });
+  });
+
+  // On the phone every desktop command rides the paired link, and a drop
+  // rejects the call with the link's own error object, not a backend string.
+  it("a call the link dropped says in plain words that the desktop is away", async () => {
+    const drops = [
+      new RemoteNotConnected("hylla_kanban_board_mark"),
+      new RemoteError("disconnected", "link to the desktop failed"),
+    ];
+    for (const drop of drops) {
+      vi.mocked(invoke).mockRejectedValue(drop);
+      await expect(
+        tauriInvoke("hylla_kanban_board_mark"),
+      ).rejects.toMatchObject({
+        kind: "tauri",
+        message: LINK_DOWN,
+        cause: drop,
+      });
+      await expect(
+        tauriInvokeRaw("hylla_attachment_save", new Uint8Array(1), {}),
+      ).rejects.toMatchObject({ kind: "tauri", message: LINK_DOWN });
+    }
+  });
+
+  it("no rejection ever surfaces as the bare `invoke <command> failed`", async () => {
+    vi.mocked(invoke).mockRejectedValue(new Error("an internal failure"));
+    const said = await tauriInvoke<string>("hylla_kanban_board_mark").catch(
+      (e: Error) => e.message,
+    );
+    expect(said).not.toMatch(/invoke|hylla_/);
+    expect(said.length).toBeGreaterThan(0);
   });
 
   it("carries a structured rejection as its message and typed body", async () => {

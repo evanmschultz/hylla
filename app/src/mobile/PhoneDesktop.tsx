@@ -179,8 +179,9 @@ function bodyOf(state: Link): string | null {
  * check inside was declared. With no bound an open link is labelled rather than
  * torn down, once the declaration has been read. A button dials on the user's
  * word wherever the phone will not: once it has stopped trying — the desktop
- * never answered, or its owner said no, and a refusal is never retried without
- * a person asking — and on an open link no declared bound can verify.
+ * never answered, or kept saying no through every declared redial, or its owner
+ * paused it, and none of these is retried again without a person asking — and
+ * on an open link no declared bound can verify.
  */
 export function PhoneDesktop({
   desktop,
@@ -296,14 +297,20 @@ export function PhoneDesktop({
       if (!live) return;
       if (client.current === dialled) client.current = null;
       const cause = phone ? faultOfPhone(phone.kind) : faultOf(close);
-      noteFault(cause);
-      // A phone that cannot start a link, and a desktop that answered no, have
-      // both settled the question: redialling asks it again. Unlocking, pairing
+      // The desktop's no is uniform on the wire: a revoked phone, a busy
+      // handshake gate, a handshake slower than the desktop's bound and a
+      // listener going down all close with the same 4000. One refusal is no
+      // evidence this phone was turned away, so it is redialled like a drop
+      // and named only once the declared redials have all been refused too.
+      const refused = refusedBy(close) && close?.kind !== "desktop-paused";
+      if (!refused) noteFault(cause);
+      // A phone that cannot start a link, and a desktop whose owner paused it,
+      // have settled the question: redialling asks it again. Unlocking, pairing
       // or a person's tap is what changes the answer. A cause the native side
       // could not place stops the schedule too — a link that would not open is
       // not one a timer fixes — but it is named as unplaced rather than pinned
       // on this phone, and a real connectivity change may still dial it.
-      if (phone !== undefined || refusedBy(close)) {
+      if (phone !== undefined || close?.kind === "desktop-paused") {
         setState({
           kind: "lost",
           reason,
@@ -312,9 +319,7 @@ export function PhoneDesktop({
               ? "unknown"
               : phone !== undefined
                 ? "phone"
-                : close?.kind === "desktop-paused"
-                  ? "paused"
-                  : "refused",
+                : "paused",
         });
         return;
       }
@@ -323,12 +328,22 @@ export function PhoneDesktop({
       void decl.then(({ retry }) => {
         if (!live) return;
         if (!retry.ok) {
-          setState({ kind: "lost", reason, stopped: "undeclared" });
+          if (refused) noteFault(cause);
+          setState({
+            kind: "lost",
+            reason,
+            stopped: refused ? "refused" : "undeclared",
+          });
           return;
         }
         const wait = retryDelay(retry.policy, tries);
         if (wait === null) {
-          setState({ kind: "lost", reason, stopped: "unreachable" });
+          if (refused) noteFault(cause);
+          setState({
+            kind: "lost",
+            reason,
+            stopped: refused ? "refused" : "unreachable",
+          });
           return;
         }
         setState({ kind: "retrying", reason });

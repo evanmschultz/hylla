@@ -28,6 +28,14 @@ import { ALIVE_KEY, RETRY_KEYS, type RetryPolicy } from "./reconnect";
 
 const PINNED = { host: "127.0.0.1:4953", fingerprint: "ab12-cd34" };
 
+/** `link_open` as the native side reports the desktop's uniform pre-admission no. */
+const REFUSED = {
+  kind: "refused",
+  message: 'desktop refused the link: 4000 "rejected"',
+  code: CLOSE.REJECTED,
+  reason: "rejected",
+};
+
 /** Small, so a whole backoff runs in real time inside one spec. */
 const POLICY: RetryPolicy = { firstMs: 20, maxMs: 40, attempts: 3 };
 const ALIVE_MS = 150;
@@ -421,13 +429,27 @@ describe("the phone reconnects by itself", () => {
     expect(screen.queryByText(/refused/i)).toBe(null);
   });
 
-  it("a handshake the desktop refused is not redialled either", async () => {
-    desktop.link.refuseOpen = {
-      kind: "refused",
-      message: 'desktop refused the link: 4000 "rejected"',
-      code: CLOSE.REJECTED,
-      reason: "rejected",
-    };
+  // The desktop answers every failed admission with the same 4000, a busy
+  // handshake gate or a handshake slower than its bound included, so one
+  // refusal after a drop is no evidence the phone was turned away.
+  it("a dial the desktop refuses once after a drop is redialled by itself, and never called a refusal", async () => {
+    boot();
+    await live();
+    desktop.link.refuseOpen = REFUSED;
+
+    act(() =>
+      desktop.link.end({ kind: "error", message: "desktop went away" }),
+    );
+
+    await waitFor(() => expect(desktop.dials).toBe(3));
+    await live();
+    expect(screen.queryByText(/refused/i)).toBe(null);
+    expect(button(/try again/i)).toBe(null);
+    expect(screen.queryByRole("alert")).toBe(null);
+  });
+
+  it("a desktop that keeps refusing is redialled only the declared number of times, then says it refused", async () => {
+    desktop.link.refusing = REFUSED;
     boot();
 
     await waitFor(() =>
@@ -435,25 +457,42 @@ describe("the phone reconnects by itself", () => {
         "The desktop refused this device",
       ),
     );
+    expect(desktop.dials).toBe(1 + POLICY.attempts);
     await sleep(POLICY.maxMs * 4);
-    expect(desktop.dials).toBe(1);
-    // Coming back to the front is a hint, and a refusal does not change on one.
+    expect(desktop.dials).toBe(1 + POLICY.attempts);
+    // Coming back to the front is a hint, and a settled refusal does not change on one.
     setVisibility("hidden");
     act(() => setVisibility("visible"));
     await sleep(POLICY.maxMs * 4);
-    expect(desktop.dials).toBe(1);
+    expect(desktop.dials).toBe(1 + POLICY.attempts);
     // The tap is the person asking, and its button is always there.
+    desktop.link.refusing = null;
     fireEvent.click(button(/try again/i) as HTMLElement);
     await live();
   });
 
-  it("PROBE the network coming back does not redial a desktop that refused", async () => {
-    desktop.link.refuseOpen = {
-      kind: "refused",
-      message: 'desktop refused the link: 4000 "rejected"',
-      code: CLOSE.REJECTED,
-      reason: "rejected",
-    };
+  // The same 4000 closes a live link when the desktop's listener goes down
+  // without a restart, so it is retried like any other no before it is believed.
+  it("a live link the desktop closes with its no is redialled, and comes back once the desktop admits", async () => {
+    boot();
+    await live();
+    desktop.link.refuseOpen = REFUSED;
+
+    act(() =>
+      desktop.link.end({
+        kind: "close",
+        code: CLOSE.REJECTED,
+        reason: "rejected",
+      }),
+    );
+
+    await waitFor(() => expect(desktop.dials).toBe(3));
+    await live();
+    expect(screen.queryByText(/refused/i)).toBe(null);
+  });
+
+  it("PROBE the network coming back does not redial a desktop that kept refusing", async () => {
+    desktop.link.refusing = REFUSED;
     boot();
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
@@ -464,7 +503,19 @@ describe("the phone reconnects by itself", () => {
       window.dispatchEvent(new Event("online"));
     });
     await sleep(POLICY.maxMs * 4);
-    expect(desktop.dials).toBe(1);
+    expect(desktop.dials).toBe(1 + POLICY.attempts);
+  });
+
+  it("while a refusal is being redialled the phone says it is reconnecting, not that it was refused", async () => {
+    boot(stored({ [RETRY_KEYS.firstMs]: 400, [RETRY_KEYS.maxMs]: 400 }));
+    await live();
+    desktop.link.refusing = REFUSED;
+    act(() => desktop.link.end({ kind: "error", message: "wifi dropped" }));
+
+    await waitFor(() => expect(desktop.dials).toBe(2));
+    await waitFor(() => expect(dot()).toContain("Reconnecting"));
+    expect(screen.queryByRole("alert")).toBe(null);
+    expect(detail()).not.toMatch(/refused this device/);
   });
 
   it("PROBE the network coming back does not redial a desktop that paused", async () => {
@@ -810,12 +861,7 @@ describe("the phone reconnects by itself", () => {
   });
 
   it("says the desktop refused this device, and points at the screen that knows why", async () => {
-    desktop.link.refuseOpen = {
-      kind: "refused",
-      message: 'desktop refused the link: 4000 "rejected"',
-      code: CLOSE.REJECTED,
-      reason: "rejected",
-    };
+    desktop.link.refusing = REFUSED;
     boot();
     await waitFor(() => expect(dot()).toContain("Disconnected"));
     expect(detail()).toContain(
