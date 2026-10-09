@@ -18704,3 +18704,19 @@ to a fixture repo without its licence checked on its source page.
 Broken if: a lane or gate rebuilds a crate whose inputs did not change; a lane's build dir keeps
 stale builds after a merge of main; a front-end-only lane writes a Rust build dir; the push gate
 runs the Rust tests twice.
+
+## DL-592 · DEFAULTS MATCH THE DEVELOPER'S OWN SETUP; ONE FONT SIZE CHANGES EVERY SURFACE (dev-ruled 2026-10-09, card c94921e8; extends DL-589)
+
+1. **Shipped defaults match the developer's own settings** unless there is a clear reason not to,
+   e.g. a cost or a privacy choice a new user must opt into. He named board embeddings ON and
+   summaries on enrichment possibly OFF by default, which differ from his own setup. Each such
+   exception is named, with its reason.
+2. **The default font size is 12.**
+3. **One global font size changes EVERY text surface** — sidebar, file list, board, terminals panel,
+   Markdown preview, AI chat, terminal, editor, app text — and headings scale from it in proportion.
+   A surface with its own design size (e.g. the file list at 13 px) is restyled to follow the one
+   number. The setting says plainly that it is global unless a surface is changed on its own; a user
+   may override any surface in Settings. "Not the VS Code way, where you hunt each one down."
+
+Broken if: with no per-surface override, any text surface draws at a size not derived from the one
+global number; a shipped default differs from the developer's own setting without a named reason.
