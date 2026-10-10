@@ -18842,3 +18842,15 @@ size does not follow the global size.
 
 Broken if: a gate passes over a failure without two clean re-runs by id; a re-run flake has no card;
 a timeout is raised instead of the test being fixed.
+
+## DL-601 · BEFORE RELEASE, A MIGRATION RUNS ONCE AND ITS CODE IS DELETED; BACKFILLED TIMES SIT ONE SECOND BEFORE THE UPGRADE (dev-ruled 2026-10-09, card 1d7abbd0)
+
+1. **Until release, the developer is Hylla's only user.** A schema migration is proven on a copy of
+   his data, run once on his data, and then deleted: the schema is created fresh at its current
+   shape, with no upgrade path kept for older files. A file older than the current shape is refused
+   loudly, naming the version.
+2. **A time that was never recorded is backfilled as one second before the upgrade ran**, still
+   marked backfilled.
+
+Broken if: migration code for a step already run on his data remains after release prep; a
+backfilled time equals or follows the upgrade time.
