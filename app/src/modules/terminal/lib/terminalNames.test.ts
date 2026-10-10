@@ -1,9 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+/** What the terminal service answers `pty_sessions` with, per test. */
+const service = vi.hoisted(() => ({ answer: [] as unknown }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(async (cmd: string) => {
+    if (cmd === "pty_sessions") return service.answer;
+    throw new Error(`unexpected ${cmd}`);
+  }),
+}));
+
 import {
   describedName,
   folderName,
+  refreshTerminalNames,
   type TerminalSession,
   terminalNames,
+  useTerminalNames,
 } from "./terminalNames";
 
 function session(
@@ -80,5 +92,41 @@ describe("terminal names (DL-462)", () => {
     expect(folderName("C:\\Users\\me")).toBe("me");
     expect(folderName("/")).toBe("/");
     expect(describedName(session(1, { folder: "/" }))).toBe("/ · zsh");
+  });
+});
+
+describe("reading the terminals from the service", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useTerminalNames.setState({
+      sessions: [],
+      names: new Map(),
+      error: null,
+      loaded: false,
+    });
+  });
+
+  it("an empty list is no terminals, and no error", async () => {
+    service.answer = [];
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    await refreshTerminalNames();
+    const state = useTerminalNames.getState();
+    expect(state).toMatchObject({ sessions: [], error: null, loaded: true });
+    expect(logged).not.toHaveBeenCalled();
+  });
+
+  it("an answer that is not a list is the service's fault, said in those words", async () => {
+    service.answer = null;
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    await refreshTerminalNames();
+    const { error, loaded } = useTerminalNames.getState();
+    expect(loaded).toBe(true);
+    expect(error).toBe(
+      "Error: pty_sessions answered null, not a list of terminals",
+    );
+    expect(logged).toHaveBeenCalledWith(
+      "[hylla] could not list the terminals:",
+      error,
+    );
   });
 });

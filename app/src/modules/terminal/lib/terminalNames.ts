@@ -118,7 +118,13 @@ export function refreshTerminalNames(): Promise<void> {
     do {
       again = false;
       try {
-        const sessions = await invoke<TerminalSession[]>("pty_sessions");
+        const sessions = await invoke<unknown>("pty_sessions");
+        // The answer crosses a process boundary: anything but a list is the
+        // service's fault, named as such rather than as a crash further in.
+        if (!Array.isArray(sessions))
+          throw new Error(
+            `pty_sessions answered ${JSON.stringify(sessions)}, not a list of terminals`,
+          );
         useTerminalNames.setState({
           sessions,
           names: terminalNames(sessions),

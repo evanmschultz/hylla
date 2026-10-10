@@ -52,6 +52,10 @@ export async function installTauriStub(page: Page): Promise<void> {
         // The main window's notices poll reads this; no row declared here.
         case "hylla_notices_get":
           return notices;
+        // This page starts no shell (`pty_open` answers null), so the
+        // terminal service holds none.
+        case "pty_sessions":
+          return [];
         default:
           return null;
       }
