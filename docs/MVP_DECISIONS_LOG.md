@@ -18890,3 +18890,15 @@ readiness blocks another's; a revert happens without a ruling.
 
 Broken if: the desktop bell sits anywhere but beside the settings gear; a count badge draws a colour
 the theme does not define.
+
+## DL-605 · AN OPEN CARD FILLS ITS WHOLE CONTAINER, WITH NOTHING EXPANDED UNTIL THE PERSON ASKS (dev-ruled 2026-10-10; restates and extends DL-583)
+
+1. **An open card takes the whole container** below the "‹ Board" header bar: no inner box, border
+   or padding around it, on desktop and phone.
+2. **Card actions are not an ellipsis button on the left**: the actions sit in the card's header row
+   at the right, named, without a "⋯ Card actions" button.
+3. **On opening, everything is folded**: the card header (details) and the reply/comment box start
+   closed; the person reads the title, opens what they need, and opens the reply box to write.
+
+Broken if: an open card shows a surrounding box or padding; a "⋯ Card actions" button sits on the
+left; the header or the reply box is expanded when a card first opens.
