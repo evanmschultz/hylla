@@ -21,28 +21,11 @@ import {
 } from "@/modules/settings/store";
 import type { Terminal } from "@xterm/xterm";
 import { type RefObject, useEffect, useRef } from "react";
+import { drawnCell, glyphSize } from "./cellSize";
 import { keysSheetOpen } from "./keysSlot";
 import { clampZoom, REFIT_MIN, trackPinch } from "./pinchGesture";
 import { getLiveSlotForLeaf } from "./rendererPool";
 import { reportRemoteScreen } from "./useTerminalSession";
-
-type Core = {
-  _renderService?: {
-    dimensions?: { css?: { cell?: { width: number; height: number } } };
-  };
-  _charSizeService?: { width: number; height: number; hasValidSize?: boolean };
-};
-
-/**
- * The cell as drawn now, in CSS px. Null until the renderer has measured, so
- * no caller scales off a zero cell.
- */
-function drawnCell(term: Terminal): { width: number; height: number } | null {
-  const cell = (term as unknown as { _core?: Core })._core?._renderService
-    ?.dimensions?.css?.cell;
-  if (!cell || !(cell.width > 0) || !(cell.height > 0)) return null;
-  return cell;
-}
 
 /** Height of one row as drawn, in CSS px; 0 until the renderer has measured. */
 export function drawnRowHeight(term: Terminal | null | undefined): number {
@@ -59,8 +42,8 @@ export function drawnRowHeight(term: Terminal | null | undefined): number {
 function fontRatio(term: Terminal): CellRatio | null {
   const font = term.options.fontSize;
   if (!font) return null;
-  const glyph = (term as unknown as { _core?: Core })._core?._charSizeService;
-  if (glyph && glyph.width > 0 && glyph.height > 0) {
+  const glyph = glyphSize(term);
+  if (glyph) {
     const lineHeight = term.options.lineHeight ?? 1;
     return {
       advance: glyph.width / font,

@@ -455,10 +455,10 @@ describe("pinch zoom on the terminal surface", () => {
 });
 
 /**
- * A long-press on the phone's terminal opens its edit menu, as a long-press in
- * any text field does: Copy for the word under the finger, and Paste always.
- * Paste goes the way the Keys sheet's Paste goes, one bracketed paste where
- * the program asked for it.
+ * A long-press on words of the phone's terminal is the system's selection. A
+ * long-press where there are none opens Paste, as a text field's empty space
+ * does. Paste goes the way the Keys sheet's Paste goes, one bracketed paste
+ * where the program asked for it.
  */
 describe("long-press on the terminal", () => {
   /** What this view's own clipboard holds; jsdom's, never the machine's. */
@@ -561,7 +561,7 @@ describe("long-press on the terminal", () => {
     expect(screen.queryByRole("toolbar", { name: "Edit" })).toBeNull();
   });
 
-  it("on a word selects it and offers Copy beside Paste", async () => {
+  it("on a word leaves the press to the system's own selection", async () => {
     const leafId = await liveLeaf();
     await new Promise<void>((done) =>
       termOf(leafId).write("hello world", done),
@@ -570,18 +570,209 @@ describe("long-press on the terminal", () => {
     const el = await surfaceFor(leafId);
 
     press(el, 5, 5, 500);
-    expect(termOf(leafId).getSelection()).toBe("hello");
-    const menu = screen.getByRole("toolbar", { name: "Edit" });
+    // iOS selects the word, with its handles and Copy menu, in the text laid
+    // over the grid; a menu of ours on top would cover them.
+    expect(screen.queryByRole("toolbar", { name: "Edit" })).toBeNull();
+    expect(termOf(leafId).getSelection()).toBe("");
+    // Past the line's end there is no word: Paste is offered there.
+    press(el, 300, 5, 500);
     expect(
-      within(menu)
+      within(screen.getByRole("toolbar", { name: "Edit" }))
         .getAllByRole("button")
         .map((b) => b.textContent),
-    ).toEqual(["Copy", "Paste"]);
-
-    fireEvent.click(within(menu).getByRole("button", { name: "Copy" }));
-    await waitFor(() => expect(clipboardText).toBe("hello"));
-    expect(termOf(leafId).getSelection()).toBe("");
+    ).toEqual(["Paste"]);
     expect(writes).toEqual([]);
+  });
+
+  /** "hello world" in a grid inside the surface, its text laid over it. */
+  async function laidOver() {
+    const leafId = await liveLeaf();
+    await new Promise<void>((done) =>
+      termOf(leafId).write("hello world", done),
+    );
+    const term = termOf(leafId);
+    const { TEXT_LAYER_CLASS, TextLayerAddon } = await import(
+      "../lib/textLayer"
+    );
+    // This file's grids are made before the build is the phone's.
+    if (!term.element?.querySelector(`.${TEXT_LAYER_CLASS}`))
+      term.loadAddon(new TextLayerAddon());
+    const el = await surfaceFor(leafId);
+    // The grid inside the surface, as the terminal stack holds it.
+    if (term.element) el.append(term.element);
+    term.refresh(0, term.rows - 1);
+    const row = await waitFor(() => {
+      const r = term.element?.querySelector("[data-term-row]");
+      expect(r?.textContent).toBe("hello world");
+      return r;
+    });
+    if (!row?.firstChild) throw new Error("no laid-over text");
+    layOutGrid(leafId);
+    return { term, el, text: row.firstChild };
+  }
+
+  it("while words are selected, leaves every press to the selection", async () => {
+    const { el, text } = await laidOver();
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, 5);
+    document.getSelection()?.removeAllRanges();
+    document.getSelection()?.addRange(range);
+
+    // A press on a handle, or anywhere: the system's.
+    press(el, 300, 5, 500);
+    expect(screen.queryByRole("toolbar", { name: "Edit" })).toBeNull();
+
+    // Control: with nothing selected the same press offers Paste.
+    document.getSelection()?.removeAllRanges();
+    press(el, 300, 5, 500);
+    expect(screen.getByRole("toolbar", { name: "Edit" })).toBeTruthy();
+  });
+
+  /**
+   * Measured on the simulator: with the terminal's input not focused, a
+   * long-press on an empty row below the prompt makes iOS select the nearest
+   * text above it as well, so its Copy menu and our Paste open together over
+   * words the finger was never on.
+   */
+  it("on empty space, drops a selection the system made of nearby words", async () => {
+    const { el, text } = await laidOver();
+    vi.useFakeTimers();
+    try {
+      const finger = [{ clientX: 300, clientY: 5 }];
+      fireEvent.touchStart(el, { touches: finger, changedTouches: finger });
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      // The system's own long-press, landing on the nearest words.
+      const range = document.createRange();
+      range.setStart(text, 6);
+      range.setEnd(text, 11);
+      document.getSelection()?.removeAllRanges();
+      document.getSelection()?.addRange(range);
+      act(() => {
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+      fireEvent.touchEnd(el, { touches: [], changedTouches: finger });
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(
+        within(screen.getByRole("toolbar", { name: "Edit" }))
+          .getAllByRole("button")
+          .map((b) => b.textContent),
+      ).toEqual(["Paste"]);
+      expect(document.getSelection()?.toString()).toBe("");
+    } finally {
+      vi.useRealTimers();
+      document.getSelection()?.removeAllRanges();
+    }
+  });
+
+  /**
+   * Measured on the simulator: with the keyboard up, iOS gives a long-press
+   * to the focused field and selects nothing. jsdom has no hit testing, so
+   * the point lands where the page's own `caretRangeFromPoint` says: in
+   * "world".
+   */
+  it("with the keyboard up, lets the input go and selects the word on lift", async () => {
+    const { term, el, text } = await laidOver();
+    const caret = document.createRange();
+    caret.setStart(text, 8);
+    Object.defineProperty(document, "caretRangeFromPoint", {
+      configurable: true,
+      value: () => caret,
+    });
+    try {
+      term.focus();
+      expect(document.activeElement).toBe(term.textarea);
+      vi.useFakeTimers();
+      const finger = [{ clientX: 85, clientY: 5 }];
+      fireEvent.touchStart(el, { touches: finger, changedTouches: finger });
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      expect(document.activeElement).not.toBe(term.textarea);
+      // Under the finger nothing is selected yet: the press would drop it.
+      expect(document.getSelection()?.toString()).toBe("");
+      fireEvent.touchEnd(el, { touches: [], changedTouches: finger });
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(document.getSelection()?.toString()).toBe("world");
+      expect(screen.queryByRole("toolbar", { name: "Edit" })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      Reflect.deleteProperty(document, "caretRangeFromPoint");
+      document.getSelection()?.removeAllRanges();
+    }
+  });
+
+  /**
+   * Output arriving while the finger is down lays the pressed row again, as
+   * a status line or a spinner on it would: the word is still selected on
+   * lift, from its cells, and Copy gives it.
+   */
+  it("with the keyboard up and output arriving, still selects the pressed word on lift", async () => {
+    const { term, el, text } = await laidOver();
+    const caret = document.createRange();
+    caret.setStart(text, 8);
+    Object.defineProperty(document, "caretRangeFromPoint", {
+      configurable: true,
+      value: () => caret,
+    });
+    try {
+      term.focus();
+      vi.useFakeTimers();
+      const finger = [{ clientX: 85, clientY: 5 }];
+      fireEvent.touchStart(el, { touches: finger, changedTouches: finger });
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      vi.useRealTimers();
+      // A mark drawn further along the pressed row, the cursor put back.
+      await new Promise<void>((done) =>
+        term.write("\x1b7\x1b[1;14H!\x1b8", done),
+      );
+      term.refresh(0, term.rows - 1);
+      await waitFor(() =>
+        expect(
+          term.element?.querySelector("[data-term-row]")?.textContent,
+        ).toBe("hello world  !"),
+      );
+      // Precondition: the press's row was laid again, its old text is gone.
+      expect(text.isConnected).toBe(false);
+      fireEvent.touchEnd(el, { touches: [], changedTouches: finger });
+      await waitFor(() =>
+        expect(document.getSelection()?.toString()).toBe("world"),
+      );
+      const { selectedText } = await import("../lib/textLayer");
+      expect(selectedText(term)).toBe("world");
+      expect(screen.queryByRole("toolbar", { name: "Edit" })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      Reflect.deleteProperty(document, "caretRangeFromPoint");
+      document.getSelection()?.removeAllRanges();
+    }
+  });
+
+  it("with the keyboard down, leaves a press on a word to the system", async () => {
+    const { el, text } = await laidOver();
+    const caret = document.createRange();
+    caret.setStart(text, 8);
+    Object.defineProperty(document, "caretRangeFromPoint", {
+      configurable: true,
+      value: () => caret,
+    });
+    try {
+      const typing = document.activeElement;
+      if (typing instanceof HTMLElement) typing.blur();
+      press(el, 85, 5, 500);
+      expect(document.getSelection()?.toString()).toBe("");
+      expect(screen.queryByRole("toolbar", { name: "Edit" })).toBeNull();
+    } finally {
+      Reflect.deleteProperty(document, "caretRangeFromPoint");
+    }
   });
 
   it("a short tap opens no menu", async () => {
