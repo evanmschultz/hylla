@@ -100,7 +100,8 @@ and runs only what it selects.
 GATE_BASE=main`. `lanes.py env <job>` prints that line. `cargo xtask gate-plan --base main` alone
 prints what the lane owes without running it. Its dirs start from the shared warm seed, and a
 merge into the lane swaps a moved dir for the current seed by itself (DL-591; the after-merge
-hooks `lanes.py new` installs, `lanes.py hooks check`).
+hooks `lanes.py new` installs, `lanes.py hooks check`). `lanes.py new <job> --card <key>` refuses
+while any lane holds unmerged commits with no standing lease or keep, and names each way out.
 
 **PUSH, until MVP (DL-436 item 2).** After `GATE_RESULT: PASS`, push with `git push --no-verify` and
 pin CI to that exact SHA. The container run in the pre-push hook is retired (DL-440 item 3). Hosted
@@ -410,7 +411,8 @@ a pipeline INSIDE this script; it does NOT protect `bash gate.sh | tail`, becaus
 setting belongs to the shell that owns the pipeline, and there the outer shell owns it.
 
 **A reported SKIP is not a false pass — but it is not a pass either; name every skipped tier.** Then:
-affected non-Rust gates; orchestrator commits and runs `graphify update .` after every commit;
+affected non-Rust gates; orchestrator commits (the commit's hook rebuilds the graph;
+`lanegraph.py wait <checkout>` confirms it is at HEAD, process.md §7);
 brings the board up to date; then pushes (standing-authorized, §6; `--no-verify` until MVP, DL-436)
 and pins CI to the exact SHA. The
 ORCHESTRATOR may `git add -N` untracked files before diff review — **subagents never stage** (§6).

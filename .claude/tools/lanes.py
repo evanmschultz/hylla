@@ -2,7 +2,11 @@
 
     python3 -B lanes.py seed status
     python3 -B lanes.py seed refresh [--set S]... [--steps a,b] [--base main]
-    python3 -B lanes.py new <job> [--set S]... [--allow-stale-seed] [--no-pnpm] [--owner-pid P]
+    python3 -B lanes.py new <job> --card <key> [--set S]... [--allow-stale-seed] [--no-pnpm]
+                                  [--owner-pid P]
+    python3 -B lanes.py keep <job> --card <key> --ruling <DL or card> [--until YYYY-MM-DD]
+                                                       keep an unmerged lane past its lease
+    python3 -B lanes.py renew <job> [--card <key>]     lease the lane another day
     python3 -B lanes.py env <job>
     python3 -B lanes.py reseed <job> [--set S]... [--base main]
                                                        swap a moved lane's build dirs for the
@@ -146,7 +150,17 @@ the seed holds exactly what those steps make: `--steps` names everything the new
 
 EVERY LANE GETS ITS OWN GRAPHIFY GRAPH OF ITS OWN BRANCH (`lanegraph.rebuild`), built last in
 `new`; `new` and `env` print the line an agent in the lane queries it with. A failed build is a
-failed `new`.
+failed `new`. After that the hooks keep it current: `hooks install` puts a `lanegraph.py
+rebuild-bg` block in post-commit, post-merge, post-rewrite and post-checkout, and removes
+graphify's own blocks, which rebuilt only one commit's files and whose current template skips
+every linked worktree (main is one here); `hooks check` fails while one of graphify's is present.
+
+NO NEW LANE OVER UNMERGED WORK NOBODY ACCOUNTS FOR (`worktrees.unlanded`). `new` takes the card
+the lane serves and records it with a day's lease in the common git config; the post-commit hook
+and `env`, `cli` and `app` renew the lease. A `work/*` branch holding commits main lacks whose
+lease ran out and that has no unexpired KEEP (`keep`) is UNACCOUNTED, and `new` refuses while any
+is, naming each with its commits, age and card, and the four ways out: land it, discard it, keep
+it, or renew it.
 
 `seed refresh` and `new` write git state (`worktree add`); only the orchestrator runs them.
 
@@ -874,16 +888,39 @@ def owner_pid(explicit=None):
                     "<pid of the process the lane lives as long as>; refusing")
 
 
+def check_card(card):
+    try:
+        worktrees._check_card(card)
+    except worktrees.WorktreeError as e:
+        raise LaneError(f"--card: {e}") from None
+
+
+def refuse_unaccounted(repo):
+    """Refuse while any lane of `repo` holds unmerged work with no standing lease or keep."""
+    try:
+        bad = worktrees.unaccounted(repo)
+    except worktrees.WorktreeError as e:
+        raise LaneError(f"cannot tell whether a lane holds unmerged work nobody accounts for ({e}); "
+                        "refusing to mint over it") from None
+    if bad:
+        raise LaneError(f"{len(bad)} lane(s) hold unmerged work with no standing lease or keep; "
+                        "account for each before minting another:\n"
+                        + worktrees.format_refusal(bad))
+
+
 def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main", owner=None,
-        free=None, sweep=None):
+        free=None, sweep=None, card=None):
     """Worktree + warm build dirs + node_modules for `job`. Returns (lane path, {set: target}).
 
     The worktree is locked with `worktrees.lock_reason`, and the volumes must hold the declared
-    minimum free space (sweeping finished scratch first, as `worktrees.create` does).
+    minimum free space (sweeping finished scratch first, as `worktrees.create` does). Refused while
+    any lane is unaccounted; the new lane records `card` and a day's lease.
     """
     worktrees._check_job(job)
     reap._check_id("lane", job)
     lanetest.check_job(job)
+    check_card(card)
+    refuse_unaccounted(repo)
     root = reap._root(root)
     pid = owner_pid(owner)
     lane = _lane_path(repo, job)
@@ -927,6 +964,7 @@ def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main", o
                     _say(f"ok {s}: cloned in {time.monotonic() - t0:.1f}s -> {t}")
                 _git(repo, "worktree", "add", "--lock", "--reason", worktrees.lock_reason(job, pid),
                      lane, "-b", worktrees.BRANCH_PREFIX + job, base)
+                worktrees.record_mint(repo, job, card)
     except BaseException:
         for t in made:
             reap._confine(t)
@@ -1054,18 +1092,49 @@ def ensure_fresh(repo, sets, root=None, base="main"):
 
 # The hooks live in the repository's ONE hooks dir (`git rev-parse --git-path hooks`), which every
 # worktree runs, so one install covers every lane; `new` installs them each time, so a lane is
-# never minted without them. A block, never a whole file: other tools (graphify) own the rest.
+# never minted without them. Blocks, never a whole file: other tools own the rest.
 HOOK_MARK = "hylla-lanes-after-merge"
 HOOK_RUN = ('top=$(git rev-parse --show-toplevel) && python3 -B "$top/.claude/tools/lanes.py" '
             'after-merge --checkout "$top" || echo "lanes after-merge FAILED: this checkout\'s '
             'build dirs were NOT reseeded yet; the next lanes.py env, cli, app or graph on this '
             'lane finishes it first" >&2')
+# A commit is a lane at work: it renews the lane's lease (worktrees.unlanded).
+LEASE_MARK = "hylla-lanes-lease"
+LEASE_RUN = ('top=$(git rev-parse --show-toplevel) && python3 -B "$top/.claude/tools/worktrees.py" '
+             'lease --checkout "$top" 2>/dev/null || echo "lane lease NOT renewed for $top (its '
+             'worktrees.py predates \\`lease\\`: merge main into it, or run lanes.py renew)" >&2')
+# Every move of HEAD rebuilds the checkout's graph in the background (lanegraph.rebuild_bg).
+# GRAPHIFY_SKIP_HOOK=1 is land.py's: it rebuilds main itself and deletes the lane. A rebase
+# commits once per picked commit; post-rewrite rebuilds once at its end instead.
+GRAPH_MARK = "hylla-lanegraph-rebuild"
+GRAPH_RUN = ('top=$(git rev-parse --show-toplevel) && { python3 -B "$top/.claude/tools/lanegraph.py" '
+             'rebuild-bg "$top" >/dev/null || echo "graph rebuild NOT started for $top: run '
+             'python3 -B .claude/tools/lanegraph.py rebuild-bg $top" >&2; }')
+GRAPH_SKIP = '[ "${GRAPHIFY_SKIP_HOOK:-0}" != "1" ]'
+GRAPH_NO_REBASE = ('[ ! -d "$(git rev-parse --git-path rebase-merge)" ] && '
+                   '[ ! -d "$(git rev-parse --git-path rebase-apply)" ]')
+# post-checkout: only a branch switch ($3 = 1) that moved HEAD, and never a new worktree's first
+# checkout ($1 all zeros): `lanes.py new` builds that graph itself, waited for.
+GRAPH_CHECKOUT = ('[ "$3" = "1" ] && [ "$1" != "$2" ] && [ -n "$(printf %s "$1" | tr -d 0)" ]')
 # post-merge runs after every merge that needs no commit of its own. A merge that stopped on a
 # conflict ends in `git commit`, which runs post-commit and no post-merge: HEAD^2 tells it apart.
-HOOKS = {
-    "post-merge": HOOK_RUN,
-    "post-commit": f"if git rev-parse -q --verify HEAD^2 >/dev/null; then\n  {HOOK_RUN}\nfi",
-}
+HOOK_BLOCKS = (
+    (HOOK_MARK, "post-merge", HOOK_RUN),
+    (HOOK_MARK, "post-commit", f"if git rev-parse -q --verify HEAD^2 >/dev/null; then\n  {HOOK_RUN}\nfi"),
+    (LEASE_MARK, "post-commit", LEASE_RUN),
+    (GRAPH_MARK, "post-commit", f"if {GRAPH_SKIP} && {GRAPH_NO_REBASE}; then\n  {GRAPH_RUN}\nfi"),
+    (GRAPH_MARK, "post-merge", f"if {GRAPH_SKIP}; then\n  {GRAPH_RUN}\nfi"),
+    (GRAPH_MARK, "post-rewrite", f"if {GRAPH_SKIP}; then\n  {GRAPH_RUN}\nfi"),
+    (GRAPH_MARK, "post-checkout", f"if {GRAPH_SKIP} && {GRAPH_CHECKOUT}; then\n  {GRAPH_RUN}\nfi"),
+)
+HOOK_WHY = {HOOK_MARK: "a lane's build dirs follow every merge (DL-591)",
+            LEASE_MARK: "a commit renews the lane's lease",
+            GRAPH_MARK: "the checkout's graph is rebuilt, in the background, whenever HEAD moves"}
+# graphify's own blocks: the post-commit one rebuilt only the files a commit changed, and its
+# current template skips every linked worktree, which in this layout is every checkout, main too.
+# Ours replace them; one left in place rebuilds a second time, racing ours on the same graph.
+GRAPHIFY_BLOCKS = (("# graphify-hook-start", "# graphify-hook-end"),
+                   ("# graphify-checkout-hook-start", "# graphify-checkout-hook-end"))
 
 
 def hooks_dir(repo):
@@ -1073,15 +1142,22 @@ def hooks_dir(repo):
     return os.path.realpath(d if os.path.isabs(d) else os.path.join(repo, d))
 
 
-def hook_block(name):
-    return (f"# {HOOK_MARK}-start\n# Installed by .claude/tools/lanes.py (DL-591): a lane's build "
-            f"dirs follow every merge.\n{HOOKS[name]}\n# {HOOK_MARK}-end\n")
+def hook_block(name, mark=HOOK_MARK):
+    """The block `mark` puts in hook `name`."""
+    body = next(b for m, n, b in HOOK_BLOCKS if m == mark and n == name)
+    return (f"# {mark}-start\n# Installed by .claude/tools/lanes.py: {HOOK_WHY[mark]}.\n"
+            f"{body}\n# {mark}-end\n")
+
+
+def _hook_names():
+    return sorted({n for _, n, _ in HOOK_BLOCKS})
 
 
 def hooks_problems(repo):
-    """Each hook that is missing our block, stale, or not executable. Empty when installed."""
+    """Each hook that is missing one of our blocks, stale, not executable, or still carrying one
+    of graphify's own blocks. Empty when installed."""
     out = []
-    for name in HOOKS:
+    for name in _hook_names():
         path = os.path.join(hooks_dir(repo), name)
         try:
             with open(path, encoding="utf-8") as fh:
@@ -1089,35 +1165,52 @@ def hooks_problems(repo):
         except FileNotFoundError:
             out.append(f"{path} missing")
             continue
-        if hook_block(name) not in text:
-            out.append(f"{path} lacks the current {HOOK_MARK} block")
-        elif not os.access(path, os.X_OK):
+        for mark, n, _ in HOOK_BLOCKS:
+            if n == name and hook_block(name, mark) not in text:
+                out.append(f"{path} lacks the current {mark} block")
+        for start, _ in GRAPHIFY_BLOCKS:
+            if start in text:
+                out.append(f"{path} still holds graphify's own block ({start}): it races ours, and "
+                           "its current template stops every rebuild here; `lanes.py hooks "
+                           "install` removes it. Never run `graphify hook install`")
+        if not os.access(path, os.X_OK):
             out.append(f"{path} is not executable")
     return out
 
 
+def _cut(text, start, end):
+    """`text` without the block from line `start` through line `end`, both included."""
+    if start not in text or end not in text:
+        return text
+    head, rest = text.split(start, 1)
+    tail = rest.split(end, 1)[1]
+    return head + (tail[1:] if tail.startswith("\n") else tail)
+
+
 def install_hooks(repo):
-    """Put the after-merge block at the top of each hook, replacing an older copy. Returns the
-    hooks changed. Refuses a hook with no `#!` line: where its body starts is unknowable."""
+    """Put each of our blocks at the top of its hook, replacing an older copy, and take graphify's
+    own blocks out. Returns the hooks changed. Refuses a hook with no `#!` line: where its body
+    starts is unknowable."""
     changed = []
-    for name in HOOKS:
+    for name in _hook_names():
         path = os.path.join(hooks_dir(repo), name)
-        block = hook_block(name)
+        blocks = "".join(hook_block(name, m) for m, n, _ in HOOK_BLOCKS if n == name)
         try:
             with open(path, encoding="utf-8") as fh:
                 text = fh.read()
         except FileNotFoundError:
             text = "#!/bin/sh\n"
-        start, end = f"# {HOOK_MARK}-start\n", f"# {HOOK_MARK}-end\n"
-        if start in text and end in text:
-            head, rest = text.split(start, 1)
-            text = head + rest.split(end, 1)[1]
+        old = text
+        for mark in HOOK_WHY:
+            text = _cut(text, f"# {mark}-start\n", f"# {mark}-end\n")
+        for start, end in GRAPHIFY_BLOCKS:
+            text = _cut(text, start, end)
         if not text.startswith("#!"):
             raise LaneError(f"{path} has no #! line; refusing to edit a hook whose shape is "
-                            "unknown. Add the block by hand:\n" + block)
+                            "unknown. Add the blocks by hand:\n" + blocks)
         shebang, _, body = text.partition("\n")
-        new_text = f"{shebang}\n{block}{body}"
-        if new_text != text or not os.access(path, os.X_OK):
+        new_text = f"{shebang}\n{blocks}{body}"
+        if new_text != old or not os.access(path, os.X_OK):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(new_text)
@@ -1227,19 +1320,23 @@ def mint_build_dir(root, target, repo, job):
 
 
 def new_foreign(repo, job, root=None, base=FOREIGN_BASE, owner=None, home=None, free=None,
-                sweep=None):
+                sweep=None, card=None):
     """Another repository's lane (module docstring): worktree on `work/<job>` from `base`, and one
     empty build dir that builds cold. Returns (lane path, {"workspace": target}).
 
     `home` is the repository whose lanes a short-disk sweep judges, this one by default: a sweep
-    handed `repo` reads every live Hylla lane's build dir as unowned.
+    handed `repo` reads every live Hylla lane's build dir as unowned. It is also the repository
+    whose unaccounted lanes refuse the mint: another repository's local `main` lags its remote, so
+    its own branches cannot be judged merged from here.
     """
     worktrees._check_job(job)
     reap._check_id("lane", job)
     lanetest.check_job(job)
+    check_card(card)
+    home = home or reap.REPO
+    refuse_unaccounted(home)
     root = reap._root(root)
     pid = owner_pid(owner)
-    home = home or reap.REPO
     target = foreign_target(root, job, repo)
     _check_sets(repo, base, ["workspace"])
     lane = _lane_path(repo, job)
@@ -1266,6 +1363,7 @@ def new_foreign(repo, job, root=None, base=FOREIGN_BASE, owner=None, home=None, 
         _git(repo, "worktree", "add", "--lock", "--reason", worktrees.lock_reason(job, pid),
              "--no-track", "-b", worktrees.BRANCH_PREFIX + job, lane, sha)
         try:
+            worktrees.record_mint(repo, job, card)
             mint_build_dir(root, target, repo, job)
         except BaseException:
             # Minted a moment ago by this call, holding no work.
@@ -1273,6 +1371,8 @@ def new_foreign(repo, job, root=None, base=FOREIGN_BASE, owner=None, home=None, 
                            capture_output=True)
             subprocess.run(["git", "-C", repo, "branch", "-D", worktrees.BRANCH_PREFIX + job],
                            capture_output=True)
+            with contextlib.suppress(worktrees.WorktreeError):
+                worktrees.forget(repo, job)
             raise
     _say(f"ok workspace: {target} from {base} ({sha[:12]}); no seed, builds cold under "
          f"{JOBS_VAR}={build_jobs()}")
@@ -2607,6 +2707,16 @@ def main(argv):
                    help="a lane that builds nothing: no build dirs, no seed, no node_modules")
     n.add_argument("--base", help=f"default main; {FOREIGN_BASE} for another repository")
     n.add_argument("--owner-pid", type=int)
+    n.add_argument("--card", required=True,
+                   help="the board card this lane serves; recorded with a day's lease")
+    k = sub.add_parser("keep", help="keep an unmerged lane past its lease, by a ruling, until a date")
+    k.add_argument("job")
+    k.add_argument("--card", required=True, help="the card that holds the keep")
+    k.add_argument("--ruling", required=True, help="the DL entry or card that rules it be kept")
+    k.add_argument("--until", help="YYYY-MM-DD (end of that day, UTC); default seven days")
+    rn = sub.add_parser("renew", help="lease the lane another day: its work goes on")
+    rn.add_argument("job")
+    rn.add_argument("--card", help="the card it serves; required when none is recorded")
     for verb in ("env", "cli", "release", "graph"):
         sub.add_parser(verb).add_argument("job")
     rs = sub.add_parser("reseed", help="after merging main into a lane: swap each build dir whose "
@@ -2706,6 +2816,18 @@ def main(argv):
     # The commands a lane's work starts from: none builds on a dir an earlier merge left owing.
     if not foreign and args.cmd in ("env", "cli", "app", "graph"):
         settle_owed(repo, args.job)
+    # A lane being worked keeps its lease (worktrees.unlanded).
+    if args.cmd in ("env", "cli", "app") and os.path.isdir(_lane_path(repo, args.job)):
+        worktrees.lease_from_checkout(_lane_path(repo, args.job))
+    if args.cmd == "keep":
+        until = worktrees.keep(repo, args.job, args.card, args.ruling, args.until)
+        print(f"kept work/{args.job} until {worktrees._iso(until)} by card {args.card}, ruling "
+              f"{args.ruling}")
+        return 0
+    if args.cmd == "renew":
+        until = worktrees.renew(repo, args.job, args.card)
+        print(f"leased work/{args.job} until {worktrees._iso(until)}")
+        return 0
     if args.cmd == "seed":
         sets = args.sets or available_sets(repo, args.base)
         _check_sets(repo, args.base, sets)
@@ -2725,7 +2847,7 @@ def main(argv):
             raise LaneError("--set, --docs and --allow-stale-seed do not apply to a lane of "
                             "another repository: it takes the root workspace, built cold")
         lane, _ = new_foreign(repo, args.job, base=args.base or FOREIGN_BASE,
-                              owner=args.owner_pid)
+                              owner=args.owner_pid, card=args.card)
         print(f"lane {lane}")
         print("\n".join(env_lines(args.job, repo=repo, foreign=True)))
         return 0
@@ -2736,14 +2858,15 @@ def main(argv):
             # make it slower or fill the volume; the stale-seed refusal has nothing to protect.
             if args.sets or args.allow_stale_seed:
                 ap.error("--docs takes no --set and no --allow-stale-seed")
-            lane, _ = new(repo, args.job, [], pnpm=False, base=base, owner=args.owner_pid)
+            lane, _ = new(repo, args.job, [], pnpm=False, base=base, owner=args.owner_pid,
+                          card=args.card)
             print(f"lane {lane}")
             print("# docs lane: no build dir; run no cargo and no pnpm here")
             return 0
         sets = args.sets or available_sets(repo, base)
         _check_sets(repo, base, sets)
         lane, _ = new(repo, args.job, sets, allow_stale=args.allow_stale_seed,
-                      pnpm=not args.no_pnpm, base=base, owner=args.owner_pid)
+                      pnpm=not args.no_pnpm, base=base, owner=args.owner_pid, card=args.card)
         print(f"lane {lane}")
         print("\n".join(env_lines(args.job, repo=repo)))
         return 0
@@ -2772,11 +2895,11 @@ def main(argv):
         return gate_tier(repo, args.checkout, args.tier, base=args.base, filter_expr=args.filter)
     if args.cmd == "hooks" and args.action == "check":
         problems = hooks_problems(repo)
-        print("\n".join(problems) or "after-merge hooks installed")
+        print("\n".join(problems) or "lane hooks installed (after-merge, lease, graph rebuild)")
         return 1 if problems else 0
     if args.cmd == "hooks":
         changed = install_hooks(repo)
-        print("\n".join(f"installed {p}" for p in changed) or "after-merge hooks already current")
+        print("\n".join(f"installed {p}" for p in changed) or "lane hooks already current")
         return 0
     if args.cmd == "graph":
         lane = _lane_path(repo, args.job)
@@ -2877,6 +3000,6 @@ if __name__ == "__main__":
         print(f"lanes: pair refused: {e}", file=sys.stderr)
         sys.exit(3)
     except (LaneError, reap.ReapError, lanetest.LaneTestError, worktrees.WorktreeError,
-            focus.FocusError) as e:
+            focus.FocusError, lanegraph.GraphError) as e:
         print(f"lanes: {e}", file=sys.stderr)
         sys.exit(1)

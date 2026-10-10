@@ -47,7 +47,36 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" secret_guard.py lane_mint_guard.py subagent_gate.py rg_replace_guard.py cargo_target_guard.py || exit 2"
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" secret_guard.py lane_mint_guard.py subagent_gate.py rg_replace_guard.py cargo_target_guard.py graph_query_guard.py || exit 2"
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__graphify__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" graph_query_guard.py || exit 2"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/tools/worktrees.py\" unlanded --hook session-start"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/tools/worktrees.py\" unlanded --hook stop"
           }
         ]
       }
