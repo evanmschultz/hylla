@@ -19,18 +19,30 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use crate::ci_job::{JOBS, RELEASE_WORKFLOW};
+use crate::ci_job::{JOBS, RELEASE_WORKFLOW, SCHEDULED_FAILURE_WORKFLOW};
 
-/// The workflows whose token may hold a write scope, because publishing is what they do.
+/// The workflows whose token may hold a write scope, because publishing is what they do, each with
+/// the only scopes it may write (`None`: any).
 ///
 /// Enumerated this way round, a workflow nobody listed gets the STRICTER rule. Keyed on the
 /// check-only names instead, a file nobody listed is exempt from the write-free rule while the check
 /// reports clean.
-pub const WRITE_WORKFLOWS: [&str; 1] = [RELEASE_WORKFLOW];
+pub const WRITE_WORKFLOWS: [(&str, Option<&[&str]>); 2] = [
+    (RELEASE_WORKFLOW, None),
+    (SCHEDULED_FAILURE_WORKFLOW, Some(&["issues"])),
+];
 
 /// Whether `file` publishes rather than checks, so it owes no `ci-job` entry point.
 pub fn publishes(file: &str) -> bool {
-    WRITE_WORKFLOWS.contains(&file)
+    WRITE_WORKFLOWS.iter().any(|(f, _)| *f == file)
+}
+
+/// The scopes `file` may write: none for a check-only workflow, `None` for any.
+fn writable(file: &str) -> Option<&'static [&'static str]> {
+    match WRITE_WORKFLOWS.iter().find(|(f, _)| *f == file) {
+        Some((_, scopes)) => *scopes,
+        None => Some(&[]),
+    }
 }
 
 /// The action whose `with.tool` list names what gets installed.
@@ -424,7 +436,7 @@ fn permission_problems(file: &str, lines: &[&str]) -> Vec<String> {
     // The property is the AUTHORITY, not the spelling: `{}` and an explicit read-only mapping are
     // both narrower than `read-all`, and refusing them refuses a tighter token than the rule asks
     // for.
-    if !publishes(file) {
+    if let Some(allowed) = writable(file) {
         let mut writes: Vec<&str> = Vec::new();
         if top.unnamed == Grant::Write {
             writes.push("every unnamed scope");
@@ -432,15 +444,23 @@ fn permission_problems(file: &str, lines: &[&str]) -> Vec<String> {
         writes.extend(
             top.named
                 .iter()
-                .filter(|(_, g)| *g == Grant::Write)
+                .filter(|(k, g)| *g == Grant::Write && !allowed.contains(&k.as_str()))
                 .map(|(k, _)| k.as_str()),
         );
         if !writes.is_empty() {
-            out.push(format!(
-                "{file}:{}: a check-only workflow's token must hold no write scope, found `{}`",
-                top.line,
-                writes.join(", ")
-            ));
+            out.push(match allowed {
+                [] => format!(
+                    "{file}:{}: a check-only workflow's token must hold no write scope, found `{}`",
+                    top.line,
+                    writes.join(", ")
+                ),
+                _ => format!(
+                    "{file}:{}: this workflow may write only `{}`, found `{}`",
+                    top.line,
+                    allowed.join("`, `"),
+                    writes.join(", ")
+                ),
+            });
         }
     }
     for p in blocks.iter().filter(|p| !p.top_level) {
@@ -1446,6 +1466,37 @@ mod tests {
             ),
             "carries no WHY",
         );
+    }
+
+    /// The failure notifier holds a write token for one job, so a second scope, or `write-all`,
+    /// is a token wider than anything it does.
+    #[test]
+    fn the_failure_notifier_may_write_issues_and_nothing_else() {
+        let f = SCHEDULED_FAILURE_WORKFLOW;
+        let ok = "name: x\npermissions:\n    issues: write\njobs:\n";
+        assert!(
+            problems(f, ok, "1.99.0").is_empty(),
+            "{:?}",
+            problems(f, ok, "1.99.0")
+        );
+        for src in [
+            "name: x\npermissions: write-all\njobs:\n",
+            "name: x\npermissions:\n    issues: write\n    contents: write\njobs:\n",
+        ] {
+            let p = problems(f, src, "1.99.0");
+            assert!(
+                p.iter().any(|m| m.contains("may write only `issues`")),
+                "{src}\n{p:?}"
+            );
+        }
+        // The real file holds exactly that grant and no job widens it.
+        let real = std::fs::read_to_string(crate::workspace_root().unwrap().join(f)).unwrap();
+        assert!(problems(f, &real, "1.99.0").is_empty());
+        let blocks = permission_blocks(&real.lines().collect::<Vec<_>>());
+        let top = blocks.iter().find(|p| p.top_level).unwrap();
+        assert!(top.unnamed == Grant::None);
+        assert_eq!(top.named.len(), 1);
+        assert!(top.named[0].0 == "issues" && top.named[0].1 == Grant::Write);
     }
 
     #[test]

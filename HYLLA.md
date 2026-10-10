@@ -531,3 +531,5 @@ Full text: `docs/constitution/process.md` §12.
 board (running and waiting columns, newest order card) and `docs/DEFERRED.md`; dependency state from
 `Cargo.lock`.
 4. Refresh graphify; run the quiet-tree gate before pushing.
+5. `python3 -B .claude/tools/scheduled_runs.py`: a scheduled run that failed since the last check
+   becomes a card at once; exit 2 means it could not read, never "all clear".

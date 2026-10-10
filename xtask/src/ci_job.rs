@@ -31,6 +31,11 @@ pub const DEPENDENCY_GUARD_WORKFLOW: &str = ".github/workflows/dependency-guard.
 /// The one workflow that publishes rather than checks: it owes no `ci-job` entry point, and it is
 /// the only one whose token may hold a write scope.
 pub const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
+/// Opens an issue when a scheduled run fails. It checks out and runs no repository code, so it
+/// owes no entry point, and its token writes issues and nothing else.
+pub const SCHEDULED_FAILURE_WORKFLOW: &str = ".github/workflows/scheduled-failure.yml";
+/// The weekly read of upstream repository advisories that no advisory database holds.
+pub const UPSTREAM_ADVISORIES_WORKFLOW: &str = ".github/workflows/upstream-advisories.yml";
 
 /// Every lockfile we ship, scanned by `deps-security`. A lockfile missing here is never scanned,
 /// so `every_shipped_lockfile_is_scanned` fails when a tracked one is absent.
@@ -396,7 +401,28 @@ pub const JOBS: &[Job] = &[
         filter: Filter::Always,
         tools: &[],
     },
+    // By name only: it reads GitHub's API, and an advisory published upstream is answered by the
+    // dependency bump on its own schedule, not by blocking an unrelated push.
+    Job {
+        name: UPSTREAM_ADVISORIES,
+        workflow: UPSTREAM_ADVISORIES_WORKFLOW,
+        host: Host::Any,
+        hosted: Hosted::EntryPoint,
+        per_push: false,
+        filter: Filter::Always,
+        tools: &[
+            PYTHON,
+            Tool {
+                what: "gh",
+                probe: Probe::Runs("gh", &["--version"]),
+                hint: "install the GitHub CLI and sign in (gh auth login), or set GH_TOKEN",
+            },
+        ],
+    },
 ];
+
+/// The job that reads upstream repository advisories.
+pub const UPSTREAM_ADVISORIES: &str = "upstream-advisories";
 
 pub fn job(name: &str) -> Option<&'static Job> {
     JOBS.iter().find(|j| j.name == name)
@@ -762,6 +788,12 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             ]
         }
         dependency_guard::JOB => vec![task("dependency guard", dependency_guard::check)],
+        // The declared repositories live in `.github/upstream-advisories.toml`, not here.
+        UPSTREAM_ADVISORIES => vec![cmd(
+            root,
+            "python3",
+            &["-B", ".claude/tools/upstream_advisories.py", "check"],
+        )],
         other => unreachable!("job {other} is registered without steps"),
     }
 }
