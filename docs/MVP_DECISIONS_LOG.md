@@ -18926,3 +18926,19 @@ restart, unfocus or resize of another part without the person dragging it.
 
 Broken if: a phone shows a "Board" bar above an open card; the title bar wraps to more than one line
 before it is pressed; empty space sits between the title bar and the card's content.
+
+## DL-608 · A SETTING SITS NEXT TO THE THING IT SETS, AND SETTINGS ARE NEVER WORDY (dev-ruled 2026-10-10; amends DL-599's placement; with DL-598 a bold step)
+
+1. **A setting lives with its thing**: the terminal's size in Terminal settings, the editor's in
+   Editor, the board's with the board's settings, the sidebar's with the sidebar's. No collected
+   "sizes by surface" list. Graph sizes wait for the planned graph work.
+2. **Settings text is a short label**, plus at most a few words of hint where truly needed. Explaining
+   belongs in docs and the tutorial, and even there it is concise. A ruling's wording is how to build
+   it, never the setting's text.
+3. **Bold is the chosen weight + 200** (300 → 500), the orchestrator's recommendation, offered to the
+   developer before landing. Bold is still only for what needs attention (DL-598).
+4. **Type checks measure what a person sees**: besides computed sizes and weights, a screenshot check
+   measures each role's glyph and line height.
+
+Broken if: a surface's size is set anywhere but beside that surface's own settings; a setting carries
+a sentence of explanation; bold text measures more than the chosen weight + 200.
