@@ -2,7 +2,9 @@ import { Button } from "@/components/ui/button";
 import type { RemoteConnection } from "@/lib/remote/connection";
 import {
   type LinkStatus,
+  linkBandShown,
   linkStatus,
+  onLinkBand,
   onLinkStatus,
   requestRedial,
 } from "@/lib/remote/linkStatus";
@@ -125,6 +127,9 @@ export function MirrorNotLive({
   typing?: string;
 } = {}): React.ReactElement {
   const computer = useDesktopName();
+  // While the phone's band says the link stopped, it carries the one way
+  // back; a second button here would be the same act under another name.
+  const band = React.useSyncExternalStore(onLinkBand, linkBandShown);
   return (
     // What is typed goes to the terminal beneath, held or refused by it.
     <TerminalCover
@@ -132,9 +137,11 @@ export function MirrorNotLive({
       layer="z-20"
       wash="bg-background/60"
       action={
-        <Button variant="outline" size="touch" onClick={requestRedial}>
-          Reconnect
-        </Button>
+        band ? undefined : (
+          <Button variant="outline" size="touch" onClick={requestRedial}>
+            Reconnect
+          </Button>
+        )
       }
     >
       {/* One idea per line: what this is, what typing does, the way out. */}

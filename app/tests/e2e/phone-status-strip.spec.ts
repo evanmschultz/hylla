@@ -24,11 +24,11 @@ const SCREENS = {
 /** The least room between a drawn button and the strip's edge, CSS px. */
 const LEAST_PADDING = 4;
 
+/** The phone's strip holds the terminal's own buttons and nothing else (DL-559 item 2). */
 const BUTTONS = [
   "terminal-keys-open",
   "terminal-compose-open",
   "terminal-keyboard-toggle",
-  "status-more",
 ] as const;
 
 function oneProjectPerEngine(info: TestInfo): void {
@@ -140,12 +140,13 @@ for (const [device, screen] of Object.entries(SCREENS)) {
 }
 
 /**
- * DL-521 item 1: on the phone the strip under the terminal draws no path. The
- * header names the terminal; a path squeezed beside Keys and Compose was cut
- * to a few letters and said nothing new.
+ * DL-521 item 1: on the phone the strip under the terminal draws no path; a
+ * path squeezed beside Keys and Compose was cut to a few letters and said
+ * nothing new. DL-559 item 2: the status strip is gone, so its status button
+ * is too: that status is in the sidebar.
  */
 for (const zoom of [1, 1.55]) {
-  test(`the phone's strip at ${zoom * 100}% draws no path, and every button is whole`, async ({
+  test(`the phone's strip at ${zoom * 100}% draws no path and no status button, and every button is whole`, async ({
     page,
   }, info) => {
     oneProjectPerEngine(info);
@@ -195,11 +196,9 @@ for (const zoom of [1, 1.55]) {
         .map((s) => Math.round(s.getBoundingClientRect().width)),
     );
     expect(new Set(marks).size, `mark sizes ${marks}`).toBe(1);
-    // The status button is its own mark, never a second "…" beside the
-    // header's menu.
-    await expect(page.getByTestId("status-more")).toHaveAccessibleName(
-      "Status",
-    );
+    // No status button: its status is in the sidebar (DL-559 item 2).
+    await expect(page.getByTestId("status-more")).toHaveCount(0);
+    await expect(bar.getByRole("button", { name: "Status" })).toHaveCount(0);
     await picture(page, info, `strip-phone-no-path-${zoom}`);
   });
 }
@@ -269,7 +268,6 @@ for (const zoom of [1, 1.5]) {
     });
     const floating = page.getByTestId("phone-status-strip");
     await expect(floating).toHaveCSS("position", "absolute");
-    await expect(page.getByTestId("status-more")).toBeHidden();
     for (const button of [
       "terminal-keys-open",
       "terminal-compose-open",
@@ -290,12 +288,12 @@ for (const zoom of [1, 1.5]) {
 }
 
 /**
- * Who holds the terminal is said in a word, never a dot alone. On a strip too
- * narrow for the terminal's name and the word side by side, the word goes
- * under the name: it is drawn, whole, inside the strip.
+ * Who holds the terminal is said in a word, never a dot alone: it is drawn,
+ * whole, inside the strip. The strip names no terminal of its own any more,
+ * so a long name never squeezes it.
  */
 for (const zoom of [1, 1.55]) {
-  test(`"Yours" is drawn whole on a strip with a long name at ${zoom * 100}%`, async ({
+  test(`"Yours" is drawn whole on the strip at ${zoom * 100}%`, async ({
     page,
   }, info) => {
     oneProjectPerEngine(info);
@@ -339,28 +337,11 @@ for (const zoom of [1, 1.55]) {
     expect(seen.width).toBeGreaterThan(20);
     expect(seen.height).toBeGreaterThan(8);
     expect(seen.onTop).toBe(true);
-
-    // The word does not buy its place with the name's: on a strip too narrow
-    // for both in a row, the word is under the name, which keeps the row.
-    const nameBox = await page
-      .getByTestId("phone-status-strip")
-      .getByText(NAME)
-      .boundingBox();
-    const wordBox = await word.boundingBox();
-    const stripBox = await page.getByTestId("phone-status-strip").boundingBox();
-    if (nameBox === null || wordBox === null || stripBox === null)
-      throw new Error("the strip's name or word is not laid out");
-    const narrow = stripBox.width < 22 * 16;
-    expect(narrow, "which layout this size takes").toBe(zoom > 1);
-    if (narrow) {
-      expect(wordBox.y, "the word is under the name").toBeGreaterThanOrEqual(
-        nameBox.y + nameBox.height - 1,
-      );
-    } else {
-      expect(wordBox.x, "the word is beside the name").toBeGreaterThanOrEqual(
-        nameBox.x + nameBox.width - 1,
-      );
-    }
+    // The strip does not name the terminal: the bar's lit item says where
+    // you are, and the terminal list names it.
+    await expect(page.getByTestId("phone-status-strip")).not.toContainText(
+      NAME,
+    );
     await page.screenshot({
       path: info.outputPath(`strip-yours-${zoom}-${info.project.name}.png`),
     });

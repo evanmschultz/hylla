@@ -204,7 +204,6 @@ function Editor() {
       </div>
       <StatusBar
         compact
-        showPath={false}
         cwd={ROOT}
         filePath={`${ROOT}/notes.txt`}
         home={null}

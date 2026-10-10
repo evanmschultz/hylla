@@ -341,16 +341,20 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
     const height = page.viewportSize()?.height ?? 800;
     await page.setViewportSize({ width: WIDTHS[0], height });
     await page.goto(KANBAN_URL);
+    // Opened from its magnifier, in the board's one header row (DL-557).
+    const open = page.getByTestId("kanban-search-open");
+    await expect(open).toBeVisible({ timeout: 30_000 });
+    await open.click();
     const finder = page.getByTestId("kanban-finder");
-    await expect(finder).toBeVisible({ timeout: 30_000 });
+    await expect(finder).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
     const found: string[] = [];
     for (const { width, look } of looks()) {
       await page.setViewportSize({ width, height });
       await setLook(page, look);
-      // The board's side gutter is the bar's own padding.
+      // The board's side gutter is the header row's own padding.
       const [left, right] = await page
-        .getByTestId("kanban-finder-bar")
+        .locator("[data-board-header]")
         .evaluate((bar) => {
           const s = getComputedStyle(bar);
           const r = bar.getBoundingClientRect();

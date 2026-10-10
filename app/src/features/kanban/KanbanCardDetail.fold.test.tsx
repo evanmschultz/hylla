@@ -377,7 +377,7 @@ describe("the card's header is a fold bar (DL-564)", () => {
     };
   }
 
-  it("open, its top row is the bar: the room beside Back folds it, and Back is still Back", () => {
+  it("open, its top row is the bar: the room beside the card's actions folds it, and the actions keep their press", () => {
     const onClose = vi.fn();
     render(
       <KanbanCardDetail
@@ -387,18 +387,17 @@ describe("the card's header is a fold bar (DL-564)", () => {
         onClose={onClose}
       />,
     );
-    const { press, bar, head } = header();
+    const { panel, press, bar, head } = header();
     expect(head()).toBe("shown");
     expect(press.tagName).toBe("BUTTON");
     expect(press.getAttribute("aria-expanded")).toBe("true");
     expect(press.getAttribute("aria-label")).toBe("Hide header");
-    // Back and the card's actions sit on the bar, and keep their presses.
-    const back = within(bar).getByRole("button", { name: "Back to board" });
-    expect(
-      within(bar).getByRole("button", { name: /Card actions/ }),
-    ).toBeTruthy();
-    fireEvent.click(back);
-    expect(onClose).toHaveBeenCalledTimes(1);
+    // Back is the board header's arrow (DL-557 item 3), not the card's.
+    expect(within(panel).queryByRole("button", { name: /Back/ })).toBeNull();
+    // The card's actions sit on the bar, and keep their press.
+    const actions = within(bar).getByRole("button", { name: /Card actions/ });
+    fireEvent.click(actions);
+    expect(onClose).not.toHaveBeenCalled();
     expect(head()).toBe("shown");
 
     fireEvent.click(bar);

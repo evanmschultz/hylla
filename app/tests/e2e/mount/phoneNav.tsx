@@ -1,17 +1,24 @@
 /**
  * The phone's chrome, alone, for a spec to lay out and drive in a real
- * browser: the header the phone build draws at the top, the tab bar at the
- * bottom, and the one drawer both open, inside the same layout and sheet the
- * app uses. The phone build's own page needs a paired desktop; this mounts the
+ * browser: the tab bar at the bottom (the phone has no top bar, DL-556 item
+ * 1), and the one drawer it opens, inside the same layout and sheet the app
+ * uses. The phone build's own page needs a paired desktop; this mounts the
  * same pieces with a board, a graph and two terminals, and records every
  * action a tap hands back to the app.
+ *
+ * `news` puts agents waiting and runs done into the app's own agent store, as
+ * the terminals report them, and a count of new cards on the board, so the
+ * counts and the terminal picker can be seen.
  *
  * Served by Vite as source: a spec imports it into a page of the app, so the
  * app's own stylesheet lays it out.
  */
+// The phone build's own sheet of phone rules, as its entry loads it: the bar
+// lays its items out sideways from it.
+import "@/mobile/phoneInputs.css";
 import { WorkspaceLayout } from "@/app/WorkspaceLayout";
 import { KeyboardBar } from "@/mobile/KeyboardKeysBar";
-import { Header } from "@/modules/header";
+import { useAgentStore } from "@/modules/agents/store/agentStore";
 import { PhoneNav, terminalsPanel, usePhoneDrawer } from "@/modules/phoneNav";
 import { PhoneDrawer } from "@/modules/sidebar/PhoneDrawer";
 import {
@@ -74,7 +81,28 @@ function TypingScreen({ title }: { title?: string }) {
   );
 }
 
-function Chrome({ field }: { field: boolean }) {
+/** What is new, per terminal tab, and on the board. */
+export type PhoneNews = { terminals: Record<number, number>; board: number };
+
+/** Each count as notices of finished runs in that tab, unread. */
+function seedNews(news: PhoneNews): void {
+  useAgentStore.setState({
+    notifications: Object.entries(news.terminals).flatMap(([tab, n]) =>
+      Array.from({ length: n }, (_, i) => ({
+        id: `seed-${tab}-${i}`,
+        source: "terminal" as const,
+        leafId: Number(tab) * 10,
+        tabId: Number(tab),
+        agent: "claude",
+        kind: "finished" as const,
+        at: Date.now(),
+        read: false,
+      })),
+    ),
+  });
+}
+
+function Chrome({ field, boardNews }: { field: boolean; boardNews: number }) {
   const [tabs, setTabs] = useState<Tab[]>(TABS);
   const [activeId, setActiveId] = useState(2);
   const [open, setOpen] = useState(false);
@@ -104,34 +132,6 @@ function Chrome({ field }: { field: boolean }) {
       data-testid="phone-chrome"
       style={{ display: "flex", flexDirection: "column", height: "100%" }}
     >
-      <Header
-        tabs={tabs}
-        activeId={activeId}
-        onSelect={setActiveId}
-        onNew={() => note("new tab")}
-        onNewBlock={() => {}}
-        onNewPrivate={() => {}}
-        onNewPreview={() => {}}
-        onNewEditor={() => {}}
-        onNewGitGraph={() => {}}
-        onClose={() => {}}
-        onPin={() => {}}
-        onRename={() => {}}
-        onSetLaunch={() => {}}
-        onReorder={() => {}}
-        onToggleSidebar={() => note("sidebar from header")}
-        onOpenCommandPalette={() => note("commands")}
-        onOpenGraph={() => note("graph from header")}
-        onActivateAgent={() => {}}
-        onActivateLocalAgent={() => {}}
-        onOpenSettings={() => note("settings")}
-        spaceSwitcher={() => null}
-        onOpenSpaces={() => {}}
-        searchTarget={null as never}
-        searchRef={createRef()}
-        onOverrideLanguage={() => {}}
-        touch
-      />
       <main style={{ flex: 1, minHeight: 0, display: "flex" }}>
         <WorkspaceLayout
           compact
@@ -184,6 +184,18 @@ function Chrome({ field }: { field: boolean }) {
         activeId={activeId}
         openFeature={openFeature}
         drawer={drawer}
+        terminals={{
+          terminals: tabs.filter((t) => t.kind === "terminal"),
+          activeId,
+          onPick: (id: number) => {
+            note(`jump ${id}`);
+            setActiveId(id);
+          },
+          onNew: () => note("new terminal"),
+          desktop: null,
+          shells: SHELLS,
+        }}
+        boardNews={boardNews}
       />
       {field && <KeyboardBar />}
     </div>
@@ -194,9 +206,14 @@ function Chrome({ field }: { field: boolean }) {
  * Mounts the chrome over the whole page, as the phone frame sizes the app.
  *
  * @param field a screen with a field and the bar above the keyboard
+ * @param news what is new in the terminals and on the board
  */
-export function mountPhoneNav({ field = false }: { field?: boolean } = {}): void {
+export function mountPhoneNav({
+  field = false,
+  news = { terminals: {}, board: 0 },
+}: { field?: boolean; news?: PhoneNews } = {}): void {
   window.__phoneNav = [];
+  seedNews(news);
   const host = document.createElement("div");
   // Above the page it mounts on, and below the sheets the chrome opens, which
   // portal to the body at z-50 as they do in the app.
@@ -207,5 +224,5 @@ export function mountPhoneNav({ field = false }: { field?: boolean } = {}): void
     background: "var(--background)",
   });
   document.body.append(host);
-  createRoot(host).render(<Chrome field={field} />);
+  createRoot(host).render(<Chrome field={field} boardNews={news.board} />);
 }

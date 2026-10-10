@@ -54,8 +54,6 @@ describe("Header graph entry point", () => {
     onToggleSidebar: vi.fn(),
     onOpenCommandPalette: vi.fn(),
     onOpenGraph: vi.fn(),
-    onActivateAgent: vi.fn(),
-    onActivateLocalAgent: vi.fn(),
     onOpenSettings: vi.fn(),
     onOpenSpaces: vi.fn(),
     spaceSwitcher: () => null,

@@ -253,15 +253,24 @@ test.describe("a card in the board's own area (live devserver)", () => {
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(detail).toHaveAccessibleName("In place scroll 0");
     await expect(page.getByTestId("kanban-board")).toBeHidden();
-    const toBoard = detail.getByRole("button", { name: "Back to board" });
+    // Back is the board header's plain arrow, above the card (DL-557 item 3).
+    const toBoard = page
+      .locator("[data-board-header]")
+      .getByRole("button", { name: "Back" });
     await expect(toBoard).toBeVisible();
-    // It fills the board's width: no strip of the board shows beside it.
+    // It fills the board's width up to a reading width, centred there
+    // (DL-578 item 5): no strip of the board shows beside it.
     const viewport = page.viewportSize();
     if (viewport === null) throw new Error("no viewport");
     const card = await detail.boundingBox();
     if (card === null) throw new Error("the card is not laid out");
     expect(card.x + card.width).toBeLessThanOrEqual(viewport.width);
-    expect(card.width).toBeGreaterThan(viewport.width - 64);
+    expect(card.width).toBeGreaterThan(Math.min(viewport.width - 64, 760));
+    expect(card.width).toBeLessThanOrEqual(768 + 1);
+    expect(
+      Math.abs(card.x - (viewport.width - card.x - card.width)),
+      "centred",
+    ).toBeLessThanOrEqual(2);
     expect(card.y + card.height).toBeLessThanOrEqual(viewport.height + 1);
     const axe = await new AxeBuilder({ page })
       .include('[data-testid="kanban-card-detail"]')
@@ -358,8 +367,8 @@ test.describe("a card in the board's own area (live devserver)", () => {
 
     await opener.click();
     await page
-      .getByTestId("kanban-card-detail")
-      .getByRole("button", { name: "Back to board" })
+      .locator("[data-board-header]")
+      .getByRole("button", { name: "Back" })
       .click();
     await expect(opener).toHaveAccessibleName(`Open ${title}, 1 open question`);
     await expect(bubble).toHaveCount(0);

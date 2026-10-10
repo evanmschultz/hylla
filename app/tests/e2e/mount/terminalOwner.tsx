@@ -82,7 +82,6 @@ export function mountTerminalOwner(
             privateActive={false}
             saveDirty={options.saveDirty ?? false}
             onSave={() => {}}
-            showPath={options.phone !== true}
           />
         </div>
       )}
