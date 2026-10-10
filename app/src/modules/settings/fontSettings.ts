@@ -111,8 +111,8 @@ export const SURFACE_ATTR = "data-font-surface";
 
 /**
  * The surface a tab's view belongs to, so the terminal's or the editor's own
- * size reaches its own chrome (its find field, its status) and not only the
- * grid or the code (DL-599). The tab strip is shared and never takes it.
+ * size reaches its own chrome (its find field) and not only the grid or the
+ * code (DL-599). The tab strip and the status bar are shared and never take it.
  * Every view that draws code at the editor's size is the editor's; every
  * other view is the window's.
  */

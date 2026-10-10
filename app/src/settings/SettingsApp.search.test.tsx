@@ -22,7 +22,10 @@ let desktop: PairingDesktop;
 const { SettingsApp: Window } = await import("./SettingsApp");
 const { ThemeProvider } = await import("@/modules/theme");
 
-function SettingsApp(props: { embedded?: boolean }) {
+function SettingsApp(props: {
+  embedded?: boolean;
+  initialTab?: Parameters<typeof Window>[0]["initialTab"];
+}) {
   return (
     <ThemeProvider>
       <Window {...props} />
@@ -123,6 +126,27 @@ describe("searching Settings", () => {
     expect(said().textContent).toMatch(
       /Terminal letter spacing shows when Own font for the terminal is on/,
     );
+  });
+
+  // The palette's "Terminal sessions" opens the Terminal tab, whose fonts
+  // come first: it must land on the sessions, not on the tab's top.
+  it.each([
+    ["window", false],
+    ["phone sheet", true],
+  ])("opened at a part, lands on that part (%s)", async (_name, embedded) => {
+    render(<SettingsApp embedded={embedded} initialTab="terminal-sessions" />);
+    await screen.findByRole("switch", { name: "Own font for the terminal" });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 100));
+    });
+    expect(
+      screen
+        .getByRole("tab", { name: /Terminal/ })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(
+      row("Terminal sessions")?.contains(document.activeElement) ?? false,
+    ).toBe(true);
   });
 
   it("says when nothing matches", async () => {

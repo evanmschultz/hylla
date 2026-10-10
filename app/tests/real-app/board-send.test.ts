@@ -661,12 +661,30 @@ describe.skipIf(!declared)(
       timings.after_expand = event.at - pressed;
       await bothNamed(TEXT);
 
-      // Back to the sidebar, where the other cases start.
-      await wd.click(
-        await wd.until("Move board to sidebar", () =>
-          wd.find('button[aria-label="Move board to sidebar"]'),
-        ),
+      // Back to the sidebar, where the other cases start: by its button, or,
+      // in a main area too narrow for the button, from the view's one menu.
+      const more = await wd.until("the board's menu", () =>
+        wd.find('button[aria-label="More for board"]'),
       );
+      const direct = await wd.find(
+        'button[aria-label="Move board to sidebar"]',
+      );
+      if (direct !== null) await wd.click(direct);
+      else {
+        await wd.click(more);
+        await wd.click(
+          await wd.until("To sidebar in the menu", async () =>
+            (await wd.run<boolean>(
+              `const i = [...document.querySelectorAll('[role="menuitem"]')]
+                 .find((i) => i.textContent.trim() === "To sidebar");
+               i?.setAttribute("data-realapp-to-sidebar", "");
+               return i !== undefined;`,
+            ))
+              ? wd.find("[data-realapp-to-sidebar]")
+              : null,
+          ),
+        );
+      }
       await wd.until("the board back in the sidebar", () =>
         wd.find('aside [data-feature-surface="kanban"]'),
       );

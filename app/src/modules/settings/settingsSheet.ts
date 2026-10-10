@@ -1,6 +1,11 @@
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { create } from "zustand";
-import type { SettingsTab } from "./openSettingsWindow";
+import {
+  isSettingsPart,
+  SETTINGS_PARTS,
+  type SettingsPlace,
+  type SettingsTab,
+} from "./openSettingsWindow";
 
 export const ALL_SETTINGS_TABS: readonly SettingsTab[] = [
   "general",
@@ -50,19 +55,22 @@ export function visibleSettingsTabs(): SettingsTab[] {
 
 type SettingsSheetState = {
   open: boolean;
-  tab: SettingsTab;
-  show: (tab?: SettingsTab) => void;
+  /** A tab, or a part of one (`SETTINGS_PARTS`); the sheet resolves it. */
+  tab: SettingsPlace;
+  show: (place?: SettingsPlace) => void;
   close: () => void;
 };
 
 export const useSettingsSheet = create<SettingsSheetState>((set) => ({
   open: false,
   tab: "general",
-  show: (tab) => {
-    const wanted = tab ?? "general";
+  show: (place) => {
+    const wanted = place ?? "general";
+    // A part opens when its tab shows on this build.
+    const tab = isSettingsPart(wanted) ? SETTINGS_PARTS[wanted].tab : wanted;
     set({
       open: true,
-      tab: visibleSettingsTabs().includes(wanted) ? wanted : "general",
+      tab: visibleSettingsTabs().includes(tab) ? wanted : "general",
     });
   },
   close: () => set({ open: false }),

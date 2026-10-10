@@ -530,5 +530,48 @@ describe.skipIf(WEBDRIVER === undefined)(
       expect(await alerts()).toEqual([]);
       await shot("closed");
     }, 240_000);
+
+    // The Terminal tab opens on its fonts: the palette's "Terminal sessions"
+    // must land on the sessions, in sight, with the keyboard there.
+    it("the palette's Terminal sessions lands on the sessions part", async () => {
+      // From the top of another tab, so landing is the palette's doing.
+      await ok("open_settings_window", { tab: "general" });
+      const settingsWindow = await windowShowing(/settings\.html$/);
+      await wd.until("General drawn", () =>
+        wd.find('[data-testid="global-fonts"]'),
+      );
+      await palette("Terminal sessions");
+      await wd.switchTo(settingsWindow);
+      const landed = await wd.until("the sessions in sight", async () => {
+        const at = await wd.run<{
+          tab: string | null;
+          top: number;
+          bottom: number;
+          viewTop: number;
+          viewBottom: number;
+          focused: boolean;
+        } | null>(
+          `const part = document.querySelector('[data-setting-title="Terminal sessions"]');
+           const main = document.querySelector("main");
+           if (!part || !main) return null;
+           const r = part.getBoundingClientRect();
+           const v = main.getBoundingClientRect();
+           return {
+             tab: document.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.trim() ?? null,
+             top: r.top, bottom: r.bottom, viewTop: v.top, viewBottom: v.bottom,
+             focused: part.contains(document.activeElement),
+           };`,
+        );
+        // Smooth scrolling ends in sight; until then, ask again.
+        return at !== null && at.top >= at.viewTop && at.bottom <= at.viewBottom
+          ? at
+          : null;
+      });
+      await shot("palette-sessions");
+      expect({ tab: landed.tab, focused: landed.focused }).toEqual({
+        tab: "Terminal",
+        focused: true,
+      });
+    }, 60_000);
   },
 );

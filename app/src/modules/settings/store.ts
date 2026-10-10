@@ -491,21 +491,35 @@ async function writePref<T>(key: string, value: T): Promise<void> {
   await emit(PREFS_CHANGED_EVENT, { key, value });
 }
 
+const reportFault = (fault: string) => console.error(`[hylla] ${fault}`);
+
 export async function loadPreferences(): Promise<Preferences> {
   // Single IPC roundtrip — fetching keys individually fans out to one
   // `plugin:store|get` per setting and is the dominant boot cost.
   const entries = await store.entries();
   const map = new Map<string, unknown>(entries);
+  await migrateFonts(map);
+  return readPreferences(map, reportFault);
+}
+
+/**
+ * Every setting as a window holds it, from the saved rows in `map`: a row
+ * missing, or holding nothing, reads as the shipped value, and a value out of
+ * its declared range is brought into it. A change heard from another window
+ * is read here too (`onPreferencesChange`), so no window ever holds a value a
+ * load would not give it.
+ */
+function readPreferences(
+  map: ReadonlyMap<string, unknown>,
+  report: (fault: string) => void,
+): Preferences {
   const get = <T>(k: string): T | undefined => map.get(k) as T | undefined;
   const updates = readUpdatePrefs((k) => map.get(k));
-  for (const fault of Object.values(updates.faults)) {
-    console.error(`[hylla] ${fault}`);
-  }
+  for (const fault of Object.values(updates.faults)) report(fault);
   const ring = readReplayRing(map.get(REPLAY_RING_KEY));
-  if (ring.fault) console.error(`[hylla] ${ring.fault}`);
+  if (ring.fault) report(ring.fault);
   const textMax = readPhoneTextSizeMax(map.get(PHONE_TEXT_SIZE_MAX_KEY));
-  if (textMax.fault) console.error(`[hylla] ${textMax.fault}`);
-  await migrateFonts(map);
+  if (textMax.fault) report(textMax.fault);
   return {
     ...updates.prefs,
     updateFaults: updates.faults,
@@ -1262,91 +1276,104 @@ export async function setUpdatePref<K extends keyof UpdatePrefs>(
 
 export type PrefKey = keyof Preferences;
 
-/** Subscribe to changes from any window (settings → main). */
+/**
+ * Subscribe to changes from any window (settings → main). Each value is read
+ * as a load reads its row (`readPreferences`): one that carries nothing, as a
+ * deleted key's does, is the shipped value, and one out of range is brought
+ * into it. A window that took it raw would throw on it and draw nothing.
+ */
 export async function onPreferencesChange(
   cb: (key: PrefKey, value: unknown) => void,
 ): Promise<UnlistenFn> {
-  const map: Record<string, PrefKey> = {
-    [KEY_THEME]: "theme",
-    [KEY_THEME_ID]: "themeId",
-    [KEY_BG_KIND]: "backgroundKind",
-    [KEY_BG_IMAGE_ID]: "backgroundImageId",
-    [KEY_BG_OPACITY]: "backgroundOpacity",
-    [KEY_BG_BLUR]: "backgroundBlur",
-    [KEY_DEFAULT_MODEL]: "defaultModelId",
-    [KEY_EDITOR_THEME]: "editorTheme",
-    [KEY_EDITOR_FONT_SIZE]: "editorFontSize",
-    [KEY_FONT_SIZE]: "fontSize",
-    [KEY_UI_FONT_FAMILY]: "uiFontFamily",
-    [KEY_CODE_FONT_FAMILY]: "codeFontFamily",
-    [KEY_CODE_FONT_WEIGHT]: "codeFontWeight",
-    [KEY_BOLD_STEP]: "boldStep",
-    [KEY_TERMINAL_FONT_NOTICE]: "terminalFontNotice",
-    [KEY_EDITOR_FONT_OVERRIDE]: "editorFontOverride",
-    [KEY_TERMINAL_FONT_OVERRIDE]: "terminalFontOverride",
-    [KEY_SURFACE_FONT_SIZES]: "surfaceFontSizes",
-    [KEY_CUSTOM_INSTRUCTIONS]: "customInstructions",
-    [KEY_AUTOSTART]: "autostart",
-    [KEY_RESTORE_WINDOW]: "restoreWindowState",
-    [KEY_AUTOCOMPLETE_ENABLED]: "autocompleteEnabled",
-    [KEY_AUTOCOMPLETE_TRIGGER]: "autocompleteTrigger",
-    [KEY_AUTOCOMPLETE_PROVIDER]: "autocompleteProvider",
-    [KEY_AUTOCOMPLETE_MODEL]: "autocompleteModelId",
-    [KEY_LMSTUDIO_BASE_URL]: "lmstudioBaseURL",
-    [KEY_LMSTUDIO_MODEL_ID]: "lmstudioModelId",
-    [KEY_MLX_BASE_URL]: "mlxBaseURL",
-    [KEY_MLX_MODEL_ID]: "mlxModelId",
-    [KEY_OLLAMA_BASE_URL]: "ollamaBaseURL",
-    [KEY_OLLAMA_MODEL_ID]: "ollamaModelId",
-    [KEY_OPENAI_COMPAT_BASE_URL]: "openaiCompatibleBaseURL",
-    [KEY_OPENAI_COMPAT_MODEL_ID]: "openaiCompatibleModelId",
-    [KEY_OPENAI_COMPAT_CONTEXT_LIMIT]: "openaiCompatibleContextLimit",
-    [KEY_CUSTOM_ENDPOINTS]: "customEndpoints",
-    [KEY_OPENROUTER_MODEL_ID]: "openrouterModelId",
-    [KEY_STT_PROVIDER]: "sttProvider",
-    [KEY_GROQ_STT_MODEL]: "groqSttModel",
-    [KEY_WHISPERCPP_BASE_URL]: "whispercppBaseURL",
-    [KEY_FAVORITE_MODELS]: "favoriteModelIds",
-    [KEY_RECENT_MODELS]: "recentModelIds",
-    [KEY_VIM_MODE]: "vimMode",
-    [KEY_EDITOR_WORD_WRAP]: "editorWordWrap",
-    [KEY_SHOW_HIDDEN]: "showHidden",
-    [KEY_EXPLORER_GIT_DECORATIONS]: "explorerGitDecorations",
-    [KEY_EXPLORER_SEARCH_MATCH]: "explorerSearchMatch",
-    [KEY_TERMINAL_WEBGL_ENABLED]: "terminalWebglEnabled",
-    [KEY_TERMINAL_CURSOR_BLINK]: "terminalCursorBlink",
-    [KEY_TERMINAL_FONT_FAMILY]: "terminalFontFamily",
-    [KEY_TERMINAL_FONT_WEIGHT]: "terminalFontWeight",
-    [KEY_TERMINAL_SHELL]: "terminalShell",
-    [KEY_TERMINAL_LETTER_SPACING]: "terminalLetterSpacing",
-    [KEY_TERMINAL_FONT_SIZE]: "terminalFontSize",
-    [KEY_PHONE_TERMINAL_FONT_SIZE]: "phoneTerminalFontSize",
-    [PHONE_TEXT_SIZE_MAX_KEY]: "phoneTextSizeMax",
-    [KEY_TERMINAL_SCROLLBACK]: "terminalScrollback",
-    [KEY_TERMINAL_COMPOSE_AUTOCORRECT]: "terminalComposeAutocorrect",
-    [REPLAY_RING_KEY]: "terminalReplayRingBytes",
-    [KEY_LAST_WSL_DISTRO]: "lastWslDistro",
-    [KEY_ZOOM_LEVEL]: "zoomLevel",
-    [KEY_AGENT_NOTIFICATIONS]: "agentNotifications",
-    [KEY_DEFAULT_WORKSPACE_ENV]: "defaultWorkspaceEnv",
-    [KEY_SHORTCUTS]: "shortcuts",
-    [KEY_EDITOR_AUTO_SAVE_MODE]: "editorAutoSaveMode",
-    [KEY_EDITOR_AUTO_SAVE_DELAY]: "editorAutoSaveDelay",
-    [KEY_EDITOR_FORMAT_ON_SAVE]: "editorFormatOnSave",
-    [KEY_EDITOR_FORMATTER]: "editorFormatter",
-    [KEY_EDITOR_FORMATTER_BY_LANG]: "editorFormatterByLang",
-    [KEY_EDITOR_CUSTOM_FORMAT_COMMAND]: "editorCustomFormatCommand",
-    [KEY_LSP_ACTIVATION]: "lspActivation",
-    [KEY_LSP_CUSTOM_SERVERS]: "lspCustomServers",
-    [UPDATE_KEYS.updateMode]: "updateMode",
-    [UPDATE_KEYS.updateChannel]: "updateChannel",
-    [UPDATE_KEYS.updateApply]: "updateApply",
-  };
   return listen<{ key: string; value: unknown }>(PREFS_CHANGED_EVENT, (e) => {
-    const mapped = map[e.payload.key];
-    if (mapped) cb(mapped, e.payload.value);
+    // A name the object inherits, as `constructor`, is no setting's key.
+    const mapped = PREF_KEYS[e.payload.key] as PrefKey | undefined;
+    if (typeof mapped !== "string") return;
+    const row = new Map<string, unknown>();
+    if (e.payload.value !== null && e.payload.value !== undefined) {
+      row.set(e.payload.key, e.payload.value);
+    }
+    cb(mapped, readPreferences(row, reportFault)[mapped]);
   });
 }
+
+/** Each saved key a window hears a change to, and the setting it holds. */
+export const PREF_KEYS: Readonly<Record<string, PrefKey>> = {
+  [KEY_THEME]: "theme",
+  [KEY_THEME_ID]: "themeId",
+  [KEY_BG_KIND]: "backgroundKind",
+  [KEY_BG_IMAGE_ID]: "backgroundImageId",
+  [KEY_BG_OPACITY]: "backgroundOpacity",
+  [KEY_BG_BLUR]: "backgroundBlur",
+  [KEY_DEFAULT_MODEL]: "defaultModelId",
+  [KEY_EDITOR_THEME]: "editorTheme",
+  [KEY_EDITOR_FONT_SIZE]: "editorFontSize",
+  [KEY_FONT_SIZE]: "fontSize",
+  [KEY_UI_FONT_FAMILY]: "uiFontFamily",
+  [KEY_CODE_FONT_FAMILY]: "codeFontFamily",
+  [KEY_CODE_FONT_WEIGHT]: "codeFontWeight",
+  [KEY_BOLD_STEP]: "boldStep",
+  [KEY_TERMINAL_FONT_NOTICE]: "terminalFontNotice",
+  [KEY_EDITOR_FONT_OVERRIDE]: "editorFontOverride",
+  [KEY_TERMINAL_FONT_OVERRIDE]: "terminalFontOverride",
+  [KEY_SURFACE_FONT_SIZES]: "surfaceFontSizes",
+  [KEY_CUSTOM_INSTRUCTIONS]: "customInstructions",
+  [KEY_AUTOSTART]: "autostart",
+  [KEY_RESTORE_WINDOW]: "restoreWindowState",
+  [KEY_AUTOCOMPLETE_ENABLED]: "autocompleteEnabled",
+  [KEY_AUTOCOMPLETE_TRIGGER]: "autocompleteTrigger",
+  [KEY_AUTOCOMPLETE_PROVIDER]: "autocompleteProvider",
+  [KEY_AUTOCOMPLETE_MODEL]: "autocompleteModelId",
+  [KEY_LMSTUDIO_BASE_URL]: "lmstudioBaseURL",
+  [KEY_LMSTUDIO_MODEL_ID]: "lmstudioModelId",
+  [KEY_MLX_BASE_URL]: "mlxBaseURL",
+  [KEY_MLX_MODEL_ID]: "mlxModelId",
+  [KEY_OLLAMA_BASE_URL]: "ollamaBaseURL",
+  [KEY_OLLAMA_MODEL_ID]: "ollamaModelId",
+  [KEY_OPENAI_COMPAT_BASE_URL]: "openaiCompatibleBaseURL",
+  [KEY_OPENAI_COMPAT_MODEL_ID]: "openaiCompatibleModelId",
+  [KEY_OPENAI_COMPAT_CONTEXT_LIMIT]: "openaiCompatibleContextLimit",
+  [KEY_CUSTOM_ENDPOINTS]: "customEndpoints",
+  [KEY_OPENROUTER_MODEL_ID]: "openrouterModelId",
+  [KEY_STT_PROVIDER]: "sttProvider",
+  [KEY_GROQ_STT_MODEL]: "groqSttModel",
+  [KEY_WHISPERCPP_BASE_URL]: "whispercppBaseURL",
+  [KEY_FAVORITE_MODELS]: "favoriteModelIds",
+  [KEY_RECENT_MODELS]: "recentModelIds",
+  [KEY_VIM_MODE]: "vimMode",
+  [KEY_EDITOR_WORD_WRAP]: "editorWordWrap",
+  [KEY_SHOW_HIDDEN]: "showHidden",
+  [KEY_EXPLORER_GIT_DECORATIONS]: "explorerGitDecorations",
+  [KEY_EXPLORER_SEARCH_MATCH]: "explorerSearchMatch",
+  [KEY_TERMINAL_WEBGL_ENABLED]: "terminalWebglEnabled",
+  [KEY_TERMINAL_CURSOR_BLINK]: "terminalCursorBlink",
+  [KEY_TERMINAL_FONT_FAMILY]: "terminalFontFamily",
+  [KEY_TERMINAL_FONT_WEIGHT]: "terminalFontWeight",
+  [KEY_TERMINAL_SHELL]: "terminalShell",
+  [KEY_TERMINAL_LETTER_SPACING]: "terminalLetterSpacing",
+  [KEY_TERMINAL_FONT_SIZE]: "terminalFontSize",
+  [KEY_PHONE_TERMINAL_FONT_SIZE]: "phoneTerminalFontSize",
+  [PHONE_TEXT_SIZE_MAX_KEY]: "phoneTextSizeMax",
+  [KEY_TERMINAL_SCROLLBACK]: "terminalScrollback",
+  [KEY_TERMINAL_COMPOSE_AUTOCORRECT]: "terminalComposeAutocorrect",
+  [REPLAY_RING_KEY]: "terminalReplayRingBytes",
+  [KEY_LAST_WSL_DISTRO]: "lastWslDistro",
+  [KEY_ZOOM_LEVEL]: "zoomLevel",
+  [KEY_AGENT_NOTIFICATIONS]: "agentNotifications",
+  [KEY_DEFAULT_WORKSPACE_ENV]: "defaultWorkspaceEnv",
+  [KEY_SHORTCUTS]: "shortcuts",
+  [KEY_EDITOR_AUTO_SAVE_MODE]: "editorAutoSaveMode",
+  [KEY_EDITOR_AUTO_SAVE_DELAY]: "editorAutoSaveDelay",
+  [KEY_EDITOR_FORMAT_ON_SAVE]: "editorFormatOnSave",
+  [KEY_EDITOR_FORMATTER]: "editorFormatter",
+  [KEY_EDITOR_FORMATTER_BY_LANG]: "editorFormatterByLang",
+  [KEY_EDITOR_CUSTOM_FORMAT_COMMAND]: "editorCustomFormatCommand",
+  [KEY_LSP_ACTIVATION]: "lspActivation",
+  [KEY_LSP_CUSTOM_SERVERS]: "lspCustomServers",
+  [UPDATE_KEYS.updateMode]: "updateMode",
+  [UPDATE_KEYS.updateChannel]: "updateChannel",
+  [UPDATE_KEYS.updateApply]: "updateApply",
+};
 
 // API key changes are stored in OS keychain (not the prefs store),
 // so we broadcast via a Tauri event for cross-window listeners.

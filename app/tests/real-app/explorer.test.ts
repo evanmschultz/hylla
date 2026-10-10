@@ -1423,10 +1423,10 @@ describe.skipIf(!declared)("the real desktop app's files", () => {
         { words: "this", px: 11, weight: 400 },
       ]);
 
-      // F3: a terminal's and an editor's own size reaches their own chrome:
-      // the find field and the status, as well as the grid and the code. The
-      // tab strip is shared chrome and keeps the window's base, as does the
-      // rest of the window.
+      // F3: a terminal's and an editor's own size reaches their own chrome,
+      // the find field, as well as the grid and the code. The tab strip and
+      // the status bar are shared chrome and keep the window's base, as does
+      // the rest of the window.
       await save("terminalFontOverride", true);
       await save("terminalFontSize", 16);
       await save("editorFontOverride", true);
@@ -1572,13 +1572,14 @@ describe.skipIf(!declared)("the real desktop app's files", () => {
       ).toEqual({
         termFind: { px: 16, surface: "terminal" },
         termTab: 11,
-        termStatus: [14],
+        // The window's small role at base 11.
+        termStatus: [10],
         cell: [16],
         termOff: [],
         windowOffWithTerminal: [],
         editFind: { px: 14, surface: "editor" },
         editTab: 11,
-        editStatus: [13],
+        editStatus: [10],
         code: 14,
         editOff: [],
         windowOffWithEditor: [],

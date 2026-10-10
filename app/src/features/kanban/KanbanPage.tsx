@@ -38,7 +38,6 @@ import {
 } from "@/lib/questionLink";
 import { linkStatus, onLinkStatus } from "@/lib/remote/linkStatus";
 import { VIEW_NAME } from "@/lib/viewNames";
-import { ViewRowCrowded } from "@/lib/viewRow";
 import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import {
   dropAnsweredQuestions,
@@ -607,9 +606,7 @@ export default function KanbanPage({
                 <HugeiconsIcon icon={Search01Icon} aria-hidden="true" />
               </Button>
             ) : null}
-            <ViewRowCrowded.Provider value={searching}>
-              {actions}
-            </ViewRowCrowded.Provider>
+            {actions}
           </div>
         </div>
       </header>

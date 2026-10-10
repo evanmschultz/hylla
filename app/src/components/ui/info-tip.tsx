@@ -100,6 +100,7 @@ export function InfoTip({
         </Button>
       </PopoverTrigger>
       <PopoverContent
+        aria-label={label}
         side="top"
         className="w-64 max-w-[calc(100vw-2rem)] gap-0 rounded-xl p-3 text-small"
         onPointerEnter={enter}

@@ -14,7 +14,9 @@ import { WebDriver } from "./webdriver";
  *
  * Opt-in like every test that opens a window: it needs a desktop built with
  * the `wdio` feature, running in the background, its board seeded with the
- * cards `CARDS` names (`lanes.py board-seed`). Without it this reports SKIP.
+ * cards `CARDS` names. Without it this reports SKIP. The gate runs it through
+ * `src-tauri/tests/real_app_type_look.rs`, which seeds them; by hand on a lane
+ * app, `lanes.py board-seed` does.
  *
  *   HYLLA_REALAPP_WEBDRIVER  the app's WebDriver, http://127.0.0.1:<port>
  *   HYLLA_REALAPP_HOME       the app's HOME, which its file list opens on

@@ -34,6 +34,8 @@ describe("the info button", () => {
     const button = draw();
     fireEvent.click(button);
     expect(screen.getByRole("dialog").textContent).toContain(NOTE);
+    // The note is named as its button is, so a screen reader says what it is.
+    expect(screen.getByRole("dialog", { name: "About fonts" })).toBeTruthy();
     expect(button.getAttribute("aria-expanded")).toBe("true");
     fireEvent.click(button);
     expect(screen.queryByText(NOTE)).toBeNull();

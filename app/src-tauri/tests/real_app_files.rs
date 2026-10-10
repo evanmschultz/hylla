@@ -18,7 +18,8 @@
 mod real_app;
 
 /// The specs this test runs, relative to `app/`. A spec that takes the app's
-/// focus or windows gets an app of its own (`real_app_terminals`).
+/// focus or windows, or changes its text size, gets an app of its own
+/// (`real_app_terminals`, `real_app_type_look`).
 const SPECS: [&str; 3] = [
     "tests/real-app/explorer.test.ts",
     "tests/real-app/attachments.test.ts",

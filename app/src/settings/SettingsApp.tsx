@@ -5,7 +5,13 @@ import { WindowControls } from "@/components/WindowControls";
 import { PairingPanel } from "@/features/pairing/PairingPanel";
 import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/lib/platform";
 import { useSecondaryWindowZoom } from "@/lib/useZoom";
-import type { SettingsTab } from "@/modules/settings/openSettingsWindow";
+import {
+  isSettingsPart,
+  SETTINGS_PARTS,
+  type SettingsPart,
+  type SettingsPlace,
+  type SettingsTab,
+} from "@/modules/settings/openSettingsWindow";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
   isPhoneBuild,
@@ -172,20 +178,30 @@ const TABS: {
 const VALID_TABS: SettingsTab[] = visibleSettingsTabs();
 const VISIBLE_TABS = TABS.filter((t) => VALID_TABS.includes(t.id));
 
-function readInitialTab(): SettingsTab {
-  if (typeof window === "undefined") return "general";
-  const url = new URL(window.location.href);
-  const t = url.searchParams.get("tab");
+/** The place `name` asks for, or null when this build shows no such place. */
+function placeOf(name: string): SettingsPlace | null {
   // Back-compat: legacy "ai" / "connections" → "models".
-  if (t === "ai" || t === "connections") return "models";
-  if (t && (VALID_TABS as string[]).includes(t)) return t as SettingsTab;
-  return "general";
+  if (name === "ai" || name === "connections") return "models";
+  if ((VALID_TABS as string[]).includes(name)) return name as SettingsTab;
+  if (isSettingsPart(name) && VALID_TABS.includes(SETTINGS_PARTS[name].tab))
+    return name;
+  return null;
+}
+
+const tabOf = (place: SettingsPlace): SettingsTab =>
+  isSettingsPart(place) ? SETTINGS_PARTS[place].tab : place;
+
+function readInitialTab(): SettingsPlace {
+  if (typeof window === "undefined") return "general";
+  const t = new URL(window.location.href).searchParams.get("tab");
+  return (t && placeOf(t)) || "general";
 }
 
 type SettingsAppProps = {
   /** Hosted inside the main window (compact sheet): no window chrome, no window events. */
   embedded?: boolean;
-  initialTab?: SettingsTab;
+  /** A tab, opened at its top, or a part of one, opened at that part. */
+  initialTab?: SettingsPlace;
   /** The host's own control at the header's end, in the tabs' row so it never covers one. */
   headerEnd?: ReactNode;
 };
@@ -195,8 +211,11 @@ export function SettingsApp({
   initialTab,
   headerEnd,
 }: SettingsAppProps) {
-  const [active, setActive] = useState<SettingsTab>(
-    () => initialTab ?? readInitialTab(),
+  const [opening] = useState(() => initialTab ?? readInitialTab());
+  const [active, setActive] = useState<SettingsTab>(() => tabOf(opening));
+  // A part asked for and not yet landed on.
+  const [landOn, setLandOn] = useState<SettingsPart | null>(() =>
+    isSettingsPart(opening) ? opening : null,
   );
   const init = usePreferencesStore((s) => s.init);
   const hydrated = usePreferencesStore((s) => s.hydrated);
@@ -215,9 +234,20 @@ export function SettingsApp({
   // each hold a settings app, and React may give both the same ids.
   const panelRef = useRef<HTMLDivElement>(null);
   const { jump, said } = useSettingJump(panelRef, setActive);
+  // What scrolls under the tab bar. A tab opened other than by a search opens
+  // at its top: kept scrolled from the last tab, its title sat hidden under
+  // the bar. A search scrolls to its own row instead.
+  const scroller = useRef<HTMLElement>(null);
+  // A part lands as a search's pick does: its tab, then its row, once drawn.
+  useEffect(() => {
+    if (landOn === null) return;
+    setLandOn(null);
+    jump(SETTINGS_PARTS[landOn]);
+  }, [landOn, jump]);
   // A tab chosen by hand leaves whatever a search marked.
   const chooseTab = (v: string) => {
     clearSearchHit();
+    if (scroller.current !== null) scroller.current.scrollTop = 0;
     setActive(v as SettingsTab);
   };
   const search = (
@@ -251,13 +281,14 @@ export function SettingsApp({
     // The tab event targets the settings WINDOW; an embedded host has none.
     if (embedded) return;
     const apply = (detail: string) => {
-      if (detail === "ai" || detail === "connections") {
-        setActive("models");
+      const place = placeOf(detail);
+      if (place === null) return;
+      if (isSettingsPart(place)) {
+        setLandOn(place);
         return;
       }
-      if ((VALID_TABS as string[]).includes(detail)) {
-        setActive(detail as SettingsTab);
-      }
+      if (scroller.current !== null) scroller.current.scrollTop = 0;
+      setActive(place);
     };
     const unlistenPromise = getCurrentWebviewWindow().listen<string>(
       "hylla:settings-tab",
@@ -335,7 +366,10 @@ export function SettingsApp({
           </div>
           {headerEnd}
         </header>
-        <main className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-[max(1.75rem,var(--safe-bottom))]">
+        <main
+          ref={scroller}
+          className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-[max(1.75rem,var(--safe-bottom))]"
+        >
           {search}
           <ShippedDefaultsNotice />
           {panel}
@@ -382,7 +416,10 @@ export function SettingsApp({
         {USE_CUSTOM_WINDOW_CONTROLS && <WindowControls closeOnly />}
       </header>
 
-      <main className="min-h-0 flex-1 overflow-y-auto px-8 pt-6 pb-7 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <main
+        ref={scroller}
+        className="min-h-0 flex-1 overflow-y-auto px-8 pt-6 pb-7 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
         <div className="mx-auto w-full max-w-160">
           {search}
           <ShippedDefaultsNotice />

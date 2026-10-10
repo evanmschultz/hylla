@@ -1167,12 +1167,13 @@ export const FileExplorer = memo(
         >
           {drill ? (
             // The screen's title: the folder the list is in, at the size a
-            // phone titles a screen. Read whole, never cut: where it and the
+            // phone titles a screen, at the normal weight: bold marks what
+            // needs the person, never structure. Read whole, never cut: where it and the
             // four touch-size tools do not fit on one line, as in a small
             // phone's drawer, the tools drop to a line under it. The list
             // changes whole on the phone; this says where it went.
             <h2
-              className="min-w-0 flex-[1_1_auto] break-words py-2 text-panel font-bold leading-tight text-foreground"
+              className="min-w-0 flex-[1_1_auto] break-words py-2 text-panel leading-tight text-foreground"
               aria-live="polite"
               data-panel-title=""
               data-testid="explorer-folder-name"
