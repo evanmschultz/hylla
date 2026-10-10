@@ -95,8 +95,11 @@ pub enum LspAction {
         private_home: bool,
         /// What the server's workspace copy needs and how it is told its
         /// projects, as JSON `{"linked_dirs": ["node_modules"], "projects":
-        /// {"locate": [<argv>], "option": "/<pointer>"}}`; both members
-        /// optional. Omit to declare neither.
+        /// {"locate": [<argv>], "option": "/<pointer>"}, "build_dir":
+        /// "/<pointer>", "restart_on": ["Cargo.toml"]}`; every member
+        /// optional. `build_dir` is where a build kept between ingests is
+        /// written into the options; `restart_on` names the files whose change
+        /// restarts a server kept warm. Omit to declare none.
         #[arg(long = "workspace")]
         workspace: Option<String>,
     },
@@ -227,7 +230,8 @@ async fn dispatch(db: &SettingsDb, action: LspAction) -> anyhow::Result<LspRepor
                 .transpose()
                 .context(
                     "--workspace: expected {\"linked_dirs\"?: [<name>], \"projects\"?: \
-                     {\"locate\": [<argv>], \"option\": \"/<pointer>\"}}",
+                     {\"locate\": [<argv>], \"option\": \"/<pointer>\"}, \"build_dir\"?: \
+                     \"/<pointer>\", \"restart_on\"?: [<file name>]}",
                 )?;
             let initialization_options = initialization_options
                 .map(|raw| serde_json::from_str(&raw))

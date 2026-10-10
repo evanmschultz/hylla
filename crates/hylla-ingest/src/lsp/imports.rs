@@ -25,7 +25,7 @@ use thiserror::Error;
 use crate::embedding::{EmbeddingPlanError, EmbeddingUnits};
 use crate::lsp::documents::{Document, Documents};
 use crate::lsp::ready::{PassFailure, Probe, ReadyGates};
-use crate::lsp::session::LspSessions;
+use crate::lsp::session::{LspSessions, SessionScope};
 use crate::lsp::symbols::{ContainmentDepth, SymbolError};
 use crate::parser::FileFacts;
 
@@ -146,6 +146,27 @@ struct Plan {
     /// declaration, which an import of a sibling module legitimately reaches;
     /// any other answer inside it is the import statement itself.
     declared: HashMap<Utf8PathBuf, HashSet<u64>>,
+}
+
+impl Plan {
+    /// The queries about files `scope` answers for, in the same order, with
+    /// the declarations of those files.
+    fn within(&self, scope: &SessionScope) -> Self {
+        Self {
+            queries: self
+                .queries
+                .iter()
+                .filter(|q| scope.serves(&q.path))
+                .cloned()
+                .collect(),
+            declared: self
+                .declared
+                .iter()
+                .filter(|(path, _)| scope.serves(path))
+                .map(|(path, names)| (path.clone(), names.clone()))
+                .collect(),
+        }
+    }
 }
 
 /// One definition as the server reported it, against the query that asked.
@@ -299,11 +320,11 @@ pub async fn build(
         let plans = Arc::clone(&plans);
         let ready = Arc::clone(ready);
         sessions
-            .run_each(parallelism, move |language, client| {
-                let Some(plan) = plans.get(language) else {
+            .run_each(parallelism, move |scope, client| {
+                let Some(plan) = plans.get(scope.language()) else {
                     return Ok((Vec::new(), Vec::new()));
                 };
-                definitions(client, &absolute, language, plan, &ready)
+                definitions(client, &absolute, scope, &plan.within(scope), &ready)
             })
             .await
     };
@@ -368,7 +389,7 @@ pub async fn build(
 fn definitions(
     client: &mut Client,
     root: &Utf8Path,
-    language: &str,
+    scope: &SessionScope,
     plan: &Plan,
     ready: &ReadyGates,
 ) -> Result<(Vec<Definition>, Vec<UnresolvedImport>), PassFailure> {
@@ -381,11 +402,11 @@ fn definitions(
         line: first.line,
         character: first.character,
     };
-    ready.wait(language, client, root, Some(&fallback))?;
+    ready.wait(scope, client, root, Some(&fallback))?;
     let mut found = Vec::new();
     let mut stayed = Vec::new();
     let mut progress =
-        crate::lsp::symbols::QueryProgress::new("imports", language, plan.queries.len());
+        crate::lsp::symbols::QueryProgress::new("imports", scope.label(), plan.queries.len());
     for query in &plan.queries {
         progress.tick();
         let absolute = root.join(&query.path);
@@ -428,7 +449,7 @@ fn definitions(
                 path: query.path.clone(),
                 line: query.line + 1,
                 name: query.name.clone(),
-                language: language.to_owned(),
+                language: scope.language().to_owned(),
             });
         }
     }

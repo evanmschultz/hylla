@@ -29,7 +29,7 @@ use thiserror::Error;
 use crate::embedding::EmbeddingUnits;
 use crate::lsp::documents::{Document, Documents};
 use crate::lsp::ready::{PassFailure, Probe, ReadyGates};
-use crate::lsp::session::LspSessions;
+use crate::lsp::session::{LspSessions, SessionScope};
 use crate::lsp::symbols::{self, ContainmentDepth, Symbol, SymbolError};
 use crate::parser::FileFacts;
 use crate::report::{ReExportGap, ReExportGapReason};
@@ -105,6 +105,20 @@ struct Name {
 #[derive(Debug, Default)]
 struct Plan {
     sites: Vec<Site>,
+}
+
+impl Plan {
+    /// The sites in files `scope` answers for, in the same order.
+    fn within(&self, scope: &SessionScope) -> Self {
+        Self {
+            sites: self
+                .sites
+                .iter()
+                .filter(|s| scope.serves(&s.path))
+                .cloned()
+                .collect(),
+        }
+    }
 }
 
 /// Asks each session where every name its language's re-exporting statements
@@ -215,11 +229,14 @@ pub async fn build(
         let plans = Arc::clone(&plans);
         let ready = Arc::clone(ready);
         sessions
-            .run_each(parallelism, move |language, client| {
-                let Some(plan) = plans.get(language) else {
-                    return Ok(Vec::new());
+            .run_each(parallelism, move |scope, client| {
+                let Some(plan) = plans.get(scope.language()) else {
+                    return Ok((Plan::default(), Vec::new()));
                 };
-                definitions(client, &absolute, language, plan, &ready)
+                // The sites this session was asked about travel with their
+                // answers: a language may be split across project sessions.
+                let plan = plan.within(scope);
+                definitions(client, &absolute, scope, &plan, &ready).map(|found| (plan, found))
             })
             .await
     };
@@ -227,14 +244,11 @@ pub async fn build(
     let mut pairs: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
     let mut external: BTreeMap<String, usize> = BTreeMap::new();
     for answer in answers {
-        let answered = answer.output.map_err(|e| ReExportError::Query {
+        let (plan, answered) = answer.output.map_err(|e| ReExportError::Query {
             language: answer.language.clone(),
             command: answer.command.clone(),
             cause: e.to_string(),
         })?;
-        let Some(plan) = plans.get(&answer.language) else {
-            continue;
-        };
         let held = declared.get(&answer.language);
         for (site, per_name) in plan.sites.iter().zip(&answered) {
             for (name, locations) in site.names.iter().zip(per_name) {
@@ -312,7 +326,7 @@ pub async fn build(
 fn definitions(
     client: &mut Client,
     root: &Utf8Path,
-    language: &str,
+    scope: &SessionScope,
     plan: &Plan,
     ready: &ReadyGates,
 ) -> Result<Vec<Vec<Vec<SymbolLocation>>>, PassFailure> {
@@ -329,9 +343,9 @@ fn definitions(
         line: name.line,
         character: name.character,
     };
-    ready.wait(language, client, root, Some(&fallback))?;
+    ready.wait(scope, client, root, Some(&fallback))?;
     let mut per_site = Vec::with_capacity(plan.sites.len());
-    let mut progress = symbols::QueryProgress::new("re-exports", language, plan.sites.len());
+    let mut progress = symbols::QueryProgress::new("re-exports", scope.label(), plan.sites.len());
     for site in &plan.sites {
         progress.tick();
         let absolute = root.join(&site.path);
