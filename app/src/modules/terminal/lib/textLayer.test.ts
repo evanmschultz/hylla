@@ -1,0 +1,235 @@
+// @vitest-environment jsdom
+
+import { Terminal } from "@xterm/xterm";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+  drawnWithWebgl,
+  installTerminalHost,
+  layOutCells,
+  parsed,
+} from "../terminalBoundary.test-support";
+import { selectedText, TEXT_LAYER_CLASS, TextLayerAddon } from "./textLayer";
+
+// A real xterm and the real layer. jsdom lays nothing out, so the cell is
+// given the way the app's measure and the WebGL renderer would give it; the
+// selection is made as the system makes one, by setting the page's own
+// selection, and the event the browser fires for it is fired here.
+
+const GLYPH = { width: 7.5, height: 15 };
+/**
+ * At 2x with one px of letter spacing the WebGL renderer draws a cell of
+ * 15 + 1 = 16 device px across and 30 down: 8 by 15 CSS px.
+ */
+const ROW = 15;
+
+beforeAll(() => {
+  installTerminalHost();
+  layOutCells(GLYPH);
+});
+
+const opened: Terminal[] = [];
+afterEach(() => {
+  for (const t of opened.splice(0)) t.dispose();
+  document.getSelection()?.removeAllRanges();
+  document.body.replaceChildren();
+});
+
+function open(opts: { cols?: number; rows?: number; scrollback?: number }) {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const term = new Terminal({
+    cols: opts.cols ?? 20,
+    rows: opts.rows ?? 4,
+    scrollback: opts.scrollback ?? 100,
+    letterSpacing: 1,
+    allowProposedApi: true,
+  });
+  opened.push(term);
+  term.open(host);
+  // A cell of 16 device px at 2x: the glyph's 15 plus one of spacing.
+  drawnWithWebgl(term, 2);
+  term.loadAddon(new TextLayerAddon());
+  return term;
+}
+
+/** Resolves after the grid's next render, as the screen would draw it. */
+function rendered(term: Terminal): Promise<void> {
+  return new Promise((done) => {
+    const sub = term.onRender(() => {
+      sub.dispose();
+      done();
+    });
+    term.refresh(0, term.rows - 1);
+  });
+}
+
+async function show(term: Terminal, text: string) {
+  term.write(text);
+  await parsed(term);
+  await rendered(term);
+}
+
+function layer(term: Terminal): HTMLElement {
+  const el = term.element?.querySelector<HTMLElement>(`.${TEXT_LAYER_CLASS}`);
+  if (!el) throw new Error("no text layer");
+  return el;
+}
+
+function rowEls(term: Terminal): HTMLElement[] {
+  return Array.from(
+    layer(term).querySelectorAll<HTMLElement>("[data-term-row]"),
+  );
+}
+
+const rowTexts = (term: Terminal) => rowEls(term).map((r) => r.textContent);
+
+/** Selects from (row, offset) to (row, offset) of the layer's text. */
+function select(term: Terminal, from: [number, number], to: [number, number]) {
+  const rows = rowEls(term);
+  const at = (row: number, offset: number): [Node, number] => {
+    const walker = document.createTreeWalker(rows[row], NodeFilter.SHOW_TEXT);
+    let left = offset;
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const len = n.textContent?.length ?? 0;
+      if (left <= len) return [n, left];
+      left -= len;
+    }
+    return [rows[row], rows[row].childNodes.length];
+  };
+  const range = document.createRange();
+  range.setStart(...at(...from));
+  range.setEnd(...at(...to));
+  const sel = document.getSelection();
+  sel?.removeAllRanges();
+  sel?.addRange(range);
+  document.dispatchEvent(new Event("selectionchange"));
+}
+
+function unselect() {
+  document.getSelection()?.removeAllRanges();
+  document.dispatchEvent(new Event("selectionchange"));
+}
+
+/** What a Copy puts on the clipboard, read at the page's own copy event. */
+function copied(): string | null {
+  let text: string | null = null;
+  const e = new Event("copy", { bubbles: true, cancelable: true });
+  Object.defineProperty(e, "clipboardData", {
+    value: {
+      setData: (type: string, value: string) => {
+        if (type === "text/plain") text = value;
+      },
+    },
+  });
+  document.dispatchEvent(e);
+  return e.defaultPrevented ? text : null;
+}
+
+const shift = (term: Terminal) =>
+  layer(term).querySelector<HTMLElement>("[data-term-rows]")?.style.transform;
+
+describe("the text laid over a phone terminal's grid", () => {
+  it("holds each row's text over its row, inside the grid's screen", async () => {
+    const term = open({});
+    await show(term, "$ ls -la\r\ntotal 8\r\n   indented  ");
+    expect(layer(term).parentElement?.classList.contains("xterm-screen")).toBe(
+      true,
+    );
+    expect(rowTexts(term)).toEqual(["$ ls -la", "total 8", "   indented", ""]);
+  });
+
+  it("puts every character on its cell: spacing to the cell, a box for a wide one", async () => {
+    const term = open({});
+    await show(term, "a界b");
+    // Cell 8 CSS px across, glyph 7.5: half a px between characters.
+    expect(layer(term).style.letterSpacing).toBe("0.5px");
+    const box = rowEls(term)[0].querySelector("span");
+    expect(box?.textContent).toBe("界");
+    expect(box?.style.width).toBe("16px");
+    expect(rowTexts(term)[0]).toBe("a界b");
+  });
+
+  it("gives every reader what the system selected, and draws no second highlight", async () => {
+    const term = open({});
+    await show(term, "hello world\r\nsecond line");
+    select(term, [0, 6], [1, 6]);
+    expect(selectedText(term)).toBe("world\nsecond");
+    expect(term.hasSelection()).toBe(false);
+    unselect();
+    expect(selectedText(term)).toBe("");
+    // With nothing selected over the grid, the terminal's own selection.
+    term.selectAll();
+    expect(selectedText(term)).toBe(term.getSelection());
+    expect(selectedText(term)).toContain("hello world");
+  });
+
+  it("copies a line the grid wrapped as one line, without trailing blanks", async () => {
+    const term = open({ cols: 10 });
+    await show(term, "0123456789abcde\r\nnext   ");
+    expect(rowTexts(term).slice(0, 3)).toEqual(["0123456789", "abcde", "next"]);
+    select(term, [0, 2], [2, 4]);
+    expect(copied()).toBe("23456789abcde\nnext");
+    unselect();
+    // Nothing selected here: the page's own copy goes ahead untouched.
+    expect(copied()).toBeNull();
+  });
+
+  it("keeps the selection while output arrives, following its rows up", async () => {
+    const term = open({ rows: 4 });
+    await show(term, "keep me\r\n");
+    select(term, [0, 0], [0, 4]);
+    const before = document.getSelection()?.toString();
+    await show(term, "a\r\nb\r\nc\r\nd\r\ne\r\n");
+    expect(document.getSelection()?.isCollapsed).toBe(false);
+    expect(document.getSelection()?.toString()).toBe(before);
+    expect(rowTexts(term)[0]).toBe("keep me");
+    // The grid moved down three lines; the held rows went up three rows.
+    expect(shift(term)).toBe(`translateY(${-3 * ROW}px)`);
+    expect(copied()).toBe("keep");
+    // Let go, the rows show the grid as it is now.
+    unselect();
+    expect(shift(term)).toBe("");
+    expect(rowTexts(term)).toEqual(["c", "d", "e", ""]);
+  });
+
+  it("keeps the selection while the reader scrolls the history", async () => {
+    const term = open({ rows: 3 });
+    await show(term, "1\r\n2\r\n3\r\n4\r\n5\r\n6");
+    select(term, [1, 0], [1, 1]);
+    term.scrollLines(-2);
+    await rendered(term);
+    expect(document.getSelection()?.toString()).toBe("5");
+    expect(shift(term)).toBe(`translateY(${2 * ROW}px)`);
+    expect(copied()).toBe("5");
+  });
+
+  it("keeps the selection through a resize", async () => {
+    const term = open({ rows: 4, cols: 20 });
+    await show(term, "resize me please");
+    select(term, [0, 7], [0, 9]);
+    term.resize(14, 3);
+    await rendered(term);
+    expect(document.getSelection()?.toString()).toBe("me");
+    expect(copied()).toBe("me");
+  });
+
+  it("keeps following when old history is trimmed away under it", async () => {
+    const term = open({ rows: 3, scrollback: 2 });
+    await show(term, "a\r\nb\r\nc\r\nd\r\ne");
+    select(term, [2, 0], [2, 1]);
+    // Two lines more than the history holds: its oldest go, and the rows
+    // still sit over the line they were laid from.
+    await show(term, "\r\nf\r\ng");
+    expect(document.getSelection()?.toString()).toBe("e");
+    expect(shift(term)).toBe(`translateY(${-2 * ROW}px)`);
+  });
+
+  it("leaves the page when its terminal is disposed", async () => {
+    const term = open({});
+    await show(term, "x");
+    const el = layer(term);
+    term.dispose();
+    opened.splice(opened.indexOf(term), 1);
+    expect(el.isConnected).toBe(false);
+  });
+});

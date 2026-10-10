@@ -61,6 +61,7 @@ import {
   reportPasteFailure,
   writeTerminalClipboard,
 } from "../lib/terminalClipboard";
+import { selectedText, selectionIn, wordRangeAt } from "../lib/textLayer";
 import { useTap } from "../lib/useTap";
 import {
   desktopPtyForLeaf,
@@ -363,7 +364,7 @@ export function TerminalKeyBar({ leafId, cwd = null }: Props) {
       void pasteClipboard(leafId);
     } else {
       const term = getSlotForLeaf(leafId)?.term;
-      const text = term?.getSelection() ?? "";
+      const text = term ? selectedText(term) : "";
       if (text) void writeTerminalClipboard(text);
     }
   };
@@ -599,11 +600,12 @@ export function TerminalKeyBar({ leafId, cwd = null }: Props) {
 }
 
 /**
- * xterm 6.0.0 owns no touch gesture (pinch, long-press select), so the phone
- * gets them here: pinch magnifies the pixels for as long as the fingers are
- * down, a long-press opens the edit menu a text field's long-press opens:
- * Copy for the word under the finger, and Paste wherever it lands. The grid
- * is no text field, so the system's own menu never comes for it.
+ * xterm 6.0.0 owns no touch gesture, so the phone gets them here: pinch
+ * magnifies the pixels for as long as the fingers are down. A long-press on
+ * words is the system's: it selects them, with handles and its Copy menu, in
+ * the text laid over the grid (`textLayer.ts`). A long-press where there are
+ * none opens Paste, as a text field's empty space does; the grid is no text
+ * field, so the system offers no Paste of its own.
  *
  * The magnifier is deliberately not a font change: the font is what the grid
  * is measured from, so writing it would refit, resize the pty, and reflow the
@@ -646,12 +648,14 @@ function useTerminalGestures(
       timer: ReturnType<typeof setTimeout>;
     } | null = null;
     let pressed = false;
+    /** The word a press that ends now selects. */
+    let liftSelects: Range | null = null;
     const cancelPress = () => {
       if (press) clearTimeout(press.timer);
       press = null;
     };
-    /** Selects the word under (x, y); false where there is none. */
-    const selectWord = (x: number, y: number): boolean => {
+    /** Whether a word of the grid lies under (x, y). */
+    const wordUnder = (x: number, y: number): boolean => {
       const term = getSlotForLeaf(leafId)?.term;
       const screen = term?.element?.querySelector(".xterm-screen");
       if (!term || !screen) return false;
@@ -665,29 +669,42 @@ function useTerminalGestures(
       const bufRow = term.buffer.active.viewportY + row;
       const line =
         term.buffer.active.getLine(bufRow)?.translateToString(false) ?? "";
-      const word = wordAt(line, col);
-      if (!word) return false;
-      term.select(word.start, bufRow, word.length);
-      return true;
+      return wordAt(line, col) !== null;
     };
-    const openMenu = (x: number, y: number) => {
-      // A selection left from an earlier press is not what this one is for.
-      getSlotForLeaf(leafId)?.term.clearSelection();
-      const word = selectWord(x, y);
+    const longPress = (x: number, y: number) => {
+      if (!wordUnder(x, y)) {
+        pressed = true;
+        setAt({ x, y });
+        return;
+      }
+      // The system selects the word itself, except while the terminal's own
+      // input has the focus: iOS then gives the press to that field. The
+      // field lets go, which takes the keyboard down as a selection anywhere
+      // else does, and the word is selected once the finger lifts: a
+      // selection made under the finger is dropped when the press ends.
+      const typing = document.activeElement;
+      if (!(typing instanceof HTMLElement) || !el.contains(typing)) return;
+      const word = wordRangeAt(el, x, y);
+      if (!word) return;
       pressed = true;
-      setAt({ x, y, word });
+      liftSelects = word;
+      typing.blur();
     };
     const onStart = (e: TouchEvent) => {
       setAt(null);
       cancelPress();
       if (e.touches.length !== 1) return;
+      // While words are selected a press is the selection's: its handles, or
+      // the system's own press that moves or drops it. A menu of ours would
+      // open over the system's.
+      if (selectionIn(el)) return;
       const { clientX: x, clientY: y } = e.touches[0];
       press = {
         x,
         y,
         timer: setTimeout(() => {
           press = null;
-          openMenu(x, y);
+          longPress(x, y);
         }, LONG_PRESS_MS),
       };
     };
@@ -706,6 +723,15 @@ function useTerminalGestures(
       if (pressed) {
         pressed = false;
         e.preventDefault();
+      }
+      const word = liftSelects;
+      liftSelects = null;
+      if (word && e.type === "touchend") {
+        setTimeout(() => {
+          const sel = document.getSelection();
+          sel?.removeAllRanges();
+          sel?.addRange(word);
+        }, 0);
       }
     };
     const opts = { capture: true, passive: false } as const;
@@ -730,8 +756,8 @@ function useTerminalGestures(
   return { at, dismiss: () => setAt(null) };
 }
 
-/** Where a long-press landed, and whether it selected a word there. */
-type PressedAt = { x: number; y: number; word: boolean };
+/** Where a long-press with no words under it landed. */
+type PressedAt = { x: number; y: number };
 
 /** Space kept between the menu and the screen's edge, and the finger. */
 const MENU_GAP_PX = 12;
@@ -778,7 +804,6 @@ function TerminalEditMenu({
       top: above >= MENU_GAP_PX ? above : at.y + MENU_GAP_PX * 2,
     });
   }, [at]);
-  const term = () => getSlotForLeaf(leafId)?.term;
   return (
     <div
       ref={menuRef}
@@ -792,21 +817,9 @@ function TerminalEditMenu({
           : { left: at.x, top: at.y, visibility: "hidden" }
       }
     >
-      {at.word ? (
-        <EditMenuItem
-          label="Copy"
-          onTap={() => {
-            const text = term()?.getSelection() ?? "";
-            if (text) void writeTerminalClipboard(text);
-            term()?.clearSelection();
-            dismiss();
-          }}
-        />
-      ) : null}
       <EditMenuItem
         label="Paste"
         onTap={() => {
-          term()?.clearSelection();
           dismiss();
           void pasteClipboard(leafId);
         }}
