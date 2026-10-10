@@ -172,6 +172,16 @@ pub fn paste_ignores(patterns: impl IntoIterator<Item = String>) -> String {
     line.join(" ")
 }
 
+/// A refusal's `write` as `Display`, so each refusal renders one way per
+/// surface from one writer.
+struct Written<F>(F);
+
+impl<F: Fn(&mut fmt::Formatter<'_>) -> fmt::Result> fmt::Display for Written<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        (self.0)(f)
+    }
+}
+
 /// `1 file` / `3 files`.
 fn files(n: usize) -> String {
     if n == 1 {
@@ -211,6 +221,14 @@ impl Unparseable {
     #[must_use]
     pub fn ignore_patterns(&self) -> Vec<String> {
         self.formats.iter().flat_map(ignore_patterns_of).collect()
+    }
+
+    /// The refusal for a form with its own ignore box: the patterns are named,
+    /// and the shell line for `hylla ingest repo`, a wrong pattern there, is
+    /// left out.
+    #[must_use]
+    pub fn without_paste_line(&self) -> String {
+        Written(|f: &mut fmt::Formatter<'_>| self.write(f, false)).to_string()
     }
 
     /// The refusal, with the paste line after the formats when `paste` holds.
@@ -392,6 +410,20 @@ impl Refused {
 
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write(f, true)
+    }
+}
+
+impl Refused {
+    /// The refusal for a form with its own ignore box: every pattern is
+    /// named, and the shell line for `hylla ingest repo`, a wrong pattern
+    /// there, is left out.
+    #[must_use]
+    pub fn without_paste_line(&self) -> String {
+        Written(|f: &mut fmt::Formatter<'_>| self.write(f, false)).to_string()
+    }
+
+    fn write(&self, f: &mut fmt::Formatter<'_>, paste: bool) -> fmt::Result {
         f.write_str("Hylla refused this ingest for every reason below. Nothing was ingested.")?;
         if let Some(u) = &self.unparseable {
             f.write_str("\n\n")?;
@@ -406,11 +438,19 @@ impl fmt::Display for Refused {
             u.write(f, false)?;
             f.write_str(".")?;
         }
-        write!(
-            f,
-            "\n\nTo leave every refused file out of this call: Ready to paste: {}",
-            paste_ignores(self.ignore.iter().cloned())
-        )
+        if paste {
+            write!(
+                f,
+                "\n\nTo leave every refused file out of this call: Ready to paste: {}",
+                paste_ignores(self.ignore.iter().cloned())
+            )
+        } else {
+            write!(
+                f,
+                "\n\nTo leave every refused file out of this call, add {} to its ignore list.",
+                named(&self.ignore)
+            )
+        }
     }
 }
 
@@ -545,6 +585,14 @@ impl fmt::Display for UnsupportedLanguage {
 }
 
 impl UnsupportedLanguage {
+    /// The refusal for a form with its own ignore box: the patterns are named,
+    /// and the shell line for `hylla ingest repo`, a wrong pattern there, is
+    /// left out.
+    #[must_use]
+    pub fn without_paste_line(&self) -> String {
+        Written(|f: &mut fmt::Formatter<'_>| self.write(f, false)).to_string()
+    }
+
     fn write(&self, f: &mut fmt::Formatter<'_>, paste: bool) -> fmt::Result {
         let count = self.languages.iter().map(|l| l.files.len()).sum();
         write!(

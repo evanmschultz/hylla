@@ -200,16 +200,21 @@ impl FeError {
                 body["language_server_missing"] =
                     serde_json::to_value(missing).expect("LanguageServerMissing serializes");
             }
+            // The ingest form has its own ignore box, where the CLI paste line
+            // would be a wrong pattern, so these refusals reach it without one.
             FeError::Unparseable(refusal) => {
+                body["error"] = refusal.without_paste_line().into();
                 body["unparseable"] = serde_json::to_value(refusal).expect("refusal serializes");
             }
             FeError::UnsupportedLanguage(refusal) => {
+                body["error"] = refusal.without_paste_line().into();
                 body["unsupported_language"] =
                     serde_json::to_value(refusal).expect("refusal serializes");
             }
             // Each kind under the key a single refusal of it carries, so a
             // client branching on one finds it here too, plus the one list.
             FeError::Refused(refused) => {
+                body["error"] = refused.without_paste_line().into();
                 if let Some(refusal) = &refused.unparseable {
                     body["unparseable"] =
                         serde_json::to_value(refusal).expect("refusal serializes");
@@ -3865,6 +3870,73 @@ mod tests {
                     body["plain_text_needs_split_size"]["files"],
                     serde_json::json!(["notes.txt"]),
                     "{body}"
+                );
+            }
+        }
+    }
+
+    /// The app's form has its own "Leave files out" box taking one pattern per
+    /// line, so a CLI `--ignore '<p>'` line pasted there is a wrong pattern:
+    /// the form's refusals name the patterns and carry no paste line, while
+    /// the error's own text (CLI and MCP) keeps it.
+    #[test]
+    fn form_refusals_name_patterns_and_carry_no_paste_line() {
+        let unparseable = hylla_ingest::Unparseable::from_files(&["src/solver.jl".into()], &[])
+            .expect("one unparseable file");
+        let unsupported = hylla_ingest::UnsupportedLanguage {
+            languages: vec![hylla_ingest::UnsupportedLanguageFiles {
+                language: "c".into(),
+                formats: vec!["c".into()],
+                files: vec!["src/vec.c".into()],
+            }],
+            supported: vec!["rust".into()],
+        };
+        let unserved = hylla_ingest::UnservedLayout {
+            language: "rust".into(),
+            files: vec!["loose/lib.rs".into()],
+            root_markers: vec!["Cargo.toml".into()],
+            committed_tree_only: false,
+        };
+        let refused = hylla_ingest::Refused::of(
+            Some(unparseable.clone()),
+            Some(unsupported.clone()),
+            vec![unserved],
+        )
+        .expect("three refusals");
+        let cases = [
+            (
+                "unparseable",
+                FeError::Unparseable(unparseable),
+                vec!["`*.jl`"],
+            ),
+            (
+                "unsupported language",
+                FeError::UnsupportedLanguage(unsupported),
+                vec!["`*.c`"],
+            ),
+            (
+                "refused",
+                FeError::Refused(Box::new(refused)),
+                vec!["`*.jl`", "`*.c`", "`loose/lib.rs`"],
+            ),
+        ];
+        for (case, error, patterns) in cases {
+            assert!(
+                error.to_string().contains("Ready to paste: --ignore"),
+                "{case}: the CLI and MCP text keeps its paste line: {error}"
+            );
+            let message = error.wire_body()["error"]
+                .as_str()
+                .expect("error is text")
+                .to_owned();
+            assert!(
+                !message.contains("Ready to paste") && !message.contains("--ignore"),
+                "{case}: the form's refusal carries a CLI paste line: {message}"
+            );
+            for pattern in patterns {
+                assert!(
+                    message.contains(pattern),
+                    "{case}: the form's refusal does not name {pattern}: {message}"
                 );
             }
         }
