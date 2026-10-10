@@ -8,7 +8,8 @@
         "install_hint": "go install golang.org/x/tools/gopls@latest",
         "ready_signals": [
           { "method": "window/showMessage", "when": { "message": "Finished loading packages." } }
-        ]
+        ],
+        "workspace": { "restart_on": ["go.mod", "go.sum", "go.work", "go.work.sum"] }
       }
     ],
     "root_markers": ["go.mod", "go.work"],
@@ -45,7 +46,18 @@
           "userPreferences": { "disableAutomaticTypeAcquisition": true }
         },
         "private_home": true,
-        "workspace": { "linked_dirs": ["node_modules"] }
+        "workspace": {
+          "linked_dirs": ["node_modules"],
+          "restart_on": [
+            "package.json",
+            "tsconfig*.json",
+            "jsconfig*.json",
+            "pnpm-lock.yaml",
+            "pnpm-workspace.yaml",
+            "package-lock.json",
+            "yarn.lock"
+          ]
+        }
       }
     ]
   },
@@ -55,12 +67,18 @@
       {
         "command": "basedpyright-langserver",
         "args": ["--stdio"],
-        "install_hint": "uv tool install basedpyright"
+        "install_hint": "uv tool install basedpyright",
+        "workspace": {
+          "restart_on": ["pyproject.toml", "pyrightconfig.json", "setup.py", "setup.cfg", "requirements*.txt"]
+        }
       },
       {
         "command": "pyright-langserver",
         "args": ["--stdio"],
-        "install_hint": "npm install -g pyright"
+        "install_hint": "npm install -g pyright",
+        "workspace": {
+          "restart_on": ["pyproject.toml", "pyrightconfig.json", "setup.py", "setup.cfg", "requirements*.txt"]
+        }
       }
     ]
   },
@@ -71,7 +89,11 @@
         "command": "rust-analyzer",
         "args": [],
         "install_hint": "rustup component add rust-analyzer",
-        "initialization_options": { "checkOnSave": false },
+        "initialization_options": {
+          "checkOnSave": false,
+          "cachePriming": { "enable": false },
+          "cargo": { "features": "all" }
+        },
         "experimental_capabilities": { "serverStatusNotification": true },
         "ready_signals": [
           { "method": "experimental/serverStatus", "when": { "quiescent": true } }
@@ -87,7 +109,18 @@
           "projects": {
             "locate": ["cargo", "locate-project", "--workspace", "--message-format", "plain"],
             "option": "/linkedProjects"
-          }
+          },
+          "build_dir": "/cargo/targetDir",
+          "restart_on": [
+            "Cargo.toml",
+            "Cargo.lock",
+            "build.rs",
+            "rust-toolchain",
+            "rust-toolchain.toml",
+            "rust-project.json",
+            "config.toml",
+            "config"
+          ]
         }
       }
     ],
@@ -125,7 +158,18 @@
           "userPreferences": { "disableAutomaticTypeAcquisition": true }
         },
         "private_home": true,
-        "workspace": { "linked_dirs": ["node_modules"] }
+        "workspace": {
+          "linked_dirs": ["node_modules"],
+          "restart_on": [
+            "package.json",
+            "tsconfig*.json",
+            "jsconfig*.json",
+            "pnpm-lock.yaml",
+            "pnpm-workspace.yaml",
+            "package-lock.json",
+            "yarn.lock"
+          ]
+        }
       }
     ]
   },
@@ -140,7 +184,18 @@
           "userPreferences": { "disableAutomaticTypeAcquisition": true }
         },
         "private_home": true,
-        "workspace": { "linked_dirs": ["node_modules"] }
+        "workspace": {
+          "linked_dirs": ["node_modules"],
+          "restart_on": [
+            "package.json",
+            "tsconfig*.json",
+            "jsconfig*.json",
+            "pnpm-lock.yaml",
+            "pnpm-workspace.yaml",
+            "package-lock.json",
+            "yarn.lock"
+          ]
+        }
       }
     ]
   }

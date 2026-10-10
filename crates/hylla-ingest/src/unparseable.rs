@@ -157,6 +157,21 @@ impl Unparseable {
     }
 }
 
+/// `patterns` as one line to paste after `hylla ingest repo`: each as
+/// `--ignore '<pattern>'`, quoted for a POSIX shell, once each, in the order
+/// given. A pattern carries a glob, which an unquoted shell would expand.
+#[must_use]
+pub fn paste_ignores(patterns: impl IntoIterator<Item = String>) -> String {
+    let mut seen = BTreeSet::new();
+    let mut line = Vec::new();
+    for pattern in patterns {
+        if seen.insert(pattern.clone()) {
+            line.push(format!("--ignore '{}'", pattern.replace('\'', r"'\''")));
+        }
+    }
+    line.join(" ")
+}
+
 /// `1 file` / `3 files`.
 fn files(n: usize) -> String {
     if n == 1 {
@@ -166,19 +181,40 @@ fn files(n: usize) -> String {
     }
 }
 
-/// The ignore pattern that removes every file of `format`.
-fn ignore_pattern(format: &UnparseableFormat) -> String {
+/// The ignore patterns that remove every file of `format`, in path order: one
+/// glob per extension, and each distinct name of a file with none, which no
+/// glob of an extension can reach.
+fn ignore_patterns_of(format: &UnparseableFormat) -> Vec<String> {
     if format.format == "no extension" {
-        format.files[0]
-            .file_name()
-            .map_or_else(|| format.files[0].to_string(), str::to_owned)
+        let names: BTreeSet<String> = format
+            .files
+            .iter()
+            .map(|f| f.file_name().map_or_else(|| f.to_string(), str::to_owned))
+            .collect();
+        names.into_iter().collect()
     } else {
-        format!("*.{}", format.format)
+        vec![format!("*.{}", format.format)]
     }
 }
 
-impl fmt::Display for Unparseable {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+/// `patterns` as the list a sentence names, each in backticks.
+fn named(patterns: &[String]) -> String {
+    patterns
+        .iter()
+        .map(|p| format!("`{p}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+impl Unparseable {
+    /// Every pattern that leaves these files out of the call, in format order.
+    #[must_use]
+    pub fn ignore_patterns(&self) -> Vec<String> {
+        self.formats.iter().flat_map(ignore_patterns_of).collect()
+    }
+
+    /// The refusal, with the paste line after the formats when `paste` holds.
+    fn write(&self, f: &mut fmt::Formatter<'_>, paste: bool) -> fmt::Result {
         write!(
             f,
             "Hylla cannot parse {}. Nothing was ingested.",
@@ -196,18 +232,24 @@ impl fmt::Display for Unparseable {
                 files(format.files.len()),
                 format.files[0]
             )?;
+            let patterns = named(&ignore_patterns_of(format));
             match &format.reason {
                 UnparseableReason::NotSupported => write!(
                     f,
-                    "Not supported. Open an issue, or add `{}` to this call's ignore list.",
-                    ignore_pattern(format)
+                    "Not supported. Open an issue, or add {patterns} to this call's ignore list."
                 )?,
                 UnparseableReason::NeedsReader { setting } => write!(
                     f,
-                    "Needs a reader. Set `{setting}`, or add `{}` to this call's ignore list.",
-                    ignore_pattern(format)
+                    "Needs a reader. Set `{setting}`, or add {patterns} to this call's ignore list."
                 )?,
             }
+        }
+        if paste {
+            write!(
+                f,
+                "\nReady to paste: {}",
+                paste_ignores(self.ignore_patterns())
+            )?;
         }
         if let Some(flag) = self.plain_text_opt_in {
             write!(
@@ -219,6 +261,156 @@ impl fmt::Display for Unparseable {
             write!(f, "\n{}", self.not_read)?;
         }
         Ok(())
+    }
+}
+
+impl fmt::Display for Unparseable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write(f, true)
+    }
+}
+
+/// Files of a served language under no project root its server can load:
+/// none of the language's declared root markers is in their directory or any
+/// directory above it, so every answer about them would be empty.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UnservedLayout {
+    /// Parser language name.
+    pub language: String,
+    /// Every such file, root-relative, in path order; never empty.
+    pub files: Vec<Utf8PathBuf>,
+    /// The markers declared for the language.
+    pub root_markers: Vec<String>,
+    /// Whether the source is a committed tree, whose UNTRACKED files the
+    /// server never sees. Load-bearing for C and C++: `compile_commands.json`
+    /// is generated into an ignored build directory by convention, so a
+    /// checkout that looks served is not, and only the message can say so.
+    pub committed_tree_only: bool,
+}
+
+impl UnservedLayout {
+    /// Each file, exactly: a marker added above some of them, not a glob,
+    /// is the other fix, so nothing wider is left out.
+    #[must_use]
+    pub fn ignore_patterns(&self) -> Vec<String> {
+        self.files.iter().map(ToString::to_string).collect()
+    }
+
+    fn write(&self, f: &mut fmt::Formatter<'_>, paste: bool) -> fmt::Result {
+        write!(
+            f,
+            "`{}` file {} is under no project root its server can load: none of the declared \
+             root markers {:?} is in its directory or any directory above it up to the ingest \
+             root ({} such file(s)); add the project file or declare the markers (settings \
+             `lsp_servers.root_markers`)",
+            self.language,
+            self.files[0],
+            self.root_markers,
+            self.files.len()
+        )?;
+        if self.committed_tree_only {
+            f.write_str(
+                ". This ingest reads the declared branch, so an UNCOMMITTED or ignored marker \
+                 does not count — a generated `compile_commands.json` under an ignored build \
+                 directory is the common case. Commit a marker, or ingest the directory instead \
+                 of the branch",
+            )?;
+        }
+        if paste {
+            write!(
+                f,
+                ". Ready to paste: {}",
+                paste_ignores(self.ignore_patterns())
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Display for UnservedLayout {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write(f, true)
+    }
+}
+
+/// Everything a walk refused, found in ONE pass, with one line that leaves
+/// all of it out of the call: fixing one refusal never reveals the next.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize)]
+pub struct Refused {
+    /// Files Hylla cannot parse.
+    pub unparseable: Option<Unparseable>,
+    /// Code in a language the settings do not declare.
+    pub unsupported_language: Option<UnsupportedLanguage>,
+    /// Files of a served language under no root its server can load, one
+    /// entry per language.
+    pub unserved: Vec<UnservedLayout>,
+    /// Every pattern, ready to paste, that leaves all of it out.
+    pub ignore: Vec<String>,
+}
+
+impl Refused {
+    /// The refusals found, or `None` when there are none.
+    #[must_use]
+    pub fn of(
+        unparseable: Option<Unparseable>,
+        unsupported_language: Option<UnsupportedLanguage>,
+        unserved: Vec<UnservedLayout>,
+    ) -> Option<Self> {
+        let mut ignore: Vec<String> = Vec::new();
+        let mut add = |patterns: Vec<String>| {
+            for p in patterns {
+                if !ignore.contains(&p) {
+                    ignore.push(p);
+                }
+            }
+        };
+        if let Some(u) = &unparseable {
+            add(u.ignore_patterns());
+        }
+        if let Some(u) = &unsupported_language {
+            add(u.ignore_patterns());
+        }
+        for u in &unserved {
+            add(u.ignore_patterns());
+        }
+        (!ignore.is_empty()).then_some(Self {
+            unparseable,
+            unsupported_language,
+            unserved,
+            ignore,
+        })
+    }
+
+    /// How many kinds of refusal this holds; one is reported as itself.
+    #[must_use]
+    pub fn kinds(&self) -> usize {
+        usize::from(self.unparseable.is_some())
+            + usize::from(self.unsupported_language.is_some())
+            + self.unserved.len()
+    }
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Hylla refused this ingest for every reason below. Nothing was ingested.")?;
+        if let Some(u) = &self.unparseable {
+            f.write_str("\n\n")?;
+            u.write(f, false)?;
+        }
+        if let Some(u) = &self.unsupported_language {
+            f.write_str("\n\n")?;
+            u.write(f, false)?;
+        }
+        for u in &self.unserved {
+            f.write_str("\n\n")?;
+            u.write(f, false)?;
+            f.write_str(".")?;
+        }
+        write!(
+            f,
+            "\n\nTo leave every refused file out of this call: Ready to paste: {}",
+            paste_ignores(self.ignore.iter().cloned())
+        )
     }
 }
 
@@ -317,15 +509,49 @@ impl UnsupportedLanguage {
     }
 }
 
+impl UnsupportedLanguage {
+    /// Every pattern that leaves these files out of the call, in language
+    /// order.
+    #[must_use]
+    pub fn ignore_patterns(&self) -> Vec<String> {
+        let mut patterns: Vec<String> = Vec::new();
+        for language in &self.languages {
+            for format in &language.formats {
+                let files: Vec<Utf8PathBuf> = language
+                    .files
+                    .iter()
+                    .filter(|f| &crate::router::format_of(f) == format)
+                    .cloned()
+                    .collect();
+                for p in ignore_patterns_of(&UnparseableFormat {
+                    format: format.clone(),
+                    reason: UnparseableReason::NotSupported,
+                    files,
+                }) {
+                    if !patterns.contains(&p) {
+                        patterns.push(p);
+                    }
+                }
+            }
+        }
+        patterns
+    }
+}
+
 impl fmt::Display for UnsupportedLanguage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write(f, true)
+    }
+}
+
+impl UnsupportedLanguage {
+    fn write(&self, f: &mut fmt::Formatter<'_>, paste: bool) -> fmt::Result {
         let count = self.languages.iter().map(|l| l.files.len()).sum();
         write!(
             f,
             "Hylla does not ingest {}: not a supported code language. Nothing was ingested.",
             files(count)
         )?;
-        let mut patterns = Vec::new();
         for language in &self.languages {
             let labels: Vec<String> = language
                 .formats
@@ -346,14 +572,6 @@ impl fmt::Display for UnsupportedLanguage {
                 files(language.files.len()),
                 language.files[0]
             )?;
-            for format in &language.formats {
-                let format = UnparseableFormat {
-                    format: format.clone(),
-                    reason: UnparseableReason::NotSupported,
-                    files: language.files.clone(),
-                };
-                patterns.push(format!("`{}`", ignore_pattern(&format)));
-            }
         }
         if self.supported.is_empty() {
             f.write_str(
@@ -368,11 +586,16 @@ impl fmt::Display for UnsupportedLanguage {
                 self.supported.join(", ")
             )?;
         }
+        let patterns = self.ignore_patterns();
         write!(
             f,
             "\nAdd {} to this call's ignore list, or declare the language's unit rules and server.",
-            patterns.join(", ")
-        )
+            named(&patterns)
+        )?;
+        if paste {
+            write!(f, "\nReady to paste: {}", paste_ignores(patterns))?;
+        }
+        Ok(())
     }
 }
 
@@ -545,6 +768,7 @@ mod tests {
              `LICENSE` to this call's ignore list.\n\
              - .pdf: 1 file, e.g. paper.pdf. Needs a reader. Set `doc.pdfium_lib_path`, or add \
              `*.pdf` to this call's ignore list.\n\
+             Ready to paste: --ignore '*.jl' --ignore 'LICENSE' --ignore '*.pdf'\n\
              Or split the unsupported text files as plain text, a weaker result: declare \
              `plain_text` on this call."
         );
@@ -588,7 +812,8 @@ mod tests {
              - csharp (.cs): 1 file, e.g. App.cs.\n\
              Supported code languages: go, rust.\n\
              Add `*.c`, `*.h`, `*.cs` to this call's ignore list, or declare the language's \
-             unit rules and server."
+             unit rules and server.\n\
+             Ready to paste: --ignore '*.c' --ignore '*.h' --ignore '*.cs'"
         );
         let json = serde_json::to_value(&refusal).expect("serializes");
         assert_eq!(json["languages"][0]["files"][1], "src/b.h", "{json}");
@@ -641,6 +866,66 @@ mod tests {
                 &crate::lsp::detect::LanguageServers::default()
             ),
             None
+        );
+    }
+
+    /// Every file with no extension is a pattern of its own: one pattern for
+    /// the group would leave the rest to refuse on the next run.
+    #[test]
+    fn every_extensionless_file_is_its_own_pattern_in_one_paste_line() {
+        let refusal = Unparseable::from_files(
+            &paths(&["LICENSE", "a/NOTICE", "m/Podfile", "q.jl", "b/LICENSE"]),
+            &[],
+        )
+        .expect("refusal");
+        assert_eq!(
+            refusal.ignore_patterns(),
+            ["*.jl", "LICENSE", "NOTICE", "Podfile"]
+        );
+        let text = refusal.to_string();
+        assert!(
+            text.contains(
+                "Ready to paste: --ignore '*.jl' --ignore 'LICENSE' --ignore 'NOTICE' \
+                 --ignore 'Podfile'"
+            ),
+            "{text}"
+        );
+    }
+
+    /// Everything a walk refuses is reported at once, each refusal in its own
+    /// words and ONE line that leaves all of it out: fixing one refusal never
+    /// reveals the next.
+    #[test]
+    fn every_refusal_of_a_walk_is_reported_with_one_paste_line() {
+        let unparseable = Unparseable::from_files(&paths(&["a.jl", "LICENSE"]), &[]);
+        let c_file = Utf8PathBuf::from("src/a.c");
+        let unsupported = UnsupportedLanguage::from_files([("c", &c_file)], &declared_languages());
+        let unserved = vec![UnservedLayout {
+            language: "rust".into(),
+            files: paths(&["tools/y.rs", "tools/z.rs"]),
+            root_markers: vec!["Cargo.toml".into()],
+            committed_tree_only: false,
+        }];
+        let refused = Refused::of(unparseable, unsupported, unserved).expect("three refusals");
+        let text = refused.to_string();
+        for section in [
+            "Hylla cannot parse 2 files",
+            "not a supported code language",
+            "`rust` file tools/y.rs is under no project root",
+        ] {
+            assert!(text.contains(section), "{section:?} missing from {text}");
+        }
+        assert_eq!(text.matches("Ready to paste:").count(), 1, "{text}");
+        assert!(
+            text.ends_with(
+                "Ready to paste: --ignore '*.jl' --ignore 'LICENSE' --ignore '*.c' --ignore \
+                 'tools/y.rs' --ignore 'tools/z.rs'"
+            ),
+            "{text}"
+        );
+        assert!(
+            Refused::of(None, None, Vec::new()).is_none(),
+            "nothing refused is no refusal"
         );
     }
 

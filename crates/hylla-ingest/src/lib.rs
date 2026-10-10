@@ -79,9 +79,10 @@ pub use lsp::detect::{
     DetectedServer, LanguageServerMissing, LanguageServers, ProjectDirs, ProjectDiscovery,
     ReadyFailure, ReadyMode, ReadySignal, ServerCandidate, UnrunnableServer,
 };
-pub use lsp::pool::{LspSessionPool, SessionKey, SessionLease, SessionPoolPolicy};
+pub use lsp::pool::{LspSessionPool, SessionKey, SessionLease, SessionPoolPolicy, WarmServers};
 pub use lsp::session::{
     LanguageServerSessionError, LspSessions, ServerNotReady, SessionBounds, SessionCloseFailure,
+    SessionScope, UnlocatedDir,
 };
 pub use lsp::workspace::{LspWorkspace, WorkspaceError};
 pub use not_read::{NotRead, NotReadGroup, NotReadReason};
@@ -116,9 +117,10 @@ pub use surfaces::lockfile::{
     LockfileDependencyReport, LockfileError, LockfileSurface, LockfileWalker,
 };
 pub use unparseable::{
-    ArtifactTypeCover, PLAIN_TEXT_OPT_IN, PlainTextNeedsSplitSize, TextRouteRefusal,
+    ArtifactTypeCover, PLAIN_TEXT_OPT_IN, PlainTextNeedsSplitSize, Refused, TextRouteRefusal,
     TypeDoesNotCover, TypeSplitMismatch, UncoveredKind, Unparseable, UnparseableFormat,
-    UnparseableReason, UnsupportedLanguage, UnsupportedLanguageFiles,
+    UnparseableReason, UnservedLayout, UnsupportedLanguage, UnsupportedLanguageFiles,
+    paste_ignores,
 };
 pub use walker::{
     Walk, WalkError, WalkedFile, walk, walk_declared, walk_source, walk_source_declared,

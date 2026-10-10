@@ -208,6 +208,11 @@ where
     /// before the first write, right after [`Self::Unparseable`].
     #[error(transparent)]
     UnsupportedLanguage(#[from] crate::unparseable::UnsupportedLanguage),
+    /// The walk found more than one kind of refusal: every one is named in
+    /// the same pass, with one ignore list that leaves all of it out. Raised
+    /// before the first write. A single kind is raised as itself.
+    #[error(transparent)]
+    Refused(Box<crate::unparseable::Refused>),
     /// The walk found kinds the declared artifact type does not cover. Raised
     /// before the first write.
     #[error(transparent)]
@@ -453,11 +458,15 @@ where
     /// a rejected ingest is a pure no-op (no rows, no mapping). Pass
     /// `allow_dirty` to ingest anyway (which records NO mapping row, F11).
     #[error(
-        "ingest rejected: git work tree at {repo} is dirty (uncommitted/untracked changes); pass allow_dirty to ingest without recording a snapshot↔version mapping"
+        "ingest rejected: git work tree at {repo} is dirty (uncommitted/untracked changes in {} path(s): {}); commit or remove them, or pass allow_dirty to ingest the declared branch without recording a snapshot↔version mapping",
+        paths.len(),
+        paths.join(", ")
     )]
     DirtyTree {
         /// The repo root whose work tree is dirty.
         repo: Utf8PathBuf,
+        /// Every dirty path, root-relative, in path order.
+        paths: Vec<String>,
     },
     /// The work tree is not on the declared branch. An ingest records one
     /// branch; reading another's bytes under its name would publish a graph of
@@ -482,26 +491,6 @@ where
         /// The cause.
         #[source]
         source: crate::source::SourceError,
-    },
-    /// Tracked files on disk differ from the declared branch's head. Ingest
-    /// reads the head's blobs while language servers read the disk, so a
-    /// divergent checkout would build edges from bytes the graph does not
-    /// hold. Holds whatever `allow_dirty` says; untracked files never count.
-    /// Raised before any write; names every divergent path.
-    #[error(
-        "ingest refused: {} tracked file(s) at {repo} differ from declared branch `{branch}` at {commit}; language servers read the checkout, so it must equal the branch: {}",
-        paths.len(),
-        paths.iter().map(|p| p.as_str()).collect::<Vec<_>>().join(", ")
-    )]
-    CheckoutDiffersFromBranch {
-        /// The repo root.
-        repo: Utf8PathBuf,
-        /// The declared branch.
-        branch: String,
-        /// The head commit ingest reads.
-        commit: String,
-        /// Every tracked path whose checkout differs, in path order.
-        paths: Vec<Utf8PathBuf>,
     },
     /// The artifact holds GDD working rows — an open edit session. See
     /// [`EditSessionOpen`].
@@ -1122,10 +1111,9 @@ where
     ///
     /// `allow_dirty == false` (the default every other entry point here passes)
     /// REJECTS a dirty git work tree with [`IngestError::DirtyTree`] BEFORE any
-    /// walk/build/apply. `allow_dirty == true` admits untracked files only:
-    /// ingest reads the declared branch's objects, and a tracked file whose
-    /// checkout differs from them is refused with
-    /// [`IngestError::CheckoutDiffersFromBranch`] whatever this flag says. A
+    /// walk/build/apply. `allow_dirty == true` admits the dirty tree: ingest
+    /// and its servers read the declared branch's objects, so neither an
+    /// untracked file nor an edit to a tracked one reaches the graph. A
     /// non-git root has no dirtiness notion and is always admitted regardless
     /// of this flag.
     ///
@@ -1380,6 +1368,8 @@ where
             });
         }
 
+        // The branch and dirty checks and the read of every committed blob.
+        let source_phase = PhaseClock::start(timings, &artifact, "source");
         // Independent of `allow_dirty`: a dirty tree is still the declared
         // branch's work, another branch's tree never is. A non-git root carries
         // no branch and is admitted, exactly as the dirty check admits it.
@@ -1408,13 +1398,14 @@ where
         // dirtiness notion (`NotAGitRepo`) and is admitted; any OTHER git error
         // is fail-loud (never silently treated as clean).
         if !allow_dirty {
-            match crate::git::is_dirty(repo) {
-                Ok(true) => {
+            match crate::git::dirty_paths(repo) {
+                Ok(paths) if !paths.is_empty() => {
                     return Err(IngestError::DirtyTree {
                         repo: repo.to_owned(),
+                        paths,
                     });
                 }
-                Ok(false) => {}
+                Ok(_) => {}
                 Err(crate::git::GitError::NotAGitRepo { .. }) => {}
                 Err(source) => {
                     return Err(IngestError::Git {
@@ -1429,17 +1420,10 @@ where
             repo: repo.to_owned(),
             source,
         };
-        let source = SourceTree::open(repo, &artifact.branch).map_err(source_error)?;
-        let diverged = source.checkout_divergence().map_err(source_error)?;
-        if !diverged.is_empty() {
-            return Err(IngestError::CheckoutDiffersFromBranch {
-                repo: repo.to_owned(),
-                branch: artifact.branch.to_string(),
-                commit: source.commit().unwrap_or_default(),
-                paths: diverged,
-            });
-        }
-        let source = Arc::new(source);
+        // Disk edits are not compared: ingest and its servers both read the
+        // declared branch's objects, so nothing on disk reaches the graph.
+        let source = Arc::new(SourceTree::open(repo, &artifact.branch).map_err(source_error)?);
+        source_phase.finish(source.tracked_files().map_or(0, Iterator::count));
 
         let head = match self.storage.get_artifact(&artifact).await {
             Ok(meta) => {
@@ -1592,19 +1576,48 @@ where
                 .map(|file| file.path.clone())
                 .collect()
         };
-        if let Some(refusal) = Unparseable::from_files(&walk.unsupported, &need_reader) {
-            return Err(refusal.with_not_read(walk.not_read).into());
-        }
+        let unparseable = Unparseable::from_files(&walk.unsupported, &need_reader)
+            .map(|refusal| refusal.with_not_read(walk.not_read.clone()));
         // Parsable, but in a language the settings do not declare: no unit
         // rule or server stands behind its graph, and no opt-in reaches it.
-        if let Some(refusal) = UnsupportedLanguage::from_files(
+        let unsupported = UnsupportedLanguage::from_files(
             walked.iter().filter_map(|file| match file.route {
                 Route::Bage(lang) => Some((lang.name(), &file.path)),
                 Route::Doc | Route::PlainText | Route::Jsonl | Route::EnvTemplate => None,
             }),
             &self.language_servers,
-        ) {
-            return Err(refusal.into());
+        );
+        // Every file no server could load is named in the same refusal, so a
+        // user fixing these never meets those on the next run. Only looked
+        // for here when something already refuses: otherwise the check below,
+        // after the parse, names them alone.
+        let unserved = if unparseable.is_some() || unsupported.is_some() {
+            match lsp_detect::detect(
+                walked.iter().filter_map(|file| match file.route {
+                    Route::Bage(lang) => Some(lang.name()),
+                    Route::Doc | Route::PlainText | Route::Jsonl | Route::EnvTemplate => None,
+                }),
+                &self.language_servers,
+            ) {
+                Ok(detected) => lsp_detect::unserved_layout(
+                    walked.iter().filter_map(|file| match file.route {
+                        Route::Bage(lang) => Some((lang.name(), file.path.as_path())),
+                        Route::Doc | Route::PlainText | Route::Jsonl | Route::EnvTemplate => None,
+                    }),
+                    &detected,
+                    &self.language_servers,
+                    source.is_committed_tree(),
+                    |path| source.has_file(path),
+                ),
+                // A missing server is its own refusal, raised below once the
+                // files themselves pass.
+                Err(_) => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        if let Some(refused) = crate::unparseable::Refused::of(unparseable, unsupported, unserved) {
+            return Err(refused_error(refused));
         }
         // The text routes are chosen by declaration, not by reading, so their
         // bytes are read and checked here: a file that is not what its route
@@ -1837,7 +1850,7 @@ where
             }),
             &self.language_servers,
         )?;
-        lsp_detect::unserved_layout(
+        let unserved = lsp_detect::unserved_layout(
             walked.iter().filter_map(|file| match file.route {
                 Route::Bage(lang) => Some((lang.name(), file.path.as_path())),
                 Route::Doc | Route::PlainText | Route::Jsonl | Route::EnvTemplate => None,
@@ -1846,7 +1859,10 @@ where
             &self.language_servers,
             source.is_committed_tree(),
             |path| source.has_file(path),
-        )?;
+        );
+        if let Some(refused) = crate::unparseable::Refused::of(None, None, unserved) {
+            return Err(refused_error(refused));
+        }
         let project_dirs = lsp_detect::project_dirs(
             walked.iter().filter_map(|file| match file.route {
                 Route::Bage(lang) => Some((lang.name(), file.path.as_path())),
@@ -2154,6 +2170,7 @@ where
         };
         phase.finish(cs.nodes.len());
 
+        let phase = PhaseClock::start(timings, &artifact, "rules");
         // Built from the nodes this ingest actually produced, so the report
         // names the rule that governed THIS walk rather than the whole
         // declaration; a language the declaration misses is fatal, not an
@@ -2191,6 +2208,7 @@ where
                 return Err(IngestError::MissingEmbeddingDeclaration { eligible_nodes });
             }
         }
+        phase.finish(cs.nodes.len());
 
         // Provider-independent preparation completes before the request digest.
         // A matching durable checkpoint can therefore be authenticated without
@@ -2250,27 +2268,29 @@ where
         let mut re_export_gaps = Vec::new();
         let mut unresolved_imports = Vec::new();
         if let Some(lease) = lease.as_mut() {
+            let phase = PhaseClock::start(timings, &artifact, "depth");
+            // Read once, before the passes add edges of their own: only
+            // `contains` feeds it, and no pass emits one.
+            let depth = ContainmentDepth::of(&cs.edges);
+            phase.finish(cs.edges.len());
+            let phase = PhaseClock::start(timings, &artifact, "gates.plan");
             let root = lease.checkout_root().to_owned();
             let parallelism = lease.policy().query_parallelism;
             let in_flight = lease.policy().query_in_flight;
             let facts: Vec<FileFacts> = per_file_facts.into_iter().flatten().collect();
-            // Read once, before the passes add edges of their own: only
-            // `contains` feeds it, and no pass emits one.
-            let depth = ContainmentDepth::of(&cs.edges);
             // Every pass reads its files from here, each read and indexed once.
             let documents = Documents::new(Arc::clone(&source));
-            let served: HashSet<String> = lease.sessions().languages().map(str::to_owned).collect();
+            let scopes: Vec<crate::lsp::session::SessionScope> =
+                lease.sessions().scopes().cloned().collect();
             let ready = Arc::new(
-                ReadyGates::plan(&served, &facts, &cs.nodes, &name_starts, &documents)
+                ReadyGates::plan(&scopes, &facts, &cs.nodes, &name_starts, &documents)
                     .map_err(CallEdgeError::from)?,
             );
-            // The servers' warm-up, timed apart from the queries: each waits
-            // here until it has loaded its project, and every pass below
-            // passes the same gate at once.
-            let phase = PhaseClock::start(timings, &artifact, "lsp.warmup");
-            lsp_calls::warm_up(lease.sessions(), &root, parallelism, &ready).await?;
-            phase.finish(served.len());
-
+            phase.finish(scopes.len());
+            // The servers' warm-up runs inside the calls pass: each server is
+            // asked as soon as it has loaded its project, so a slow one never
+            // holds back the rest (DL-603 item 2). The wall time until the
+            // last one was ready is the warm-up; the rest is the pass's own.
             let phase = PhaseClock::start(timings, &artifact, "lsp.calls");
             let calls = lsp_calls::build(
                 lease.sessions(),
@@ -2287,7 +2307,7 @@ where
                 &depth,
             )
             .await?;
-            phase.finish(calls.edges.len());
+            phase.finish_after("lsp.warmup", calls.warm_up, calls.edges.len());
             if !calls.unnamed_units.is_empty() {
                 tracing::info!(
                     artifact = %artifact,
@@ -2493,9 +2513,11 @@ where
         // After the last edge lands, so the dependency graph the carry-over
         // reads is the complete one, and before the request digest, so a
         // checkpoint authenticates the summaries it would replay.
+        let phase = PhaseClock::start(timings, &artifact, "carryover");
         let restated =
             crate::carryover::restated(&reader.nodes, &prior_edges, &cs.nodes, &cs.edges);
         let carried = crate::carryover::carry(&reader.nodes, &mut cs.nodes, &restated);
+        phase.finish(restated.len());
         if carried.summaries_carried > 0 || carried.summaries_invalidated > 0 {
             tracing::info!(
                 artifact = %artifact,
@@ -2593,6 +2615,7 @@ where
         }
 
         let expected_base = request_base;
+        let digest_phase = PhaseClock::start(timings, &artifact, "digest");
         // Mutation epoch is deliberately NOT part of logical request identity.
         // It is a first-physical-application concurrency precondition: an exact
         // retry of an Applied/Finalized winner may observe a later epoch and must
@@ -2617,6 +2640,7 @@ where
             detail: source.to_string(),
         })?;
         let request = bind_operation_identity(request, operation_identity);
+        digest_phase.finish(cs.nodes.len());
 
         if let Some(checkpoint) = same_candidate_checkpoint {
             if checkpoint.request_digest != request {
@@ -2921,6 +2945,38 @@ where
     }
 }
 
+/// The refusal for what a walk refused: a single kind as its own variant, so
+/// a caller branching on it is unchanged; several as one [`IngestError::Refused`]
+/// naming all of them.
+fn refused_error<E: std::error::Error + Send + Sync + 'static>(
+    refused: crate::unparseable::Refused,
+) -> IngestError<E> {
+    use crate::unparseable::Refused;
+    match refused {
+        Refused {
+            unparseable: Some(u),
+            unsupported_language: None,
+            ref unserved,
+            ..
+        } if unserved.is_empty() => IngestError::Unparseable(u),
+        Refused {
+            unparseable: None,
+            unsupported_language: Some(u),
+            ref unserved,
+            ..
+        } if unserved.is_empty() => IngestError::UnsupportedLanguage(u),
+        Refused {
+            unparseable: None,
+            unsupported_language: None,
+            mut unserved,
+            ..
+        } if unserved.len() == 1 => IngestError::LanguageServerSession(
+            LanguageServerSessionError::LayoutUnserved(unserved.remove(0)),
+        ),
+        several => IngestError::Refused(Box::new(several)),
+    }
+}
+
 /// Logs one ingest phase at its start and its end. A large ingest spends
 /// minutes to hours in single phases, and with no signal a long phase reads
 /// exactly like a hang, so a stall report could never name where the time went.
@@ -2955,6 +3011,27 @@ impl<'t> PhaseClock<'t> {
             elapsed_ms,
             "ingest phase finished"
         );
+    }
+
+    /// Finishes a phase whose first `head` of wall time belongs to the phase
+    /// `before`: recorded as `before` for that span and as this phase for the
+    /// rest, so the two sum to the wall time and neither is counted twice.
+    fn finish_after(self, before: &'static str, head: std::time::Duration, items: usize) {
+        let elapsed = self.started.elapsed();
+        let head = head.min(elapsed);
+        let ms = |d: std::time::Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
+        self.timings.record(before, ms(head));
+        tracing::info!(
+            artifact = %self.artifact,
+            phase = before,
+            elapsed_ms = ms(head),
+            "ingest phase finished"
+        );
+        PhaseClock {
+            started: self.started + head,
+            ..self
+        }
+        .finish(items);
     }
 }
 
@@ -3723,7 +3800,11 @@ mod tests {
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
             .expect_err("dirty tree must be rejected by default");
-        assert!(matches!(err, IngestError::DirtyTree { .. }), "got {err:?}");
+        match &err {
+            IngestError::DirtyTree { paths, .. } => assert_eq!(paths, &vec!["lib.rs".to_owned()]),
+            other => panic!("expected DirtyTree, got {other:?}"),
+        }
+        assert!(err.to_string().contains("lib.rs"), "{err}");
 
         // Pure no-op: nothing was applied, so the artifact was never recorded.
         let read = Storage::get_artifact(&storage, &artifact).await;
@@ -3868,14 +3949,17 @@ mod tests {
         assert!(!names.iter().any(|n| n == "untracked_only"), "{names:?}");
     }
 
-    /// Language servers read the checkout while ingest reads the branch, so a
-    /// tracked file whose disk bytes differ from the head refuses the ingest,
-    /// `allow_dirty` or not, naming the file and writing nothing.
+    /// Ingest and its language servers both read the declared branch's
+    /// objects (DL-346 item 1), so a tracked file edited on disk changes
+    /// nothing the graph holds: under `allow_dirty` the edit is admitted and
+    /// the graph carries the committed bytes, never the edit.
     #[tokio::test]
-    async fn tracked_file_differing_from_branch_head_is_refused_before_any_write() {
+    async fn tracked_file_edited_on_disk_is_admitted_and_the_branch_bytes_are_ingested() {
+        use futures::StreamExt;
+
         let dir = TempDir::new().expect("tempdir");
         let root = utf8_root(&dir);
-        let head = commit_main(
+        commit_main(
             &root,
             &[
                 ("a.rs", "fn a() -> i32 {\n    1\n}\n"),
@@ -3893,34 +3977,26 @@ mod tests {
         let (blobs, _bd) = blob_store();
         let p = embedding_pipeline(storage.clone(), blobs);
 
-        let err = p
-            .ingest_allow_dirty(
-                &root,
-                artifact.clone(),
-                Snapshot::committed(1).unwrap(),
-                true,
-            )
-            .await
-            .expect_err("a divergent tracked file must refuse");
-        match &err {
-            IngestError::CheckoutDiffersFromBranch {
-                branch,
-                commit,
-                paths,
-                ..
-            } => {
-                assert_eq!(branch, "main");
-                assert_eq!(commit, &head.to_string());
-                assert_eq!(paths, &vec![Utf8PathBuf::from("b.rs")]);
-            }
-            other => panic!("expected CheckoutDiffersFromBranch, got {other:?}"),
-        }
-        let text = err.to_string();
-        assert!(text.contains("b.rs") && !text.contains("a.rs"), "{text}");
-        let read = Storage::get_artifact(&storage, &artifact).await;
+        p.ingest_allow_dirty(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(1).unwrap(),
+            true,
+        )
+        .await
+        .expect("an edited tracked file never refuses a branch-true ingest");
+        let names: Vec<String> = storage
+            .nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            })
+            .map(|n| n.expect("node").core.name.to_string())
+            .collect()
+            .await;
+        assert!(names.iter().any(|n| n == "b"), "{names:?}");
         assert!(
-            matches!(read, Err(StorageError::ArtifactNotFound(_))),
-            "refused ingest must write nothing, got {read:?}"
+            !names.iter().any(|n| n == "worktree_only"),
+            "the disk edit reached the graph: {names:?}"
         );
     }
 
@@ -5089,6 +5165,12 @@ mod tests {
                     locate: p.locate.clone(),
                     option: p.option.clone(),
                 }),
+            build_dir: c.workspace.as_ref().and_then(|w| w.build_dir.clone()),
+            restart_on: c
+                .workspace
+                .as_ref()
+                .map(|w| w.restart_on.clone())
+                .unwrap_or_default(),
         }
     }
 
@@ -5305,7 +5387,8 @@ mod tests {
 
     /// Two ingests of one branch through one shared pool reuse one server,
     /// rooted at a checkout of the branch rather than the work tree; the
-    /// checkout is removed when the session closes.
+    /// checkout is let go of when the session closes, kept for the next
+    /// ingest of the branch.
     #[tokio::test(flavor = "multi_thread")]
     async fn same_branch_reingest_reuses_its_server_at_its_own_checkout() {
         let dir = TempDir::new().expect("tempdir");
@@ -5356,7 +5439,16 @@ mod tests {
         assert!(alive(pid) && checkout.exists());
         drop(pool);
         assert!(!alive(pid), "dropping the pool left the server running");
-        assert!(!checkout.exists(), "the checkout was left as temp trash");
+        let lock = checkout.parent().expect("keyed dir").join("lock");
+        assert!(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(lock.as_std_path())
+                .expect("lock file")
+                .try_lock()
+                .is_ok(),
+            "the closed session still holds its checkout"
+        );
     }
 
     /// A session is needed and no bounds are declared: a loud refusal, never
@@ -5414,33 +5506,92 @@ mod tests {
             "the layout refusal waited {:?}",
             started.elapsed()
         );
-        let IngestError::LanguageServerSession(LanguageServerSessionError::LayoutUnserved {
-            language,
-            path,
-            root_markers,
-            unserved_files,
-            committed_tree_only,
-        }) = &error
+        let IngestError::LanguageServerSession(LanguageServerSessionError::LayoutUnserved(
+            crate::unparseable::UnservedLayout {
+                language,
+                files,
+                root_markers,
+                committed_tree_only,
+            },
+        )) = &error
         else {
             panic!("expected a LayoutUnserved refusal, got {error:?}");
         };
         assert_eq!(
-            (
-                language.as_str(),
-                path.as_str(),
-                root_markers,
-                *unserved_files
-            ),
-            ("rust", "lib.rs", &markers, 1)
+            (language.as_str(), files, root_markers),
+            ("rust", &vec![Utf8PathBuf::from("lib.rs")], &markers)
         );
         assert!(
             !committed_tree_only,
             "a directory ingest must not report a committed tree"
         );
         let text = error.to_string();
-        for needle in ["`rust`", "lib.rs", "Cargo.toml", "rust-project.json"] {
+        for needle in [
+            "`rust`",
+            "lib.rs",
+            "Cargo.toml",
+            "rust-project.json",
+            "Ready to paste: --ignore 'lib.rs'",
+        ] {
             assert!(text.contains(needle), "missing {needle:?} in {text}");
         }
+        assert!(pl.session_pool.spawned().is_empty());
+        assert!(
+            matches!(
+                Storage::get_artifact(&storage, &artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "a refused ingest recorded the artifact"
+        );
+    }
+
+    /// A walk that finds a format Hylla cannot parse, code in an undeclared
+    /// language AND code no server could load refuses ONCE, naming all three
+    /// and one ignore list that leaves every file out: the run before this
+    /// refused for one, then the next, then the next.
+    #[tokio::test]
+    async fn every_refusal_a_walk_finds_is_reported_in_one_pass() {
+        let dir = repo_with(&[
+            ("solver.jl", "x = 1\n"),
+            ("native/util.c", "int f(void) { return 1; }\n"),
+            ("LICENSE", "MIT\n"),
+            ("tools/y.rs", "pub fn y() -> i32 {\n    1\n}\n"),
+        ]);
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/one-pass", "main").unwrap();
+        let storage = store().await;
+        let (blobs, _bd) = blob_store();
+        let markers = vec!["Cargo.toml".to_owned()];
+        let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(
+                server("sleep", &["3600"])
+                    .with_root_markers([("rust".to_owned(), markers)])
+                    .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
+                    .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
+            );
+        let error = pl
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect_err("three refusals");
+        let IngestError::Refused(refused) = &error else {
+            panic!("expected every refusal at once, got {error:?}");
+        };
+        assert!(refused.unparseable.is_some(), "{refused:?}");
+        assert!(refused.unsupported_language.is_some(), "{refused:?}");
+        assert_eq!(refused.unserved.len(), 1, "{refused:?}");
+        assert_eq!(
+            refused.ignore,
+            ["*.jl", "LICENSE", "*.c", "tools/y.rs"],
+            "one list leaves every refused file out"
+        );
+        let text = error.to_string();
+        assert!(
+            text.ends_with(
+                "Ready to paste: --ignore '*.jl' --ignore 'LICENSE' --ignore '*.c' --ignore \
+                 'tools/y.rs'"
+            ),
+            "{text}"
+        );
         assert!(pl.session_pool.spawned().is_empty());
         assert!(
             matches!(
@@ -5836,6 +5987,116 @@ while True:
         );
     }
 
+    /// Commits `files` on `main` on top of its head, checking them out too.
+    fn commit_next(root: &Utf8Path, files: &[(&str, &str)]) {
+        let repo = gix::open(root.as_std_path()).expect("open");
+        let head = repo.head_commit().expect("head");
+        let mut tree: gix::objs::Tree = head.tree().expect("tree").decode().expect("decode").into();
+        for (name, body) in files {
+            let oid = repo.write_blob(body.as_bytes()).expect("blob").detach();
+            tree.entries.retain(|e| e.filename != *name);
+            tree.entries.push(gix::objs::tree::Entry {
+                mode: gix::objs::tree::EntryKind::Blob.into(),
+                filename: (*name).into(),
+                oid,
+            });
+            std::fs::write(root.join(name).as_std_path(), body).expect("checkout");
+        }
+        tree.entries.sort();
+        let tree = repo.write_object(&tree).expect("tree").detach();
+        let sig = gix::actor::SignatureRef {
+            name: "T".into(),
+            email: "t@t.test".into(),
+            time: "1700000001 +0000",
+        };
+        repo.commit_as(sig, sig, "HEAD", "next", tree, [head.id])
+            .expect("commit");
+    }
+
+    /// A server kept warm across a commit answers from the new head (DL-603
+    /// item 1): the file it had open from the first ingest is told its new
+    /// bytes before anything is asked. `lib.rs` is asked first and calls into
+    /// `z.rs`, which the commit changed by adding a function above the callee;
+    /// a server still holding the old `z.rs` places the call on that new
+    /// function. One server serves both ingests.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_warm_server_answers_from_the_new_head_not_the_file_it_held_open() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        // More units in `lib.rs` than a pass asks at once, so `caller` is
+        // answered in a chunk that asks nothing about `z.rs`.
+        let fillers: String = (0..12)
+            .map(|i| format!("\npub fn filler_{i}() -> i32 {{\n    {i}\n}}\n"))
+            .collect();
+        let lib = format!("mod z;\n\npub fn caller() -> i32 {{\n    z::target()\n}}\n{fillers}");
+        let lib = lib.as_str();
+        commit_main(
+            &root,
+            &[
+                ("Cargo.toml", ROOT_LIB_MANIFEST),
+                ("lib.rs", lib),
+                ("z.rs", "pub fn target() -> i32 {\n    1\n}\n"),
+            ],
+        );
+        let (_ws, workspace) = workspace_base();
+        let artifact = ArtifactRef::new("github.com/me/warm-follow", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let pool = crate::LspSessionPool::new();
+        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+        bounds.ready_deadline = std::time::Duration::from_secs(120);
+        let declared = rust_analyzer()
+            .in_workspace_root(workspace)
+            .with_session_bounds(bounds)
+            .with_session_pool_policy(warm(std::time::Duration::from_secs(60)));
+        let ingest = |snapshot: i64| {
+            let (storage, pool, declared) = (storage.clone(), pool.clone(), declared.clone());
+            let root = root.clone();
+            let artifact = artifact.clone();
+            async move {
+                let (blobs, _bd) = blob_store();
+                IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs)
+                    .with_language_servers(crate::testing::serverless_languages())
+                    .with_content_embedding(crate::testing::content_embedding_runtime())
+                    .with_embedding_units(crate::testing::shipped_embedding_units())
+                    .with_language_servers(declared)
+                    .with_session_pool(pool)
+                    // `commit_main` writes no index, so git reports the tree dirty.
+                    .ingest_allow_dirty(
+                        &root,
+                        artifact,
+                        Snapshot::committed(snapshot).unwrap(),
+                        true,
+                    )
+                    .await
+                    .expect("ingest with rust-analyzer");
+            }
+        };
+        ingest(1).await;
+        assert_eq!(
+            call_edges(&storage, &artifact).await,
+            [("caller".to_owned(), "target".to_owned())]
+        );
+
+        commit_next(
+            &root,
+            &[(
+                "z.rs",
+                "pub fn added() -> i32 {\n    0\n}\n\npub fn target() -> i32 {\n    1\n}\n",
+            )],
+        );
+        ingest(2).await;
+        assert_eq!(
+            pool.spawned().len(),
+            1,
+            "the server was started over for a commit that reshapes nothing"
+        );
+        assert_eq!(
+            call_edges(&storage, &artifact).await,
+            [("caller".to_owned(), "target".to_owned())],
+            "the warm server answered from the bytes it held before the commit"
+        );
+    }
+
     /// The `calls` edges of `artifact` as (caller name, callee name).
     async fn call_edges(storage: &SqliteStorage, artifact: &ArtifactRef) -> Vec<(String, String)> {
         let scope = Scope::Artifact(artifact.clone());
@@ -6004,16 +6265,21 @@ while True:
             (timed.bound, timed.after),
             ("ready_deadline_ms", std::time::Duration::from_millis(300))
         );
+        assert!(timed.still_loading, "its own signal said it was loading");
         let text = error.to_string();
         for needle in [
             "`python3`",
             "lib.rs",
             "ready_deadline_ms = 300 ms",
-            "a project the server was not told to load",
+            "was still loading its project",
             "experimental/serverStatus did not report",
         ] {
             assert!(text.contains(needle), "missing {needle:?} in {text}");
         }
+        assert!(
+            !text.contains("not told to load"),
+            "a server that said it was loading is blamed on its project list: {text}"
+        );
         assert!(
             matches!(
                 Storage::get_artifact(&storage, &artifact).await,
@@ -6068,6 +6334,11 @@ while True:
             timed.cause.contains("unresolved after"),
             "the cause does not name the probe: {}",
             timed.cause
+        );
+        assert!(!timed.still_loading, "no signal said it was loading");
+        assert!(
+            error.to_string().contains("not told to load"),
+            "the control: a probe that never resolved names the project list: {error}"
         );
         assert!(
             matches!(
@@ -6480,20 +6751,21 @@ while True:
             .expect_err("a crate in no workspace refuses the ingest");
         let IngestError::LanguageServerSession(LanguageServerSessionError::ProjectNotLocated {
             language,
-            dir,
-            cause,
+            dirs,
             ..
         }) = &error
         else {
             panic!("expected the project refusal, got {error}");
         };
-        assert_eq!(
-            (language.as_str(), dir.as_str()),
-            ("rust", "fixtures/stray")
-        );
-        assert!(cause.contains("workspace"), "cargo's own words: {cause}");
+        let named: Vec<&str> = dirs.iter().map(|d| d.dir.as_str()).collect();
+        assert_eq!((language.as_str(), named), ("rust", vec!["fixtures/stray"]));
         assert!(
-            error.to_string().contains("--ignore fixtures/stray/"),
+            dirs[0].cause.contains("workspace"),
+            "cargo's own words: {}",
+            dirs[0].cause
+        );
+        assert!(
+            error.to_string().contains("--ignore 'fixtures/stray/'"),
             "{error}"
         );
         assert!(

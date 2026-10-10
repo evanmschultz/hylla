@@ -155,6 +155,11 @@ pub enum FeError {
     /// published.
     #[error(transparent)]
     UnsupportedLanguage(hylla_ingest::UnsupportedLanguage),
+    /// The walk found more than one kind of refusal, every one named with one
+    /// ignore list that leaves all of it out. Caller's to fix; zero nodes
+    /// published.
+    #[error(transparent)]
+    Refused(Box<hylla_ingest::Refused>),
     /// The walk found kinds the declared type does not cover. Caller's to fix;
     /// zero nodes published.
     #[error(transparent)]

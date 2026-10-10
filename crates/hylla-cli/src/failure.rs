@@ -195,6 +195,7 @@ mod tests {
             bound: "ready_deadline_ms",
             after: std::time::Duration::from_secs(120),
             per_attempt: None,
+            still_loading: false,
             cause: "lsp: not ready".into(),
         })));
         let failure = Failure::from_error(&err);

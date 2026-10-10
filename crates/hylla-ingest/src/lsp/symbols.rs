@@ -87,6 +87,20 @@ pub(crate) struct Plan {
     pub(crate) queries: Vec<Query>,
 }
 
+impl Plan {
+    /// The queries about files `scope` answers for, in the same order.
+    pub(crate) fn within(&self, scope: &crate::lsp::session::SessionScope) -> Self {
+        Self {
+            queries: self
+                .queries
+                .iter()
+                .filter(|q| scope.serves(&q.path))
+                .cloned()
+                .collect(),
+        }
+    }
+}
+
 /// Declarations of one language, grouped by root-relative file with its text.
 #[derive(Default)]
 pub(crate) struct LanguageSymbols {
@@ -120,21 +134,53 @@ impl ContainmentDepth {
             .filter(|edge| edge.edge_family == EdgeFamily::Contains)
             .map(|edge| (&edge.to, &edge.from))
             .collect();
-        Self(
-            parent
-                .keys()
-                .map(|child| {
-                    let mut depth = 0;
-                    let mut at = *child;
-                    // Bounded by the relation's own size: a containment cycle
-                    // no builder should emit would otherwise spin here forever.
-                    for _ in 0..parent.len() {
-                        let Some(above) = parent.get(at) else { break };
-                        depth += 1;
-                        at = above;
+        // Each chain is walked once: a node's depth is one more than its
+        // parent's, so the walk stops at the first ancestor already known,
+        // and a graph of a million nodes costs a million steps, not a million
+        // walks to the root.
+        let bound = u32::try_from(parent.len()).unwrap_or(u32::MAX);
+        let mut depth: HashMap<&NodeId, u32> = HashMap::with_capacity(parent.len());
+        let mut chain: Vec<&NodeId> = Vec::new();
+        for child in parent.keys() {
+            chain.clear();
+            let mut at = *child;
+            let base = loop {
+                if let Some(&known) = depth.get(at) {
+                    break Some(known);
+                }
+                let Some(above) = parent.get(at) else {
+                    break Some(0);
+                };
+                chain.push(at);
+                // Bounded by the relation's own size: a containment cycle no
+                // builder should emit would otherwise spin here forever. Every
+                // node on it reads as deep as the relation is long.
+                if chain.len() > parent.len() {
+                    break None;
+                }
+                at = above;
+            };
+            match base {
+                Some(base) => {
+                    for (steps, node) in chain.iter().rev().enumerate() {
+                        let steps = u32::try_from(steps).unwrap_or(u32::MAX);
+                        depth.insert(
+                            node,
+                            base.saturating_add(steps).saturating_add(1).min(bound),
+                        );
                     }
-                    ((*child).clone(), depth)
-                })
+                }
+                None => {
+                    for node in &chain {
+                        depth.insert(node, bound);
+                    }
+                }
+            }
+        }
+        Self(
+            depth
+                .into_iter()
+                .map(|(node, d)| (node.clone(), d))
                 .collect(),
         )
     }
@@ -473,5 +519,34 @@ mod tests {
     fn a_containment_cycle_terminates() {
         let depth = ContainmentDepth::of(&[contains("a", "b"), contains("b", "a")]);
         assert_eq!(depth.of_node(&node_id("a")), 2);
+        let into =
+            ContainmentDepth::of(&[contains("a", "b"), contains("b", "a"), contains("a", "x")]);
+        assert_eq!(
+            into.of_node(&node_id("x")),
+            3,
+            "a node below a cycle reads as deep as the relation"
+        );
+    }
+
+    /// Every node of a deep, branching tree gets its own depth, whichever
+    /// order its chains are walked in: a depth read off an ancestor already
+    /// known is the same as one walked to the root.
+    #[test]
+    fn containment_depth_of_every_node_of_a_deep_branching_tree() {
+        let mut edges = Vec::new();
+        for level in 0..60 {
+            edges.push(contains(&format!("n{level}"), &format!("n{}", level + 1)));
+            edges.push(contains(&format!("n{level}"), &format!("leaf{level}")));
+        }
+        edges.reverse();
+        let depth = ContainmentDepth::of(&edges);
+        for level in 0..60u32 {
+            assert_eq!(
+                depth.of_node(&node_id(&format!("n{}", level + 1))),
+                level + 1
+            );
+            assert_eq!(depth.of_node(&node_id(&format!("leaf{level}"))), level + 1);
+        }
+        assert_eq!(depth.of_node(&node_id("n0")), 0);
     }
 }

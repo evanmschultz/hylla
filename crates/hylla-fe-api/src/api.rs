@@ -148,6 +148,7 @@ impl IntoResponse for FeError {
             | FeError::LanguageServerMissing(_)
             | FeError::Unparseable(_)
             | FeError::UnsupportedLanguage(_)
+            | FeError::Refused(_)
             | FeError::TypeDoesNotCover(_)
             | FeError::TypeSplitMismatch(_)
             | FeError::TextRoute(_)
@@ -205,6 +206,19 @@ impl FeError {
             FeError::UnsupportedLanguage(refusal) => {
                 body["unsupported_language"] =
                     serde_json::to_value(refusal).expect("refusal serializes");
+            }
+            // Each kind under the key a single refusal of it carries, so a
+            // client branching on one finds it here too, plus the one list.
+            FeError::Refused(refused) => {
+                if let Some(refusal) = &refused.unparseable {
+                    body["unparseable"] =
+                        serde_json::to_value(refusal).expect("refusal serializes");
+                }
+                if let Some(refusal) = &refused.unsupported_language {
+                    body["unsupported_language"] =
+                        serde_json::to_value(refusal).expect("refusal serializes");
+                }
+                body["refused"] = serde_json::to_value(refused).expect("refusal serializes");
             }
             FeError::TypeDoesNotCover(refusal) => {
                 body["type_does_not_cover"] =
@@ -365,6 +379,7 @@ fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
         IngestError::LanguageServerMissing(missing) => FeError::LanguageServerMissing(missing),
         IngestError::Unparseable(refusal) => FeError::Unparseable(refusal),
         IngestError::UnsupportedLanguage(refusal) => FeError::UnsupportedLanguage(refusal),
+        IngestError::Refused(refusal) => FeError::Refused(refusal),
         IngestError::TypeDoesNotCover(refusal) => FeError::TypeDoesNotCover(refusal),
         IngestError::TypeSplitMismatch(refusal) => FeError::TypeSplitMismatch(refusal),
         IngestError::EditSessionOpen(refusal) => FeError::EditSessionOpen(refusal),
@@ -893,6 +908,11 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> hylla_ingest::Se
                 locate: p.locate.clone(),
                 option: p.option.clone(),
             }),
+        build_dir: workspace.as_ref().and_then(|w| w.build_dir.clone()),
+        restart_on: workspace
+            .as_ref()
+            .map(|w| w.restart_on.clone())
+            .unwrap_or_default(),
     }
 }
 

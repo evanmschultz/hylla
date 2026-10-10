@@ -29,6 +29,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{Node, NodeId};
 
 use crate::lsp::documents::{Document, Documents};
+use crate::lsp::session::SessionScope;
 use crate::lsp::symbols::SymbolError;
 use crate::parser::FileFacts;
 
@@ -56,10 +57,21 @@ enum Gate {
     OwnName(Probe),
 }
 
-/// The readiness gate of every served language.
+/// The readiness gate of every session, keyed by its [`SessionScope::label`]:
+/// each server is asked only about files it answers for, so a project still
+/// loading never holds another's gate shut.
 #[derive(Debug, Default)]
 pub struct ReadyGates {
     by_language: BTreeMap<String, Gate>,
+}
+
+/// The label of the first of `scopes` that answers for a `language` file at
+/// `path`.
+fn serving<'s>(scopes: &'s [SessionScope], language: &str, path: &Utf8Path) -> Option<&'s str> {
+    scopes
+        .iter()
+        .find(|s| s.language() == language && s.serves(path))
+        .map(SessionScope::label)
 }
 
 /// A gate that never opened: the server refused, failed, or ran out a
@@ -142,28 +154,36 @@ impl ReadyGates {
     /// # Errors
     /// [`SymbolError::Read`] when a probed file cannot be read as text.
     pub(crate) fn plan(
-        served: &HashSet<String>,
+        scopes: &[SessionScope],
         facts: &[FileFacts],
         nodes: &[Node],
         name_starts: &HashMap<NodeId, u64>,
         documents: &Documents,
     ) -> Result<Self, SymbolError> {
         let declared = declared_names(nodes);
-        let mut by_language = Self::plan_imports(served, facts, &declared, documents)?;
+        let mut by_language = Self::plan_imports(scopes, facts, &declared, documents)?;
+        let served: HashSet<&str> = scopes.iter().map(SessionScope::language).collect();
         for node in nodes {
+            if by_language.len() >= scopes.len() {
+                break;
+            }
             let Some(language) = crate::router::node_language(&node.core) else {
                 continue;
             };
             if !served.contains(language) {
                 continue;
             }
-            if by_language.contains_key(language) {
-                continue;
-            }
             let (Some(locator), Some(&at)) = (&node.core.locator, name_starts.get(&node.core.id))
             else {
                 continue;
             };
+            let Some(label) = serving(scopes, language, &locator.file_path) else {
+                continue;
+            };
+            if by_language.contains_key(label) {
+                continue;
+            }
+            let language = label;
             let document = documents.get(&locator.file_path)?;
             let Ok((line, character)) = document.position_at(at as usize) else {
                 continue;
@@ -179,15 +199,15 @@ impl ReadyGates {
         Ok(Self { by_language })
     }
 
-    /// The import-use gates alone, `declared` saying which names a project
-    /// file declares.
+    /// The import-use gates alone, per session, `declared` saying which names
+    /// a project file declares.
     fn plan_imports(
-        served: &HashSet<String>,
+        scopes: &[SessionScope],
         facts: &[FileFacts],
         declared: &HashMap<&str, HashSet<&Utf8Path>>,
         documents: &Documents,
     ) -> Result<BTreeMap<String, Gate>, SymbolError> {
-        /// One language's uses: from inside the project, then the rest.
+        /// One session's uses: from inside the project, then the rest.
         #[derive(Default)]
         struct Uses {
             inside: Vec<Probe>,
@@ -195,11 +215,11 @@ impl ReadyGates {
         }
         let mut by_language: BTreeMap<String, Uses> = BTreeMap::new();
         for file in facts {
-            let language = file.linkage.lang.name();
-            if !served.contains(language) {
+            let Some(label) = serving(scopes, file.linkage.lang.name(), &file.linkage.file_path)
+            else {
                 continue;
-            }
-            let held = by_language.entry(language.to_owned()).or_default();
+            };
+            let held = by_language.entry(label.to_owned()).or_default();
             if held.inside.len() >= READY_CANDIDATES && held.outside.len() >= READY_CANDIDATES {
                 continue;
             }
@@ -247,8 +267,8 @@ impl ReadyGates {
             .collect())
     }
 
-    /// Blocks until `language`'s server is ready, or its declared readiness
-    /// bound runs out. A language with no planned gate is asked at `fallback`
+    /// Blocks until the server of `scope` is ready, or its declared readiness
+    /// bound runs out. A session with no planned gate is asked at `fallback`
     /// under the own-name rule; with no fallback either, nothing is asked of
     /// it, so nothing waits on it.
     ///
@@ -257,12 +277,12 @@ impl ReadyGates {
     /// the server's last answer to it.
     pub(crate) fn wait(
         &self,
-        language: &str,
+        scope: &SessionScope,
         client: &mut Client,
         root: &Utf8Path,
         fallback: Option<&Probe>,
     ) -> Result<(), NotReady> {
-        match self.by_language.get(language) {
+        match self.by_language.get(scope.label()) {
             Some(Gate::Imported(probes)) => {
                 let paths: Vec<String> = probes
                     .iter()
@@ -334,10 +354,6 @@ mod tests {
         (dir, documents, facts)
     }
 
-    fn served(languages: &[&str]) -> HashSet<String> {
-        languages.iter().map(|l| (*l).to_owned()).collect()
-    }
-
     /// The use candidates of `language`'s import gate.
     fn candidates<'g>(gates: &'g ReadyGates, language: &str) -> Vec<&'g Probe> {
         match gates.by_language.get(language) {
@@ -372,8 +388,13 @@ mod tests {
             by_name.entry(name).or_default().insert(path.as_path());
         }
         ReadyGates {
-            by_language: ReadyGates::plan_imports(&served(&[language]), facts, &by_name, documents)
-                .expect("plan"),
+            by_language: ReadyGates::plan_imports(
+                &[SessionScope::language_wide(language)],
+                facts,
+                &by_name,
+                documents,
+            )
+            .expect("plan"),
         }
     }
 
