@@ -169,49 +169,11 @@ html[data-keyboard="open"] [data-slot="alert-dialog-content"] {
 }
 
 /*
- * A card is shown in the board's own place, under the board page's heading
- * and inside its padding. While the card's header is away with the keyboard
- * up (`useCardHeader`), those give way too: on a phone they would take most
- * of what the keyboard leaves. The heading is clipped, not removed, so it is
- * still read out, as the card's header is.
- */
-/*
- * Only the rows go: the sides keep their padding and edges, so the card keeps
- * its width and the typed answer never re-wraps as the keyboard comes and
- * goes.
- */
-html[data-keyboard="open"] [data-board-page]:has(> [data-card-head="hidden"]) {
-  padding-top: 0;
-  padding-bottom: 0;
-  gap: 0;
-}
-
-html[data-keyboard="open"]
-  [data-board-page]
-  > [data-card-panel][data-card-head="hidden"] {
-  border-top-width: 0;
-  border-bottom-width: 0;
-  border-radius: 0;
-}
-
-html[data-keyboard="open"]
-  [data-board-page]:has(> [data-card-head="hidden"])
-  > header {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-  border: 0;
-}
-
-/*
- * A card being made gives way the same: with the keyboard up the board's
- * heading and padding take the room the form's fields and Create card need.
- * The heading is clipped, not removed; the form says "New card" itself.
+ * A card being made is shown under the board page's heading and inside its
+ * padding. With the keyboard up the heading and padding take the room the
+ * form's fields and Create card need, so they give way. The heading is
+ * clipped, not removed; the form says "New card" itself. A card shown has
+ * neither: it fills the page under its own one bar (DL-607).
  */
 html[data-keyboard="open"] [data-board-page]:has(> [data-new-card-panel]) {
   padding-top: 0;
@@ -243,20 +205,13 @@ html[data-keyboard="open"]
  * Upright on a zoomed phone, a title that wraps can leave the thread above
  * the pinned box too short to read (`data-card-tight`, `markTightPanel`). The
  * title keeps one line, and the column gives way until the keyboard goes. This
- * is the header opened by its arrow with the keyboard still up; while a reply
- * is typed it is folded to its one line (`useCardHeader`).
+ * is the header the person opened, with the keyboard still up.
  *
  * Ahead of the sideways rules below, at the same specificity: where both
  * apply, the header gives way entirely, as they say.
  */
-html[data-keyboard="open"]
-  [data-card-tight][data-card-head="shown"]
-  [data-slot="card-header"] {
-  padding-top: 1rem;
-  padding-bottom: 0.5rem;
-}
-
-html[data-keyboard="open"] [data-card-tight] [data-slot="card-title"] {
+html[data-keyboard="open"] [data-card-tight] [data-slot="card-title"],
+html[data-keyboard="open"] [data-card-tight] [data-card-head-toggle] {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -305,11 +260,11 @@ html[data-keyboard="open"] [data-card-panel] [data-composer-hint] {
 }
 
 /*
- * Card actions stays: moving or archiving a card is still a thing to do
- * mid-answer. Its words go, its mark stays, so it keeps its row and the
- * header is no taller. The words are still its name.
+ * The card's actions stay: moving or archiving a card is still a thing to do
+ * mid-answer. Their words go, their marks stay, so they keep their row and
+ * the header is no taller. The words are still their names.
  */
-html[data-keyboard="open"] [data-card-tight] [data-card-actions-label] {
+html[data-keyboard="open"] [data-card-tight] [data-card-action-label] {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -352,8 +307,7 @@ html[data-keyboard="open"] [data-card-tight] [data-card-actions-label] {
    * names keys a phone has none of; the box still reads it as its description.
    */
   html[data-keyboard="open"] [data-card-panel] [data-card-head-extra],
-  html[data-keyboard="open"] [data-card-panel] [data-card-actions],
-  html[data-keyboard="open"] [data-card-panel] [data-card-head-bar] > [data-fold-press],
+  html[data-keyboard="open"] [data-card-panel] [data-card-head-bar],
   html[data-keyboard="open"] [data-card-panel] [data-composer-head],
   html[data-keyboard="open"] [data-card-panel] [data-composer-hint] {
     display: none;
@@ -412,9 +366,9 @@ html[data-keyboard="open"] [data-card-tight] [data-card-actions-label] {
 }
 
 /*
- * A card too short for its open header, as on a phone held sideways, folds it
- * to its one line (`useCardHeader`), and the reply box comes before the
- * thread's floor even with the keyboard down: on that screen the floor would
+ * On a card this short, as on a phone held sideways, the reply box comes
+ * before the thread's floor even with the keyboard down: on that screen the
+ * floor would
  * push the box under its own edge. With the keyboard up the rules above share
  * the room, and the thread keeps its floor, so what was just sent stays in
  * sight.

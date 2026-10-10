@@ -6,13 +6,7 @@ import {
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
-import {
-  type ReactNode,
-  type RefObject,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 import type { SidebarRailItem, SidebarViewId } from "./types";
 
 export const SIDEBAR_RAIL_HEIGHT = 36;
@@ -33,8 +27,6 @@ type Props = {
   /** Names the sidebar the rail belongs to, so two rails are distinguishable. */
   label: string;
   fit?: RailFit;
-  /** Drawn after the panels, at the rail's end: the notices bell. */
-  end?: ReactNode;
 };
 
 /**
@@ -111,15 +103,14 @@ export function SidebarRail({
   onSelectView,
   label,
   fit = "collapse",
-  end,
 }: Props) {
   const row = useRef<HTMLDivElement>(null);
   const content = panels
     .map((p) => `${p.id}\u0000${p.label}\u0000${p.badge ?? ""}`)
     .join("\u0001");
   const iconsOnly = useIconsOnly(row, fit === "collapse", content);
-  if (panels.length === 0 && end === undefined) return null;
-  const rail = (
+  if (panels.length === 0) return null;
+  return (
     <div
       ref={row}
       // A minimum, not a height: in `wrap` at a big zoom in a narrow drawer
@@ -134,7 +125,6 @@ export function SidebarRail({
       className={cn(
         "flex shrink-0 items-stretch gap-1 border-t border-border/60 bg-card/85 px-1.5 py-1 backdrop-blur",
         fit === "wrap" ? "flex-wrap" : "flex-nowrap overflow-hidden",
-        end === undefined ? "" : "min-w-0 flex-1",
       )}
     >
       {/* Its own, so a rail drawn outside the app's provider still says what
@@ -186,17 +176,6 @@ export function SidebarRail({
           );
         })}
       </TooltipProvider>
-    </div>
-  );
-  if (end === undefined) return rail;
-  // Beside the rail, never in it: the rail switches panels, and what stands
-  // at its end opens something else.
-  return (
-    <div className="flex shrink-0 items-stretch">
-      {rail}
-      <div className="flex shrink-0 items-center border-t border-border/60 bg-card/85 pr-1.5 backdrop-blur">
-        {end}
-      </div>
     </div>
   );
 }

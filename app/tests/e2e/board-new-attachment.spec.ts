@@ -11,6 +11,7 @@ import path from "node:path";
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
+import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { workWrite } from "./work-writes";
 
@@ -111,6 +112,8 @@ async function openCard(page: Page, nodeId: string, dir: string) {
  * and "Comment instead" turns the same box to a comment.
  */
 async function commentBox(detail: ReturnType<Page["getByTestId"]>) {
+  // Folded as the card opens (DL-605 item 3): the person opens it.
+  await openPinnedBox(detail);
   await detail.getByRole("button", { name: "Comment instead" }).click();
   const form = detail.getByTestId("kanban-comment-form");
   await expect(form).toBeVisible();
@@ -137,9 +140,10 @@ test.describe("a new file (live devserver)", () => {
     await expect(
       detail.getByRole("region", { name: /^Linked files/ }),
     ).toHaveCount(0);
-    // The thread holds the agent's question, a comment that asks.
+    // The card holds the agent's question, which is no comment: no
+    // "Comments" heading while there are none.
     const comments = detail.getByRole("region", { name: /^Comments/ });
-    await expect(comments).toHaveAccessibleName("Comments (1)");
+    await expect(comments).toHaveCount(0);
     const files = await commentBox(detail);
     await expect(files.getByTestId("add-files-place")).toHaveText(
       "Saves to project/.hylla/attachments",
@@ -172,7 +176,7 @@ test.describe("a new file (live devserver)", () => {
       "Comment saved.",
     );
     // The board read again: the comment links to the file it saved.
-    await expect(comments).toHaveAccessibleName("Comments (2)", {
+    await expect(comments).toHaveAccessibleName("Comments (1)", {
       timeout: 15_000,
     });
     const entry = comments.locator("[data-entry-id]");
@@ -313,6 +317,7 @@ test.describe("a new file (live devserver)", () => {
     const { root, work } = repo(info);
     const card = mint(info, "answer");
     const detail = await openCard(page, card.nodeId, work);
+    await openPinnedBox(detail);
     const form = detail.getByTestId("kanban-answer-form");
     const box = form.getByRole("textbox", {
       name: `Your reply to: ${HEADLINE}`,

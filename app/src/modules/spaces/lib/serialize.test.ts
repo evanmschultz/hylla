@@ -242,6 +242,45 @@ describe("hydrateTabs", () => {
     expect(restored.cwd).toBe("/b");
   });
 
+  // DL-606: a split keeps the sizes the person dragged it to, through a
+  // restart.
+  it("round-trips the sizes the person gave a split", () => {
+    const tree = {
+      kind: "split",
+      id: 10,
+      dir: "row",
+      sizes: [70, 30],
+      children: [
+        { kind: "leaf", id: 11, cwd: "/a" },
+        { kind: "leaf", id: 12, cwd: "/b" },
+      ],
+    } as PaneNode;
+    const [restored] = hydrateTabs(
+      serializeTabs([term({ paneTree: tree, activeLeafId: 11 })]),
+      "s2",
+      counter(),
+    );
+    if (restored.kind !== "terminal") throw new Error("not a terminal");
+    expect(restored.paneTree).toMatchObject({ kind: "split", sizes: [70, 30] });
+  });
+
+  it("drops stored sizes that do not fit the split's panes", () => {
+    const saved = [
+      {
+        kind: "terminal",
+        tree: {
+          kind: "split",
+          dir: "row",
+          sizes: [50, 30, 20],
+          children: [{ kind: "leaf", active: true }, { kind: "leaf" }],
+        },
+      },
+    ] as unknown as SerializedTab[];
+    const [restored] = hydrateTabs(saved, "s2", counter());
+    if (restored.kind !== "terminal") throw new Error("not a terminal");
+    expect(restored.paneTree).not.toHaveProperty("sizes");
+  });
+
   it("allocates fresh, unique, monotonic ids across all tabs and leaves", () => {
     const tree: PaneNode = {
       kind: "split",

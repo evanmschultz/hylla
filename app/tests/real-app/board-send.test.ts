@@ -240,13 +240,29 @@ describe.skipIf(!declared)(
         return names.includes(ORCH) && names.includes(BUILDER) ? true : null;
       });
 
+    /**
+     * The board itself, as a person reaches it: a card left open is gone back
+     * from, card by card (‹ is history back, DL-607), and a search left open
+     * is closed, so the header's row is whole.
+     */
     async function showBoard(): Promise<void> {
-      if (await wd.find('[data-testid="kanban-card-detail"]'))
+      const shownCard = () =>
+        wd.run<string | null>(
+          `return document.querySelector('[data-testid="kanban-card-detail"]')?.dataset.cardId ?? null;`,
+        );
+      for (let id = await shownCard(); id !== null; id = await shownCard()) {
         await wd.click(
           await wd.until("Back", () =>
             wd.find('[data-testid="kanban-card-back"]'),
           ),
         );
+        const was = id;
+        await wd.until("that card gone back from", async () =>
+          (await shownCard()) !== was ? true : null,
+        );
+      }
+      const search = await wd.find('[data-testid="kanban-search-close"]');
+      if (search) await wd.click(search);
       if (await wd.find("[data-board-page]")) return;
       const rail = await wd.find('button[aria-label="Show Hylla"]');
       if (rail) await wd.click(rail);
@@ -273,6 +289,26 @@ describe.skipIf(!declared)(
       await wd.click(opener);
       await wd.until("the card open", () =>
         wd.find('[data-testid="kanban-card-detail"]'),
+      );
+      // Its box opens folded (DL-605 item 3): opened, as the person opens it
+      // to write.
+      const fold = await wd.until("the box's fold", () =>
+        wd.find(
+          '[data-testid="kanban-card-detail"] [data-testid="composer-fold"]',
+        ),
+      );
+      if (
+        (await wd.run<string | null>(
+          `return document.querySelector('[data-testid="kanban-card-detail"] [data-testid="composer-fold"]')?.getAttribute("aria-expanded") ?? null;`,
+        )) === "false"
+      )
+        await wd.click(fold);
+      await wd.until("the box open", async () =>
+        (await wd.run<string | null>(
+          `return document.querySelector('[data-testid="kanban-card-detail"] [data-testid="composer-fold"]')?.getAttribute("aria-expanded") ?? null;`,
+        )) === "true"
+          ? true
+          : null,
       );
     }
 

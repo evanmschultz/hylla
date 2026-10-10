@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL, backendRoute } from "./backend";
+import { openCardHeader } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 
 /**
@@ -47,23 +48,24 @@ async function openPanel(page: Page, card: FreeCard) {
   await page.keyboard.press("Enter");
   const detail = page.getByTestId("kanban-card-detail");
   await expect(detail).toBeVisible();
-  // No lone Delete button anywhere on the card (DL-434 item 2).
-  await expect(detail.getByRole("button", { name: /delete/i })).toHaveCount(0);
+  // Below iPad width the actions wait in the opened header (DL-607).
+  await openCardHeader(detail);
+  // Delete only in the card's one bar, named, never in its body.
+  await expect(
+    detail.getByTestId("kanban-card-body").getByRole("button", {
+      name: /delete/i,
+    }),
+  ).toHaveCount(0);
   return { button, detail };
 }
 
 /**
- * Asks to delete from the card's one actions control, by keyboard, as a
- * person without a pointer would: the control, then the last row, Delete….
+ * Asks to delete from the card's named Delete…, by keyboard, as a person
+ * without a pointer would.
  */
 async function askToDelete(page: Page, detail: Locator) {
-  const actions = detail.getByRole("button", { name: "Card actions" });
+  const actions = detail.getByRole("button", { name: "Delete…" });
   await actions.focus();
-  await page.keyboard.press("Enter");
-  const menu = page.getByRole("menu");
-  await expect(menu).toBeVisible();
-  await page.keyboard.press("End");
-  await expect(menu.getByRole("menuitem", { name: "Delete…" })).toBeFocused();
   await page.keyboard.press("Enter");
   return actions;
 }
@@ -127,9 +129,7 @@ test.describe("board card delete (live devserver)", () => {
       );
     const { detail } = await openPanel(page, card);
 
-    await expect(
-      detail.getByRole("button", { name: "Card actions" }),
-    ).toBeVisible();
+    await expect(detail.getByRole("button", { name: "Delete…" })).toBeVisible();
     await page.screenshot({
       path: testInfo.outputPath(`board-card-delete-panel-${project}.png`),
     });

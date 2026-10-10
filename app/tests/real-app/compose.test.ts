@@ -121,6 +121,22 @@ describe.skipIf(WEBDRIVER === undefined)(
         await wd.click(await button("Board"));
         await wd.until("the board", () => wd.find("[data-board-page]"));
       }
+      // The board itself: a card left open is gone back from, card by card,
+      // as a person does (‹ is history back, DL-607).
+      const shownCard = () =>
+        wd.run<string | null>(
+          `return document.querySelector('[data-testid="kanban-card-detail"]')?.dataset.cardId ?? null;`,
+        );
+      for (let id = await shownCard(); id !== null; id = await shownCard()) {
+        await press("Back", '[data-testid="kanban-card-back"]');
+        const was = id;
+        await wd.until("that card gone back from", async () =>
+          (await shownCard()) !== was ? true : null,
+        );
+      }
+      // A search left open holds the header's row: closed, New card is back.
+      if (await wd.find('[data-testid="kanban-search-close"]'))
+        await press("Close search", '[data-testid="kanban-search-close"]');
     }, 60_000);
 
     afterAll(async () => {
@@ -198,10 +214,12 @@ describe.skipIf(WEBDRIVER === undefined)(
       expect(files.text).not.toContain("time not recorded");
       expect(files.text).not.toContain("Not opened yet");
       await shot("compose-3-card-made");
-    });
+    }, 120_000);
 
     it("comments on the card with a file, and the comment carries it", async () => {
       const form = '[data-testid="kanban-comment-form"]';
+      // The box opens folded (DL-605 item 3): the person opens it.
+      await press("the box's fold", `${form} [data-testid="composer-fold"]`);
       await wd.type(
         await wd.until("the comment box", () => wd.find(`${form} textarea`)),
         "Here is what I saw.",
@@ -249,7 +267,7 @@ describe.skipIf(WEBDRIVER === undefined)(
           ? true
           : null,
       );
-    });
+    }, 120_000);
 
     it("folds Details and each comment with the one arrow, and says where each file is in the project's words", async () => {
       const detail = '[data-testid="kanban-card-detail"]';
@@ -309,7 +327,7 @@ describe.skipIf(WEBDRIVER === undefined)(
       );
       await shot("compose-7-comment-folded");
       expect(await axe(detail)).toEqual([]);
-      await press("Back to board", '[data-testid="kanban-card-back"]');
-    });
+      await press("Back", '[data-testid="kanban-card-back"]');
+    }, 120_000);
   },
 );

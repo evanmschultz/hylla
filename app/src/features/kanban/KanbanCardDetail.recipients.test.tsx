@@ -2,6 +2,7 @@
 
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanFreeCard } from "@/lib/hylla";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -11,10 +12,10 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AnswerDesk, replyDesktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
+import { openPinnedBox } from "./pinnedBox.test-support";
 
 // The card and Hylla's own client run for real; only the desktop answers,
 // through Tauri's own IPC mock (`desktop.test-support.ts`). Installed before
@@ -125,6 +126,8 @@ function panel(card: KanbanFreeCard, c = client()) {
       onMoved={vi.fn()}
     />,
   );
+  // The box starts folded; the person opens it to write.
+  openPinnedBox();
   return c;
 }
 
@@ -308,15 +311,47 @@ describe("Respond and Respond all (DL-554 item 3, DL-555 item 3)", () => {
 });
 
 describe("writing in a short window", () => {
-  it("Respond folds the header so the box and its To row show, and a send brings it back to say the comment was saved", async () => {
+  // Card 652ef8a9 item 5: with the box open the thread is short, and the
+  // comment answered must still show above it.
+  it("Respond brings the comment responded to into view", () => {
+    const seen: string[] = [];
+    const was = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      seen.push(this.getAttribute("data-entry-id") ?? "");
+    };
+    try {
+      panel(boardCard());
+      fireEvent.click(
+        screen.getByRole("button", { name: "Respond to planner" }),
+      );
+      expect(seen).toContain("c-planner");
+    } finally {
+      Element.prototype.scrollIntoView = was;
+    }
+  });
+
+  it("Respond folds an opened header where the typed line and Send cannot both show, and a send brings it back to say the comment was saved", async () => {
     const c = panel(boardCard());
     const detail = screen.getByTestId("kanban-card-detail");
-    // Laid out as a short desktop window would: the pinned area too short for
-    // the box and its "To" row, so it scrolls. jsdom lays out nothing.
-    Object.defineProperty(detail, "clientHeight", { value: 400 });
+    fireEvent.click(screen.getByTestId("kanban-card-head-toggle"));
+    expect(detail.getAttribute("data-card-head")).toBe("shown");
+    // Laid out as a short window would: the pinned area too short for the
+    // typed line and Send together. jsdom lays out nothing.
     const dock = detail.querySelector("[data-card-dock]") as HTMLElement;
-    Object.defineProperty(dock, "scrollHeight", { value: 260 });
-    Object.defineProperty(dock, "clientHeight", { value: 120 });
+    Object.defineProperty(dock, "clientHeight", { value: 40 });
+    const form = screen.getByTestId("kanban-comment-form");
+    vi.spyOn(
+      within(form).getByRole("textbox"),
+      "getBoundingClientRect",
+    ).mockReturnValue(
+      DOMRect.fromRect({ x: 0, y: 40, width: 300, height: 60 }),
+    );
+    vi.spyOn(
+      within(form).getByRole("button", { name: "Send comment" }),
+      "getBoundingClientRect",
+    ).mockReturnValue(
+      DOMRect.fromRect({ x: 0, y: 110, width: 80, height: 40 }),
+    );
 
     const respond = screen.getByRole("button", { name: "Respond to planner" });
     fireEvent.pointerDown(respond);
@@ -498,18 +533,30 @@ describe("the pinned box's To row on a narrow screen", () => {
     }
   });
 
+  /** Tells every observer the pinned area was resized, as opening the box does. */
+  let opened = () => {};
+
   /**
    * A pinned area `room` px tall, under lines 44 px tall, measured as a
-   * browser would: jsdom measures nothing and has no ResizeObserver.
+   * browser would: jsdom measures nothing and has no ResizeObserver. Each
+   * observer is told of a resize as the box opens, as a browser's is.
    */
   function pinnedAreaOf(room: number): () => void {
+    const told: (() => void)[] = [];
     vi.stubGlobal(
       "ResizeObserver",
       class {
+        constructor(cb: ResizeObserverCallback) {
+          told.push(() => cb([], this as unknown as ResizeObserver));
+        }
         observe() {}
         disconnect() {}
       },
     );
+    opened = () =>
+      act(() => {
+        for (const tell of told) tell();
+      });
     const height = vi
       .spyOn(HTMLElement.prototype, "offsetHeight", "get")
       .mockReturnValue(44);
@@ -528,6 +575,7 @@ describe("the pinned box's To row on a narrow screen", () => {
     const restore = pinnedAreaOf(120);
     try {
       panel(boardCard());
+      opened();
       const form = screen.getByTestId("kanban-comment-form");
       const top = form.querySelector("[data-composer-top]") as HTMLElement;
       // The label's line scrolls away; the row is held, a child of the form
@@ -548,6 +596,7 @@ describe("the pinned box's To row on a narrow screen", () => {
     const restore = pinnedAreaOf(80);
     try {
       panel(boardCard());
+      opened();
       const form = screen.getByTestId("kanban-comment-form");
       expect(form.querySelectorAll(".sticky")).toHaveLength(0);
       // Who it goes to is still on its row, above the box.

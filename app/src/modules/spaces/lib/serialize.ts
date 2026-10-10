@@ -40,7 +40,13 @@ export type SerializedNode =
       pty?: number;
       launch?: string;
     }
-  | { kind: "split"; dir: SplitDir; children: SerializedNode[] };
+  | {
+      kind: "split";
+      dir: SplitDir;
+      children: SerializedNode[];
+      /** The person's sizes, percent per child (DL-606). */
+      sizes?: number[];
+    };
 
 export type SerializedTab =
   | {
@@ -97,7 +103,17 @@ function serializeNode(
     kind: "split",
     dir: node.dir,
     children: node.children.map((c) => serializeNode(c, activeLeafId, ptyOf)),
+    ...(node.sizes !== undefined && { sizes: [...node.sizes] }),
   };
+}
+
+/** Stored sizes, when they are one finite share per pane. */
+function fittingSizes(sizes: unknown, panes: number): number[] | undefined {
+  return Array.isArray(sizes) &&
+    sizes.length === panes &&
+    sizes.every((s) => typeof s === "number" && Number.isFinite(s) && s > 0)
+    ? (sizes as number[])
+    : undefined;
 }
 
 export function isSerializableTab(tab: Tab): boolean {
@@ -192,7 +208,19 @@ function hydrateNode(
   const children = node.children.map((c) => hydrateNode(c, allocId, acc));
   if (children.length === 0) return { kind: "leaf", id: allocId() };
   if (children.length === 1) return children[0];
-  return { kind: "split", id: allocId(), dir: node.dir, children };
+  // Only what fits the panes as stored: a pane dropped as it was restored
+  // lays the split out anew.
+  const sizes =
+    children.length === node.children.length
+      ? fittingSizes(node.sizes, children.length)
+      : undefined;
+  return {
+    kind: "split",
+    id: allocId(),
+    dir: node.dir,
+    children,
+    ...(sizes !== undefined && { sizes }),
+  };
 }
 
 function hydrateTree(

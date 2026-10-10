@@ -302,16 +302,28 @@ describe("the desktop row without its second search and bell (DL-578 item 4)", (
     });
   }
 
-  it("carries the count on the sidebar button, said in its name", () => {
-    setHeaderWidth(1200);
-    const { rerender } = render(<Header {...props()} notices={3} />);
-    const button = screen.getByRole("button", {
-      name: "Toggle sidebar, 3 new",
-    });
-    expect(button.querySelector("[data-count-bubble]")?.textContent).toBe("3");
-    rerender(<Header {...props()} notices={0} />);
-    const plain = screen.getByRole("button", { name: "Toggle sidebar" });
-    expect(plain.querySelector("[data-count-bubble]")).toBeNull();
+  // DL-604 item 1: the bell is for global things, so it sits at the row's
+  // right end, beside the settings gear, at every width the row has.
+  it.each([
+    1200, 400, 300,
+  ])("holds the bell beside the settings gear at %ipx", (width) => {
+    setHeaderWidth(width);
+    render(
+      <Header
+        {...props()}
+        bell={
+          <button type="button" aria-label="Agent notifications">
+            bell
+          </button>
+        }
+      />,
+    );
+    const bell = screen.getByRole("button", { name: "Agent notifications" });
+    const gear = screen.getByTitle("Settings");
+    expect(bell.nextElementSibling).toBe(gear);
+    // The sidebar button carries no count of its own: the bell does.
+    const sidebar = screen.getByRole("button", { name: "Toggle sidebar" });
+    expect(sidebar.querySelector("[data-count-bubble]")).toBeNull();
   });
 
   it("draws no row at all on the phone (DL-556 item 1)", () => {

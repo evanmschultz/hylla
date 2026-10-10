@@ -6,6 +6,7 @@ import {
   test,
 } from "@playwright/test";
 import { BACKEND_URL } from "./backend";
+import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 
 /**
@@ -64,6 +65,8 @@ async function openLongQuestion(page: Page, card: FreeCard) {
   await opener.click();
   const detail = page.getByTestId("kanban-card-detail");
   const question = detail.getByRole("listitem", { name: HEADLINE });
+  // A card opens with its box folded (DL-605 item 3): the person opens it.
+  await openPinnedBox(detail);
   return {
     detail,
     body: detail.getByTestId("kanban-card-body"),
@@ -127,7 +130,7 @@ test.describe("long board question (live devserver)", () => {
       page,
       card,
     );
-    await expect(box).toBeFocused();
+    await expect(box).toBeVisible();
 
     await question.getByRole("button", { name: /^Show full question/ }).click();
     // The question is Markdown (DL-464): its numbered lines are a list, and
@@ -253,22 +256,15 @@ test.describe("long board question (live devserver)", () => {
     });
     expect(questionInset).toBeGreaterThanOrEqual(12);
 
-    // The card takes the board's own area (DL-460): the board's width is its
-    // width up to a reading width, centred there (DL-578 item 5), with no
-    // handle of its own.
+    // The card takes the board's whole area (DL-460, DL-605 item 1), edge to
+    // edge, with no handle of its own.
     await expect(detail.getByRole("separator")).toHaveCount(0);
     const viewport = page.viewportSize();
     if (viewport === null) throw new Error("no viewport");
     const placed = await detail.boundingBox();
     if (placed === null) throw new Error("the card is not laid out");
-    expect(placed.x).toBeGreaterThanOrEqual(0);
-    expect(placed.x + placed.width).toBeLessThanOrEqual(viewport.width);
-    expect(placed.width).toBeGreaterThan(Math.min(viewport.width - 64, 760));
-    expect(placed.width).toBeLessThanOrEqual(768 + 1);
-    expect(
-      Math.abs(placed.x - (viewport.width - placed.x - placed.width)),
-      "centred",
-    ).toBeLessThanOrEqual(2);
+    expect(placed.x).toBeLessThanOrEqual(1);
+    expect(placed.width).toBeGreaterThanOrEqual(viewport.width - 1);
 
     const bodyOverflows = await page.evaluate(() => {
       const el = document.scrollingElement ?? document.documentElement;
@@ -298,7 +294,7 @@ test.describe("long board question (live devserver)", () => {
         page,
         card,
       );
-      await expect(box).toBeFocused();
+      await expect(box).toBeVisible();
 
       // Clickable, not under the box.
       await question
@@ -328,8 +324,8 @@ test.describe("long board question (live devserver)", () => {
       });
 
       // Typing moves nothing the reader is looking at, though the window is
-      // too short for the header, the thread and the box, so the header folds
-      // to give the writing its room (DL-495 item 6).
+      // too short for much more than the one bar, the thread and the box
+      // (DL-495 item 6); the header stays folded as the card opened.
       const settled = lineTop(question);
       const typingKeepsTheLine = async (at: "middle" | "end", text: string) => {
         await body.evaluate((el, where) => {
@@ -360,22 +356,13 @@ test.describe("long board question (live devserver)", () => {
           `typing at the ${at}: the last line moved from y ${before} to ${after}`,
         ).toBeLessThanOrEqual(1);
       };
-      // Mid-question, the header's room goes to the thread above the line.
       await typingKeepsTheLine("middle", "A.");
-      // Focus back on the card: the writing is done. The header returns where
-      // the card has room for it; a card shorter than `SHORT_PANEL_PX` (320)
-      // keeps it folded to its one line, one press away (DL-578 item 5).
+      // Focus back on the card: the writing is done, and the header stays as
+      // the person left it, one press on the title away.
       await detail.focus();
-      const short = await detail.evaluate((el) => el.clientHeight < 320);
-      if (short) {
-        await page.waitForTimeout(200);
-        await expect(detail).toHaveAttribute("data-card-head", "hidden");
-        await expect(
-          detail.getByRole("button", { name: "Show header" }),
-        ).toBeVisible();
-      } else {
-        await expect(detail).toHaveAttribute("data-card-head", "shown");
-      }
+      await page.waitForTimeout(200);
+      await expect(detail).toHaveAttribute("data-card-head", "hidden");
+      await expect(detail.getByTestId("kanban-card-head-toggle")).toBeVisible();
       // At the end, where WebKit pulls the offset back as the scroller
       // changes size.
       await typingKeepsTheLine("end", " B.");

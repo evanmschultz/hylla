@@ -10,6 +10,7 @@ import {
 import { BACKEND, SETTINGS_ROUTES, transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
+import { openPinnedBox } from "./card-box";
 import {
   fakeKeyboard,
   mountPhoneHandling,
@@ -160,10 +161,13 @@ const SCREENS: TextScreen[] = [
       await opener.click();
       await mountPhoneHandling(page);
       await addTheBar(page);
-      const box = page
-        .getByTestId("kanban-card-detail")
-        .getByRole("textbox", { name: `Your reply to: ${HEADLINE}` });
-      // The card opens with its box focused; the reader taps it to type.
+      const detail = page.getByTestId("kanban-card-detail");
+      // The card opens with its box folded (DL-605 item 3): the reader opens
+      // it, then taps it to type.
+      await openPinnedBox(detail);
+      const box = detail.getByRole("textbox", {
+        name: `Your reply to: ${HEADLINE}`,
+      });
       await box.blur();
       await expect(keysBar(page)).toHaveCount(0);
       return box;
@@ -313,6 +317,7 @@ test("card: Markdown keys act on the selection, and Preview is the posted card's
   await mountPhoneHandling(page);
   await addTheBar(page);
   const detail = page.getByTestId("kanban-card-detail");
+  await openPinnedBox(detail);
   const box = detail.getByRole("textbox", {
     name: "Your reply to: Write it here?",
   });

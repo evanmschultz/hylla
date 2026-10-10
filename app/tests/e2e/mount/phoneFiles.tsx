@@ -119,6 +119,8 @@ const unused = {
   maxSize: "0px",
   collapsedSize: 0,
   onResize: () => {},
+  onSizedByPerson: () => {},
+  wantedPx: () => 0,
   content: null,
 };
 

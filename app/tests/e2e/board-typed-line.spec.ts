@@ -6,6 +6,7 @@ import {
   test,
 } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
+import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { foldBarFaults } from "./fold-bars";
 import { pressOn } from "./press-on";
@@ -112,6 +113,8 @@ async function cardInSidebar(
   await opener.click();
   const detail = side.getByTestId("kanban-card-detail");
   await expect(detail).toBeVisible();
+  // These cases write in the box, which the person opens first (DL-605).
+  await openPinnedBox(detail);
   return detail;
 }
 
@@ -153,7 +156,7 @@ async function typeLines(
 test.describe("the typed line and Send stay in sight (live devserver)", () => {
   for (const [width, height] of SIZES) {
     const size = `${width}x${height}`;
-    test(`typing many lines with the header opened by its arrow, ${size}`, async ({
+    test(`typing many lines with the header opened by a press on its title, ${size}`, async ({
       page,
     }, info) => {
       test.setTimeout(120_000);
@@ -164,13 +167,11 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
         width,
         height,
       );
-      await expect(detail).toHaveAttribute("data-card-head", "shown");
-      // Folded, then opened again by the reader: opened by its arrow, it is
-      // kept open for reading, and the typing still needs its line in sight.
-      const arrow = detail.locator("[data-card-head-bar] [data-fold-arrow]");
-      await pressOn(page, arrow);
       await expect(detail).toHaveAttribute("data-card-head", "hidden");
-      await pressOn(page, arrow);
+      // Opened by the reader's press on the title: kept open for reading,
+      // and the typing still needs its line in sight.
+      const title = detail.getByTestId("kanban-card-head-toggle");
+      await pressOn(page, title);
       await expect(detail).toHaveAttribute("data-card-head", "shown");
       const form = detail.getByTestId("kanban-comment-form");
       await form.getByRole("textbox").click();
@@ -190,11 +191,11 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
         width,
         height,
       );
-      await expect(detail).toHaveAttribute("data-card-head", "shown");
+      await expect(detail).toHaveAttribute("data-card-head", "hidden");
       const form = detail.getByTestId("kanban-comment-form");
       const box = form.getByRole("textbox");
       // By the keys alone: no press marks the move as the person's own.
-      // From the card's header onward: its fold, the first control in it.
+      // From the card's bar onward: its title, the press after Back.
       await detail.getByTestId("kanban-card-head-toggle").focus();
       let reached = false;
       for (let i = 0; i < 40 && !reached; i++) {
@@ -251,7 +252,11 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
       ],
       { cardKey: key, agentId: builder },
     );
-    const jump = detail.getByRole("button", { name: "New comment" });
+    // Exactly: the card's title, "New comment …", is a press of its own.
+    const jump = detail.getByRole("button", {
+      name: "New comment",
+      exact: true,
+    });
     await expect(jump).toBeVisible({ timeout: 30_000 });
     // Nothing of the thread shows beside it on its line: what scrolls there
     // is under it whole, as under the card's edge, never cut round a button.
@@ -270,7 +275,7 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 
-  test("a card opening on its question shows the reply box and Send, 360x640", async ({
+  test("a card's reply box, opened on its question, shows the box and Send, 360x640", async ({
     page,
   }, info) => {
     test.setTimeout(120_000);
@@ -278,6 +283,7 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
     const detail = await cardInSidebar(page, mint(info, true), 360, 640);
     const form = detail.getByTestId("kanban-answer-form");
     const box = form.getByRole("textbox", { name: `Your reply to: ${ASKED}` });
+    await box.click();
     await expect(box).toBeFocused();
     await expect
       .poll(() => typedLineHidden(form), { timeout: 3_000 })
@@ -297,6 +303,7 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
     test.setTimeout(120_000);
     const errors = collectBrowserErrors(page);
     const detail = await cardInSidebar(page, mint(info, false), 800, 900);
+    await openCardHeader(detail);
     await expect(detail).toHaveAttribute("data-card-head", "shown");
     const form = detail.getByTestId("kanban-comment-form");
     const box = form.getByRole("textbox");

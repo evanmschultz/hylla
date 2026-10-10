@@ -53,6 +53,8 @@ function dock(id: string, content: ReactNode): DockedSidebar {
     maxSize: "480px",
     collapsedSize: 0,
     onResize: () => {},
+    onSizedByPerson: () => {},
+    wantedPx: () => 240,
     content,
   };
 }

@@ -44,6 +44,13 @@ export function keepScroll(
   };
 }
 
+/** The board's top: every box around it, and its own, scrolled to the start. */
+export function scrollToTop(root: HTMLElement): void {
+  for (let el: HTMLElement | null = root; el; el = el.parentElement) {
+    if (el.scrollTop !== 0) el.scrollTop = 0;
+  }
+}
+
 /** The nearest box around `el` that scrolls up and down, else the page. */
 function scrollerOf(el: HTMLElement): HTMLElement | null {
   for (let at = el.parentElement; at; at = at.parentElement) {

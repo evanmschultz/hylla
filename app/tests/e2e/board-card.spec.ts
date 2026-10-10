@@ -1,5 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import { BACKEND_URL, backendRoute } from "./backend";
+import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 
 /**
@@ -87,18 +88,23 @@ test.describe("board card (live devserver)", () => {
     await expect(
       detail.getByRole("heading", { name: card.title, exact: true }),
     ).toBeVisible();
-    // The column's declared words, never its id.
+    // The column's declared words, never its id, in the header the person
+    // opens (DL-605 item 3).
     expect(card.column).toBe("waiting_on_human");
+    await openCardHeader(detail);
     await expect(detail).toContainText("In Waiting on you");
     await expect(detail).not.toContainText("Run ");
 
     const q1 = detail.getByRole("listitem", { name: FIRST });
     const q2 = detail.getByRole("listitem", { name: FOLLOW });
-    // One box, pinned under the thread, replying to the first open question:
-    // that question is why the developer is here.
+    // One box, pinned under the thread, folded until the person opens it,
+    // then replying to the first open question: that question is why the
+    // developer is here.
     const dock = detail.locator("[data-card-dock]");
     const box = dock.getByRole("textbox", { name: `Your reply to: ${FIRST}` });
-    await expect(box).toBeFocused();
+    await expect(box).toBeHidden();
+    await openPinnedBox(detail);
+    await expect(box).toBeVisible();
     await expect(detail.getByRole("textbox")).toHaveCount(1);
     await expect(q1.getByTestId("kanban-replying-here")).toBeVisible();
     await expect(q2.getByRole("button", { name: "Reply" })).toBeVisible();
@@ -199,6 +205,7 @@ test.describe("board card (live devserver)", () => {
     const q2 = detail.getByRole("listitem", { name: FOLLOW });
     // The box opens on the first open question, which the other case may
     // already have closed: a comment first, then the follow-up's Reply.
+    await openPinnedBox(detail);
     await detail.getByRole("button", { name: "Comment instead" }).click();
     await q2.getByRole("button", { name: "Reply" }).click();
     const dock = detail.locator("[data-card-dock]");

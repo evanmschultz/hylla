@@ -247,6 +247,7 @@ export function SendRefused({
   kept?: string;
 }): ReactElement {
   const more = failure.unsure ? failure.message : failure.detail;
+  const dismissTap = useTap(onDismiss);
   return (
     <Alert
       variant="destructive"
@@ -279,7 +280,11 @@ export function SendRefused({
         variant="ghost"
         size="icon-touch"
         aria-label="Dismiss this error"
-        onClick={onDismiss}
+        // As the refused file's does (`AddFiles`): the press keeps focus in
+        // the box being typed in, so the phone's keyboard stays, and a tap
+        // iOS ends with no click still dismisses it, once.
+        onMouseDown={(e) => e.preventDefault()}
+        {...dismissTap}
       >
         <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
       </Button>

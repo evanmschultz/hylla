@@ -1,3 +1,4 @@
+import { goBoardHome } from "@/lib/boardHome";
 // The store alone: the module's index pulls in the terminal, whose import
 // binds a Tauri listener.
 import {
@@ -69,8 +70,14 @@ export function PhoneNav({
             setPicking(true);
             return;
           }
-          if (action.kind === "feature") openFeature(action.feature);
-          else drawer.toggle(action.show);
+          if (action.kind === "drawer") {
+            drawer.toggle(action.show);
+            return;
+          }
+          openFeature(action.feature);
+          // The board's item always goes to the board's home, closing a card
+          // open on it, wherever the board was (developer, 2026-10-09).
+          if (action.feature === "kanban") goBoardHome();
         }}
       />
       <TerminalPicker {...terminals} open={picking} onOpenChange={setPicking} />

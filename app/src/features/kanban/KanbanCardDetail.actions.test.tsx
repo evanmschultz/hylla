@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
-import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import { goBack } from "@/lib/back";
+import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import {
   type AttachmentTrust,
   createHyllaClient,
@@ -9,6 +9,7 @@ import {
   type KanbanColumn,
   type KanbanFreeCard,
 } from "@/lib/hylla";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -18,7 +19,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pickCardAction } from "./cardActions.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
@@ -193,7 +193,7 @@ describe("the card actions control", () => {
     open();
     await pick("Backlog");
     await waitFor(() => expect(status()).toBe("In Backlog"));
-    fireEvent.keyDown(screen.getByRole("button", { name: "Card actions" }), {
+    fireEvent.keyDown(screen.getByRole("button", { name: "Move" }), {
       key: "Enter",
     });
     const menu = await screen.findByRole("menu");

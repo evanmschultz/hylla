@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { workWrite, workWrites } from "./work-writes";
 
@@ -57,6 +58,9 @@ async function openAndType(
   const box = detail.getByRole("textbox", {
     name: `Your reply to: ${HEADLINE}`,
   });
+  // The box starts folded (DL-605 item 3); the person opens it and writes.
+  await openPinnedBox(detail);
+  await box.click();
   await expect(box).toBeFocused();
   await box.fill(TYPED);
   return { detail, box };
@@ -139,6 +143,9 @@ test.describe("an open card stays open (live devserver)", () => {
   }, testInfo) => {
     const card = mint(testInfo.project.name, "move");
     const { detail, box } = await openAndType(page, card);
+    // Where the card is, in the header the person opens; the box keeps focus.
+    await openCardHeader(detail);
+    await expect(box).toBeFocused();
     await expect(detail).toContainText("In Backlog");
 
     workWrite("hylla_card_move", {

@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
 import { buttonVariants } from "@/components/ui/button";
+import { COUNT_BUBBLE } from "@/components/ui/count-bubble";
 import { tabsTriggerClasses } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
+import { describe, expect, it } from "vitest";
 import type { ThemeColors } from "../types";
 import { listBuiltinThemes } from "./index";
 
@@ -218,6 +219,20 @@ describe("shipped theme contrast", () => {
     expect(r >= AA_BODY, `${selector} ${r.toFixed(2)}:1`).toBe(true);
   });
 
+  it.each([
+    ":root",
+    ".dark",
+  ])("stylesheet default %s: a count bubble's number clears AA on the accent", (selector) => {
+    const block = GLOBALS.split(`\n${selector} {`)[1]?.split("\n}")[0] ?? "";
+    const token = (name: string) =>
+      new RegExp(`--${name}:\\s*([^;]+);`).exec(block)?.[1] ?? "";
+    const r = contrast(
+      oklchHex(token("primary-foreground")),
+      oklchHex(token("primary")),
+    );
+    expect(r >= AA_BODY, `${selector} ${r.toFixed(2)}:1`).toBe(true);
+  });
+
   const cases = listBuiltinThemes().flatMap((theme) =>
     (["light", "dark"] as const).flatMap((mode) => {
       const colors = theme.variants[mode]?.colors;
@@ -398,6 +413,59 @@ describe("shipped theme contrast", () => {
     } else {
       expect(failures).toEqual([]);
     }
+  });
+
+  /**
+   * MEASURED DEBT, pinned rather than hidden: these variants' accent label
+   * (`primaryForeground` on `primary`) is under AA. The same pair draws every
+   * default button, so a count bubble in the accent inherits it. Fixing one
+   * means choosing a new accent pair for that palette, which is a design
+   * call. The list may only SHRINK.
+   */
+  const ACCENT_LABEL_DEBT = new Set([
+    "claude light",
+    "rose-pine light",
+    "everforest light",
+    "nord light",
+    "gruvbox light",
+    "solarized light",
+    "solarized dark",
+  ]);
+
+  /**
+   * A count bubble draws the theme's accent and follows the theme, never a
+   * fixed colour (DL-604 item 2), and its number clears AA on that fill, or
+   * the variant is pinned debt.
+   */
+  it.each(
+    cases,
+  )("$id: a count bubble draws the theme's accent, its number clearing AA or pinned", ({
+    id,
+    mode,
+    colors,
+  }) => {
+    const { bg, text } = resolveColours(
+      COUNT_BUBBLE.split(/\s+/),
+      new Set(modeVariants(mode)),
+      colors,
+    );
+    expect(bg?.key, "the bubble's fill is a theme colour").toBe("primary");
+    expect(text?.key, "the number is a theme colour").toBe("primaryForeground");
+    if (bg === undefined || text === undefined) return;
+    const r = contrast(paint(text, colors), paint(bg, colors));
+    if (ACCENT_LABEL_DEBT.has(id)) {
+      expect(
+        r,
+        `${id} now clears AA: remove it from ACCENT_LABEL_DEBT`,
+      ).toBeLessThan(AA_BODY);
+    } else {
+      expect(r, `${r.toFixed(2)}:1`).toBeGreaterThanOrEqual(AA_BODY);
+    }
+  });
+
+  it("names only variants that exist in the accent debt list", () => {
+    const ids = new Set(cases.map((c) => c.id));
+    expect([...ACCENT_LABEL_DEBT].filter((id) => !ids.has(id))).toEqual([]);
   });
 
   it("names only variants that exist in the debt list", () => {

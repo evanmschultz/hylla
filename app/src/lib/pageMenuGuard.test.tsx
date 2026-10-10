@@ -98,6 +98,8 @@ function renderWorkspace() {
     maxSize: "480px",
     collapsedSize: 0,
     onResize: () => {},
+    onSizedByPerson: () => {},
+    wantedPx: () => 240,
     content,
   });
   return render(

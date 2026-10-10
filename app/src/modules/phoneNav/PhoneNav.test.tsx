@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useBoardHome } from "@/lib/boardHome";
 import type {
   AgentNotification,
   AgentSession,
@@ -134,6 +135,28 @@ describe("what the phone's tab bar does in the app", () => {
     tap("Graph");
     expect(openFeature.mock.calls).toEqual([["kanban"], ["graph"]]);
     expect(drawer()).toBeNull();
+  });
+
+  // The developer, 2026-10-09: the board icon always goes to the board home.
+  it("Board asks for the board's home on every tap, wherever the board was; Graph never does", () => {
+    const openFeature = vi.fn();
+    const home = vi.fn();
+    function Board() {
+      useBoardHome(home);
+      return null;
+    }
+    render(
+      <>
+        <Board />
+        <Host start={2} openFeature={openFeature} />
+      </>,
+    );
+    tap("Board");
+    tap("Board");
+    expect(home).toHaveBeenCalledTimes(2);
+    expect(openFeature.mock.calls).toEqual([["kanban"], ["kanban"]]);
+    tap("Graph");
+    expect(home).toHaveBeenCalledTimes(2);
   });
 
   it("Terminals opens the sidebar on the list of terminals, and a pick goes to one", () => {

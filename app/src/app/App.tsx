@@ -20,7 +20,6 @@ import {
   nextAttentionTarget,
 } from "@/modules/agents";
 import { useAgentStore } from "@/modules/agents/store/agentStore";
-import { useAgentAttention } from "@/modules/agents/store/attention";
 import {
   AgentRunBridge,
   AiMiniWindow,
@@ -253,6 +252,7 @@ export default function App() {
     setLeafCwd,
     setSessionTitles,
     setTabLaunch,
+    setSplitSizes,
     focusPane,
     focusNextPaneInTab,
     splitActivePane,
@@ -687,12 +687,11 @@ export default function App() {
   const activeTab = tabs.find((t) => t.id === activeId);
   const isTerminalTab = activeTab?.kind === "terminal";
   // A terminal on screen has been seen: what it said is read, so its count
-  // leaves the phone's bar and the sidebar button (DL-556 item 3).
+  // leaves the phone's bar and the bell (DL-556 item 3).
   const markTabRead = useAgentStore((s) => s.markTabRead);
   useEffect(() => {
     if (isTerminalTab) markTabRead(activeId);
   }, [isTerminalTab, activeId, markTabRead]);
-  const notices = useAgentAttention();
   const boardNews = useBoardNews(isPhoneBuild(), activeTab?.kind === "kanban");
   const isBlockTab = activeTerminalTab?.blocks === true;
   const isEditorTab = activeTab?.kind === "editor";
@@ -1719,7 +1718,6 @@ export default function App() {
     group: typeof sidebarGroups.primary,
     collapsedSize: number,
     startFolded = false,
-    railEnd?: ReactNode,
   ): DockedSidebar => {
     // What the panel IS, once it has reported a size: a narrow window only
     // STARTS the sidebar folded, and the user can still unfold it.
@@ -1735,20 +1733,27 @@ export default function App() {
       maxSize: `${SIDEBAR_MAX_WIDTH}px`,
       collapsedSize,
       onResize: (size) => {
-        // Below the open minimum is folded. Not `<= collapsedSize`: a folded
-        // edge is held as a PERCENTAGE, so a growing window briefly reports it
-        // wider, and that width must never be saved as the open width.
-        const isFolded = size.inPixels < SIDEBAR_MIN_WIDTH;
+        // Folded is what the group says it is: a window narrowing draws an
+        // open sidebar narrower for a frame before its width is given back
+        // (DL-606), and that is never a fold.
+        const isFolded =
+          group.panelRef.current?.isCollapsed() ??
+          size.inPixels < SIDEBAR_MIN_WIDTH;
         setDockFolded((prev) =>
           prev[group.id] === isFolded
             ? prev
             : { ...prev, [group.id]: isFolded },
         );
-        if (!isFolded) group.persistWidth(size.inPixels);
-        // A fold the WINDOW forced is not a fold the user declared, so it is
-        // never written back over their choice.
-        if (!startFolded) group.persistCollapsed(isFolded);
       },
+      // Only the person's own drag or key is their size: a width or a fold
+      // the window, a restart or another panel caused is never written over
+      // it (DL-606).
+      onSizedByPerson: (size) => {
+        const isFolded = size.inPixels < SIDEBAR_MIN_WIDTH;
+        if (!isFolded) group.persistWidth(size.inPixels);
+        group.persistCollapsed(isFolded);
+      },
+      wantedPx: () => group.widthRef.current,
       content: (
         <SidebarDock
           label={group.label}
@@ -1759,7 +1764,6 @@ export default function App() {
           onSelectView={group.select}
           folded={folded}
           onUnfold={group.toggle}
-          railEnd={railEnd}
         />
       ),
     };
@@ -1767,20 +1771,7 @@ export default function App() {
 
   // The primary sidebar folds to nothing because the header button brings it
   // back; the secondary keeps a clickable edge, which is its only way back.
-  // The bell that lists what wants the reader lives at the end of its rail
-  // (DL-578 item 4); folded away, its count rides on the header's button.
-  const primaryDock = dockFor(
-    sidebarGroups.primary,
-    0,
-    false,
-    <NotificationBell
-      onActivate={onActivateAgent}
-      onActivateLocal={onActivateLocalAgent}
-    />,
-  );
-  const primaryFolded =
-    dockFolded[sidebarGroups.primary.id] ??
-    sidebarGroups.primary.activeView === null;
+  const primaryDock = dockFor(sidebarGroups.primary, 0);
   const secondaryDock = dockFor(
     sidebarGroups.secondary,
     FOLDED_EDGE_WIDTH,
@@ -1818,7 +1809,13 @@ export default function App() {
               onOpenCommandPalette={() => openCommandPalette("commands")}
               onOpenGraph={openGraphFeature}
               onOpenSettings={() => void openSettingsWindow()}
-              notices={primaryFolded ? notices : 0}
+              // For global things: beside the settings gear (DL-604).
+              bell={
+                <NotificationBell
+                  onActivate={onActivateAgent}
+                  onActivateLocal={onActivateLocalAgent}
+                />
+              }
               spaceSwitcher={spaceSwitcher}
               onOpenSpaces={() => setSwitcherOpen(true)}
               searchTarget={searchTarget}
@@ -1888,6 +1885,7 @@ export default function App() {
                       onCwd={handleTerminalCwd}
                       onExit={handleLeafExit}
                       onFocusLeaf={handleFocusLeaf}
+                      onSplitSized={setSplitSizes}
                       registerEditorHandle={registerEditorHandle}
                       onEditorDirtyChange={handleEditorDirty}
                       onEditorCloseTab={disposeTab}
