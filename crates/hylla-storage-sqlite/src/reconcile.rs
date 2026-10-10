@@ -397,6 +397,12 @@ impl SqliteStorage {
                     DELETE_WORKING_EDGES_SQL,
                     (scope_kind, artifact_id, branch, scale),
                 )?;
+                crate::snapshot_time::forget_unnamed_working_snapshots(
+                    &tx,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                )?;
 
                 if committed_nodes_reopened != 0
                     || committed_edges_reopened != 0
@@ -523,6 +529,13 @@ impl SqliteStorage {
                     &tx,
                     DELETE_WORKING_EDGES_SQL,
                     (scope_kind, artifact_id, branch, scale),
+                )?;
+                // The discarded session's working snapshots no row names now.
+                crate::snapshot_time::forget_unnamed_working_snapshots(
+                    &tx,
+                    scope_kind,
+                    artifact_id,
+                    branch,
                 )?;
 
                 if committed_nodes_reopened != 0
@@ -1380,6 +1393,7 @@ mod tests {
             (1, 1),
             "committed edge restored to HEAD (open again)"
         );
+        crate::snapshot_time::assert_every_window_is_dated(&store).await;
     }
 
     /// F1 (close-the-class, adapter-local): `reconcile_working_band` is an
@@ -1436,5 +1450,199 @@ mod tests {
             ),
             "empty-key abandon reject must be the typed InvalidScope(EmptyArtifactId), got {err:?}"
         );
+    }
+
+    /// Every snapshot of the fixture scope with a `snapshots` row.
+    async fn dated(store: &SqliteStorage) -> Vec<i64> {
+        let mut rows = store
+            .conn
+            .query(
+                "SELECT snapshot FROM snapshots WHERE artifact_id = ?1 ORDER BY snapshot",
+                [artifact().artifact_id.as_str()],
+            )
+            .await
+            .expect("dated");
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.expect("row") {
+            out.push(row.get(0).expect("snapshot"));
+        }
+        out
+    }
+
+    /// Every snapshot a node or edge window of the fixture scope names, at
+    /// either end.
+    async fn named(store: &SqliteStorage) -> Vec<i64> {
+        let mut rows = store
+            .conn
+            .query(
+                "SELECT version_start FROM nodes WHERE artifact_id = ?1
+                 UNION SELECT version_end FROM nodes
+                     WHERE artifact_id = ?1 AND version_end IS NOT NULL
+                 UNION SELECT version_start FROM edges WHERE artifact_id = ?1
+                 UNION SELECT version_end FROM edges
+                     WHERE artifact_id = ?1 AND version_end IS NOT NULL
+                 ORDER BY 1",
+                [artifact().artifact_id.as_str()],
+            )
+            .await
+            .expect("named");
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.expect("row") {
+            out.push(row.get(0).expect("snapshot"));
+        }
+        out
+    }
+
+    /// One committed node and a two-edit GDD session over it; returns the
+    /// session's working snapshots, each dated while the session is open.
+    async fn session(store: &SqliteStorage, a: &ArtifactRef) -> Vec<i64> {
+        let c1 = Snapshot::committed(1).unwrap();
+        seed(store, a, "edit", c1.value(), "v0").await;
+        let first = store
+            .advance_working(WorkingAdvance {
+                node: located_node(a, "edit", 0, "v1"),
+                expected_snapshot: c1,
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .expect("first edit");
+        let second = store
+            .advance_working(WorkingAdvance {
+                node: located_node(a, "edit", 0, "v2"),
+                expected_snapshot: first.new_snapshot,
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .expect("second edit");
+        let working = vec![first.new_snapshot.value(), second.new_snapshot.value()];
+        let scope = Scope::Artifact(a.clone());
+        for snapshot in &working {
+            assert!(
+                store
+                    .snapshot_time(&scope, Snapshot::new(*snapshot))
+                    .await
+                    .expect("read")
+                    .is_some(),
+                "working snapshot {snapshot} is dated while its session is open"
+            );
+        }
+        working
+    }
+
+    /// Discarding a session, by abandon or by the crash sweep, leaves a time
+    /// only for snapshots some window still names: the session's working
+    /// snapshots answer "never made" again, and the committed one keeps its.
+    #[tokio::test]
+    async fn a_discarded_session_leaves_no_time_for_its_working_snapshots() {
+        for sweep in ["abandon", "reconcile"] {
+            let (store, a) = fresh().await;
+            let working = session(&store, &a).await;
+            if sweep == "abandon" {
+                store.abandon_working_band(&a).await.expect("abandon");
+            } else {
+                store
+                    .reconcile_working_band(&a, 1)
+                    .await
+                    .expect("reconcile");
+            }
+            let c1 = Snapshot::committed(1).unwrap().value();
+            assert_eq!(named(&store).await, [c1], "{sweep}");
+            assert_eq!(dated(&store).await, named(&store).await, "{sweep}");
+            for snapshot in working {
+                assert_eq!(
+                    store
+                        .snapshot_time(&Scope::Artifact(a.clone()), Snapshot::new(snapshot))
+                        .await
+                        .expect("read"),
+                    None,
+                    "{sweep}: {snapshot}"
+                );
+            }
+        }
+    }
+
+    /// A promoted session leaves a time for the committed snapshot it became,
+    /// dated when it was promoted, and none for the working snapshots no window
+    /// names any more.
+    #[tokio::test]
+    async fn a_promoted_session_dates_its_committed_snapshot_and_drops_its_working_ones() {
+        let (store, a) = fresh().await;
+        let working = session(&store, &a).await;
+        let report = store
+            .promote_working(hylla_storage::PromoteWorking {
+                artifact: a.clone(),
+                band: 1,
+                version: None,
+                label: None,
+                git_hash: None,
+            })
+            .await
+            .expect("promote");
+        let (c1, c2) = (
+            Snapshot::committed(1).unwrap().value(),
+            report.committed_snapshot.value(),
+        );
+        assert_eq!(c2, Snapshot::committed(2).unwrap().value());
+        assert_eq!(named(&store).await, [c1, c2]);
+        assert_eq!(dated(&store).await, [c1, c2]);
+        let scope = Scope::Artifact(a.clone());
+        let promoted = store
+            .snapshot_time(&scope, Snapshot::new(c2))
+            .await
+            .expect("read")
+            .expect("the promoted snapshot is dated");
+        assert!(!promoted.backfilled);
+        for snapshot in working {
+            assert_eq!(
+                store
+                    .snapshot_time(&scope, Snapshot::new(snapshot))
+                    .await
+                    .expect("read"),
+                None,
+                "{snapshot}"
+            );
+        }
+        crate::snapshot_time::assert_every_window_is_dated(&store).await;
+    }
+
+    /// A promote commits one band: a working snapshot of another band that a
+    /// window of the same scope still names keeps its time.
+    #[tokio::test]
+    async fn a_working_snapshot_still_named_keeps_its_time() {
+        let (store, a) = fresh().await;
+        let working = session(&store, &a).await;
+        let stranded = Snapshot::working(3, 1).unwrap().value();
+        seed(&store, &a, "stranded", stranded, "residue").await;
+        let report = store
+            .promote_working(hylla_storage::PromoteWorking {
+                artifact: a.clone(),
+                band: 1,
+                version: None,
+                label: None,
+                git_hash: None,
+            })
+            .await
+            .expect("promote band 1");
+        assert_eq!(report.other_working_bands, [3]);
+        let scope = Scope::Artifact(a.clone());
+        assert!(
+            store
+                .snapshot_time(&scope, Snapshot::new(stranded))
+                .await
+                .expect("read")
+                .is_some(),
+            "band 3's snapshot is still named, so it keeps its time"
+        );
+        for snapshot in working {
+            assert_eq!(
+                store
+                    .snapshot_time(&scope, Snapshot::new(snapshot))
+                    .await
+                    .expect("read"),
+                None,
+                "{snapshot}"
+            );
+        }
+        assert_eq!(dated(&store).await, named(&store).await);
     }
 }

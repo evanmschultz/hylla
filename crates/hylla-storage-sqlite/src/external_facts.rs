@@ -36,18 +36,32 @@ impl SqliteStorage {
     /// "same-DOI-again" semantics). An empty `facts` slice is a no-op success
     /// (nothing to observe is not an error).
     ///
+    /// `retrieved_at` is stored in the one stored time form
+    /// ([`hylla_sqlite::utc`]) and read back as the same epoch millis.
+    ///
     /// # Errors
-    /// [`SqliteError::Backend`] on a SQLite driver/transaction failure — the
-    /// whole batch rolls back.
+    /// [`SqliteError::Time`] for a `retrieved_at` outside the years 0000 to
+    /// 9999, with nothing written; [`SqliteError::Backend`] on a SQLite
+    /// driver/transaction failure — the whole batch rolls back.
     pub async fn record_external_facts(&self, facts: &[ExternalFact]) -> Result<(), SqliteError> {
         if facts.is_empty() {
             return Ok(());
         }
-        let facts = facts.to_vec();
+        // Every instant is checked before the transaction opens, so one
+        // unstorable time writes none of the batch.
+        let facts = facts
+            .iter()
+            .map(|fact| {
+                Ok((
+                    fact.clone(),
+                    hylla_sqlite::utc::format_ms(fact.retrieved_at)?,
+                ))
+            })
+            .collect::<Result<Vec<_>, SqliteError>>()?;
         self.conn
             .with_conn(move |conn| {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                for fact in &facts {
+                for (fact, retrieved_at) in &facts {
                     tx.execute(
                         "INSERT INTO external_facts
                     (doi, fact_kind, source, payload_json, retrieved_at)
@@ -57,7 +71,7 @@ impl SqliteStorage {
                             fact.fact_kind.as_str(),
                             fact.source.as_str(),
                             fact.payload_json.as_str(),
-                            fact.retrieved_at,
+                            retrieved_at.as_str(),
                         ),
                     )?;
                 }
@@ -90,7 +104,7 @@ impl SqliteStorage {
                         fact_kind: row.get(1)?,
                         source: row.get(2)?,
                         payload_json: row.get(3)?,
-                        retrieved_at: row.get(4)?,
+                        retrieved_at: hylla_sqlite::utc::parse_ms(&row.get::<_, String>(4)?)?,
                     });
                 }
                 Ok(out)
@@ -220,6 +234,145 @@ mod tests {
             source: "retraction-watch".to_owned(),
             payload_json: r#"{"nature":"Retraction"}"#.to_owned(),
             retrieved_at: at,
+        }
+    }
+
+    /// `(retrieved_at, uuid)` as stored, by rowid.
+    async fn stored_times(storage: &SqliteStorage) -> Vec<(String, String)> {
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT retrieved_at, uuid FROM external_facts ORDER BY rowid",
+                (),
+            )
+            .await
+            .expect("rows");
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.expect("row") {
+            out.push((row.get(0).expect("time"), row.get(1).expect("uuid")));
+        }
+        out
+    }
+
+    /// A retrieval time is stored in the one stored form and reads back as
+    /// the millis it was given.
+    #[tokio::test]
+    async fn a_retrieval_time_is_stored_in_the_one_form() {
+        let storage = store().await;
+        storage
+            .record_external_facts(&[fact("10.1/a", "retraction", 1_760_051_560_503)])
+            .await
+            .expect("record");
+        let stored = stored_times(&storage).await;
+        assert_eq!(stored[0].0, "2025-10-09T23:12:40.503Z");
+        assert_eq!(stored[0].1.len(), 36);
+        assert_eq!(
+            storage.list_external_facts("10.1/a").await.expect("list")[0].retrieved_at,
+            1_760_051_560_503
+        );
+    }
+
+    /// A time no four-digit year can hold has no stored form, so the whole
+    /// batch is refused and nothing is written.
+    #[tokio::test]
+    async fn an_unstorable_retrieval_time_writes_none_of_the_batch() {
+        let storage = store().await;
+        let err = storage
+            .record_external_facts(&[fact("10.1/a", "r", 1), fact("10.1/a", "r", i64::MAX)])
+            .await
+            .expect_err("refused");
+        assert!(matches!(err, SqliteError::Time(_)), "{err:?}");
+        assert!(stored_times(&storage).await.is_empty());
+    }
+
+    /// Facts written as epoch millis before the one stored form are
+    /// converted in place on open, each keeping its instant, its order and
+    /// its rowid, and each gaining a uuid.
+    #[tokio::test]
+    async fn legacy_millisecond_facts_convert_on_open() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage
+            .conn
+            .execute_batch(
+                "CREATE TABLE external_facts (
+                     rowid INTEGER PRIMARY KEY,
+                     doi TEXT NOT NULL,
+                     fact_kind TEXT NOT NULL,
+                     source TEXT NOT NULL,
+                     payload_json TEXT NOT NULL,
+                     retrieved_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX idx_external_facts_doi
+                     ON external_facts (doi, retrieved_at, rowid);
+                 INSERT INTO external_facts VALUES
+                     (7, '10.1/a', 'r', 's', '{}', 200),
+                     (9, '10.1/a', 'r', 's', '{}', 1760051560503),
+                     (11, '10.1/a', 'r', 's', '{}', 100);",
+            )
+            .await
+            .expect("legacy facts");
+
+        storage.ensure_schema().await.expect("upgrade");
+
+        let stored = stored_times(&storage).await;
+        assert_eq!(
+            stored.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(),
+            [
+                "1970-01-01T00:00:00.200Z",
+                "2025-10-09T23:12:40.503Z",
+                "1970-01-01T00:00:00.100Z",
+            ]
+        );
+        assert!(stored.iter().all(|(_, uuid)| uuid.len() == 36));
+        let listed: Vec<i64> = storage
+            .list_external_facts("10.1/a")
+            .await
+            .expect("list")
+            .iter()
+            .map(|f| f.retrieved_at)
+            .collect();
+        assert_eq!(listed, [100, 200, 1_760_051_560_503], "time order kept");
+        storage.ensure_schema().await.expect("reopen is a no-op");
+        assert_eq!(stored_times(&storage).await, stored);
+    }
+
+    /// A legacy millisecond value no four-digit year can hold refuses the
+    /// conversion by row, leaving the legacy table as it was.
+    #[tokio::test]
+    async fn an_unstorable_legacy_time_refuses_the_conversion() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage
+            .conn
+            .execute_batch(
+                "CREATE TABLE external_facts (
+                     rowid INTEGER PRIMARY KEY,
+                     doi TEXT NOT NULL,
+                     fact_kind TEXT NOT NULL,
+                     source TEXT NOT NULL,
+                     payload_json TEXT NOT NULL,
+                     retrieved_at INTEGER NOT NULL
+                 );
+                 INSERT INTO external_facts VALUES
+                     (1, '10.1/a', 'r', 's', '{}', 200),
+                     (2, '10.1/a', 'r', 's', '{}', -62167219200001);",
+            )
+            .await
+            .expect("legacy facts");
+        let err = storage
+            .ensure_schema()
+            .await
+            .expect_err("year -1 has no stored form");
+        let SqliteError::CorruptRow(detail) = &err else {
+            panic!("expected CorruptRow, got {err:?}");
+        };
+        assert!(detail.contains("row 2"), "{detail}");
+        let mut rows = storage
+            .conn
+            .query("SELECT typeof(retrieved_at) FROM external_facts", ())
+            .await
+            .expect("rows");
+        while let Some(row) = rows.next().await.expect("row") {
+            assert_eq!(row.get::<String>(0).expect("type"), "integer");
         }
     }
 

@@ -56,8 +56,9 @@ pub const DATABASE_FILES: [&str; 4] = ["hylla.db", "settings.db", "audit.db", "w
 /// The pragmas compared on every database, each because it states something
 /// the data depends on:
 ///
-/// - `user_version`: the settings and audit stores record their schema
-///   version here; a migration that moves it moves which migrations run next.
+/// - `user_version`: the settings, audit and graph stores record their
+///   schema version here; a migration that moves it moves which migrations
+///   run next.
 /// - `application_id`: names the file's owner to any tool that opens it.
 /// - `encoding`: how every text value is stored.
 /// - `auto_vacuum`: a file-level mode only a `VACUUM` can change.

@@ -5314,8 +5314,8 @@ mod tests {
     /// Every row of a batch runs on a statement the connection caches: a fresh
     /// scope's nodes on the full-chunk statement, and on a scope holding rows
     /// each node's open-window read and write, and every edge write. Each node
-    /// written also fires its insert trigger, which SQLite counts as a run of
-    /// the statement that fired it.
+    /// written also fires its two insert triggers, keyword index and snapshot
+    /// time, which SQLite counts as runs of the statement that fired them.
     #[tokio::test]
     async fn every_row_of_a_batch_runs_on_one_cached_statement() {
         const ROWS: usize = 2 * FRESH_NODE_ROWS + 3;
@@ -5330,8 +5330,8 @@ mod tests {
             .expect("fresh scope at v1");
         assert_eq!(
             cached_runs(&storage, &FULL_FRESH_NODE_SQL).await,
-            2 + 2 * chunk,
-            "two full chunks, each row firing its trigger"
+            2 + 4 * chunk,
+            "two full chunks, each row firing its two triggers"
         );
         assert_eq!(
             cached_runs(&storage, NODE_UPSERT_SQL).await,
@@ -5348,8 +5348,10 @@ mod tests {
             2 * ROWS as u64,
             "every v1 window closed"
         );
-        assert_eq!(cached_runs(&storage, NODE_UPSERT_SQL).await, 2 * rows);
-        assert_eq!(cached_runs(&storage, EDGE_UPSERT_SQL).await, 2 * rows);
+        // Each node upsert also fires the keyword-index and snapshot-time
+        // triggers, and each edge upsert the snapshot-time one.
+        assert_eq!(cached_runs(&storage, NODE_UPSERT_SQL).await, 3 * rows);
+        assert_eq!(cached_runs(&storage, EDGE_UPSERT_SQL).await, 4 * rows);
         assert_eq!(
             cached_runs(&storage, OPEN_NODE_WINDOW_SQL).await,
             rows,
@@ -5434,11 +5436,31 @@ mod tests {
         hits
     }
 
-    /// Every stored node row, every column, in the order the rows were written.
+    /// Every stored node row, every column but its uuid, in the order the rows
+    /// were written. A uuid is random per row, so two stores never share one.
     async fn stored_node_rows(storage: &SqliteStorage) -> Vec<Vec<rusqlite::types::Value>> {
+        let mut names = storage
+            .conn
+            .query(
+                "SELECT group_concat(name, ', ') FROM pragma_table_info('nodes') \
+                 WHERE name <> 'uuid'",
+                (),
+            )
+            .await
+            .expect("column names");
+        let columns: String = names
+            .next()
+            .await
+            .expect("names row")
+            .expect("one row")
+            .get(0)
+            .expect("names");
         let mut rows = storage
             .conn
-            .query("SELECT rowid, * FROM nodes ORDER BY rowid", ())
+            .query(
+                &format!("SELECT rowid, {columns} FROM nodes ORDER BY rowid"),
+                (),
+            )
             .await
             .expect("node rows");
         let columns = rows.column_count();
