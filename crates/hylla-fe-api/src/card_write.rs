@@ -38,6 +38,13 @@ pub enum CardWriteError {
         /// The column as given.
         column: String,
     },
+    /// The column is still declared, but a removal marked it: one running,
+    /// or one that stopped before it finished.
+    #[error("{}", WorkError::ColumnGoing { column: column.clone() })]
+    ColumnGoing {
+        /// The column as given.
+        column: String,
+    },
     /// The id names no card on the board.
     #[error("no card {card_id:?} in work.db")]
     NotACard {
@@ -209,6 +216,12 @@ pub fn card_write_refusal(e: &CardWriteError) -> AttachmentSaveRefusal {
         CardWriteError::BlankText => words("Write something first.", None),
         CardWriteError::UndeclaredColumn { .. } => words(
             "That column is not on this board. Pick another.",
+            Some(e.to_string()),
+        ),
+        CardWriteError::ColumnGoing { column } => words(
+            &format!(
+                "The column {column} is being removed, or its removal was interrupted, so nothing was saved. If no removal is running, remove the column again to finish it, or pick another column."
+            ),
             Some(e.to_string()),
         ),
         CardWriteError::NotACard { .. } => words(
@@ -455,8 +468,7 @@ fn already_saved(what: &'static str, key: &str, e: WorkError) -> CardWriteError 
             what,
             key: key.to_owned(),
         },
-        // A removal is taking the column: to this write it is already gone.
-        WorkError::ColumnGoing { column } => CardWriteError::UndeclaredColumn { column },
+        WorkError::ColumnGoing { column } => CardWriteError::ColumnGoing { column },
         other => other.into(),
     }
 }

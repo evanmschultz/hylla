@@ -1,6 +1,6 @@
 //! A declared two-step workflow suspended at its gated first step, with a question on that step's
-//! card: the state a developer's answer resumes. The agent's upstream is the real `hylla serve`,
-//! this crate's own binary. Shared by the runner, the starter and the devserver's HTTP suites so
+//! card: the state a developer's answer resumes. The agent's upstream is the real `hylla serve`.
+//! Shared by the runner and starter suites here and the devserver's HTTP suite in hylla-fe-api, so
 //! all three answer the same run shape.
 
 // Each test crate that includes this module uses a different subset of it.
@@ -43,10 +43,30 @@ pub const DEVELOPER: &str = "developer";
 pub const ANSWER: &str = "ship it, the developer says";
 pub const HOUR_MS: u64 = 3_600_000;
 
-/// This crate's own binary: the gate every run's agent is launched behind, and the `hylla serve`
-/// its route names as the agent's upstream.
+/// The `hylla` binary: the gate every run's agent is launched behind, and the `hylla serve` its
+/// route names as the agent's upstream. In hylla-cli it is that crate's own; in hylla-fe-api's
+/// devserver suite it is the one cargo builds beside the devserver. hylla-cli depends on
+/// hylla-fe-api, so a run that tests fe-api tests cli too and builds it from the same tree; a run
+/// that did not build it fails here by name.
 pub fn hylla_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_hylla"))
+    let devserver = match (
+        option_env!("CARGO_BIN_EXE_hylla"),
+        option_env!("CARGO_BIN_EXE_devserver"),
+    ) {
+        (Some(own), _) => return PathBuf::from(own),
+        (None, Some(devserver)) => PathBuf::from(devserver),
+        (None, None) => {
+            panic!("this fixture runs in hylla-cli or in hylla-fe-api's devserver suite")
+        }
+    };
+    let hylla = devserver.with_file_name(format!("hylla{}", std::env::consts::EXE_SUFFIX));
+    assert!(
+        hylla.is_file(),
+        "no hylla binary beside {}: build it into the same target dir with \
+         `cargo build -p hylla-cli --bin hylla`",
+        devserver.display()
+    );
+    hylla
 }
 
 fn write_script(path: &Path, body: &str) {

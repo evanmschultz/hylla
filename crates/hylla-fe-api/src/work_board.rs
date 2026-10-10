@@ -1478,6 +1478,13 @@ pub enum CardChangeError {
         /// The column as given.
         column: String,
     },
+    /// The column is still declared, but a removal marked it: one running,
+    /// or one that stopped before it finished.
+    #[error("{}", WorkError::ColumnGoing { column: column.clone() })]
+    ColumnGoing {
+        /// The column as given.
+        column: String,
+    },
     /// The card, or an order it is in, changed since it was read.
     #[error("{what}, so card {card_id:?} was not changed; reload and try again")]
     Drift {
@@ -1573,8 +1580,7 @@ pub(crate) fn change_refused(card_id: &str, e: WorkError) -> CardChangeError {
             card_id: card_id.to_owned(),
             what,
         },
-        // A removal is taking the column: to this write it is already gone.
-        WorkError::ColumnGoing { column } => CardChangeError::UndeclaredColumn { column },
+        WorkError::ColumnGoing { column } => CardChangeError::ColumnGoing { column },
         other => CardChangeError::Work(other),
     }
 }

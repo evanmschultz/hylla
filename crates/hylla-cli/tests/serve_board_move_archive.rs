@@ -558,6 +558,116 @@ fn the_person_controls_the_columns_from_the_command_line() {
     cli(&env.data_dir, &["column", "remove", "review"], true);
 }
 
+/// Marks `column` in `data_dir`'s work.db as a removal does before it takes
+/// the column out of settings.db: the state a removal that stopped there
+/// leaves behind.
+fn interrupted_removal(data_dir: &Path, column: &str) {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+                .expect("shipped definition"),
+        );
+        cascade.push(hylla_config::Layer::from_pairs(std::iter::once((
+            "HYLLA_DATA_DIR".to_owned(),
+            data_dir.to_str().expect("utf8").to_owned(),
+        ))));
+        let dirs = hylla_config::resolve_data_dirs(&cascade, None).expect("data dirs");
+        let settings = hylla_settings::SettingsDb::open(&dirs.settings_db.path)
+            .await
+            .expect("settings.db");
+        let declared = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .get(column)
+            .expect("declared")
+            .uuid
+            .clone();
+        let work = hylla_work::WorkGraph::open(&dirs, &cascade)
+            .await
+            .expect("work.db");
+        work.mark_column_removal(
+            column,
+            &declared,
+            &hylla_work::Author::new("developer").expect("author"),
+        )
+        .await
+        .expect("mark");
+    });
+}
+
+/// A removal that stopped after marking its column leaves the column
+/// refusing cards with its own error on the command line and over MCP: the
+/// column by name, that a removal is running or was interrupted, and how to
+/// finish it; never "not declared", which it still is. Running the removal
+/// again from the command line finishes it.
+#[test]
+fn an_interrupted_column_removal_says_so_and_running_it_again_finishes_it() {
+    let env = env();
+    cli(&env.data_dir, &["column", "add", "spare"], true);
+    create(&env.data_dir, "mover", None);
+    interrupted_removal(&env.data_dir, "spare");
+
+    let out = settings_rows::hylla(&env.data_dir)
+        .args(["--json", "board", "card", "move", "mover", "spare"])
+        .output()
+        .expect("run hylla board");
+    assert!(!out.status.success(), "the move must refuse");
+    let failure: Value = serde_json::from_slice(&out.stdout).expect("json failure");
+    assert_eq!(
+        failure["error"],
+        json!({"type": "column_being_removed", "column": "spare"}),
+        "{failure}"
+    );
+    let mcp = serve(
+        &env.data_dir,
+        &[],
+        &[(
+            "hylla_card_create",
+            json!({"card_id": "arrival", "author": ORCH, "column": "spare",
+                   "title": "The arrival", "body": "b"}),
+        )],
+    )
+    .remove(0);
+    refused(&mcp, "column-being-removed");
+    assert_eq!(mcp["error"]["data"]["column"], json!("spare"), "{mcp}");
+    for said in [
+        failure["message"].as_str().expect("message"),
+        mcp["error"]["message"].as_str().expect("message"),
+    ] {
+        for words in [
+            "spare",
+            "being removed",
+            "interrupted",
+            "remove the column again",
+        ] {
+            assert!(said.contains(words), "{words:?} in {said}");
+        }
+    }
+    let cards = board(&env.data_dir, true);
+    assert_eq!(
+        card(&cards, "mover").expect("mover")["column"],
+        json!("backlog"),
+        "the refused move wrote nothing"
+    );
+    assert!(
+        card(&cards, "arrival").is_none(),
+        "the refused create wrote nothing"
+    );
+
+    cli(&env.data_dir, &["column", "remove", "spare"], true);
+    let names = cli(&env.data_dir, &["columns"], true)["columns"].clone();
+    assert!(
+        !names
+            .as_array()
+            .expect("columns")
+            .iter()
+            .any(|c| c["name"] == json!("spare")),
+        "the removal finished: {names}"
+    );
+}
+
 /// The person's card changes from the command line and the orchestrator's
 /// over MCP each write a line in the card's thread with who and when; the
 /// person's lines are addressed to the orchestrator, an agent's to no one.

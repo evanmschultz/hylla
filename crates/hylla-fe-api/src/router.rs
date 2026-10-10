@@ -1292,7 +1292,7 @@ fn write_refused(e: &crate::card_write::CardWriteError) -> Response {
             hylla_work::WorkError::UnknownAttachment { .. }
             | hylla_work::WorkError::CopyOfElsewhere { .. },
         ) => StatusCode::NOT_FOUND,
-        E::AlreadySaved { .. } => StatusCode::CONFLICT,
+        E::AlreadySaved { .. } | E::ColumnGoing { .. } => StatusCode::CONFLICT,
         E::Board(_) | E::Settings(_) | E::Work(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, Json(crate::card_write::card_write_refusal(e))).into_response()
@@ -1455,9 +1455,9 @@ impl From<CardChangeError> for SettingsHttpError {
             CardChangeError::NotABoardCard { .. } | CardChangeError::UndeclaredColumn { .. } => {
                 SettingsHttpError::Bad(e.to_string())
             }
-            CardChangeError::Drift { .. } | CardChangeError::ColumnNotEmpty { .. } => {
-                SettingsHttpError::Conflict(e.to_string())
-            }
+            CardChangeError::Drift { .. }
+            | CardChangeError::ColumnNotEmpty { .. }
+            | CardChangeError::ColumnGoing { .. } => SettingsHttpError::Conflict(e.to_string()),
             CardChangeError::Declaration(inner) => SettingsHttpError::Settings(inner),
             CardChangeError::Refused(_) | CardChangeError::NotApproved(_) => {
                 SettingsHttpError::Bad(e.to_string())
@@ -4067,6 +4067,146 @@ mod tests {
         .await
         .expect("infallible");
         assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// A column a removal marked and did not finish answers a card created or
+    /// moved into it 409 with its own words: the column by name, that a
+    /// removal is running or was interrupted, and how to finish it; never
+    /// "not a column on this board", which it still is. Removing it again
+    /// over the same route finishes it.
+    #[tokio::test]
+    async fn a_column_a_removal_marked_answers_its_own_conflict() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        settings
+            .seed_default_board_recipients()
+            .await
+            .expect("recipients");
+        settings
+            .board_column_add("spare", Some("Spare"))
+            .await
+            .expect("add spare");
+        let to = hylla_settings::shipped_board_recipients()
+            .expect("shipped recipients")
+            .default;
+        let store = Arc::new(SqliteStorage::open_in_memory().await.expect("work"));
+        let work = WorkGraph::from_storage(store.clone())
+            .await
+            .expect("work schema");
+        let columns = hylla_work::board_columns(&settings).await.expect("columns");
+        let mover = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "mover".into(),
+                    author: hylla_work::Author::new("agent").expect("author"),
+                    title: "The mover".into(),
+                    column: "backlog".into(),
+                    body: "b".into(),
+                    to: Vec::new(),
+                },
+                &columns.declared().expect("declared"),
+            )
+            .await
+            .expect("card");
+        // A removal that marked the column and stopped there.
+        work.mark_column_removal(
+            "spare",
+            &columns.get("spare").expect("spare").uuid,
+            &hylla_work::Author::new("developer").expect("author"),
+        )
+        .await
+        .expect("mark");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(
+                api,
+                settings.clone(),
+                WorkGraph::from_storage(store).await.expect("work schema"),
+            )
+            .await
+            .expect("state")
+            .with_board_person(hylla_work::Author::new("developer").expect("person")),
+        );
+        let call = |path: &str, body: serde_json::Value| {
+            let request = axum::http::Request::post(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("request");
+            let app = app.clone();
+            async move {
+                let response = oneshot(app, request).await.expect("infallible");
+                let status = response.status();
+                let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                    .await
+                    .expect("body");
+                (
+                    status,
+                    serde_json::from_slice::<serde_json::Value>(&bytes)
+                        .unwrap_or(serde_json::Value::Null),
+                )
+            }
+        };
+        let moved = call(
+            "/card_move",
+            serde_json::json!({
+                "card_id": mover.id.as_str(), "card_version": mover.uuid.to_string(),
+                "column": "spare",
+            }),
+        )
+        .await;
+        let created = call(
+            "/card_create",
+            serde_json::json!({
+                "key": "arrival", "title": "The arrival", "column": "spare", "to": to,
+            }),
+        )
+        .await;
+        for (what, (status, body)) in [("move", moved), ("create", created)] {
+            assert_eq!(status, StatusCode::CONFLICT, "{what}: {body}");
+            let words = body["error"].as_str().expect("typed body");
+            for part in [
+                "spare",
+                "being removed",
+                "interrupted",
+                "remove the column again",
+            ] {
+                assert!(
+                    words.to_lowercase().contains(part),
+                    "{what}: {part:?} in {words}"
+                );
+            }
+        }
+        assert!(
+            !hylla_work::board_order(&work)
+                .await
+                .expect("order")
+                .columns
+                .contains_key("spare"),
+            "nothing landed in the column"
+        );
+        let (status, body) = call(
+            "/board_column",
+            serde_json::json!({"op": "remove", "name": "spare"}),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "removing it again finishes it: {body}"
+        );
+        assert!(
+            hylla_work::board_columns(&settings)
+                .await
+                .expect("columns")
+                .get("spare")
+                .is_err(),
+            "the column is gone"
+        );
     }
 
     /// The board-control routes over real stores: place, pin, edit (sized by

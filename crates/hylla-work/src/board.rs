@@ -1246,6 +1246,95 @@ mod tests {
         }
     }
 
+    /// The same race over a column that has held a card, so its node exists
+    /// when the writer reads it: the write lands anchored on that read, and
+    /// the removal's mark moved the node past it. The anchor alone refuses
+    /// the write; taking the storage gate on it away lets the card land in
+    /// the removed column, and this test red.
+    #[tokio::test]
+    async fn a_card_write_anchored_on_a_column_node_that_a_removal_marked_is_refused() {
+        for by_move in [false, true] {
+            let (work, settings) = stores().await;
+            let board = Board::new(&work, &settings);
+            let declared = board_columns(&settings)
+                .await
+                .expect("columns")
+                .declared()
+                .expect("declared");
+            let card = |key: &str, column: &str| NewCard {
+                key: key.into(),
+                author: orchestrator(),
+                title: format!("The {key}"),
+                column: column.into(),
+                body: String::new(),
+                to: Vec::new(),
+            };
+            // Give the column its node: one card in, then out again.
+            let first = work
+                .create_card(card("first", "spare"), &declared)
+                .await
+                .expect("first card into spare");
+            board
+                .place(&first, &orchestrator(), "backlog", None)
+                .await
+                .expect("move it out");
+            let mover = work
+                .create_card(card("mover", "backlog"), &declared)
+                .await
+                .expect("mover");
+            let read = work
+                .column_guard("spare", &declared)
+                .await
+                .expect("the column is open");
+            assert!(read.read.is_some(), "the column's node exists");
+            board
+                .remove_column("spare", &orchestrator())
+                .await
+                .expect("empty, so it goes");
+            let refused = if by_move {
+                work.change_card_read_at(
+                    &mover,
+                    CardChange {
+                        column: Some("spare".into()),
+                        ..CardChange::default()
+                    },
+                    Vec::new(),
+                    ChangeLine {
+                        author: orchestrator(),
+                        body: "Moved from backlog to Spare.".into(),
+                        change: BoardChange::Moved {
+                            from: "backlog".into(),
+                            to: "spare".into(),
+                            position: None,
+                            revealed: false,
+                            concealed: false,
+                        },
+                        to: Vec::new(),
+                    },
+                    &declared,
+                    Some(read),
+                )
+                .await
+                .map(|_| ())
+            } else {
+                work.create_card_read_at(card("arrival", "spare"), &declared, read)
+                    .await
+                    .map(|_| ())
+            };
+            let order = board_order(&work).await.expect("order");
+            assert!(
+                matches!(&refused, Err(WorkError::ColumnGoing { column }) if column == "spare"),
+                "by_move {by_move}: {refused:?}; order {:?}",
+                order.columns
+            );
+            assert!(
+                !order.columns.contains_key("spare"),
+                "by_move {by_move}: a card sits in the removed column: {:?}",
+                order.columns
+            );
+        }
+    }
+
     #[test]
     fn an_approval_begins_with_yes_after_trimming_in_any_case() {
         for yes in [

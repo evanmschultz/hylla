@@ -1165,9 +1165,12 @@ pub enum WorkError {
         /// What the registry declares.
         declared: Vec<String>,
     },
-    /// A card was written into a column a removal is taking away. Nothing
-    /// was written.
-    #[error("the column {column} is being removed, so no card can go into it; nothing was written")]
+    /// A card was written into a column a removal marked: one still running,
+    /// or one that stopped before it finished. Nothing was written; the
+    /// column stays declared until its removal is run again.
+    #[error(
+        "the column {column} is being removed, or a removal of it was interrupted, so no card can go into it; nothing was written. If no removal is running, remove the column again to finish it"
+    )]
     ColumnGoing {
         /// The column.
         column: String,

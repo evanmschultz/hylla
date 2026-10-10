@@ -481,10 +481,10 @@ impl CardToolError {
     /// Splits a work-graph error into a caller refusal or a server failure.
     fn refused_or_work(tool: &'static str, source: WorkError) -> Self {
         let code = match &source {
-            // A removal is taking the column: to this write it is already gone.
-            WorkError::UndeclaredColumn { .. } | WorkError::ColumnGoing { .. } => {
-                "column-undeclared"
-            }
+            WorkError::UndeclaredColumn { .. } => "column-undeclared",
+            // Still declared, so not "undeclared": a removal marked it, and
+            // running that removal again is the fix the message names.
+            WorkError::ColumnGoing { .. } => "column-being-removed",
             WorkError::InvalidRef { .. } | WorkError::DuplicateRef { .. } => "ref-invalid",
             WorkError::UnknownRef { .. } => "ref-not-found",
             WorkError::UnknownParent { .. } => "parent-not-found",
@@ -2377,6 +2377,21 @@ impl HyllaServer {
         &self,
         params: CardGetParams,
     ) -> Result<CardDto, CardToolError> {
+        self.card_get_after_view(params, || async {}).await
+    }
+
+    /// [`run_card_get`](Self::run_card_get), with `between` run once the
+    /// card's view is taken and before anything is read from it: where a
+    /// read from a second view would see a change the first did not.
+    async fn card_get_after_view<F, Fut>(
+        &self,
+        params: CardGetParams,
+        between: F,
+    ) -> Result<CardDto, CardToolError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         const TOOL: &str = "hylla_card_get";
         let work_err = |source| CardToolError::work(TOOL, source);
         let work = self.work_for(TOOL)?;
@@ -2400,6 +2415,7 @@ impl HyllaServer {
             .first_versions(WorkNodeKind::Card)
             .await
             .map_err(work_err)?;
+        between().await;
         let card = match head.node(&card.id) {
             Ok(card) => card,
             // Deleted between the lookup and the view.
@@ -7101,6 +7117,89 @@ mod tests {
         );
     }
 
+    /// A column a removal marked and did not finish refuses a card created or
+    /// moved into it with its own code, naming the column, that a removal is
+    /// running or was interrupted, and how to finish it; never as a column
+    /// the board does not declare, which it still does. Removing the column
+    /// again finishes it.
+    #[tokio::test]
+    async fn a_column_a_removal_marked_answers_column_being_removed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = board_server(&dir).await;
+        orch_card(&orch, "mover", "The mover").await;
+        let work = orch.work_graph().expect("work");
+        let settings = orch.settings_db().expect("settings");
+        settings
+            .board_column_add("spare", Some("Spare"))
+            .await
+            .expect("add spare");
+        let declared = hylla_work::board_columns(settings)
+            .await
+            .expect("columns")
+            .get("spare")
+            .expect("spare is declared")
+            .uuid
+            .clone();
+        // A removal that marked the column and stopped there.
+        work.mark_column_removal(
+            "spare",
+            &declared,
+            &Author::new("orchestrator").expect("author"),
+        )
+        .await
+        .expect("mark");
+        let created = orch
+            .run_card_create(CardCreateParams {
+                card_id: Some("arrival".into()),
+                author: "orchestrator".into(),
+                column: "spare".into(),
+                title: "The arrival".into(),
+                body: "b".into(),
+                refs: Vec::new(),
+                work_refs: Vec::new(),
+                parent_card_id: None,
+                attachments: Vec::new(),
+            })
+            .await
+            .expect_err("the column is being removed");
+        let moved = orch
+            .run_card_move(CardMoveParams {
+                card_key: "mover".into(),
+                author: "orchestrator".into(),
+                column: "spare".into(),
+                position: None,
+            })
+            .await
+            .expect_err("the column is being removed");
+        for (what, err) in [("create", created), ("move", moved)] {
+            assert_eq!(err.code(), "column-being-removed", "{what}: {err:?}");
+            let message = err.to_string();
+            for words in [
+                "spare",
+                "being removed",
+                "interrupted",
+                "remove the column again",
+            ] {
+                assert!(message.contains(words), "{what}: {words:?} in {message}");
+            }
+            let wire = rmcp::ErrorData::from(err);
+            assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS, "{what}");
+            assert_eq!(wire.data.expect("data")["column"], "spare", "{what}");
+        }
+        hylla_work::Board::new(work, settings)
+            .remove_column("spare", &Author::new("orchestrator").expect("author"))
+            .await
+            .expect("removing it again finishes it");
+        assert!(
+            hylla_work::board_columns(settings)
+                .await
+                .expect("columns")
+                .get("spare")
+                .is_err(),
+            "the column is gone"
+        );
+    }
+
     /// A board card made by the orchestrator, keyed `key`.
     async fn orch_card(orch: &HyllaServer, key: &str, title: &str) {
         orch.run_card_create(CardCreateParams {
@@ -7232,75 +7331,63 @@ mod tests {
         );
     }
 
-    /// A card read while cards are deleted reads one consistent card: one
-    /// deleted after the read began is either there with its whole thread or
-    /// not found, never a "node not found" half way through.
+    /// A card deleted after its read took its view reads as it was when the
+    /// view was taken: the card with its whole thread, never a "node not
+    /// found" half way through. The delete lands between the view and every
+    /// read from it, so any part read from a second, later view finds the
+    /// card gone and turns this test red, every run.
     #[tokio::test]
-    async fn a_card_read_racing_deletes_reads_one_consistent_card() {
-        const CARDS: usize = 40;
+    async fn a_card_deleted_after_its_read_took_its_view_reads_whole() {
         let dir = tempfile::tempdir().expect("tempdir");
         let orch = board_server(&dir).await;
-        for i in 0..CARDS {
-            orch_card(&orch, &format!("c{i:02}"), &format!("Card {i}")).await;
-            orch.run_card_note(
-                "hylla_card_comment",
-                WorkNodeKind::Comment,
-                CardNoteParams {
-                    card_key: Some(format!("c{i:02}")),
-                    author: Some("orchestrator".into()),
-                    body: "a thread entry".into(),
-                    ..CardNoteParams::default()
+        orch_card(&orch, "c00", "Card 0").await;
+        orch.run_card_note(
+            "hylla_card_comment",
+            WorkNodeKind::Comment,
+            CardNoteParams {
+                card_key: Some("c00".into()),
+                author: Some("orchestrator".into()),
+                body: "a thread entry".into(),
+                ..CardNoteParams::default()
+            },
+        )
+        .await
+        .expect("comment");
+        let work = orch.work_graph().expect("work");
+        let id = work.id_for(WorkNodeKind::Card, "c00").expect("id");
+        let deleted = std::sync::atomic::AtomicBool::new(false);
+        let read = orch
+            .card_get_after_view(
+                CardGetParams {
+                    card_id: "c00".into(),
+                },
+                || async {
+                    let card = work.node(&id).await.expect("card");
+                    work.delete_card(&card).await.expect("delete");
+                    deleted.store(true, std::sync::atomic::Ordering::SeqCst);
                 },
             )
-            .await
-            .expect("comment");
-        }
-        let work = orch.work_graph().expect("work");
-        let done = std::sync::atomic::AtomicBool::new(false);
-        let deleting = async {
-            for i in 0..CARDS {
-                let id = work
-                    .id_for(WorkNodeKind::Card, &format!("c{i:02}"))
-                    .expect("id");
-                let card = work.node(&id).await.expect("card");
-                work.delete_card(&card).await.expect("delete");
-                tokio::task::yield_now().await;
-            }
-            done.store(true, std::sync::atomic::Ordering::SeqCst);
-        };
-        let reading = async {
-            let (mut whole, mut gone) = (0usize, 0usize);
-            let mut failures = Vec::new();
-            let mut i = 0;
-            while !done.load(std::sync::atomic::Ordering::SeqCst) {
-                let card_id = format!("c{:02}", i % CARDS);
-                i += 1;
-                match orch.run_card_get(CardGetParams { card_id }).await {
-                    Ok(card) => {
-                        assert!(
-                            card.comments.len() == 1 && card.counts.comments == 1,
-                            "{}: half a thread",
-                            card.card_id
-                        );
-                        whole += 1;
-                    }
-                    Err(CardToolError::CardNotFound { .. }) => gone += 1,
-                    Err(e) => failures.push(e.to_string()),
-                }
-            }
-            (whole, gone, failures)
-        };
-        let ((), (whole, gone, failures)) = tokio::join!(deleting, reading);
+            .await;
         assert!(
-            whole > 0 && gone > 0,
-            "the reads did not race the deletes: {whole} whole, {gone} gone"
+            deleted.load(std::sync::atomic::Ordering::SeqCst),
+            "the delete ran inside the read"
         );
+        let card = read.expect("the card as its view saw it");
         assert!(
-            failures.is_empty(),
-            "{} of {} reads failed, first: {}",
-            failures.len(),
-            whole + gone + failures.len(),
-            failures[0]
+            card.comments.len() == 1 && card.counts.comments == 1,
+            "{}: half a thread",
+            card.card_id
+        );
+        // The delete landed: a read now finds no card.
+        assert!(
+            matches!(
+                orch.run_card_get(CardGetParams {
+                    card_id: "c00".into()
+                })
+                .await,
+                Err(CardToolError::CardNotFound { .. })
+            ),
+            "the card is gone after the delete"
         );
     }
 
