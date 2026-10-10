@@ -88,6 +88,50 @@ pub struct SnapshotVersion {
     pub git_hash: Option<String>,
 }
 
+/// When one snapshot was made (DL-595 item 1). Node, edge and embedding rows
+/// carry no time of their own; each dates itself through the snapshot at
+/// either end of its window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotTime {
+    /// The snapshot (packed `i64`).
+    pub snapshot: Snapshot,
+    /// When it was made, RFC 3339 UTC with milliseconds
+    /// (`2026-10-09T23:12:40.503Z`), the one form every Hylla database stores.
+    pub created_at: String,
+    /// `true` for a snapshot made before snapshot times were kept: then
+    /// `created_at` is when the store first saw it, so the snapshot was made
+    /// at or before that instant, never after.
+    pub backfilled: bool,
+}
+
+/// The table a versioned row lives in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionedRowKind {
+    /// A `nodes` version row.
+    Node,
+    /// An `edges` version row.
+    Edge,
+    /// A `node_embeddings` version row: one facet's vector over one window.
+    Embedding,
+}
+
+/// One version row, found by its uuid, with its window dated through the
+/// snapshot at each end.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RowWindowTimes {
+    /// Which table the row lives in.
+    pub kind: VersionedRowKind,
+    /// The scope the row belongs to.
+    pub scope: Scope,
+    /// The row's own uuid: one per version row (DL-217).
+    pub uuid: String,
+    /// When the window opened.
+    pub start: SnapshotTime,
+    /// When the window closed; `None` while it is open.
+    pub end: Option<SnapshotTime>,
+}
+
 /// One append-only external-fact provenance row (INV-117): the durable,
 /// DOI-keyed evidence a node's `veracity` is derived FROM — never the veracity
 /// number itself.
@@ -1770,6 +1814,48 @@ pub trait Storage: Send + Sync {
         &self,
         r: &ArtifactRef,
     ) -> Result<Vec<SnapshotVersion>, StorageError>;
+
+    /// When `snapshot` of `scope` was made; `None` when no row of `scope` has
+    /// ever named it.
+    ///
+    /// # Errors
+    /// [`StorageError::SnapshotTimesUnsupported`] from this DEFAULT, so an
+    /// adapter keeping no times never answers "never made" for a snapshot
+    /// that exists; [`StorageError::Backend`] on a backend failure.
+    async fn snapshot_time(
+        &self,
+        scope: &Scope,
+        snapshot: Snapshot,
+    ) -> Result<Option<SnapshotTime>, StorageError> {
+        let _ = (scope, snapshot);
+        Err(StorageError::SnapshotTimesUnsupported)
+    }
+
+    /// The node, edge or embedding version row whose uuid is `uuid`, with when
+    /// its window opened and closed; `None` when no row carries that uuid.
+    ///
+    /// # Errors
+    /// [`StorageError::SnapshotTimesUnsupported`] from this DEFAULT;
+    /// [`StorageError::Backend`] on a backend failure, including a row whose
+    /// window names a snapshot with no time, which the store never writes.
+    async fn row_window_times(&self, uuid: &str) -> Result<Option<RowWindowTimes>, StorageError> {
+        let _ = uuid;
+        Err(StorageError::SnapshotTimesUnsupported)
+    }
+
+    /// Every version row of node `id` in `scope`, oldest window first, each
+    /// with its uuid and dated window. Empty when the node was never written.
+    ///
+    /// # Errors
+    /// As [`Storage::row_window_times`].
+    async fn node_windows(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+    ) -> Result<Vec<RowWindowTimes>, StorageError> {
+        let _ = (scope, id);
+        Err(StorageError::SnapshotTimesUnsupported)
+    }
 
     /// Appends external-fact provenance rows (INV-117) — the DOI-keyed
     /// evidence `veracity` is derived FROM (the poisoning defense), NOT the

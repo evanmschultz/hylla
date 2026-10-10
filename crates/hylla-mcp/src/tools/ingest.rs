@@ -669,6 +669,29 @@ impl Storage for StorageAdapter {
         self.0.snapshot_versions(r).await
     }
 
+    async fn snapshot_time(
+        &self,
+        scope: &Scope,
+        snapshot: Snapshot,
+    ) -> Result<Option<hylla_storage::SnapshotTime>, StorageError> {
+        self.0.snapshot_time(scope, snapshot).await
+    }
+
+    async fn row_window_times(
+        &self,
+        uuid: &str,
+    ) -> Result<Option<hylla_storage::RowWindowTimes>, StorageError> {
+        self.0.row_window_times(uuid).await
+    }
+
+    async fn node_windows(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+    ) -> Result<Vec<hylla_storage::RowWindowTimes>, StorageError> {
+        self.0.node_windows(scope, id).await
+    }
+
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
         self.0.apply(cs).await
     }
