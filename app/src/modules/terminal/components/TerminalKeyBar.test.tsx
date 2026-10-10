@@ -630,6 +630,46 @@ describe("long-press on the terminal", () => {
   });
 
   /**
+   * Measured on the simulator: with the terminal's input not focused, a
+   * long-press on an empty row below the prompt makes iOS select the nearest
+   * text above it as well, so its Copy menu and our Paste open together over
+   * words the finger was never on.
+   */
+  it("on empty space, drops a selection the system made of nearby words", async () => {
+    const { el, text } = await laidOver();
+    vi.useFakeTimers();
+    try {
+      const finger = [{ clientX: 300, clientY: 5 }];
+      fireEvent.touchStart(el, { touches: finger, changedTouches: finger });
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      // The system's own long-press, landing on the nearest words.
+      const range = document.createRange();
+      range.setStart(text, 6);
+      range.setEnd(text, 11);
+      document.getSelection()?.removeAllRanges();
+      document.getSelection()?.addRange(range);
+      act(() => {
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+      fireEvent.touchEnd(el, { touches: [], changedTouches: finger });
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(
+        within(screen.getByRole("toolbar", { name: "Edit" }))
+          .getAllByRole("button")
+          .map((b) => b.textContent),
+      ).toEqual(["Paste"]);
+      expect(document.getSelection()?.toString()).toBe("");
+    } finally {
+      vi.useRealTimers();
+      document.getSelection()?.removeAllRanges();
+    }
+  });
+
+  /**
    * Measured on the simulator: with the keyboard up, iOS gives a long-press
    * to the focused field and selects nothing. jsdom has no hit testing, so
    * the point lands where the page's own `caretRangeFromPoint` says: in

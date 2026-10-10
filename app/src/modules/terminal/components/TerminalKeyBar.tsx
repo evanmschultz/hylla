@@ -750,6 +750,19 @@ function useTerminalGestures(
       el.removeEventListener("touchcancel", onEnd, opts);
     };
   }, [surface, leafId]);
+  // A press on no words answers with Paste alone. iOS can still select the
+  // nearest words for the same press, and its Copy menu would open over them
+  // beside ours: while Paste is offered, any selection in the grid is that one.
+  useEffect(() => {
+    const el = surface?.current;
+    if (!el || at === null) return;
+    const drop = () => {
+      if (selectionIn(el)) el.ownerDocument.getSelection()?.removeAllRanges();
+    };
+    drop();
+    el.ownerDocument.addEventListener("selectionchange", drop);
+    return () => el.ownerDocument.removeEventListener("selectionchange", drop);
+  }, [surface, at]);
   return { at, dismiss: () => setAt(null) };
 }
 
