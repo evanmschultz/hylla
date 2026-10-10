@@ -13,7 +13,9 @@ const IOSEVKA_NAMES = [
   "IosevkaTermNFM-Regular",
 ];
 const FACE_BYTES: Record<number, ArrayBuffer> = {
+  300: new ArrayBuffer(3),
   400: new ArrayBuffer(4),
+  600: new ArrayBuffer(6),
   700: new ArrayBuffer(8),
 };
 /** A family installed with its regular face only, as Andale Mono ships. */
@@ -114,10 +116,10 @@ describe("the faces the page has already", () => {
     "'JetBrains Mono', monospace",
   ])("%s is never asked of the host", async (stack) => {
     const face = await fresh();
-    await face.loadTerminalFace(stack, "normal");
+    await face.loadTerminalFace(stack, "normal", "700");
     expect(await face.terminalFontProblem(stack)).toBeNull();
     expect(host.asked).toEqual([]);
-    expect(face.terminalStack(stack, "normal")).toBe(stack);
+    expect(face.terminalStack(stack, "normal", "700")).toBe(stack);
     expect(face.terminalFontRefusal()).toBeNull();
   });
 });
@@ -132,9 +134,9 @@ describe("every spelling of an installed font", () => {
     ];
     const stacks: string[] = [];
     for (const typed of spellings) {
-      await face.loadTerminalFace(stackOf(typed), "normal");
+      await face.loadTerminalFace(stackOf(typed), "normal", "700");
       expect(face.terminalFontRefusal(), typed).toBeNull();
-      stacks.push(face.terminalStack(stackOf(typed), "normal"));
+      stacks.push(face.terminalStack(stackOf(typed), "normal", "700"));
     }
     // Two weights, loaded from the font's own family, whatever was typed.
     expect(host.asked.filter((a) => a.cmd === "installed_font_face")).toEqual([
@@ -156,7 +158,7 @@ describe("every spelling of an installed font", () => {
 
   it("with no bold face, registers the regular only, so bold is drawn bold", async () => {
     const face = await fresh();
-    await face.loadTerminalFace(stackOf(REGULAR_ONLY), "normal");
+    await face.loadTerminalFace(stackOf(REGULAR_ONLY), "normal", "700");
     expect(face.terminalFontRefusal()).toBeNull();
     // The regular face registered at 700 would be drawn for bold as it is.
     expect(added.map((a) => a.weight)).toEqual(["400"]);
@@ -166,26 +168,54 @@ describe("every spelling of an installed font", () => {
         .map((a) => a.args.weight),
     ).toEqual([400]);
     // The missing bold does not hold the face back from the terminal.
-    expect(face.terminalStack(stackOf(REGULAR_ONLY), "normal")).toBe(
+    expect(face.terminalStack(stackOf(REGULAR_ONLY), "normal", "700")).toBe(
       `"${added[0]?.family}", ${stackOf(REGULAR_ONLY)}`,
     );
   });
 
   it("with no bold face and a bold setting, registers the regular at its own weight", async () => {
     const face = await fresh();
-    await face.loadTerminalFace(stackOf(REGULAR_ONLY), "bold");
+    await face.loadTerminalFace(stackOf(REGULAR_ONLY), "bold", "900");
     expect(added.map((a) => a.weight)).toEqual(["400"]);
-    expect(face.terminalStack(stackOf(REGULAR_ONLY), "bold")).toBe(
+    expect(face.terminalStack(stackOf(REGULAR_ONLY), "bold", "900")).toBe(
       `"${added[0]?.family}", ${stackOf(REGULAR_ONLY)}`,
     );
+  });
+
+  it("registers bold at the bold setting, so Light text gets a Semi-Bold bold, not 700", async () => {
+    const face = await fresh();
+    await face.loadTerminalFace(stackOf(IOSEVKA), "300", "600");
+    expect(
+      host.asked
+        .filter((a) => a.cmd === "installed_font_face")
+        .map((a) => a.args.weight),
+    ).toEqual([300, 600]);
+    expect(added.map((a) => [a.weight, a.source])).toEqual([
+      ["300", FACE_BYTES[300]],
+      ["600", FACE_BYTES[600]],
+    ]);
+    // Ready only once both are in: the alias leads the stack.
+    expect(face.terminalStack(stackOf(IOSEVKA), "300", "600")).toBe(
+      `"${added[0]?.family}", ${stackOf(IOSEVKA)}`,
+    );
+    // A bold weight never loaded keeps the declared stack.
+    expect(face.terminalStack(stackOf(IOSEVKA), "300", "700")).toBe(
+      stackOf(IOSEVKA),
+    );
+  });
+
+  it("bold set to the text's own weight registers one face", async () => {
+    const face = await fresh();
+    await face.loadTerminalFace(stackOf(IOSEVKA), "300", "300");
+    expect(added.map((a) => a.weight)).toEqual(["300"]);
   });
 
   it("a font macOS ships is drawn as declared, with no web font", async () => {
     host.system.add("Menlo");
     const face = await fresh();
-    await face.loadTerminalFace(stackOf("Menlo"), "normal");
+    await face.loadTerminalFace(stackOf("Menlo"), "normal", "700");
     expect(added).toEqual([]);
-    expect(face.terminalStack(stackOf("Menlo"), "normal")).toBe(
+    expect(face.terminalStack(stackOf("Menlo"), "normal", "700")).toBe(
       stackOf("Menlo"),
     );
     expect(face.terminalFontRefusal()).toBeNull();
@@ -197,40 +227,40 @@ describe("a font the terminal cannot draw", () => {
     const face = await fresh();
     const heard = vi.fn();
     face.subscribeTerminalFontRefusal(heard);
-    await face.loadTerminalFace(stackOf("No Such Font"), "normal");
+    await face.loadTerminalFace(stackOf("No Such Font"), "normal", "700");
     expect(face.terminalFontRefusal()).toEqual({
       font: "No Such Font",
       reason: 'no installed font is named "No Such Font"',
     });
     expect(heard).toHaveBeenCalled();
-    expect(face.terminalStack(stackOf("No Such Font"), "normal")).toBe(
+    expect(face.terminalStack(stackOf("No Such Font"), "normal", "700")).toBe(
       stackOf("No Such Font"),
     );
     expect(await face.terminalFontProblem(stackOf("No Such Font"))).toBe(
       'no installed font is named "No Such Font"',
     );
     // Fixed: the font changes to one that loads, and the refusal goes.
-    await face.loadTerminalFace(stackOf(IOSEVKA), "normal");
+    await face.loadTerminalFace(stackOf(IOSEVKA), "normal", "700");
     expect(face.terminalFontRefusal()).toBeNull();
   });
 
   it("a face found but not loaded is said too", async () => {
     host.unreadable.add(IOSEVKA);
     const face = await fresh();
-    await face.loadTerminalFace(stackOf(IOSEVKA), "normal");
+    await face.loadTerminalFace(stackOf(IOSEVKA), "normal", "700");
     expect(face.terminalFontRefusal()).toEqual({
       font: IOSEVKA,
       reason: `its file /fonts/${IOSEVKA}.ttf could not be read: denied`,
     });
-    expect(face.terminalStack(stackOf(IOSEVKA), "normal")).toBe(
+    expect(face.terminalStack(stackOf(IOSEVKA), "normal", "700")).toBe(
       stackOf(IOSEVKA),
     );
   });
 
   it("is asked again, so a font installed meanwhile is found", async () => {
     const face = await fresh();
-    await face.loadTerminalFace(stackOf("Later Mono"), "normal");
-    await face.loadTerminalFace(stackOf("Later Mono"), "normal");
+    await face.loadTerminalFace(stackOf("Later Mono"), "normal", "700");
+    await face.loadTerminalFace(stackOf("Later Mono"), "normal", "700");
     expect(
       host.asked.filter((a) => a.cmd === "installed_font_family"),
     ).toHaveLength(2);
@@ -238,14 +268,14 @@ describe("a font the terminal cannot draw", () => {
 
   it("dismissed, stays hidden for that font only", async () => {
     const face = await fresh();
-    await face.loadTerminalFace(stackOf("No Such Font"), "normal");
+    await face.loadTerminalFace(stackOf("No Such Font"), "normal", "700");
     face.dismissTerminalFontRefusal();
     expect(face.terminalFontRefusal()).toBeNull();
     // Any other setting change re-runs the load: still dismissed.
-    await face.loadTerminalFace(stackOf("No Such Font"), "normal");
+    await face.loadTerminalFace(stackOf("No Such Font"), "normal", "700");
     expect(face.terminalFontRefusal()).toBeNull();
     // Another missing font is a new thing to say.
-    await face.loadTerminalFace(stackOf("Other Missing"), "normal");
+    await face.loadTerminalFace(stackOf("Other Missing"), "normal", "700");
     expect(face.terminalFontRefusal()?.font).toBe("Other Missing");
   });
 
@@ -258,8 +288,12 @@ describe("a font the terminal cannot draw", () => {
       }),
     );
     const face = await fresh();
-    const slow = face.loadTerminalFace(stackOf("No Such Font"), "normal");
-    await face.loadTerminalFace(stackOf(IOSEVKA), "normal");
+    const slow = face.loadTerminalFace(
+      stackOf("No Such Font"),
+      "normal",
+      "700",
+    );
+    await face.loadTerminalFace(stackOf(IOSEVKA), "normal", "700");
     answer();
     await slow;
     expect(face.terminalFontRefusal()).toBeNull();

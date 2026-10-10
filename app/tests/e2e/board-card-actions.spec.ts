@@ -170,7 +170,10 @@ test.describe("board card actions (live devserver)", () => {
     });
 
     // Back on the board, the card stands in the column it was moved to.
-    await detail.getByRole("button", { name: "Back to board" }).click();
+    await page
+      .locator("[data-board-header]")
+      .getByRole("button", { name: "Back" })
+      .click();
     await expect(
       page.locator(`[data-column="skipped"] [data-board-card-id="${card.id}"]`),
     ).toBeVisible();

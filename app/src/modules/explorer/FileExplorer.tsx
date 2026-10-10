@@ -44,7 +44,6 @@ import {
 } from "react";
 import { ExplorerSearch, type ExplorerSearchHandle } from "./ExplorerSearch";
 import { InlineInput } from "./InlineInput";
-import { useConfirmedMove } from "./MoveConfirm";
 import {
   copyToClipboard,
   relativePath,
@@ -58,6 +57,7 @@ import { useExplorerDnd } from "./lib/useExplorerDnd";
 import { useExplorerFileDrop } from "./lib/useExplorerFileDrop";
 import { joinPath, useFileTree } from "./lib/useFileTree";
 import { useGitStatus } from "./lib/useGitStatus";
+import { useConfirmedMove } from "./MoveConfirm";
 import {
   DRILL_ROW_INSET,
   EntryRow,
@@ -1160,18 +1160,19 @@ export const FileExplorer = memo(
             // The title starts where each row's icon does: one inset down the
             // panel, the phone's own margin.
             drill
-              ? `h-(--touch-target) ${DRILL_INSET_CLASS}`
+              ? `min-h-(--touch-target) flex-wrap ${DRILL_INSET_CLASS}`
               : "h-8 gap-1 px-2",
           )}
           data-testid="explorer-header"
         >
           {drill ? (
             // The screen's title: the folder the list is in, at the size a
-            // phone titles a screen. Beside four touch-size tools a name is
-            // often cut; it ends in an ellipsis rather than mid-letter. The
-            // list changes whole on the phone; this says where it went.
+            // phone titles a screen. Read whole, never cut: where it and the
+            // four touch-size tools do not fit on one line, as in a small
+            // phone's drawer, the tools drop to a line under it. The list
+            // changes whole on the phone; this says where it went.
             <h2
-              className="min-w-0 flex-1 truncate font-semibold text-[1.0625rem] text-foreground"
+              className="min-w-0 flex-[1_1_auto] break-words py-2 font-semibold text-[1.0625rem] leading-tight text-foreground"
               aria-live="polite"
               data-testid="explorer-folder-name"
             >
@@ -1195,50 +1196,58 @@ export const FileExplorer = memo(
             </span>
           )}
 
-          {/* A folder browser offers only what chooses a folder: a found
+          {/* The tools as one group at the line's end, together when they
+              drop under the title. */}
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            {/* A folder browser offers only what chooses a folder: a found
               file's menu reveals and copies it, and a new file is no
               folder. */}
-          {browseOnly ? null : (
-            <>
-              <Button
-                variant="ghost"
-                {...tool}
-                onClick={() => setIsSearchOpen((v) => !v)}
-                title="Search files"
-                aria-label="Search files"
-              >
-                <HugeiconsIcon icon={Search01Icon} size={13} strokeWidth={2} />
-              </Button>
+            {browseOnly ? null : (
+              <>
+                <Button
+                  variant="ghost"
+                  {...tool}
+                  onClick={() => setIsSearchOpen((v) => !v)}
+                  title="Search files"
+                  aria-label="Search files"
+                >
+                  <HugeiconsIcon
+                    icon={Search01Icon}
+                    size={13}
+                    strokeWidth={2}
+                  />
+                </Button>
 
-              <Button
-                variant="ghost"
-                {...tool}
-                onClick={() => tree.beginCreate(shownPath, "file")}
-                title="New file"
-                aria-label="New file"
-              >
-                <HugeiconsIcon icon={FileAddIcon} size={13} strokeWidth={2} />
-              </Button>
-            </>
-          )}
-          <Button
-            variant="ghost"
-            {...tool}
-            onClick={() => tree.beginCreate(shownPath, "dir")}
-            title="New folder"
-            aria-label="New folder"
-          >
-            <HugeiconsIcon icon={FolderAddIcon} size={13} strokeWidth={2} />
-          </Button>
-          <Button
-            variant="ghost"
-            {...tool}
-            onClick={() => void refreshShown()}
-            title="Refresh"
-            aria-label="Refresh"
-          >
-            <HugeiconsIcon icon={Refresh01Icon} size={12} strokeWidth={2} />
-          </Button>
+                <Button
+                  variant="ghost"
+                  {...tool}
+                  onClick={() => tree.beginCreate(shownPath, "file")}
+                  title="New file"
+                  aria-label="New file"
+                >
+                  <HugeiconsIcon icon={FileAddIcon} size={13} strokeWidth={2} />
+                </Button>
+              </>
+            )}
+            <Button
+              variant="ghost"
+              {...tool}
+              onClick={() => tree.beginCreate(shownPath, "dir")}
+              title="New folder"
+              aria-label="New folder"
+            >
+              <HugeiconsIcon icon={FolderAddIcon} size={13} strokeWidth={2} />
+            </Button>
+            <Button
+              variant="ghost"
+              {...tool}
+              onClick={() => void refreshShown()}
+              title="Refresh"
+              aria-label="Refresh"
+            >
+              <HugeiconsIcon icon={Refresh01Icon} size={12} strokeWidth={2} />
+            </Button>
+          </div>
         </div>
 
         {/* Above the path line: the box stays where it opened when the first

@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { APP_TEXT_DESIGN_PX } from "./fontSettings";
 import { PHONE_TEXT_SIZE_MAX_DEFAULT } from "./phoneTextSizeMax";
 import { usePreferencesStore } from "./preferences";
+import { DEFAULT_PREFERENCES } from "./store";
 import { useApplyFonts } from "./useApplyFonts";
 
 /**
@@ -41,8 +43,9 @@ beforeEach(() => {
       }
     },
   );
+  // The size the app's text is written at, so the root is the browser's own.
   usePreferencesStore.setState({
-    fontSize: 14,
+    fontSize: APP_TEXT_DESIGN_PX,
     phoneTextSizeMax: PHONE_TEXT_SIZE_MAX_DEFAULT,
   });
   document.documentElement.style.fontSize = "";
@@ -111,14 +114,14 @@ describe("on the phone, the app's text follows the iOS text size", () => {
     systemBodyPx = "21px";
     usePreferencesStore.setState({ fontSize: 21 });
     renderHook(() => useApplyFonts());
-    expect(rootSize()).toBeCloseTo((21 / 17) * (21 / 14) * 100);
+    expect(rootSize()).toBeCloseTo((21 / 17) * (21 / 12) * 100);
   });
 
   it("the General size applies on top of the capped size too", () => {
     systemBodyPx = "53px";
     usePreferencesStore.setState({ fontSize: 21 });
     renderHook(() => useApplyFonts());
-    expect(rootSize()).toBeCloseTo((23 / 17) * (21 / 14) * 100);
+    expect(rootSize()).toBeCloseTo((23 / 17) * (21 / 12) * 100);
   });
 
   it("a change made while the app is open is followed, with no relaunch", () => {
@@ -151,5 +154,19 @@ describe("on the desktop, nothing changes", () => {
     usePreferencesStore.setState({ phoneTextSizeMax: "extra-small" });
     renderHook(() => useApplyFonts());
     expect(rootSize()).toBeCloseTo(100);
+  });
+
+  it("at the shipped General size the root is the browser's own and the app's text draws 12 px", () => {
+    usePreferencesStore.setState({ fontSize: DEFAULT_PREFERENCES.fontSize });
+    renderHook(() => useApplyFonts());
+    expect(rootSize()).toBe(100);
+    // `text-xs` is 0.75rem: at the default it draws 12 px, as the terminal does.
+    expect(((rootSize() / 100) * 16 * 0.75).toFixed(4)).toBe("12.0000");
+  });
+
+  it("at 14 the app's text draws 14 px, as the terminal does", () => {
+    usePreferencesStore.setState({ fontSize: 14 });
+    renderHook(() => useApplyFonts());
+    expect(((rootSize() / 100) * 16 * 0.75).toFixed(4)).toBe("14.0000");
   });
 });

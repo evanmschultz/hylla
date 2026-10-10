@@ -194,7 +194,8 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
       const form = detail.getByTestId("kanban-comment-form");
       const box = form.getByRole("textbox");
       // By the keys alone: no press marks the move as the person's own.
-      await detail.getByTestId("kanban-card-back").focus();
+      // From the card's header onward: its fold, the first control in it.
+      await detail.getByTestId("kanban-card-head-toggle").focus();
       let reached = false;
       for (let i = 0; i < 40 && !reached; i++) {
         await page.keyboard.press("Tab");

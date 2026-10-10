@@ -8,7 +8,6 @@
  * the screen or a dropped link loses nothing.
  */
 
-import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -22,8 +21,6 @@ import { useBack } from "@/lib/back";
 import { fieldDraftKey, useFieldDraft } from "@/lib/fieldDraft";
 import type { HyllaClient, KanbanColumn, SavedAttachment } from "@/lib/hylla";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
-import { ArrowLeft01Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useEffect, useId, useRef, useState } from "react";
 import { columnLabel } from "./board";
 import {
@@ -34,7 +31,6 @@ import {
   SendRefused,
   sendFailure,
 } from "./Composer";
-import { BACK_TO_BOARD } from "./KanbanCardDetail";
 import { keepRecipients, readKeptRecipients } from "./keptRecipients";
 import { defaultRecipients } from "./recipients";
 
@@ -182,7 +178,9 @@ export function NewCardPanel({
       // Gives way to the form as an open card does (`phoneInputs.css`).
       data-new-card-panel=""
       data-readable=""
-      className="relative flex min-h-0 flex-1 flex-col rounded-lg border bg-card text-sm text-card-foreground"
+      // A reading width at most, centred: a form as wide as an iPad is hard
+      // to read across.
+      className="relative mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col rounded-lg border bg-card text-sm text-card-foreground"
       onKeyDown={(e) => {
         // A menu or dialog opened here handles its own Escape first.
         if (e.key !== "Escape" || e.defaultPrevented) return;
@@ -198,17 +196,7 @@ export function NewCardPanel({
         data-new-card-body=""
         className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4"
       >
-        <div>
-          <Button
-            variant="outline"
-            size={isPhoneBuild() ? "touch" : "default"}
-            onClick={onClose}
-            data-testid="kanban-new-card-back"
-          >
-            <HugeiconsIcon icon={ArrowLeft01Icon} aria-hidden="true" />
-            {BACK_TO_BOARD}
-          </Button>
-        </div>
+        {/* Back is the board header's arrow, above it (DL-557 item 3). */}
         <h2 id={headingId} className="text-lg font-medium text-foreground">
           New card
         </h2>

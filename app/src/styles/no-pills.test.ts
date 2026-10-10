@@ -83,9 +83,9 @@ const ROUND_BY_NATURE: ReadonlyArray<{
     why: "a change group's count",
   },
   {
-    file: "src/modules/agents/components/NotificationBell.tsx",
-    has: "absolute flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary",
-    why: "the bell's unread count",
+    file: "src/components/ui/count-bubble.tsx",
+    has: "pointer-events-none inline-flex h-[1.125rem] min-w-[1.125rem] items-center justify-center rounded-full bg-red-700 px-1",
+    why: "the count on an icon: the bell, the sidebar button, the phone's bar and its terminal rows",
   },
 ];
 

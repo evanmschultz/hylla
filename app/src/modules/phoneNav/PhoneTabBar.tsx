@@ -1,3 +1,4 @@
+import { CountBubble, newWords } from "@/components/ui/count-bubble";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useLayoutEffect, useState } from "react";
@@ -6,15 +7,15 @@ import type { PhoneBarState } from "./route";
 
 type Props = {
   /** The context's items, in the order the bar shows them. */
-  items: readonly { item: PhoneBarItem; state: PhoneBarState }[];
+  items: readonly {
+    item: PhoneBarItem;
+    state: PhoneBarState;
+    /** How much is new at the place the item opens (DL-556 item 3). */
+    count?: number;
+  }[];
   onTap: (item: PhoneBarItem) => void;
 };
 
-/**
- * The phone's way around, at the bottom where a thumb already is, as every
- * iPhone app puts it. Each item is one tap and one plain word; nothing is
- * behind a menu first. What it holds is the context's list, never its own.
- */
 /** The bar's height on the page's root, read by what stands above the bar. */
 const HEIGHT_VAR = "--phone-tab-bar-height";
 
@@ -42,6 +43,11 @@ function useSaysItsHeight(): (el: HTMLElement | null) => void {
   return setBar;
 }
 
+/**
+ * The phone's way around, at the bottom where a thumb already is, as every
+ * iPhone app puts it. Each item is one tap and one plain word; nothing is
+ * behind a menu first. What it holds is the context's list, never its own.
+ */
 export function PhoneTabBar({ items, onTap }: Props) {
   const ref = useSaysItsHeight();
   return (
@@ -54,9 +60,14 @@ export function PhoneTabBar({ items, onTap }: Props) {
       // take rows from what is being typed into. It steps aside for the bar
       // above the keyboard too, which can stand with the keyboard down (an
       // answer's Preview): that bar is the bottom row, never under this one.
-      className="flex shrink-0 justify-center border-t border-border/60 bg-card select-none [[data-keyboard=open]_&]:hidden [[data-keyboard-bar]_&]:hidden"
+      //
+      // Its colour runs on to the screen's edges, under the home indicator and,
+      // sideways, beside the camera (DL-559 item 1): the phone's frame paints
+      // those insets in the bar's colour while it stands (`phoneInputs.css`),
+      // and its items stay inside them.
+      className="flex shrink-0 border-t border-border/60 bg-card select-none [[data-keyboard=open]_&]:hidden [[data-keyboard-bar]_&]:hidden"
     >
-      {items.map(({ item, state }) => {
+      {items.map(({ item, state, count = 0 }) => {
         const lit = state.current || state.expanded === true;
         return (
           <button
@@ -67,21 +78,29 @@ export function PhoneTabBar({ items, onTap }: Props) {
             // says open or shut instead.
             aria-current={state.current ? "page" : undefined}
             aria-expanded={state.expanded}
+            aria-label={`${item.label}${newWords(count)}`}
+            data-bar-item={item.id}
             className={cn(
               // 49 pt is the iPhone tab bar; 44 pt is the smallest target a
               // finger hits reliably, and the label may wrap under a big zoom.
-              // Capped so an iPad's bar keeps its items together in the middle,
-              // as its own tab bar does, rather than at the far edges.
-              "flex min-h-[49px] max-w-32 min-w-11 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 py-1 text-xs leading-tight font-medium outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset",
+              // Each item takes an equal share of the bar, so on an iPad the
+              // items spread across it rather than bunch in the middle.
+              "flex min-h-[49px] min-w-11 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 py-1 text-xs leading-tight font-medium outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset",
               lit ? "text-primary" : "text-muted-foreground",
             )}
           >
-            <HugeiconsIcon
-              icon={item.icon}
-              size={22}
-              strokeWidth={lit ? 2 : 1.75}
-              aria-hidden="true"
-            />
+            <span data-bar-icon="" className="relative">
+              <HugeiconsIcon
+                icon={item.icon}
+                size={22}
+                strokeWidth={lit ? 2 : 1.75}
+                aria-hidden="true"
+              />
+              <CountBubble
+                count={count}
+                className="absolute -top-1.5 -right-2.5"
+              />
+            </span>
             <span className="text-center break-words">{item.label}</span>
           </button>
         );

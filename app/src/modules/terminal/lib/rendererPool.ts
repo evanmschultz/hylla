@@ -133,7 +133,10 @@ function terminalFontNow(
 ): TerminalFont {
   const font = terminalFont(prefs, isPhoneBuild());
   const stack = resolveFontFamily(font.family);
-  return { ...font, family: terminalStack(stack, font.weight) };
+  return {
+    ...font,
+    family: terminalStack(stack, font.weight, font.boldWeight),
+  };
 }
 
 /**
@@ -156,7 +159,11 @@ function syncTerminalFont(): void {
 export async function ensureTerminalFace(): Promise<void> {
   if (isPhoneBuild()) return;
   const font = terminalFont(usePreferencesStore.getState(), false);
-  await loadTerminalFace(resolveFontFamily(font.family), font.weight);
+  await loadTerminalFace(
+    resolveFontFamily(font.family),
+    font.weight,
+    font.boldWeight,
+  );
   syncTerminalFont();
 }
 
@@ -259,6 +266,7 @@ function termOptions() {
   return {
     fontFamily: font.family,
     fontWeight: font.weight as FontWeight,
+    fontWeightBold: font.boldWeight as FontWeight,
     letterSpacing: font.letterSpacing,
     // Page zoom scales the terminal with the rest of the window.
     fontSize: font.size,
@@ -1114,6 +1122,9 @@ export function applyTerminalFont(font: TerminalFont): void {
       o.letterSpacing = font.letterSpacing;
     }
     if (o.fontWeight !== font.weight) o.fontWeight = font.weight as FontWeight;
+    if (o.fontWeightBold !== font.boldWeight) {
+      o.fontWeightBold = font.boldWeight as FontWeight;
+    }
     if (cells) refitSlot(slot);
   }
 }

@@ -1,5 +1,6 @@
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { useBoardNews } from "@/features/kanban/boardNews";
 import { PairApproval } from "@/features/pairing/PairApproval";
 import { GddTrustPrompt } from "@/features/trust/GddTrustPrompt";
 import { RunWorkflowDialog } from "@/features/workflow/RunWorkflowDialog";
@@ -15,8 +16,11 @@ import { TABS_VIEW_NAME, VIEW_NAME } from "@/lib/viewNames";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import {
   AgentNotificationsBridge,
+  NotificationBell,
   nextAttentionTarget,
 } from "@/modules/agents";
+import { useAgentStore } from "@/modules/agents/store/agentStore";
+import { useAgentAttention } from "@/modules/agents/store/attention";
 import {
   AgentRunBridge,
   AiMiniWindow,
@@ -81,6 +85,7 @@ import {
   listDesktopSessions,
   thisDevice,
 } from "@/modules/sidebar/lib/desktopSession";
+import { PhoneDrawerFoot } from "@/modules/sidebar/PhoneDrawerFoot";
 import { useSourceControlContext } from "@/modules/source-control";
 import {
   SpaceSwitcher,
@@ -681,6 +686,14 @@ export default function App() {
 
   const activeTab = tabs.find((t) => t.id === activeId);
   const isTerminalTab = activeTab?.kind === "terminal";
+  // A terminal on screen has been seen: what it said is read, so its count
+  // leaves the phone's bar and the sidebar button (DL-556 item 3).
+  const markTabRead = useAgentStore((s) => s.markTabRead);
+  useEffect(() => {
+    if (isTerminalTab) markTabRead(activeId);
+  }, [isTerminalTab, activeId, markTabRead]);
+  const notices = useAgentAttention();
+  const boardNews = useBoardNews(isPhoneBuild(), activeTab?.kind === "kanban");
   const isBlockTab = activeTerminalTab?.blocks === true;
   const isEditorTab = activeTab?.kind === "editor";
   const isGitHistoryTab = activeTab?.kind === "git-history";
@@ -1706,6 +1719,7 @@ export default function App() {
     group: typeof sidebarGroups.primary,
     collapsedSize: number,
     startFolded = false,
+    railEnd?: ReactNode,
   ): DockedSidebar => {
     // What the panel IS, once it has reported a size: a narrow window only
     // STARTS the sidebar folded, and the user can still unfold it.
@@ -1745,6 +1759,7 @@ export default function App() {
           onSelectView={group.select}
           folded={folded}
           onUnfold={group.toggle}
+          railEnd={railEnd}
         />
       ),
     };
@@ -1752,7 +1767,20 @@ export default function App() {
 
   // The primary sidebar folds to nothing because the header button brings it
   // back; the secondary keeps a clickable edge, which is its only way back.
-  const primaryDock = dockFor(sidebarGroups.primary, 0);
+  // The bell that lists what wants the reader lives at the end of its rail
+  // (DL-578 item 4); folded away, its count rides on the header's button.
+  const primaryDock = dockFor(
+    sidebarGroups.primary,
+    0,
+    false,
+    <NotificationBell
+      onActivate={onActivateAgent}
+      onActivateLocal={onActivateLocalAgent}
+    />,
+  );
+  const primaryFolded =
+    dockFolded[sidebarGroups.primary.id] ??
+    sidebarGroups.primary.activeView === null;
   const secondaryDock = dockFor(
     sidebarGroups.secondary,
     FOLDED_EDGE_WIDTH,
@@ -1789,9 +1817,8 @@ export default function App() {
               onToggleSidebar={toggleSidebar}
               onOpenCommandPalette={() => openCommandPalette("commands")}
               onOpenGraph={openGraphFeature}
-              onActivateAgent={onActivateAgent}
-              onActivateLocalAgent={onActivateLocalAgent}
               onOpenSettings={() => void openSettingsWindow()}
+              notices={primaryFolded ? notices : 0}
               spaceSwitcher={spaceSwitcher}
               onOpenSpaces={() => setSwitcherOpen(true)}
               searchTarget={searchTarget}
@@ -1832,6 +1859,21 @@ export default function App() {
                   pick={phoneDrawer.view}
                   onPick={phoneDrawer.pick}
                   onSelectView={cycleSidebarView}
+                  footer={
+                    isPhoneBuild() ? (
+                      <PhoneDrawerFoot
+                        filePath={activeFilePath ?? null}
+                        onWorkspaceChange={handleWorkspaceChange}
+                        hasComposer={hasComposer}
+                        onOpenCommandPalette={closeDrawerAfter(() =>
+                          openCommandPalette("commands"),
+                        )}
+                        onOpenSettings={closeDrawerAfter(
+                          () => void openSettingsWindow(),
+                        )}
+                      />
+                    ) : undefined
+                  }
                 />
               }
               workspace={withMainViews(
@@ -1882,7 +1924,10 @@ export default function App() {
             </div>
           </main>
 
-          {!zenMode && (
+          {/* The phone has no status strip (DL-559 item 2): only a terminal's
+              own row, or an editor's Save, stands here. */}
+          {!zenMode &&
+          (!isPhoneBuild() || isTerminalTab || activeEditorDirty) ? (
             <StatusBar
               cwd={activeCwd}
               filePath={activeFilePath}
@@ -1898,9 +1943,8 @@ export default function App() {
               compact={compact}
               saveDirty={activeEditorDirty}
               onSave={saveActiveFile}
-              showPath={!isPhoneBuild()}
             />
-          )}
+          ) : null}
 
           {/* Phone chrome, keyed to the phone build and never to width: a
               narrow desktop window is still the desktop app. */}
@@ -1910,6 +1954,15 @@ export default function App() {
               activeId={activeId}
               openFeature={openHyllaFeature}
               drawer={phoneDrawer}
+              terminals={{
+                terminals: tabs.filter((t) => t.kind === "terminal"),
+                activeId,
+                onPick: jumpToTab,
+                onNew: openNewTab,
+                desktop: desktopSessions,
+                shells: TERMINAL_SHELLS,
+              }}
+              boardNews={boardNews}
             />
           ) : null}
 

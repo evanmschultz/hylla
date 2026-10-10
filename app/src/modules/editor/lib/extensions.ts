@@ -43,7 +43,7 @@ const SHARED_EXTENSIONS: readonly Extension[] = Object.freeze([
       fontFamily: codeFontStack(),
       fontWeight: "var(--code-font-weight, normal)",
       // Already resolved from the General size or the editor's override.
-      fontSize: "var(--editor-font-size, 0.8125rem)",
+      fontSize: "var(--editor-font-size, 0.75rem)",
       lineHeight: "1.55",
       backgroundColor: "transparent !important",
     },

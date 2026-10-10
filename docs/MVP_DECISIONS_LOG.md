@@ -18704,3 +18704,88 @@ to a fixture repo without its licence checked on its source page.
 Broken if: a lane or gate rebuilds a crate whose inputs did not change; a lane's build dir keeps
 stale builds after a merge of main; a front-end-only lane writes a Rust build dir; the push gate
 runs the Rust tests twice.
+
+## DL-592 · DEFAULTS MATCH THE DEVELOPER'S OWN SETUP; ONE FONT SIZE CHANGES EVERY SURFACE (dev-ruled 2026-10-09, card c94921e8; extends DL-589)
+
+1. **Shipped defaults match the developer's own settings** unless there is a clear reason not to,
+   e.g. a cost or a privacy choice a new user must opt into. He named board embeddings ON and
+   summaries on enrichment possibly OFF by default, which differ from his own setup. Each such
+   exception is named, with its reason.
+2. **The default font size is 12.**
+3. **One global font size changes EVERY text surface** — sidebar, file list, board, terminals panel,
+   Markdown preview, AI chat, terminal, editor, app text — and headings scale from it in proportion.
+   A surface with its own design size (e.g. the file list at 13 px) is restyled to follow the one
+   number. The setting says plainly that it is global unless a surface is changed on its own; a user
+   may override any surface in Settings. "Not the VS Code way, where you hunt each one down."
+
+Broken if: with no per-surface override, any text surface draws at a size not derived from the one
+global number; a shipped default differs from the developer's own setting without a named reason.
+
+## DL-593 · BOARD EMBEDDINGS ON FOR THE DEVELOPER, OFF BY DEFAULT; LATEST DEPS UNDER THE 72-HOUR RULE; NO EPL; CREDITS KEPT CURRENT (dev-ruled 2026-10-09, card 01985495; DL-592 item 1 exception)
+
+1. **Board embeddings are ON for the developer** (model `embed_content`, OpenRouter
+   `text-embedding-3-small`) and **OFF by default for new users**: it sends card text to a provider,
+   so it is opt-in. The tutorial and the docs tell people it exists and how to turn it on. This is
+   the named exception DL-592 item 1 allows.
+2. **Dependencies move to the latest stable, always under the 72-hour rule** (HYLLA §2). cosmos
+   goes to the latest stable older than 72 hours, superseding the ruled 3.4.1 (DL-323 item 3).
+3. **The ELK layout library is refused**: EPL-2.0 is copyleft, and the board graph needs no extra
+   layout engine — it must match the code graph (cosmos), and the board graph and flow are not
+   slow.
+4. **Licences:** new dependencies are generally MIT or Apache-2.0, credited properly. Copyleft —
+   strong (GPL/AGPL, DL-254) or weak (EPL) — is refused. Taking an idea or reading code without using
+   it ("inspiration") happens only from MIT (maybe Apache-2.0) sources, and is credited too. Every
+   credit is kept current and accurate.
+
+Broken if: board text is embedded for a user who never turned it on; a dependency is moved to a
+release younger than 72 hours without a named security patch; an EPL or GPL-family dependency
+enters the build; a used or inspiring source is uncredited.
+
+## DL-594 · WEAK COPYLEFT (MPL, EPL) IS PERMITTED; WE NEVER MODIFY ITS FILES (dev-ruled 2026-10-09, card 01985495; amends DL-593 items 3-4)
+
+1. **MPL-2.0 and EPL-2.0 dependencies are permitted** (DL-308 stands; DL-593's "EPL is refused" is
+   superseded). Their copyleft reaches only the files themselves, and **Hylla never modifies those
+   files**: no vendored patch, no fork of an MPL/EPL source file.
+2. Strong copyleft (GPL/AGPL) stays refused (DL-254). New dependencies still lean to MIT or
+   Apache-2.0, credited, with credits kept current (DL-593 item 4).
+3. ELK stays out, for need, not licence: the board graph matches the code graph on cosmos and is
+   not slow (DL-593 item 3's reason now rests on that alone).
+
+Broken if: a file of an MPL or EPL dependency is modified, vendored with changes, or forked into
+Hylla.
+
+## DL-595 · TIMES AND IDS ON EVERY ROW: PER-SNAPSHOT TIMES, ONE UTC FORMAT, BACKUPS, A CARD INFO FOLD (dev-ruled 2026-10-09, card 894d3317, "all recs"; enforces DL-321 and DL-217)
+
+1. **Corpus and work rows take their time from their snapshot**: each snapshot records when it was
+   made, so every versioned row (node, edge, embedding, card, comment) dates itself from its window's
+   start and end. No time column on millions of rows.
+2. **One time format at rest in every database: RFC 3339 UTC with milliseconds**, converted only at
+   the edges (display, wire formats that require otherwise).
+3. **work.db and settings.db are backed up before MVP**: a scheduled copy through SQLite's backup API,
+   with the location and how many to keep declared as settings.
+4. **Recording who changed each setting comes after MVP**; agent setting writes are already in the
+   audit stream.
+5. **A card "Info" fold, in MVP**: created (when, who), last changed (when, who, what), archived
+   when, in this column since, card key and version uuid with copy buttons, parent and links, and a
+   history list; every comment, question and answer shows its sent time even when sent to no one.
+6. **The ruled uuid gap is closed** (DL-321, DL-217): code-graph and work nodes and edges carry a uuid
+   column per version row (FTS index tables exempt); settings tables lacking `created_at` gain it; the
+   graph and work databases carry a schema version.
+
+Broken if: a versioned row cannot be dated; two databases store times in different formats; no
+backup of work.db exists after a scheduled run; a card's Info fold lacks a listed item; a corpus or
+work row has no uuid.
+
+## DL-596 · TERMINAL NAME LIMIT; MCP COLUMN CHANGES NEED THE DEVELOPER'S ANSWER; THE BOARD MCP NEVER WRITES AS HIM (orchestrator-ruled 2026-10-09 under DL-337 item 10; implements DL-462 and DL-574 item 6)
+
+1. **A terminal name has a declared maximum**, in the `terminal_sessions` bounds row of settings.db
+   (default 120 characters). A longer name is refused on every path, naming the limit; display
+   truncates visually only, and the full name stays in the accessible name.
+2. **An MCP column change** (add, rename, reorder, hide/show, colour, remove) **carries `approved_by`**:
+   the id of an answer the developer wrote to a question naming that exact change. One answer
+   approves one change; a missing, foreign, mismatched or reused answer is refused, saying which.
+3. **The board MCP refuses author `developer` on every write**; the person writes through the app,
+   the phone or the CLI.
+
+Broken if: a terminal name over the declared limit is stored; an MCP column change lands without a
+matching, unused developer answer; an MCP write is credited to the developer.

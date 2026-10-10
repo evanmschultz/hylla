@@ -2,8 +2,8 @@
 
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { ThemeProvider } from "@/modules/theme";
-import { act, cleanup, render, screen } from "@testing-library/react";
 import { clearMocks } from "@tauri-apps/api/mocks";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import {
   afterEach,
   beforeAll,
@@ -159,5 +159,32 @@ describe("the General code weight", () => {
     await general();
     const select = screen.getByRole("combobox", { name: "Code font weight" });
     expect(select.textContent).toMatch(/Light/);
+  });
+});
+
+describe("the bold weight, beside each weight picker", () => {
+  it("by default says what bold draws at: the chosen weight + 300", async () => {
+    usePreferencesStore.setState({
+      codeFontWeight: "300",
+      codeFontBoldWeight: "auto",
+      terminalFontOverride: true,
+      terminalFontWeight: "normal",
+      terminalFontBoldWeight: "auto",
+    });
+    await general();
+    const code = screen.getByRole("combobox", { name: "Code bold weight" });
+    expect(code.textContent).toBe("Auto: Semi-Bold");
+    const term = screen.getByRole("combobox", { name: "Terminal bold weight" });
+    expect(term.textContent).toBe("Auto: Bold");
+  });
+
+  it("shows a chosen bold weight by its name", async () => {
+    usePreferencesStore.setState({
+      codeFontWeight: "300",
+      codeFontBoldWeight: "300",
+    });
+    await general();
+    const code = screen.getByRole("combobox", { name: "Code bold weight" });
+    expect(code.textContent).toBe("Light");
   });
 });

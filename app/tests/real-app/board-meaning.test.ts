@@ -250,6 +250,13 @@ describe.skipIf(WEBDRIVER === undefined || KEY === undefined)(
         await wd.clear(palette);
         await wd.type(palette, "kanban");
         await wd.press("");
+        // The search opens from the magnifier in the board's header row
+        // (DL-557).
+        await wd.click(
+          await wd.until("the search's magnifier", () =>
+            wd.find('[data-testid="kanban-search-open"]'),
+          ),
+        );
         const mode = await wd.until("the Search by control", () =>
           wd.find('[data-testid="kanban-search-mode"]'),
         );

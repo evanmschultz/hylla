@@ -24,7 +24,7 @@ afterEach(() => {
 
 async function refuse(font: string) {
   await act(async () => {
-    await loadTerminalFace(`"${font}", monospace`, "normal");
+    await loadTerminalFace(`"${font}", monospace`, "normal", "700");
   });
 }
 

@@ -21,11 +21,7 @@ import {
   setTerminalOwnerSlot,
 } from "@/modules/terminal/lib/keysSlot";
 import type { WorkspaceEnv } from "@/modules/workspace";
-import {
-  FloppyDiskIcon,
-  IncognitoIcon,
-  InformationCircleIcon,
-} from "@hugeicons/core-free-icons";
+import { FloppyDiskIcon, IncognitoIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { CwdBreadcrumb } from "./CwdBreadcrumb";
 import { DiagnosticsBadge } from "./DiagnosticsBadge";
@@ -43,30 +39,16 @@ type Props = {
   /** Only rendered when the AI panel is open and a key is loaded. */
   hasComposer: boolean;
   privateActive: boolean;
-  /** Phone width: breadcrumb only, everything else behind one overflow. */
+  /**
+   * The phone: no status strip (DL-559 item 2). What stays is the terminal's
+   * own row, who holds it and its keys, and an editor's Save; the status the
+   * strip held is in the sidebar (`PhoneDrawerStatus`).
+   */
   compact?: boolean;
-  /** Active editor has unsaved edits; phone width shows a Save button. */
+  /** Active editor has unsaved edits; the phone shows a Save button. */
   saveDirty?: boolean;
   onSave?: () => void;
-  /**
-   * Whether the compact strip draws the folder or file path. The phone names
-   * the terminal and the file at the top, so its strip draws none.
-   */
-  showPath?: boolean;
 };
-
-/**
- * The trigger sits in the bottom-right corner, so every edge but the top is a
- * collision; `sticky: "always"` keeps the menu on screen even when the trigger
- * is scrolled or zoomed partly out of the visual viewport.
- */
-export const COMPACT_MENU_POSITION = {
-  side: "top",
-  align: "end",
-  avoidCollisions: true,
-  collisionPadding: 8,
-  sticky: "always",
-} as const;
 
 // What a private tab really does: it is never saved, so it never comes back.
 // Only a build with the chat has an AI to hide its output from.
@@ -93,7 +75,6 @@ export function StatusBar({
   compact = false,
   saveDirty = false,
   onSave,
-  showPath = true,
 }: Props) {
   const panelOpen = useChatStore((s) => s.panelOpen);
   const openPanel = useChatStore((s) => s.openPanel);
@@ -110,15 +91,6 @@ export function StatusBar({
         {/* A strip too narrow for the name and who holds it side by side, as
             under a big text size, stacks them: both stay words on the glass. */}
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden @max-[22rem]:flex-col @max-[22rem]:items-start @max-[22rem]:justify-center @max-[22rem]:gap-0 @max-[22rem]:leading-tight">
-          {showPath ? (
-            <CwdBreadcrumb
-              cwd={cwd}
-              filePath={filePath}
-              home={home}
-              onCd={onCd}
-              fallbackLabel={fallbackLabel}
-            />
-          ) : null}
           {/* Who holds the terminal named beside it: over the terminal, the
               mark covered the first line of its output. */}
           <div
@@ -155,47 +127,14 @@ export function StatusBar({
           </Button>
         ) : null}
         {/* The terminal puts its keys button here: the strip has width to
-            spare, and a row of its own would cost the terminal two rows. */}
+            spare, and a row of its own would cost the terminal two rows.
+            A full 1rem off the edge: a thumb reaching the last key there
+            meets the glass's curve. */}
         <div
           ref={setTerminalKeysSlot}
           data-keys-slot
-          className="flex shrink-0 items-center"
+          className="mr-3 flex shrink-0 items-center"
         />
-        <Popover>
-          <PopoverTrigger asChild>
-            {/* What the desktop is doing: its own mark, never a second "…"
-                beside the header's menu of things to do. */}
-            <Button
-              variant="ghost"
-              size="icon-touch"
-              className="text-muted-foreground"
-              aria-label="Status"
-              title="Status"
-              data-testid="status-more"
-            >
-              <HugeiconsIcon icon={InformationCircleIcon} strokeWidth={1.75} />
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent
-            {...COMPACT_MENU_POSITION}
-            className="flex max-h-(--radix-popover-content-available-height) w-auto max-w-(--radix-popover-content-available-width) flex-col items-start gap-2 overflow-y-auto p-2 text-[0.6875rem]"
-          >
-            <WorkspaceEnvSelector onSelect={onWorkspaceChange} />
-            <LspStatusPill filePath={filePath ?? null} />
-            <DiagnosticsBadge filePath={filePath ?? null} />
-            <AgentStatusPill onClick={onOpenMini} />
-            {panelOpen && hasComposer ? (
-              <AiStatusBarControls />
-            ) : (
-              <AiOpenButton onOpen={openPanel} />
-            )}
-            {/* Every pill above renders nothing when idle, and on the phone
-                several never render; without this the menu opens blank. */}
-            <p className="hidden px-1 text-muted-foreground only:block">
-              No status to report
-            </p>
-          </PopoverContent>
-        </Popover>
       </footer>
     );
   }

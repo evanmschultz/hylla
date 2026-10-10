@@ -7,13 +7,29 @@
  * prefs.
  */
 
-/** The General size the app was designed at. Every other size keeps its ratio to it. */
-export const FONT_SIZE_DEFAULT = 14;
+/**
+ * The px the app's main text is written at against a 16px root: `text-xs`,
+ * 0.75rem, the size the interface uses most. The root is scaled so this text
+ * draws at exactly the General size, the size the terminal and editor draw at:
+ * one number, one size, side by side. Smaller and larger interface text keeps
+ * its proportion to it.
+ */
+export const APP_TEXT_DESIGN_PX = 12;
+
+/**
+ * The General size a fresh install starts at: the developer's own, and the
+ * app text's design size, so by default the root stays the browser's 100% and
+ * every surface draws as designed.
+ */
+export const FONT_SIZE_DEFAULT = APP_TEXT_DESIGN_PX;
 export const FONT_SIZE_MIN = 10;
 export const FONT_SIZE_MAX = 24;
 export const FONT_SIZES = [10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24] as const;
 
-/** The editor's size at the design size. It keeps this ratio as General moves. */
+/**
+ * The editor's size before the General font existed. Settings saved then are
+ * compared with it on upgrade; nothing draws at it.
+ */
 export const EDITOR_DESIGN_SIZE = 13;
 
 /** The interface face when the General setting is blank. Bundled, so always present. */
@@ -27,33 +43,62 @@ export type FontPrefs = {
   uiFontFamily: string;
   codeFontFamily: string;
   codeFontWeight: string;
+  /** `BOLD_WEIGHT_AUTO`, or a weight from the picker. */
+  codeFontBoldWeight: string;
   terminalFontOverride: boolean;
   terminalFontSize: number;
   phoneTerminalFontSize: number;
   terminalFontFamily: string;
   terminalFontWeight: string;
+  terminalFontBoldWeight: string;
   terminalLetterSpacing: number;
   editorFontOverride: boolean;
   editorFontSize: number;
 };
+
+/** Bold follows the text's weight: `BOLD_STEP` heavier, up to CSS's heaviest. */
+export const BOLD_WEIGHT_AUTO = "auto";
+/** Light's bold is Semi-Bold, Normal's is Bold. */
+export const BOLD_STEP = 300;
+/**
+ * CSS's heaviest weight. A font without a face this heavy draws its heaviest
+ * one: CSS font matching and the host's face lookup both take the nearest.
+ */
+const HEAVIEST = 900;
+
+/** A stored weight as the number CSS matches on. */
+export function weightNumber(weight: string): number {
+  if (weight === "normal") return 400;
+  if (weight === "bold") return 700;
+  const n = Number(weight);
+  return Number.isFinite(n) && n > 0 ? n : 400;
+}
+
+/** The weight bold text draws at, as the number CSS and xterm take. */
+export function boldWeight(weight: string, bold: string): string {
+  if (bold === BOLD_WEIGHT_AUTO) {
+    return String(Math.min(weightNumber(weight) + BOLD_STEP, HEAVIEST));
+  }
+  return String(weightNumber(bold));
+}
 
 export function clampFontSize(value: number): number {
   if (!Number.isFinite(value)) return FONT_SIZE_DEFAULT;
   return Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, Math.round(value)));
 }
 
-/** The General size over the design size: how much every text size grows. */
+/** The General size over the app text's design size: how much every rem grows. */
 export function fontScale(p: Pick<FontPrefs, "fontSize">): number {
-  return clampFontSize(p.fontSize) / FONT_SIZE_DEFAULT;
+  return clampFontSize(p.fontSize) / APP_TEXT_DESIGN_PX;
 }
 
 /**
  * The root element's font size. Every text size in the app is written in rem
- * against a 16px root, so at the design size the root stays at the browser's
- * own 100% and each size draws exactly as designed; any other General size
- * moves all of them by the same ratio. `systemScale` is the reader's
- * system text size over its default (iOS Text Size on the phone; 1 elsewhere),
- * so the General size applies on top of it.
+ * against a 16px root, so scaling the root by `fontScale` makes the app's main
+ * text draw at exactly the General size and moves every other size by the
+ * same ratio. `systemScale` is the reader's system text size over its default
+ * (iOS Text Size on the phone; 1 elsewhere), so the General size applies on
+ * top of it.
  */
 export function rootFontSize(
   p: Pick<FontPrefs, "fontSize">,
@@ -67,12 +112,14 @@ export type TerminalFont = {
   /** As the user typed it; blank means auto-detect (`resolveFontFamily`). */
   family: string;
   weight: string;
+  /** Resolved by `boldWeight`: a number, never `auto`. */
+  boldWeight: string;
   letterSpacing: number;
 };
 
 /**
  * The terminal's font on this build. Off, it is the General size, code font
- * and code weight exactly. On, the terminal's own four settings apply, and a
+ * and code weights exactly. On, the terminal's own settings apply, and a
  * blank face still means the General code font rather than a second, hidden
  * default.
  */
@@ -82,11 +129,13 @@ export function terminalFont(
     | "fontSize"
     | "codeFontFamily"
     | "codeFontWeight"
+    | "codeFontBoldWeight"
     | "terminalFontOverride"
     | "terminalFontSize"
     | "phoneTerminalFontSize"
     | "terminalFontFamily"
     | "terminalFontWeight"
+    | "terminalFontBoldWeight"
     | "terminalLetterSpacing"
   >,
   phone: boolean,
@@ -96,6 +145,7 @@ export function terminalFont(
       size: clampFontSize(p.fontSize),
       family: p.codeFontFamily,
       weight: p.codeFontWeight,
+      boldWeight: boldWeight(p.codeFontWeight, p.codeFontBoldWeight),
       letterSpacing: 0,
     };
   }
@@ -103,6 +153,7 @@ export function terminalFont(
     size: phone ? p.phoneTerminalFontSize : p.terminalFontSize,
     family: p.terminalFontFamily.trim() || p.codeFontFamily,
     weight: p.terminalFontWeight,
+    boldWeight: boldWeight(p.terminalFontWeight, p.terminalFontBoldWeight),
     letterSpacing: p.terminalLetterSpacing,
   };
 }
@@ -122,24 +173,28 @@ export function terminalFontField(
     : "code";
 }
 
-/** The editor's text size in px: its own only while its override is on. */
+/**
+ * The editor's text size in px: the General size exactly, or its own while
+ * its override is on.
+ */
 export function editorFontSize(
   p: Pick<FontPrefs, "fontSize" | "editorFontOverride" | "editorFontSize">,
 ): number {
   if (p.editorFontOverride) return p.editorFontSize;
-  return EDITOR_DESIGN_SIZE * fontScale(p);
+  return clampFontSize(p.fontSize);
 }
 
 /**
- * The same size as CSS. Rem while it follows General, so it moves with the
- * root like every other text; px while overridden, because that size is the
- * user's own and General must not move it.
+ * The same size as CSS. While it follows General it is the app text's rem, so
+ * the root makes it the General size and it moves with every other text; px
+ * while overridden, because that size is the user's own and General must not
+ * move it.
  */
 export function editorFontSizeCss(
   p: Pick<FontPrefs, "editorFontOverride" | "editorFontSize">,
 ): string {
   if (p.editorFontOverride) return `${p.editorFontSize}px`;
-  return `${EDITOR_DESIGN_SIZE / 16}rem`;
+  return `${APP_TEXT_DESIGN_PX / 16}rem`;
 }
 
 /** The CSS stack for the interface face the user named, or the bundled one. */
