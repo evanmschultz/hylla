@@ -38,10 +38,12 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::{
-    ArtifactSummary, CardAnswerRequest, CardArchiveRequest, CardChangeOutcome, CardDeleteOutcome,
-    CardDeleteRequest, CardMoveRequest, EnrichmentCoverage, FeApi, FeError, GraphView,
-    GraphViewQuery, IngestRequest, IngestSummary, KanbanBoard, NodeDetail, SearchRequest,
-    WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest,
+    ArchivedLaneRequest, ArtifactSummary, BoardColumnRequest, BoardTagRequest, CardAnswerRequest,
+    CardArchiveRequest, CardChangeOutcome, CardDeleteOutcome, CardDeleteRequest, CardEditRequest,
+    CardMoveRequest, CardPinRequest, CardStyleRequest, EnrichmentCoverage, FeApi, FeError,
+    GraphView, GraphViewQuery, IngestRequest, IngestSummary, KanbanBoard, KanbanCardVersion,
+    KanbanColumn, NodeDetail, SearchRequest, WorkflowEvent, WorkflowEventPage,
+    WorkflowStartOutcome, WorkflowStartRequest,
     card_answer::{CardAnswerError, CardAnswerRunner},
     parse_node_id,
     work_board::{
@@ -328,6 +330,14 @@ pub fn router(state: RouterState) -> Router {
         .route("/markup_copy_now", get(markup_copy_now_route))
         .route("/card_move", post(card_move_route))
         .route("/card_archive", post(card_archive_route))
+        .route("/card_restore", post(card_restore_route))
+        .route("/card_pin", post(card_pin_route))
+        .route("/card_edit", post(card_edit_route))
+        .route("/card_style", post(card_style_route))
+        .route("/card_history", get(card_history_route))
+        .route("/board_column", post(board_column_route))
+        .route("/board_archived_lane", post(board_archived_lane_route))
+        .route("/board_tag", post(board_tag_route))
         .with_state(state)
 }
 
@@ -788,7 +798,8 @@ fn board_person(state: &RouterState) -> Result<hylla_work::Author, SettingsHttpE
         .ok_or_else(|| SettingsHttpError::NotHosted(NO_PERSON.to_owned()))
 }
 
-/// `POST /card_move`: the person moves a board card to a declared column.
+/// `POST /card_move`: the person moves a board card to a declared column, at a
+/// place in its order when given.
 async fn card_move_route(
     State(state): State<RouterState>,
     WireJson(req): WireJson<CardMoveRequest>,
@@ -801,6 +812,7 @@ async fn card_move_route(
             &req.card_id,
             &req.card_version,
             &req.column,
+            req.position,
             person,
         )
         .await?,
@@ -814,8 +826,128 @@ async fn card_archive_route(
 ) -> Result<Json<CardChangeOutcome>, SettingsHttpError> {
     let person = board_person(&state)?;
     Ok(Json(
-        kanban_card_archive(&state.work, &req.card_id, &req.card_version, person).await?,
+        kanban_card_archive(
+            &state.work,
+            &state.settings,
+            &req.card_id,
+            &req.card_version,
+            true,
+            person,
+        )
+        .await?,
     ))
+}
+
+/// `POST /card_restore`: the person brings an archived card back to its
+/// column.
+async fn card_restore_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<CardArchiveRequest>,
+) -> Result<Json<CardChangeOutcome>, SettingsHttpError> {
+    let person = board_person(&state)?;
+    Ok(Json(
+        kanban_card_archive(
+            &state.work,
+            &state.settings,
+            &req.card_id,
+            &req.card_version,
+            false,
+            person,
+        )
+        .await?,
+    ))
+}
+
+/// `POST /card_pin`: the person pins a card to the top of its column, or
+/// unpins it.
+async fn card_pin_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<CardPinRequest>,
+) -> Result<Json<CardChangeOutcome>, SettingsHttpError> {
+    let person = board_person(&state)?;
+    Ok(Json(
+        crate::board_control::kanban_card_pin(&state.work, &state.settings, &req, person).await?,
+    ))
+}
+
+/// `POST /card_edit`: the person changes a card's title or text.
+async fn card_edit_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<CardEditRequest>,
+) -> Result<Json<CardChangeOutcome>, SettingsHttpError> {
+    let person = board_person(&state)?;
+    let cascade = state.board_cascade.as_deref().ok_or_else(|| {
+        SettingsHttpError::NotHosted(
+            "this host holds no work.limits declaration, so no edit can be sized".to_owned(),
+        )
+    })?;
+    let limits = hylla_work::WorkLimits::resolve(cascade)
+        .map_err(|e| SettingsHttpError::Internal(e.to_string()))?;
+    Ok(Json(
+        crate::board_control::kanban_card_edit(&state.work, &state.settings, &limits, req, person)
+            .await?,
+    ))
+}
+
+/// `POST /card_style`: the person sets a card's kind or colour.
+async fn card_style_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<CardStyleRequest>,
+) -> Result<Json<CardChangeOutcome>, SettingsHttpError> {
+    let person = board_person(&state)?;
+    Ok(Json(
+        crate::board_control::kanban_card_style(&state.work, &state.settings, req, person).await?,
+    ))
+}
+
+/// `GET /card_history?card_id=…`: every stored version of a card.
+async fn card_history_route(
+    State(state): State<RouterState>,
+    Query(q): Query<CardHistoryQuery>,
+) -> Result<Json<Vec<KanbanCardVersion>>, SettingsHttpError> {
+    Ok(Json(
+        crate::board_control::kanban_card_history(&state.work, &q.card_id).await?,
+    ))
+}
+
+/// `GET /card_history` query.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CardHistoryQuery {
+    card_id: String,
+}
+
+/// `POST /board_column`: the person changes the board's columns.
+async fn board_column_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<BoardColumnRequest>,
+) -> Result<Json<Vec<KanbanColumn>>, SettingsHttpError> {
+    let _guard = state.settings_write.lock().await;
+    Ok(Json(
+        crate::board_control::board_column_change(&state.work, &state.settings, req).await?,
+    ))
+}
+
+/// `POST /board_archived_lane`: the person shows or hides the Archived lane.
+async fn board_archived_lane_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<ArchivedLaneRequest>,
+) -> Result<Json<ArchivedLaneRequest>, SettingsHttpError> {
+    let _guard = state.settings_write.lock().await;
+    Ok(Json(
+        crate::board_control::board_archived_lane_set(&state.settings, req).await?,
+    ))
+}
+
+/// `POST /board_tag`: the person changes the board's colours, card kinds or
+/// entry labels.
+async fn board_tag_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<BoardTagRequest>,
+) -> Result<StatusCode, SettingsHttpError> {
+    let _guard = state.settings_write.lock().await;
+    crate::board_control::board_tag_change(&state.settings, req).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `POST /card_answer`: the developer's answer to a card's question, resuming the run waiting at
@@ -1321,7 +1453,13 @@ impl From<CardChangeError> for SettingsHttpError {
             CardChangeError::NotABoardCard { .. } | CardChangeError::UndeclaredColumn { .. } => {
                 SettingsHttpError::Bad(e.to_string())
             }
-            CardChangeError::Drift { .. } => SettingsHttpError::Conflict(e.to_string()),
+            CardChangeError::Drift { .. } | CardChangeError::ColumnNotEmpty { .. } => {
+                SettingsHttpError::Conflict(e.to_string())
+            }
+            CardChangeError::Declaration(inner) => SettingsHttpError::Settings(inner),
+            CardChangeError::Refused(_) | CardChangeError::NotApproved(_) => {
+                SettingsHttpError::Bad(e.to_string())
+            }
             CardChangeError::Board(inner) => inner.into(),
             CardChangeError::Work(_) => SettingsHttpError::Internal(e.to_string()),
         }
@@ -1474,7 +1612,12 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::UnknownLagomAsset { .. }
                     // A board search setting no search could honour, such as
                     // embeddings on with no model named: the caller's to fix.
-                    | SettingsError::InvalidBoardSearch { .. } => StatusCode::BAD_REQUEST,
+                    | SettingsError::InvalidBoardSearch { .. }
+                    // A board column, colour, kind or label the caller named
+                    // badly, or one the board does not declare: the refusal
+                    // lists what it does declare, and the caller picks again.
+                    | SettingsError::InvalidBoardDeclaration { .. }
+                    | SettingsError::UnknownBoardDeclaration { .. } => StatusCode::BAD_REQUEST,
                     SettingsError::PromptNotFound { .. }
                     // A body written into a component nobody created: the
                     // component the request names is absent.
@@ -1509,7 +1652,10 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::ProfileInUse { .. }
                     // The same shape for a custom lagom ceiling or deny set a
                     // route still names.
-                    | SettingsError::LagomAssetInUse { .. } => StatusCode::CONFLICT,
+                    | SettingsError::LagomAssetInUse { .. }
+                    // A board column a workflow event still moves steps to, or a
+                    // colour still in use: cleared by changing those first.
+                    | SettingsError::BoardDeclarationInUse { .. } => StatusCode::CONFLICT,
                     SettingsError::UnsupportedSchemaVersion { .. }
                     | SettingsError::CorruptRow(_)
                     | SettingsError::Backend(_)
@@ -3919,6 +4065,270 @@ mod tests {
         .await
         .expect("infallible");
         assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// The board-control routes over real stores: place, pin, edit (sized by
+    /// the host's declarations), style, restore and history on a card; add,
+    /// rename, hide and remove a column; the Archived lane; colours and kinds.
+    /// Each refusal is a 4xx naming what the board declares, and the board
+    /// read shows every change.
+    #[tokio::test]
+    async fn board_control_routes_change_the_board_and_the_read_shows_it() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let work = empty_work().await;
+        let cols = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let mut made = Vec::new();
+        for key in ["a", "b"] {
+            made.push(
+                work.create_card(
+                    hylla_work::NewCard {
+                        key: key.into(),
+                        author: hylla_work::Author::new("agent").expect("author"),
+                        title: key.into(),
+                        column: "backlog".into(),
+                        body: "b".into(),
+                        to: Vec::new(),
+                    },
+                    &cols,
+                )
+                .await
+                .expect("card"),
+            );
+        }
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).expect("limits"),
+        );
+        let state = RouterState::new(api, settings.clone(), work)
+            .await
+            .expect("state")
+            .with_board_person(hylla_work::Author::new("developer").expect("person"));
+        let no_limits = router(state.clone());
+        let app = router(state.with_board_cascade(cascade));
+        let send = |app: &Router, path: &str, body: Option<serde_json::Value>| {
+            let request = match body {
+                Some(body) => axum::http::Request::post(path)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string())),
+                None => axum::http::Request::get(path).body(Body::empty()),
+            }
+            .expect("request");
+            let app = app.clone();
+            async move {
+                let response = oneshot(app, request).await.expect("infallible");
+                let status = response.status();
+                let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                    .await
+                    .expect("body");
+                (
+                    status,
+                    serde_json::from_slice::<serde_json::Value>(&bytes)
+                        .unwrap_or(serde_json::Value::Null),
+                )
+            }
+        };
+        let (a, b) = (made[0].clone(), made[1].clone());
+        let id = |card: &hylla_work::WorkNode| card.id.as_str().to_owned();
+
+        let (status, placed) = send(
+            &app,
+            "/card_move",
+            Some(serde_json::json!({
+                "card_id": id(&a), "card_version": a.uuid.to_string(),
+                "column": "backlog", "position": 1,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{placed}");
+        let (status, pinned) = send(
+            &app,
+            "/card_pin",
+            Some(serde_json::json!({
+                "card_id": id(&b), "card_version": b.uuid.to_string(), "pinned": true,
+            })),
+        )
+        .await;
+        assert_eq!(
+            (status, &pinned["pinned"]),
+            (StatusCode::OK, &serde_json::json!(true))
+        );
+        let edit = serde_json::json!({
+            "card_id": id(&b), "card_version": pinned["version"], "title": "B, sharper",
+        });
+        let (status, _) = send(&no_limits, "/card_edit", Some(edit.clone())).await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "no limits declared");
+        let (status, edited) = send(&app, "/card_edit", Some(edit)).await;
+        assert_eq!(
+            (status, &edited["title"]),
+            (StatusCode::OK, &serde_json::json!("B, sharper"))
+        );
+        let (status, refused) = send(
+            &app,
+            "/card_style",
+            Some(serde_json::json!({
+                "card_id": id(&b), "card_version": edited["version"], "kind": "bug",
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert!(
+            refused.to_string().contains("Question (question)"),
+            "{refused}"
+        );
+        let (status, styled) = send(
+            &app,
+            "/card_style",
+            Some(serde_json::json!({
+                "card_id": id(&b), "card_version": edited["version"],
+                "kind": "note", "colour": "teal",
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{styled}");
+        let (status, history) =
+            send(&app, &format!("/card_history?card_id={}", id(&b)), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            history[0]["title"],
+            serde_json::json!("b"),
+            "the first title stays"
+        );
+
+        let (status, archived) = send(
+            &app,
+            "/card_archive",
+            Some(serde_json::json!({ "card_id": id(&a), "card_version": placed["version"] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, restored) = send(
+            &app,
+            "/card_restore",
+            Some(serde_json::json!({ "card_id": id(&a), "card_version": archived["version"] })),
+        )
+        .await;
+        assert_eq!(
+            (status, &restored["archived"]),
+            (StatusCode::OK, &serde_json::json!(false))
+        );
+
+        for (body, expect) in [
+            (
+                serde_json::json!({"op": "add", "name": "review", "label": "In review"}),
+                StatusCode::OK,
+            ),
+            (
+                serde_json::json!({"op": "rename", "name": "review", "label": "Checking"}),
+                StatusCode::OK,
+            ),
+            (
+                serde_json::json!({"op": "hide", "name": "review", "hidden": true}),
+                StatusCode::OK,
+            ),
+            (
+                serde_json::json!({"op": "rename", "name": "nowhere"}),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                serde_json::json!({"op": "remove", "name": "backlog"}),
+                StatusCode::CONFLICT,
+            ),
+        ] {
+            let (status, answer) = send(&app, "/board_column", Some(body.clone())).await;
+            assert_eq!(status, expect, "{body}: {answer}");
+        }
+        let (status, _) = send(
+            &app,
+            "/board_archived_lane",
+            Some(serde_json::json!({"shown": true})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        for body in [
+            serde_json::json!({"op": "add_colour", "name": "mint"}),
+            serde_json::json!({"op": "set_kind", "name": "idea", "colour": "mint"}),
+        ] {
+            let (status, answer) = send(&app, "/board_tag", Some(body.clone())).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{body}: {answer}");
+        }
+        let (status, in_use) = send(
+            &app,
+            "/board_tag",
+            Some(serde_json::json!({"op": "remove_colour", "name": "mint"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{in_use}");
+
+        let (status, board) = send(&app, "/kanban_board", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let column = |name: &str| {
+            board["columns"]
+                .as_array()
+                .expect("columns")
+                .iter()
+                .find(|c| c["name"] == serde_json::json!(name))
+                .expect("declared")
+                .clone()
+        };
+        assert_eq!(column("review")["hidden"], serde_json::json!(true));
+        assert_eq!(column("review")["label"], serde_json::json!("Checking"));
+        assert_eq!(
+            column("backlog")["order"],
+            serde_json::json!([id(&b), id(&a)]),
+            "pinned b on top"
+        );
+        assert_eq!(board["archived_lane_shown"], serde_json::json!(true));
+        assert!(
+            board["card_kinds"]
+                .as_array()
+                .is_some_and(|k| k.iter().any(|k| k["name"] == serde_json::json!("idea")))
+        );
+        let shown_b = board["free_cards"]
+            .as_array()
+            .expect("cards")
+            .iter()
+            .find(|c| c["id"] == serde_json::json!(id(&b)))
+            .expect("b")
+            .clone();
+        assert_eq!(
+            (
+                &shown_b["pinned"],
+                &shown_b["kind"],
+                &shown_b["colour"],
+                &shown_b["position"]
+            ),
+            (
+                &serde_json::json!(true),
+                &serde_json::json!("note"),
+                &serde_json::json!("teal"),
+                &serde_json::json!(0)
+            )
+        );
+        let kinds: Vec<&serde_json::Value> = shown_b["comments"]
+            .as_array()
+            .expect("comments")
+            .iter()
+            .map(|c| &c["change"]["action"])
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                &serde_json::json!("pinned"),
+                &serde_json::json!("edited"),
+                &serde_json::json!("styled")
+            ]
+        );
     }
 
     /// `/card_create` and `/card_comment` write as the host's person, with the

@@ -6,6 +6,7 @@
 //! this file. That is the whole separation; there is no filter to forget.
 
 mod attachment;
+mod board;
 mod declared;
 mod embed;
 mod head;
@@ -16,12 +17,16 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
+pub use board::{
+    Board, BoardColumns, BoardControlError, ColumnChange, board_columns, board_order,
+    check_entry_label,
+};
 pub use declared::{
     BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, board_search_setting,
-    declare_board_search, offered_modes, search_board_as_declared,
+    declare_board_search, offered_modes, search_board_as_declared, search_board_withholding,
 };
 pub use embed::{BoardEmbedder, BoardEmbedderError, BoardVectors};
-pub use head::{WorkHead, added_order};
+pub use head::{BoardOrder, WorkHead, added_order};
 pub use search::{
     BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, CardHit, CardKind, CardState,
     MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
@@ -69,10 +74,12 @@ pub enum WorkNodeKind {
     Attachment,
     /// One recipient's word that one item reached it, or that it read it.
     Receipt,
+    /// The order the person put one column's cards in ("Your order").
+    Order,
 }
 
 impl WorkNodeKind {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Run,
         Self::Card,
         Self::Comment,
@@ -82,6 +89,7 @@ impl WorkNodeKind {
         Self::Branch,
         Self::Attachment,
         Self::Receipt,
+        Self::Order,
     ];
 
     /// Whether a node of this kind is something written for someone to read,
@@ -91,6 +99,16 @@ impl WorkNodeKind {
         matches!(
             self,
             Self::Card | Self::Comment | Self::Question | Self::Answer
+        )
+    }
+
+    /// Whether a node of this kind is an entry in a card's thread, so it may
+    /// carry a label (DL-582 item 1).
+    #[must_use]
+    pub fn is_entry(self) -> bool {
+        matches!(
+            self,
+            Self::Comment | Self::Question | Self::Answer | Self::Outcome
         )
     }
 
@@ -107,6 +125,7 @@ impl WorkNodeKind {
             Self::Branch => "work.branch",
             Self::Attachment => "work.attachment",
             Self::Receipt => "work.receipt",
+            Self::Order => "work.order",
         }
     }
 
@@ -297,6 +316,219 @@ pub struct WorkNode {
     pub sent_at: Option<String>,
     /// What a receipt node records; `None` on every other kind.
     pub receipt: Option<ReceiptRecord>,
+    /// A board card the person pinned, which stays on top of its column in
+    /// every sort (DL-452 item 1, DL-574 item 2). `false` on every other kind.
+    pub pinned: bool,
+    /// A board card's declared kind (DL-452 item 3); `None` for none and on
+    /// every other kind.
+    pub card_kind: Option<String>,
+    /// A board card's colour, one the board offers (DL-452 item 2); `None` for
+    /// none and on every other kind.
+    pub colour: Option<String>,
+    /// A thread entry's declared label (DL-582 item 2); `None` for none and on
+    /// every other kind.
+    pub label: Option<String>,
+    /// Whether a thread entry notifies whoever `to` names (DL-582 item 1);
+    /// `None` on an entry written before entries said so, and on every other
+    /// kind.
+    pub notify: Option<bool>,
+    /// The board change a thread line records (DL-574 item 4); `None` on
+    /// every other entry and kind.
+    pub change: Option<BoardChange>,
+    /// The cards of one column in the order the person put them, on an order
+    /// node; `None` on every other kind.
+    pub order: Option<Vec<NodeId>>,
+}
+
+impl WorkNode {
+    /// A new node of `kind` carrying nothing but its text: every field a kind
+    /// may add starts empty.
+    fn fresh(id: NodeId, kind: WorkNodeKind, author: Author, body: String) -> Self {
+        Self {
+            id,
+            uuid: Uuid::new_v4(),
+            kind,
+            author,
+            body,
+            title: None,
+            column: None,
+            branch: None,
+            refs: Vec::new(),
+            archived: false,
+            attachment: None,
+            escalated: false,
+            to: Vec::new(),
+            sent_at: None,
+            receipt: None,
+            pinned: false,
+            card_kind: None,
+            colour: None,
+            label: None,
+            notify: None,
+            change: None,
+            order: None,
+        }
+    }
+}
+
+/// One board change, as the thread line that records it carries it
+/// (DL-574 item 4). Column names are the ids cards store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BoardChange {
+    /// The card went to another column.
+    Moved {
+        /// The column it left.
+        from: String,
+        /// The column it entered.
+        to: String,
+        /// Where in that column it was put; `None` when no place was asked,
+        /// so it arrived on top.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position: Option<usize>,
+        /// It left a column whose cards are the person's alone, so this sends
+        /// the whole card (DL-574 item 3).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        revealed: bool,
+        /// It entered such a column, so this line alone is sent.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        concealed: bool,
+    },
+    /// The card was put in another place in its own column.
+    Reordered {
+        /// Its column.
+        column: String,
+        /// Its new place, counted from the top.
+        position: usize,
+    },
+    /// The card was pinned to the top of its column.
+    Pinned,
+    /// The card was unpinned.
+    Unpinned,
+    /// The card was archived.
+    Archived,
+    /// The card was restored from the archive.
+    Restored,
+    /// The card's title or text was changed; the earlier text stays in its
+    /// history.
+    Edited {
+        /// The title changed.
+        title: bool,
+        /// The text changed.
+        body: bool,
+    },
+    /// The card's kind or colour was changed.
+    Styled {
+        /// Its kind now; `None` for none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
+        /// Its colour now; `None` for none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        colour: Option<String>,
+    },
+}
+
+impl BoardChange {
+    /// The stored word for the change, as a wire `action`.
+    #[must_use]
+    pub fn action(&self) -> &'static str {
+        match self {
+            Self::Moved { .. } => "moved",
+            Self::Reordered { .. } => "reordered",
+            Self::Pinned => "pinned",
+            Self::Unpinned => "unpinned",
+            Self::Archived => "archived",
+            Self::Restored => "restored",
+            Self::Edited { .. } => "edited",
+            Self::Styled { .. } => "styled",
+        }
+    }
+}
+
+/// What a thread entry says about itself beyond its text (DL-582 item 1).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EntryMeta {
+    /// A declared label; checked against the declaration by the caller.
+    pub label: Option<String>,
+    /// Whether it notifies whoever it names.
+    pub notify: Option<bool>,
+}
+
+/// The thread line one board change writes beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangeLine {
+    /// Who made the change.
+    pub author: Author,
+    /// The line as a person reads it.
+    pub body: String,
+    /// The change, for a reader that acts on it.
+    pub change: BoardChange,
+    /// Who it is sent to; empty sends it to no one.
+    pub to: Vec<String>,
+}
+
+/// One column's new order in a board write, with the order node it was made
+/// from as the writer read it; `None` when the column had none.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrderWrite {
+    /// The column.
+    pub column: String,
+    /// Its order node as read; the write is refused as drift if it moved.
+    pub read: Option<WorkNode>,
+    /// Its cards, top first.
+    pub cards: Vec<NodeId>,
+}
+
+/// What one board write changes on the card itself; every field left `None`
+/// stays as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CardChange {
+    /// A new column, which must be declared.
+    pub column: Option<String>,
+    /// Pinned or not.
+    pub pinned: Option<bool>,
+    /// Archived or not.
+    pub archived: Option<bool>,
+    /// A new title, one plain line.
+    pub title: Option<String>,
+    /// New text.
+    pub body: Option<String>,
+    /// A new kind, or `Some(None)` for none.
+    pub card_kind: Option<Option<String>>,
+    /// A new colour, or `Some(None)` for none.
+    pub colour: Option<Option<String>>,
+}
+
+impl CardChange {
+    /// Whether it changes nothing on the card.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn apply(self, card: &mut WorkNode) {
+        if let Some(column) = self.column {
+            card.column = Some(column);
+        }
+        if let Some(pinned) = self.pinned {
+            card.pinned = pinned;
+        }
+        if let Some(archived) = self.archived {
+            card.archived = archived;
+        }
+        if let Some(title) = self.title {
+            card.title = Some(title);
+        }
+        if let Some(body) = self.body {
+            card.body = body;
+        }
+        if let Some(kind) = self.card_kind {
+            card.card_kind = kind;
+        }
+        if let Some(colour) = self.colour {
+            card.colour = colour;
+        }
+    }
 }
 
 /// How far one item has got with one recipient.
@@ -1036,6 +1268,24 @@ pub enum WorkError {
         /// The kind that was given recipients.
         kind: WorkNodeKind,
     },
+    /// A label or notify flag was given to a kind that is not a thread entry
+    /// or is never sent.
+    #[error("a {kind:?} takes no {field}")]
+    EntryMetaNotTaken {
+        /// The kind it was given to.
+        kind: WorkNodeKind,
+        /// `label` or `notify`.
+        field: &'static str,
+    },
+    /// A kind, colour or label a reader could not tell from another: blank,
+    /// padded, or holding a control character.
+    #[error("{field} {tag:?} must be non-empty, unpadded and free of control characters")]
+    BadTag {
+        /// Which field: `kind`, `colour` or `label`.
+        field: &'static str,
+        /// The refused value.
+        tag: String,
+    },
     /// The clock read as no date RFC 3339 can write.
     #[error("the clock cannot be written as a date: {reason}")]
     Clock {
@@ -1082,6 +1332,20 @@ struct Payload {
     sent_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     receipt: Option<ReceiptRecord>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    card_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    colour: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    notify: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    change: Option<BoardChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    order: Option<Vec<NodeId>>,
 }
 
 impl Payload {
@@ -1100,8 +1364,30 @@ impl Payload {
             to: node.to.clone(),
             sent_at: node.sent_at.clone(),
             receipt: node.receipt.clone(),
+            pinned: node.pinned,
+            card_kind: node.card_kind.clone(),
+            colour: node.colour.clone(),
+            label: node.label.clone(),
+            notify: node.notify,
+            change: node.change.clone(),
+            order: node.order.clone(),
         }
     }
+}
+
+/// Refuses a tag a reader could not tell from another: blank, padded, or
+/// holding a control character. Which tags exist is the caller's declaration.
+fn checked_tag(field: &'static str, tag: Option<&str>) -> Result<(), WorkError> {
+    let Some(tag) = tag else {
+        return Ok(());
+    };
+    if tag.trim().is_empty() || tag.trim() != tag || tag.chars().any(char::is_control) {
+        return Err(WorkError::BadTag {
+            field,
+            tag: tag.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// Refuses a recipient list a reader could not tell apart from another:
@@ -1192,6 +1478,12 @@ fn encode(id: &NodeId, payload: &Payload) -> Result<String, WorkError> {
 /// the escape, so both are escaped and distinct branches keep distinct ids.
 fn branch_key(branch: &str) -> String {
     branch.replace('%', "%25").replace('/', "%2F")
+}
+
+/// The key of `column`'s order node: the column name as one key segment,
+/// escaped as a branch is, behind a prefix so no name reads as `.` or `..`.
+fn order_key(column: &str) -> String {
+    format!("column-{}", branch_key(column))
 }
 
 fn refuse_padded(name: &str) -> Result<(), WorkError> {
@@ -1290,6 +1582,33 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         (None, true) => return Err(corrupt("receipt node carries no record".to_owned())),
         (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries a receipt"))),
     }
+    if kind != WorkNodeKind::Card
+        && (payload.pinned || payload.card_kind.is_some() || payload.colour.is_some())
+    {
+        return Err(corrupt(format!("{kind:?} node carries a card's look")));
+    }
+    if !kind.is_entry() && payload.label.is_some() {
+        return Err(corrupt(format!("{kind:?} node carries an entry label")));
+    }
+    if !kind.is_item() && payload.notify.is_some() {
+        return Err(corrupt(format!("{kind:?} node says whether it notifies")));
+    }
+    if kind != WorkNodeKind::Comment && payload.change.is_some() {
+        return Err(corrupt(format!("{kind:?} node records a board change")));
+    }
+    for (field, tag) in [
+        ("kind", &payload.card_kind),
+        ("colour", &payload.colour),
+        ("label", &payload.label),
+    ] {
+        checked_tag(field, tag.as_deref()).map_err(|e| corrupt(e.to_string()))?;
+    }
+    let order = match (payload.order, kind == WorkNodeKind::Order) {
+        (Some(ids), true) => Some(ids),
+        (None, false) => None,
+        (None, true) => return Err(corrupt("order node carries no order".to_owned())),
+        (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries an order"))),
+    };
     Ok(WorkNode {
         id: node.core.id.clone(),
         uuid: payload.uuid,
@@ -1306,6 +1625,13 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         to: payload.to,
         sent_at: payload.sent_at,
         receipt: payload.receipt,
+        pinned: payload.pinned,
+        card_kind: payload.card_kind,
+        colour: payload.colour,
+        label: payload.label,
+        notify: payload.notify,
+        change: payload.change,
+        order,
     })
 }
 
@@ -1463,7 +1789,8 @@ impl WorkGraph {
         new: NewWorkNode,
         links: &[(WorkEdgeKind, NodeId)],
     ) -> Result<WorkNode, WorkError> {
-        self.create_marked(new, links, false).await
+        self.create_marked(new, links, false, EntryMeta::default())
+            .await
     }
 
     /// Writes a comment on `card` as an escalation, which puts the card back
@@ -1473,6 +1800,35 @@ impl WorkGraph {
     /// [`WorkError::WrongKind`] for any kind but a comment, refused before
     /// anything is written; otherwise as [`create`](Self::create).
     pub async fn escalate(&self, new: NewWorkNode, card: NodeId) -> Result<WorkNode, WorkError> {
+        self.escalate_entry(new, card, EntryMeta::default()).await
+    }
+
+    /// [`create`](Self::create) for a thread entry that says what it is and
+    /// whether it notifies (DL-582 item 1).
+    ///
+    /// # Errors
+    /// As [`create`](Self::create), plus [`WorkError::BadTag`] for a label a
+    /// reader could not tell apart, and [`WorkError::EntryMetaNotTaken`] for a
+    /// label or notify flag on a kind that takes none.
+    pub async fn create_entry(
+        &self,
+        new: NewWorkNode,
+        links: &[(WorkEdgeKind, NodeId)],
+        meta: EntryMeta,
+    ) -> Result<WorkNode, WorkError> {
+        self.create_marked(new, links, false, meta).await
+    }
+
+    /// [`escalate`](Self::escalate) with what the entry says about itself.
+    ///
+    /// # Errors
+    /// As [`escalate`](Self::escalate) and [`create_entry`](Self::create_entry).
+    pub async fn escalate_entry(
+        &self,
+        new: NewWorkNode,
+        card: NodeId,
+        meta: EntryMeta,
+    ) -> Result<WorkNode, WorkError> {
         if new.kind != WorkNodeKind::Comment {
             return Err(WorkError::WrongKind {
                 id: self.id_for(new.kind, &new.key)?,
@@ -1480,7 +1836,7 @@ impl WorkGraph {
                 found: new.kind,
             });
         }
-        self.create_marked(new, &[(WorkEdgeKind::On, card)], true)
+        self.create_marked(new, &[(WorkEdgeKind::On, card)], true, meta)
             .await
     }
 
@@ -1489,25 +1845,38 @@ impl WorkGraph {
         new: NewWorkNode,
         links: &[(WorkEdgeKind, NodeId)],
         escalated: bool,
+        meta: EntryMeta,
     ) -> Result<WorkNode, WorkError> {
-        let fresh = WorkNode {
-            id: self.id_for(new.kind, &new.key)?,
-            uuid: Uuid::new_v4(),
-            kind: new.kind,
-            author: new.author,
-            body: new.body,
-            title: None,
-            column: None,
-            branch: None,
-            refs: Vec::new(),
-            archived: false,
-            attachment: None,
-            escalated,
-            to: new.to,
-            sent_at: None,
-            receipt: None,
-        };
+        let mut fresh = WorkNode::fresh(
+            self.id_for(new.kind, &new.key)?,
+            new.kind,
+            new.author,
+            new.body,
+        );
+        fresh.escalated = escalated;
+        fresh.to = new.to;
+        Self::mark_entry(&mut fresh, meta)?;
         self.insert(fresh, &new.key, links).await
+    }
+
+    /// Puts `meta` on the entry `node`, refusing what its kind cannot carry.
+    fn mark_entry(node: &mut WorkNode, meta: EntryMeta) -> Result<(), WorkError> {
+        checked_tag("label", meta.label.as_deref())?;
+        if meta.label.is_some() && !node.kind.is_entry() {
+            return Err(WorkError::EntryMetaNotTaken {
+                kind: node.kind,
+                field: "label",
+            });
+        }
+        if meta.notify.is_some() && !node.kind.is_item() {
+            return Err(WorkError::EntryMetaNotTaken {
+                kind: node.kind,
+                field: "notify",
+            });
+        }
+        node.label = meta.label;
+        node.notify = meta.notify;
+        Ok(())
     }
 
     /// Creates a card tied to no run, in a declared column.
@@ -1614,23 +1983,11 @@ impl WorkGraph {
             .zip(keys)
             .map(|(file, key)| self.attachment_rider(new.author.clone(), file, &id, key))
             .collect::<Result<Vec<_>, _>>()?;
-        let fresh = WorkNode {
-            id,
-            uuid: Uuid::new_v4(),
-            kind: WorkNodeKind::Card,
-            author: new.author,
-            body: new.body,
-            title: Some(new.title),
-            column: Some(new.column),
-            branch: None,
-            refs,
-            archived: false,
-            attachment: None,
-            escalated: false,
-            to: new.to,
-            sent_at: None,
-            receipt: None,
-        };
+        let mut fresh = WorkNode::fresh(id, WorkNodeKind::Card, new.author, new.body);
+        fresh.title = Some(new.title);
+        fresh.column = Some(new.column);
+        fresh.refs = refs;
+        fresh.to = new.to;
         self.insert_with(fresh, &new.key, &links, riders).await
     }
 
@@ -1810,23 +2167,18 @@ impl WorkGraph {
         let mut links = vec![(WorkEdgeKind::On, card)];
         links.extend(caused_by);
         self.push_related(&mut links, related).await?;
-        let fresh = WorkNode {
-            id: self.id_for(WorkNodeKind::Question, &new.key)?,
-            uuid: Uuid::new_v4(),
-            kind: WorkNodeKind::Question,
-            author: new.author,
-            body: new.body,
-            title: Some(new.title),
-            column: None,
-            branch: None,
-            refs: new.refs,
-            archived: false,
-            attachment: None,
-            escalated: false,
-            to: new.to,
-            sent_at: None,
-            receipt: None,
-        };
+        let mut fresh = WorkNode::fresh(
+            self.id_for(WorkNodeKind::Question, &new.key)?,
+            WorkNodeKind::Question,
+            new.author,
+            new.body,
+        );
+        fresh.title = Some(new.title);
+        fresh.refs = new.refs;
+        fresh.to = new.to;
+        // A question is asked to be answered: it always notifies whoever it
+        // reaches.
+        fresh.notify = Some(true);
         self.insert(fresh, &new.key, &links).await
     }
 
@@ -1940,8 +2292,9 @@ impl WorkGraph {
                 answer,
             });
         }
+        let notify = Some(!to.is_empty());
         let created = self
-            .create(
+            .create_entry(
                 NewWorkNode {
                     kind: WorkNodeKind::Answer,
                     key: row.core.name.to_string(),
@@ -1950,6 +2303,10 @@ impl WorkGraph {
                     to,
                 },
                 &[(WorkEdgeKind::Answers, question.id.clone())],
+                EntryMeta {
+                    label: None,
+                    notify,
+                },
             )
             .await;
         match created {
@@ -2541,23 +2898,12 @@ impl WorkGraph {
         let mint = match self.storage.get_node(&self.scope, &branch_id).await {
             Ok(_) => None,
             Err(StorageError::NodeNotFound { .. }) => Some(Mint {
-                node: WorkNode {
-                    id: branch_id.clone(),
-                    uuid: Uuid::new_v4(),
-                    kind: WorkNodeKind::Branch,
-                    author: author.clone(),
-                    body: branch.clone(),
-                    title: None,
-                    column: None,
-                    branch: None,
-                    refs: Vec::new(),
-                    archived: false,
-                    attachment: None,
-                    escalated: false,
-                    to: Vec::new(),
-                    sent_at: None,
-                    receipt: None,
-                },
+                node: WorkNode::fresh(
+                    branch_id.clone(),
+                    WorkNodeKind::Branch,
+                    author.clone(),
+                    branch.clone(),
+                ),
                 key,
             }),
             Err(other) => return Err(other.into()),
@@ -2751,6 +3097,239 @@ impl WorkGraph {
         }
 
         Ok(updated)
+    }
+
+    /// The order node of `column`, if the person ever put its cards in order.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn column_order(&self, column: &str) -> Result<Option<WorkNode>, WorkError> {
+        let id = self.id_for(WorkNodeKind::Order, &order_key(column))?;
+        match self.storage.get_node(&self.scope, &id).await {
+            Ok(row) => Ok(Some(decode(&row)?)),
+            Err(StorageError::NodeNotFound { .. }) => Ok(None),
+            Err(other) => Err(other.into()),
+        }
+    }
+
+    /// The order node of `column` as the writer read it, so the revision is
+    /// anchored on what its new list was made from. A column with no order
+    /// when it was read gets an empty one now; one a rival made since then
+    /// is drift, since the new list was made without it.
+    async fn order_node(&self, write: &OrderWrite, author: &Author) -> Result<WorkNode, WorkError> {
+        if let Some(read) = &write.read {
+            expect_kind(read, WorkNodeKind::Order)?;
+            return Ok(read.clone());
+        }
+        let key = order_key(&write.column);
+        let mut fresh = WorkNode::fresh(
+            self.id_for(WorkNodeKind::Order, &key)?,
+            WorkNodeKind::Order,
+            author.clone(),
+            write.column.clone(),
+        );
+        fresh.order = Some(Vec::new());
+        match self.insert(fresh, &key, &[]).await {
+            Ok(node) => Ok(node),
+            Err(WorkError::AlreadyExists { id }) => Err(WorkError::Drift {
+                expected: self.read_node(&id).await?.uuid,
+                id,
+            }),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// Writes one board change as ONE guarded write: `change` on the card
+    /// (when it changes anything), each column's new order, and the thread
+    /// line that records the change, with who made it and when (DL-574 item
+    /// 4). A card or an order another writer changed since it was read
+    /// refuses the whole write as [`WorkError::Drift`], and nothing lands.
+    ///
+    /// Columns are checked against `columns`; which ones exist, and what the
+    /// line says, are the caller's.
+    ///
+    /// # Errors
+    /// [`WorkError::WrongKind`], [`WorkError::NotABoardCard`],
+    /// [`WorkError::UndeclaredColumn`], [`WorkError::EmptyTitle`] or
+    /// [`WorkError::BadTitle`] for a new title, [`WorkError::BadTag`],
+    /// [`WorkError::BadRecipient`], [`WorkError::Drift`], or storage failure.
+    pub async fn change_card(
+        &self,
+        expected: &WorkNode,
+        change: CardChange,
+        orders: Vec<OrderWrite>,
+        line: ChangeLine,
+        columns: &DeclaredColumns,
+    ) -> Result<WorkNode, WorkError> {
+        expect_kind(expected, WorkNodeKind::Card)?;
+        if expected.column.is_none() {
+            return Err(WorkError::NotABoardCard {
+                id: expected.id.clone(),
+            });
+        }
+        if let Some(column) = &change.column {
+            columns.admit(column)?;
+        }
+        if let Some(title) = &change.title {
+            if title.trim().is_empty() {
+                return Err(WorkError::EmptyTitle);
+            }
+            one_plain_line(title)?;
+        }
+        for (field, tag) in [("kind", &change.card_kind), ("colour", &change.colour)] {
+            checked_tag(field, tag.as_ref().and_then(Option::as_deref))?;
+        }
+        check_recipients(&line.to)?;
+
+        let mut revisions: Vec<(WorkNode, WorkNode)> = Vec::new();
+        let card_after = if change.is_empty() {
+            self.current(expected).await?
+        } else {
+            let mut next = self.current(expected).await?;
+            change.apply(&mut next);
+            next.author = line.author.clone();
+            next.uuid = Uuid::new_v4();
+            revisions.push((expected.clone(), next.clone()));
+            next
+        };
+        for write in orders {
+            columns.admit(&write.column)?;
+            let read = self.order_node(&write, &line.author).await?;
+            let mut next = read.clone();
+            next.order = Some(write.cards);
+            next.author = line.author.clone();
+            next.uuid = Uuid::new_v4();
+            revisions.push((read, next));
+        }
+        let rider = self.change_rider(&expected.id, line)?;
+        self.land_revisions(revisions, vec![rider]).await?;
+        Ok(card_after)
+    }
+
+    /// The thread line `line` as a new comment on `card`, not yet written.
+    fn change_rider(&self, card: &NodeId, line: ChangeLine) -> Result<Rider, WorkError> {
+        let key = Uuid::new_v4().to_string();
+        let mut node = WorkNode::fresh(
+            self.id_for(WorkNodeKind::Comment, &key)?,
+            WorkNodeKind::Comment,
+            line.author,
+            line.body,
+        );
+        node.notify = Some(!line.to.is_empty());
+        node.to = line.to;
+        node.change = Some(line.change);
+        node.sent_at = Some(now_rfc3339().map_err(|reason| WorkError::Clock { reason })?);
+        Ok(Rider {
+            node,
+            key,
+            links: vec![(WorkEdgeKind::On, card.clone())],
+        })
+    }
+
+    /// Lands every `(read, next)` revision and every rider in ONE write. Each
+    /// revised node is anchored on the version and content it was read at, so
+    /// a rival that moved any of them first refuses all of it as
+    /// [`WorkError::Drift`].
+    async fn land_revisions(
+        &self,
+        revisions: Vec<(WorkNode, WorkNode)>,
+        riders: Vec<Rider>,
+    ) -> Result<(), WorkError> {
+        let Some(first) = revisions.first().map(|(read, _)| read.id.clone()) else {
+            // Nothing to anchor on: a write of riders alone is a create.
+            for rider in riders {
+                self.insert(rider.node, &rider.key, &rider.links).await?;
+            }
+            return Ok(());
+        };
+        let mut rows: Vec<(Node, String)> = Vec::with_capacity(revisions.len());
+        let mut anchors = BTreeMap::new();
+        for (read, next) in &revisions {
+            let current = self.storage.get_node(&self.scope, &read.id).await?;
+            if decode(&current)?.uuid != read.uuid {
+                return Err(WorkError::Drift {
+                    id: read.id.clone(),
+                    expected: read.uuid,
+                });
+            }
+            anchors.insert(
+                read.id.clone(),
+                VeracityAnchor {
+                    expected_version_start: current.version.version_start,
+                    expected_content_hash: current.core.content_fingerprint(),
+                },
+            );
+            rows.push((current, encode(&next.id, &Payload::of(next))?));
+        }
+        let first_start = anchors[&first].expected_version_start;
+        for rider in &riders {
+            for (edge, target) in &rider.links {
+                let to = self.read_node(target).await?.kind;
+                if !edge.admits(rider.node.kind, to) {
+                    return Err(WorkError::IllegalEdge {
+                        edge: *edge,
+                        from: rider.node.kind,
+                        to,
+                    });
+                }
+            }
+        }
+        let (_, landed) = self
+            .land_forward(|at| {
+                let window = SnapshotWindow::open(at);
+                let mut nodes = Vec::with_capacity(rows.len() + riders.len());
+                for (current, content) in &rows {
+                    let mut next = current.clone();
+                    next.version = window;
+                    next.core.content = Some(content.clone());
+                    nodes.push(next);
+                }
+                let mut edges = Vec::new();
+                for rider in &riders {
+                    nodes.push(self.row(&rider.node, &rider.key, window)?);
+                    edges.extend(
+                        rider
+                            .links
+                            .iter()
+                            .map(|(kind, to)| self.edge(&rider.node.id, *kind, to, window)),
+                    );
+                }
+                Ok((
+                    ChangeSet {
+                        scope: self.scope.clone(),
+                        evict_file_paths: Vec::new(),
+                        nodes,
+                        edges,
+                    },
+                    CasExpectation {
+                        node_id: first.clone(),
+                        expected_version_start: first_start,
+                        intent: CasIntent::VeracityWrite {
+                            anchors: anchors.clone(),
+                        },
+                    },
+                ))
+            })
+            .await?;
+        match landed {
+            Ok(_) => Ok(()),
+            Err(StorageError::CasDrift {
+                id: drifted,
+                cause: CasDriftCause::AnchorDrift | CasDriftCause::TargetAbsent,
+                ..
+            }) if anchors.contains_key(&drifted) => {
+                let expected = revisions
+                    .iter()
+                    .find(|(read, _)| read.id == drifted)
+                    .map(|(read, _)| read.uuid)
+                    .unwrap_or_default();
+                Err(WorkError::Drift {
+                    id: drifted,
+                    expected,
+                })
+            }
+            Err(other) => Err(other.into()),
+        }
     }
 
     /// Every node of `kind` at HEAD, cursor-drained.
@@ -2985,24 +3564,14 @@ impl WorkGraph {
                 reason,
             });
         }
-        let node = WorkNode {
-            id: self.id_for(WorkNodeKind::Attachment, &key)?,
-            uuid: Uuid::new_v4(),
-            kind: WorkNodeKind::Attachment,
+        // The name rides the body so a text search finds the attachment.
+        let mut node = WorkNode::fresh(
+            self.id_for(WorkNodeKind::Attachment, &key)?,
+            WorkNodeKind::Attachment,
             author,
-            // The name rides the body so a text search finds the attachment.
-            body: file.file_name().to_owned(),
-            title: None,
-            column: None,
-            branch: None,
-            refs: Vec::new(),
-            archived: false,
-            attachment: Some(file.added_now()?),
-            escalated: false,
-            to: Vec::new(),
-            sent_at: None,
-            receipt: None,
-        };
+            file.file_name().to_owned(),
+        );
+        node.attachment = Some(file.added_now()?);
         Ok(Rider {
             node,
             key,
@@ -3030,6 +3599,23 @@ impl WorkGraph {
         new: NewWorkNode,
         card: &NodeId,
         files: Vec<NewAttachment>,
+    ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
+        self.entry_with_files(new, card, files, EntryMeta::default())
+            .await
+    }
+
+    /// [`comment_with_files`](Self::comment_with_files) for a comment that
+    /// says what it is and whether it notifies (DL-582 item 1).
+    ///
+    /// # Errors
+    /// As [`comment_with_files`](Self::comment_with_files) and
+    /// [`create_entry`](Self::create_entry).
+    pub async fn entry_with_files(
+        &self,
+        new: NewWorkNode,
+        card: &NodeId,
+        files: Vec<NewAttachment>,
+        meta: EntryMeta,
     ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
         let id = self.id_for(new.kind, &new.key)?;
         if new.kind != WorkNodeKind::Comment {
@@ -3069,23 +3655,9 @@ impl WorkGraph {
             }
             riders.push(rider);
         }
-        let fresh = WorkNode {
-            id,
-            uuid: Uuid::new_v4(),
-            kind: WorkNodeKind::Comment,
-            author: new.author,
-            body: new.body,
-            title: None,
-            column: None,
-            branch: None,
-            refs: Vec::new(),
-            archived: false,
-            attachment: None,
-            escalated: false,
-            to: new.to,
-            sent_at: None,
-            receipt: None,
-        };
+        let mut fresh = WorkNode::fresh(id, WorkNodeKind::Comment, new.author, new.body);
+        fresh.to = new.to;
+        Self::mark_entry(&mut fresh, meta)?;
         self.insert_with(fresh, &new.key, &[(WorkEdgeKind::On, card.clone())], riders)
             .await
     }
@@ -3257,27 +3829,17 @@ impl WorkGraph {
         let name = recipient.as_str().to_owned();
         check_recipients(std::slice::from_ref(&name))?;
         let key = receipt_key(item.as_str(), &name, stage);
-        let fresh = WorkNode {
-            id: self.id_for(WorkNodeKind::Receipt, &key)?,
-            uuid: Uuid::new_v4(),
-            kind: WorkNodeKind::Receipt,
-            author: recipient.clone(),
-            body: stage.as_str().to_owned(),
-            title: None,
-            column: None,
-            branch: None,
-            refs: Vec::new(),
-            archived: false,
-            attachment: None,
-            escalated: false,
-            to: Vec::new(),
-            sent_at: None,
-            receipt: Some(ReceiptRecord {
-                to: name,
-                stage,
-                at: now_rfc3339().map_err(|reason| WorkError::Clock { reason })?,
-            }),
-        };
+        let mut fresh = WorkNode::fresh(
+            self.id_for(WorkNodeKind::Receipt, &key)?,
+            WorkNodeKind::Receipt,
+            recipient.clone(),
+            stage.as_str().to_owned(),
+        );
+        fresh.receipt = Some(ReceiptRecord {
+            to: name,
+            stage,
+            at: now_rfc3339().map_err(|reason| WorkError::Clock { reason })?,
+        });
         match self
             .insert(fresh, &key, &[(WorkEdgeKind::ReceiptOf, item.clone())])
             .await

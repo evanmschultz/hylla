@@ -647,6 +647,10 @@ mod tests {
     /// frames for the first frame it sent, until `n` connections are served
     /// or ten seconds pass, so a test expecting more than came never hangs.
     /// Returns what each connection sent first.
+    ///
+    /// Kept because what it plays is a daemon this build cannot be: one of
+    /// another protocol version, or an older build whose move failed; the real
+    /// daemon of this build answers in `hylla-sessions`' own suites.
     fn stand_in(
         link: &Link,
         n: usize,

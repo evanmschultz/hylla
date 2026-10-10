@@ -26,6 +26,8 @@ import type {
   ArtifactSummary,
   AttachmentPlace,
   AttachmentTrust,
+  BoardColumnRequest,
+  BoardTagRequest,
   BoardSearchAnswer,
   BoardSearchRequest,
   BoardSearchSettings,
@@ -56,6 +58,8 @@ import type {
   KanbanBoard,
   KanbanBoardMark,
   KanbanCardRead,
+  KanbanCardVersion,
+  KanbanColumn,
   MarkupCopySend,
   ModelSettingWire,
   NodeDetail,
@@ -786,25 +790,72 @@ export interface HyllaClient {
     thread: string[],
   ): Promise<CardDeleteOutcome>;
   /**
-   * Moves board card `cardId` to the declared column `column`. `cardVersion`
-   * is the card version the person was shown; a card changed since is
-   * refused. A refusal raises a {@link HyllaClientError} carrying the
-   * server's message (HTTP: its status — 400 a run's card or an undeclared
-   * column, 404 unknown card, 409 it changed since it was read).
+   * Moves board card `cardId` to the declared column `column`, at `position`
+   * in its "Your order" when given (0 is the top; its own column reorders
+   * it). `cardVersion` is the card version the person was shown; a card
+   * changed since is refused. A refusal raises a {@link HyllaClientError}
+   * carrying the server's message (HTTP: its status — 400 a run's card or an
+   * undeclared column, 404 unknown card, 409 it changed since it was read).
    */
   kanbanCardMove(
     cardId: string,
     cardVersion: string,
     column: string,
+    position?: number,
   ): Promise<CardChangeOutcome>;
   /**
-   * Takes board card `cardId` off the board; nothing on it is deleted.
-   * Refused as {@link kanbanCardMove} is.
+   * Takes board card `cardId` off the board into the Archived lane; nothing
+   * on it is deleted. Refused as {@link kanbanCardMove} is.
    */
   kanbanCardArchive(
     cardId: string,
     cardVersion: string,
   ): Promise<CardChangeOutcome>;
+  /** Restores an archived card to its column. Refused as {@link kanbanCardMove} is. */
+  kanbanCardRestore(
+    cardId: string,
+    cardVersion: string,
+  ): Promise<CardChangeOutcome>;
+  /** Pins a card to the top of its column, or unpins it. */
+  kanbanCardPin(
+    cardId: string,
+    cardVersion: string,
+    pinned: boolean,
+  ): Promise<CardChangeOutcome>;
+  /**
+   * Changes a card's title, its text, or both; the earlier text stays in its
+   * history (HTTP 400 a title or text the board refuses).
+   */
+  kanbanCardEdit(
+    cardId: string,
+    cardVersion: string,
+    edit: { title?: string; body?: string },
+  ): Promise<CardChangeOutcome>;
+  /**
+   * Sets a card's kind or colour, each one the board declares; an empty
+   * string clears it (HTTP 400 one the board does not declare, naming those
+   * it does).
+   */
+  kanbanCardStyle(
+    cardId: string,
+    cardVersion: string,
+    style: { kind?: string; colour?: string },
+  ): Promise<CardChangeOutcome>;
+  /** Every stored version of a card, oldest first. */
+  kanbanCardHistory(cardId: string): Promise<KanbanCardVersion[]>;
+  /**
+   * One change to the board's columns, answering every column after it
+   * (HTTP 400 a column the board does not declare, 409 removing one that
+   * still holds cards, naming them).
+   */
+  boardColumnChange(request: BoardColumnRequest): Promise<KanbanColumn[]>;
+  /** Shows or hides the Archived lane. */
+  boardArchivedLaneSet(shown: boolean): Promise<{ shown: boolean }>;
+  /**
+   * One change to the board's colours, card kinds or entry labels (HTTP 409
+   * a colour still in use).
+   */
+  boardTagChange(request: BoardTagRequest): Promise<void>;
   /**
    * Starts the declared workflow `request.workflow_id`, resolving once that run stops or stops to
    * wait. A refusal raises a {@link HyllaClientError} carrying the server's message (HTTP: its
@@ -1748,13 +1799,24 @@ class HyllaTransportClient implements HyllaClient {
       : httpRequest(t.baseUrl, "/card_delete", { body: request });
   }
 
+  /**
+   * Moves a card to `column`; with `position` (0 is the top of the column's
+   * "Your order") it lands there, its own column included. Absent, a card
+   * entering a column arrives on top and one already there stays.
+   */
   async kanbanCardMove(
     cardId: string,
     cardVersion: string,
     column: string,
+    position?: number,
   ): Promise<CardChangeOutcome> {
     const t = this.transport;
-    const request = { card_id: cardId, card_version: cardVersion, column };
+    const request = {
+      card_id: cardId,
+      card_version: cardVersion,
+      column,
+      ...(position === undefined ? {} : { position }),
+    };
     return t.kind === "tauri"
       ? tauriInvoke("hylla_card_move", { request })
       : httpRequest(t.baseUrl, "/card_move", { body: request });
@@ -1769,6 +1831,94 @@ class HyllaTransportClient implements HyllaClient {
     return t.kind === "tauri"
       ? tauriInvoke("hylla_card_archive", { request })
       : httpRequest(t.baseUrl, "/card_archive", { body: request });
+  }
+
+  /** Brings an archived card back to its column. */
+  async kanbanCardRestore(
+    cardId: string,
+    cardVersion: string,
+  ): Promise<CardChangeOutcome> {
+    const t = this.transport;
+    const request = { card_id: cardId, card_version: cardVersion };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_card_restore", { request })
+      : httpRequest(t.baseUrl, "/card_restore", { body: request });
+  }
+
+  /** Pins a card to the top of its column, or unpins it. */
+  async kanbanCardPin(
+    cardId: string,
+    cardVersion: string,
+    pinned: boolean,
+  ): Promise<CardChangeOutcome> {
+    const t = this.transport;
+    const request = { card_id: cardId, card_version: cardVersion, pinned };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_card_pin", { request })
+      : httpRequest(t.baseUrl, "/card_pin", { body: request });
+  }
+
+  /** Changes a card's title, its text, or both; the earlier text is kept. */
+  async kanbanCardEdit(
+    cardId: string,
+    cardVersion: string,
+    edit: { title?: string; body?: string },
+  ): Promise<CardChangeOutcome> {
+    const t = this.transport;
+    const request = { card_id: cardId, card_version: cardVersion, ...edit };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_card_edit", { request })
+      : httpRequest(t.baseUrl, "/card_edit", { body: request });
+  }
+
+  /** Sets a card's kind or colour; an empty string clears one. */
+  async kanbanCardStyle(
+    cardId: string,
+    cardVersion: string,
+    style: { kind?: string; colour?: string },
+  ): Promise<CardChangeOutcome> {
+    const t = this.transport;
+    const request = { card_id: cardId, card_version: cardVersion, ...style };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_card_style", { request })
+      : httpRequest(t.baseUrl, "/card_style", { body: request });
+  }
+
+  /** Every stored version of a card, oldest first. */
+  async kanbanCardHistory(cardId: string): Promise<KanbanCardVersion[]> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_card_history", { cardId })
+      : httpRequest(t.baseUrl, "/card_history", {
+          query: { card_id: cardId },
+        });
+  }
+
+  /** One change to the board's columns; answers every column after it. */
+  async boardColumnChange(
+    request: BoardColumnRequest,
+  ): Promise<KanbanColumn[]> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_board_column", { request })
+      : httpRequest(t.baseUrl, "/board_column", { body: request });
+  }
+
+  /** Shows or hides the Archived lane. */
+  async boardArchivedLaneSet(shown: boolean): Promise<{ shown: boolean }> {
+    const t = this.transport;
+    const request = { shown };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_board_archived_lane", { request })
+      : httpRequest(t.baseUrl, "/board_archived_lane", { body: request });
+  }
+
+  /** One change to the board's colours, card kinds or entry labels. */
+  async boardTagChange(request: BoardTagRequest): Promise<void> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_board_tag", { request })
+      : httpRequest(t.baseUrl, "/board_tag", { body: request });
   }
 
   async workflowRun(

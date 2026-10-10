@@ -1,0 +1,1019 @@
+//! Board control: the one implementation of every change a person or an
+//! agent makes to the board itself, behind the MCP tools, the CLI and the
+//! desktop API alike, so no surface decides a rule on its own.
+//!
+//! A card change is one guarded write of the card, the column orders it
+//! touches and the thread line that records it, with who made it and when
+//! (DL-574 item 4). The person's own changes are sent to the declared default
+//! recipients; an agent's are recorded and sent to no one. A card in a column
+//! whose cards are the person's alone is sent nowhere until it leaves, and its
+//! leaving sends the whole card (DL-574 item 3).
+//!
+//! Columns, card kinds, colours and entry labels are the user's declarations
+//! in `settings.db`; a change naming one the board lacks is refused with the
+//! board's own words for what it has (DL-568 item 3).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use hylla_model::NodeId;
+use hylla_settings::{BoardColumnDecl, BoardTags, SettingsDb, SettingsError, shown_column};
+
+use crate::head::BoardOrder;
+use crate::{
+    Author, BoardChange, CardChange, ChangeLine, DeclaredColumns, OrderWrite, WorkError, WorkGraph,
+    WorkLimits, WorkNode, WorkNodeKind, WorkNodeVersion,
+};
+
+/// Why a board change was refused or failed. Every refusal names what it
+/// refused and writes nothing.
+#[derive(Debug, thiserror::Error)]
+pub enum BoardControlError {
+    /// The work graph refused or failed.
+    #[error(transparent)]
+    Work(Box<WorkError>),
+    /// `settings.db` refused or failed.
+    #[error(transparent)]
+    Settings(Box<SettingsError>),
+    /// A column still holding cards, archived ones included, was asked to go.
+    #[error(
+        "the column {column} still holds {}: {}. Move or archive and delete them first; nothing was removed",
+        if cards.len() == 1 { "a card" } else { "cards" },
+        cards.join(", ")
+    )]
+    ColumnNotEmpty {
+        /// The column as the board shows it.
+        column: String,
+        /// Each card still in it, by title.
+        cards: Vec<String>,
+        /// The same cards, by id, in `cards`' order.
+        ids: Vec<NodeId>,
+    },
+    /// An agent's column change named no answer of the person's that says
+    /// yes to exactly this change (DL-574 item 6). Nothing was changed.
+    #[error(
+        "the column change was not made: {missing}. Ask the person with hylla_question_ask, naming the change ({wanted}), and pass the id of their answer as approved_by"
+    )]
+    NotApproved {
+        /// The id given as the approval.
+        approved_by: NodeId,
+        /// What the approval lacks, in words.
+        missing: String,
+        /// What the question must name for this change.
+        wanted: String,
+    },
+    /// The answer named already approved a change; one answer approves one.
+    #[error(
+        "the answer {answer} already approved a column change ({used_by}); ask the person again for this one. Nothing was changed"
+    )]
+    ApprovalUsed {
+        /// The answer named.
+        answer: NodeId,
+        /// The thread line recording the change it approved.
+        used_by: NodeId,
+    },
+}
+
+impl From<WorkError> for BoardControlError {
+    fn from(e: WorkError) -> Self {
+        Self::Work(Box::new(e))
+    }
+}
+
+impl From<SettingsError> for BoardControlError {
+    fn from(e: SettingsError) -> Self {
+        Self::Settings(Box::new(e))
+    }
+}
+
+/// The declared columns, read once for one change.
+#[derive(Debug, Clone)]
+pub struct BoardColumns {
+    list: Vec<BoardColumnDecl>,
+}
+
+impl BoardColumns {
+    /// Every column, in display order.
+    #[must_use]
+    pub fn list(&self) -> &[BoardColumnDecl] {
+        &self.list
+    }
+
+    /// The column `name`, or the refusal naming every column in the user's
+    /// own words.
+    ///
+    /// # Errors
+    /// [`SettingsError::UnknownBoardDeclaration`].
+    pub fn get(&self, name: &str) -> Result<&BoardColumnDecl, SettingsError> {
+        self.list.iter().find(|c| c.name == name).ok_or_else(|| {
+            SettingsError::UnknownBoardDeclaration {
+                what: "column",
+                name: name.to_owned(),
+                declared: self.list.iter().map(shown_column).collect(),
+            }
+        })
+    }
+
+    /// The words the board shows for `name`: its label, else its name.
+    #[must_use]
+    pub fn shown(&self, name: &str) -> String {
+        self.list
+            .iter()
+            .find(|c| c.name == name)
+            .and_then(|c| c.label.clone())
+            .unwrap_or_else(|| name.to_owned())
+    }
+
+    /// Whether `name`'s cards are the person's alone. An undeclared column is
+    /// not private.
+    #[must_use]
+    pub fn is_private(&self, name: &str) -> bool {
+        self.list.iter().any(|c| c.name == name && c.private)
+    }
+
+    /// The names of every column whose cards are the person's alone.
+    #[must_use]
+    pub fn private(&self) -> BTreeSet<String> {
+        self.list
+            .iter()
+            .filter(|c| c.private)
+            .map(|c| c.name.clone())
+            .collect()
+    }
+
+    /// The columns a card may be written into.
+    ///
+    /// # Errors
+    /// [`WorkError::EmptyColumn`] or [`WorkError::PaddedName`] for a stored
+    /// name no write could have made.
+    pub fn declared(&self) -> Result<DeclaredColumns, WorkError> {
+        DeclaredColumns::new(self.list.iter().map(|c| c.name.clone()))
+    }
+}
+
+/// The declared columns.
+///
+/// # Errors
+/// Storage failure.
+pub async fn board_columns(settings: &SettingsDb) -> Result<BoardColumns, SettingsError> {
+    Ok(BoardColumns {
+        list: settings.vocab_column_list(None).await?.items,
+    })
+}
+
+/// "Your order" of every column, with the archived cards, read at one write.
+///
+/// # Errors
+/// Storage failure or a malformed row.
+pub async fn board_order(work: &WorkGraph) -> Result<BoardOrder, WorkError> {
+    let head = work.head().await?;
+    // Read after the view, so every card in it has its first version here.
+    let created = work.first_versions(WorkNodeKind::Card).await?;
+    head.board_order(&created)
+}
+
+/// Refuses an entry label the board does not declare, naming those it does.
+/// Answers the words the board shows for the label: the person's own words
+/// for it, else its name (DL-582 item 2).
+///
+/// # Errors
+/// [`SettingsError::UnknownBoardDeclaration`] or storage failure.
+pub async fn check_entry_label(
+    settings: &SettingsDb,
+    label: Option<&str>,
+) -> Result<Option<String>, SettingsError> {
+    Ok(check_tag(settings, BoardTags::EntryLabels, label)
+        .await?
+        .map(|t| t.label.unwrap_or(t.name)))
+}
+
+async fn check_tag(
+    settings: &SettingsDb,
+    tags: BoardTags,
+    name: Option<&str>,
+) -> Result<Option<hylla_settings::BoardTagDecl>, SettingsError> {
+    let Some(name) = name else {
+        return Ok(None);
+    };
+    let declared = settings.board_tags(tags).await?;
+    if let Some(found) = declared.iter().find(|t| t.name == name) {
+        return Ok(Some(found.clone()));
+    }
+    Err(SettingsError::UnknownBoardDeclaration {
+        what: tags.what(),
+        name: name.to_owned(),
+        declared: declared
+            .iter()
+            .map(|t| match &t.label {
+                Some(label) if *label != t.name => format!("{label} ({})", t.name),
+                _ => t.name.clone(),
+            })
+            .collect(),
+    })
+}
+
+async fn check_colour(settings: &SettingsDb, colour: Option<&str>) -> Result<(), SettingsError> {
+    let Some(colour) = colour else {
+        return Ok(());
+    };
+    let offered = settings.board_colours().await?;
+    if offered.iter().any(|c| c.name == colour) {
+        return Ok(());
+    }
+    Err(SettingsError::UnknownBoardDeclaration {
+        what: "colour",
+        name: colour.to_owned(),
+        declared: offered.into_iter().map(|c| c.name).collect(),
+    })
+}
+
+/// `cards` with `card` taken out and put back at `position`, counted from
+/// the top; a place past the end is the end.
+fn placed(cards: &[NodeId], card: &NodeId, position: usize) -> Vec<NodeId> {
+    let mut out: Vec<NodeId> = cards.iter().filter(|id| *id != card).cloned().collect();
+    out.insert(position.min(out.len()), card.clone());
+    out
+}
+
+/// A place counted from one, as a person reads it.
+fn ordinal(position: usize) -> usize {
+    position.saturating_add(1)
+}
+
+/// The board in one work graph and one `settings.db`.
+pub struct Board<'a> {
+    work: &'a WorkGraph,
+    settings: &'a SettingsDb,
+}
+
+impl<'a> Board<'a> {
+    /// The board over `work` and the declarations in `settings`.
+    #[must_use]
+    pub fn new(work: &'a WorkGraph, settings: &'a SettingsDb) -> Self {
+        Self { work, settings }
+    }
+
+    /// "Your order" of every column, with the archived cards.
+    ///
+    /// # Errors
+    /// Storage failure or a malformed row.
+    pub async fn order(&self) -> Result<BoardOrder, BoardControlError> {
+        Ok(board_order(self.work).await?)
+    }
+
+    /// Every stored version of card `id`, oldest first: the text it had
+    /// before each edit stays here.
+    ///
+    /// # Errors
+    /// A missing node, malformed row or storage failure.
+    pub async fn history(&self, id: &NodeId) -> Result<Vec<WorkNodeVersion>, BoardControlError> {
+        Ok(self.work.history(id).await?)
+    }
+
+    /// Who a change by `by` is sent to: the declared default recipients when
+    /// the person made it, no one when an agent did (DL-574 item 4), and no
+    /// one at all while the card is the person's alone.
+    async fn recipients(&self, by: &Author, sent: bool) -> Result<Vec<String>, SettingsError> {
+        if !by.is_developer() || !sent {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .settings
+            .board_recipients()
+            .await?
+            .map(|r| r.default)
+            .unwrap_or_default())
+    }
+
+    async fn write(
+        &self,
+        card: &WorkNode,
+        change: CardChange,
+        orders: Vec<OrderWrite>,
+        line: ChangeLine,
+        columns: &BoardColumns,
+    ) -> Result<WorkNode, BoardControlError> {
+        Ok(self
+            .work
+            .change_card(card, change, orders, line, &columns.declared()?)
+            .await?)
+    }
+
+    /// The column a board card is in, refusing a run's card.
+    fn column_of(card: &WorkNode) -> Result<&str, WorkError> {
+        if card.kind != WorkNodeKind::Card {
+            return Err(WorkError::WrongKind {
+                id: card.id.clone(),
+                expected: WorkNodeKind::Card,
+                found: card.kind,
+            });
+        }
+        card.column
+            .as_deref()
+            .ok_or_else(|| WorkError::NotABoardCard {
+                id: card.id.clone(),
+            })
+    }
+
+    /// Moves `card` to `column`, at `position` in "Your order" when one is
+    /// given (DL-531 item 2, DL-574 item 2). Without a position a card that
+    /// changes column arrives on top, and one that stays where it is changes
+    /// nothing. A card put back where it already is writes nothing either.
+    ///
+    /// # Errors
+    /// [`SettingsError::UnknownBoardDeclaration`] for an undeclared column,
+    /// [`WorkError::NotABoardCard`] for a run's card, [`WorkError::Drift`]
+    /// when the card or an order changed since it was read; storage failure.
+    pub async fn place(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+        column: &str,
+        position: Option<usize>,
+    ) -> Result<WorkNode, BoardControlError> {
+        let from = Self::column_of(card)?.to_owned();
+        let columns = board_columns(self.settings).await?;
+        columns.get(column)?;
+        // One view for the order shown and the order nodes it came from, so
+        // each new list is anchored on what it was made from.
+        let head = self.work.head().await?;
+        let created = self.work.first_versions(WorkNodeKind::Card).await?;
+        let order = head.board_order(&created)?;
+        let shown_in =
+            |name: &str| -> Vec<NodeId> { order.columns.get(name).cloned().unwrap_or_default() };
+        let mut orders = Vec::new();
+        if from == column {
+            let Some(position) = position else {
+                return Ok(self.work.node(&card.id).await?);
+            };
+            if card.archived {
+                return Ok(self.work.node(&card.id).await?);
+            }
+            let now = shown_in(column);
+            let next = placed(&now, &card.id, position);
+            if next == now {
+                return Ok(self.work.node(&card.id).await?);
+            }
+            let at = next
+                .iter()
+                .position(|id| *id == card.id)
+                .unwrap_or(position);
+            orders.push(OrderWrite {
+                column: column.to_owned(),
+                read: head.order_node(column)?,
+                cards: next,
+            });
+            let private = columns.is_private(column);
+            let line = ChangeLine {
+                author: by.clone(),
+                body: format!(
+                    "Moved to place {} in {}.",
+                    ordinal(at),
+                    columns.shown(column)
+                ),
+                change: BoardChange::Reordered {
+                    column: column.to_owned(),
+                    position: at,
+                },
+                to: self.recipients(by, !private).await?,
+            };
+            return self
+                .write(card, CardChange::default(), orders, line, &columns)
+                .await;
+        }
+        // The card leaves its place in the column it is leaving.
+        if let Some(list) = head.order_node(&from)?
+            && let Some(cards) = list.order.clone()
+            && cards.contains(&card.id)
+        {
+            orders.push(OrderWrite {
+                column: from.clone(),
+                read: Some(list),
+                cards: cards.into_iter().filter(|id| *id != card.id).collect(),
+            });
+        }
+        let mut at = None;
+        if let Some(position) = position
+            && !card.archived
+        {
+            let next = placed(&shown_in(column), &card.id, position);
+            at = next.iter().position(|id| *id == card.id);
+            orders.push(OrderWrite {
+                column: column.to_owned(),
+                read: head.order_node(column)?,
+                cards: next,
+            });
+        }
+        let (was_private, now_private) = (columns.is_private(&from), columns.is_private(column));
+        let revealed = was_private && !now_private;
+        let concealed = !was_private && now_private;
+        let mut body = format!(
+            "Moved from {} to {}.",
+            columns.shown(&from),
+            columns.shown(column)
+        );
+        if let Some(at) = at {
+            body.push_str(&format!(" Put at place {}.", ordinal(at)));
+        }
+        let line = ChangeLine {
+            author: by.clone(),
+            body,
+            change: BoardChange::Moved {
+                from,
+                to: column.to_owned(),
+                position: at,
+                revealed,
+                concealed,
+            },
+            // Leaving the person's own column sends the card; entering one
+            // sends this line; moving among them sends nothing.
+            to: self.recipients(by, !(was_private && now_private)).await?,
+        };
+        let change = CardChange {
+            column: Some(column.to_owned()),
+            ..CardChange::default()
+        };
+        let moved = self.write(card, change, orders, line, &columns).await?;
+        // Read after the write: a removal that took the column meanwhile
+        // either sees this card and puts the column back, or went before
+        // this read and is undone here.
+        self.keep_column(&columns, column).await?;
+        Ok(moved)
+    }
+
+    /// Pins `card` to the top of its column, or unpins it. A card already as
+    /// asked writes nothing.
+    ///
+    /// # Errors
+    /// [`WorkError::NotABoardCard`], [`WorkError::Drift`] or storage failure.
+    pub async fn pin(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+        pinned: bool,
+    ) -> Result<WorkNode, BoardControlError> {
+        let column = Self::column_of(card)?.to_owned();
+        if card.pinned == pinned {
+            return Ok(self.work.node(&card.id).await?);
+        }
+        let columns = board_columns(self.settings).await?;
+        let (body, change) = if pinned {
+            ("Pinned to the top.".to_owned(), BoardChange::Pinned)
+        } else {
+            ("Unpinned.".to_owned(), BoardChange::Unpinned)
+        };
+        let line = ChangeLine {
+            author: by.clone(),
+            body,
+            change,
+            to: self.recipients(by, !columns.is_private(&column)).await?,
+        };
+        let card_change = CardChange {
+            pinned: Some(pinned),
+            ..CardChange::default()
+        };
+        self.write(card, card_change, Vec::new(), line, &columns)
+            .await
+    }
+
+    /// Archives `card`, or restores it to its column (DL-574 item 1). Nothing
+    /// on it is deleted. A card already as asked writes nothing.
+    ///
+    /// # Errors
+    /// [`WorkError::NotABoardCard`], [`WorkError::Drift`] or storage failure.
+    pub async fn archive(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+        archived: bool,
+    ) -> Result<WorkNode, BoardControlError> {
+        let column = Self::column_of(card)?.to_owned();
+        if card.archived == archived {
+            return Ok(self.work.node(&card.id).await?);
+        }
+        let columns = board_columns(self.settings).await?;
+        let (body, change) = if archived {
+            ("Archived.".to_owned(), BoardChange::Archived)
+        } else {
+            (
+                format!("Restored to {}.", columns.shown(&column)),
+                BoardChange::Restored,
+            )
+        };
+        let line = ChangeLine {
+            author: by.clone(),
+            body,
+            change,
+            to: self.recipients(by, !columns.is_private(&column)).await?,
+        };
+        let card_change = CardChange {
+            archived: Some(archived),
+            ..CardChange::default()
+        };
+        self.write(card, card_change, Vec::new(), line, &columns)
+            .await
+    }
+
+    /// Changes `card`'s title, its text, or both. The card's earlier text
+    /// stays in its history, and the thread line says what changed. Giving
+    /// what the card already holds writes nothing.
+    ///
+    /// # Errors
+    /// [`WorkError::EmptyTitle`], [`WorkError::BadTitle`] or
+    /// [`WorkError::TooLong`] under `limits`, [`WorkError::NotABoardCard`],
+    /// [`WorkError::Drift`], or storage failure.
+    pub async fn edit(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+        title: Option<String>,
+        body: Option<String>,
+        limits: &WorkLimits,
+    ) -> Result<WorkNode, BoardControlError> {
+        let column = Self::column_of(card)?.to_owned();
+        let title = title.filter(|t| card.title.as_deref() != Some(t.as_str()));
+        let body = body.filter(|b| *b != card.body);
+        if let Some(title) = &title {
+            limits.check_title(title)?;
+        }
+        if let Some(body) = &body {
+            // A card's text may be blank; only its length is bounded.
+            if !body.trim().is_empty() {
+                limits.check_body("body", body)?;
+            }
+        }
+        let line_text = match (&title, &body) {
+            (None, None) => return Ok(self.work.node(&card.id).await?),
+            (Some(title), None) => format!(
+                "Renamed from “{}” to “{title}”.",
+                card.title.as_deref().unwrap_or_default()
+            ),
+            (None, Some(_)) => "Edited the text.".to_owned(),
+            (Some(title), Some(_)) => format!(
+                "Renamed from “{}” to “{title}” and edited the text.",
+                card.title.as_deref().unwrap_or_default()
+            ),
+        };
+        let columns = board_columns(self.settings).await?;
+        let line = ChangeLine {
+            author: by.clone(),
+            body: line_text,
+            change: BoardChange::Edited {
+                title: title.is_some(),
+                body: body.is_some(),
+            },
+            to: self.recipients(by, !columns.is_private(&column)).await?,
+        };
+        let change = CardChange {
+            title,
+            body,
+            ..CardChange::default()
+        };
+        self.write(card, change, Vec::new(), line, &columns).await
+    }
+
+    /// Sets `card`'s kind, its colour, or both; `Some(None)` clears one. A
+    /// kind and a colour must be ones the board declares (DL-452 items 2-3).
+    /// Giving what the card already holds writes nothing.
+    ///
+    /// # Errors
+    /// [`SettingsError::UnknownBoardDeclaration`] for an undeclared kind or
+    /// colour, [`WorkError::NotABoardCard`], [`WorkError::Drift`], or
+    /// storage failure.
+    pub async fn style(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+        kind: Option<Option<String>>,
+        colour: Option<Option<String>>,
+    ) -> Result<WorkNode, BoardControlError> {
+        let column = Self::column_of(card)?.to_owned();
+        let kind = kind.filter(|k| *k != card.card_kind);
+        let colour = colour.filter(|c| *c != card.colour);
+        if let Some(kind) = &kind {
+            check_tag(self.settings, BoardTags::CardKinds, kind.as_deref()).await?;
+        }
+        if let Some(colour) = &colour {
+            check_colour(self.settings, colour.as_deref()).await?;
+        }
+        if kind.is_none() && colour.is_none() {
+            return Ok(self.work.node(&card.id).await?);
+        }
+        let mut said = Vec::new();
+        match &kind {
+            Some(Some(k)) => said.push(format!("set the kind to {k}")),
+            Some(None) => said.push("cleared the kind".to_owned()),
+            None => {}
+        }
+        match &colour {
+            Some(Some(c)) => said.push(format!("set the colour to {c}")),
+            Some(None) => said.push("cleared the colour".to_owned()),
+            None => {}
+        }
+        let mut body = said.join(" and ");
+        if let Some(first) = body.get(..1) {
+            body = format!("{}{}.", first.to_uppercase(), &body[1..]);
+        }
+        let columns = board_columns(self.settings).await?;
+        let after_kind = kind.clone().unwrap_or_else(|| card.card_kind.clone());
+        let after_colour = colour.clone().unwrap_or_else(|| card.colour.clone());
+        let line = ChangeLine {
+            author: by.clone(),
+            body,
+            change: BoardChange::Styled {
+                kind: after_kind,
+                colour: after_colour,
+            },
+            to: self.recipients(by, !columns.is_private(&column)).await?,
+        };
+        let change = CardChange {
+            card_kind: kind,
+            colour,
+            ..CardChange::default()
+        };
+        self.write(card, change, Vec::new(), line, &columns).await
+    }
+
+    /// Every card in column `name`, archived ones included, by id, with its
+    /// title as a refusal quotes it.
+    async fn held_in(&self, name: &str) -> Result<BTreeMap<NodeId, String>, WorkError> {
+        let head = self.work.head().await?;
+        let mut held: BTreeMap<NodeId, String> = BTreeMap::new();
+        for id in head.ids_of(WorkNodeKind::Card) {
+            if head.column_of(&id)?.as_deref() == Some(name) {
+                let node = head.node(&id)?;
+                let title = node.title.unwrap_or_else(|| id.as_str().to_owned());
+                held.insert(id, format!("“{title}”"));
+            }
+        }
+        Ok(held)
+    }
+
+    /// Removes column `name`, refused while any card sits in it, archived
+    /// cards included, since a restored card would land in a column the board
+    /// no longer has.
+    ///
+    /// The cards live in `work.db` and the column in `settings.db`, so no one
+    /// write covers both. The column goes first and the cards are read again
+    /// after: a card that arrived in between puts the column back as it was,
+    /// and a write that read the column before it went puts it back itself
+    /// ([`keep_column`](Self::keep_column)), so no card is left in a column
+    /// the board no longer has.
+    ///
+    /// # Errors
+    /// [`BoardControlError::ColumnNotEmpty`] naming the cards, or as
+    /// [`SettingsDb::board_column_remove`].
+    pub async fn remove_column(&self, name: &str) -> Result<(), BoardControlError> {
+        let columns = board_columns(self.settings).await?;
+        columns.get(name)?;
+        let not_empty = |held: BTreeMap<NodeId, String>| {
+            let (ids, cards) = held.into_iter().unzip();
+            BoardControlError::ColumnNotEmpty {
+                column: columns.shown(name),
+                cards,
+                ids,
+            }
+        };
+        let held = self.held_in(name).await?;
+        if !held.is_empty() {
+            return Err(not_empty(held));
+        }
+        let removed = self.settings.board_column_remove(name).await?;
+        let arrived = self.held_in(name).await?;
+        if !arrived.is_empty() {
+            self.settings.board_column_restore(&removed).await?;
+            return Err(not_empty(arrived));
+        }
+        Ok(())
+    }
+
+    /// Puts `column` back as `columns` read it when a removal took it while
+    /// a card was being written into it, so the card is never left in a
+    /// column the board no longer has. Every write that puts a card in a
+    /// column calls this after the write lands, with the columns it checked
+    /// the card against.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn keep_column(
+        &self,
+        columns: &BoardColumns,
+        column: &str,
+    ) -> Result<(), SettingsError> {
+        let now = board_columns(self.settings).await?;
+        if now.get(column).is_ok() {
+            return Ok(());
+        }
+        if let Ok(read) = columns.get(column) {
+            self.settings.board_column_restore(read).await?;
+        }
+        Ok(())
+    }
+
+    /// Makes one change to the board's columns and returns every column after
+    /// it, in display order.
+    ///
+    /// # Errors
+    /// As the change's own [`SettingsDb`] call;
+    /// [`BoardControlError::ColumnNotEmpty`] for a removal of a column that
+    /// still holds cards.
+    pub async fn change_column(
+        &self,
+        change: &ColumnChange,
+    ) -> Result<Vec<BoardColumnDecl>, BoardControlError> {
+        let s = self.settings;
+        match change {
+            ColumnChange::Add { name, label } => {
+                s.board_column_add(name, label.as_deref()).await?;
+            }
+            ColumnChange::Rename { name, label } => {
+                s.board_column_rename(name, label.as_deref()).await?;
+            }
+            ColumnChange::Reorder { names } => {
+                s.board_column_reorder(names).await?;
+            }
+            ColumnChange::Hide { name, hidden } => {
+                s.board_column_set_hidden(name, *hidden).await?;
+            }
+            ColumnChange::Private { name, private } => {
+                s.board_column_set_private(name, *private).await?;
+            }
+            ColumnChange::Colour { name, colour } => {
+                s.board_column_set_colour(name, colour.as_deref()).await?;
+            }
+            ColumnChange::Remove { name } => self.remove_column(name).await?,
+        }
+        Ok(board_columns(s).await?.list)
+    }
+
+    /// Makes an agent's column change, only with the person's yes to exactly
+    /// this change (DL-574 item 6): `approved_by` names their answer to a
+    /// question whose text names the change. One answer approves one change;
+    /// using it is a line in that question's card's thread, written before
+    /// the change, so a second use is refused even mid-way.
+    ///
+    /// # Errors
+    /// [`BoardControlError::NotApproved`] naming what the approval lacks,
+    /// [`BoardControlError::ApprovalUsed`], or as
+    /// [`change_column`](Self::change_column).
+    pub async fn change_column_approved(
+        &self,
+        change: &ColumnChange,
+        approved_by: &NodeId,
+        by: &Author,
+    ) -> Result<Vec<BoardColumnDecl>, BoardControlError> {
+        let columns = board_columns(self.settings).await?;
+        let wanted = change.wanted(&columns);
+        let refuse = |missing: String| BoardControlError::NotApproved {
+            approved_by: approved_by.clone(),
+            missing,
+            wanted: wanted.describe(),
+        };
+        let answer = match self.work.node(approved_by).await {
+            Ok(node) => node,
+            Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => {
+                return Err(refuse(format!("{approved_by} is not in work.db")));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        if answer.kind != WorkNodeKind::Answer {
+            return Err(refuse(format!(
+                "{approved_by} is a {}, not an answer",
+                answer.kind.as_str()
+            )));
+        }
+        if !answer.author.is_developer() {
+            return Err(refuse(format!(
+                "the answer {approved_by} was written by {}, not the person",
+                answer.author.as_str()
+            )));
+        }
+        if !says_yes(&answer.body) {
+            return Err(refuse(format!(
+                "the person's answer does not begin with yes; it says: {}",
+                answer.body.trim()
+            )));
+        }
+        let edges = self.work.edges_from(&answer.id).await?;
+        let question_id = edges
+            .iter()
+            .find(|e| e.kind == crate::WorkEdgeKind::Answers)
+            .map(|e| e.to.clone())
+            .ok_or_else(|| refuse(format!("the answer {approved_by} answers no question")))?;
+        let question = self.work.node(&question_id).await?;
+        let asked = format!(
+            "{}\n{}",
+            question.title.as_deref().unwrap_or_default(),
+            question.body
+        );
+        if let Some(unnamed) = wanted.unnamed_in(&asked) {
+            return Err(refuse(format!(
+                "the question it answers does not name {unnamed}"
+            )));
+        }
+        let card = self
+            .work
+            .edges_from(&question.id)
+            .await?
+            .into_iter()
+            .find(|e| e.kind == crate::WorkEdgeKind::On)
+            .map(|e| e.to)
+            .ok_or_else(|| WorkError::Corrupt {
+                id: question.id.clone(),
+                reason: "a question hangs on no card".to_owned(),
+            })?;
+        let key = format!("column-approval:{}", self.work.key_of(&answer.id).await?);
+        let used_by = self.work.id_for(WorkNodeKind::Comment, &key)?;
+        let used = BoardControlError::ApprovalUsed {
+            answer: answer.id.clone(),
+            used_by: used_by.clone(),
+        };
+        match self.work.node(&used_by).await {
+            Ok(_) => return Err(used),
+            Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => {}
+            Err(e) => return Err(e.into()),
+        }
+        let claimed = self
+            .work
+            .create_entry(
+                crate::NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key,
+                    author: by.clone(),
+                    body: format!(
+                        "Changed the board's columns, as the person approved in {}: {}.",
+                        answer.id.as_str(),
+                        wanted.describe()
+                    ),
+                    to: Vec::new(),
+                },
+                &[(crate::WorkEdgeKind::On, card)],
+                crate::EntryMeta {
+                    label: None,
+                    notify: Some(false),
+                },
+            )
+            .await;
+        match claimed {
+            Ok(_) => {}
+            Err(WorkError::AlreadyExists { .. }) => return Err(used),
+            Err(e) => return Err(e.into()),
+        }
+        self.change_column(change).await
+    }
+}
+
+/// One change to the board's columns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ColumnChange {
+    /// A new column after every other, showing `label`, else its name.
+    Add {
+        /// The id cards store.
+        name: String,
+        /// The words the board shows.
+        label: Option<String>,
+    },
+    /// New words for a column; `None` shows its name.
+    Rename {
+        /// The column.
+        name: String,
+        /// The words the board shows.
+        label: Option<String>,
+    },
+    /// Every column, once each, in its new order.
+    Reorder {
+        /// Column names, first to last.
+        names: Vec<String>,
+    },
+    /// Hides a column, or shows it again.
+    Hide {
+        /// The column.
+        name: String,
+        /// `true` hides it.
+        hidden: bool,
+    },
+    /// Makes a column the person's alone, or open to agents again.
+    Private {
+        /// The column.
+        name: String,
+        /// `true` makes it the person's alone.
+        private: bool,
+    },
+    /// Gives a column one of the board's colours, or none.
+    Colour {
+        /// The column.
+        name: String,
+        /// The colour; `None` for none.
+        colour: Option<String>,
+    },
+    /// Removes a column that holds no card.
+    Remove {
+        /// The column.
+        name: String,
+    },
+}
+
+impl ColumnChange {
+    /// What a question must name for the person's answer to approve this
+    /// change: its kind, then the columns and words it sets, in order.
+    fn wanted(&self, columns: &BoardColumns) -> Wanted {
+        let column = |name: &str| -> Vec<String> {
+            let mut ways = vec![name.to_owned()];
+            if let Some(label) = columns
+                .list()
+                .iter()
+                .find(|c| c.name == name)
+                .and_then(|c| c.label.clone())
+            {
+                ways.push(label);
+            }
+            ways
+        };
+        let words = |w: &Option<String>| w.iter().map(|w| vec![w.clone()]).collect::<Vec<_>>();
+        let (kind, mut phrases) = match self {
+            Self::Add { name, .. } => ("add", vec![vec![name.clone()]]),
+            Self::Rename { name, .. } => ("rename", vec![column(name)]),
+            Self::Reorder { names } => ("reorder", names.iter().map(|n| column(n)).collect()),
+            Self::Hide { name, hidden } => {
+                (if *hidden { "hide" } else { "show" }, vec![column(name)])
+            }
+            Self::Private { name, private } => (
+                if *private { "private" } else { "open" },
+                vec![column(name)],
+            ),
+            Self::Colour { name, .. } => ("colour", vec![column(name)]),
+            Self::Remove { name } => ("remove", vec![column(name)]),
+        };
+        match self {
+            Self::Add { label, .. } | Self::Rename { label, .. } => phrases.extend(words(label)),
+            Self::Colour { colour, .. } => phrases.extend(words(colour)),
+            _ => {}
+        }
+        Wanted { kind, phrases }
+    }
+}
+
+/// The words a question must hold to approve one column change: the kind of
+/// change, then each column or value, every one in some accepted wording.
+struct Wanted {
+    kind: &'static str,
+    /// In order; each entry lists the wordings any one of which will do.
+    phrases: Vec<Vec<String>>,
+}
+
+impl Wanted {
+    fn describe(&self) -> String {
+        let named: Vec<String> = self
+            .phrases
+            .iter()
+            .map(|ways| format!("“{}”", ways[0]))
+            .collect();
+        format!("“{}” then {}", self.kind, named.join(", "))
+    }
+
+    /// The first word or phrase `text` does not name, in order, or `None`
+    /// when it names them all.
+    fn unnamed_in(&self, text: &str) -> Option<String> {
+        let tokens = words_of(text);
+        let mut from = match find_phrase(&tokens, &words_of(self.kind), 0) {
+            Some(at) => at,
+            None => return Some(format!("the change “{}”", self.kind)),
+        };
+        for ways in &self.phrases {
+            let found = ways
+                .iter()
+                .filter_map(|w| find_phrase(&tokens, &words_of(w), from))
+                .min();
+            match found {
+                Some(at) => from = at,
+                None => return Some(format!("“{}”", ways[0])),
+            }
+        }
+        None
+    }
+}
+
+/// `text` as lower-case words; `_` and `-` stay inside a word, so a column
+/// id such as `waiting_on_human` is one word.
+fn words_of(text: &str) -> Vec<String> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'))
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Where `phrase` ends in `tokens`, searching from `from`: the index after
+/// its last word, so the next phrase is looked for after it.
+fn find_phrase(tokens: &[String], phrase: &[String], from: usize) -> Option<usize> {
+    if phrase.is_empty() {
+        return Some(from);
+    }
+    (from..tokens.len())
+        .find(|&i| tokens.get(i..i + phrase.len()) == Some(phrase))
+        .map(|i| i + phrase.len())
+}
+
+/// Whether an answer is a yes: its first word is “yes”. Anything else is not
+/// an approval, so a denial and its reason go back to the asker instead.
+fn says_yes(answer: &str) -> bool {
+    words_of(answer).first().is_some_and(|w| w == "yes")
+}

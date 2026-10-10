@@ -1,0 +1,706 @@
+//! `hylla board`: the person's board control from the command line, through
+//! the same [`hylla_work::Board`] the app and the MCP tools use, so every
+//! change writes the same line in the card's thread.
+//!
+//! Columns, colours, card kinds and entry labels are the user's declarations;
+//! a change naming one the board lacks is refused with the board's own words
+//! for what it has. A card is named by its key. A change is written as
+//! `--author`, the person by default, so their changes reach the declared
+//! recipients as the app's do.
+
+use anyhow::Context;
+use camino::Utf8Path;
+use clap::{Args, Subcommand};
+use hylla_settings::{BoardTags, SettingsDb};
+use hylla_work::{Author, Board, WorkGraph, WorkLimits, WorkNode, WorkNodeKind};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use super::common;
+
+/// `hylla board` arguments.
+#[derive(Debug, Args)]
+pub struct BoardArgs {
+    /// Which board action to run.
+    #[command(subcommand)]
+    pub action: BoardAction,
+}
+
+/// `hylla board` actions.
+#[derive(Debug, Subcommand)]
+pub enum BoardAction {
+    /// Lists the board's declarations: columns, card kinds, entry labels,
+    /// colours, and whether the Archived lane shows.
+    Columns,
+    /// Changes one column.
+    Column {
+        /// Which column change to make.
+        #[command(subcommand)]
+        action: ColumnAction,
+    },
+    /// Shows or hides the Archived lane, last on the board.
+    Archived {
+        /// `show` or `hide`.
+        #[arg(value_parser = ["show", "hide"])]
+        shown: String,
+    },
+    /// Offers or withdraws a colour.
+    Colour {
+        /// Which colour change to make.
+        #[command(subcommand)]
+        action: TagAction,
+    },
+    /// Declares or removes a card kind.
+    Kind {
+        /// Which kind change to make.
+        #[command(subcommand)]
+        action: TagAction,
+    },
+    /// Declares or removes an entry label.
+    Label {
+        /// Which label change to make.
+        #[command(subcommand)]
+        action: TagAction,
+    },
+    /// Changes one card.
+    Card {
+        /// Which card change to make.
+        #[command(subcommand)]
+        action: CardAction,
+    },
+    /// "Your order": every column's cards, top first, and the archived cards.
+    Order,
+}
+
+/// One column change.
+#[derive(Debug, Subcommand)]
+pub enum ColumnAction {
+    /// Adds a column after every other.
+    Add {
+        /// The id cards store; it cannot change later.
+        name: String,
+        /// The words the board shows for it.
+        #[arg(long)]
+        label: Option<String>,
+    },
+    /// Changes the words the board shows for a column.
+    Rename {
+        /// The column's id.
+        name: String,
+        /// The new words; omit to show the id.
+        #[arg(long)]
+        label: Option<String>,
+    },
+    /// Puts the columns in this order; name every column once.
+    Order {
+        /// Every column's id, left to right.
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
+    /// Hides a column from the board.
+    Hide {
+        /// The column's id.
+        name: String,
+    },
+    /// Shows a hidden column again.
+    Show {
+        /// The column's id.
+        name: String,
+    },
+    /// Makes a column's cards the person's alone, or open to agents again.
+    Private {
+        /// The column's id.
+        name: String,
+        /// `true` or `false`.
+        #[arg(action = clap::ArgAction::Set)]
+        private: bool,
+    },
+    /// Gives a column one of the board's colours; omit it to clear.
+    Colour {
+        /// The column's id.
+        name: String,
+        /// A colour the board offers.
+        colour: Option<String>,
+    },
+    /// Removes a column; refused while any card sits in it.
+    Remove {
+        /// The column's id.
+        name: String,
+    },
+}
+
+/// A change to a colour, card kind or entry label.
+#[derive(Debug, Subcommand)]
+pub enum TagAction {
+    /// Declares one, or changes its words and colour.
+    Set {
+        /// Its id.
+        name: String,
+        /// The words shown for it (kinds and labels only).
+        #[arg(long)]
+        label: Option<String>,
+        /// One of the board's colours (kinds and labels only).
+        #[arg(long)]
+        colour: Option<String>,
+    },
+    /// Removes one.
+    Remove {
+        /// Its id.
+        name: String,
+    },
+}
+
+/// One card change. Each writes a line in the card's thread.
+#[derive(Debug, Subcommand)]
+pub enum CardAction {
+    /// Moves a card to a column, at a place in its order when given.
+    Move {
+        /// The card's key.
+        card: String,
+        /// The column's id; the card's own to reorder within it.
+        column: String,
+        /// Its place, counted from 0 at the top of the column's order.
+        #[arg(long)]
+        position: Option<usize>,
+        /// Who moves it.
+        #[arg(long, default_value = hylla_work::DEVELOPER)]
+        author: String,
+    },
+    /// Pins a card to the top of its column.
+    Pin {
+        /// The card's key.
+        card: String,
+        /// Who pins it.
+        #[arg(long, default_value = hylla_work::DEVELOPER)]
+        author: String,
+    },
+    /// Unpins a card.
+    Unpin {
+        /// The card's key.
+        card: String,
+        /// Who unpins it.
+        #[arg(long, default_value = hylla_work::DEVELOPER)]
+        author: String,
+    },
+    /// Archives a card: off the board, nothing deleted.
+    Archive {
+        /// The card's key.
+        card: String,
+        /// Who archives it.
+        #[arg(long, default_value = hylla_work::DEVELOPER)]
+        author: String,
+    },
+    /// Restores an archived card to its column.
+    Restore {
+        /// The card's key.
+        card: String,
+        /// Who restores it.
+        #[arg(long, default_value = hylla_work::DEVELOPER)]
+        author: String,
+    },
+    /// Changes a card's title or text; the earlier text stays in its history.
+    Edit {
+        /// The card's key.
+        card: String,
+        /// The new title.
+        #[arg(long)]
+        title: Option<String>,
+        /// The new text.
+        #[arg(long)]
+        body: Option<String>,
+        /// Who edits it.
+        #[arg(long, default_value = hylla_work::DEVELOPER)]
+        author: String,
+    },
+    /// Sets a card's kind or colour.
+    Style {
+        /// The card's key.
+        card: String,
+        /// A declared card kind.
+        #[arg(long, conflicts_with = "no_kind")]
+        kind: Option<String>,
+        /// Clears the kind.
+        #[arg(long)]
+        no_kind: bool,
+        /// A colour the board offers.
+        #[arg(long, conflicts_with = "no_colour")]
+        colour: Option<String>,
+        /// Clears the colour.
+        #[arg(long)]
+        no_colour: bool,
+        /// Who sets it.
+        #[arg(long, default_value = hylla_work::DEVELOPER)]
+        author: String,
+    },
+    /// Every stored version of a card, oldest first.
+    History {
+        /// The card's key.
+        card: String,
+    },
+}
+
+/// What one `hylla board` call did.
+#[derive(Debug, Serialize)]
+pub struct BoardReport {
+    /// The action run.
+    pub action: String,
+    /// One line a person reads.
+    pub line: String,
+    /// What the action returned.
+    pub result: Value,
+}
+
+impl BoardReport {
+    fn new(action: &str, line: impl Into<String>, result: Value) -> Self {
+        Self {
+            action: action.to_owned(),
+            line: line.into(),
+            result,
+        }
+    }
+}
+
+/// The stores one board call works on.
+struct Stores {
+    work: WorkGraph,
+    settings: SettingsDb,
+    limits: WorkLimits,
+}
+
+async fn stores(config_path: Option<&Utf8Path>) -> anyhow::Result<Stores> {
+    let cascade = common::build_cascade(config_path)?;
+    let dirs = common::resolve_dirs(config_path)?;
+    let settings = common::open_settings_db(config_path).await?;
+    let path = dirs.work_db().path;
+    if let Some(parent) = path.parent()
+        && !parent.as_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("create parent directory for work db {path}"))?;
+    }
+    let work = WorkGraph::open(&dirs, &cascade)
+        .await
+        .with_context(|| format!("open work db at {path}"))?;
+    let limits = WorkLimits::resolve(&cascade).context("resolve the work.limits declaration")?;
+    Ok(Stores {
+        work,
+        settings,
+        limits,
+    })
+}
+
+/// The card keyed `key`.
+async fn card(work: &WorkGraph, key: &str) -> anyhow::Result<WorkNode> {
+    let id = work
+        .id_for(WorkNodeKind::Card, key)
+        .with_context(|| format!("{key:?} is not a card key"))?;
+    let node = work
+        .node(&id)
+        .await
+        .with_context(|| format!("no card keyed {key:?}"))?;
+    anyhow::ensure!(
+        node.kind == WorkNodeKind::Card,
+        "{key:?} names a {}, not a card",
+        node.kind.as_str()
+    );
+    Ok(node)
+}
+
+fn author(name: &str) -> anyhow::Result<Author> {
+    Author::new(name).context("name who makes the change")
+}
+
+fn card_json(key: &str, card: &WorkNode) -> Value {
+    json!({
+        "card": key,
+        "node_id": card.id.as_str(),
+        "version": card.uuid.to_string(),
+        "title": card.title,
+        "column": card.column,
+        "archived": card.archived,
+        "pinned": card.pinned,
+        "kind": card.card_kind,
+        "colour": card.colour,
+        "author": card.author.as_str(),
+    })
+}
+
+fn column_json(c: &hylla_settings::BoardColumnDecl) -> Value {
+    json!({
+        "name": c.name,
+        "label": c.label,
+        "position": c.position,
+        "needs_human": c.needs_human,
+        "hidden": c.hidden,
+        "private": c.private,
+        "colour": c.colour,
+    })
+}
+
+/// The registry `hylla board kind` or `hylla board label` changes.
+fn tags(what: &str) -> BoardTags {
+    if what == "kind" {
+        BoardTags::CardKinds
+    } else {
+        BoardTags::EntryLabels
+    }
+}
+
+/// Runs one `hylla board` action.
+///
+/// # Errors
+/// The refusal of the change, naming what the board declares, or a store
+/// failure.
+pub async fn run(config_path: Option<&Utf8Path>, args: BoardArgs) -> anyhow::Result<BoardReport> {
+    let s = stores(config_path).await?;
+    let board = Board::new(&s.work, &s.settings);
+    match args.action {
+        BoardAction::Columns => {
+            let columns = s.settings.vocab_column_list(None).await?.items;
+            let tag_json = |list: Vec<hylla_settings::BoardTagDecl>| {
+                list.into_iter()
+                    .map(|t| json!({"name": t.name, "label": t.label, "colour": t.colour}))
+                    .collect::<Vec<_>>()
+            };
+            let lane = s.settings.board_archived_lane().await?;
+            let mut line = format!("{} column(s)", columns.len());
+            for c in &columns {
+                let mut flags = Vec::new();
+                if c.hidden {
+                    flags.push("hidden");
+                }
+                if c.private {
+                    flags.push("private");
+                }
+                if c.needs_human {
+                    flags.push("asks you");
+                }
+                line.push_str(&format!(
+                    "\n  {}{}",
+                    hylla_settings::shown_column(c),
+                    if flags.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" [{}]", flags.join(", "))
+                    }
+                ));
+            }
+            line.push_str(&format!(
+                "\n  Archived lane: {}",
+                if lane.shown { "shown" } else { "hidden" }
+            ));
+            Ok(BoardReport::new(
+                "columns",
+                line,
+                json!({
+                    "columns": columns.iter().map(column_json).collect::<Vec<_>>(),
+                    "card_kinds": tag_json(s.settings.board_tags(BoardTags::CardKinds).await?),
+                    "entry_labels": tag_json(s.settings.board_tags(BoardTags::EntryLabels).await?),
+                    "colours": s.settings.board_colours().await?.into_iter().map(|c| c.name).collect::<Vec<_>>(),
+                    "archived_lane_shown": lane.shown,
+                }),
+            ))
+        }
+        BoardAction::Column { action } => column(&s, &board, action).await,
+        BoardAction::Archived { shown } => {
+            let lane = s.settings.board_archived_lane_set(shown == "show").await?;
+            Ok(BoardReport::new(
+                "archived",
+                format!(
+                    "the Archived lane is {}",
+                    if lane.shown { "shown" } else { "hidden" }
+                ),
+                json!({"archived_lane_shown": lane.shown}),
+            ))
+        }
+        BoardAction::Colour { action } => match action {
+            TagAction::Set {
+                name,
+                label,
+                colour,
+            } => {
+                anyhow::ensure!(
+                    label.is_none() && colour.is_none(),
+                    "a colour takes only its name"
+                );
+                let added = s.settings.board_colour_add(&name).await?;
+                Ok(BoardReport::new(
+                    "colour set",
+                    format!("the board offers {}", added.name),
+                    json!({"name": added.name, "position": added.position}),
+                ))
+            }
+            TagAction::Remove { name } => {
+                s.settings.board_colour_remove(&name).await?;
+                Ok(BoardReport::new(
+                    "colour remove",
+                    format!("the board no longer offers {name}"),
+                    json!({"name": name}),
+                ))
+            }
+        },
+        BoardAction::Kind { action } => tag(&s, "kind", action).await,
+        BoardAction::Label { action } => tag(&s, "label", action).await,
+        BoardAction::Card { action } => card_change(&s, &board, action).await,
+        BoardAction::Order => {
+            let order = board.order().await?;
+            let mut line = String::new();
+            let mut columns = serde_json::Map::new();
+            for (column, cards) in &order.columns {
+                let mut keys = Vec::new();
+                for id in cards {
+                    keys.push(s.work.key_of(id).await?);
+                }
+                line.push_str(&format!("{column}: {}\n", keys.join(", ")));
+                columns.insert(column.clone(), json!(keys));
+            }
+            let mut archived = Vec::new();
+            for id in &order.archived {
+                archived.push(s.work.key_of(id).await?);
+            }
+            line.push_str(&format!("archived: {}", archived.join(", ")));
+            Ok(BoardReport::new(
+                "order",
+                line,
+                json!({"columns": columns, "archived": archived}),
+            ))
+        }
+    }
+}
+
+async fn column(
+    s: &Stores,
+    board: &Board<'_>,
+    action: ColumnAction,
+) -> anyhow::Result<BoardReport> {
+    let one = |action: &str, line: String, c: &hylla_settings::BoardColumnDecl| {
+        BoardReport::new(action, line, column_json(c))
+    };
+    Ok(match action {
+        ColumnAction::Add { name, label } => {
+            let c = s.settings.board_column_add(&name, label.as_deref()).await?;
+            one(
+                "column add",
+                format!("added {}", hylla_settings::shown_column(&c)),
+                &c,
+            )
+        }
+        ColumnAction::Rename { name, label } => {
+            let c = s
+                .settings
+                .board_column_rename(&name, label.as_deref())
+                .await?;
+            one(
+                "column rename",
+                format!(
+                    "{name} now shows as {}",
+                    c.label.as_deref().unwrap_or(&name)
+                ),
+                &c,
+            )
+        }
+        ColumnAction::Order { names } => {
+            let columns = s.settings.board_column_reorder(&names).await?;
+            BoardReport::new(
+                "column order",
+                format!(
+                    "columns now: {}",
+                    columns
+                        .iter()
+                        .map(|c| c.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                json!(columns.iter().map(column_json).collect::<Vec<_>>()),
+            )
+        }
+        ColumnAction::Hide { name } => {
+            let c = s.settings.board_column_set_hidden(&name, true).await?;
+            one("column hide", format!("{name} is hidden"), &c)
+        }
+        ColumnAction::Show { name } => {
+            let c = s.settings.board_column_set_hidden(&name, false).await?;
+            one("column show", format!("{name} is shown"), &c)
+        }
+        ColumnAction::Private { name, private } => {
+            let c = s.settings.board_column_set_private(&name, private).await?;
+            one(
+                "column private",
+                format!(
+                    "{name} is {}",
+                    if private {
+                        "the person's alone"
+                    } else {
+                        "open to agents"
+                    }
+                ),
+                &c,
+            )
+        }
+        ColumnAction::Colour { name, colour } => {
+            let c = s
+                .settings
+                .board_column_set_colour(&name, colour.as_deref())
+                .await?;
+            one(
+                "column colour",
+                format!("{name}: {}", colour.as_deref().unwrap_or("no colour")),
+                &c,
+            )
+        }
+        ColumnAction::Remove { name } => {
+            board.remove_column(&name).await?;
+            BoardReport::new(
+                "column remove",
+                format!("removed {name}"),
+                json!({"name": name}),
+            )
+        }
+    })
+}
+
+async fn tag(s: &Stores, what: &str, action: TagAction) -> anyhow::Result<BoardReport> {
+    Ok(match action {
+        TagAction::Set {
+            name,
+            label,
+            colour,
+        } => {
+            let t = s
+                .settings
+                .board_tag_declare(tags(what), &name, label.as_deref(), colour.as_deref())
+                .await?;
+            BoardReport::new(
+                &format!("{what} set"),
+                format!("{what} {} declared", t.name),
+                json!({"name": t.name, "label": t.label, "colour": t.colour, "position": t.position}),
+            )
+        }
+        TagAction::Remove { name } => {
+            s.settings.board_tag_remove(tags(what), &name).await?;
+            BoardReport::new(
+                &format!("{what} remove"),
+                format!("{what} {name} removed"),
+                json!({"name": name}),
+            )
+        }
+    })
+}
+
+async fn card_change(
+    s: &Stores,
+    board: &Board<'_>,
+    action: CardAction,
+) -> anyhow::Result<BoardReport> {
+    let done = |action: &str, key: &str, line: String, after: &WorkNode| {
+        BoardReport::new(action, line, card_json(key, after))
+    };
+    Ok(match action {
+        CardAction::Move {
+            card: key,
+            column,
+            position,
+            author: by,
+        } => {
+            let read = card(&s.work, &key).await?;
+            let after = board.place(&read, &author(&by)?, &column, position).await?;
+            done("card move", &key, format!("{key} is in {column}"), &after)
+        }
+        CardAction::Pin {
+            card: key,
+            author: by,
+        } => {
+            let read = card(&s.work, &key).await?;
+            let after = board.pin(&read, &author(&by)?, true).await?;
+            done("card pin", &key, format!("{key} is pinned"), &after)
+        }
+        CardAction::Unpin {
+            card: key,
+            author: by,
+        } => {
+            let read = card(&s.work, &key).await?;
+            let after = board.pin(&read, &author(&by)?, false).await?;
+            done("card unpin", &key, format!("{key} is unpinned"), &after)
+        }
+        CardAction::Archive {
+            card: key,
+            author: by,
+        } => {
+            let read = card(&s.work, &key).await?;
+            let after = board.archive(&read, &author(&by)?, true).await?;
+            done("card archive", &key, format!("{key} is archived"), &after)
+        }
+        CardAction::Restore {
+            card: key,
+            author: by,
+        } => {
+            let read = card(&s.work, &key).await?;
+            let after = board.archive(&read, &author(&by)?, false).await?;
+            done("card restore", &key, format!("{key} is restored"), &after)
+        }
+        CardAction::Edit {
+            card: key,
+            title,
+            body,
+            author: by,
+        } => {
+            anyhow::ensure!(
+                title.is_some() || body.is_some(),
+                "give --title, --body or both"
+            );
+            let read = card(&s.work, &key).await?;
+            let after = board
+                .edit(&read, &author(&by)?, title, body, &s.limits)
+                .await?;
+            done("card edit", &key, format!("{key} is edited"), &after)
+        }
+        CardAction::Style {
+            card: key,
+            kind,
+            no_kind,
+            colour,
+            no_colour,
+            author: by,
+        } => {
+            let pick = |given: Option<String>, clear: bool| {
+                if clear { Some(None) } else { given.map(Some) }
+            };
+            let read = card(&s.work, &key).await?;
+            let after = board
+                .style(
+                    &read,
+                    &author(&by)?,
+                    pick(kind, no_kind),
+                    pick(colour, no_colour),
+                )
+                .await?;
+            done("card style", &key, format!("{key} is restyled"), &after)
+        }
+        CardAction::History { card: key } => {
+            let read = card(&s.work, &key).await?;
+            let versions = board.history(&read.id).await?;
+            let rows: Vec<Value> = versions
+                .iter()
+                .map(|v| {
+                    json!({
+                        "version": v.node.uuid.to_string(),
+                        "author": v.node.author.as_str(),
+                        "title": v.node.title,
+                        "body": v.node.body,
+                        "column": v.node.column,
+                        "archived": v.node.archived,
+                        "pinned": v.node.pinned,
+                        "kind": v.node.card_kind,
+                        "colour": v.node.colour,
+                        "written_seq": v.window.version_start.value() / hylla_model::Snapshot::SCALE,
+                    })
+                })
+                .collect();
+            BoardReport::new(
+                "card history",
+                format!("{key}: {} version(s)", rows.len()),
+                json!({"card": key, "versions": rows}),
+            )
+        }
+    })
+}

@@ -120,6 +120,7 @@ impl Fixture {
                 to: Some(names(to)),
                 attachments: Vec::new(),
                 markups: Vec::new(),
+                label: None,
             },
         )
         .await

@@ -86,7 +86,9 @@
 //! value, then [`LSP_PRIVATE_HOME_STEP`] `lsp_servers.private_home`, whether a
 //! server runs with a home directory of its own, then [`LSP_WORKSPACE_STEP`]
 //! `lsp_servers.workspace`, what a server's workspace copy needs and how it is
-//! told its projects). Each
+//! told its projects, then [`BOARD_CONTROL_STEP`] the board's colours, card
+//! kinds and entry labels, each column's hidden, private and colour, the
+//! Drafts column). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -101,7 +103,12 @@ use crate::db::{Connection, Query, Transaction, TransactionBehavior, Value};
 use crate::{SealDriverError, SettingsError, retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = LSP_WORKSPACE_STEP;
+pub const SCHEMA_VERSION: i64 = BOARD_CONTROL_STEP;
+
+/// The version the step adding the board registries, the column flags, the
+/// Drafts column stamps. ONE constant, so its place
+/// in the sequence moves in one place.
+pub(crate) const BOARD_CONTROL_STEP: i64 = LSP_WORKSPACE_STEP + 1;
 
 /// The version the step adding `lsp_servers.workspace` stamps. ONE constant,
 /// so its place in the sequence moves in one place.
@@ -1285,6 +1292,89 @@ ALTER TABLE lsp_servers ADD COLUMN private_home INTEGER NOT NULL DEFAULT 0
 const DDL_LSP_WORKSPACE: &str = r#"
 ALTER TABLE lsp_servers ADD COLUMN workspace TEXT
     CHECK (workspace IS NULL OR json_valid(workspace));
+"#;
+
+/// The [`BOARD_CONTROL_STEP`] registries: the colours a board offers, the
+/// kinds a card may be, and the labels a thread entry may carry (DL-452 items
+/// 2-3, DL-582 item 2). Each is the user's: seeded below, every row editable.
+/// A kind's or a label's colour must be an offered colour, so a colour still in
+/// use cannot be withdrawn. FROZEN once shipped.
+fn board_registries_ddl() -> String {
+    // The total mint, as on `trust_requests`.
+    let uuid = UUID_V4_SQL.replace("abs(random()) % 4", "random() & 3");
+    let name = "TEXT PRIMARY KEY NOT NULL CHECK (length(trim(name)) > 0 AND trim(name) = name)";
+    let label = "TEXT CHECK (label IS NULL OR length(trim(label)) > 0)";
+    format!(
+        "CREATE TABLE IF NOT EXISTS board_colours (
+    name     {name},
+    position INTEGER NOT NULL,
+    uuid     TEXT NOT NULL UNIQUE DEFAULT {uuid}
+);
+CREATE TABLE IF NOT EXISTS board_card_kinds (
+    name     {name},
+    label    {label},
+    colour   TEXT REFERENCES board_colours(name),
+    position INTEGER NOT NULL,
+    uuid     TEXT NOT NULL UNIQUE DEFAULT {uuid}
+);
+CREATE TABLE IF NOT EXISTS board_entry_labels (
+    name     {name},
+    label    {label},
+    colour   TEXT REFERENCES board_colours(name),
+    position INTEGER NOT NULL,
+    uuid     TEXT NOT NULL UNIQUE DEFAULT {uuid}
+);
+"
+    )
+}
+
+/// The [`BOARD_CONTROL_STEP`] seed: the shipped colours, card kinds and entry
+/// labels. `INSERT OR IGNORE` keeps a row the user already declared under a
+/// shipped name. FROZEN once shipped.
+const DDL_BOARD_REGISTRIES_SEED: &str = r#"
+INSERT OR IGNORE INTO board_colours (name, position) VALUES
+    ('red', 0), ('orange', 1), ('yellow', 2), ('green', 3), ('teal', 4),
+    ('blue', 5), ('purple', 6), ('pink', 7), ('grey', 8);
+INSERT OR IGNORE INTO board_card_kinds (name, label, colour, position) VALUES
+    ('question', 'Question', 'blue', 0),
+    ('note', 'Note', 'grey', 1),
+    ('command', 'Command', 'purple', 2),
+    ('attention', 'Attention', 'red', 3);
+INSERT OR IGNORE INTO board_entry_labels (name, label, colour, position) VALUES
+    ('question', 'Question', 'blue', 0),
+    ('escalation', 'Escalation', 'red', 1),
+    ('note', 'Note', 'grey', 2);
+"#;
+
+/// The [`BOARD_CONTROL_STEP`] columns on `workflow_board_columns`: whether the
+/// board hides the column (DL-531 item 3), whether its cards are the person's
+/// alone, which no agent reads (DL-574 item 3), and its colour. FROZEN once
+/// shipped.
+const DDL_BOARD_COLUMN_FLAGS: [(&str, &str); 3] = [
+    (
+        "hidden",
+        "ALTER TABLE workflow_board_columns ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0 \
+         CHECK (hidden IN (0, 1));",
+    ),
+    (
+        "private",
+        "ALTER TABLE workflow_board_columns ADD COLUMN private INTEGER NOT NULL DEFAULT 0 \
+         CHECK (private IN (0, 1));",
+    ),
+    (
+        "colour",
+        "ALTER TABLE workflow_board_columns ADD COLUMN colour TEXT \
+         REFERENCES board_colours(name);",
+    ),
+];
+
+/// The [`BOARD_CONTROL_STEP`] column seed: "Drafts", the person's scratch pad,
+/// private and placed after every column the file holds (DL-568 item 1). Rides
+/// the column guard, so a user who later removes it does not get it back.
+/// FROZEN once shipped.
+const DDL_BOARD_DRAFTS_SEED: &str = r#"
+INSERT OR IGNORE INTO workflow_board_columns (name, position, label, private)
+SELECT 'drafts', COALESCE(MAX(position), -1) + 1, 'Drafts', 1 FROM workflow_board_columns;
 "#;
 
 /// The [`PROFILE_ENV_NAMES_STEP`] column: `harness_profiles.env_names`, the
@@ -2516,6 +2606,26 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
             // As on the `LSP_PRIVATE_HOME_STEP` arm.
             if table_exists(tx, "lsp_servers")? && !column_exists(tx, "lsp_servers", "workspace")? {
                 tx.execute_batch(DDL_LSP_WORKSPACE).seal()?;
+            }
+        }
+        from if from == BOARD_CONTROL_STEP - 1 => {
+            // The registries are CREATE IF NOT EXISTS and their seed is OR
+            // IGNORE: both self-idempotent. Each column is probed, as on the
+            // `LSP_STATUS_STEP` arm, and the Drafts seed rides the probe of the
+            // `private` column, so a replay never brings back a column the user
+            // removed.
+            tx.execute_batch(&board_registries_ddl()).seal()?;
+            tx.execute_batch(DDL_BOARD_REGISTRIES_SEED).seal()?;
+            if table_exists(tx, "workflow_board_columns")? {
+                let seed_drafts = !column_exists(tx, "workflow_board_columns", "private")?;
+                for (column, ddl) in DDL_BOARD_COLUMN_FLAGS {
+                    if !column_exists(tx, "workflow_board_columns", column)? {
+                        tx.execute_batch(ddl).seal()?;
+                    }
+                }
+                if seed_drafts {
+                    tx.execute_batch(DDL_BOARD_DRAFTS_SEED).seal()?;
+                }
             }
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
@@ -6265,10 +6375,11 @@ mod tests {
                 LSP_QUERY_WAIT_STEP,
                 LSP_PRIVATE_HOME_STEP,
                 LSP_WORKSPACE_STEP,
+                BOARD_CONTROL_STEP,
                 SCHEMA_VERSION,
             ],
             [
-                35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 53
+                35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 54
             ],
             "a shipped step number never moves; a new step appends"
         );

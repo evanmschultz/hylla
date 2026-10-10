@@ -33,6 +33,7 @@ mod artifact_root;
 mod artifact_type;
 mod attachment_folders;
 mod attachment_limits;
+mod board_control;
 mod board_recipients;
 mod board_search;
 mod composite;
@@ -87,6 +88,9 @@ pub use attachment_folders::{
     attachment_folder_key, shipped_attachment_folder_default,
 };
 pub use attachment_limits::{ATTACHMENT_LIMITS_KEY, AttachmentLimits, shipped_attachment_limits};
+pub use board_control::{
+    ArchivedLane, BOARD_ARCHIVED_LANE_KEY, BoardColourDecl, BoardTagDecl, BoardTags, shown_column,
+};
 pub use board_recipients::{BOARD_RECIPIENTS_KEY, BoardRecipients, shipped_board_recipients};
 pub use board_search::{BOARD_SEARCH_KEY, BoardSearchSettings, shipped_board_search};
 pub use composite::{COMPOSITE_SEED_SET, CompositeRow, CompositeSeedReport};
@@ -342,7 +346,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 53);
+        assert_eq!(v, 54);
 
         for table in [
             "settings",
@@ -373,6 +377,9 @@ mod tests {
             "artifact_type_default_prompt",
             "trust_requests",
             "file_trust",
+            "board_colours",
+            "board_card_kinds",
+            "board_entry_labels",
         ] {
             let mut rows = db
                 .conn()

@@ -48,6 +48,10 @@ fn write_script(path: &Path, body: &str) {
 }
 
 /// Answers `initialize` and `tools/list` with the sealed enrichment ceiling's tools.
+///
+/// Kept because the real upstream is the `hylla` binary, which `hylla-cli` builds on top of this
+/// crate, so this crate's tests cannot build it; `hylla-cli`'s `serve_workflow_run` and
+/// `workflow_run_projects` spawn runs with the real binary as the upstream.
 fn stub_upstream(dir: &Path) -> PathBuf {
     let tools: Vec<Value> = [
         "hylla_enrichment_context",

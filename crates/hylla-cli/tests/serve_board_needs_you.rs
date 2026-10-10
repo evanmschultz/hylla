@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use hylla_test_support::fixture_server::{RecordedRequest, spawn_recording_fixture_server};
 use serde_json::{Value, json};
 
+mod person;
 mod settings_rows;
 
 const ORCH: &str = "orchestrator";
@@ -216,12 +217,7 @@ fn a_card_created_in_the_needs_you_column_pushes_once_and_is_answerable() {
         "it is the card's own question: {listed}"
     );
 
-    let answered = ok(
-        &env.data_dir,
-        "hylla_question_answer",
-        json!({"question_id": question, "author": "developer", "body": "yes, ship it"}),
-    );
-    assert_eq!(answered["kind"], json!("work.answer"), "{answered}");
+    person::answer(&env.data_dir, &question, "yes, ship it");
     let listed = board_card(&env.data_dir, "rel");
     let answer = &listed["questions"][0];
     assert_eq!(answer["open"], json!(false), "{listed}");
@@ -255,10 +251,10 @@ fn moving_in_pushes_and_staying_or_returning_while_open_does_not() {
     );
     assert_eq!(env.pushed().len(), 1, "no re-push: {:?}", env.pushed());
 
-    ok(
+    person::answer(
         &env.data_dir,
-        "hylla_question_answer",
-        json!({"question_id": question, "author": "developer", "body": "done"}),
+        question.as_str().expect("question id"),
+        "done",
     );
     move_to(&env.data_dir, "mv", "backlog");
     let reentered = move_to(&env.data_dir, "mv", NEEDS_YOU);
@@ -391,8 +387,8 @@ fn opens(click: &str) -> String {
 }
 
 /// A comment someone else writes is pushed exactly as a question is: one push
-/// naming the card, whose tap opens that comment. The developer's own comment
-/// pushes nothing.
+/// naming the card, whose tap opens that comment. No board tool writes as the
+/// developer, so a comment naming him is refused and pushes nothing.
 #[test]
 fn a_comment_by_anyone_but_the_developer_pushes_once() {
     let env = env();
@@ -407,12 +403,19 @@ fn a_comment_by_anyone_but_the_developer_pushes_once() {
     let id = written["node_id"].as_str().expect("id");
     assert!(opens(&click).contains(id), "{click} opens {id}");
 
-    let own = comment(&env.data_dir, "tf", "developer", false);
-    assert!(own.get("notify").is_none(), "{own}");
-    assert_eq!(env.pushed().len(), 1, "his own comment tells nobody");
+    let as_him = serve(
+        &env.data_dir,
+        &[(
+            "hylla_card_comment",
+            json!({"card_key": "tf", "author": "developer", "body": "Mine."}),
+        )],
+    )
+    .remove(0);
+    assert_eq!(refusal(&as_him), &json!("author-is-the-person"), "{as_him}");
+    assert_eq!(env.pushed().len(), 1, "a refused comment tells nobody");
 
     let listed = board_card(&env.data_dir, "tf");
-    assert_eq!(listed["comments"].as_array().map(Vec::len), Some(2));
+    assert_eq!(listed["comments"].as_array().map(Vec::len), Some(1));
 }
 
 /// The phone choice that silences a question silences a comment.
@@ -610,7 +613,13 @@ fn an_archived_card_takes_a_quiet_comment_and_refuses_an_escalation() {
     assert!(env.pushed().is_empty(), "{:?}", env.pushed());
     for (key, kept) in [("shelf", 1), ("later", 1)] {
         let card = stored(&env.data_dir, key);
-        let comments = card["comments"].as_array().expect("comments");
+        // The archive's own line in the thread is not a comment anyone wrote.
+        let comments: Vec<&Value> = card["comments"]
+            .as_array()
+            .expect("comments")
+            .iter()
+            .filter(|c| c["kind"] != json!("board_change"))
+            .collect();
         assert_eq!(comments.len(), kept, "nothing refused was written: {card}");
         assert!(comments.iter().all(|c| c.get("escalated").is_none()));
     }
@@ -618,7 +627,7 @@ fn an_archived_card_takes_a_quiet_comment_and_refuses_an_escalation() {
 
 /// An escalation tells the developer, so it is never written as him: the
 /// orchestrator naming `developer` is refused with nothing written, through
-/// the single tool and the batch.
+/// the single tool and the batch, as every board write naming him is.
 #[test]
 fn an_escalation_is_never_written_as_the_developer() {
     let env = env();
@@ -643,7 +652,7 @@ fn an_escalation_is_never_written_as_the_developer() {
     for response in &responses {
         assert_eq!(
             refusal(response),
-            &json!("escalate-as-developer"),
+            &json!("author-is-the-person"),
             "{response}"
         );
     }
