@@ -18942,3 +18942,21 @@ before it is pressed; empty space sits between the title bar and the card's cont
 
 Broken if: a surface's size is set anywhere but beside that surface's own settings; a setting carries
 a sentence of explanation; bold text measures more than the chosen weight + 200.
+
+## DL-609 · ONE BASE SIZE, EACH COMPONENT SCALES ITS OWN WAY; THE BOLD STEP IS A SETTING, THIN BY DEFAULT (dev-ruled 2026-10-10; supersedes DL-608 item 3; clarifies DL-598)
+
+1. **Never one size for everything.** While General is the only font setting, every configurable
+   component starts from the SAME base size. Each component then scales from that base to its own
+   needs: a header, an h2 or a button takes the step it needs, and those steps may differ between
+   components. The base and how the UI adapts to it are equal across components; the scale is not.
+2. **The bold step is a General setting**: bold = the chosen weight + the step. The default follows
+   the developer's own settings: normal 300 (his code/terminal weight), step +100, so bold is 400.
+   He picks the shipped default from labelled pictures of 400, 500 and 600.
+3. **General holds only the global font settings** (font, base size, weight, bold step). A component's
+   own size lives in that component's settings (terminal, file navigation, board, …), DL-608.
+4. **General carries a circled "i"**; hover or tap shows a short note: by default every part of the
+   app uses the same font and base size, and a part is changed in its own settings.
+
+Broken if: two components draw their body text at different sizes while General is the only font
+setting; a component's heading is forced to the base size; bold is not the chosen weight plus the
+step; a per-component size appears in General.
