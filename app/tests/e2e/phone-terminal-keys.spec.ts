@@ -614,8 +614,9 @@ for (const zoom of [1, 1.5, 1.55]) {
     /**
      * The mark that says this device holds the terminal sat over the
      * terminal's top right corner, on the first line of its output. It is in
-     * the strip under the terminal, beside the terminal's name, and covers no
-     * part of the terminal at all.
+     * the strip under the terminal and covers no part of the terminal at all.
+     * The strip names no terminal: the phone's status strip is gone (DL-559
+     * item 2), and the terminal list names it.
      */
     test("the mark for who holds the terminal covers none of its text", async ({
       page,
@@ -634,10 +635,11 @@ for (const zoom of [1, 1.5, 1.55]) {
 
       await expectNoOverlap(page, "terminal-owner-dot", "owner-terminal-text");
       await expectInsideScroller(page, "terminal-owner-dot", "owner-strip");
-      // The word is the mark's name, read out whether or not there is room
-      // to draw it beside the terminal's name.
+      // The word is the mark's name, read out and drawn.
       await expect(mark).toHaveText("Yours");
-      await expect(page.getByTestId("owner-strip")).toContainText("desktop 6");
+      await expect(page.getByTestId("owner-strip")).not.toContainText(
+        "desktop 6",
+      );
 
       await page.screenshot({
         path: info.outputPath(

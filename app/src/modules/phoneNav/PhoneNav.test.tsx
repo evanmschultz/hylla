@@ -1,4 +1,9 @@
 // @vitest-environment jsdom
+import type {
+  AgentNotification,
+  AgentSession,
+} from "@/modules/agents/lib/types";
+import { useAgentStore } from "@/modules/agents/store/agentStore";
 import { PhoneDrawer } from "@/modules/sidebar/PhoneDrawer";
 import type {
   HyllaSidebarPanel,
@@ -60,6 +65,7 @@ function Host(props: {
   openFeature?: (kind: "kanban" | "graph") => void;
   jumped?: (id: number) => void;
   created?: () => void;
+  boardNews?: number;
 }) {
   const [activeId, setActiveId] = useState(props.start);
   const [open, setOpen] = useState(false);
@@ -70,6 +76,18 @@ function Host(props: {
       fn(...a);
       setOpen(false);
     };
+  const jump = (id: number) => {
+    props.jumped?.(id);
+    setActiveId(id);
+  };
+  const terminals = {
+    terminals: TABS.filter((t) => t.kind === "terminal"),
+    activeId,
+    onPick: jump,
+    onNew: () => props.created?.(),
+    desktop: null,
+    shells: { of: () => null, subscribe: () => () => {} },
+  };
   return (
     <>
       {open ? (
@@ -79,15 +97,9 @@ function Host(props: {
             secondary={{ panels: [], activeView: null }}
             lead={[
               terminalsPanel({
-                terminals: TABS.filter((t) => t.kind === "terminal"),
-                activeId,
-                onPick: after((id: number) => {
-                  props.jumped?.(id);
-                  setActiveId(id);
-                }),
+                ...terminals,
+                onPick: after(jump),
                 onNew: after(() => props.created?.()),
-                desktop: null,
-                shells: { of: () => null, subscribe: () => () => {} },
               }),
             ]}
             ctx={{} as SidebarPanelContext}
@@ -102,6 +114,8 @@ function Host(props: {
         activeId={activeId}
         openFeature={props.openFeature ?? (() => {})}
         drawer={drawer}
+        terminals={terminals}
+        boardNews={props.boardNews}
       />
     </>
   );
@@ -211,5 +225,130 @@ describe("what the phone's tab bar does in the app", () => {
     tap("Sidebar");
     tap("Sidebar");
     expect(drawer()).toBeNull();
+  });
+});
+
+const waitingIn = (tabId: number, leafId: number): AgentSession => ({
+  leafId,
+  tabId,
+  agent: "claude",
+  status: "waiting",
+  startedAt: 0,
+  lastActivityAt: 0,
+  attentionSince: 0,
+});
+const doneIn = (
+  id: string,
+  tabId: number,
+  kind: AgentNotification["kind"] = "finished",
+): AgentNotification => ({
+  id,
+  source: "terminal",
+  leafId: tabId * 10,
+  tabId,
+  agent: "claude",
+  kind,
+  at: 0,
+  read: false,
+});
+
+describe("what is new shows as a count on its place (DL-556 item 3)", () => {
+  afterEach(() =>
+    useAgentStore.setState({
+      sessions: {},
+      localAgent: null,
+      notifications: [],
+    }),
+  );
+
+  const count = (name: RegExp) =>
+    within(bar())
+      .getByRole("button", { name })
+      .querySelector("[data-count-bubble]")?.textContent ?? null;
+
+  it("counts agents waiting and runs done on Terminals, and new cards on Board, each said in its name", () => {
+    useAgentStore.setState({
+      sessions: { 10: waitingIn(1, 10) },
+      // A board notice is the board's, never the terminals'.
+      notifications: [doneIn("n1", 3), doneIn("n2", 3, "question")],
+    });
+    render(<Host start={1} boardNews={4} />);
+    expect(
+      within(bar()).getByRole("button", { name: "Terminals, 2 new" }),
+    ).toBeTruthy();
+    expect(count(/^Terminals/)).toBe("2");
+    expect(
+      within(bar()).getByRole("button", { name: "Board, 4 new" }),
+    ).toBeTruthy();
+    expect(count(/^Board/)).toBe("4");
+    expect(count(/^Sidebar/)).toBeNull();
+    expect(count(/^Graph/)).toBeNull();
+  });
+
+  it("shows no count while nothing is new", () => {
+    render(<Host start={1} />);
+    expect(bar().querySelector("[data-count-bubble]")).toBeNull();
+    expect(
+      within(bar()).getByRole("button", { name: "Terminals" }),
+    ).toBeTruthy();
+  });
+
+  // DL-578 item 3 (D1): news in two terminals or more asks which one, in a
+  // bottom sheet with Cancel, on every size.
+  it("asks which terminal when two hold news, lists only those with their counts, and a pick opens it", () => {
+    useAgentStore.setState({
+      sessions: { 10: waitingIn(1, 10) },
+      notifications: [doneIn("n1", 3), doneIn("n2", 3)],
+    });
+    const jumped = vi.fn();
+    render(<Host start={2} jumped={jumped} />);
+    tap("Terminals, 3 new");
+    const sheet = screen.getByRole("dialog", { name: "Which terminal?" });
+    // The sheet, not the drawer.
+    expect(drawer()).toBeNull();
+    const rows = within(sheet).getAllByRole("button", { name: /, \d+ new/ });
+    expect(rows.map((r) => r.firstElementChild?.textContent)).toEqual([
+      "shell, 1 new",
+      "build, 2 new",
+    ]);
+    expect(
+      rows.map(
+        (r) =>
+          r.parentElement?.querySelector("[data-count-bubble]")?.textContent,
+      ),
+    ).toEqual(["1", "2"]);
+
+    // Cancel leaves the screen as it was.
+    fireEvent.click(within(sheet).getByRole("button", { name: "Cancel" }));
+    expect(
+      screen.queryByRole("dialog", { name: "Which terminal?" }),
+    ).toBeNull();
+    expect(jumped).not.toHaveBeenCalled();
+
+    tap("Terminals, 3 new");
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: "Which terminal?" })).getByRole(
+        "button",
+        { name: /^build/ },
+      ),
+    );
+    expect(jumped).toHaveBeenCalledWith(3);
+    expect(
+      screen.queryByRole("dialog", { name: "Which terminal?" }),
+    ).toBeNull();
+  });
+
+  it("opens the list as before when only one terminal holds news, with its count on its row", () => {
+    useAgentStore.setState({ notifications: [doneIn("n1", 3)] });
+    render(<Host start={2} />);
+    tap("Terminals, 1 new");
+    expect(
+      screen.queryByRole("dialog", { name: "Which terminal?" }),
+    ).toBeNull();
+    const list = within(drawer() as HTMLElement).getByTestId("terminal-rows");
+    const build = within(list).getByRole("button", { name: /^build, 1 new/ });
+    expect(
+      build.parentElement?.querySelector("[data-count-bubble]")?.textContent,
+    ).toBe("1");
   });
 });

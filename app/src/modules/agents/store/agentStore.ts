@@ -30,6 +30,8 @@ type AgentStoreState = {
     n: Omit<AgentNotification, "id" | "at" | "read"> & { read?: boolean },
   ) => void;
   markAllRead: () => void;
+  /** The person opened this terminal tab: what it said is now read. */
+  markTabRead: (tabId: number) => void;
   clearNotifications: () => void;
   /** Takes one notice out of the bell: the person opened it. */
   dismissNotification: (id: string) => void;
@@ -132,6 +134,23 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       if (!s.notifications.some((n) => !n.read)) return s;
       return {
         notifications: s.notifications.map((n) => ({ ...n, read: true })),
+      };
+    }),
+
+  markTabRead: (tabId) =>
+    set((s) => {
+      // A board notice is read on the board, never by looking at a terminal.
+      const mine = (n: AgentNotification) =>
+        n.source === "terminal" &&
+        n.tabId === tabId &&
+        !n.read &&
+        n.kind !== "question" &&
+        n.kind !== "comment";
+      if (!s.notifications.some(mine)) return s;
+      return {
+        notifications: s.notifications.map((n) =>
+          mine(n) ? { ...n, read: true } : n,
+        ),
       };
     }),
 

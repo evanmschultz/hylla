@@ -7,6 +7,7 @@ import {
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { HyllaClient, KanbanColumn } from "@/lib/hylla";
 import { useWorkingFolder } from "@/lib/workingFolder";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   cleanup,
   fireEvent,
@@ -15,7 +16,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Answer, desktop } from "./desktop.test-support";
 import { NewCardPanel } from "./NewCard";
@@ -302,11 +302,12 @@ describe("a new card", () => {
     );
   });
 
-  it("goes back to the board on Back and on Escape", () => {
+  // Back is the board header's arrow, above the panel (DL-557 item 3): the
+  // panel draws no labelled Back of its own; Escape still leaves it.
+  it("goes back to the board on Escape, and draws no Back button of its own", () => {
     const { onClose } = open(desk().client);
-    fireEvent.click(screen.getByTestId("kanban-new-card-back"));
-    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: /back/i })).toBeNull();
     fireEvent.keyDown(screen.getByLabelText("Title"), { key: "Escape" });
-    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

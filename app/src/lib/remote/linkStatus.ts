@@ -5,6 +5,8 @@
  * learn that a new one is live without being remounted.
  */
 
+import type { LinkAction, LinkTone } from "./LinkDot";
+
 export type LinkStatus = "connecting" | "live" | "lost";
 
 let current: LinkStatus = "connecting";
@@ -24,6 +26,64 @@ export function onLinkStatus(fn: (status: LinkStatus) => void): () => void {
   listeners.add(fn);
   return () => {
     listeners.delete(fn);
+  };
+}
+
+/**
+ * The phone's link as its sidebar shows it (DL-578 item 2): nothing is shown
+ * over the screen while the link is up, so its state, its key and what can be
+ * done with it, Pause and Forget, are in the sidebar. Said by the phone's boot,
+ * which owns the link, and read by the sidebar inside the desktop's App.
+ */
+export type LinkPanel = {
+  tone: LinkTone;
+  label: string;
+  detail: string[];
+  actions: LinkAction[];
+};
+
+let panel: LinkPanel | null = null;
+const panelListeners = new Set<() => void>();
+
+export function linkPanel(): LinkPanel | null {
+  return panel;
+}
+
+export function setLinkPanel(next: LinkPanel | null): void {
+  if (next === panel) return;
+  panel = next;
+  for (const fn of [...panelListeners]) fn();
+}
+
+export function onLinkPanel(fn: () => void): () => void {
+  panelListeners.add(fn);
+  return () => {
+    panelListeners.delete(fn);
+  };
+}
+
+/**
+ * Whether the phone's band saying the link stopped, with its one way back, is
+ * on screen. Anything else that would say the link is down, or offer a way
+ * back, stays quiet while it shows: the drop is said once, in one place.
+ */
+let bandShown = false;
+const bandListeners = new Set<() => void>();
+
+export function linkBandShown(): boolean {
+  return bandShown;
+}
+
+export function setLinkBandShown(next: boolean): void {
+  if (next === bandShown) return;
+  bandShown = next;
+  for (const fn of [...bandListeners]) fn();
+}
+
+export function onLinkBand(fn: () => void): () => void {
+  bandListeners.add(fn);
+  return () => {
+    bandListeners.delete(fn);
   };
 }
 

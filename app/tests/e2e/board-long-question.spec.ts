@@ -254,7 +254,8 @@ test.describe("long board question (live devserver)", () => {
     expect(questionInset).toBeGreaterThanOrEqual(12);
 
     // The card takes the board's own area (DL-460): the board's width is its
-    // width, with no handle of its own.
+    // width up to a reading width, centred there (DL-578 item 5), with no
+    // handle of its own.
     await expect(detail.getByRole("separator")).toHaveCount(0);
     const viewport = page.viewportSize();
     if (viewport === null) throw new Error("no viewport");
@@ -262,7 +263,12 @@ test.describe("long board question (live devserver)", () => {
     if (placed === null) throw new Error("the card is not laid out");
     expect(placed.x).toBeGreaterThanOrEqual(0);
     expect(placed.x + placed.width).toBeLessThanOrEqual(viewport.width);
-    expect(placed.width).toBeGreaterThan(viewport.width - 64);
+    expect(placed.width).toBeGreaterThan(Math.min(viewport.width - 64, 760));
+    expect(placed.width).toBeLessThanOrEqual(768 + 1);
+    expect(
+      Math.abs(placed.x - (viewport.width - placed.x - placed.width)),
+      "centred",
+    ).toBeLessThanOrEqual(2);
 
     const bodyOverflows = await page.evaluate(() => {
       const el = document.scrollingElement ?? document.documentElement;
@@ -356,9 +362,20 @@ test.describe("long board question (live devserver)", () => {
       };
       // Mid-question, the header's room goes to the thread above the line.
       await typingKeepsTheLine("middle", "A.");
-      // Focus back on the card: the writing is done and the header returns.
+      // Focus back on the card: the writing is done. The header returns where
+      // the card has room for it; a card shorter than `SHORT_PANEL_PX` (320)
+      // keeps it folded to its one line, one press away (DL-578 item 5).
       await detail.focus();
-      await expect(detail).toHaveAttribute("data-card-head", "shown");
+      const short = await detail.evaluate((el) => el.clientHeight < 320);
+      if (short) {
+        await page.waitForTimeout(200);
+        await expect(detail).toHaveAttribute("data-card-head", "hidden");
+        await expect(
+          detail.getByRole("button", { name: "Show header" }),
+        ).toBeVisible();
+      } else {
+        await expect(detail).toHaveAttribute("data-card-head", "shown");
+      }
       // At the end, where WebKit pulls the offset back as the scroller
       // changes size.
       await typingKeepsTheLine("end", " B.");
