@@ -18829,3 +18829,16 @@ attention is bold.
 
 Broken if: changing the global size moves a surface that has its own size; a surface with no own
 size does not follow the global size.
+
+## DL-600 · TWO RUST LANES STAY; A GATE CATCHES A LOAD FLAKE BY RE-RUNNING JUST THAT TEST, AND EVERY FLAKE GETS FIXED (dev-ruled 2026-10-09, card 17245788; keeps DL-431)
+
+1. **At most two Rust lanes at once stays** (DL-431). New lanes of any kind start only while the
+   5-minute load is under about three per core.
+2. **The gate catches a load flake:** a test that fails while the machine is loaded is re-run alone,
+   by its exact id, twice; it counts only if both re-runs pass. The first failure's log is kept, and
+   the gate result names every such test ("PASS, 2 flakes re-run").
+3. **Every flake becomes a card at once and gets fixed** (made fast and deterministic), never a raised
+   timeout. A test that fails a re-run is a real failure.
+
+Broken if: a gate passes over a failure without two clean re-runs by id; a re-run flake has no card;
+a timeout is raised instead of the test being fixed.
