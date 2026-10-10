@@ -39,14 +39,14 @@ export function PhoneTextSizeMaxSetting() {
         >
           <SelectTrigger
             size="sm"
-            className="h-8 w-44 text-[0.75rem]"
+            className="h-8 w-44 text-label"
             aria-label={TITLE}
           >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
             {IOS_TEXT_SIZES.map((s) => (
-              <SelectItem key={s.id} value={s.id} className="text-[0.75rem]">
+              <SelectItem key={s.id} value={s.id} className="text-label">
                 {s.label}
               </SelectItem>
             ))}
@@ -57,7 +57,7 @@ export function PhoneTextSizeMaxSetting() {
         <p
           role="alert"
           data-tone="error"
-          className="flex flex-col text-[0.75rem] text-destructive"
+          className="flex flex-col text-body text-destructive"
         >
           <span>{refused ? `Not saved. ${refused}` : fault}</span>
           {!refused && (

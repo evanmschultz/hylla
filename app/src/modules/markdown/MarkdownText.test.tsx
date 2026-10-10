@@ -84,10 +84,11 @@ describe("MarkdownText", () => {
       ["H4", "Steps"],
       ["H6", "Deep"],
     ]);
-    // Sized as body text, never the renderer's display sizes.
+    // A section title's size, under the panel title above them, never the
+    // renderer's display sizes, and never bold (DL-598).
     for (const h of placed) {
-      expect(h.className).toContain("text-sm");
-      expect(h.className).not.toMatch(/text-(lg|xl|2xl|3xl)/);
+      expect(h.className.split(/\s+/)).toContain("text-section");
+      expect(h.className).not.toMatch(/text-(lg|xl|2xl|3xl|panel|page)|font-/);
     }
     expect(container.querySelector("[node]")).toBeNull();
   });
@@ -111,7 +112,8 @@ describe("MarkdownText", () => {
       ["H3", "Why"],
       ["H5", "Deeper"],
     ]);
-    for (const h of placed) expect(h.className).toContain("text-sm");
+    for (const h of placed)
+      expect(h.className.split(/\s+/)).toContain("text-section");
   });
 
   it("draws a fenced block with no language as a block, its lines kept", async () => {

@@ -72,7 +72,7 @@ export function TerminalsList({
       {/* Wraps rather than clips: at a big zoom the button drops under the
           title instead of running off the drawer. */}
       <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-2 border-b border-border/60 pr-1 pl-4">
-        <h2 id="terminals-title" className="text-base font-semibold">
+        <h2 id="terminals-title" className="text-section">
           Terminals
         </h2>
         <Button
@@ -102,12 +102,15 @@ export function TerminalsList({
             }
           />
         ) : desktop !== null && listing.kind === "loading" ? null : (
-          <p className="px-4 py-2 text-sm text-muted-foreground">
+          <p className="px-4 py-2 text-body text-muted-foreground">
             No terminals yet. New starts one {runsOn(computer)}.
           </p>
         )}
         {desktop === null ? null : listing.kind === "loading" ? (
-          <p role="status" className="px-4 py-2 text-sm text-muted-foreground">
+          <p
+            role="status"
+            className="px-4 py-2 text-body text-muted-foreground"
+          >
             Loading...
           </p>
         ) : listing.kind === "failed" && !linkDown ? (
@@ -116,7 +119,7 @@ export function TerminalsList({
           <p
             role="alert"
             data-tone="error"
-            className="px-4 py-2 text-sm text-destructive"
+            className="px-4 py-2 text-body text-destructive"
           >
             Could not list the terminals {runsOn(computer)}: {listing.reason}
           </p>
@@ -127,7 +130,7 @@ export function TerminalsList({
             <button
               type="button"
               onClick={refresh}
-              className="min-h-(--touch-target) rounded-md px-2 text-sm text-muted-foreground hover:text-foreground"
+              className="min-h-(--touch-target) rounded-md px-2 text-label text-muted-foreground hover:text-foreground"
             >
               Refresh
             </button>

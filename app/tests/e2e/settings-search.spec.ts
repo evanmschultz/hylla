@@ -138,7 +138,7 @@ for (const host of ["window", "sheet"] as const) {
       await page.keyboard.press("Enter");
       await expect
         .poll(async () => (await hit(page)).title)
-        .toBe("Code font weight");
+        .toBe("Font weight");
       expect((await hit(page)).focused).toBe(true);
       await page.screenshot({ path: info.outputPath(`${host}-weight.png`) });
     });

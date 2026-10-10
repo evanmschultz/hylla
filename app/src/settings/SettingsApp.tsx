@@ -68,7 +68,7 @@ function PromptTemplatesTab(): JSX.Element {
   return (
     <Suspense
       fallback={
-        <div className="text-sm text-muted-foreground" role="status">
+        <div className="text-body text-muted-foreground" role="status">
           Loading prompts…
         </div>
       }
@@ -279,7 +279,7 @@ export function SettingsApp({
         <p
           role="status"
           aria-label="Settings"
-          className="text-[0.75rem] text-muted-foreground"
+          className="text-body text-muted-foreground"
         >
           Loading settings…
         </p>
@@ -295,6 +295,8 @@ export function SettingsApp({
         value={active}
         onValueChange={chooseTab}
         orientation="horizontal"
+        // Settings' own text size, when the person gave it one.
+        data-font-surface="settings"
         className="flex h-full min-h-0 flex-col gap-0 overflow-hidden bg-background text-foreground select-none"
       >
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border/60 bg-card/60 px-3">
@@ -307,7 +309,7 @@ export function SettingsApp({
                   id={tabId(t.id)}
                   aria-controls={panelId}
                   data-settings-tab={t.id}
-                  className="h-7 shrink-0 grow-0 gap-1.5 px-2.5 text-[0.75rem]"
+                  className="h-7 shrink-0 grow-0 gap-1.5 px-2.5"
                 >
                   <HugeiconsIcon icon={t.icon} size={13} strokeWidth={1.75} />
                   <span>{t.label}</span>
@@ -331,6 +333,7 @@ export function SettingsApp({
       value={active}
       onValueChange={chooseTab}
       orientation="horizontal"
+      data-font-surface="settings"
       className="flex h-screen flex-col gap-0 overflow-hidden bg-background text-foreground select-none"
     >
       <header
@@ -352,7 +355,7 @@ export function SettingsApp({
                 id={tabId(t.id)}
                 aria-controls={panelId}
                 data-settings-tab={t.id}
-                className="h-6 shrink-0 grow-0 gap-1.5 px-2.5 text-[0.71875rem]"
+                className="h-6 shrink-0 grow-0 gap-1.5 px-2.5"
               >
                 <HugeiconsIcon icon={t.icon} size={12} strokeWidth={1.75} />
                 <span>{t.label}</span>
@@ -374,6 +377,6 @@ export function SettingsApp({
   );
 }
 
-/** Sections set their own type sizes; the panel only adds a visible focus ring. */
+/** Sections set their own text roles; the panel only adds a visible focus ring. */
 const PANEL_CLASS =
   "flex-none rounded-md text-[length:inherit] focus-visible:ring-3 focus-visible:ring-ring/30";

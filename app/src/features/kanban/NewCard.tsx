@@ -180,7 +180,7 @@ export function NewCardPanel({
       data-readable=""
       // A reading width at most, centred: a form as wide as an iPad is hard
       // to read across.
-      className="relative mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col rounded-lg border bg-card text-sm text-card-foreground"
+      className="relative mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col rounded-lg border bg-card text-body text-card-foreground"
       onKeyDown={(e) => {
         // A menu or dialog opened here handles its own Escape first.
         if (e.key !== "Escape" || e.defaultPrevented) return;
@@ -197,7 +197,7 @@ export function NewCardPanel({
         className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4"
       >
         {/* Back is the board header's arrow, above it (DL-557 item 3). */}
-        <h2 id={headingId} className="text-lg font-medium text-foreground">
+        <h2 id={headingId} className="text-panel text-foreground">
           New card
         </h2>
         {declared.length === 0 && (

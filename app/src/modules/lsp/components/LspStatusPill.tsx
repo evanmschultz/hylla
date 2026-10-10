@@ -26,7 +26,7 @@ type Props = {
 };
 
 const PILL_BASE =
-  "hylla-pill-in ml-1.5 flex shrink-0 cursor-pointer [&_button]:cursor-pointer items-center gap-1 rounded-md border border-border/50 bg-accent/50 px-2 font-medium text-muted-foreground transition-colors duration-200 hover:bg-accent hover:text-foreground";
+  "hylla-pill-in ml-1.5 flex shrink-0 cursor-pointer [&_button]:cursor-pointer items-center gap-1 rounded-md border border-border/50 bg-accent/50 px-2 text-muted-foreground transition-colors duration-200 hover:bg-accent hover:text-foreground";
 
 /**
  * On the phone the pill sits in the status menu under a finger, so it and
@@ -35,9 +35,7 @@ const PILL_BASE =
  */
 function pillClass(): string {
   return `${PILL_BASE} ${
-    isPhoneBuild()
-      ? "min-h-(--touch-target) text-[0.8125rem]"
-      : "h-6 text-[0.65625rem]"
+    isPhoneBuild() ? "min-h-(--touch-target) text-body" : "h-6 text-small"
   }`;
 }
 
@@ -129,16 +127,16 @@ function ErrorPill({
       <PopoverContent
         side="top"
         align="start"
-        className="w-72 p-3 text-xs [&_button]:cursor-pointer"
+        className="w-72 p-3 text-body [&_button]:cursor-pointer"
       >
-        <div className="mb-1 font-medium text-foreground">{heading}</div>
+        <div className="mb-1 text-section text-foreground">{heading}</div>
         <p className="mb-2 text-muted-foreground">{reason}</p>
         {details ? (
           <details className="mb-2 text-muted-foreground">
             <summary className="cursor-pointer rounded-sm hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
               Details
             </summary>
-            <p className="mt-1 font-mono text-[0.6875rem] break-words select-text">
+            <p className="mt-1 font-mono text-small break-words select-text">
               {details}
             </p>
           </details>
@@ -146,7 +144,7 @@ function ErrorPill({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[0.6875rem] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-label text-muted-foreground hover:bg-accent hover:text-foreground"
             onClick={() => void restartPresetSessions(preset.id)}
           >
             <HugeiconsIcon icon={RefreshIcon} size={11} strokeWidth={1.9} />
@@ -154,7 +152,7 @@ function ErrorPill({
           </button>
           <button
             type="button"
-            className="rounded-md border border-border px-2 py-1 text-[0.6875rem] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="rounded-md border border-border px-2 py-1 text-label text-muted-foreground hover:bg-accent hover:text-foreground"
             onClick={() => void setLspActivation(preset.id, "dismissed")}
           >
             Disable
@@ -214,9 +212,9 @@ function InstallPill({ preset }: { preset: LspPreset }) {
       <PopoverContent
         side="top"
         align="start"
-        className="w-80 p-3 text-xs [&_button]:cursor-pointer"
+        className="w-80 p-3 text-body [&_button]:cursor-pointer"
       >
-        <div className="mb-2 font-medium text-foreground">
+        <div className="mb-2 text-section text-foreground">
           {preset.name} language server
         </div>
         <p className="mb-2 text-muted-foreground">
@@ -225,7 +223,7 @@ function InstallPill({ preset }: { preset: LspPreset }) {
           PATH. Install it, then check again:
         </p>
         {install ? (
-          <div className="mb-2 flex items-center gap-1 rounded-md border border-border bg-muted/40 px-2 py-1.5 font-mono text-[0.6875rem]">
+          <div className="mb-2 flex items-center gap-1 rounded-md border border-border bg-muted/40 px-2 py-1.5 font-mono text-small">
             <span className="min-w-0 flex-1 truncate select-text">
               {install.command}
             </span>
@@ -257,7 +255,7 @@ function InstallPill({ preset }: { preset: LspPreset }) {
           )}
           <button
             type="button"
-            className="rounded-md bg-primary px-2 py-1 text-[0.6875rem] font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-60"
+            className="rounded-md bg-primary px-2 py-1 text-label text-primary-foreground hover:bg-primary/90 disabled:opacity-60"
             onClick={checkAgain}
             disabled={checking}
           >
@@ -302,9 +300,9 @@ function ActivePill({
       <PopoverContent
         side="top"
         align="start"
-        className="w-64 p-3 text-xs [&_button]:cursor-pointer"
+        className="w-64 p-3 text-body [&_button]:cursor-pointer"
       >
-        <div className="mb-1 font-medium text-foreground">
+        <div className="mb-1 text-section text-foreground">
           {preset.name} language server
         </div>
         <p className="mb-2 text-muted-foreground">
@@ -314,7 +312,7 @@ function ActivePill({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[0.6875rem] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-label text-muted-foreground hover:bg-accent hover:text-foreground"
             onClick={() => void restartPresetSessions(preset.id)}
           >
             <HugeiconsIcon icon={RefreshIcon} size={11} strokeWidth={1.9} />
@@ -322,7 +320,7 @@ function ActivePill({
           </button>
           <button
             type="button"
-            className="rounded-md border border-border px-2 py-1 text-[0.6875rem] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="rounded-md border border-border px-2 py-1 text-label text-muted-foreground hover:bg-accent hover:text-foreground"
             onClick={() => void setLspActivation(preset.id, "dismissed")}
           >
             Disable

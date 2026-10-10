@@ -41,8 +41,24 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
     tab: "general",
     title: "Font size",
     description:
-      "Text in the whole app. The terminal, the editor and the app's main text all draw at exactly this size; headings and small labels keep their proportion.",
-    keywords: ["text size", "bigger", "smaller", "px"],
+      "Global: every surface follows it unless you give that surface its own size below. Headings and small text keep their share of it.",
+    keywords: ["text size", "bigger", "smaller", "px", "global"],
+  },
+  {
+    tab: "general",
+    title: "Sizes by surface",
+    description: "Each follows the global size unless you pick its own here.",
+    keywords: [
+      "sidebar",
+      "file tree",
+      "board",
+      "graph",
+      "settings",
+      "terminal",
+      "editor",
+      "own size",
+      "override",
+    ],
   },
   {
     tab: "general",
@@ -67,16 +83,17 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   },
   {
     tab: "general",
-    title: "Code font weight",
-    description: "How thick code letters are, in the editor and the terminal.",
-    keywords: ["bold", "thin", "light", "thickness"],
+    title: "Font weight",
+    description:
+      "How thick letters are, everywhere: interface, editor and terminal.",
+    keywords: ["bold", "thin", "light", "thickness", "code"],
   },
   {
     tab: "general",
-    title: "Code bold weight",
+    title: "Bold weight",
     description:
-      "How thick bold code is, in the editor and the terminal. Auto is the weight above, plus 300.",
-    keywords: ["bold", "prompt", "starship", "thickness"],
+      "How thick bold text is. Bold is never bigger. Auto is the weight above, plus 300.",
+    keywords: ["bold", "prompt", "starship", "thickness", "code"],
   },
   {
     tab: "general",

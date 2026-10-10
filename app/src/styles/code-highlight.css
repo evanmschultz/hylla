@@ -101,7 +101,6 @@
 .tok-function.tok-definition.tok-variableName,
 .tok-macroName {
   color: var(--tok-name);
-  font-weight: 500;
 }
 
 .tok-definition.tok-variableName,
@@ -156,7 +155,8 @@
 .tok-heading5,
 .tok-heading6 {
   color: var(--tok-heading);
-  font-weight: 600;
+  /* The two weights only (DL-598): bold is the chosen bold. */
+  font-weight: var(--code-font-weight-bold, 700);
 }
 
 .tok-link,
@@ -166,7 +166,7 @@
 }
 
 .tok-strong {
-  font-weight: 600;
+  font-weight: var(--code-font-weight-bold, 700);
 }
 
 .tok-emphasis {

@@ -86,7 +86,7 @@ export function StatusBar({
         data-testid="phone-status-strip"
         // Padding on every side: a button drawn edge to edge reads as part of
         // the strip's border, and the strip is as tall as its buttons need.
-        className="@container flex shrink-0 items-center gap-1 border-t border-border/60 bg-card/60 py-1 pr-1 pl-3 text-[0.6875rem]"
+        className="@container flex shrink-0 items-center gap-1 border-t border-border/60 bg-card/60 py-1 pr-1 pl-3 text-small"
       >
         {/* A strip too narrow for the name and who holds it side by side, as
             under a big text size, stacks them: both stay words on the glass. */}
@@ -116,7 +116,7 @@ export function StatusBar({
           <Button
             variant="ghost"
             size="touch"
-            className="text-[0.8125rem]"
+            className="text-label"
             aria-label="Save file"
             data-testid="status-save"
             onMouseDown={keepFocus}
@@ -140,7 +140,7 @@ export function StatusBar({
   }
 
   return (
-    <footer className="flex h-8 shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-card/60 pl-3 pr-4 text-[0.6875rem]">
+    <footer className="flex h-8 shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-card/60 pl-3 pr-4 text-small">
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <WorkspaceEnvSelector onSelect={onWorkspaceChange} />
         <CwdBreadcrumb
@@ -159,7 +159,7 @@ export function StatusBar({
             <PopoverTrigger asChild>
               <button
                 type="button"
-                className="flex shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-amber-500/15 px-2 py-0.5 text-[0.65625rem] font-medium text-amber-700 outline-none focus-visible:ring-3 focus-visible:ring-ring/30 dark:text-amber-400"
+                className="flex shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-amber-500/15 px-2 py-0.5 text-small text-amber-700 outline-none focus-visible:ring-3 focus-visible:ring-ring/30 dark:text-amber-400"
               >
                 <HugeiconsIcon
                   icon={IncognitoIcon}
@@ -173,7 +173,7 @@ export function StatusBar({
             <PopoverContent
               side="top"
               align="start"
-              className="w-auto max-w-64 rounded-lg p-2 text-[0.6875rem] leading-relaxed"
+              className="w-auto max-w-64 rounded-lg p-2 text-body leading-relaxed"
             >
               {PRIVATE_DETAIL}
             </PopoverContent>

@@ -59,7 +59,7 @@ function PickerBody({
   return (
     <>
       <div className="flex min-h-12 shrink-0 items-center gap-2 border-b border-border/60 pr-1 pl-4">
-        <SheetTitle className="flex-1 text-base">Which terminal?</SheetTitle>
+        <SheetTitle className="flex-1 text-section">Which terminal?</SheetTitle>
         <Button variant="ghost" size="touch" onClick={onDone}>
           Cancel
         </Button>

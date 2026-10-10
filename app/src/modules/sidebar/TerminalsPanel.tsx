@@ -92,7 +92,7 @@ export function TerminalsPanel({
       className="flex h-full min-h-0 flex-col"
     >
       <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-x-2 border-b border-border/60 pr-1 pl-3">
-        <h2 id="sidebar-terminals-title" className="text-sm font-semibold">
+        <h2 id="sidebar-terminals-title" className="text-section">
           Terminals
         </h2>
         <Button
@@ -108,7 +108,7 @@ export function TerminalsPanel({
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto py-1">
         {terminals.length === 0 ? (
-          <p className="px-3 py-2 text-sm text-muted-foreground">None yet.</p>
+          <p className="px-3 py-2 text-body text-muted-foreground">None yet.</p>
         ) : (
           <ul>
             {terminals.map((t, i) => {
@@ -121,22 +121,22 @@ export function TerminalsPanel({
                     onClick={() => onPick(t.id)}
                     aria-current={onScreen ? "page" : undefined}
                     className={cn(
-                      "flex min-h-9 w-full flex-col items-start gap-0.5 px-3 py-1.5 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset",
+                      "flex min-h-9 w-full flex-col items-start gap-0.5 px-3 py-1.5 text-left text-body outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset",
                       onScreen
-                        ? "bg-foreground/[0.07] font-medium text-foreground"
+                        ? "bg-foreground/[0.07] text-foreground"
                         : "text-foreground/90 hover:bg-foreground/[0.045]",
                     )}
                   >
                     <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                       <span className="min-w-0 break-words">{labelFor(t)}</span>
                       {sessions.length > 0 ? (
-                        <span className="text-xs font-normal text-muted-foreground">
+                        <span className="text-small font-normal text-muted-foreground">
                           {sessions.map(sessionName).join(", ")}
                         </span>
                       ) : null}
                     </span>
                     {onScreen || (shared && sessions.length > 0) ? (
-                      <span className="flex min-w-0 flex-wrap items-center gap-x-3 text-xs font-normal text-muted-foreground">
+                      <span className="flex min-w-0 flex-wrap items-center gap-x-3 text-small font-normal text-muted-foreground">
                         {onScreen ? (
                           <span className="text-foreground">On screen</span>
                         ) : null}
@@ -157,7 +157,7 @@ export function TerminalsPanel({
             })}
           </ul>
         )}
-        <p className="px-3 pt-2 pb-1 text-xs text-muted-foreground">
+        <p className="px-3 pt-2 pb-1 text-small text-muted-foreground">
           The grey name is what a paired device calls it.
         </p>
       </div>

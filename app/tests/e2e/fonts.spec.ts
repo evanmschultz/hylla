@@ -311,7 +311,7 @@ test("the settings window's own switch and controls move the main window's termi
   await settings.getByRole("option", { name: "18 px" }).click();
   await expect.poll(async () => (await drawn(page)).terminal).toBe(18);
 
-  await settings.getByRole("combobox", { name: "Code font weight" }).click();
+  await settings.getByRole("combobox", { name: "Font weight" }).click();
   await settings.getByRole("option", { name: "Light", exact: true }).click();
   await expect.poll(async () => (await drawn(page)).terminalWeight).toBe("300");
   expect((await drawn(page)).editorWeight).toBe("300");

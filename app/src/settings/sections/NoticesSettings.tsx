@@ -72,14 +72,14 @@ function TimeSelect({
     <Select value={String(value)} onValueChange={(v) => onPick(Number(v))}>
       <SelectTrigger
         size="sm"
-        className="h-8 w-28 text-[0.75rem]"
+        className="h-8 w-28 text-label"
         aria-label={label}
       >
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
         {withCurrent(choices, value).map((ms) => (
-          <SelectItem key={ms} value={String(ms)} className="text-[0.75rem]">
+          <SelectItem key={ms} value={String(ms)} className="text-label">
             {formatDuration(ms)}
           </SelectItem>
         ))}
@@ -137,9 +137,7 @@ export function NoticesSettings() {
   const group = (device: Device, heading: string) =>
     notices && (
       <div className="flex flex-col gap-2">
-        <span className="text-[0.6875rem] font-medium text-muted-foreground">
-          {heading}
-        </span>
+        <span className="text-small text-muted-foreground">{heading}</span>
         {KINDS.map((k) => (
           <SettingRow key={k.key} title={k.title} description={k[device]}>
             <Switch
@@ -169,13 +167,13 @@ export function NoticesSettings() {
         <p
           role="alert"
           data-tone="error"
-          className="text-[0.75rem] text-destructive"
+          className="text-body text-destructive"
         >
           {fault}
         </p>
       )}
       {missing && (
-        <p role="status" className="text-[0.75rem] text-muted-foreground">
+        <p role="status" className="text-body text-muted-foreground">
           Notices were not set. These are the defaults. Change one to save them.
         </p>
       )}

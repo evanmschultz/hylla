@@ -82,7 +82,7 @@ function Fact({
 }): ReactElement {
   return (
     <div className="flex flex-col gap-0.5">
-      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dt className="text-small text-muted-foreground">{label}</dt>
       <dd className="min-w-0 break-words">{children}</dd>
     </div>
   );
@@ -119,7 +119,7 @@ export function FileTrustFacts({
         <Fact label="Where it is">
           <code
             data-testid="file-trust-path"
-            className="block rounded-md bg-muted px-2 py-1 font-mono text-xs break-all"
+            className="block rounded-md bg-muted px-2 py-1 font-mono text-body break-all"
           >
             {trust.path}
           </code>
@@ -312,7 +312,7 @@ export function FileTrustPrompt({
         <WhyHyllaAsks onToggle={place} />
         <p
           data-testid="file-trust-remembered"
-          className="text-xs text-muted-foreground"
+          className="text-small text-muted-foreground"
         >
           {/* The phone's Settings has no trust list: decisions are listed
               and removed on the computer. */}
@@ -376,7 +376,7 @@ export function FileNotOpened({
       role="status"
       className="flex flex-col items-start gap-3 rounded-md bg-muted p-3"
     >
-      <p className="font-medium">You chose not to open this file.</p>
+      <p>You chose not to open this file.</p>
       <p>
         {`Hylla will not open ${trust.file_name} until you say you trust it.`}
       </p>

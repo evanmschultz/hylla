@@ -45,8 +45,8 @@ export function MarkdownViewToggle({
       className={cn(
         "m-0 inline-flex min-w-0 items-center gap-0.5 rounded-md border border-border/60 p-0.5",
         placement === "overlay"
-          ? "absolute right-3 top-3 z-10 bg-card/85 text-[0.6875rem] shadow-sm backdrop-blur"
-          : "shrink-0 text-xs",
+          ? "absolute right-3 top-3 z-10 bg-card/85 text-label shadow-sm backdrop-blur"
+          : "shrink-0 text-label",
       )}
     >
       <legend className="sr-only">{label}</legend>

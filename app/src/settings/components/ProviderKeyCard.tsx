@@ -74,11 +74,11 @@ export function ProviderKeyCard({
     <div className="flex flex-col gap-2 rounded-lg border border-border/60 bg-card/60 px-3 py-2.5">
       <div className="flex items-center gap-2">
         <ProviderIcon provider={provider.id} size={15} />
-        <span className="text-[0.78125rem] font-medium">{provider.label}</span>
+        <span className="text-body">{provider.label}</span>
         {currentKey ? (
           <Badge
             variant="outline"
-            className="ml-1 h-4 gap-1 border-border/60 bg-muted/40 px-1.5 text-[0.625rem] font-normal text-muted-foreground"
+            className="ml-1 h-4 gap-1 border-border/60 bg-muted/40 px-1.5 font-normal text-muted-foreground"
           >
             <HugeiconsIcon
               icon={CheckmarkCircle02Icon}
@@ -91,7 +91,7 @@ export function ProviderKeyCard({
         <button
           type="button"
           onClick={() => void openUrl(provider.consoleUrl)}
-          className="ml-auto inline-flex items-center gap-0.5 text-[0.65625rem] text-muted-foreground transition-colors hover:text-foreground"
+          className="ml-auto inline-flex items-center gap-0.5 text-label text-muted-foreground transition-colors hover:text-foreground"
         >
           Get key
           <HugeiconsIcon
@@ -143,7 +143,7 @@ export function ProviderKeyCard({
                     setEditing(false);
                   }
                 }}
-                className="h-8 pr-7 font-mono text-[0.71875rem]"
+                className="h-8 pr-7 font-mono"
               />
               <button
                 type="button"
@@ -163,21 +163,21 @@ export function ProviderKeyCard({
               size="sm"
               onClick={() => void submit()}
               disabled={saving || !value.trim()}
-              className="h-8 gap-1 px-3 text-[0.6875rem]"
+              className="h-8 gap-1 px-3"
             >
               {saving ? <Spinner className="size-3" /> : null}
               Save
             </Button>
           </div>
           {error ? (
-            <p className="text-[0.65625rem] text-destructive">{error}</p>
+            <p className="text-small text-destructive">{error}</p>
           ) : null}
         </div>
       ) : (
         <div className="flex items-center gap-1.5">
           <code
             className={cn(
-              "flex-1 truncate rounded-sm bg-muted/40 px-2 py-1 font-mono text-[0.6875rem] text-muted-foreground",
+              "flex-1 truncate rounded-sm bg-muted/40 px-2 py-1 font-mono text-small text-muted-foreground",
             )}
           >
             {maskKey(currentKey ?? "")}

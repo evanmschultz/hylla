@@ -26,8 +26,8 @@ export function LockScreen({
     <main className="flex flex-1 flex-col items-center justify-center gap-6 overflow-y-auto p-6">
       <HugeiconsIcon icon={LockIcon} size={32} aria-hidden="true" />
       <header className="flex flex-col items-center gap-1 text-center">
-        <h1 className="text-xl font-semibold">Hylla is locked</h1>
-        <p className="text-sm text-muted-foreground">
+        <h1 className="text-page">Hylla is locked</h1>
+        <p className="text-body text-muted-foreground">
           Unlock to reach <span className="font-mono">{host}</span>.
         </p>
       </header>

@@ -118,12 +118,13 @@ function Asking({
 }): JSX.Element {
   return (
     <>
-      <AlertDialogTitle className="text-[0.9375rem] font-semibold">
+      {/* A question waiting on the person: bold, at the panel title's size. */}
+      <AlertDialogTitle className="font-bold">
         {asking.length > 1
           ? `${asking.length} devices are waiting. Allow only yours.`
           : `Allow “${asking[0]?.label || "A device"}” to use this computer?`}
       </AlertDialogTitle>
-      <AlertDialogDescription className="text-[0.75rem]">
+      <AlertDialogDescription>
         {asking.length > 1
           ? "Allow only the one whose code your device shows."
           : "Allow only if your device shows:"}
@@ -131,13 +132,11 @@ function Asking({
       {asking.map((request, i) => (
         <div key={request.id} className="flex flex-col gap-3">
           {asking.length > 1 ? (
-            <p className="text-[0.8125rem] font-medium">
-              {request.label || "A device"}
-            </p>
+            <p className="text-body">{request.label || "A device"}</p>
           ) : null}
           <p
             data-testid="pair-approval-code"
-            className="font-mono text-4xl font-semibold tracking-wider"
+            className="font-mono text-page tracking-wider"
           >
             {request.code}
           </p>
@@ -157,7 +156,7 @@ function Asking({
           </div>
           <Fold
             title="Device fingerprint"
-            className="text-[0.6875rem] text-muted-foreground"
+            className="text-small text-muted-foreground"
           >
             <code className="select-text break-all font-mono">
               {request.fingerprint}
@@ -345,10 +344,7 @@ export function PairApproval({
               }}
             />
           ) : (
-            <AlertDialogTitle
-              role="status"
-              className="text-[0.9375rem] font-semibold"
-            >
+            <AlertDialogTitle role="status">
               Allowed “{view.after.label || "A device"}”.
             </AlertDialogTitle>
           )
@@ -364,7 +360,7 @@ export function PairApproval({
           <p
             role="alert"
             data-tone="error"
-            className="whitespace-pre-line text-[0.75rem] text-destructive"
+            className="whitespace-pre-line text-body text-destructive"
           >
             {problem}
           </p>

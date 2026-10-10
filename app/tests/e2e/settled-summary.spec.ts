@@ -297,6 +297,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "steady.ts": "not-readiness",
   "tauri-shell-bridge.ts": "not-readiness",
   "tauri-stub.ts": "not-readiness",
+  "text-roles.spec.ts": "not-readiness",
   "transport-timeout.spec.ts": "not-readiness",
   "trust-gate.spec.ts": "not-readiness",
   "trust.spec.ts": "not-readiness",

@@ -180,7 +180,7 @@ export function SettingsSearch({
         autoComplete="off"
         autoCapitalize="off"
         spellCheck={false}
-        className={cn(phone ? "h-11" : "h-9 md:text-[0.8125rem]")}
+        className={phone ? "h-11" : "h-9"}
       />
       {searching && results.length > 0 ? (
         <ul
@@ -212,10 +212,8 @@ export function SettingsSearch({
                   phone ? "min-h-11 py-2" : "min-h-8 py-1.5",
                 )}
               >
-                <span className="text-[0.78125rem] font-medium">
-                  {entry.title}
-                </span>
-                <span className="text-[0.6875rem] text-muted-foreground">
+                <span className="text-body">{entry.title}</span>
+                <span className="text-small text-muted-foreground">
                   {TAB_LABELS[entry.tab]}
                   {entry.under ? ` · shows when ${entry.under} is on` : ""}
                 </span>
@@ -227,7 +225,7 @@ export function SettingsSearch({
       <p
         role="status"
         aria-label="Search result"
-        className="min-h-[1lh] text-[0.6875rem] text-muted-foreground"
+        className="min-h-[1lh] text-small text-muted-foreground"
       >
         {status}
       </p>

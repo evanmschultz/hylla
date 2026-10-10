@@ -153,12 +153,42 @@ describe("a font the terminal cannot draw", () => {
   });
 });
 
-describe("the General code weight", () => {
+describe("the General weight", () => {
   it("is offered under Fonts, Thin to Bold, showing the saved weight", async () => {
     usePreferencesStore.setState({ codeFontWeight: "300" });
     await general();
-    const select = screen.getByRole("combobox", { name: "Code font weight" });
+    const select = screen.getByRole("combobox", { name: "Font weight" });
     expect(select.textContent).toMatch(/Light/);
+  });
+});
+
+// DL-598 R6: one list, each surface following the global size or its own.
+describe("sizes by surface", () => {
+  it("lists every surface, each saying whether it follows the global size", async () => {
+    usePreferencesStore.setState({
+      fontSize: 11,
+      terminalFontOverride: false,
+      terminalFontSize: 12,
+      editorFontOverride: true,
+      editorFontSize: 15,
+      surfaceFontSizes: { board: 14 },
+    });
+    await general();
+    const list = screen.getByTestId("surface-font-sizes");
+    const rows = [...list.querySelectorAll("[data-surface-size]")].map((r) => [
+      r.getAttribute("data-surface-size"),
+      r.querySelector('[role="combobox"]')?.textContent,
+    ]);
+    // The developer's saved terminal size with its switch off still follows.
+    expect(rows).toEqual([
+      ["sidebar", "Global, 11 px"],
+      ["board", "14 px"],
+      ["graph", "Global, 11 px"],
+      ["settings", "Global, 11 px"],
+      ["terminal", "Global, 11 px"],
+      ["editor", "15 px"],
+    ]);
+    expect(list.textContent).toMatch(/global size does not move it/);
   });
 });
 
@@ -172,7 +202,7 @@ describe("the bold weight, beside each weight picker", () => {
       terminalFontBoldWeight: "auto",
     });
     await general();
-    const code = screen.getByRole("combobox", { name: "Code bold weight" });
+    const code = screen.getByRole("combobox", { name: "Bold weight" });
     expect(code.textContent).toBe("Auto: Semi-Bold");
     const term = screen.getByRole("combobox", { name: "Terminal bold weight" });
     expect(term.textContent).toBe("Auto: Bold");
@@ -184,7 +214,7 @@ describe("the bold weight, beside each weight picker", () => {
       codeFontBoldWeight: "300",
     });
     await general();
-    const code = screen.getByRole("combobox", { name: "Code bold weight" });
+    const code = screen.getByRole("combobox", { name: "Bold weight" });
     expect(code.textContent).toBe("Light");
   });
 });

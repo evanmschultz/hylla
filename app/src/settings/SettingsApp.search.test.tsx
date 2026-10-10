@@ -107,10 +107,8 @@ describe("searching Settings", () => {
     await search("vim");
     await pick(/Vim mode/);
     await search("thick code");
-    await pick(/Code font weight/);
-    expect(row("Code font weight")?.hasAttribute("data-setting-found")).toBe(
-      true,
-    );
+    await pick(/^Font weight/);
+    expect(row("Font weight")?.hasAttribute("data-setting-found")).toBe(true);
     expect(document.querySelectorAll("[data-setting-found]")).toHaveLength(1);
   });
 

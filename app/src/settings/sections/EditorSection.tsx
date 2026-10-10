@@ -102,7 +102,7 @@ export function EditorSection() {
                 aria-label="Editor font size"
                 data-testid="editor-font-size"
                 size="sm"
-                className="h-8 w-28 text-[0.75rem]"
+                className="h-8 w-28 text-label"
               >
                 <SelectValue />
               </SelectTrigger>
@@ -111,7 +111,7 @@ export function EditorSection() {
                   <SelectItem
                     key={size}
                     value={String(size)}
-                    className="text-[0.75rem]"
+                    className="text-label"
                   >
                     {size} px
                   </SelectItem>
@@ -243,7 +243,7 @@ export function AutoSaveSettings() {
           >
             <SelectTrigger
               size="sm"
-              className="h-8 w-full text-[0.75rem]"
+              className="h-8 w-full text-label"
               aria-label="Auto save"
               aria-describedby={helpId}
             >
@@ -251,7 +251,7 @@ export function AutoSaveSettings() {
             </SelectTrigger>
             <SelectContent>
               {AUTO_SAVE_MODES.map((m) => (
-                <SelectItem key={m} value={m} className="text-[0.75rem]">
+                <SelectItem key={m} value={m} className="text-label">
                   {AUTO_SAVE_LABELS[m]}
                 </SelectItem>
               ))}
@@ -259,7 +259,7 @@ export function AutoSaveSettings() {
           </Select>
           <p
             id={helpId}
-            className="text-[0.65625rem] leading-relaxed text-muted-foreground"
+            className="text-small leading-relaxed text-muted-foreground"
           >
             {autoSaveHelp(mode, words)}
           </p>
@@ -293,7 +293,7 @@ function FormatterSelect({
 }) {
   return (
     <Select value={value} onValueChange={(v) => onChange(v as EditorFormatter)}>
-      <SelectTrigger className="h-8 w-40 text-[0.75rem]" aria-label={label}>
+      <SelectTrigger className="h-8 w-40 text-label" aria-label={label}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -331,7 +331,7 @@ function CustomFormatCommandInput() {
         onKeyDown={(e) => {
           if (e.key === "Enter") e.currentTarget.blur();
         }}
-        className="h-8 w-64 font-mono text-[0.75rem] md:text-[0.75rem]"
+        className="h-8 w-64 font-mono text-label"
       />
     </SettingRow>
   );
@@ -354,7 +354,7 @@ function FormatterOverrides() {
         <button
           type="button"
           disabled={unused.length === 0}
-          className="h-8 rounded-md border border-border px-3 text-[0.75rem] text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+          className="h-8 rounded-md border border-border px-3 text-label text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
           onClick={() => {
             const first = unused[0];
             if (first) update({ ...byLang, [first.ext]: "lsp" });
@@ -379,7 +379,7 @@ function FormatterOverrides() {
             }}
           >
             <SelectTrigger
-              className="h-7 w-44 text-[0.75rem]"
+              className="h-7 w-44 text-label"
               aria-label="Override language"
             >
               <SelectValue />
@@ -419,7 +419,7 @@ function FormatterOverrides() {
 
 function Label({ children }: { children: React.ReactNode }) {
   return (
-    <span className="text-[0.6875rem] font-medium tracking-tight text-muted-foreground">
+    <span className="text-section tracking-tight text-muted-foreground">
       {children}
     </span>
   );
@@ -469,9 +469,9 @@ function AutoSaveDelayInput({
               e.currentTarget.blur();
             }
           }}
-          className="h-8 w-20 rounded-md border border-border bg-background px-2.5 text-right text-[0.75rem] md:text-[0.75rem] tabular-nums outline-none focus:border-foreground/40 focus-visible:ring-0 focus-visible:border-foreground/40 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+          className="h-8 w-20 rounded-md border border-border bg-background px-2.5 text-right text-label tabular-nums outline-none focus:border-foreground/40 focus-visible:ring-0 focus-visible:border-foreground/40 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
         />
-        <span className="text-[0.6875rem] text-muted-foreground">sec</span>
+        <span className="text-small text-muted-foreground">sec</span>
       </div>
     </SettingRow>
   );

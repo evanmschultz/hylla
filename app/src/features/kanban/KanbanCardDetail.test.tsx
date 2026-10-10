@@ -1228,7 +1228,8 @@ describe("KanbanCardDetail on a board card", () => {
       level: Number(h.tagName[1]),
       words: h.textContent ?? "",
       markdown: h.hasAttribute("data-markdown-heading"),
-      small: h.className.includes("text-sm"),
+      // Under the title's panel size: a section title (DL-598).
+      small: h.className.split(/\s+/).includes("text-section"),
     }));
     // The title leads, and nothing after it ranks with or above it.
     expect(headings[0]).toMatchObject({ level: 2, words: "Release name" });
@@ -1292,7 +1293,8 @@ describe("KanbanCardDetail on a board card", () => {
       level: Number(h.tagName[1]),
       words: h.textContent ?? "",
       markdown: h.hasAttribute("data-markdown-heading"),
-      small: h.className.includes("text-sm"),
+      // Under the title's panel size: a section title (DL-598).
+      small: h.className.split(/\s+/).includes("text-section"),
     }));
     expect(headings[0]).toMatchObject({ level: 2, words: "Release name" });
     headings.slice(1).forEach((h, i) => {
@@ -1494,13 +1496,16 @@ describe("deleting a card", () => {
       "On it now: 3 questions (2 still open) and 1 reply.",
     );
     // Cancel is the last button, nearest the thumb when they stack, and the
-    // heavier one; the gap keeps a short thumb off Delete.
+    // heavier one, at the same size; the gap keeps a short thumb off Delete.
     const buttons = within(ask).getAllByRole("button");
     expect(buttons.map((b) => b.textContent)).toEqual(["Cancel", DELETE]);
     const footer = ask.querySelector('[data-slot="alert-dialog-footer"]');
     expect(footer?.className).toMatch(/\bflex-col-reverse\b/);
     expect(footer?.className).toMatch(/(^| )gap-4( |$)/);
-    expect(buttons[0].className).toMatch(/\bfont-semibold\b/);
+    expect(buttons.map((b) => /\bfont-bold\b/.test(b.className))).toEqual([
+      true,
+      false,
+    ]);
     // The filled button is the safe one. Delete, which stacks above it on a
     // phone, is outlined: the eye's first landing is never the destroyer.
     expect(

@@ -208,7 +208,7 @@ export function BoardSearchSetting({ client: injected }: Props = {}) {
         >
           <SelectTrigger
             size="sm"
-            className="h-8 w-48 text-[0.75rem]"
+            className="h-8 w-48 text-label"
             aria-label={MODEL}
             aria-invalid={refused?.fault === "model" ? true : undefined}
             aria-describedby={problem === null ? undefined : problemId}
@@ -223,7 +223,7 @@ export function BoardSearchSetting({ client: injected }: Props = {}) {
               <SelectItem
                 key={m.algo_id}
                 value={m.algo_id}
-                className="text-[0.75rem]"
+                className="text-label"
               >
                 {m.algo_id}
               </SelectItem>
@@ -250,14 +250,14 @@ export function BoardSearchSetting({ client: injected }: Props = {}) {
           onKeyDown={(e) => {
             if (e.key === "Enter") e.currentTarget.blur();
           }}
-          className="h-8 w-24 rounded-md border border-border bg-background px-2.5 text-[0.75rem] outline-none focus:border-foreground/40 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 aria-invalid:border-destructive"
+          className="h-8 w-24 rounded-md border border-border bg-background px-2.5 text-label outline-none focus:border-foreground/40 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 aria-invalid:border-destructive"
         />
       </SettingRow>
       {problem !== null && (
         <div
           role="alert"
           data-tone="error"
-          className="flex flex-col gap-1 text-[0.75rem] text-destructive [overflow-wrap:anywhere]"
+          className="flex flex-col gap-1 text-body text-destructive [overflow-wrap:anywhere]"
         >
           <p id={problemId}>{problem.said}</p>
           {problem.detail !== null && (

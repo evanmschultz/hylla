@@ -34,7 +34,7 @@ export function DiagnosticsBadge({ filePath }: Props) {
       role="img"
       aria-label={spoken}
       data-testid="diagnostics-badge"
-      className="hylla-pill-in flex shrink-0 cursor-default items-center gap-2 text-[0.65625rem] font-medium tabular-nums"
+      className="hylla-pill-in flex shrink-0 cursor-default items-center gap-2 text-small tabular-nums"
     >
       {counts.errors > 0 ? (
         <span

@@ -125,7 +125,7 @@ function SaveThere({
         <div
           role="status"
           data-testid="markup-saved"
-          className="mt-1 font-medium text-foreground"
+          className="mt-1 text-foreground"
         >
           {saved ? "Saved. Ready to send." : "Not saved in Preview yet."}
         </div>

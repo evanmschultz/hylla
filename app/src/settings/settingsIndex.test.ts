@@ -118,14 +118,18 @@ describe("searching", () => {
   it("finds by description and by keyword", () => {
     const thick = searchSettings("thick", tabs, false).map((e) => e.title);
     expect(thick).toEqual([
-      "Code font weight",
-      "Code bold weight",
+      "Font weight",
+      "Bold weight",
       "Terminal font weight",
       "Terminal bold weight",
     ]);
     expect(searchSettings("starship", tabs, false).map((e) => e.title)).toEqual(
-      ["Code bold weight", "Terminal bold weight"],
+      ["Bold weight", "Terminal bold weight"],
     );
+    // Each surface's own size is found by the surface's name.
+    expect(
+      searchSettings("board size", tabs, false).map((e) => e.title),
+    ).toContain("Sizes by surface");
     expect(searchSettings("dark mode", tabs, false)[0]?.title).toBe(
       "Appearance",
     );

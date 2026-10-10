@@ -20,6 +20,9 @@ import {
   BOLD_WEIGHT_AUTO,
   boldWeight,
   FONT_SIZES,
+  FONT_SURFACES,
+  SURFACE_NAMES,
+  surfaceOwnSize,
   type TerminalFontField,
   terminalFontField,
 } from "@/modules/settings/fontSettings";
@@ -41,6 +44,7 @@ import {
   setPhoneTerminalFontSize,
   setRestoreWindowState,
   setShowHidden,
+  setSurfaceFontSize,
   setTerminalComposeAutocorrect,
   setTerminalCursorBlink,
   setTerminalFontBoldWeight,
@@ -69,6 +73,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { invoke } from "@tauri-apps/api/core";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { useEffect, useId, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { SectionHeader } from "../components/SectionHeader";
 import { SettingRow } from "../components/SettingRow";
 import { AttachmentLimitSetting } from "./AttachmentLimitSetting";
@@ -191,13 +196,13 @@ export function GeneralSection() {
               )}
             >
               <HugeiconsIcon icon={o.icon} size={18} strokeWidth={1.5} />
-              <span className="text-[0.71875rem]">{o.label}</span>
+              <span className="text-label">{o.label}</span>
             </button>
           ))}
         </div>
-        <p className="text-[0.6875rem] text-muted-foreground">
+        <p className="text-small text-muted-foreground">
           For theme, background and customization, see the{" "}
-          <strong className="font-medium text-foreground">Themes</strong> tab.
+          <span className="text-foreground">Themes</span> tab.
         </p>
       </div>
 
@@ -251,16 +256,13 @@ export function GeneralSection() {
                   <TooltipTrigger asChild>
                     <button
                       type="button"
-                      className="cursor-help text-[0.6875rem] text-muted-foreground/70 leading-none"
+                      className="cursor-help text-small text-muted-foreground/70 leading-none"
                       aria-label="More info about WebGL renderer"
                     >
                       ⓘ
                     </button>
                   </TooltipTrigger>
-                  <TooltipContent
-                    side="top"
-                    className="max-w-65 text-[0.6875rem]"
-                  >
+                  <TooltipContent side="top" className="max-w-65 text-small">
                     xterm's WebGL renderer caches glyphs in a GPU texture atlas.
                     On some macOS setups (especially with Nerd Fonts), the atlas
                     corrupts and terminal text becomes unreadable. Turn this off
@@ -307,21 +309,17 @@ export function GeneralSection() {
           >
             <SelectTrigger
               value={terminalShell || SHELL_AUTO}
-              className="h-8 w-40 text-[0.75rem]"
+              className="h-8 w-40 text-label"
               aria-label="Integrated terminal shell"
             >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value={SHELL_AUTO} className="text-[0.75rem]">
+              <SelectItem value={SHELL_AUTO} className="text-label">
                 Auto
               </SelectItem>
               {shells.map((s) => (
-                <SelectItem
-                  key={s.path}
-                  value={s.path}
-                  className="text-[0.75rem]"
-                >
+                <SelectItem key={s.path} value={s.path} className="text-label">
                   {s.name}
                 </SelectItem>
               ))}
@@ -339,20 +337,20 @@ export function GeneralSection() {
             >
               <SelectTrigger
                 value={defaultWorkspaceEnv}
-                className="h-8 w-40 text-[0.75rem]"
+                className="h-8 w-40 text-label"
                 aria-label="Workspace environment"
               >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="local" className="text-[0.75rem]">
+                <SelectItem value="local" className="text-label">
                   Windows
                 </SelectItem>
                 {wslDistros.map((d) => (
                   <SelectItem
                     key={d.name}
                     value={`wsl:${d.name}`}
-                    className="text-[0.75rem]"
+                    className="text-label"
                   >
                     WSL: {d.name}
                   </SelectItem>
@@ -363,7 +361,7 @@ export function GeneralSection() {
                   ) && (
                     <SelectItem
                       value={defaultWorkspaceEnv}
-                      className="text-[0.75rem]"
+                      className="text-label"
                     >
                       {defaultWorkspaceEnv.slice("wsl:".length)} (unavailable)
                     </SelectItem>
@@ -378,7 +376,7 @@ export function GeneralSection() {
           description={
             terminalFontOverride
               ? "On: the terminal uses the settings below."
-              : "Off: the terminal uses Font size, Code font and the code weights from Fonts above."
+              : "Off: the terminal uses Font size, Code font and the weights from Fonts above."
           }
         >
           <Switch
@@ -453,7 +451,7 @@ export function GeneralSection() {
                 <SelectTrigger
                   aria-label="Terminal letter spacing"
                   size="sm"
-                  className="h-8 w-28 text-[0.75rem]"
+                  className="h-8 w-28 text-label"
                 >
                   <SelectValue />
                 </SelectTrigger>
@@ -462,7 +460,7 @@ export function GeneralSection() {
                     <SelectItem
                       key={v}
                       value={String(v)}
-                      className="text-[0.75rem]"
+                      className="text-label"
                     >
                       {v > 0 ? `+${v}` : v} px
                     </SelectItem>
@@ -482,7 +480,7 @@ export function GeneralSection() {
           >
             <SelectTrigger
               size="sm"
-              className="h-8 w-36 text-[0.75rem]"
+              className="h-8 w-36 text-label"
               aria-label="Scrollback"
             >
               <SelectValue />
@@ -492,7 +490,7 @@ export function GeneralSection() {
                 <SelectItem
                   key={lines}
                   value={String(lines)}
-                  className="text-[0.75rem]"
+                  className="text-label"
                 >
                   {lines.toLocaleString()} lines
                 </SelectItem>
@@ -586,15 +584,15 @@ export function GeneralSection() {
 
 function Label({ children }: { children: React.ReactNode }) {
   return (
-    <span className="text-[0.6875rem] font-medium tracking-tight text-muted-foreground">
+    <span className="text-section tracking-tight text-muted-foreground">
       {children}
     </span>
   );
 }
 
 /**
- * The General fonts: one size and two faces that every area draws with,
- * unless that area's own override switch is on.
+ * The General fonts: one size, one weight and two faces that every surface
+ * draws with, unless that surface has its own size.
  */
 function FontSettings({ codeProblem }: { codeProblem: string | null }) {
   const fontSize = usePreferencesStore((s) => s.fontSize);
@@ -607,7 +605,7 @@ function FontSettings({ codeProblem }: { codeProblem: string | null }) {
       <Label>Fonts</Label>
       <SettingRow
         title="Font size"
-        description="Text in the whole app. The terminal, the editor and the app's main text all draw at exactly this size; headings and small labels keep their proportion."
+        description="Global: every surface follows it unless you give that surface its own size below. Headings and small text keep their share of it."
       >
         <SizeSelect
           label="Font size"
@@ -617,6 +615,7 @@ function FontSettings({ codeProblem }: { codeProblem: string | null }) {
           onChange={(v) => void setFontSize(v)}
         />
       </SettingRow>
+      <SurfaceSizes />
       {/* Only the phone follows a system text size. */}
       {isPhoneBuild() && <PhoneTextSizeMaxSetting />}
       <FontFamilyInput
@@ -637,30 +636,108 @@ function FontSettings({ codeProblem }: { codeProblem: string | null }) {
         problem={codeProblem}
       />
       <SettingRow
-        title="Code font weight"
-        description="How thick code letters are, in the editor and the terminal."
+        title="Font weight"
+        description="How thick letters are, everywhere: interface, editor and terminal."
       >
         <WeightSelect
-          label="Code font weight"
+          label="Font weight"
           value={codeFontWeight}
           onChange={(v) => void setCodeFontWeight(v)}
         />
       </SettingRow>
       <SettingRow
-        title="Code bold weight"
-        description="How thick bold code is, in the editor and the terminal. Auto is the weight above, plus 300."
+        title="Bold weight"
+        description="How thick bold text is. Bold is never bigger. Auto is the weight above, plus 300."
       >
         <BoldWeightSelect
-          label="Code bold weight"
+          label="Bold weight"
           weight={codeFontWeight}
           value={codeFontBoldWeight}
           onChange={(v) => void setCodeFontBoldWeight(v)}
         />
       </SettingRow>
-      <p className="text-[0.6875rem] text-muted-foreground">
-        Own font for one area: the switch under Terminal, below, or in the
-        Editor tab.
-      </p>
+    </div>
+  );
+}
+
+/** What a surface's size picker shows while it follows the global size. */
+const FOLLOWS = "follows";
+
+/**
+ * One row per surface: it follows the global size, or has its own, which the
+ * global size then no longer moves (DL-598). The terminal's own size is its
+ * Own font switch under Terminal; the editor's is the Editor tab's switch.
+ */
+function SurfaceSizes() {
+  const fontSize = usePreferencesStore((s) => s.fontSize);
+  const phone = isPhoneBuild();
+  const own = usePreferencesStore(
+    useShallow((s) =>
+      FONT_SURFACES.map((surface) => surfaceOwnSize(s, surface, phone)),
+    ),
+  );
+  return (
+    <div
+      data-testid="surface-font-sizes"
+      data-setting-title="Sizes by surface"
+      className="flex flex-col gap-2 rounded-lg border border-border/60 px-3 py-2.5"
+    >
+      <span className="text-body">Sizes by surface</span>
+      <span className="text-small text-muted-foreground">
+        Each follows the global size unless you pick its own here.
+      </span>
+      <ul className="flex flex-col gap-1.5">
+        {FONT_SURFACES.map((surface, i) => {
+          const size = own[i];
+          const name = SURFACE_NAMES[surface];
+          return (
+            <li
+              key={surface}
+              data-surface-size={surface}
+              className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1"
+            >
+              <span className="flex min-w-0 flex-col">
+                <span className="text-body">{name}</span>
+                <span className="text-small text-muted-foreground">
+                  {size === null
+                    ? `Follows the global size, ${fontSize} px`
+                    : `Own size, ${size} px: the global size does not move it`}
+                </span>
+              </span>
+              <Select
+                value={size === null ? FOLLOWS : String(size)}
+                onValueChange={(v) =>
+                  void setSurfaceFontSize(
+                    surface,
+                    v === FOLLOWS ? null : Number(v),
+                  )
+                }
+              >
+                <SelectTrigger
+                  aria-label={`${name} size`}
+                  data-testid={`surface-size-${surface}`}
+                  size="sm"
+                  // Never wider than its row: at 200% on a small phone the
+                  // row is narrower than the box's own width.
+                  className="h-8 w-44 max-w-full text-label"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {/* Short, so the box shows it whole: the line beside the
+                      name says the rest. */}
+                  <SelectItem value={FOLLOWS}>Global, {fontSize} px</SelectItem>
+                  {FONT_SIZES.map((s) => (
+                    <SelectItem key={s} value={String(s)}>
+                      {s} px
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }
@@ -682,10 +759,10 @@ function TerminalFontNotice() {
   if (!shown || !on) return null;
   return (
     <Alert role="status" aria-label="Font update">
-      <AlertTitle className="text-[0.78125rem]">
+      <AlertTitle>
         The font update turned on Own font for the terminal
       </AlertTitle>
-      <AlertDescription className="text-[0.71875rem]">
+      <AlertDescription>
         It kept your terminal's font as it was. To use Font size and Code font
         above, turn it off.
       </AlertDescription>
@@ -707,13 +784,13 @@ function WeightSelect({
       <SelectTrigger
         aria-label={label}
         value={value}
-        className="h-8 w-28 text-[0.75rem]"
+        className="h-8 w-28 text-label"
       >
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
         {FONT_WEIGHTS.map((w) => (
-          <SelectItem key={w.value} value={w.value} className="text-[0.75rem]">
+          <SelectItem key={w.value} value={w.value} className="text-label">
             {w.label}
           </SelectItem>
         ))}
@@ -741,16 +818,16 @@ function BoldWeightSelect({
       <SelectTrigger
         aria-label={label}
         value={value}
-        className="h-8 w-36 text-[0.75rem]"
+        className="h-8 w-36 text-label"
       >
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        <SelectItem value={BOLD_WEIGHT_AUTO} className="text-[0.75rem]">
+        <SelectItem value={BOLD_WEIGHT_AUTO} className="text-label">
           {auto}
         </SelectItem>
         {BOLD_WEIGHTS.map((w) => (
-          <SelectItem key={w.value} value={w.value} className="text-[0.75rem]">
+          <SelectItem key={w.value} value={w.value} className="text-label">
             {w.label}
           </SelectItem>
         ))}
@@ -778,17 +855,13 @@ function SizeSelect({
         aria-label={label}
         data-testid={testId}
         size="sm"
-        className="h-8 w-28 text-[0.75rem]"
+        className="h-8 w-28 text-label"
       >
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
         {sizes.map((size) => (
-          <SelectItem
-            key={size}
-            value={String(size)}
-            className="text-[0.75rem]"
-          >
+          <SelectItem key={size} value={String(size)} className="text-label">
             {size} px
           </SelectItem>
         ))}
@@ -877,7 +950,7 @@ function FontFamilyInput({
           onKeyDown={(e) => {
             if (e.key === "Enter") e.currentTarget.blur();
           }}
-          className="h-8 w-48 rounded-md border border-border bg-background px-2.5 text-[0.75rem] outline-none focus:border-foreground/40 focus-visible:ring-2 focus-visible:ring-ring aria-invalid:border-destructive"
+          className="h-8 w-48 rounded-md border border-border bg-background px-2.5 text-label outline-none focus:border-foreground/40 focus-visible:ring-2 focus-visible:ring-ring aria-invalid:border-destructive"
         />
       </SettingRow>
       {problem ? (
@@ -887,10 +960,8 @@ function FontFamilyInput({
           data-tone="error"
           data-testid={`${testId}-problem`}
         >
-          <AlertTitle className="text-[0.78125rem]">
-            The terminal can't use this font
-          </AlertTitle>
-          <AlertDescription className="text-[0.71875rem]">
+          <AlertTitle>The terminal can't use this font</AlertTitle>
+          <AlertDescription>
             {problem.charAt(0).toUpperCase() + problem.slice(1)}. The terminal
             uses a fallback font until this is fixed.
           </AlertDescription>

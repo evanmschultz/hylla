@@ -116,7 +116,7 @@ export default function ArtifactPane({
     <>
       <button
         type="button"
-        className="fixed left-4 top-4 z-40 rounded-md border bg-background/95 px-3 py-2 text-xs font-semibold uppercase shadow-sm backdrop-blur sm:hidden"
+        className="fixed left-4 top-4 z-40 rounded-md border bg-background/95 px-3 py-2 text-label uppercase shadow-sm backdrop-blur sm:hidden"
         aria-controls="artifact-pane"
         aria-expanded={mobileOpen}
         onClick={() => setMobileOpen(true)}
@@ -134,12 +134,10 @@ export default function ArtifactPane({
         data-testid="artifact-pane"
       >
         <div className="flex items-center justify-between">
-          <h2 className="text-xs font-semibold uppercase text-muted-foreground">
-            Artifacts
-          </h2>
+          <h2 className="text-section text-muted-foreground">Artifacts</h2>
           <button
             type="button"
-            className="rounded-sm px-2 py-1 text-xs hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring sm:hidden"
+            className="rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring sm:hidden"
             onClick={() => setMobileOpen(false)}
             data-testid="artifact-pane-mobile-close"
           >
@@ -149,7 +147,7 @@ export default function ArtifactPane({
 
         {status === "loading" && rows.length === 0 && (
           <div
-            className="flex items-center gap-2 py-2 text-xs text-muted-foreground"
+            className="flex items-center gap-2 py-2 text-body text-muted-foreground"
             role="status"
           >
             <Spinner className="size-4" />
@@ -172,7 +170,7 @@ export default function ArtifactPane({
 
         {status === "ready" && rows.length === 0 && (
           <p
-            className="py-2 text-xs text-muted-foreground"
+            className="py-2 text-body text-muted-foreground"
             data-testid="artifact-pane-empty"
           >
             No artifacts ingested yet.
@@ -213,12 +211,10 @@ export default function ArtifactPane({
                     void selectArtifact(row.ref);
                   }}
                   data-testid={`artifact-row-${row.ref.artifact_id}`}
-                  className="flex w-full flex-col gap-1 rounded-md border px-2 py-1.5 text-left text-xs transition-colors data-[active=true]:border-primary data-[active=true]:bg-accent hover:bg-accent"
+                  className="flex w-full flex-col gap-1 rounded-md border px-2 py-1.5 text-left text-body transition-colors data-[active=true]:border-primary data-[active=true]:bg-accent hover:bg-accent"
                   data-active={active}
                 >
-                  <span className="truncate font-medium">
-                    {row.displayName}
-                  </span>
+                  <span className="truncate">{row.displayName}</span>
                   {/* "raw" prefix (not "nodes:") is deliberate: this is
                     `graph_stats.node_count`/`edge_count` — RAW storage counts
                     for the scope, NOT the decl-level `graph_view.node_total`

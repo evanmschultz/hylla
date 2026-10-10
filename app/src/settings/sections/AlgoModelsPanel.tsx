@@ -297,11 +297,11 @@ export function AlgoModelsPanel() {
 
       <ul className="flex flex-col gap-2" data-testid="algo-list">
         {rows === null && !loadError ? (
-          <li className="text-xs text-muted-foreground">Loading…</li>
+          <li className="text-body text-muted-foreground">Loading…</li>
         ) : null}
         {rows?.length === 0 ? (
           <li
-            className="text-xs text-muted-foreground"
+            className="text-body text-muted-foreground"
             data-testid="algo-empty"
           >
             No per-algo overrides — the enrichment/embedding tiers use their
@@ -315,8 +315,8 @@ export function AlgoModelsPanel() {
             className="flex items-center justify-between gap-3 rounded-2xl border border-border/60 bg-card/40 px-4 py-3"
           >
             <div className="flex min-w-0 flex-col gap-0.5">
-              <span className="text-sm font-medium">{r.algo_id}</span>
-              <span className="truncate text-xs text-muted-foreground">
+              <span className="text-body">{r.algo_id}</span>
+              <span className="truncate text-small text-muted-foreground">
                 {r.setting.model}
                 {r.setting.reasoning_effort
                   ? ` · ${r.setting.reasoning_effort}`
@@ -363,7 +363,7 @@ export function AlgoModelsPanel() {
           }}
         >
           {/* The section's title is the page's h1, so the form's is an h2. */}
-          <h2 className="text-sm font-semibold">
+          <h2 className="text-section">
             {isNew ? "New algo setting" : `Edit “${draft.algo_id}”`}
           </h2>
 
@@ -498,12 +498,10 @@ function Field({
 }) {
   return (
     <div className="flex flex-col gap-1.5">
-      <Label htmlFor={id} className="text-xs">
-        {label}
-      </Label>
+      <Label htmlFor={id}>{label}</Label>
       {children}
       {hint ? (
-        <p id={`${id}-hint`} className="text-xs text-muted-foreground">
+        <p id={`${id}-hint`} className="text-small text-muted-foreground">
           {hint}
         </p>
       ) : null}

@@ -29,9 +29,12 @@ import {
 import {
   BOLD_WEIGHT_AUTO,
   clampFontSize,
+  coerceSurfaceFontSizes,
   FONT_SETTINGS_VERSION,
   FONT_SIZE_DEFAULT,
+  type FontSurface,
   migrateFontPrefs,
+  type SurfaceFontSizes,
   terminalFont,
   weightNumber,
 } from "@/modules/settings/fontSettings";
@@ -182,6 +185,11 @@ export type Preferences = {
   editorFontSize: number;
   /** While off, the terminal ignores its own four font settings. */
   terminalFontOverride: boolean;
+  /**
+   * The sidebar's, board's, graph's and Settings' own sizes; a surface absent
+   * here follows `fontSize`. The terminal and editor keep their own switches.
+   */
+  surfaceFontSizes: SurfaceFontSizes;
   customInstructions: string;
   autostart: boolean;
   restoreWindowState: boolean;
@@ -301,6 +309,7 @@ const KEY_CODE_FONT_BOLD_WEIGHT = "codeFontBoldWeight";
 const KEY_TERMINAL_FONT_NOTICE = "terminalFontNotice";
 const KEY_EDITOR_FONT_OVERRIDE = "editorFontOverride";
 const KEY_TERMINAL_FONT_OVERRIDE = "terminalFontOverride";
+const KEY_SURFACE_FONT_SIZES = "surfaceFontSizes";
 const KEY_FONT_SETTINGS_VERSION = "fontSettingsVersion";
 const KEY_CUSTOM_INSTRUCTIONS = "customInstructions";
 const KEY_AUTOSTART = "autostart";
@@ -410,6 +419,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   editorFontOverride: false,
   editorFontSize: EDITOR_FONT_SIZE_DEFAULT,
   terminalFontOverride: false,
+  surfaceFontSizes: {},
   customInstructions: "",
   autostart: false,
   restoreWindowState: true,
@@ -555,6 +565,7 @@ export async function loadPreferences(): Promise<Preferences> {
     terminalFontOverride:
       get<boolean>(KEY_TERMINAL_FONT_OVERRIDE) ??
       DEFAULT_PREFERENCES.terminalFontOverride,
+    surfaceFontSizes: coerceSurfaceFontSizes(get(KEY_SURFACE_FONT_SIZES)),
     customInstructions:
       get<string>(KEY_CUSTOM_INSTRUCTIONS) ??
       DEFAULT_PREFERENCES.customInstructions,
@@ -773,6 +784,35 @@ export async function setEditorFontOverride(value: boolean): Promise<void> {
 
 export async function setTerminalFontOverride(value: boolean): Promise<void> {
   await writePref(KEY_TERMINAL_FONT_OVERRIDE, value);
+}
+
+/**
+ * One surface's own size, or `null` to have it follow the General size
+ * again. The terminal and editor go through their own switches and sizes, so
+ * a person sets every surface the same way from one list in Settings.
+ */
+export async function setSurfaceFontSize(
+  surface: FontSurface,
+  size: number | null,
+): Promise<void> {
+  if (surface === "terminal") {
+    if (size !== null) {
+      await (isPhoneBuild()
+        ? setPhoneTerminalFontSize(size)
+        : setTerminalFontSize(size));
+    }
+    await setTerminalFontOverride(size !== null);
+    return;
+  }
+  if (surface === "editor") {
+    if (size !== null) await setEditorFontSize(size);
+    await setEditorFontOverride(size !== null);
+    return;
+  }
+  const next = coerceSurfaceFontSizes(await store.get(KEY_SURFACE_FONT_SIZES));
+  if (size === null) delete next[surface];
+  else next[surface] = clampFontSize(size);
+  await writePref(KEY_SURFACE_FONT_SIZES, next);
 }
 
 export async function setLspActivation(
@@ -1284,6 +1324,7 @@ export async function onPreferencesChange(
     [KEY_TERMINAL_FONT_NOTICE]: "terminalFontNotice",
     [KEY_EDITOR_FONT_OVERRIDE]: "editorFontOverride",
     [KEY_TERMINAL_FONT_OVERRIDE]: "terminalFontOverride",
+    [KEY_SURFACE_FONT_SIZES]: "surfaceFontSizes",
     [KEY_CUSTOM_INSTRUCTIONS]: "customInstructions",
     [KEY_AUTOSTART]: "autostart",
     [KEY_RESTORE_WINDOW]: "restoreWindowState",

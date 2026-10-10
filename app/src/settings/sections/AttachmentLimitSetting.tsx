@@ -92,7 +92,7 @@ export function AttachmentLimitSetting({ client: injected }: Props = {}) {
         >
           <SelectTrigger
             size="sm"
-            className="h-8 w-36 text-[0.75rem]"
+            className="h-8 w-36 text-label"
             aria-label={TITLE}
           >
             <SelectValue
@@ -104,7 +104,7 @@ export function AttachmentLimitSetting({ client: injected }: Props = {}) {
               <SelectItem
                 key={size}
                 value={String(size)}
-                className="text-[0.75rem]"
+                className="text-label"
               >
                 {formatBytes(size)}
               </SelectItem>
@@ -118,7 +118,7 @@ export function AttachmentLimitSetting({ client: injected }: Props = {}) {
         <p
           role="alert"
           data-tone="error"
-          className="text-[0.75rem] text-destructive"
+          className="text-body text-destructive"
         >
           {refused !== null
             ? `Not saved. ${refused}`

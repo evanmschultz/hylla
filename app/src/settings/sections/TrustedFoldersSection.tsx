@@ -122,14 +122,14 @@ function TrustedFiles({
       ) : null}
 
       {rows === null && !loadError ? (
-        <p className="text-sm text-muted-foreground" role="status">
+        <p className="text-body text-muted-foreground" role="status">
           Loading…
         </p>
       ) : null}
 
       {rows?.length === 0 ? (
         <p
-          className="text-sm text-muted-foreground"
+          className="text-body text-muted-foreground"
           data-testid="trusted-files-empty"
         >
           No decisions yet. Hylla asks the first time you open a file.
@@ -148,15 +148,15 @@ function TrustedFiles({
                 className="flex items-center justify-between gap-3 rounded-2xl border border-border/60 bg-card/40 px-4 py-3"
               >
                 <div className="flex min-w-0 flex-col gap-1">
-                  <span className="font-mono text-[0.75rem] break-all">
+                  <span className="font-mono text-body break-all">
                     {row.path}
                   </span>
-                  <span className="text-xs text-muted-foreground">
+                  <span className="text-small text-muted-foreground">
                     <span
                       className={
                         row.decision === "trusted"
-                          ? "font-medium text-foreground"
-                          : "font-medium text-destructive"
+                          ? "text-foreground"
+                          : "text-destructive"
                       }
                     >
                       {FILE_DECISION_LABEL[row.decision]}
@@ -178,7 +178,7 @@ function TrustedFiles({
               </li>
             ))}
           </ul>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-small text-muted-foreground">
             Removing a decision means Hylla asks again next time. If a file
             changes, Hylla asks again without this.
           </p>
@@ -252,14 +252,14 @@ export function TrustedFoldersSection({ client: injected }: Props = {}) {
       ) : null}
 
       {rows === null && !loadError ? (
-        <p className="text-sm text-muted-foreground" role="status">
+        <p className="text-body text-muted-foreground" role="status">
           Loading…
         </p>
       ) : null}
 
       {rows?.length === 0 ? (
         <p
-          className="text-sm text-muted-foreground"
+          className="text-body text-muted-foreground"
           data-testid="trusted-folders-empty"
         >
           No decisions yet. Hylla asks when an agent needs a folder.
@@ -281,15 +281,15 @@ export function TrustedFoldersSection({ client: injected }: Props = {}) {
                 className="flex items-center justify-between gap-3 rounded-2xl border border-border/60 bg-card/40 px-4 py-3"
               >
                 <div className="flex min-w-0 flex-col gap-1">
-                  <span className="font-mono text-[0.75rem] break-all">
+                  <span className="font-mono text-body break-all">
                     {row.path}
                   </span>
-                  <span className="text-xs text-muted-foreground">
+                  <span className="text-small text-muted-foreground">
                     <span
                       className={
                         row.decision === "trusted"
-                          ? "font-medium text-foreground"
-                          : "font-medium text-destructive"
+                          ? "text-foreground"
+                          : "text-destructive"
                       }
                     >
                       {DECISION_LABEL[row.decision]}
@@ -311,7 +311,7 @@ export function TrustedFoldersSection({ client: injected }: Props = {}) {
               </li>
             ))}
           </ul>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-small text-muted-foreground">
             Removing a decision means Hylla asks again next time.
           </p>
         </>

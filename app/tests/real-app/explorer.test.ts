@@ -88,6 +88,50 @@ const SEARCH_TREE: Record<string, FakeEntry[]> = {
   "/Songs.musiclibrary": [{ name: "abc.txt", kind: "file" }],
 };
 
+/**
+ * Every piece of text the window draws: its size, its weight, the role its
+ * own class names and the role it sits under (DL-598). What the terminal and
+ * the editor draw is their renderers', read by their own cases.
+ */
+const MEASURE = `const ROLE = /^text-(small|body|label|section|panel|page)!?$/;
+  const own = (el) => {
+    for (const c of (el.getAttribute("class") || "").split(/\\s+/)) {
+      const m = ROLE.exec(c);
+      if (m) return m[1];
+    }
+    return null;
+  };
+  const role = (el) => {
+    for (let at = el; at; at = at.parentElement) {
+      const r = own(at);
+      if (r) return r;
+    }
+    return null;
+  };
+  const text = [];
+  for (const el of document.body.querySelectorAll("*")) {
+    if (el.closest(".xterm, .cm-editor")) continue;
+    if (el.getClientRects().length === 0) continue;
+    const words = [...el.childNodes]
+      .filter((n) => n.nodeType === Node.TEXT_NODE)
+      .map((n) => n.textContent.trim())
+      .join(" ")
+      .trim();
+    if (!words) continue;
+    const cs = getComputedStyle(el);
+    // Never drawn: the terminal's cell measure, read by its own check.
+    if (cs.visibility === "hidden") continue;
+    text.push({
+      words: words.slice(0, 40),
+      px: parseFloat(cs.fontSize),
+      weight: parseFloat(cs.fontWeight),
+      own: own(el),
+      role: role(el),
+      tree: el.closest('[role="tree"]') !== null,
+    });
+  }
+  return { text };`;
+
 function makeTree(
   root: string,
   tree: Record<string, FakeEntry[]> = TREE,
@@ -969,4 +1013,276 @@ describe.skipIf(!declared)("the real desktop app's files", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 90_000);
+
+  /**
+   * ONE SET OF TEXT ROLES ON THE DESKTOP'S OWN WINDOW (DL-598): every piece of
+   * text is a share of the global base in whole px, a role is one size
+   * wherever it is used, bold is a weight and never a size, and a file-tree
+   * row is never bold. Read off the real window at three bases and two
+   * weights, through the same saved settings and change event the Settings
+   * window uses.
+   */
+  it("every text is a role of the base, the same everywhere, and bold is weight only", async () => {
+    const KEYS = [
+      "fontSize",
+      "codeFontWeight",
+      "codeFontBoldWeight",
+      "surfaceFontSizes",
+    ] as const;
+    const before: Record<string, unknown> = {};
+    for (const key of KEYS) {
+      const got = await wd.invoke("hylla_app_store_get", {
+        store: "settings",
+        key,
+      });
+      before[key] = "ok" in got ? got.ok : null;
+    }
+    // What a window reads for a key nobody saved (`DEFAULT_PREFERENCES`).
+    const SHIPPED: Record<string, unknown> = {
+      fontSize: 12,
+      codeFontWeight: "normal",
+      codeFontBoldWeight: "auto",
+      surfaceFontSizes: {},
+    };
+    const save = async (key: string, value: unknown) => {
+      const done =
+        value === null
+          ? await wd.invoke("hylla_app_store_delete", {
+              store: "settings",
+              key,
+            })
+          : await wd.invoke("hylla_app_store_set", {
+              store: "settings",
+              key,
+              value,
+            });
+      expect(done, `${key} saved`).toHaveProperty("ok");
+      await wd.invoke("plugin:event|emit", {
+        event: "hylla://prefs-changed",
+        payload: { key, value: value ?? SHIPPED[key] },
+      });
+    };
+    await wd.until("a row in the file list", () =>
+      wd.find('[role="tree"] [data-fs-path]'),
+    );
+    /** Runs `command` from the palette, as a person does (`terminals.test.ts`). */
+    const palette = async (command: string) => {
+      await wd.click(
+        await wd.until("the palette button", async () =>
+          (await wd.run<boolean>(
+            `const b = [...document.querySelectorAll("button")].find((b) =>
+               (b.getAttribute("aria-label") || b.title || b.textContent.trim()) === "Command palette");
+             b?.setAttribute("data-realapp-palette", "");
+             return b !== undefined;`,
+          ))
+            ? wd.find("[data-realapp-palette]")
+            : null,
+        ),
+      );
+      const box = await wd.until("the palette", () =>
+        wd.find('input[placeholder^="Type a command"]'),
+      );
+      await wd.type(box, command);
+      await wd.until(`"${command}" in the palette`, async () =>
+        (await wd.run<boolean>(
+          `return [...document.querySelectorAll('[role="option"]')]
+             .some((o) => (o.textContent ?? "").includes(arguments[0]));`,
+          command,
+        ))
+          ? true
+          : null,
+      );
+      await wd.press("");
+    };
+    // A terminal to read: a fresh app opens on Home, with none.
+    if ((await wd.find(".xterm")) === null) await palette("New terminal");
+    await wd.until("a terminal measuring its cell", () =>
+      wd.find("[data-hylla-char-measure], .xterm-char-measure-element"),
+    );
+    const RATIOS = {
+      small: 0.9,
+      body: 1,
+      label: 1,
+      section: 1.15,
+      panel: 1.3,
+      page: 1.5,
+    };
+    try {
+      // Every surface follows the base until the last step gives one its own.
+      await save("surfaceFontSizes", {});
+      for (const [base, weight, normal, bold] of [
+        [11, "300", 300, 600],
+        [11, "normal", 400, 700],
+        [12, "300", 300, 600],
+        [12, "normal", 400, 700],
+        [16, "300", 300, 600],
+        [16, "normal", 400, 700],
+      ] as const) {
+        await save("fontSize", base);
+        await save("codeFontWeight", weight);
+        await save("codeFontBoldWeight", "auto");
+        await wd.until(
+          `the window at ${base} px, weight ${weight}`,
+          async () =>
+            (await wd.run<boolean>(
+              `const s = getComputedStyle(document.documentElement);
+             return s.getPropertyValue("--fs-body").trim() === arguments[0] &&
+               s.getPropertyValue("--weight-normal").trim() === arguments[1];`,
+              `${base}px`,
+              String(normal),
+            ))
+              ? true
+              : null,
+        );
+        const measure = () =>
+          wd.run<{
+            text: {
+              words: string;
+              px: number;
+              weight: number;
+              own: string | null;
+              role: string | null;
+              tree: boolean;
+            }[];
+          }>(MEASURE);
+        // Tabs animate their text's properties: read once no transition runs.
+        await wd.until(
+          `the text settled at ${base} px, weight ${weight}`,
+          async () =>
+            (await wd.run<number>(
+              `return document.getAnimations()
+                 .filter((a) => a instanceof CSSTransition && a.playState === "running")
+                 .length;`,
+            )) === 0
+              ? true
+              : null,
+        );
+        const drawn = await measure();
+        const size = (r: keyof typeof RATIOS) => Math.round(base * RATIOS[r]);
+        const allowed = Object.keys(RATIOS).map((r) =>
+          size(r as keyof typeof RATIOS),
+        );
+        const at = `base ${base}, weight ${weight}`;
+        // The window's chrome, a tab and the tree, at least: a read that
+        // found nothing would pass every check below.
+        expect(drawn.text.length, at).toBeGreaterThan(5);
+        // R1: every size is one of the roles of the base.
+        expect(
+          drawn.text.filter((t) => !allowed.includes(t.px)),
+          `${at}: sizes off the roles ${allowed}`,
+        ).toEqual([]);
+        // R2: a role is one size wherever its class is set.
+        expect(
+          drawn.text.filter(
+            (t) =>
+              t.own !== null && t.px !== size(t.own as keyof typeof RATIOS),
+          ),
+          `${at}: a role drawn at another size`,
+        ).toEqual([]);
+        // R3: two weights only, and bold text is its role's size.
+        expect(
+          drawn.text.filter((t) => t.weight !== normal && t.weight !== bold),
+          `${at}: weights other than ${normal} and ${bold}`,
+        ).toEqual([]);
+        expect(
+          drawn.text.filter(
+            (t) =>
+              t.weight === bold &&
+              t.role !== null &&
+              t.px !== size(t.role as keyof typeof RATIOS),
+          ),
+          `${at}: bold text larger than its role`,
+        ).toEqual([]);
+        // R4: a file-tree row is body text, never bold.
+        const tree = drawn.text.filter((t) => t.tree);
+        expect(tree.length, `${at}: tree rows read`).toBeGreaterThan(0);
+        expect(
+          tree.filter((t) => t.weight !== normal || t.px !== size("body")),
+          `${at}: tree rows`,
+        ).toEqual([]);
+        // R5: the terminal draws at the base while it follows General. Its
+        // cell is measured from a span set to the size xterm draws at
+        // (`charMeasure.ts`), and xterm's own measure element beside it.
+        const terminal = await wd.run<number[]>(
+          `return [...document.querySelectorAll("[data-hylla-char-measure], .xterm-char-measure-element")]
+             .map((el) => parseFloat(getComputedStyle(el).fontSize));`,
+        );
+        expect(terminal, `${at}: terminal size`).not.toEqual([]);
+        expect(
+          terminal.filter((px) => px !== base),
+          `${at}: terminal size`,
+        ).toEqual([]);
+        await shot(`desktop-roles-${base}-${weight}`);
+      }
+
+      // R6: a surface given its own size draws every text in it from that
+      // size, text that names no role included, while the rest of the window
+      // keeps the base. The board panel holds such text, so it is opened.
+      if ((await wd.find('[data-font-surface="board"]')) === null)
+        await palette("Open the board");
+      await wd.until("the board drawn", () =>
+        wd.find('[data-font-surface="board"] [data-column-label]'),
+      );
+      await save("fontSize", 11);
+      await save("surfaceFontSizes", { sidebar: 16, board: 14 });
+      await wd.until("the sidebar at its own 16 px", async () =>
+        (await wd.run<boolean>(
+          `const row = document.querySelector('[role="tree"] [data-fs-path]');
+           return row !== null && getComputedStyle(row).fontSize === "16px";`,
+        ))
+          ? true
+          : null,
+      );
+      await wd.until("the text settled with the sidebar at 16 px", async () =>
+        (await wd.run<number>(
+          `return document.getAnimations()
+             .filter((a) => a instanceof CSSTransition && a.playState === "running")
+             .length;`,
+        )) === 0
+          ? true
+          : null,
+      );
+      const by = await wd.run<Record<string, number[]>>(
+        `const by = {};
+         for (const el of document.body.querySelectorAll("*")) {
+           if (el.closest(".xterm, .cm-editor")) continue;
+           if (el.getClientRects().length === 0) continue;
+           const cs = getComputedStyle(el);
+           if (cs.visibility === "hidden") continue;
+           const own = [...el.childNodes].some(
+             (n) => n.nodeType === Node.TEXT_NODE && n.textContent.trim(),
+           );
+           if (!own) continue;
+           const at = el.closest("[data-font-surface]");
+           const key = at ? at.getAttribute("data-font-surface") : "window";
+           const px = parseFloat(cs.fontSize);
+           by[key] = [...new Set([...(by[key] ?? []), px])].sort((a, b) => a - b);
+         }
+         return by;`,
+      );
+      const rolesOf = (b: number) =>
+        Object.values(RATIOS).map((r) => Math.round(b * r));
+      const off = (key: string, b: number) =>
+        (by[key] ?? []).filter((px) => !rolesOf(b).includes(px));
+      expect(
+        {
+          sidebarRead: (by.sidebar ?? []).length > 0,
+          boardRead: (by.board ?? []).length > 0,
+          sidebar: off("sidebar", 16),
+          board: off("board", 14),
+          window: off("window", 11),
+        },
+        JSON.stringify(by),
+      ).toEqual({
+        sidebarRead: true,
+        boardRead: true,
+        sidebar: [],
+        board: [],
+        window: [],
+      });
+      await shot("desktop-roles-own-sizes-at-11");
+    } finally {
+      for (const key of KEYS) await save(key, before[key] ?? null);
+    }
+  }, 120_000);
 });

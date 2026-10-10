@@ -217,9 +217,7 @@ function Group({
       <h3
         id={headingId}
         className={
-          heading === "beside"
-            ? "font-medium text-muted-foreground text-xs"
-            : "sr-only"
+          heading === "beside" ? "text-muted-foreground text-small" : "sr-only"
         }
       >
         {title}
@@ -242,7 +240,8 @@ const KEY_BOX = "h-auto min-h-(--touch-target) shrink-0 whitespace-nowrap";
 
 /**
  * How a key's label is drawn. A mark is drawn in the font that has the
- * keyboard's marks (`font-keys`), larger: neither the code font nor the
+ * keyboard's marks (`font-keys`), at the section role's size rather than the
+ * label's (the one place a key's label leaves its role): neither the code font nor the
  * interface font has ⌃ ⌥ ⇧ ⌘ ⎋ ⌦, and the fallback they take them from
  * draws some a fraction of a letter's height. ⇥ is drawn small by every font
  * the phone has, so it is an icon (`KeyMarks`). Letters and F-keys keep the
@@ -252,7 +251,7 @@ function keyFace(label: string): string {
   return /^(?:[A-Z]|F\d{1,2})$/.test(label)
     ? `${KEY_BOX} font-mono`
     : // No gap: a mark drawn as an icon sits beside the next as glyphs do.
-      `${KEY_BOX} gap-0 font-keys text-lg leading-none`;
+      `${KEY_BOX} gap-0 font-keys text-section leading-none`;
 }
 
 /** The tab mark, the one no font the phone falls back to draws full size. */
@@ -548,7 +547,7 @@ export function TerminalKeySheet({
             {folded ? (
               // In words beside the marks: ⌃ alone reads as the fold's arrow.
               holding ? (
-                <span className="min-w-0 truncate text-sm">
+                <span className="min-w-0 truncate text-body">
                   <span data-key-marks className="font-keys">
                     <KeyMarks label={chord} />
                   </span>{" "}
@@ -690,7 +689,7 @@ export function TerminalKeySheet({
                   // second one, moves every key above it. The height is the text's
                   // own line, never px: the font size setting moves rem sizes
                   // (`globals.css`), and a px line cut the letters at its largest.
-                  className="h-lh truncate text-sm"
+                  className="h-lh truncate text-body"
                 >
                   {!holding ? (
                     "Tap a key to send it."
@@ -714,7 +713,7 @@ export function TerminalKeySheet({
                 <p
                   role={holding && blocked ? "alert" : undefined}
                   data-tone={holding && blocked ? "error" : undefined}
-                  className="h-lh text-destructive text-xs"
+                  className="h-lh text-destructive text-small"
                 >
                   {holding && blocked ? blocked : null}
                 </p>

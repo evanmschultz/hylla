@@ -154,7 +154,7 @@ function ZoomableImage({
         </Button>
         <span
           data-testid="image-zoom"
-          className="w-12 text-center text-sm tabular-nums"
+          className="w-12 text-center text-label tabular-nums"
         >
           {`${percent}%`}
         </span>

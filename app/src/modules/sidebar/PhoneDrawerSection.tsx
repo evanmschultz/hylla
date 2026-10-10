@@ -149,10 +149,10 @@ export function PhoneDrawerSection({
             >
               <span
                 className={cn(
-                  "min-w-0 break-words text-base",
-                  onScreen
-                    ? "font-medium text-foreground"
-                    : "text-foreground/90",
+                  "min-w-0 break-words text-body",
+                  onScreen ? "text-foreground" : "text-foreground/90",
+                  // Bold only while its count asks for attention (DL-598).
+                  count > 0 && "font-bold",
                 )}
               >
                 {row.name}
@@ -160,7 +160,7 @@ export function PhoneDrawerSection({
                   <span className="sr-only">, {count} new</span>
                 ) : null}
               </span>
-              <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-sm text-muted-foreground">
+              <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-small text-muted-foreground">
                 <span className="min-w-0 break-words">{runsOn(computer)}</span>
                 {row.folder !== null ? (
                   <span className="min-w-0 break-words">in {row.folder}</span>

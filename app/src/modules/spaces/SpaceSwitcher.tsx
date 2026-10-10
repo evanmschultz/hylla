@@ -278,7 +278,7 @@ export function SpaceSwitcher({
             {compact ? (
               <SpaceAvatar space={current} size="sm" active />
             ) : (
-              <span className="max-w-36 truncate text-xs font-medium">
+              <span className="max-w-36 truncate text-label">
                 {current.name}
               </span>
             )}
@@ -302,10 +302,8 @@ export function SpaceSwitcher({
         }}
       >
         <div className="flex items-center justify-between px-1.5 pb-1.5 pt-0.5">
-          <span className="text-xs font-semibold text-foreground">Spaces</span>
-          {shortcut && (
-            <Kbd className="h-5 bg-muted/70 text-[0.625rem]">{shortcut}</Kbd>
-          )}
+          <span className="text-section text-foreground">Spaces</span>
+          {shortcut && <Kbd className="h-5 bg-muted/70">{shortcut}</Kbd>}
         </div>
         <div className="-mx-0.5 max-h-[60vh] overflow-y-auto px-0.5">
           {spaces.map((sp) => (
@@ -348,7 +346,7 @@ export function SpaceSwitcher({
           <button
             type="button"
             onClick={onNewSpace}
-            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-label text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
           >
             <HugeiconsIcon icon={PlusSignIcon} size={14} strokeWidth={1.75} />
             <span className="flex-1">New space</span>
@@ -501,13 +499,13 @@ function SpaceRow({
             className="ml-0.5"
           />
         ) : (
-          <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+          <span className="min-w-0 flex-1 truncate text-body text-foreground">
             {space.name}
           </span>
         )}
         {!editing && (
           <>
-            <span className="shrink-0 px-1 text-[0.625rem] tabular-nums text-muted-foreground/50 group-hover:hidden">
+            <span className="shrink-0 px-1 text-small tabular-nums text-muted-foreground/50 group-hover:hidden">
               {tabs.length}
             </span>
             <div
@@ -553,7 +551,7 @@ function SpaceRow({
             />
           ))}
           {tabs.length === 0 && (
-            <span className="px-2 py-1 text-[0.65625rem] text-muted-foreground/50">
+            <span className="px-2 py-1 text-small text-muted-foreground/50">
               {draggingTabFromOther ? "Drop to move here" : "No tabs"}
             </span>
           )}
@@ -617,11 +615,11 @@ function TabRow({
       >
         <TabIcon tab={tab} />
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-[0.71875rem] leading-tight">
+          <span className="truncate text-body leading-tight">
             {labelFor(tab)}
           </span>
           {subtitle && (
-            <span className="truncate text-[0.59375rem] leading-tight text-muted-foreground/55">
+            <span className="truncate text-small leading-tight text-muted-foreground/55">
               {subtitle}
             </span>
           )}
@@ -665,7 +663,7 @@ function OverlayChip({
   label: string;
 }) {
   return (
-    <div className="flex items-center gap-2 rounded-md border border-border bg-popover px-2 py-1.5 text-xs shadow-lg">
+    <div className="flex items-center gap-2 rounded-md border border-border bg-popover px-2 py-1.5 text-body shadow-lg">
       {tab ? (
         <TabIcon tab={tab} />
       ) : (
@@ -675,7 +673,7 @@ function OverlayChip({
           style={{ backgroundColor: color }}
         />
       )}
-      <span className="max-w-44 truncate font-medium">{label}</span>
+      <span className="max-w-44 truncate">{label}</span>
     </div>
   );
 }

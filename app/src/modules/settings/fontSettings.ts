@@ -8,20 +8,230 @@
  */
 
 /**
- * The px the app's main text is written at against a 16px root: `text-xs`,
- * 0.75rem, the size the interface uses most. The root is scaled so this text
- * draws at exactly the General size, the size the terminal and editor draw at:
- * one number, one size, side by side. Smaller and larger interface text keeps
- * its proportion to it.
+ * The General size the layout was spaced for. Spacing, widths and corners are
+ * rem, and the root is scaled by the General size over this, so the room
+ * around text grows with the text (DL-550). Text itself is sized by its role
+ * (`typeScale`), never by the root.
  */
 export const APP_TEXT_DESIGN_PX = 12;
 
 /**
  * The General size a fresh install starts at: the developer's own, and the
- * app text's design size, so by default the root stays the browser's 100% and
- * every surface draws as designed.
+ * size the layout was spaced for, so by default the root stays the browser's
+ * 100%.
  */
 export const FONT_SIZE_DEFAULT = APP_TEXT_DESIGN_PX;
+
+/**
+ * THE TEXT ROLES (DL-598): every piece of text on every surface is one of
+ * these, each a fixed share of its surface's base. One set for the whole app,
+ * so a heading on the board is the same size as a heading in Settings, and
+ * everything moves together when the base changes. Bold never changes a size:
+ * size comes from the role alone.
+ */
+export const TEXT_ROLES = {
+  /** Meta, counts, hints, captions. */
+  small: 0.9,
+  /** Running text: rows, card titles, descriptions, messages. */
+  body: 1,
+  /** Buttons, fields, menu items, tabs. */
+  label: 1,
+  /** A titled group inside a panel: a board column, a settings group. */
+  section: 1.15,
+  /** A panel's or a dialog's title. */
+  panel: 1.3,
+  /** A page's one title. */
+  page: 1.5,
+} as const;
+
+export type TextRole = keyof typeof TEXT_ROLES;
+export const TEXT_ROLE_NAMES = Object.keys(TEXT_ROLES) as TextRole[];
+
+/** Each role's size in whole px, as drawn. */
+export type TypeScale = Record<TextRole, number>;
+
+/** The CSS variable a role's size is written to; the `text-<role>` class reads it. */
+export function roleVar(role: TextRole): string {
+  return `--fs-${role}`;
+}
+
+/**
+ * Each role's px at `base`, rounded to a whole pixel so a role draws crisply
+ * and two surfaces at one base can never differ by a fraction. `systemScale`
+ * is the reader's system text size over its default (see `rootFontSize`).
+ */
+export function typeScale(base: number, systemScale = 1): TypeScale {
+  // Not clamped to the General range: the editor's own size reaches further.
+  const b =
+    (Number.isFinite(base) && base > 0 ? base : FONT_SIZE_DEFAULT) *
+    systemScale;
+  const out = {} as TypeScale;
+  for (const role of TEXT_ROLE_NAMES) {
+    out[role] = Math.max(1, Math.round(b * TEXT_ROLES[role]));
+  }
+  return out;
+}
+
+/**
+ * The surfaces a person may give their own size. Each follows the General
+ * size unless its own is set; then the General size no longer moves it, and
+ * clearing its own returns it to General.
+ */
+export const FONT_SURFACES = [
+  "sidebar",
+  "board",
+  "graph",
+  "settings",
+  "terminal",
+  "editor",
+] as const;
+export type FontSurface = (typeof FONT_SURFACES)[number];
+
+/** The surfaces whose own size lives in `surfaceFontSizes`. */
+export type PlainSurface = Exclude<FontSurface, "terminal" | "editor">;
+/** Own sizes by surface; a surface absent here follows General. */
+export type SurfaceFontSizes = Partial<Record<PlainSurface, number>>;
+
+export const SURFACE_NAMES: Record<FontSurface, string> = {
+  sidebar: "Sidebars and file tree",
+  board: "Board",
+  graph: "Graph",
+  settings: "Settings",
+  terminal: "Terminal",
+  editor: "Editor",
+};
+
+/** The attribute a surface's outermost element carries, so its own size reaches it. */
+export const SURFACE_ATTR = "data-font-surface";
+
+/**
+ * A stored own-size map, kept to surfaces and sizes the picker offers; a
+ * stray entry is dropped, never trusted.
+ */
+export function coerceSurfaceFontSizes(value: unknown): SurfaceFontSizes {
+  if (typeof value !== "object" || value === null) return {};
+  const out: SurfaceFontSizes = {};
+  for (const surface of FONT_SURFACES) {
+    if (surface === "terminal" || surface === "editor") continue;
+    const v = (value as Record<string, unknown>)[surface];
+    if (typeof v === "number" && Number.isFinite(v)) {
+      out[surface] = clampFontSize(v);
+    }
+  }
+  return out;
+}
+
+/**
+ * A surface's own size, or null while it follows General. The terminal and
+ * the editor keep the switches they always had; the rest share one map.
+ */
+export function surfaceOwnSize(
+  p: Pick<
+    FontPrefs,
+    | "terminalFontOverride"
+    | "terminalFontSize"
+    | "phoneTerminalFontSize"
+    | "editorFontOverride"
+    | "editorFontSize"
+    | "surfaceFontSizes"
+  >,
+  surface: FontSurface,
+  phone: boolean,
+): number | null {
+  if (surface === "terminal") {
+    if (!p.terminalFontOverride) return null;
+    return phone ? p.phoneTerminalFontSize : p.terminalFontSize;
+  }
+  if (surface === "editor") {
+    return p.editorFontOverride ? p.editorFontSize : null;
+  }
+  return p.surfaceFontSizes[surface] ?? null;
+}
+
+/** The base a surface's roles scale from: its own size, else General. */
+export function surfaceBase(
+  p: Pick<
+    FontPrefs,
+    | "fontSize"
+    | "terminalFontOverride"
+    | "terminalFontSize"
+    | "phoneTerminalFontSize"
+    | "editorFontOverride"
+    | "editorFontSize"
+    | "surfaceFontSizes"
+  >,
+  surface: FontSurface,
+  phone: boolean,
+): number {
+  return surfaceOwnSize(p, surface, phone) ?? clampFontSize(p.fontSize);
+}
+
+/**
+ * The line height of each role, as a share of its size. Written in whole px
+ * like the sizes: a fractional line puts every line below it between pixels,
+ * and a control at the foot of a form or a sheet is then drawn a fraction of a
+ * pixel past the edge of the area that scrolls it.
+ */
+export const LINE_HEIGHTS = {
+  small: 1.5,
+  body: 1.5,
+  label: 1.5,
+  section: 1.4,
+  panel: 1.3,
+  page: 1.25,
+} as const satisfies Record<TextRole, number>;
+
+/** The CSS variable a role's line height is read from. */
+export function lineHeightVar(role: TextRole): string {
+  return `--lh-${role}`;
+}
+
+/**
+ * Every role's size and line height, in whole px, for a rule or the root's
+ * own style.
+ */
+export function roleDeclarations(scale: TypeScale): [string, string][] {
+  const sizes = TEXT_ROLE_NAMES.map((role): [string, string] => [
+    roleVar(role),
+    `${scale[role]}px`,
+  ]);
+  const lines = TEXT_ROLE_NAMES.map((role): [string, string] => [
+    lineHeightVar(role),
+    `${Math.round(scale[role] * LINE_HEIGHTS[role])}px`,
+  ]);
+  return [...sizes, ...lines];
+}
+
+/**
+ * The stylesheet that gives each surface its roles: from its own size, or
+ * from General. Every surface gets a rule, even one that follows General: a
+ * surface can sit inside another (the board in a sidebar), and without its
+ * own rule it would inherit the outer surface's own size.
+ */
+export function surfaceFontCss(
+  p: Pick<
+    FontPrefs,
+    | "fontSize"
+    | "terminalFontOverride"
+    | "terminalFontSize"
+    | "phoneTerminalFontSize"
+    | "editorFontOverride"
+    | "editorFontSize"
+    | "surfaceFontSizes"
+  >,
+  phone: boolean,
+  systemScale = 1,
+): string {
+  const rules: string[] = [];
+  for (const surface of FONT_SURFACES) {
+    const base = surfaceBase(p, surface, phone);
+    const decls = roleDeclarations(typeScale(base, systemScale))
+      .map(([name, value]) => `${name}:${value}`)
+      .join(";");
+    rules.push(`[${SURFACE_ATTR}="${surface}"]{${decls}}`);
+  }
+  return rules.join("\n");
+}
 export const FONT_SIZE_MIN = 10;
 export const FONT_SIZE_MAX = 24;
 export const FONT_SIZES = [10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24] as const;
@@ -54,6 +264,7 @@ export type FontPrefs = {
   terminalLetterSpacing: number;
   editorFontOverride: boolean;
   editorFontSize: number;
+  surfaceFontSizes: SurfaceFontSizes;
 };
 
 /** Bold follows the text's weight: `BOLD_STEP` heavier, up to CSS's heaviest. */
@@ -87,18 +298,17 @@ export function clampFontSize(value: number): number {
   return Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, Math.round(value)));
 }
 
-/** The General size over the app text's design size: how much every rem grows. */
+/** The General size over the size the layout was spaced for: how much every rem grows. */
 export function fontScale(p: Pick<FontPrefs, "fontSize">): number {
   return clampFontSize(p.fontSize) / APP_TEXT_DESIGN_PX;
 }
 
 /**
- * The root element's font size. Every text size in the app is written in rem
- * against a 16px root, so scaling the root by `fontScale` makes the app's main
- * text draw at exactly the General size and moves every other size by the
- * same ratio. `systemScale` is the reader's system text size over its default
- * (iOS Text Size on the phone; 1 elsewhere), so the General size applies on
- * top of it.
+ * The root element's font size. Spacing, widths and corners are rem against a
+ * 16px root, so scaling the root by `fontScale` gives text the room its size
+ * needs. Text sizes come from the roles, not from here. `systemScale` is the
+ * reader's system text size over its default (iOS Text Size on the phone; 1
+ * elsewhere), so the General size applies on top of it.
  */
 export function rootFontSize(
   p: Pick<FontPrefs, "fontSize">,
@@ -185,16 +395,16 @@ export function editorFontSize(
 }
 
 /**
- * The same size as CSS. While it follows General it is the app text's rem, so
- * the root makes it the General size and it moves with every other text; px
- * while overridden, because that size is the user's own and General must not
- * move it.
+ * The same size as CSS. While it follows General it is the body role, so it is
+ * the General size exactly, with the phone's system text size on top, and
+ * moves with every other text; px while overridden, because that size is the
+ * user's own and General must not move it.
  */
 export function editorFontSizeCss(
   p: Pick<FontPrefs, "editorFontOverride" | "editorFontSize">,
 ): string {
   if (p.editorFontOverride) return `${p.editorFontSize}px`;
-  return `${APP_TEXT_DESIGN_PX / 16}rem`;
+  return `var(${roleVar("body")})`;
 }
 
 /** The CSS stack for the interface face the user named, or the bundled one. */

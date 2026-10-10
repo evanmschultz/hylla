@@ -19,7 +19,7 @@ type Props = {
 };
 
 const quiet =
-  "w-full cursor-pointer rounded-md border border-border/60 bg-card px-3 py-2 text-xs font-medium text-foreground outline-none hover:bg-foreground/[0.06] focus-visible:ring-2 focus-visible:ring-primary/40";
+  "w-full cursor-pointer rounded-md border border-border/60 bg-card px-3 py-2 text-label text-foreground outline-none hover:bg-foreground/[0.06] focus-visible:ring-2 focus-visible:ring-primary/40";
 
 /**
  * Measured at sidebar width (220-480px): the board fits; the graph's floating
@@ -49,8 +49,10 @@ export function SidebarFeature({
   if (inMain) {
     return (
       <div className="flex h-full min-h-0 flex-col gap-3 p-3">
-        <h2 className="text-sm font-semibold text-foreground">{label}</h2>
-        <p className="text-xs text-muted-foreground">Open in the main area.</p>
+        <h2 className="text-section text-foreground">{label}</h2>
+        <p className="text-body text-muted-foreground">
+          Open in the main area.
+        </p>
         <button type="button" className={quiet} onClick={onGoTo}>
           Go to it
         </button>
@@ -94,8 +96,8 @@ function NeedsRoom({
   }, [focusKey]);
   return (
     <div className="flex h-full flex-col gap-3 p-3">
-      <h2 className="text-sm font-semibold text-foreground">{label}</h2>
-      <p className="text-xs text-muted-foreground">
+      <h2 className="text-section text-foreground">{label}</h2>
+      <p className="text-body text-muted-foreground">
         The {lower} needs more room.
       </p>
       <button

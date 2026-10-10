@@ -58,13 +58,14 @@ function StatusRow({
         size={16}
         className="shrink-0 text-muted-foreground"
       />
-      <span className="flex-1 truncate text-sm text-foreground">
+      <span className="flex-1 truncate text-body text-foreground">
         {displayAgent(agent)}
       </span>
       <span
         className={cn(
-          "flex items-center gap-1.5 text-xs",
-          waiting ? "font-medium text-primary" : "text-muted-foreground",
+          "flex items-center gap-1.5 text-small",
+          // An agent waiting on the person: bold marks it (DL-598 item 4).
+          waiting ? "font-bold text-primary" : "text-muted-foreground",
         )}
       >
         {waiting ? <span className="size-1.5 rounded-full bg-primary" /> : null}
@@ -122,11 +123,11 @@ function HookAgentRow({
         size={14}
         className="shrink-0 text-muted-foreground"
       />
-      <span className="flex-1 truncate text-[0.75rem] text-muted-foreground">
+      <span className="flex-1 truncate text-body text-muted-foreground">
         {label}
       </span>
       {ready ? (
-        <span className="flex items-center gap-1 text-[0.6875rem] font-medium text-primary">
+        <span className="flex items-center gap-1 text-small text-primary">
           <HugeiconsIcon
             icon={CheckmarkCircle02Icon}
             size={13}
@@ -139,7 +140,7 @@ function HookAgentRow({
           type="button"
           onClick={onEnable}
           disabled={installing}
-          className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.6875rem] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-60"
+          className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-label text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-60"
         >
           {installing ? (
             <HugeiconsIcon
@@ -189,20 +190,22 @@ function NotificationRow({
       {isBoardKind(n.kind) ? (
         // The separator is the row's own text, never inside an element, so
         // its spaces stay in the row's name.
-        <span className="flex min-w-0 flex-1 gap-1 text-sm text-foreground">
-          <span className="shrink-0 font-medium">{BOARD_KIND[n.kind]}</span>
+        <span className="flex min-w-0 flex-1 gap-1 text-body text-foreground">
+          <span className="shrink-0" data-board-kind="">
+            {BOARD_KIND[n.kind]}
+          </span>
           {" · "}
           <span className="min-w-0 truncate">
             {n.title ?? displayAgent(n.agent)}
           </span>
         </span>
       ) : (
-        <span className="min-w-0 flex-1 truncate text-sm text-foreground">
+        <span className="min-w-0 flex-1 truncate text-body text-foreground">
           {n.title ?? displayAgent(n.agent)}{" "}
           <span className="text-muted-foreground">{NOTIF_LABEL[n.kind]}</span>
         </span>
       )}
-      <span className="shrink-0 text-[0.625rem] tabular-nums text-muted-foreground">
+      <span className="shrink-0 text-small tabular-nums text-muted-foreground">
         {relativeTime(n.at)}
       </span>
     </button>
@@ -310,12 +313,12 @@ export function NotificationBell({ onActivate, onActivateLocal }: Props) {
         }}
       >
         <div className="flex h-10 items-center gap-2 px-3 pt-0.5">
-          <span className="flex gap-1 text-[0.8125rem] text-foreground">
+          <span className="flex gap-1 text-section text-foreground">
             Notifications
           </span>
           <div className="ml-auto flex items-center gap-2">
             {activeCount > 0 ? (
-              <span className="rounded-sm bg-accent px-1.5 py-0.5 text-[0.625rem] font-medium tabular-nums text-muted-foreground">
+              <span className="rounded-sm bg-accent px-1.5 py-0.5 text-small tabular-nums text-muted-foreground">
                 {activeCount} active
               </span>
             ) : null}
@@ -323,7 +326,7 @@ export function NotificationBell({ onActivate, onActivateLocal }: Props) {
               <button
                 type="button"
                 onClick={clearNotifications}
-                className="rounded-md px-1.5 py-0.5 text-[0.6875rem] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                className="rounded-md px-1.5 py-0.5 text-label text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               >
                 Clear
               </button>
@@ -332,7 +335,7 @@ export function NotificationBell({ onActivate, onActivateLocal }: Props) {
         </div>
 
         {empty ? (
-          <div className="border-t border-border/60 px-3 py-5 text-center text-xs leading-relaxed text-muted-foreground">
+          <div className="border-t border-border/60 px-3 py-5 text-center text-body leading-relaxed text-muted-foreground">
             No agent activity yet.
             <br />
             Run the Hylla agent or a coding agent to track it here.
@@ -368,7 +371,7 @@ export function NotificationBell({ onActivate, onActivateLocal }: Props) {
         )}
 
         <div className="border-t border-border/60 p-1">
-          <div className="flex items-center gap-1.5 px-2 pt-1 pb-0.5 text-[0.625rem] font-medium uppercase tracking-wide text-muted-foreground/70">
+          <div className="flex items-center gap-1.5 px-2 pt-1 pb-0.5 text-small uppercase tracking-wide text-muted-foreground/70">
             <HugeiconsIcon
               icon={Notification03Icon}
               size={11}

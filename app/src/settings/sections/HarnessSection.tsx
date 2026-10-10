@@ -308,10 +308,10 @@ export function HarnessSection() {
 
       <ul className="flex flex-col gap-2" data-testid="harness-list">
         {profiles === null && !loadError ? (
-          <li className="text-sm text-muted-foreground">Loading…</li>
+          <li className="text-body text-muted-foreground">Loading…</li>
         ) : null}
         {profiles?.length === 0 ? (
-          <li className="text-sm text-muted-foreground">
+          <li className="text-body text-muted-foreground">
             No harness profiles yet.
           </li>
         ) : null}
@@ -322,8 +322,8 @@ export function HarnessSection() {
             className="flex items-center justify-between gap-3 rounded-2xl border border-border/60 bg-card/40 px-4 py-3"
           >
             <div className="flex min-w-0 flex-col">
-              <span className="text-sm font-medium">{p.name}</span>
-              <span className="truncate text-xs text-muted-foreground">
+              <span className="text-body">{p.name}</span>
+              <span className="truncate text-small text-muted-foreground">
                 {p.argv[0] ?? "—"} · {p.output_mode} ·{" "}
                 {AUTH_MODE_LABEL[p.api_auth_mode]}
               </span>
@@ -364,7 +364,7 @@ export function HarnessSection() {
             void save();
           }}
         >
-          <h2 className="text-sm font-semibold">
+          <h2 className="text-section">
             {isNew ? "New harness profile" : `Edit “${draft.name}”`}
           </h2>
 
@@ -424,7 +424,7 @@ export function HarnessSection() {
               />
               <p
                 id="harness-env-names-hint"
-                className="text-xs text-muted-foreground"
+                className="text-small text-muted-foreground"
                 data-testid="harness-env-names-hint"
               >
                 <span className="block">
@@ -506,7 +506,7 @@ export function HarnessSection() {
                 </SelectContent>
               </Select>
               <p
-                className="text-xs text-muted-foreground"
+                className="text-small text-muted-foreground"
                 data-testid="harness-auth-hint"
               >
                 {AUTH_MODE_HINT[draft.api_auth_mode]}
@@ -575,9 +575,7 @@ function Field({
 }) {
   return (
     <div className="flex flex-col gap-1.5">
-      <Label htmlFor={htmlFor} className="text-xs">
-        {label}
-      </Label>
+      <Label htmlFor={htmlFor}>{label}</Label>
       {children}
     </div>
   );

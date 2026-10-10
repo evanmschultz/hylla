@@ -78,9 +78,10 @@ const PLACED_REMARK: RemarkPlugins = [
 
 /**
  * Markdown headings set below the page heading at `under`: the piece's
- * shallowest heading one level down, the next two, and so on to `h6`. Sized
- * as body text, so no heading in a piece of text looks or reads as if it
- * outranks the heading it sits under.
+ * shallowest heading one level down, the next two, and so on to `h6`. A
+ * section title's size, under the panel title they sit beneath, so no heading
+ * in a piece of text looks or reads as if it outranks the heading it sits
+ * under. Never bold: bold marks attention, not structure (DL-598).
  */
 function headingsUnder(
   under: HeadingLevel,
@@ -92,7 +93,7 @@ function headingsUnder(
       <Tag
         {...rest}
         data-markdown-heading={depth + 1}
-        className={cn("mt-3 mb-1 text-sm font-semibold", className)}
+        className={cn("mt-3 mb-1 text-section", className)}
       />
     );
   });
