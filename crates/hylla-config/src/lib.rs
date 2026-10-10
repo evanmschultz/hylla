@@ -59,7 +59,7 @@ pub use components::{
 };
 pub use data_dir::{
     DATA_DIR_VAR, DataDirs, DataFlavor, HYLLA_APP_ID, PathProvenance, ResolvedPath,
-    TEST_NO_REAL_DATA_DIR_VAR, resolve_data_dirs, user_ssh_dir,
+    TERMINAL_SESSIONS_SOCKET, TEST_NO_REAL_DATA_DIR_VAR, resolve_data_dirs, user_ssh_dir,
 };
 pub use git_identity::{COMMIT_EMAIL_KEY, COMMIT_NAME_KEY, GitIdentity, resolve_git_identity};
 pub use ingest::{INGEST_DEFAULTS_TOML, resolve_file_root_kinds};

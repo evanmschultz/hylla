@@ -558,7 +558,7 @@ const WITNESS_GROUP_MISSING: &str = "group-not-found";
 ///
 /// ENUMERATED, never "any error": accepting an unnamed tag is how a re-stubbed handler would pass
 /// this test. Each tag owes a nonempty `data` field naming WHAT it refused, asserted below.
-const WITNESS_DECLARATION_REFUSED: [(&str, &str); 14] = [
+const WITNESS_DECLARATION_REFUSED: [(&str, &str); 15] = [
     ("invalid-board-search", "field"),
     ("artifact-type-not-found", "name"),
     ("invalid-covers", "name"),
@@ -571,6 +571,7 @@ const WITNESS_DECLARATION_REFUSED: [(&str, &str); 14] = [
     ("invalid-phone-link", "refused"),
     ("invalid-prompt-group", "hylla_error"),
     ("invalid-route-env-name", "column"),
+    ("no-such-terminal", "id"),
     ("unknown-harness-profile", "profile_name"),
     ("workflow-definition-invalid", "field"),
 ];

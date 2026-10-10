@@ -6,6 +6,7 @@ export type SettingsTab =
   | "editor"
   | "themes"
   | "shortcuts"
+  | "terminals"
   | "models"
   | "agents"
   | "harness"

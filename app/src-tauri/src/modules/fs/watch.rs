@@ -1545,6 +1545,10 @@ pub(crate) fn held(state: &FsWatchState) -> Vec<(String, String)> {
 mod tests {
     use super::*;
 
+    /// Stands in for the platform's file watcher, a thing outside Hylla, at
+    /// the `WatchBackend` boundary, so a failed add or remove can be made to
+    /// happen; `the_platform_watcher_answers_what_the_fake_stands_in_for`
+    /// holds it to the real watcher.
     #[derive(Default)]
     struct FakeWatcher {
         watched: HashSet<PathBuf>,

@@ -116,6 +116,9 @@ pub mod tools {
     /// `hylla_skill_run` / `hylla_skill_list` — the deterministic
     /// skill layer.
     pub mod skill;
+    /// `hylla_terminal_{list,close}` — the orch-only list of the desktop's
+    /// terminals, and ending one.
+    pub mod terminal;
     /// `hylla_workflow_run` / `hylla_workflow_resume` — orch-only drive and resume of a
     /// declared workflow over `hylla-runtime`.
     pub mod workflow_run;
@@ -414,6 +417,10 @@ pub struct HyllaServer {
     /// resolves it from its data root, like `lsp_workspace_root`. `None` = such
     /// an ingest refuses by name rather than writing under the working dir.
     blob_root: Option<camino::Utf8PathBuf>,
+    /// The terminal service the desktop's terminals live in, resolved by the
+    /// HOST from its data root, with its declared reply bound. `None` = the
+    /// terminal tools refuse by name.
+    terminals: Option<tools::terminal::TerminalService>,
     /// Which nodes are summary targets, read from the declared unit rules.
     /// `None` = the enrichment and extract-ready tools refuse by name: an
     /// undeclared policy must never become a guessed one.
@@ -698,6 +705,7 @@ impl HyllaServer {
             settings: None,
             lsp_workspace_root: None,
             blob_root: None,
+            terminals: None,
             eligibility: None,
             pairing_units: None,
             work: None,
@@ -839,6 +847,25 @@ impl HyllaServer {
     #[must_use]
     pub fn with_blob_root(mut self, root: impl Into<camino::Utf8PathBuf>) -> Self {
         self.blob_root = Some(root.into());
+        self
+    }
+
+    /// Takes the terminal service the host resolved from its data root, its
+    /// declared reply bound, and the declared grace a closed terminal's
+    /// processes have before the rest of its session is killed, for
+    /// `hylla_terminal_{list,close}`.
+    #[must_use]
+    pub fn with_terminal_sessions(
+        mut self,
+        socket: impl Into<std::path::PathBuf>,
+        timeout: std::time::Duration,
+        close_grace: std::time::Duration,
+    ) -> Self {
+        self.terminals = Some(tools::terminal::TerminalService {
+            socket: socket.into(),
+            timeout,
+            close_grace,
+        });
         self
     }
 
@@ -1117,6 +1144,7 @@ impl HyllaServer {
             + Self::admin_harnesses_tool_router()
             + Self::admin_routes_tool_router()
             + Self::admin_phone_link_tool_router()
+            + Self::terminal_tool_router()
             + Self::card_tool_router()
             + Self::board_search_tool_router()
             + Self::workflow_run_tool_router()
@@ -3931,6 +3959,7 @@ mod tests {
             ("tools/settings.rs", include_str!("tools/settings.rs")),
             ("tools/shadow.rs", include_str!("tools/shadow.rs")),
             ("tools/skill.rs", include_str!("tools/skill.rs")),
+            ("tools/terminal.rs", include_str!("tools/terminal.rs")),
             (
                 "tools/workflow_run.rs",
                 include_str!("tools/workflow_run.rs"),

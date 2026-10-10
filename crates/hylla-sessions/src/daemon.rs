@@ -11,15 +11,17 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
 
 use crate::exits::Board;
 use crate::proto::{
     self, AttachOnly, Attached, Dismiss, Exited, Handover, Hello, Identity, InputStalled, Listed,
-    Mismatch, NoSession, Open, PROTOCOL, ProtoError, Refused, Resize, Tag,
+    Mismatch, NoSession, Open, PROTOCOL, ProtoError, Refused, Rename, ResetModes, Resize, Tag,
 };
 use crate::pty::{self, InputError, Wake, Woke};
 use crate::ring::Ring;
@@ -717,8 +719,108 @@ pub(crate) enum ExitSource {
     Unwatched,
 }
 
+/// What a person reads in a list of sessions to tell them apart, kept across
+/// a handover.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct About {
+    #[serde(default)]
+    pub(crate) name: Option<String>,
+    #[serde(default)]
+    pub(crate) argv: Vec<String>,
+    #[serde(default)]
+    pub(crate) started_ms: Option<u64>,
+}
+
+/// Milliseconds since the Unix epoch: a time every client reads the same
+/// way, whatever process it is.
+pub(crate) fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// A name a person can read in one line: something visible, nothing a
+/// terminal would act on, nothing invisible that changes what it shows, and
+/// no longer than the declared limit, so every list that shows it stays quick
+/// and readable.
+fn check_name(name: &str, max_chars: u64) -> Result<(), String> {
+    let max = usize::try_from(max_chars).unwrap_or(usize::MAX);
+    if name.chars().nth(max).is_some() {
+        return Err(format!(
+            "a terminal's name may be at most {max_chars} characters (`terminal.sessions` \
+             `name_max_chars` in settings.db); this one has {}",
+            name.chars().count()
+        ));
+    }
+    if name.trim().is_empty() {
+        return Err("a terminal's name must have something other than spaces in it".into());
+    }
+    if name.chars().any(char::is_control) {
+        return Err(format!(
+            "a terminal's name must be one line with no control characters: {name:?}"
+        ));
+    }
+    if let Some(c) = name.chars().find(|c| is_format(*c)) {
+        return Err(format!(
+            "a terminal's name may not hold the invisible format character U+{:04X}: \
+             it can make the name show different text from what is kept",
+            u32::from(c)
+        ));
+    }
+    Ok(())
+}
+
+/// Unicode general category Cf (Format), Unicode 16.0, as inclusive ranges in
+/// order: bidi overrides and isolates, zero-width characters, the byte-order
+/// mark and tags. Each draws nothing, and some reorder what is around them.
+///
+/// WHY a table and not a crate: std exposes no general category, and this
+/// crate takes no Unicode dependency. Cf grows rarely; a test holds the table
+/// to the release named here.
+const FORMAT: &[(u32, u32)] = &[
+    (0x00AD, 0x00AD),
+    (0x0600, 0x0605),
+    (0x061C, 0x061C),
+    (0x06DD, 0x06DD),
+    (0x070F, 0x070F),
+    (0x0890, 0x0891),
+    (0x08E2, 0x08E2),
+    (0x180E, 0x180E),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x2064),
+    (0x2066, 0x206F),
+    (0xFEFF, 0xFEFF),
+    (0xFFF9, 0xFFFB),
+    (0x110BD, 0x110BD),
+    (0x110CD, 0x110CD),
+    (0x13430, 0x1343F),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0001, 0xE0001),
+    (0xE0020, 0xE007F),
+];
+
+fn is_format(c: char) -> bool {
+    let c = u32::from(c);
+    FORMAT
+        .binary_search_by(|&(lo, hi)| {
+            if hi < c {
+                std::cmp::Ordering::Less
+            } else if lo > c {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
+}
+
 pub(crate) struct Session {
     pub(crate) pid: u32,
+    pub(crate) about: Mutex<About>,
+    /// When the shell last printed anything, as [`now_ms`]; 0 if never.
+    pub(crate) output_ms: AtomicU64,
     pub(crate) input: Mutex<File>,
     /// The PTY for sizing only. Apart from `input`, so a write stalled on a
     /// shell that stopped reading never holds up a resize or an attach.
@@ -741,6 +843,7 @@ pub(crate) struct Session {
 impl Session {
     pub(crate) fn new(
         pid: u32,
+        about: About,
         master: File,
         ring: Ring,
         exit: ExitSource,
@@ -751,6 +854,8 @@ impl Session {
         let masters = [input.as_raw_fd(), control.as_raw_fd()];
         let session = Arc::new(Self {
             pid,
+            about: Mutex::new(about),
+            output_ms: AtomicU64::new(0),
             input: Mutex::new(input),
             control,
             masters,
@@ -807,7 +912,9 @@ enum Request {
     Open(Open),
     Attach(AttachOnly),
     List,
-    Dismiss(String),
+    Dismiss(Dismiss),
+    Rename(Rename),
+    ResetModes(String),
 }
 
 impl Sink {
@@ -937,7 +1044,13 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             .map(Some),
         Some((Tag::List, _)) => Ok(Some(Request::List)),
         Some((Tag::Dismiss, body)) => proto::parse::<Dismiss>(Tag::Dismiss, &body)
-            .map(|d| Request::Dismiss(d.session))
+            .map(Request::Dismiss)
+            .map(Some),
+        Some((Tag::Rename, body)) => proto::parse::<Rename>(Tag::Rename, &body)
+            .map(Request::Rename)
+            .map(Some),
+        Some((Tag::ResetModes, body)) => proto::parse::<ResetModes>(Tag::ResetModes, &body)
+            .map(|r| Request::ResetModes(r.session))
             .map(Some),
         Some((got, _)) => Err(ProtoError::Unexpected {
             expected: Tag::Open,
@@ -963,16 +1076,74 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
         Request::List => {
             return proto::write_json(&mut stream, Tag::Listing, &listing(&core.sessions));
         }
-        Request::Dismiss(name) => {
+        Request::Dismiss(Dismiss {
+            session: name,
+            grace_ms,
+        }) => {
             if core.frozen() {
                 let message = MOVING_WORDS.to_owned();
                 return proto::write_json(&mut stream, Tag::Refused, &Refused { message });
             }
-            return if dismiss(&core.sessions, &name) {
+            return if dismiss(&core.sessions, &name, grace_ms.map(Duration::from_millis)) {
                 proto::write_frame(&mut stream, Tag::Dismissed, &[])
             } else {
                 proto::write_json(&mut stream, Tag::NoSession, &NoSession { session: name })
             };
+        }
+        Request::Rename(rename) => {
+            if let Some(Err(message)) = rename
+                .name
+                .as_deref()
+                .map(|name| check_name(name, rename.max_chars))
+            {
+                return proto::write_json(&mut stream, Tag::Refused, &Refused { message });
+            }
+            let held = lock(&core.sessions).get(&rename.session).cloned();
+            return match held {
+                Some(session) => {
+                    // Under the sink lock, as a reset is: a handover's picture
+                    // carries the new name, or the rename is refused.
+                    let sink = lock(&session.sink);
+                    if core.frozen() {
+                        drop(sink);
+                        let message = MOVING_WORDS.to_owned();
+                        return proto::write_json(&mut stream, Tag::Refused, &Refused { message });
+                    }
+                    lock(&session.about).name = rename.name;
+                    drop(sink);
+                    proto::write_frame(&mut stream, Tag::Done, &[])
+                }
+                None => proto::write_json(
+                    &mut stream,
+                    Tag::NoSession,
+                    &NoSession {
+                        session: rename.session,
+                    },
+                ),
+            };
+        }
+        Request::ResetModes(name) => {
+            let held = lock(&core.sessions).get(&name).cloned();
+            let Some(session) = held else {
+                return proto::write_json(
+                    &mut stream,
+                    Tag::NoSession,
+                    &NoSession { session: name },
+                );
+            };
+            let mut sink = lock(&session.sink);
+            // Under the sink lock, which a handover takes for its picture of
+            // the ring: the reset lands before it and is carried, or is
+            // refused.
+            if core.frozen() {
+                drop(sink);
+                let message = MOVING_WORDS.to_owned();
+                return proto::write_json(&mut stream, Tag::Refused, &Refused { message });
+            }
+            sink.ring.push(crate::modes::PROMPT_RESET);
+            sink.send(Tag::Output, crate::modes::PROMPT_RESET);
+            drop(sink);
+            return proto::write_frame(&mut stream, Tag::Done, &[]);
         }
         Request::Open(open) => open_session(core, &open),
         Request::Attach(attach) => {
@@ -1221,17 +1392,45 @@ fn cannot_read(e: &ProtoError) -> String {
 
 /// Registry before sink, the order the exit waiter takes them in.
 fn listing(sessions: &Sessions) -> Vec<Listed> {
-    let map = lock(sessions);
-    let mut listed: Vec<Listed> = map
+    let held: Vec<(Listed, Arc<Session>)> = lock(sessions)
         .iter()
         .map(|(name, session)| {
             let sink = lock(&session.sink);
-            Listed {
+            let about = lock(&session.about).clone();
+            let output_ms = session.output_ms.load(Ordering::Relaxed);
+            let listed = Listed {
                 session: name.clone(),
                 pid: session.pid,
                 ring_bytes: sink.ring.cap(),
                 exited: sink.exited,
+                name: about.name,
+                argv: about.argv,
+                command: None,
+                folder: None,
+                started_ms: about.started_ms,
+                output_ms: (output_ms > 0).then_some(output_ms),
+            };
+            (listed, session.clone())
+        })
+        .collect();
+    let mut listed: Vec<Listed> = held
+        .into_iter()
+        .map(|(mut listed, session)| {
+            // Outside every lock: the system is asked, and output keeps flowing
+            // meanwhile. A shell that has ended has no foreground, and its pid
+            // may already name some other process.
+            let running = listed.exited.is_none() && !session.hung_up.load(Ordering::Acquire);
+            if running {
+                let foreground = crate::process::foreground(session.control.as_raw_fd());
+                listed.command = foreground.and_then(crate::process::command);
+                // The shell's own folder where the program's is not readable
+                // (one run as another user): the terminal still answered, so
+                // the shell is still the one this session started.
+                listed.folder = foreground.and_then(|group| {
+                    crate::process::folder(group).or_else(|| crate::process::folder(session.pid))
+                });
             }
+            listed
         })
         .collect();
     listed.sort_by(|a, b| a.session.cmp(&b.session));
@@ -1255,8 +1454,10 @@ fn mismatch(id: u64, mut stream: UnixStream) {
 }
 
 /// Ends `name` for good: an ended session is forgotten now, a running one is
-/// hung up and forgotten when its shell goes. False when no such session.
-fn dismiss(sessions: &Sessions, name: &str) -> bool {
+/// hung up and forgotten when its shell goes, and with a `grace`, whatever is
+/// still running in its session that long after the hang-up is killed. False
+/// when no such session.
+fn dismiss(sessions: &Sessions, name: &str, grace: Option<Duration>) -> bool {
     let Some(session) = lock(sessions).get(name).cloned() else {
         return false;
     };
@@ -1273,13 +1474,79 @@ fn dismiss(sessions: &Sessions, name: &str) -> bool {
             return true;
         }
     }
+    // Before the hang-up, while the shell certainly leads its session.
+    let members = crate::process::session_members(session.pid);
     if let Err(e) = session.hang_up() {
         log!(
             "hylla-sessions: dismissing {name}: hanging up pid {}: {e}",
             session.pid
         );
     }
+    if let Some(grace) = grace {
+        end_the_rest(name, session.pid, members, grace);
+    }
     true
+}
+
+/// How many times the rest of a closed session is listed and killed: a
+/// process can fork between a listing and its kill, and a child it made then
+/// is only in the next listing. Bounded, so a process forking without end
+/// cannot hold a thread for good.
+const KILL_ROUNDS: usize = 8;
+
+/// Kills whatever is still in session `sid` `grace` after its hang-up: a job
+/// started with `nohup`, or anything else that ignores SIGHUP. Closing a
+/// terminal ends everything in it (DL-429).
+///
+/// Only while one of `members`, the session as it was at the hang-up, is
+/// still in it: a session id is in use while any member lives, so the
+/// session found is that terminal's and never one a stranger started under
+/// a reused number.
+fn end_the_rest(name: &str, sid: u32, members: Vec<u32>, grace: Duration) {
+    // SAFETY: getsid(0) takes no pointers and names this process.
+    let own = unsafe { libc::getsid(0) };
+    if sid <= 1 || i64::from(sid) == i64::from(own) || members.is_empty() {
+        return;
+    }
+    let session = name.to_owned();
+    let spawned = thread::Builder::new()
+        .name(format!("hylla-sessions-end-{sid}"))
+        .spawn(move || {
+            thread::sleep(grace);
+            let left = crate::process::session_members(sid);
+            if !left.iter().any(|pid| members.contains(pid)) {
+                return;
+            }
+            // A killed process may stay listed until it is reaped; it is
+            // killed once.
+            let mut killed = std::collections::HashSet::new();
+            for _ in 0..KILL_ROUNDS {
+                let fresh: Vec<u32> = crate::process::session_members(sid)
+                    .into_iter()
+                    .filter(|pid| !killed.contains(pid))
+                    .collect();
+                if fresh.is_empty() {
+                    break;
+                }
+                for pid in fresh {
+                    // Asked again at the kill, so a process gone since the
+                    // listing is never confused with one that took its pid.
+                    if crate::process::session_of(pid) == Some(sid)
+                        // SAFETY: kill(2) on a pid in this terminal's session.
+                        && unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) } == 0
+                    {
+                        killed.insert(pid);
+                    }
+                }
+            }
+            log!(
+                "hylla-sessions: {session}: killed {} process(es) left after its hang-up",
+                killed.len()
+            );
+        });
+    if let Err(e) = spawned {
+        log!("hylla-sessions: {name}: cannot end what its hang-up left running: {e}");
+    }
 }
 
 fn open_session(core: &Arc<Core>, open: &Open) -> Result<(Arc<Session>, bool), String> {
@@ -1295,8 +1562,14 @@ fn open_session(core: &Arc<Core>, open: &Open) -> Result<(Arc<Session>, bool), S
     }
     let pty::Pty { master, mut child } =
         pty::spawn(open).map_err(|e| format!("cannot start {:?}: {e}", open.argv))?;
+    let about = About {
+        name: None,
+        argv: open.argv.clone(),
+        started_ms: Some(now_ms()),
+    };
     let (session, output) = match Session::new(
         child.id(),
+        about,
         master,
         Ring::new(open.ring_bytes),
         ExitSource::Child(Mutex::new(None)),
@@ -1373,6 +1646,7 @@ pub(crate) fn start_reader(session: &Arc<Session>, mut output: File) -> io::Resu
                 match output.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
+                        session.output_ms.store(now_ms(), Ordering::Relaxed);
                         let mut sink = lock(&session.sink);
                         sink.ring.push(&buf[..n]);
                         sink.send(Tag::Output, &buf[..n]);
@@ -1525,6 +1799,29 @@ fn kill(child: &mut std::process::Child) {
 mod tests {
     use super::*;
 
+    /// The Cf table is Unicode 16.0's: 170 code points (DerivedGeneralCategory
+    /// 16.0.0, `Cf`), in ordered, disjoint ranges the search relies on, with
+    /// both edges of every range inside and their neighbours outside.
+    #[test]
+    fn the_format_table_is_unicode_16s_cf_in_order() {
+        let count: u32 = FORMAT.iter().map(|(lo, hi)| hi - lo + 1).sum();
+        assert_eq!(count, 170);
+        for pair in FORMAT.windows(2) {
+            assert!(pair[0].1 + 1 < pair[1].0, "{pair:x?} overlap or touch");
+        }
+        let char_at = |n: u32| char::from_u32(n).expect("a char");
+        for &(lo, hi) in FORMAT {
+            assert!(lo <= hi);
+            assert!(
+                is_format(char_at(lo)) && is_format(char_at(hi)),
+                "{lo:x}..{hi:x}"
+            );
+            assert!(!is_format(char_at(lo - 1)), "{:x}", lo - 1);
+            assert!(!is_format(char_at(hi + 1)), "{:x}", hi + 1);
+        }
+        assert!(!is_format('a') && !is_format('é') && !is_format('日'));
+    }
+
     fn hello(stream: &mut UnixStream) {
         proto::write_json(stream, Tag::Hello, &Hello { protocol: PROTOCOL }).unwrap();
     }
@@ -1544,6 +1841,7 @@ mod tests {
         let core = Arc::new(Core::new(second(), None));
         let (session, _output) = Session::new(
             0,
+            About::default(),
             File::open("/dev/null").unwrap(),
             Ring::new(1024),
             ExitSource::Child(Mutex::new(None)),

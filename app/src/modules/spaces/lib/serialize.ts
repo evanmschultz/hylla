@@ -228,17 +228,18 @@ function hydrateTab(
       );
       if (!remote) return null;
       const leafId = allocId();
-      const title =
-        givenTitle(s.customTitle, s.sessionId) ?? sessionName(s.sessionId);
+      const given = givenTitle(s.customTitle, s.sessionId);
       // Cold: the attach runs on activation, and a session the desktop has
-      // since closed reports its failure inside the tab.
+      // since closed reports its failure inside the tab. Only a name the
+      // reader typed is the tab's own; the terminal's name comes from the
+      // terminal service, which may have changed it meanwhile.
       return {
         id: allocId(),
         kind: "terminal",
         spaceId,
         cold: true,
-        title,
-        customTitle: title,
+        title: given ?? sessionName(s.sessionId),
+        ...(given !== undefined && { customTitle: given }),
         paneTree: { kind: "leaf", id: leafId },
         activeLeafId: leafId,
         remote,

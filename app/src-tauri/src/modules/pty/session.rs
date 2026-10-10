@@ -175,6 +175,19 @@ impl Session {
         }
     }
 
+    /// The daemon session this terminal is held under, and the link to it:
+    /// a phone's terminal has a name of its own. `None` for a shell this
+    /// process holds itself.
+    #[cfg(unix)]
+    pub(super) fn held(&self) -> Option<(&'static daemon::Link, &str)> {
+        match &self.control {
+            Control::Local { .. } => None,
+            Control::Daemon { link, name, .. } | Control::Ended { link, name, .. } => {
+                Some((link, name))
+            }
+        }
+    }
+
     /// Whether the shell keeps running once this process lets go of it.
     pub(super) fn outlives_app(&self) -> bool {
         match &self.control {
@@ -436,6 +449,22 @@ fn deliver(fanout: Option<&Fanout>, chunk: Vec<u8>, sink: impl FnOnce(Vec<u8>) -
         fanout.publish(&chunk);
     }
     sink(chunk)
+}
+
+/// The prompt reset for a shell this process holds itself, delivered as its
+/// output is: the page, the phone's fanout and the reload ring read it in
+/// order. A daemon's shell is reset in the daemon instead, where its ring is.
+#[cfg(any(not(unix), test))]
+pub(super) fn reset_local(session: &Session) {
+    let mut sink = lock_sink(&session.sink);
+    deliver(
+        session.fanout.as_deref(),
+        hylla_sessions::modes::PROMPT_RESET.to_vec(),
+        |chunk| {
+            sink.send(chunk);
+            true
+        },
+    );
 }
 
 /// Returns once `done` is set with nothing pending, or when `emit` refuses.

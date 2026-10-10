@@ -333,6 +333,10 @@ export async function installTauriShellBridge(
           // What the desktop answers everywhere but Windows.
           case "wsl_list_distros":
             return [];
+          // This page starts no shell (`pty_open` answers null below), so the
+          // terminal service the bridge stands in for holds none.
+          case "pty_sessions":
+            return [];
           case "plugin:window|get_all_windows":
             return ["main", ...windowRequests.map((r) => r.label)];
           case "plugin:webview|create_webview_window": {
