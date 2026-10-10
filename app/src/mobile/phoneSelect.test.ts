@@ -59,6 +59,14 @@ describe("phone: what is read selects, what is pressed does not", () => {
       "an opt-in inside a button",
       '<button><code class="select-text" data-probe>x</code></button>',
     ],
+    [
+      "a terminal's text laid over its grid",
+      '<div class="xterm"><div class="xterm-screen"><div class="hylla-term-text"><div><div data-probe>$ ls</div></div></div></div></div>',
+    ],
+    [
+      "a wide glyph in that text",
+      '<div class="xterm"><div class="hylla-term-text"><div><span data-probe>界</span></div></div></div>',
+    ],
   ];
   it.each(READ)("%s selects", (_name, html) => {
     expect(effective(mount(html))).toBe("text");
