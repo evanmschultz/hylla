@@ -112,6 +112,8 @@ pub enum VersionedRowKind {
     Node,
     /// An `edges` version row.
     Edge,
+    /// A `node_embeddings` version row: one facet's vector over one window.
+    Embedding,
 }
 
 /// One version row, found by its uuid, with its window dated through the
@@ -1818,8 +1820,8 @@ pub trait Storage: Send + Sync {
         Err(StorageError::SnapshotTimesUnsupported)
     }
 
-    /// The node or edge version row whose uuid is `uuid`, with when its window
-    /// opened and closed; `None` when no row carries that uuid.
+    /// The node, edge or embedding version row whose uuid is `uuid`, with when
+    /// its window opened and closed; `None` when no row carries that uuid.
     ///
     /// # Errors
     /// [`StorageError::SnapshotTimesUnsupported`] from this DEFAULT;

@@ -68,8 +68,8 @@ impl SqliteStorage {
             .await
     }
 
-    /// The node or edge version row carrying `uuid`, with its window dated
-    /// through its snapshots; `None` when no row carries it.
+    /// The node, edge or embedding version row carrying `uuid`, with its
+    /// window dated through its snapshots; `None` when no row carries it.
     ///
     /// # Errors
     /// [`SqliteError::CorruptRow`] when the row's window names a snapshot with
@@ -86,7 +86,12 @@ impl SqliteStorage {
                 for (kind, table) in [
                     (VersionedRowKind::Node, "nodes"),
                     (VersionedRowKind::Edge, "edges"),
+                    (VersionedRowKind::Embedding, "node_embeddings"),
                 ] {
+                    // A vector-less store has no embedding table to look in.
+                    if !table_present(conn, table)? {
+                        continue;
+                    }
                     let found = conn
                         .query_row(
                             &format!(
@@ -115,6 +120,60 @@ impl SqliteStorage {
             })
             .await
     }
+}
+
+/// Whether `table` exists, read through the caller's connection or
+/// transaction.
+fn table_present(conn: &Connection, table: &str) -> Result<bool, SqliteError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [table],
+        |row| row.get(0),
+    )?)
+}
+
+/// Deletes the `snapshots` row of every GDD working-band snapshot of one scope
+/// that no window names any more, returning how many went.
+///
+/// A promote re-stamps a session's rows onto the committed snapshot and an
+/// abandon deletes them, so afterwards no row dates itself through the working
+/// snapshots, and a time kept for one would answer for a snapshot nothing in
+/// the graph holds. A working snapshot some window still names (another
+/// session's band) keeps its row. Runs inside the caller's transaction, after
+/// its last window write.
+///
+/// # Errors
+/// [`SqliteError::Backend`] on a driver failure.
+pub(crate) fn forget_unnamed_working_snapshots(
+    tx: &Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+) -> Result<usize, SqliteError> {
+    let working = |column: &str| format!("{column} >= ?4 AND {column} % ?4 != 0");
+    let mut named = Vec::new();
+    for table in ["nodes", "edges", "node_embeddings"] {
+        if !table_present(tx, table)? {
+            continue;
+        }
+        for column in ["version_start", "version_end"] {
+            named.push(format!(
+                "SELECT {column} FROM {table}
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND {}",
+                working(column)
+            ));
+        }
+    }
+    Ok(tx.execute(
+        &format!(
+            "DELETE FROM snapshots
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND {}
+               AND snapshot NOT IN ({})",
+            working("snapshot"),
+            named.join(" UNION ")
+        ),
+        (scope_kind, artifact_id, branch, Snapshot::SCALE),
+    )?)
 }
 
 /// One version row's window, dated through the snapshot at each end.

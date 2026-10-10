@@ -448,6 +448,15 @@ impl SqliteStorage {
                     (scope_kind, artifact_id, branch, band_scale, next_scale),
                 )?;
 
+                // After every window leg: no row names band N's working snapshots
+                // now, while committed(N+1) was dated by the re-stamp itself.
+                crate::snapshot_time::forget_unnamed_working_snapshots(
+                    &tx,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                )?;
+
                 // HEAD-BAND UNIFY (DL-79, ratified fork A = column-advance-in-promote-txn):
                 // advance the `artifacts.latest_version` bookkeeping column to
                 // `committed(N+1)` INSIDE this SAME promote transaction. There are TWO

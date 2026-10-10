@@ -52,12 +52,16 @@ pub enum TimeError {
 /// # Errors
 /// [`TimeError::OutOfRange`] outside the years 0000 to 9999.
 pub fn format(at: OffsetDateTime) -> Result<String, TimeError> {
-    let at = at.to_offset(UtcOffset::UTC);
-    if !(0..=9999).contains(&at.year()) {
+    // `checked_`: an instant late on 9999-12-31 at a negative offset lies in
+    // year 10000 in UTC, which `to_offset` would panic on rather than refuse.
+    let Some(utc) = at.checked_to_offset(UtcOffset::UTC) else {
         return Err(TimeError::OutOfRange(at.to_string()));
+    };
+    if !(0..=9999).contains(&utc.year()) {
+        return Err(TimeError::OutOfRange(utc.to_string()));
     }
-    at.format(FORM)
-        .map_err(|_| TimeError::OutOfRange(at.to_string()))
+    utc.format(FORM)
+        .map_err(|_| TimeError::OutOfRange(utc.to_string()))
 }
 
 /// `ms` milliseconds after the Unix epoch, in the stored shape.
@@ -154,6 +158,34 @@ mod tests {
             Err(TimeError::OutOfRange(_))
         ));
         assert!(matches!(format_ms(i64::MIN), Err(TimeError::OutOfRange(_))));
+    }
+
+    /// `format`'s own year check, not `format_ms`'s: an instant handed in as a
+    /// date, at the edges of the four-digit years and across them by offset.
+    #[test]
+    fn format_refuses_an_instant_outside_four_digit_years() {
+        use ::time::macros::datetime;
+        assert_eq!(
+            format(datetime!(0000-01-01 00:00:00.000 UTC)).unwrap(),
+            "0000-01-01T00:00:00.000Z"
+        );
+        assert_eq!(
+            format(datetime!(9999-12-31 23:59:59.999 UTC)).unwrap(),
+            "9999-12-31T23:59:59.999Z"
+        );
+        for outside in [
+            datetime!(-0001-12-31 23:59:59.999 UTC),
+            datetime!(-9999-01-01 00:00 UTC),
+            // Year 0 locally, year -1 in UTC.
+            datetime!(0000-01-01 00:30 +01:00),
+            // Year 9999 locally, year 10000 in UTC.
+            datetime!(9999-12-31 23:30 -01:00),
+        ] {
+            assert!(
+                matches!(format(outside), Err(TimeError::OutOfRange(_))),
+                "{outside} was formatted"
+            );
+        }
     }
 
     #[test]

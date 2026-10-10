@@ -109,7 +109,11 @@ fn embedding_table_columns(conn: &Connection) -> Result<Vec<(String, i64)>, Sqli
 }
 
 /// Column list + key of the faceted table, shared by the fresh create and the
-/// facet migration so the two shapes cannot drift.
+/// facet and uuid migrations so the shapes cannot drift.
+///
+/// `uuid` names one version row (DL-217), as on `nodes`: a new window is a new
+/// row and so a new uuid, while an in-place re-embed of the same window keeps
+/// its own.
 fn faceted_columns_sql(dim: NonZeroU32) -> String {
     format!(
         "    scope_kind TEXT NOT NULL,
@@ -120,12 +124,17 @@ fn faceted_columns_sql(dim: NonZeroU32) -> String {
     {embedding},
     version_start INTEGER NOT NULL,
     version_end INTEGER,
+    uuid TEXT NOT NULL UNIQUE {uuid},
     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, facet, version_start)",
         content = EmbeddingFacet::Content.as_str(),
         summary = EmbeddingFacet::Summary.as_str(),
         embedding = embedding_column_sql(dim),
+        uuid = hylla_sqlite::uuid_v4_default!(),
     )
 }
+
+/// The rebuild scratch name for giving `node_embeddings` its uuid column.
+const EMBEDDING_UUID_REBUILD_TABLE: &str = "node_embeddings_uuid_rebuild";
 
 /// Where the on-disk table stands relative to the faceted key.
 #[derive(Debug, PartialEq, Eq)]
@@ -315,24 +324,32 @@ impl SqliteStorage {
         &self,
         conn: &mut Connection,
     ) -> Result<(), SqliteError> {
-        let Some(dim) = self.embedding_dim() else {
-            // Vector-less: no width configured, so create nothing (honest
-            // capability-less, not a guessed default width).
-            return Ok(());
-        };
-        let configured = dim.get() as usize;
-
         // PRE-CHECK: reject a pre-existing wrong-width (or unparseable) table
         // BEFORE a rebuild below could copy its rows into a table of the
         // configured width.
-        if let Some(existing) = Self::existing_embedding_dim(conn)?
-            && existing != configured
-        {
-            return Err(SqliteError::VectorDimMismatch {
-                existing,
-                configured,
-            });
-        }
+        let existing = Self::existing_embedding_dim(conn)?;
+        let dim = match (self.embedding_dim(), existing) {
+            (Some(dim), Some(existing)) if existing != dim.get() as usize => {
+                return Err(SqliteError::VectorDimMismatch {
+                    existing,
+                    configured: dim.get() as usize,
+                });
+            }
+            (Some(dim), _) => dim,
+            // An unconfigured handle still brings a table it finds to the
+            // current shape, at the table's own width: the schema version this
+            // open stamps says every version row carries a uuid, and the
+            // table's own CHECK is the one record of its width.
+            (None, Some(existing)) => u32::try_from(existing)
+                .ok()
+                .and_then(NonZeroU32::new)
+                .ok_or_else(|| SqliteError::VectorSchemaUnparseable {
+                    ddl: format!("node_embeddings embedding width {existing}"),
+                })?,
+            // Vector-less: no width configured and no table, so create nothing
+            // (honest capability-less, not a guessed default width).
+            (None, None) => return Ok(()),
+        };
 
         // WG6 MIGRATION: a table shaped BEFORE the version-window columns existed
         // is rebuilt to the versioned schema. Runs AFTER the width pre-check (so a
@@ -342,17 +359,83 @@ impl SqliteStorage {
         // batch builds the versioned shape directly) or an already-versioned one.
         Self::migrate_embeddings_version_columns(conn, dim)?;
         Self::migrate_embeddings_facet_column(conn, dim)?;
+        Self::migrate_embeddings_uuid_column(conn, dim)?;
 
-        conn.execute_batch(&vector_schema_sql(dim))?;
+        if let Some(configured) = self.embedding_dim() {
+            conn.execute_batch(&vector_schema_sql(configured))?;
 
-        // RE-CHECK (race close): if a concurrently-opened handle created the
-        // table at ITS width between our absent pre-check and here, our
-        // `CREATE TABLE IF NOT EXISTS` silently no-opped — verify the width we
-        // actually ended up sharing and fail loud on drift.
-        Self::verify_on_disk_width(conn, configured)?;
+            // RE-CHECK (race close): if a concurrently-opened handle created the
+            // table at ITS width between our absent pre-check and here, our
+            // `CREATE TABLE IF NOT EXISTS` silently no-opped — verify the width we
+            // actually ended up sharing and fail loud on drift.
+            Self::verify_on_disk_width(conn, configured.get() as usize)?;
+        }
 
         // After every rebuild above, which drops the table's triggers with it.
         conn.execute_batch(&crate::schema::snapshot_trigger_sql("node_embeddings"))?;
+        Ok(())
+    }
+
+    /// Rebuilds a faceted table that predates per-row uuids, so every
+    /// existing version row gets one exactly once.
+    ///
+    /// Probe and rebuild share one `IMMEDIATE` transaction, as the facet
+    /// migration's do, so a racing handle re-probes the finished table and
+    /// no-ops, and a crash leaves the old table whole for the next open.
+    ///
+    /// # Errors
+    /// [`SqliteError::VectorSchemaPartialWg6`] /
+    /// [`SqliteError::VectorSchemaFacetOutsideKey`] if the table is not in the
+    /// faceted shape when this runs; otherwise as
+    /// [`crate::schema::rebuild_table`], with the whole transaction rolled back.
+    fn migrate_embeddings_uuid_column(
+        conn: &mut Connection,
+        dim: NonZeroU32,
+    ) -> Result<(), SqliteError> {
+        if !node_embeddings_table_present(conn)? {
+            return Ok(());
+        }
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let columns = embedding_table_columns(&tx)?;
+        if columns.iter().any(|(name, _)| name == "uuid") {
+            tx.rollback()?;
+            return Ok(());
+        }
+        match (classify_wg6(&columns), classify_facet(&columns)) {
+            (Wg6Shape::Absent, _) => {
+                tx.rollback()?;
+                return Ok(());
+            }
+            (Wg6Shape::Versioned, FacetShape::Keyed) => {}
+            (_, FacetShape::OutsideKey) => {
+                tx.rollback()?;
+                return Err(SqliteError::VectorSchemaFacetOutsideKey);
+            }
+            (Wg6Shape::Partial { missing }, _) => {
+                tx.rollback()?;
+                return Err(SqliteError::VectorSchemaPartialWg6 { missing });
+            }
+            (Wg6Shape::PreWg6, _) => {
+                tx.rollback()?;
+                return Err(SqliteError::VectorSchemaPartialWg6 {
+                    missing: "version_start column, version_end column".to_string(),
+                });
+            }
+            (Wg6Shape::Versioned, FacetShape::Missing) => {
+                tx.rollback()?;
+                return Err(SqliteError::VectorSchemaPartialWg6 {
+                    missing: "facet in PRIMARY KEY".to_string(),
+                });
+            }
+        }
+        crate::schema::rebuild_table(
+            &tx,
+            "node_embeddings",
+            EMBEDDING_UUID_REBUILD_TABLE,
+            &format!("(\n{}\n)", faceted_columns_sql(dim)),
+            &[],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -6397,5 +6480,241 @@ mod tests {
             error.is_err(),
             "a row without a facet is refused, never defaulted"
         );
+    }
+
+    /// `(rowid, version_start, version_end, uuid)` of every embedding row, by
+    /// rowid; `uuid` is `None` while the table has no such column.
+    async fn embedding_rows(
+        storage: &SqliteStorage,
+    ) -> Vec<(i64, i64, Option<i64>, Option<String>)> {
+        let has_uuid = storage
+            .conn
+            .with_conn(|conn| {
+                Ok::<_, SqliteError>(
+                    embedding_table_columns(conn)?
+                        .iter()
+                        .any(|(name, _)| name == "uuid"),
+                )
+            })
+            .await
+            .expect("columns");
+        let uuid = if has_uuid { "uuid" } else { "NULL" };
+        let mut rows = storage
+            .conn
+            .query(
+                &format!(
+                    "SELECT rowid, version_start, version_end, {uuid} FROM node_embeddings
+                     ORDER BY rowid"
+                ),
+                (),
+            )
+            .await
+            .expect("embedding rows");
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.expect("row") {
+            out.push((
+                row.get(0).expect("rowid"),
+                row.get(1).expect("start"),
+                row.get(2).expect("end"),
+                row.get(3).expect("uuid"),
+            ));
+        }
+        out
+    }
+
+    /// The faceted table exactly as it stood before embedding rows carried a
+    /// uuid, with two windows of one node and a rowid gap.
+    async fn seed_pre_uuid_faceted_table(storage: &SqliteStorage) {
+        storage
+            .conn
+            .execute_batch(&format!(
+                "CREATE TABLE node_embeddings (
+                     scope_kind TEXT NOT NULL,
+                     artifact_id TEXT NOT NULL,
+                     branch TEXT NOT NULL,
+                     node_id TEXT NOT NULL,
+                     facet TEXT NOT NULL CHECK (facet IN ('content', 'summary')),
+                     {EMBEDDING_COLUMN_8},
+                     version_start INTEGER NOT NULL,
+                     version_end INTEGER,
+                     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, facet, version_start)
+                 );
+                 INSERT INTO node_embeddings
+                     (rowid, scope_kind, artifact_id, branch, node_id, facet, embedding,
+                      version_start, version_end)
+                 VALUES
+                     (1, 'artifact', 'github.com/hylla-io/pre-uuid', 'main',
+                      'github.com/hylla-io/pre-uuid@main/a', 'content', {AXIS_0_BLOB},
+                      1000000, 2000000),
+                     (5, 'artifact', 'github.com/hylla-io/pre-uuid', 'main',
+                      'github.com/hylla-io/pre-uuid@main/a', 'content', {AXIS_1_BLOB},
+                      2000000, NULL);"
+            ))
+            .await
+            .expect("seed a pre-uuid faceted table");
+    }
+
+    /// A table from before embedding rows carried a uuid gains one per row,
+    /// once, keeping every rowid, window and its dating triggers, whether the
+    /// handle opening it is configured or not; each uuid then finds its row's
+    /// dated window.
+    #[tokio::test]
+    async fn a_pre_uuid_embedding_table_gains_a_uuid_per_row_once() {
+        for configured in [true, false] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("hylla.db");
+            let storage = SqliteStorage::open_local(&path).await.expect("open");
+            seed_pre_uuid_faceted_table(&storage).await;
+            let before = embedding_rows(&storage).await;
+            assert!(before.iter().all(|(.., uuid)| uuid.is_none()));
+            if configured {
+                storage
+                    .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).expect("dim"))
+                    .expect("configure");
+            }
+
+            storage.ensure_schema().await.expect("upgrade");
+
+            let after = embedding_rows(&storage).await;
+            assert_eq!(after.len(), 2, "configured={configured}");
+            for ((rowid, start, end, _), (new_rowid, new_start, new_end, uuid)) in
+                before.iter().zip(&after)
+            {
+                assert_eq!((rowid, start, end), (new_rowid, new_start, new_end));
+                assert_eq!(uuid.as_deref().map(str::len), Some(36), "row {rowid}");
+            }
+            assert_ne!(after[0].3, after[1].3, "each version row its own uuid");
+            let triggers: i64 = storage
+                .conn
+                .query(
+                    "SELECT count(*) FROM sqlite_master
+                     WHERE type = 'trigger' AND tbl_name = 'node_embeddings'
+                       AND name LIKE 'node_embeddings_snapshot_%'",
+                    (),
+                )
+                .await
+                .expect("trigger count")
+                .next()
+                .await
+                .expect("row")
+                .expect("one row")
+                .get(0)
+                .expect("count");
+            assert_eq!(
+                triggers, 2,
+                "the dating triggers stand on the rebuilt table"
+            );
+            for (_, start, end, uuid) in &after {
+                let times = storage
+                    .row_window_times(uuid.as_deref().expect("uuid"))
+                    .await
+                    .expect("read")
+                    .expect("an embedding uuid is found");
+                assert_eq!(times.kind, hylla_storage::VersionedRowKind::Embedding);
+                assert_eq!(times.start.snapshot.value(), *start);
+                assert_eq!(times.end.map(|t| t.snapshot.value()), *end);
+            }
+
+            drop(storage);
+            let reopened = SqliteStorage::open_local(&path).await.expect("reopen");
+            reopened.ensure_schema().await.expect("reopen is a no-op");
+            assert_eq!(embedding_rows(&reopened).await, after, "uuids minted once");
+        }
+    }
+
+    /// A fault after the old table is dropped rolls the uuid rebuild back
+    /// whole, and the next open completes it.
+    #[tokio::test]
+    async fn the_embedding_uuid_rebuild_survives_a_fault_mid_rebuild() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        {
+            let storage = SqliteStorage::open_local(&path).await.expect("open");
+            seed_pre_uuid_faceted_table(&storage).await;
+            storage
+                .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).expect("dim"))
+                .expect("configure");
+            // RENAME re-parses every view, so one naming a missing table fails
+            // the rebuild after DROP TABLE has already run.
+            storage
+                .conn
+                .execute(
+                    "CREATE VIEW rebuild_fault AS SELECT * FROM no_such_table",
+                    (),
+                )
+                .await
+                .expect("plant fault");
+            let before = embedding_rows(&storage).await;
+            let err = storage
+                .ensure_schema()
+                .await
+                .expect_err("planted fault must fail the rebuild");
+            assert!(err.to_string().contains("rebuild_fault"), "{err:?}");
+            assert_eq!(embedding_rows(&storage).await, before, "rows untouched");
+            storage
+                .conn
+                .execute("DROP VIEW rebuild_fault", ())
+                .await
+                .expect("clear fault");
+        }
+        let storage = SqliteStorage::open_local(&path).await.expect("reopen");
+        storage
+            .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).expect("dim"))
+            .expect("configure");
+        storage.ensure_schema().await.expect("next open completes");
+        assert!(
+            embedding_rows(&storage)
+                .await
+                .iter()
+                .all(|(.., uuid)| uuid.is_some())
+        );
+    }
+
+    /// A forward re-embed opens a new row with its own uuid while the closed
+    /// row keeps its own; an in-place re-embed of the same window keeps it.
+    #[tokio::test]
+    async fn a_new_embedding_window_takes_a_new_uuid_and_an_in_place_re_embed_keeps_it() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/embedding-uuid", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let (c1, c2) = (
+            Snapshot::committed(1).expect("c1"),
+            Snapshot::committed(2).expect("c2"),
+        );
+        let first = located_eligible_node(&artifact, "a", c1, "src/a.rs");
+        apply_nodes(&storage, scope.clone(), vec![first.clone()]).await;
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&first, 0)])
+            .await
+            .expect("first embedding");
+        let opened = embedding_rows(&storage).await;
+        assert_eq!(opened.len(), 1);
+
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&first, 1)])
+            .await
+            .expect("in-place re-embed");
+        assert_eq!(
+            embedding_rows(&storage).await,
+            opened,
+            "same window, same row, same uuid"
+        );
+
+        let second = located_eligible_node(&artifact, "a", c2, "src/a.rs");
+        apply_nodes(&storage, scope.clone(), vec![second.clone()]).await;
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&second, 2)])
+            .await
+            .expect("forward re-embed");
+        let rows = embedding_rows(&storage).await;
+        assert_eq!(
+            rows.iter()
+                .map(|(_, start, end, _)| (*start, *end))
+                .collect::<Vec<_>>(),
+            [(c1.value(), Some(c2.value())), (c2.value(), None)]
+        );
+        assert_eq!(rows[0].3, opened[0].3, "the closed row keeps its uuid");
+        assert!(rows[1].3.is_some());
+        assert_ne!(rows[1].3, rows[0].3, "the new window its own uuid");
     }
 }

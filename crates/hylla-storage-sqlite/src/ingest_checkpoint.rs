@@ -1491,12 +1491,20 @@ mod tests {
             .expect("insert checkpoint");
     }
 
+    /// A current store whose checkpoint table was since replaced by one that
+    /// declares no constraint, so a test can store the malformed rows the
+    /// declared table refuses and prove hydration refuses them too. Created
+    /// after the schema step on purpose: that step rebuilds any table it finds
+    /// to the declared shape, so a permissive table only survives one written
+    /// behind its back.
     async fn permissive_storage() -> SqliteStorage {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
         storage
             .conn
             .execute_batch(
-                "CREATE TABLE ingest_checkpoints (
+                "DROP TABLE ingest_checkpoints;
+                 CREATE TABLE ingest_checkpoints (
                     artifact_id TEXT,
                     branch TEXT,
                     candidate_snapshot INTEGER,
@@ -1518,15 +1526,12 @@ mod tests {
                     publication_mapping_scheme TEXT,
                     publication_mapping_label TEXT,
                     publication_mapping_git_hash TEXT,
-                    result_receipt BLOB
+                    result_receipt BLOB,
+                    uuid TEXT
                 );",
             )
             .await
-            .expect("permissive legacy table");
-        storage
-            .ensure_schema()
-            .await
-            .expect("ensure remaining schema");
+            .expect("permissive table");
         storage
     }
 

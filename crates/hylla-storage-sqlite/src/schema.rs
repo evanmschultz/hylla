@@ -171,13 +171,245 @@ macro_rules! external_facts_columns {
     };
 }
 
+/// The `artifacts` column list and key, shared by the fresh CREATE and the
+/// uuid rebuild. So are the five macros after it, each for its own table.
+macro_rules! artifacts_columns {
+    () => {
+        concat!(
+            r#"(
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    latest_version INTEGER NOT NULL,
+    split_label_json TEXT,
+    structural_only INTEGER NOT NULL DEFAULT 0 CHECK (structural_only IN (0, 1)),
+    uuid TEXT NOT NULL UNIQUE "#,
+            hylla_sqlite::uuid_v4_default!(),
+            r#",
+    PRIMARY KEY (artifact_id, branch)
+)"#
+        )
+    };
+}
+
+macro_rules! artifact_mutation_epochs_columns {
+    () => {
+        concat!(
+            r#"(
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    epoch INTEGER NOT NULL CHECK (epoch >= 0),
+    uuid TEXT NOT NULL UNIQUE "#,
+            hylla_sqlite::uuid_v4_default!(),
+            r#",
+    PRIMARY KEY (artifact_id, branch)
+)"#
+        )
+    };
+}
+
+macro_rules! snapshot_versions_columns {
+    () => {
+        concat!(
+            r#"(
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    snapshot INTEGER NOT NULL,
+    version INTEGER,
+    scheme TEXT,
+    label TEXT,
+    git_hash TEXT,
+    uuid TEXT NOT NULL UNIQUE "#,
+            hylla_sqlite::uuid_v4_default!(),
+            r#",
+    PRIMARY KEY (artifact_id, branch, snapshot)
+)"#
+        )
+    };
+}
+
+macro_rules! doi_nodes_columns {
+    () => {
+        concat!(
+            r#"(
+    doi TEXT NOT NULL,
+    scope_kind TEXT NOT NULL,
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    uuid TEXT NOT NULL UNIQUE "#,
+            hylla_sqlite::uuid_v4_default!(),
+            r#",
+    PRIMARY KEY (doi, scope_kind, artifact_id, branch, node_id)
+)"#
+        )
+    };
+}
+
+macro_rules! activation_columns {
+    () => {
+        concat!(
+            r#"(
+    node_id TEXT PRIMARY KEY,
+    usage_count INTEGER NOT NULL,
+    last_used_snapshot INTEGER NOT NULL,
+    uuid TEXT NOT NULL UNIQUE "#,
+            hylla_sqlite::uuid_v4_default!(),
+            r#"
+)"#
+        )
+    };
+}
+
+macro_rules! ingest_checkpoints_columns {
+    () => {
+        concat!(
+            r#"(
+    artifact_id TEXT NOT NULL CHECK (length(artifact_id) > 0),
+    branch TEXT NOT NULL CHECK (length(branch) > 0),
+
+    candidate_snapshot INTEGER NOT NULL CHECK (
+        candidate_snapshot >= 0
+        AND candidate_snapshot % 1000000 = 0
+    ),
+    base_snapshot INTEGER CHECK (
+        base_snapshot IS NULL
+        OR (
+            base_snapshot >= 0
+            AND base_snapshot % 1000000 = 0
+        )
+    ),
+
+    publication_mapping_present INTEGER NOT NULL DEFAULT 0 CHECK (
+        publication_mapping_present IN (0, 1)
+    ),
+    publication_mapping_snapshot INTEGER,
+    publication_mapping_version INTEGER,
+    publication_mapping_scheme TEXT,
+    publication_mapping_label TEXT,
+    publication_mapping_git_hash TEXT,
+
+    request_digest TEXT NOT NULL CHECK (
+        length(request_digest) = 64
+        AND request_digest NOT GLOB '*[^0-9a-f]*'
+    ),
+    write_digest TEXT NOT NULL CHECK (
+        length(write_digest) = 64
+        AND write_digest NOT GLOB '*[^0-9a-f]*'
+    ),
+
+    state TEXT NOT NULL CHECK (state IN ('applied', 'finalized')),
+    payload_version INTEGER NOT NULL CHECK (payload_version >= 1),
+    receipt_seed BLOB NOT NULL CHECK (length(receipt_seed) > 0),
+
+    nodes_written INTEGER NOT NULL CHECK (nodes_written >= 0),
+    edges_written INTEGER NOT NULL CHECK (edges_written >= 0),
+    windows_closed INTEGER NOT NULL CHECK (windows_closed >= 0),
+    files_evicted INTEGER NOT NULL CHECK (files_evicted >= 0),
+    embeddings_written INTEGER NOT NULL CHECK (embeddings_written >= 0),
+    embeddings_rejected_over_cap INTEGER NOT NULL CHECK (
+        embeddings_rejected_over_cap >= 0
+    ),
+
+    result_receipt BLOB,
+
+    uuid TEXT NOT NULL UNIQUE "#,
+            hylla_sqlite::uuid_v4_default!(),
+            r#",
+
+    PRIMARY KEY (artifact_id, branch),
+
+    CHECK (
+        base_snapshot IS NULL
+        OR candidate_snapshot > base_snapshot
+    ),
+    -- NULL-SAFE BY CONSTRUCTION. SQLite accepts a CHECK that evaluates to NULL
+    -- (only an explicit FALSE rejects), so every arm must resolve to TRUE/FALSE
+    -- and never NULL. `=` / `>=` / `IN` against a NULL payload column yield
+    -- NULL, which would make a violating row's OR-chain NULL and silently
+    -- ACCEPTED. Each nullable comparand therefore carries an explicit
+    -- `IS NOT NULL` guard FIRST: a NULL comparand makes that conjunct FALSE,
+    -- and `FALSE AND NULL = FALSE`, so the arm collapses to FALSE instead of
+    -- NULL. Do not "simplify" the guards away — they are the enforcement.
+    CHECK (
+        (
+            publication_mapping_present = 0
+            AND publication_mapping_snapshot IS NULL
+            AND publication_mapping_version IS NULL
+            AND publication_mapping_scheme IS NULL
+            AND publication_mapping_label IS NULL
+            AND publication_mapping_git_hash IS NULL
+        )
+        OR
+        (
+            publication_mapping_present = 1
+            AND publication_mapping_snapshot IS NOT NULL
+            AND publication_mapping_snapshot = candidate_snapshot
+            AND publication_mapping_version IS NOT NULL
+            AND publication_mapping_version >= 0
+            AND publication_mapping_scheme IS NOT NULL
+            AND publication_mapping_scheme IN ('semver_bitpack', 'git_ordinal')
+        )
+        OR
+        (
+            publication_mapping_present = 1
+            AND publication_mapping_snapshot IS NOT NULL
+            AND publication_mapping_snapshot = candidate_snapshot
+            AND publication_mapping_version IS NULL
+            AND publication_mapping_scheme IS NULL
+        )
+    ),
+    CHECK (
+        (state = 'applied' AND result_receipt IS NULL)
+        OR
+        (
+            state = 'finalized'
+            AND result_receipt IS NOT NULL
+            AND length(result_receipt) > 0
+        )
+    )
+)"#
+        )
+    };
+}
+
 /// The schema version this build writes into `PRAGMA user_version`.
 ///
 /// 1: every node and edge version row carries a uuid, every snapshot a
 /// creation time, and every stored time the one form in [`hylla_sqlite::utc`].
-/// A file stamped higher was written by a newer build and is refused at open,
-/// because this build would read it through column assumptions it predates.
-pub const CORPUS_SCHEMA_VERSION: i64 = 1;
+/// 2: every row of every other table carries a uuid too (DL-321); the
+/// keyword index, an index over `nodes` rather than rows of its own, is the
+/// one table without. A file stamped higher was written by a newer build and
+/// is refused at open, because this build would read it through column
+/// assumptions it predates.
+pub const CORPUS_SCHEMA_VERSION: i64 = 2;
+
+/// The tables version 2 gives a uuid per row, each with its rebuild scratch
+/// name and full shape.
+const UUID_TABLES: [(&str, &str, &str); 6] = [
+    ("artifacts", "artifacts_uuid_rebuild", artifacts_columns!()),
+    (
+        "artifact_mutation_epochs",
+        "artifact_mutation_epochs_uuid_rebuild",
+        artifact_mutation_epochs_columns!(),
+    ),
+    (
+        "snapshot_versions",
+        "snapshot_versions_uuid_rebuild",
+        snapshot_versions_columns!(),
+    ),
+    ("doi_nodes", "doi_nodes_uuid_rebuild", doi_nodes_columns!()),
+    (
+        "activation",
+        "activation_uuid_rebuild",
+        activation_columns!(),
+    ),
+    (
+        "ingest_checkpoints",
+        "ingest_checkpoints_uuid_rebuild",
+        ingest_checkpoints_columns!(),
+    ),
+];
 
 /// The rebuild scratch name for `nodes`.
 const NODE_REBUILD_TABLE: &str = "nodes_uuid_rebuild";
@@ -248,24 +480,15 @@ const EDGE_REBUILD_TABLE: &str = "edges_span_rebuild";
 /// it half created.
 const SCHEMA_SQL: &str = concat!(
     r#"
-CREATE TABLE IF NOT EXISTS artifacts (
-    artifact_id TEXT NOT NULL,
-    branch TEXT NOT NULL,
-    display_name TEXT NOT NULL,
-    latest_version INTEGER NOT NULL,
-    split_label_json TEXT,
-    structural_only INTEGER NOT NULL DEFAULT 0 CHECK (structural_only IN (0, 1)),
-    PRIMARY KEY (artifact_id, branch)
-);
+CREATE TABLE IF NOT EXISTS artifacts "#,
+    artifacts_columns!(),
+    r#";
 
 -- Monotonic durable ABA token for every artifact-scoped mutation. Absence is
 -- epoch zero; rows are created only by the first successful mutation.
-CREATE TABLE IF NOT EXISTS artifact_mutation_epochs (
-    artifact_id TEXT NOT NULL,
-    branch TEXT NOT NULL,
-    epoch INTEGER NOT NULL CHECK (epoch >= 0),
-    PRIMARY KEY (artifact_id, branch)
-);
+CREATE TABLE IF NOT EXISTS artifact_mutation_epochs "#,
+    artifact_mutation_epochs_columns!(),
+    r#";
 
 CREATE TABLE IF NOT EXISTS nodes "#,
     nodes_columns!(),
@@ -297,16 +520,9 @@ CREATE INDEX IF NOT EXISTS idx_edges_open_by_to
     ON edges (scope_kind, artifact_id, branch, to_id)
     WHERE version_end IS NULL;
 
-CREATE TABLE IF NOT EXISTS snapshot_versions (
-    artifact_id TEXT NOT NULL,
-    branch TEXT NOT NULL,
-    snapshot INTEGER NOT NULL,
-    version INTEGER,
-    scheme TEXT,
-    label TEXT,
-    git_hash TEXT,
-    PRIMARY KEY (artifact_id, branch, snapshot)
-);
+CREATE TABLE IF NOT EXISTS snapshot_versions "#,
+    snapshot_versions_columns!(),
+    r#";
 
 -- INJECTIVE hash->ordinal INVARIANT (structural backstop, DL-82(3); sol
 -- BLOCKER): a git commit hash maps to AT MOST ONE committed snapshot per
@@ -348,128 +564,23 @@ CREATE TABLE IF NOT EXISTS external_facts "#,
 CREATE INDEX IF NOT EXISTS idx_external_facts_doi
     ON external_facts (doi, retrieved_at, rowid);
 
-CREATE TABLE IF NOT EXISTS doi_nodes (
-    doi TEXT NOT NULL,
-    scope_kind TEXT NOT NULL,
-    artifact_id TEXT NOT NULL,
-    branch TEXT NOT NULL,
-    node_id TEXT NOT NULL,
-    PRIMARY KEY (doi, scope_kind, artifact_id, branch, node_id)
-);
+CREATE TABLE IF NOT EXISTS doi_nodes "#,
+    doi_nodes_columns!(),
+    r#";
 
 CREATE INDEX IF NOT EXISTS idx_doi_nodes_doi ON doi_nodes (doi);
 
-CREATE TABLE IF NOT EXISTS activation (
-    node_id TEXT PRIMARY KEY,
-    usage_count INTEGER NOT NULL,
-    last_used_snapshot INTEGER NOT NULL
-);
+CREATE TABLE IF NOT EXISTS activation "#,
+    activation_columns!(),
+    r#";
 
 -- One retained durable ingest checkpoint per artifact/branch. Absence is the
 -- implicit pre-apply state: candidate structure, embeddings, reports, and the
 -- `applied` row commit in one transaction; head + final receipt commit in the
 -- second. There is deliberately no durable reservation/lease state.
-CREATE TABLE IF NOT EXISTS ingest_checkpoints (
-    artifact_id TEXT NOT NULL CHECK (length(artifact_id) > 0),
-    branch TEXT NOT NULL CHECK (length(branch) > 0),
-
-    candidate_snapshot INTEGER NOT NULL CHECK (
-        candidate_snapshot >= 0
-        AND candidate_snapshot % 1000000 = 0
-    ),
-    base_snapshot INTEGER CHECK (
-        base_snapshot IS NULL
-        OR (
-            base_snapshot >= 0
-            AND base_snapshot % 1000000 = 0
-        )
-    ),
-
-    publication_mapping_present INTEGER NOT NULL DEFAULT 0 CHECK (
-        publication_mapping_present IN (0, 1)
-    ),
-    publication_mapping_snapshot INTEGER,
-    publication_mapping_version INTEGER,
-    publication_mapping_scheme TEXT,
-    publication_mapping_label TEXT,
-    publication_mapping_git_hash TEXT,
-
-    request_digest TEXT NOT NULL CHECK (
-        length(request_digest) = 64
-        AND request_digest NOT GLOB '*[^0-9a-f]*'
-    ),
-    write_digest TEXT NOT NULL CHECK (
-        length(write_digest) = 64
-        AND write_digest NOT GLOB '*[^0-9a-f]*'
-    ),
-
-    state TEXT NOT NULL CHECK (state IN ('applied', 'finalized')),
-    payload_version INTEGER NOT NULL CHECK (payload_version >= 1),
-    receipt_seed BLOB NOT NULL CHECK (length(receipt_seed) > 0),
-
-    nodes_written INTEGER NOT NULL CHECK (nodes_written >= 0),
-    edges_written INTEGER NOT NULL CHECK (edges_written >= 0),
-    windows_closed INTEGER NOT NULL CHECK (windows_closed >= 0),
-    files_evicted INTEGER NOT NULL CHECK (files_evicted >= 0),
-    embeddings_written INTEGER NOT NULL CHECK (embeddings_written >= 0),
-    embeddings_rejected_over_cap INTEGER NOT NULL CHECK (
-        embeddings_rejected_over_cap >= 0
-    ),
-
-    result_receipt BLOB,
-
-    PRIMARY KEY (artifact_id, branch),
-
-    CHECK (
-        base_snapshot IS NULL
-        OR candidate_snapshot > base_snapshot
-    ),
-    -- NULL-SAFE BY CONSTRUCTION. SQLite accepts a CHECK that evaluates to NULL
-    -- (only an explicit FALSE rejects), so every arm must resolve to TRUE/FALSE
-    -- and never NULL. `=` / `>=` / `IN` against a NULL payload column yield
-    -- NULL, which would make a violating row's OR-chain NULL and silently
-    -- ACCEPTED. Each nullable comparand therefore carries an explicit
-    -- `IS NOT NULL` guard FIRST: a NULL comparand makes that conjunct FALSE,
-    -- and `FALSE AND NULL = FALSE`, so the arm collapses to FALSE instead of
-    -- NULL. Do not "simplify" the guards away — they are the enforcement.
-    CHECK (
-        (
-            publication_mapping_present = 0
-            AND publication_mapping_snapshot IS NULL
-            AND publication_mapping_version IS NULL
-            AND publication_mapping_scheme IS NULL
-            AND publication_mapping_label IS NULL
-            AND publication_mapping_git_hash IS NULL
-        )
-        OR
-        (
-            publication_mapping_present = 1
-            AND publication_mapping_snapshot IS NOT NULL
-            AND publication_mapping_snapshot = candidate_snapshot
-            AND publication_mapping_version IS NOT NULL
-            AND publication_mapping_version >= 0
-            AND publication_mapping_scheme IS NOT NULL
-            AND publication_mapping_scheme IN ('semver_bitpack', 'git_ordinal')
-        )
-        OR
-        (
-            publication_mapping_present = 1
-            AND publication_mapping_snapshot IS NOT NULL
-            AND publication_mapping_snapshot = candidate_snapshot
-            AND publication_mapping_version IS NULL
-            AND publication_mapping_scheme IS NULL
-        )
-    ),
-    CHECK (
-        (state = 'applied' AND result_receipt IS NULL)
-        OR
-        (
-            state = 'finalized'
-            AND result_receipt IS NOT NULL
-            AND length(result_receipt) > 0
-        )
-    )
-);
+CREATE TABLE IF NOT EXISTS ingest_checkpoints "#,
+    ingest_checkpoints_columns!(),
+    r#";
 "#
 );
 
@@ -618,16 +729,40 @@ fn read_schema_version(conn: &Connection) -> Result<i64, SqliteError> {
 /// and stamps it, all in one transaction, so a crash before the commit leaves
 /// the file unstamped and the next open repeats the whole step.
 ///
-/// The step: every snapshot a window already names gets its `snapshots` row,
-/// marked `backfilled` because when it was made was never recorded. The
-/// version read happens under the write lock, so two handles opening one
-/// legacy file cannot both run it.
+/// The steps, each run only by a file below its version:
+/// 1. every snapshot a window already names gets its `snapshots` row, marked
+///    `backfilled` because when it was made was never recorded;
+/// 2. every table in [`UUID_TABLES`] still without a `uuid` column is rebuilt
+///    to its full shape, minting one per existing row and keeping each rowid.
+///
+/// The version read happens under the write lock, so two handles opening one
+/// legacy file cannot both run them.
 fn stamp_schema_version(conn: &mut Connection) -> Result<(), SqliteError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if read_schema_version(&tx)? == CORPUS_SCHEMA_VERSION {
+    let found = read_schema_version(&tx)?;
+    if found == CORPUS_SCHEMA_VERSION {
         return Ok(tx.commit()?);
     }
-    let seen = hylla_sqlite::utc::now()?;
+    if found < 1 {
+        backfill_snapshot_times(&tx, &hylla_sqlite::utc::now()?)?;
+    }
+    if found < 2 {
+        for (table, scratch, columns_ddl) in UUID_TABLES {
+            if !has_column(&tx, table, "uuid")? {
+                rebuild_table(&tx, table, scratch, columns_ddl, &[])?;
+            }
+        }
+    }
+    // `PRAGMA user_version` takes no bound parameter; the value is this
+    // crate's own constant.
+    tx.execute_batch(&format!("PRAGMA user_version = {CORPUS_SCHEMA_VERSION}"))?;
+    Ok(tx.commit()?)
+}
+
+/// Dates every snapshot a window already names, as `backfilled`, at
+/// [`backfilled_time`] of the upgrade running at `upgraded_at`.
+fn backfill_snapshot_times(tx: &Connection, upgraded_at: &str) -> Result<(), SqliteError> {
+    let seen = backfilled_time(upgraded_at)?;
     for table in WINDOWED_TABLES {
         let present: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
@@ -656,10 +791,19 @@ fn stamp_schema_version(conn: &mut Connection) -> Result<(), SqliteError> {
             [seen.as_str()],
         )?;
     }
-    // `PRAGMA user_version` takes no bound parameter; the value is this
-    // crate's own constant.
-    tx.execute_batch(&format!("PRAGMA user_version = {CORPUS_SCHEMA_VERSION}"))?;
-    Ok(tx.commit()?)
+    Ok(())
+}
+
+/// The time given a snapshot made before times were recorded: one second
+/// before the upgrade that found it (DL-601 item 2), so it sorts before every
+/// snapshot the upgraded file goes on to make, never level with one.
+///
+/// # Errors
+/// [`SqliteError::Time`] when `upgraded_at` is not the stored form, or lies
+/// within a second of the earliest storable instant.
+fn backfilled_time(upgraded_at: &str) -> Result<String, SqliteError> {
+    let upgraded_ms = hylla_sqlite::utc::parse_ms(upgraded_at)?;
+    Ok(hylla_sqlite::utc::format_ms(upgraded_ms - 1_000)?)
 }
 
 /// Rebuilds a `nodes` table that predates its `uuid` column, so every
@@ -734,7 +878,7 @@ fn ensure_external_facts_time(conn: &mut Connection) -> Result<(), SqliteError> 
 /// [`SqliteError::CorruptRow`] naming a column the new shape has no place
 /// for, before anything is copied. [`SqliteError::Backend`] on any SQL
 /// failure, including a row the new shape's constraints refuse.
-fn rebuild_table(
+pub(crate) fn rebuild_table(
     tx: &Connection,
     table: &str,
     scratch: &str,
@@ -1338,11 +1482,55 @@ mod tests {
         ];
 
         for sql in invalid_rows {
+            let sql = naming_checkpoint_columns(sql);
+            let error = storage
+                .conn
+                .execute(&sql, ())
+                .await
+                .expect_err("constraint accepted invalid row");
             assert!(
-                storage.conn.execute(sql, ()).await.is_err(),
-                "constraint accepted invalid row: {sql}"
+                error.to_string().contains("CHECK constraint failed"),
+                "refused for another reason than a CHECK: {error} in {sql}"
             );
         }
+        // The control: the same statement shape with valid values lands.
+        storage
+            .conn
+            .execute(
+                &naming_checkpoint_columns(
+                    "INSERT INTO ingest_checkpoints VALUES (
+                        'z', 'main', 2000000, 1000000,
+                        0, NULL, NULL, NULL, NULL, NULL,
+                        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                        'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                        'applied', 1, x'01', 0, 0, 0, 0, 0, 0, NULL
+                    )",
+                ),
+                (),
+            )
+            .await
+            .expect("a valid checkpoint row lands");
+    }
+
+    /// `sql`, a positional checkpoint insert, with the columns its values fill
+    /// named, so a column the table gains later takes its default rather than
+    /// failing every such insert for a reason the test does not mean.
+    fn naming_checkpoint_columns(sql: &str) -> String {
+        const POSITIONAL: &str = "INSERT INTO ingest_checkpoints VALUES";
+        assert!(sql.starts_with(POSITIONAL), "{sql}");
+        sql.replacen(
+            POSITIONAL,
+            "INSERT INTO ingest_checkpoints (
+                artifact_id, branch, candidate_snapshot, base_snapshot,
+                publication_mapping_present, publication_mapping_snapshot,
+                publication_mapping_version, publication_mapping_scheme,
+                publication_mapping_label, publication_mapping_git_hash,
+                request_digest, write_digest, state, payload_version, receipt_seed,
+                nodes_written, edges_written, windows_closed, files_evicted,
+                embeddings_written, embeddings_rejected_over_cap, result_receipt
+            ) VALUES",
+            1,
+        )
     }
 
     /// Three-valued-logic lock on the `publication_mapping_*` table CHECK.
@@ -1364,14 +1552,14 @@ mod tests {
         // Only the six `publication_mapping_*` columns vary; everything else is
         // a valid `applied` checkpoint at candidate 2000000.
         let row = |id: &str, mapping: &str| {
-            format!(
+            naming_checkpoint_columns(&format!(
                 "INSERT INTO ingest_checkpoints VALUES (
                     '{id}', 'main', 2000000, 1000000, {mapping},
                     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
                     'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
                     'applied', 1, x'01', 0, 0, 0, 0, 0, 0, NULL
                 )"
-            )
+            ))
         };
 
         // present, snapshot, version, scheme, label, git_hash
@@ -2452,6 +2640,34 @@ mod tests {
             .expect("legacy edge");
     }
 
+    /// A never-recorded time is exactly one second before the upgrade, so it
+    /// neither equals nor follows it, across a day boundary too.
+    #[test]
+    fn a_backfilled_time_is_one_second_before_the_upgrade() {
+        for (upgraded, expected) in [
+            ("2026-10-09T23:12:40.503Z", "2026-10-09T23:12:39.503Z"),
+            ("2026-10-10T00:00:00.500Z", "2026-10-09T23:59:59.500Z"),
+        ] {
+            let backfilled = backfilled_time(upgraded).expect("in range");
+            assert_eq!(backfilled, expected);
+            let (b, u) = (
+                hylla_sqlite::utc::parse_ms(&backfilled).expect("ms"),
+                hylla_sqlite::utc::parse_ms(upgraded).expect("ms"),
+            );
+            assert!(
+                b < u,
+                "{backfilled} equals or follows the upgrade {upgraded}"
+            );
+        }
+        assert!(
+            matches!(
+                backfilled_time("0000-01-01T00:00:00.999Z"),
+                Err(SqliteError::Time(_))
+            ),
+            "a second before the earliest storable instant is refused, not wrapped"
+        );
+    }
+
     /// A legacy file gains a uuid on every node and edge row exactly once,
     /// keeps every rowid so the keyword index still finds the right rows,
     /// dates every snapshot its windows name as backfilled, and is stamped;
@@ -2473,7 +2689,35 @@ mod tests {
         );
         assert_eq!(storage.schema_version().await.expect("version"), 0);
 
+        let upgrade_began =
+            hylla_sqlite::utc::parse_ms(&hylla_sqlite::utc::now().expect("now")).expect("ms");
         storage.ensure_schema().await.expect("upgrade");
+        let upgrade_ended =
+            hylla_sqlite::utc::parse_ms(&hylla_sqlite::utc::now().expect("now")).expect("ms");
+
+        // The upgrade ran somewhere in [began, ended]; a backfilled time is one
+        // second before it, so one that equals or follows it lands outside.
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT created_at FROM snapshots WHERE backfilled = 1 ORDER BY snapshot",
+                (),
+            )
+            .await
+            .expect("backfilled times");
+        let mut backfilled: Vec<String> = Vec::new();
+        while let Some(row) = rows.next().await.expect("row") {
+            backfilled.push(row.get(0).expect("created_at"));
+        }
+        assert_eq!(backfilled.len(), 2);
+        for created_at in &backfilled {
+            let ms = hylla_sqlite::utc::parse_ms(created_at).expect("stored form");
+            assert!(
+                (upgrade_began..=upgrade_ended).contains(&(ms + 1_000)),
+                "backfilled {created_at} is not one second before an upgrade in \
+                 [{upgrade_began}, {upgrade_ended}] ms"
+            );
+        }
 
         let after = node_rows(&storage).await;
         assert_eq!(after.len(), 2);
@@ -2624,6 +2868,389 @@ mod tests {
         assert_eq!(
             storage.schema_version().await.expect("version"),
             CORPUS_SCHEMA_VERSION
+        );
+    }
+
+    /// `ddl` without its `uuid` column: the table's shape before version 2.
+    fn without_uuid(ddl: &str) -> String {
+        let clause = concat!(
+            "uuid TEXT NOT NULL UNIQUE ",
+            hylla_sqlite::uuid_v4_default!()
+        );
+        let at = ddl.find(clause).expect("a uuid column");
+        let (head, tail) = (&ddl[..at], &ddl[at + clause.len()..]);
+        match tail.strip_prefix(',') {
+            Some(tail) => format!("{head}{tail}"),
+            None => {
+                let comma = head.rfind(',').expect("a column before uuid");
+                format!("{}{}{tail}", &head[..comma], &head[comma + 1..])
+            }
+        }
+    }
+
+    /// Rows in every table version 2 gives a uuid, with rowid gaps, and the
+    /// two indexes those tables carry.
+    const VERSION_1_ROWS_SQL: &str = "
+        INSERT INTO artifacts (rowid, artifact_id, branch, display_name, latest_version)
+            VALUES (3, 'github.com/me/foo', 'main', 'foo', 2000000);
+        INSERT INTO artifact_mutation_epochs (artifact_id, branch, epoch)
+            VALUES ('github.com/me/foo', 'main', 3);
+        INSERT INTO snapshot_versions (rowid, artifact_id, branch, snapshot, label, git_hash)
+            VALUES (2, 'github.com/me/foo', 'main', 1000000, 'v1', 'abc123'),
+                   (7, 'github.com/me/foo', 'main', 2000000, NULL, NULL);
+        INSERT INTO doi_nodes (doi, scope_kind, artifact_id, branch, node_id)
+            VALUES ('10.1/x', 'artifact', 'github.com/me/foo', 'main', 'github.com/me/foo@main/a');
+        INSERT INTO activation (node_id, usage_count, last_used_snapshot)
+            VALUES ('github.com/me/foo@main/a', 2, 1000000);
+        CREATE INDEX idx_doi_nodes_doi ON doi_nodes (doi);
+        CREATE UNIQUE INDEX idx_snapshot_versions_git_hash
+            ON snapshot_versions (artifact_id, branch, git_hash)
+            WHERE git_hash IS NOT NULL;
+    ";
+
+    /// A file as version 1 left it: the six tables without their uuid, a row
+    /// or more in each, stamped 1.
+    fn seed_version_1_file(path: &std::path::Path) {
+        let conn = rusqlite::Connection::open(path).expect("plain open");
+        for (table, _, columns_ddl) in UUID_TABLES {
+            conn.execute_batch(&format!(
+                "CREATE TABLE {table} {}",
+                without_uuid(columns_ddl)
+            ))
+            .unwrap_or_else(|error| panic!("{table}: {error}"));
+        }
+        conn.execute_batch(VERSION_1_ROWS_SQL)
+            .expect("version 1 rows");
+        conn.execute_batch(&naming_checkpoint_columns(
+            "INSERT INTO ingest_checkpoints VALUES (
+                'github.com/me/foo', 'main', 2000000, 1000000,
+                0, NULL, NULL, NULL, NULL, NULL,
+                'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                'applied', 1, x'01', 0, 0, 0, 0, 0, 0, NULL
+            )",
+        ))
+        .expect("version 1 checkpoint");
+        conn.execute_batch("PRAGMA user_version = 1")
+            .expect("stamp 1");
+    }
+
+    /// Every row of `table`, by rowid, each value quoted, the uuid left out.
+    fn rows_without_uuid(conn: &rusqlite::Connection, table: &str) -> Vec<String> {
+        let columns: Vec<String> = table_columns(conn, table)
+            .expect("columns")
+            .into_iter()
+            .filter(|column| column != "uuid")
+            .map(|column| format!("quote({column})"))
+            .collect();
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT rowid || ':' || {} FROM {table} ORDER BY rowid",
+                columns.join(" || ',' || ")
+            ))
+            .expect("prepare");
+        stmt.query_map((), |row| row.get(0))
+            .expect("rows")
+            .collect::<Result<_, _>>()
+            .expect("row")
+    }
+
+    /// The indexes and triggers `table` declares, by name.
+    fn dependents(conn: &rusqlite::Connection, table: &str) -> Vec<(String, String)> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT name, sql FROM sqlite_master
+                 WHERE tbl_name = ?1 AND type IN ('index', 'trigger') AND sql IS NOT NULL
+                 ORDER BY name",
+            )
+            .expect("prepare");
+        stmt.query_map([table], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("rows")
+            .collect::<Result<_, _>>()
+            .expect("row")
+    }
+
+    /// Ranges over every table on disk, not over a list of the ones expected:
+    /// each has a `uuid` column, every row a distinct v4-shaped one. Returns
+    /// `(tables, rows)` read, so a caller can refuse a vacuous pass. The
+    /// keyword index's own tables are the exemption: they index `nodes` rows
+    /// rather than hold rows of their own.
+    fn every_row_has_its_own_uuid(conn: &rusqlite::Connection) -> (usize, i64) {
+        let tables: Vec<String> = conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table'
+                   AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
+                   AND name NOT LIKE 'nodes\\_fts%' ESCAPE '\\'
+                 ORDER BY name",
+            )
+            .expect("prepare")
+            .query_map((), |row| row.get(0))
+            .expect("tables")
+            .collect::<Result<_, _>>()
+            .expect("table");
+        let mut rows = 0;
+        for table in &tables {
+            assert!(
+                has_column(conn, table, "uuid").expect("columns"),
+                "{table} has no uuid column"
+            );
+            let (all, distinct, shaped): (i64, i64, i64) = conn
+                .query_row(
+                    &format!(
+                        "SELECT count(*), count(DISTINCT uuid),
+                                count(*) FILTER (WHERE length(uuid) = 36
+                                    AND substr(uuid, 15, 1) = '4'
+                                    AND uuid NOT GLOB '*[^0-9a-f-]*')
+                         FROM {table}"
+                    ),
+                    (),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .expect("uuid counts");
+            assert_eq!((distinct, shaped), (all, all), "{table}");
+            rows += all;
+        }
+        (tables.len(), rows)
+    }
+
+    /// A version 1 file gains a uuid on every row of every table in one step:
+    /// each row and rowid kept, each index kept, stamped 2, and a second open
+    /// mints nothing new.
+    #[tokio::test]
+    async fn a_version_1_file_gains_a_uuid_on_every_row_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        seed_version_1_file(&path);
+        let (before_rows, before_dependents): (Vec<_>, Vec<_>) = {
+            let conn = rusqlite::Connection::open(&path).expect("plain open");
+            UUID_TABLES
+                .iter()
+                .map(|(table, ..)| (rows_without_uuid(&conn, table), dependents(&conn, table)))
+                .unzip()
+        };
+        assert!(
+            before_rows.iter().all(|rows| !rows.is_empty()),
+            "every table seeded"
+        );
+
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        storage
+            .configure_embedding_dim(std::num::NonZeroU32::new(8).expect("dim"))
+            .expect("configure");
+        storage.ensure_schema().await.expect("upgrade");
+        assert_eq!(storage.schema_version().await.expect("version"), 2);
+        drop(storage);
+
+        let conn = rusqlite::Connection::open(&path).expect("plain open");
+        let (tables, rows) = every_row_has_its_own_uuid(&conn);
+        assert!(
+            tables >= 10 && rows >= 7,
+            "read {tables} tables, {rows} rows"
+        );
+        for (index, (table, ..)) in UUID_TABLES.iter().enumerate() {
+            assert_eq!(
+                rows_without_uuid(&conn, table),
+                before_rows[index],
+                "{table}"
+            );
+            assert_eq!(
+                dependents(&conn, table),
+                before_dependents[index],
+                "{table}"
+            );
+        }
+        let uuids = |conn: &rusqlite::Connection| -> Vec<String> {
+            UUID_TABLES
+                .iter()
+                .flat_map(|(table, ..)| {
+                    conn.prepare(&format!("SELECT uuid FROM {table} ORDER BY rowid"))
+                        .expect("prepare")
+                        .query_map((), |row| row.get::<_, String>(0))
+                        .expect("rows")
+                        .collect::<Result<Vec<_>, _>>()
+                        .expect("uuid")
+                })
+                .collect()
+        };
+        let minted = uuids(&conn);
+        drop(conn);
+
+        let reopened = SqliteStorage::open_local(&path).await.expect("reopen");
+        reopened.ensure_schema().await.expect("reopen is a no-op");
+        drop(reopened);
+        let conn = rusqlite::Connection::open(&path).expect("plain open");
+        assert_eq!(uuids(&conn), minted, "uuids minted once");
+    }
+
+    /// The step is one transaction: a refusal at its LAST table leaves every
+    /// earlier table without its uuid and the file at version 1, and the next
+    /// open completes the whole step.
+    #[tokio::test]
+    async fn the_version_2_step_is_all_or_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        seed_version_1_file(&path);
+        let (last, ..) = UUID_TABLES[UUID_TABLES.len() - 1];
+        rusqlite::Connection::open(&path)
+            .expect("plain open")
+            .execute_batch(&format!("ALTER TABLE {last} ADD COLUMN stray_note TEXT"))
+            .expect("a column the full shape has no place for");
+
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        let error = storage
+            .ensure_schema()
+            .await
+            .expect_err("the stray column refuses the step");
+        assert!(
+            matches!(&error, SqliteError::CorruptRow(detail) if detail.contains("stray_note")),
+            "{error:?}"
+        );
+        assert_eq!(storage.schema_version().await.expect("version"), 1);
+        drop(storage);
+        {
+            let conn = rusqlite::Connection::open(&path).expect("plain open");
+            for (table, scratch, _) in UUID_TABLES {
+                assert!(
+                    !has_column(&conn, table, "uuid").expect("columns"),
+                    "{table}"
+                );
+                let leaked: i64 = conn
+                    .query_row(
+                        "SELECT count(*) FROM sqlite_master WHERE name = ?1",
+                        [scratch],
+                        |row| row.get(0),
+                    )
+                    .expect("scratch");
+                assert_eq!(leaked, 0, "{scratch}");
+            }
+            conn.execute_batch(&format!("ALTER TABLE {last} DROP COLUMN stray_note"))
+                .expect("clear the stray column");
+        }
+
+        let storage = SqliteStorage::open_local(&path).await.expect("reopen");
+        storage.ensure_schema().await.expect("next open completes");
+        assert_eq!(storage.schema_version().await.expect("version"), 2);
+        drop(storage);
+        let (tables, rows) =
+            every_row_has_its_own_uuid(&rusqlite::Connection::open(&path).expect("plain open"));
+        assert!(
+            tables >= 10 && rows >= 7,
+            "read {tables} tables, {rows} rows"
+        );
+    }
+
+    /// A stored row the declared shape refuses (here a checkpoint in a state
+    /// no writer makes, stored past its CHECK) refuses the whole step loudly:
+    /// nothing rebuilt, the file left at version 1, never a row dropped.
+    #[tokio::test]
+    async fn a_row_the_declared_shape_refuses_stops_the_version_2_step() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        seed_version_1_file(&path);
+        rusqlite::Connection::open(&path)
+            .expect("plain open")
+            .execute_batch(
+                "PRAGMA ignore_check_constraints = ON;
+                 UPDATE ingest_checkpoints SET state = 'reserved';",
+            )
+            .expect("a row past its CHECK");
+
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        let error = storage
+            .ensure_schema()
+            .await
+            .expect_err("the refused row stops the step");
+        assert!(
+            error.to_string().contains("CHECK constraint failed"),
+            "{error:?}"
+        );
+        assert_eq!(storage.schema_version().await.expect("version"), 1);
+        drop(storage);
+        let conn = rusqlite::Connection::open(&path).expect("plain open");
+        for (table, ..) in UUID_TABLES {
+            assert!(
+                !has_column(&conn, table, "uuid").expect("columns"),
+                "{table}"
+            );
+        }
+        assert_eq!(
+            rows_without_uuid(&conn, "ingest_checkpoints").len(),
+            1,
+            "the refused row is still there"
+        );
+    }
+
+    /// A fresh store, written through each table's own write path, holds a
+    /// uuid on every row of every table.
+    #[tokio::test]
+    async fn a_fresh_store_gives_every_row_a_uuid() {
+        use hylla_model::{ArtifactRef, Scope, Snapshot};
+        use hylla_storage::{ArtifactMeta, ExternalFact, SnapshotVersion};
+        use hylla_test_support::fixtures::{make_changeset, make_node};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        let artifact = ArtifactRef::new("github.com/me/fresh", "main").expect("ref");
+        let c1 = Snapshot::committed(1).expect("c1").value();
+        let node = make_node(&artifact, "a", c1);
+        storage
+            .upsert_artifact(
+                &artifact,
+                &ArtifactMeta {
+                    display_name: "fresh".into(),
+                    latest_version: Snapshot::new(c1),
+                    split_label: None,
+                    structural_only: false,
+                },
+            )
+            .await
+            .expect("artifact");
+        storage
+            .apply(make_changeset(
+                Scope::Artifact(artifact.clone()),
+                vec![node.clone()],
+            ))
+            .await
+            .expect("apply");
+        storage
+            .record_snapshot_version(
+                &artifact,
+                &SnapshotVersion {
+                    snapshot: Snapshot::new(c1),
+                    version: None,
+                    label: Some("v1".into()),
+                    git_hash: None,
+                },
+            )
+            .await
+            .expect("mapping");
+        storage
+            .record_doi_binding("10.1/x", &Scope::Artifact(artifact.clone()), &node.core.id)
+            .await
+            .expect("doi");
+        storage
+            .record_external_facts(&[ExternalFact {
+                doi: "10.1/x".into(),
+                fact_kind: "retraction".into(),
+                source: "test".into(),
+                payload_json: "{}".into(),
+                retrieved_at: 1_760_051_560_503,
+            }])
+            .await
+            .expect("fact");
+        storage
+            .record_activation(std::slice::from_ref(&node.core.id), Snapshot::new(c1))
+            .await
+            .expect("activation");
+        drop(storage);
+
+        let conn = rusqlite::Connection::open(&path).expect("plain open");
+        let (tables, rows) = every_row_has_its_own_uuid(&conn);
+        assert!(
+            tables >= 10 && rows >= 8,
+            "read {tables} tables, {rows} rows"
         );
     }
 }
