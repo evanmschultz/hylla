@@ -18867,3 +18867,16 @@ backfilled time equals or follows the upgrade time.
 
 Broken if: a lane gate runs the full browser matrix for a mapped change; a non-timeout failure is
 re-run to a pass; the lane cap is raised without the measured ladder.
+
+## DL-603 · LANGUAGE SERVERS STAY WARM FOR OPEN PROJECTS; ONE SERVER PER WORKSPACE, IN PARALLEL; REVERT IF IT HURTS (dev-ruled 2026-10-09, card 634f3752; supersedes DL-498 item 1's "MVP keeps none warm")
+
+1. **Language servers stay warm between commits for open projects**: a server is reused across
+   ingests, told which files changed, and stopped when its project closes. About 3.8 GB per Rust repo
+   held is accepted.
+2. **One language server per workspace (cargo workspace, package root), running in parallel**, each
+   with its own ready signal, instead of one server for a whole repo.
+3. **If either causes trouble (memory, stale answers, crashes), it is reverted**, and the revert is a
+   new dated ruling naming this one. Card 634f3752 holds the details for that search.
+
+Broken if: an ingest of an open, unchanged project cold-starts its servers; one workspace's
+readiness blocks another's; a revert happens without a ruling.
