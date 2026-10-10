@@ -50,8 +50,8 @@ fn write_script(path: &Path, body: &str) {
 /// Answers `initialize` and `tools/list` with the sealed enrichment ceiling's tools.
 ///
 /// Kept because the real upstream is the `hylla` binary, which `hylla-cli` builds on top of this
-/// crate, so this crate's tests cannot build it; `hylla-cli`'s `serve_workflow_run` and
-/// `workflow_run_projects` spawn runs with the real binary as the upstream.
+/// crate, so this crate's tests cannot build it. `hylla-cli`'s `card_answer_resumes_run` drives
+/// this same fixture with [`Upstream::Hylla`], the real binary, through the same answer and resume.
 fn stub_upstream(dir: &Path) -> PathBuf {
     let tools: Vec<Value> = [
         "hylla_enrichment_context",
@@ -152,8 +152,8 @@ pub fn cascade(root: &Path) -> Cascade {
     cascade
 }
 
-/// The gate every seeded MCP entry names. The stub harness never launches it, so no binary need
-/// exist at the path.
+/// The gate every seeded MCP entry names over [`Upstream::Stub`]. The stub harness never launches
+/// it, so no binary need exist at the path.
 pub fn gate() -> hylla_fe_api::GateProgram {
     hylla_fe_api::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute")
 }
@@ -163,13 +163,27 @@ pub fn data_dir(root: &Path) -> PathBuf {
     root.join("data")
 }
 
+/// The MCP server a run's agent reaches through its gate.
+pub enum Upstream {
+    /// [`stub_upstream`], for a crate that cannot build the `hylla` binary.
+    Stub,
+    /// The real `hylla serve`: the route names the host's own binary, which is this path.
+    Hylla(PathBuf),
+}
+
 pub struct Fixture {
     pub tmp: TempDir,
     pub dirs: DataDirs,
+    /// The host's own Hylla binary: the gate program, and the upstream [`Upstream::Hylla`] runs.
+    pub program: hylla_fe_api::GateProgram,
 }
 
 impl Fixture {
     pub async fn declare(gate_timeout_ms: u64) -> Self {
+        Self::declare_over(gate_timeout_ms, Upstream::Stub).await
+    }
+
+    pub async fn declare_over(gate_timeout_ms: u64, upstream: Upstream) -> Self {
         let tmp = tempfile::tempdir().expect("tempdir");
         let dirs = resolve_data_dirs(&cascade(tmp.path()), None).expect("data dirs resolve");
         assert!(
@@ -216,7 +230,30 @@ impl Fixture {
             .await
             .expect("declare the stub floor");
 
-        let upstream = stub_upstream(tmp.path());
+        let (program, upstream_command, upstream_args) = match upstream {
+            Upstream::Stub => (
+                gate(),
+                stub_upstream(tmp.path()).to_str().expect("utf8").to_owned(),
+                Vec::new(),
+            ),
+            Upstream::Hylla(binary) => {
+                // The real serve refuses to start without the embedding route, so one is
+                // declared; nothing here dials it.
+                for (key, row) in hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1") {
+                    let row: Value = serde_json::from_str(&row).expect("fixture row json");
+                    settings
+                        .setting_set(key, &row)
+                        .await
+                        .expect("declare the embedding route");
+                }
+                (
+                    hylla_fe_api::GateProgram::new(binary.to_str().expect("utf8"))
+                        .expect("absolute"),
+                    hylla_settings::HYLLA_PLACEHOLDER.to_owned(),
+                    vec!["serve".to_owned()],
+                )
+            }
+        };
         settings
             .seed_default_harness_profiles()
             .await
@@ -248,8 +285,8 @@ impl Fixture {
                 profile_name: profile.name.clone(),
                 model: "declared-card-answer-model".to_owned(),
                 base_policy_ref: "enrichment".to_owned(),
-                upstream_command: upstream.to_str().expect("utf8").to_owned(),
-                upstream_args: Vec::new(),
+                upstream_command,
+                upstream_args,
                 upstream_env_names: Vec::new(),
                 updated_at: profile.updated_at,
                 deny_set_ref: Some("claude-default-stub".to_owned()),
@@ -257,7 +294,7 @@ impl Fixture {
             })
             .await
             .expect("declare the route");
-        Self { tmp, dirs }
+        Self { tmp, dirs, program }
     }
 
     pub async fn settings(&self) -> SettingsDb {
@@ -289,7 +326,7 @@ impl Fixture {
             resolve_data_dirs(&cascade, None).expect("data dirs resolve"),
             cascade,
             Author::new(DEVELOPER).expect("author"),
-            gate(),
+            self.program.clone(),
         )
         .await
         .expect("the runner opens the host's stores")
@@ -311,7 +348,7 @@ pub async fn suspended_with_question(fixture: &Fixture, run_id: &str) -> (String
         resolve_data_dirs(&cascade, None).expect("data dirs resolve"),
         cascade,
         Author::new("card-answer-runner").expect("author"),
-        gate(),
+        fixture.program.clone(),
     );
     let report = run_declared(
         &host,

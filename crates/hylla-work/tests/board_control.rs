@@ -718,7 +718,13 @@ async fn a_list_made_from_an_order_since_changed_is_refused() {
         to: Vec::new(),
     };
     let before = s.work.high_water().await.expect("mark");
-    for read in [Some(stale), None] {
+    for (read, said) in [
+        (
+            Some(stale),
+            "another writer reordered the column backlog first",
+        ),
+        (None, "another writer put the column backlog in order first"),
+    ] {
         let refused = s
             .work
             .change_card(
@@ -734,7 +740,10 @@ async fn a_list_made_from_an_order_since_changed_is_refused() {
             )
             .await
             .expect_err("made from an older order");
-        assert!(matches!(refused, WorkError::Drift { .. }), "{refused:?}");
+        assert!(
+            matches!(&refused, WorkError::Drift { what, .. } if what == said),
+            "the refusal names the order that clashed, not the card: {refused}"
+        );
     }
     assert_eq!(
         s.work.high_water().await.expect("mark"),
@@ -1212,5 +1221,97 @@ async fn an_agents_column_change_needs_the_persons_yes_to_exactly_it() {
             .expect("columns")
             .get("spare")
             .is_err()
+    );
+}
+
+/// A change refused because another writer got there first says what that
+/// writer changed: a style, a pin, a move, an edit, an archive, or the card
+/// going. Each refusal writes nothing.
+#[tokio::test]
+async fn a_clash_names_what_the_other_writer_changed() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    let what = |e: BoardControlError| match e {
+        BoardControlError::Work(w) => match *w {
+            WorkError::Drift { what, .. } => what,
+            other => panic!("not a clash: {other:?}"),
+        },
+        other => panic!("not a clash: {other:?}"),
+    };
+
+    let read = card(&s, "styled", "backlog").await;
+    board
+        .style(&read, &agent(), Some(Some("note".to_owned())), None)
+        .await
+        .expect("style");
+    let e = board
+        .pin(&read, &developer(), true)
+        .await
+        .expect_err("pinned what was styled since");
+    assert_eq!(what(e), "another writer changed its kind or colour first");
+
+    let read = card(&s, "pinned", "backlog").await;
+    board.pin(&read, &agent(), true).await.expect("pin");
+    let e = board
+        .edit(&read, &developer(), Some("New".to_owned()), None, &limits)
+        .await
+        .expect_err("edited what was pinned since");
+    assert_eq!(what(e), "another writer pinned it first");
+
+    let read = card(&s, "moved", "backlog").await;
+    board
+        .place(&read, &agent(), "ready", None)
+        .await
+        .expect("move");
+    let e = board
+        .archive(&read, &developer(), true)
+        .await
+        .expect_err("archived what was moved since");
+    assert_eq!(what(e), "another writer moved it to ready first");
+
+    let read = card(&s, "edited", "backlog").await;
+    board
+        .edit(
+            &read,
+            &agent(),
+            None,
+            Some("other text".to_owned()),
+            &limits,
+        )
+        .await
+        .expect("edit");
+    board
+        .archive(&now(&s, &read).await, &agent(), true)
+        .await
+        .expect("archive");
+    let e = board
+        .style(&read, &developer(), None, Some(Some("red".to_owned())))
+        .await
+        .expect_err("styled what was edited and archived since");
+    assert_eq!(
+        what(e),
+        "another writer archived it and edited its text first"
+    );
+
+    let read = card(&s, "gone", "backlog").await;
+    let shown = read.uuid.to_string();
+    board
+        .edit(&read, &agent(), Some("Renamed".to_owned()), None, &limits)
+        .await
+        .expect("edit");
+    let e = s
+        .work
+        .as_shown(&read.id, &shown)
+        .await
+        .expect_err("shown an older version");
+    assert!(
+        matches!(&e, WorkError::Drift { what, .. } if what == "another writer edited its text first"),
+        "{e}"
+    );
+    assert!(
+        e.to_string()
+            .ends_with(": another writer edited its text first"),
+        "the message says it: {e}"
     );
 }

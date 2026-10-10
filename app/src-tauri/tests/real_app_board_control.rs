@@ -186,3 +186,256 @@ async fn real_app_board_control_reaches_the_stores_over_ipc() {
     let columns = hylla_work::board_columns(&settings).await.expect("columns");
     assert!(columns.get(new_column).is_err(), "removed");
 }
+
+/// The rest of the client's Tauri arm, each command called with the request
+/// that arm sends (`client.ts`), in the order a person meets them: the board's
+/// change mark and one card, an answer and its refusal when given twice, a new
+/// card and comment with recipients, a delete refused for a version moved
+/// since and then made, a model setting and a harness profile created, read
+/// and removed, the event log, a new file sent in two parts, a linked file's
+/// facts, held-back read, trust and bytes, and an ingest refused. A step that
+/// should refuse records the refusal; any other refusal ends the run and
+/// names its step.
+const CLIENT: &str = r"
+const [card, question, repo, loose, linked, algo, harness] = arguments;
+const done = arguments[arguments.length - 1];
+const call = (name, args) => window.__TAURI_INTERNALS__.invoke(name, args);
+const raw = (name, bytes, headers) =>
+  window.__TAURI_INTERNALS__.invoke(name, bytes, { headers });
+const words = (e) => (typeof e === 'string' ? e : JSON.stringify(e));
+const refused = (p) => p.then((ok) => ({ ok }), (e) => ({ err: words(e) }));
+const out = {};
+let step = 'start';
+const run = async (name, args) => { step = name; return call(name, args); };
+(async () => {
+  out.mark = await run('hylla_kanban_board_mark', undefined);
+  out.read = await run('hylla_kanban_card', { cardId: card });
+  const answer = { card_id: card, question_id: question, to: ['orchestrator'] };
+  out.answer = await run('hylla_card_answer', { request: { ...answer, text: 'Yes, go ahead.' } });
+  out.twice = await refused(call('hylla_card_answer', { request: { ...answer, text: 'Again.' } }));
+  out.answered = await run('hylla_kanban_card', { cardId: card });
+
+  out.made = await run('hylla_card_create', { request:
+    { key: 'realapp-made', title: 'Made here', body: '', column: 'backlog', to: ['orchestrator'] } });
+  out.comment = await run('hylla_card_comment', { request:
+    { card_id: out.made.node_id, key: 'realapp-note', text: 'A note.', to: ['orchestrator'] } });
+  const shown = (await run('hylla_kanban_card', { cardId: out.made.node_id })).free_card;
+  out.shown = shown;
+  out.moved = await run('hylla_card_move', { request:
+    { card_id: out.made.node_id, card_version: shown.version, column: 'ready' } });
+  out.staleDelete = await refused(call('hylla_card_delete', { request:
+    { card_id: out.made.node_id, card_version: shown.version, thread: [out.comment.node_id] } }));
+  const now = (await run('hylla_kanban_card', { cardId: out.made.node_id })).free_card;
+  out.deleted = await run('hylla_card_delete', { request:
+    { card_id: out.made.node_id, card_version: out.moved.version, thread: now.comments.map((c) => c.id) } });
+  out.gone = await run('hylla_kanban_card', { cardId: out.made.node_id });
+
+  const setting = { algo_id: algo, setting: { model: 'openai/realapp', reasoning_effort: 'low',
+    max_input_tokens: 32768, embedding_dim: 1024, tokenizer: 'http_exact',
+    fallback_policy: 'resummarize', margin: 128 }, updated_at: 0 };
+  await run('hylla_model_settings_upsert', { setting, createOnly: true });
+  out.setting = (await run('hylla_model_settings_list', undefined)).find((r) => r.algo_id === algo);
+  out.conflict = await refused(call('hylla_model_settings_upsert', { setting, createOnly: true }));
+  out.settingRemoved = await run('hylla_model_settings_delete', { algoId: algo });
+  const profile = { name: harness, argv: ['sh', '-c', 'two words'], env: {}, env_names: ['PATH'],
+    cwd: null, config_dir: 'cfg', mcp_seed: { mcpServers: {} }, output_mode: 'json',
+    timeout_ms: 120000, api_auth_mode: 'subscription', api_key_env_var: null,
+    api_base_url: null, updated_at: 0 };
+  await run('hylla_harness_upsert', { profile });
+  out.profile = (await run('hylla_harness_list', undefined)).find((p) => p.name === harness);
+  out.profileRemoved = await run('hylla_harness_delete', { name: harness });
+  out.events = await run('hylla_workflow_events', { after: undefined, runId: 'run-realapp', limit: 1 });
+
+  // Both folders opened, as the person opens one in the app.
+  await run('workspace_authorize', { path: repo });
+  await run('workspace_authorize', { path: loose });
+  const PART = 2 * 1024 * 1024;
+  const total = PART + 10;
+  const big = new Uint8Array(total).map((_, i) => i % 251);
+  const header = (upload, dir, name, offset, total) =>
+    ({ 'x-hylla-part': JSON.stringify({ upload, dir, name, offset, total }) });
+  out.nowhere = await refused(raw('hylla_attachment_save', new Uint8Array([1]),
+    header('0123456789abcdef0123456789abcdef', loose, 'a.bin', 0, 1)));
+  step = 'hylla_attachment_save';
+  const upload = 'fedcba9876543210fedcba9876543210';
+  out.first = await raw('hylla_attachment_save', big.slice(0, PART), header(upload, repo, 'big.bin', 0, total));
+  out.second = await raw('hylla_attachment_save', big.slice(PART), header(upload, repo, 'big.bin', PART, total));
+
+  out.attached = await run('hylla_card_attach', { request: { card_id: card, paths: [linked] } });
+  const id = out.attached[0].attachment_id;
+  // A file the person attached from this computer is theirs, so trusted;
+  // with that answer taken back it is asked about again.
+  out.own = await run('hylla_attachment_trust', { attachmentId: id });
+  out.untrusted = await run('hylla_file_trust_revoke', { path: out.own.path });
+  out.facts = await run('hylla_attachment_trust', { attachmentId: id });
+  out.held = await refused(call('hylla_attachment_read', { attachmentId: id, offset: 0 }));
+  out.trusted = await run('hylla_attachment_trust_set', { attachmentId: id, decision: 'trusted' });
+  const bytes = await run('hylla_attachment_read', { attachmentId: id, offset: 0 });
+  out.text = new TextDecoder().decode(new Uint8Array(bytes));
+  out.decisions = await run('hylla_file_trust_list', undefined);
+  out.revoked = await run('hylla_file_trust_revoke', { path: out.facts.path });
+  out.again = await run('hylla_file_trust_revoke', { path: out.facts.path });
+  out.ingest = await refused(call('hylla_ingest_start', { request: { repo: loose + '/absent',
+    artifact: { artifact_id: 'realapp/absent', branch: 'main' }, version: '0.0.1',
+    artifact_type: 'code', prompt_profile: 'default', ignore: [] } }));
+  done({ ok: true, out });
+})().catch((e) => done({ ok: false, step, error: words(e), out }));
+";
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
+async fn real_app_client_commands_reach_the_stores_over_ipc() {
+    let bin = wdio_bin("real_app_client_commands_reach_the_stores_over_ipc");
+    let root = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("root");
+    let data = root.path().join("data");
+    std::fs::create_dir_all(&data).expect("data dir");
+    let repo = root.path().join("repo");
+    std::fs::create_dir_all(repo.join(".git")).expect("repo");
+    let loose = root.path().join("loose");
+    std::fs::create_dir_all(&loose).expect("loose folder");
+    let linked = repo.join("notes.md");
+    std::fs::write(&linked, "# Notes\n\nLinked on the real app.\n").expect("linked file");
+    let (repo, loose, linked) = (
+        repo.canonicalize().expect("repo path"),
+        loose.canonicalize().expect("loose path"),
+        linked.canonicalize().expect("linked path"),
+    );
+
+    let graph = work(&data).await;
+    let seeded = graph
+        .create_card(
+            NewCard {
+                key: "realapp-client".into(),
+                author: Author::new("orchestrator").expect("author"),
+                title: "Client commands".into(),
+                column: "backlog".into(),
+                body: "Plain text.".into(),
+                to: Vec::new(),
+            },
+            &DeclaredColumns::new(["backlog"]).expect("columns"),
+        )
+        .await
+        .expect("seed the card");
+    let limits = hylla_work::WorkLimits::resolve(&cascade()).expect("limits");
+    let asked = graph
+        .ask(
+            &seeded.id,
+            hylla_work::NewQuestion {
+                key: "realapp-question".into(),
+                author: Author::new("orchestrator").expect("author"),
+                title: "May I go ahead?".into(),
+                body: "One question.".into(),
+                refs: Vec::new(),
+                to: Vec::new(),
+            },
+            &limits,
+            &[],
+        )
+        .await
+        .expect("seed the question");
+    drop(graph);
+
+    let app = RealApp::launch(&bin, &data).await;
+    let answer = app
+        .run_async_with(
+            CLIENT,
+            json!([
+                seeded.id.to_string(),
+                asked.id.to_string(),
+                repo.display().to_string(),
+                loose.display().to_string(),
+                linked.display().to_string(),
+                "realapp_client_commands",
+                "realapp-client-harness",
+            ]),
+        )
+        .await;
+    drop(app.end().await);
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    let out = &answer["out"];
+
+    assert!(out["mark"]["mark"].is_string(), "{out}");
+    assert_eq!(out["read"]["free_card"]["title"], json!("Client commands"));
+    assert!(out["answer"]["answer_id"].is_string(), "{out}");
+    assert!(
+        out["twice"]["err"].is_string(),
+        "a second answer is refused: {out}"
+    );
+    let q = &out["answered"]["free_card"]["questions"][0];
+    assert_eq!(q["answers"][0]["body"], json!("Yes, go ahead."), "{out}");
+    assert_eq!(q["answers"][0]["to"], json!(["orchestrator"]), "{out}");
+
+    assert_eq!(out["shown"]["to"], json!(["orchestrator"]), "{out}");
+    assert_eq!(out["shown"]["comments"][0]["to"], json!(["orchestrator"]));
+    let stale = out["staleDelete"]["err"].as_str().unwrap_or_default();
+    assert!(
+        stale.contains("moved it to ready") && stale.contains("was not deleted"),
+        "the refusal names what changed: {out}"
+    );
+    assert!(out["deleted"]["nodes_closed"].as_u64() >= Some(2), "{out}");
+    assert_eq!(out["gone"], json!({"card": null, "free_card": null}));
+
+    assert_eq!(out["setting"]["setting"]["model"], json!("openai/realapp"));
+    assert!(
+        out["conflict"]["err"].is_string(),
+        "a second create is refused: {out}"
+    );
+    assert_eq!(out["settingRemoved"], json!(true), "{out}");
+    assert_eq!(out["profile"]["argv"], json!(["sh", "-c", "two words"]));
+    assert_eq!(out["profileRemoved"], json!(true), "{out}");
+    assert!(out["events"]["items"].is_array(), "{out}");
+    assert!(out["events"]["truncated"].is_boolean(), "{out}");
+
+    let nowhere = out["nowhere"]["err"].as_str().unwrap_or_default();
+    let nowhere: Value = serde_json::from_str(nowhere).unwrap_or_else(|_| json!(nowhere));
+    assert_eq!(
+        nowhere["choose_folder_for"],
+        json!(loose.display().to_string()),
+        "{out}"
+    );
+    assert_eq!(out["first"]["state"], json!("receiving"), "{out}");
+    assert_eq!(out["first"]["received"], json!(2 * 1024 * 1024));
+    let saved = &out["second"]["saved"];
+    assert_eq!(saved["size"], json!(2 * 1024 * 1024 + 10), "{out}");
+    let on_disk = std::fs::read(saved["path"].as_str().expect("saved path")).expect("saved file");
+    assert!(on_disk
+        .iter()
+        .enumerate()
+        .all(|(i, b)| usize::from(*b) == i % 251));
+    assert!(
+        saved["path"]
+            .as_str()
+            .is_some_and(|p| p.starts_with(&repo.join(".hylla").display().to_string())),
+        "{out}"
+    );
+
+    assert_eq!(out["own"]["state"], json!("trusted"), "{out}");
+    assert_eq!(out["own"]["attached_by"], json!("developer"), "{out}");
+    assert_eq!(out["untrusted"], json!(true), "{out}");
+    assert_eq!(out["facts"]["state"], json!("unknown"), "{out}");
+    assert_eq!(out["facts"]["path"], json!(linked.display().to_string()));
+    let held = out["held"]["err"].as_str().unwrap_or_default();
+    assert!(
+        held.contains("notes.md"),
+        "an unknown file is held back: {out}"
+    );
+    assert_eq!(out["trusted"]["state"], json!("trusted"), "{out}");
+    assert_eq!(
+        out["text"],
+        json!(std::fs::read_to_string(&linked).expect("linked"))
+    );
+    assert!(
+        out["decisions"]
+            .as_array()
+            .expect("decisions")
+            .iter()
+            .any(|d| d["path"] == out["facts"]["path"] && d["decision"] == json!("trusted")),
+        "{out}"
+    );
+    assert_eq!(out["revoked"], json!(true));
+    assert_eq!(out["again"], json!(false));
+    assert!(
+        out["ingest"]["err"].is_string(),
+        "an absent repo is refused: {out}"
+    );
+}

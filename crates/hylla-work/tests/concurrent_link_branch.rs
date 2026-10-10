@@ -711,7 +711,7 @@ async fn racing_links_leave_exactly_one_branch_node_per_card() {
         for (branch, linked) in race(&handles, &card, round).await {
             match linked {
                 Ok(node) => winners.push((branch, node)),
-                Err(WorkError::Drift { id, expected }) => {
+                Err(WorkError::Drift { id, expected, .. }) => {
                     assert_eq!(id, card.id, "drift names the contested card");
                     assert_eq!(expected, card.uuid, "drift names the stale version");
                 }

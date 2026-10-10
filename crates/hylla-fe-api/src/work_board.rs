@@ -1364,10 +1364,12 @@ pub enum CardDeleteError {
         names: Vec<String>,
     },
     /// The card or its thread changed since it was read.
-    #[error("card {card_id:?} changed since it was read; reload and try again")]
+    #[error("{what}, so card {card_id:?} was not deleted; reload and try again")]
     Drift {
         /// The id as given.
         card_id: String,
+        /// What changed since it was read, in words.
+        what: String,
     },
     /// Work-graph failure.
     #[error(transparent)]
@@ -1394,29 +1396,33 @@ pub async fn kanban_card_delete(
     let unknown = || CardDeleteError::UnknownCard {
         card_id: card_id.to_owned(),
     };
-    let drift = || CardDeleteError::Drift {
+    let drift = |what: &str| CardDeleteError::Drift {
         card_id: card_id.to_owned(),
+        what: what.to_owned(),
     };
     let id = crate::parse_node_id(card_id).map_err(|_| unknown())?;
-    let card = match work.node(&id).await {
-        Ok(node) if node.kind == WorkNodeKind::Card => node,
+    match work.node(&id).await {
+        Ok(node) if node.kind == WorkNodeKind::Card => {}
         Ok(_) | Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => {
             return Err(unknown());
         }
         Err(other) => return Err(CardDeleteError::Work(other)),
-    };
+    }
     // The write is anchored on this read, so a card that is still the version
     // the caller showed here is the one that goes.
-    if card.uuid.to_string() != card_version {
-        return Err(drift());
-    }
+    let card = match work.as_shown(&id, card_version).await {
+        Ok(card) => card,
+        Err(WorkError::Drift { what, .. }) => return Err(drift(&what)),
+        Err(other) => return Err(CardDeleteError::Work(other)),
+    };
     // An id that does not parse names nothing in the thread, so the thread
     // the caller saw cannot be the one there now.
     let mut shown = BTreeSet::new();
     for id in thread {
-        let parsed = crate::parse_node_id(id).map_err(|_| drift())?;
+        let parsed = crate::parse_node_id(id)
+            .map_err(|_| drift(&format!("{id:?} is no entry of its thread")))?;
         if !shown.insert(parsed) {
-            return Err(drift());
+            return Err(drift("the thread given names one entry twice"));
         }
     }
     let deleted = match work.delete_card_seen(&card, &shown).await {
@@ -1430,7 +1436,9 @@ pub async fn kanban_card_delete(
             let mut names = Vec::with_capacity(by.len());
             for id in &by {
                 // A referrer gone since the refusal makes the refusal stale.
-                names.push(referrer_name(work, id).await?.ok_or_else(drift)?);
+                names.push(referrer_name(work, id).await?.ok_or_else(|| {
+                    drift(&format!("{id} stopped pointing at it while it was read"))
+                })?);
             }
             return Err(CardDeleteError::StillReferenced {
                 node: node.as_str().to_owned(),
@@ -1438,11 +1446,7 @@ pub async fn kanban_card_delete(
                 names,
             });
         }
-        Err(WorkError::Drift { .. }) => {
-            return Err(CardDeleteError::Drift {
-                card_id: card_id.to_owned(),
-            });
-        }
+        Err(WorkError::Drift { what, .. }) => return Err(drift(&what)),
         Err(other) => return Err(CardDeleteError::Work(other)),
     };
     Ok(CardDeleteOutcome {
@@ -1474,11 +1478,14 @@ pub enum CardChangeError {
         /// The column as given.
         column: String,
     },
-    /// The card changed since it was read.
-    #[error("card {card_id:?} changed since it was read; reload and try again")]
+    /// The card, or an order it is in, changed since it was read.
+    #[error("{what}, so card {card_id:?} was not changed; reload and try again")]
     Drift {
         /// The id as given.
         card_id: String,
+        /// What changed since it was read, in words: the card's column, pin,
+        /// style or text, or a column's order.
+        what: String,
     },
     /// A column, colour, card kind or entry label the board does not
     /// declare, or one named badly. Lists what the board declares.
@@ -1545,19 +1552,16 @@ pub(crate) async fn shown_card(
         card_id: card_id.to_owned(),
     };
     let id = crate::parse_node_id(card_id).map_err(|_| unknown())?;
-    let card = match work.node(&id).await {
-        Ok(node) if node.kind == WorkNodeKind::Card => node,
+    match work.node(&id).await {
+        Ok(node) if node.kind == WorkNodeKind::Card => {}
         Ok(_) | Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => {
             return Err(unknown());
         }
         Err(other) => return Err(CardChangeError::Work(other)),
-    };
-    if card.uuid.to_string() != card_version {
-        return Err(CardChangeError::Drift {
-            card_id: card_id.to_owned(),
-        });
     }
-    Ok(card)
+    work.as_shown(&id, card_version)
+        .await
+        .map_err(|e| change_refused(card_id, e))
 }
 
 pub(crate) fn change_refused(card_id: &str, e: WorkError) -> CardChangeError {
@@ -1565,8 +1569,9 @@ pub(crate) fn change_refused(card_id: &str, e: WorkError) -> CardChangeError {
         WorkError::NotABoardCard { .. } => CardChangeError::NotABoardCard {
             card_id: card_id.to_owned(),
         },
-        WorkError::Drift { .. } => CardChangeError::Drift {
+        WorkError::Drift { what, .. } => CardChangeError::Drift {
             card_id: card_id.to_owned(),
+            what,
         },
         other => CardChangeError::Work(other),
     }
@@ -1952,6 +1957,75 @@ mod tests {
 
     /// A card tied to no run reads beside run cards, with its own column,
     /// title, branch and thread; it never fails the board.
+    /// The desktop's board read, while cards are deleted, reads one board:
+    /// a card deleted after the read began is all there or not there, never
+    /// a "node not found" half way through.
+    #[tokio::test]
+    async fn a_board_read_racing_deletes_reads_one_consistent_board() {
+        const CARDS: usize = 40;
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let work = work().await;
+        let cols = hylla_work::DeclaredColumns::new(["backlog"]).unwrap();
+        let mut cards = Vec::new();
+        for i in 0..CARDS {
+            let card = work
+                .create_card(
+                    hylla_work::NewCard {
+                        key: format!("c{i:02}"),
+                        author: Author::new("orch").unwrap(),
+                        title: format!("Card {i}"),
+                        column: "backlog".into(),
+                        body: String::new(),
+                        to: Vec::new(),
+                    },
+                    &cols,
+                )
+                .await
+                .unwrap();
+            work.create(
+                node(WorkNodeKind::Comment, &format!("n{i:02}"), "a thread entry"),
+                &[(WorkEdgeKind::On, card.id.clone())],
+            )
+            .await
+            .unwrap();
+            cards.push(card);
+        }
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let deleting = async {
+            for card in &cards {
+                let now = work.node(&card.id).await.unwrap();
+                work.delete_card(&now).await.expect("delete");
+                tokio::task::yield_now().await;
+            }
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+        };
+        let reading = async {
+            let (mut reads, mut failures) = (0usize, Vec::new());
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                for read in [
+                    kanban_board(&work, &settings, None).await.map(drop),
+                    kanban_card(&work, cards[CARDS - 1].id.as_str())
+                        .await
+                        .map(drop),
+                ] {
+                    if let Err(e) = read {
+                        failures.push(e.to_string());
+                    }
+                }
+                reads += 1;
+            }
+            (reads, failures)
+        };
+        let ((), (reads, failures)) = tokio::join!(deleting, reading);
+        assert!(reads > 0, "no read ran while cards were deleted");
+        assert!(
+            failures.is_empty(),
+            "{} reads failed of {reads} rounds, first: {}",
+            failures.len(),
+            failures[0]
+        );
+    }
+
     #[tokio::test]
     async fn free_standing_card_is_listed_beside_run_cards() {
         let settings = SettingsDb::open_in_memory().await.expect("settings");

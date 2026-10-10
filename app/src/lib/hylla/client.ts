@@ -27,10 +27,10 @@ import type {
   AttachmentPlace,
   AttachmentTrust,
   BoardColumnRequest,
-  BoardTagRequest,
   BoardSearchAnswer,
   BoardSearchRequest,
   BoardSearchSettings,
+  BoardTagRequest,
   CardAnswerOutcome,
   CardChangeOutcome,
   CardDeleteOutcome,
@@ -181,9 +181,30 @@ export const SAVE_PART_HEADER = "x-hylla-part";
 const SAVE_PART_TIMEOUT_MS = 60_000;
 
 /** What one part of a new attachment did, as both backends send it. */
-type UploadStepWire =
+export type UploadStepWire =
   | { state: "receiving"; received: number }
   | { state: "saved"; saved: SavedAttachment };
+
+/**
+ * What one part's answer means once `sent` bytes of `name` have gone: the
+ * saved file, or `undefined` while the desktop holds exactly what was sent.
+ * Holding anything else is a typed `decode` error, so a lost or doubled
+ * part never passes for a saved file.
+ */
+export function partLanded(
+  step: UploadStepWire,
+  sent: number,
+  name: string,
+): SavedAttachment | undefined {
+  if (step.state === "saved") return step.saved;
+  if (step.received !== sent) {
+    throw new HyllaClientError(
+      "decode",
+      `the desktop holds ${step.received} bytes of ${name}, not the ${sent} sent`,
+    );
+  }
+  return undefined;
+}
 
 /** An id for one file being sent: letters, digits and dashes, as the desktop takes. */
 function uploadId(): string {
@@ -447,6 +468,90 @@ function parseWorkflowEventPage(raw: WorkflowEventPage): WorkflowEventPage {
       name: parseEventName(item.name),
     })),
   };
+}
+
+/** A file decision list, fail-loud on any row that is not one. */
+function parseFileTrustRows(rows: unknown): FileTrustRow[] {
+  if (
+    !Array.isArray(rows) ||
+    !rows.every(
+      (r) =>
+        typeof r?.path === "string" &&
+        (r.decision === "trusted" || r.decision === "denied") &&
+        typeof r.decided_at === "number",
+    )
+  ) {
+    throw new HyllaClientError(
+      "decode",
+      `file decisions came back as ${JSON.stringify(rows)}`,
+    );
+  }
+  return rows as FileTrustRow[];
+}
+
+/** Whether a revoke removed a row, fail-loud on anything but true/false. */
+function parseRemoved(what: string, removed: unknown): boolean {
+  if (typeof removed !== "boolean") {
+    throw new HyllaClientError(
+      "decode",
+      `${what} came back as ${JSON.stringify(removed)}, not true/false`,
+    );
+  }
+  return removed;
+}
+
+/**
+ * The checks the client runs on every answer a backend sends. A real backend
+ * never sends the shapes they refuse, so their refusals are proven by
+ * calling them on those shapes directly; what each backend does send is
+ * proven against the real devserver and the real app.
+ */
+export const wireChecks = {
+  trustDecision: parseTrustDecision,
+  storableDecision: parseStorableDecision,
+  list: expectList,
+  graphViewEdge: parseGraphViewEdge,
+  edge: parseEdge,
+  node: parseNode,
+  harnessProfile: parseHarnessProfile,
+  workflowEventPage: parseWorkflowEventPage,
+  fileTrustRows: parseFileTrustRows,
+  removed: parseRemoved,
+};
+
+/**
+ * The bytes of attachment `attachmentId`, `size` long, read in parts from
+ * `offset` on by `read` until all are held. The phone's link carries one
+ * frame per answer, so the desktop answers it in parts; the desktop's own
+ * webview gets the whole file in one. An answer that ends short of `size`,
+ * or runs past it, is a typed `decode` error.
+ */
+export async function readInParts(
+  attachmentId: string,
+  size: number,
+  read: (offset: number) => Promise<ArrayBuffer>,
+): Promise<ArrayBuffer> {
+  const parts: Uint8Array[] = [];
+  let held = 0;
+  do {
+    const part = new Uint8Array(await read(held));
+    if (part.byteLength === 0) break;
+    parts.push(part);
+    held += part.byteLength;
+  } while (held < size);
+  if (held !== size) {
+    throw new HyllaClientError(
+      "decode",
+      `attachment ${attachmentId} came back as ${held} bytes, not the ${size} recorded`,
+    );
+  }
+  const whole = new Uint8Array(held);
+  let at = 0;
+  for (const part of parts) {
+    whole.set(part, at);
+    at += part.byteLength;
+  }
+  return whole.buffer;
 }
 
 /**
@@ -1030,19 +1135,14 @@ class HyllaTransportClient implements HyllaClient {
 
   async trustRevoke(path: string): Promise<boolean> {
     const t = this.transport;
-    const removed =
+    return parseRemoved(
+      "trust revoke",
       t.kind === "tauri"
         ? await tauriInvoke<unknown>("hylla_trust_revoke", { path })
         : await httpRequest<unknown>(t.baseUrl, "/trust_revoke", {
             body: { path },
-          });
-    if (typeof removed !== "boolean") {
-      throw new HyllaClientError(
-        "decode",
-        `trust revoke came back as ${JSON.stringify(removed)}, not true/false`,
-      );
-    }
-    return removed;
+          }),
+    );
   }
 
   async trustRequests(): Promise<TrustRequest[]> {
@@ -1412,34 +1512,12 @@ class HyllaTransportClient implements HyllaClient {
     if (t.kind !== "tauri") {
       return httpBytes(t.baseUrl, "/attachment", { id: attachmentId });
     }
-    // The phone's link carries one frame per answer, so the desktop answers
-    // it in parts; the desktop's own webview gets the whole file at once.
-    const parts: Uint8Array[] = [];
-    let held = 0;
-    do {
-      const part = new Uint8Array(
-        await tauriInvoke<ArrayBuffer>("hylla_attachment_read", {
-          attachmentId,
-          offset: held,
-        }),
-      );
-      if (part.byteLength === 0) break;
-      parts.push(part);
-      held += part.byteLength;
-    } while (held < size);
-    if (held !== size) {
-      throw new HyllaClientError(
-        "decode",
-        `attachment ${attachmentId} came back as ${held} bytes, not the ${size} recorded`,
-      );
-    }
-    const whole = new Uint8Array(held);
-    let at = 0;
-    for (const part of parts) {
-      whole.set(part, at);
-      at += part.byteLength;
-    }
-    return whole.buffer;
+    return readInParts(attachmentId, size, (offset) =>
+      tauriInvoke<ArrayBuffer>("hylla_attachment_read", {
+        attachmentId,
+        offset,
+      }),
+    );
   }
 
   async attachmentTrust(attachmentId: string): Promise<AttachmentTrust> {
@@ -1486,42 +1564,23 @@ class HyllaTransportClient implements HyllaClient {
 
   async fileTrustList(): Promise<FileTrustRow[]> {
     const t = this.transport;
-    const rows =
+    return parseFileTrustRows(
       t.kind === "tauri"
         ? await tauriInvoke<unknown>("hylla_file_trust_list")
-        : await httpRequest<unknown>(t.baseUrl, "/file_trust_list");
-    if (
-      !Array.isArray(rows) ||
-      !rows.every(
-        (r) =>
-          typeof r?.path === "string" &&
-          (r.decision === "trusted" || r.decision === "denied") &&
-          typeof r.decided_at === "number",
-      )
-    ) {
-      throw new HyllaClientError(
-        "decode",
-        `file decisions came back as ${JSON.stringify(rows)}`,
-      );
-    }
-    return rows as FileTrustRow[];
+        : await httpRequest<unknown>(t.baseUrl, "/file_trust_list"),
+    );
   }
 
   async fileTrustRevoke(path: string): Promise<boolean> {
     const t = this.transport;
-    const removed =
+    return parseRemoved(
+      "file trust revoke",
       t.kind === "tauri"
         ? await tauriInvoke<unknown>("hylla_file_trust_revoke", { path })
         : await httpRequest<unknown>(t.baseUrl, "/file_trust_revoke", {
             body: { path },
-          });
-    if (typeof removed !== "boolean") {
-      throw new HyllaClientError(
-        "decode",
-        `file trust revoke came back as ${JSON.stringify(removed)}, not true/false`,
-      );
-    }
-    return removed;
+          }),
+    );
   }
 
   async attachmentLimitsGet(): Promise<number | null> {
@@ -1645,14 +1704,9 @@ class HyllaTransportClient implements HyllaClient {
               SAVE_PART_TIMEOUT_MS,
             ),
       );
-      if (step.state === "saved") return step.saved;
       offset += part.byteLength;
-      if (step.received !== offset) {
-        throw new HyllaClientError(
-          "decode",
-          `the desktop holds ${step.received} bytes of ${name}, not the ${offset} sent`,
-        );
-      }
+      const saved = partLanded(step, offset, name);
+      if (saved !== undefined) return saved;
     } while (offset < total);
     throw new HyllaClientError(
       "decode",

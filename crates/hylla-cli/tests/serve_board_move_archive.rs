@@ -433,6 +433,40 @@ fn cli(data_dir: &Path, args: &[&str], ok: bool) -> Value {
     report["result"].clone()
 }
 
+/// The command line takes an author name only from the declared characters:
+/// one that looks like the person's through a look-alike or an invisible
+/// character is refused before anything is written, naming the character.
+#[test]
+fn the_command_line_refuses_an_author_name_outside_the_declared_characters() {
+    let env = env();
+    create(&env.data_dir, "mine", None);
+    for (name, code) in [
+        ("d\u{0435}veloper", "U+0435"),
+        ("developer\u{200b}", "U+200B"),
+        ("Developer", "U+0044"),
+    ] {
+        let refused = cli(
+            &env.data_dir,
+            &["card", "pin", "mine", "--author", name],
+            false,
+        );
+        let said = refused.as_str().expect("refusal text");
+        assert!(said.contains(code), "{name:?}: {said}");
+    }
+    let cards = board(&env.data_dir, true);
+    assert_eq!(
+        card(&cards, "mine").expect("mine")["pinned"],
+        json!(false),
+        "a refused author wrote nothing"
+    );
+    let pinned = cli(
+        &env.data_dir,
+        &["card", "pin", "mine", "--author", "builder-2"],
+        true,
+    );
+    assert_eq!(pinned["pinned"], json!(true), "{pinned}");
+}
+
 /// The board-change lines in a card's thread, as an agent reads them.
 fn changes(read: &Value) -> Vec<Value> {
     read["comments"]

@@ -663,6 +663,21 @@ impl<'a> Board<'a> {
     /// [`BoardControlError::ColumnNotEmpty`] naming the cards, or as
     /// [`SettingsDb::board_column_remove`].
     pub async fn remove_column(&self, name: &str) -> Result<(), BoardControlError> {
+        self.remove_column_after_read(name, || async {}).await
+    }
+
+    /// [`remove_column`](Self::remove_column), with `between` run after the
+    /// first read of the column's cards and before the column goes: where
+    /// another writer's card can land unseen by that read.
+    async fn remove_column_after_read<F, Fut>(
+        &self,
+        name: &str,
+        between: F,
+    ) -> Result<(), BoardControlError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         let columns = board_columns(self.settings).await?;
         columns.get(name)?;
         let not_empty = |held: BTreeMap<NodeId, String>| {
@@ -677,6 +692,7 @@ impl<'a> Board<'a> {
         if !held.is_empty() {
             return Err(not_empty(held));
         }
+        between().await;
         let removed = self.settings.board_column_remove(name).await?;
         let arrived = self.held_in(name).await?;
         if !arrived.is_empty() {
@@ -1012,8 +1028,157 @@ fn find_phrase(tokens: &[String], phrase: &[String], from: usize) -> Option<usiz
         .map(|i| i + phrase.len())
 }
 
-/// Whether an answer is a yes: its first word is “yes”. Anything else is not
-/// an approval, so a denial and its reason go back to the asker instead.
+/// Whether an answer is a yes: once trimmed, it begins with the word “yes”, in
+/// any case. Anything else is not an approval, so a denial and its reason go
+/// back to the asker instead. “Yesterday” is not a yes.
 fn says_yes(answer: &str) -> bool {
-    words_of(answer).first().is_some_and(|w| w == "yes")
+    let text = answer.trim();
+    let Some(first) = text.get(..3) else {
+        return false;
+    };
+    first.eq_ignore_ascii_case("yes")
+        && text[3..]
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '-'))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::NewCard;
+
+    async fn stores() -> (WorkGraph, SettingsDb) {
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .expect("open work.db");
+        let work = WorkGraph::from_storage(Arc::new(storage))
+            .await
+            .expect("schema");
+        let settings = SettingsDb::open_in_memory().await.expect("settings.db");
+        settings
+            .board_column_add("spare", Some("Spare"))
+            .await
+            .expect("add spare");
+        (work, settings)
+    }
+
+    fn orchestrator() -> Author {
+        Author::new("orchestrator").expect("author")
+    }
+
+    /// The removal's first read finds the column empty; a card then lands in
+    /// it through a write that checked the column itself, which was still
+    /// there; then the column goes. The read after the removal is all that
+    /// sees the card, so the removal is refused naming it and the column
+    /// stays. Taking that read away leaves the card in a column the board no
+    /// longer has, and this test red.
+    #[tokio::test]
+    async fn a_card_landing_between_the_removals_read_and_its_delete_refuses_it() {
+        for by_move in [false, true] {
+            let (work, settings) = stores().await;
+            let board = Board::new(&work, &settings);
+            let waiting = if by_move {
+                let columns = board_columns(&settings).await.expect("columns");
+                Some(
+                    work.create_card(
+                        NewCard {
+                            key: "mover".into(),
+                            author: orchestrator(),
+                            title: "The mover".into(),
+                            column: "backlog".into(),
+                            body: String::new(),
+                            to: Vec::new(),
+                        },
+                        &columns.declared().expect("declared"),
+                    )
+                    .await
+                    .expect("card"),
+                )
+            } else {
+                None
+            };
+            let landed = std::sync::Mutex::new(None);
+            let result = board
+                .remove_column_after_read("spare", || async {
+                    let card = match &waiting {
+                        Some(card) => board
+                            .place(card, &orchestrator(), "spare", None)
+                            .await
+                            .expect("the move checks the column, still there"),
+                        None => {
+                            let columns = board_columns(&settings).await.expect("columns");
+                            work.create_card(
+                                NewCard {
+                                    key: "arrival".into(),
+                                    author: orchestrator(),
+                                    title: "The arrival".into(),
+                                    column: "spare".into(),
+                                    body: String::new(),
+                                    to: Vec::new(),
+                                },
+                                &columns.declared().expect("declared"),
+                            )
+                            .await
+                            .expect("the create checks the column, still there")
+                        }
+                    };
+                    *landed.lock().expect("landed") = Some(card);
+                })
+                .await;
+            let card = landed
+                .lock()
+                .expect("landed")
+                .take()
+                .expect("a card landed");
+            match result {
+                Err(BoardControlError::ColumnNotEmpty { column, cards, ids }) => {
+                    assert_eq!(column, "Spare", "the column as the board shows it");
+                    assert_eq!(ids, vec![card.id.clone()], "by_move {by_move}");
+                    let title = card.title.clone().expect("title");
+                    assert!(cards[0].contains(&title), "names the card: {cards:?}");
+                }
+                other => panic!("by_move {by_move}: the removal answered {other:?}"),
+            }
+            let now = board_columns(&settings).await.expect("columns");
+            assert!(
+                now.get("spare").is_ok(),
+                "by_move {by_move}: the card's column is gone"
+            );
+            assert_eq!(
+                work.node(&card.id).await.expect("card").column.as_deref(),
+                Some("spare")
+            );
+        }
+    }
+
+    #[test]
+    fn an_approval_begins_with_yes_after_trimming_in_any_case() {
+        for yes in [
+            "yes",
+            "Yes",
+            "YES!",
+            "  yes  ",
+            "Yes, go ahead.",
+            "yes\nbut ask first",
+        ] {
+            assert!(says_yes(yes), "{yes:?} is a yes");
+        }
+        for not in [
+            "",
+            "no",
+            "No, keep it",
+            "yesterday was better",
+            "yes-man",
+            "\"yes\"",
+            "- yes",
+            "ok yes",
+            "y",
+            "ye",
+        ] {
+            assert!(!says_yes(not), "{not:?} is not a yes");
+        }
+    }
 }

@@ -243,6 +243,25 @@ impl Author {
         Ok(Self(name))
     }
 
+    /// A name a caller gives for who writes: an agent's, or the person's on
+    /// the CLI. Refused unless every character is one of
+    /// [`AUTHOR_NAME_CHARS`], so no name can look like another's.
+    /// [`new`](Self::new) stays open for names already stored.
+    ///
+    /// # Errors
+    /// [`WorkError::EmptyAuthor`] on a blank name,
+    /// [`WorkError::AuthorCharset`] naming the first character refused.
+    pub fn named(name: impl Into<String>) -> Result<Self, WorkError> {
+        let name = name.into();
+        if name.is_empty() {
+            return Err(WorkError::EmptyAuthor);
+        }
+        if let Some(bad) = name.chars().find(|c| !author_name_char(*c)) {
+            return Err(WorkError::AuthorCharset { name, bad });
+        }
+        Ok(Self(name))
+    }
+
     /// The author name.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -260,6 +279,89 @@ impl Author {
 /// The author the desktop and the phone write as: the person the board
 /// notifies.
 pub const DEVELOPER: &str = "developer";
+
+/// The characters a caller-given author name may hold, in words.
+pub const AUTHOR_NAME_CHARS: &str = "lowercase ASCII letters, digits, '-', '_' and '.'";
+
+/// Whether `c` is one of [`AUTHOR_NAME_CHARS`].
+fn author_name_char(c: char) -> bool {
+    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.')
+}
+
+/// What another writer changed between `read` and `now`, in words, for a
+/// refusal; `None` is a node gone since it was read.
+fn what_changed(read: &WorkNode, now: Option<&WorkNode>) -> String {
+    let Some(now) = now else {
+        return "another writer deleted it first".to_owned();
+    };
+    if read.kind == WorkNodeKind::Order {
+        return format!("another writer reordered the column {} first", now.body);
+    }
+    let mut said: Vec<String> = Vec::new();
+    if read.column != now.column {
+        said.push(match &now.column {
+            Some(column) => format!("moved it to {column}"),
+            None => "moved it".to_owned(),
+        });
+    }
+    if read.archived != now.archived {
+        said.push(
+            if now.archived {
+                "archived it"
+            } else {
+                "restored it"
+            }
+            .to_owned(),
+        );
+    }
+    if read.pinned != now.pinned {
+        said.push(
+            if now.pinned {
+                "pinned it"
+            } else {
+                "unpinned it"
+            }
+            .to_owned(),
+        );
+    }
+    if read.card_kind != now.card_kind || read.colour != now.colour {
+        said.push("changed its kind or colour".to_owned());
+    }
+    if read.title != now.title || read.body != now.body {
+        said.push("edited its text".to_owned());
+    }
+    if read.order != now.order {
+        said.push("reordered it".to_owned());
+    }
+    if said.is_empty() {
+        "another writer changed it first".to_owned()
+    } else {
+        format!("another writer {} first", said.join(" and "))
+    }
+}
+
+/// The refusal of a write anchored on `card`'s thread as it was read, which
+/// another writer added to or took from since.
+fn thread_changed(card: &WorkNode) -> WorkError {
+    WorkError::Drift {
+        id: card.id.clone(),
+        expected: card.uuid,
+        what: "another writer added to or removed from its thread first".to_owned(),
+    }
+}
+
+impl WorkError {
+    /// The refusal of a write anchored on `read` that found `now` there
+    /// instead, or nothing.
+    #[must_use]
+    pub fn drift(read: &WorkNode, now: Option<&WorkNode>) -> Self {
+        Self::Drift {
+            id: read.id.clone(),
+            expected: read.uuid,
+            what: what_changed(read, now),
+        }
+    }
+}
 
 /// Input for [`WorkGraph::create`].
 #[derive(Debug, Clone)]
@@ -924,6 +1026,19 @@ pub enum WorkError {
     /// An author name was blank.
     #[error("work node author must not be empty")]
     EmptyAuthor,
+    /// A caller-given author name held a character outside
+    /// [`AUTHOR_NAME_CHARS`]: a look-alike or invisible one would let a
+    /// thread line pass for someone else's.
+    #[error(
+        "the author name {name:?} holds {bad:?} (U+{code:04X}); an author name holds only {AUTHOR_NAME_CHARS}",
+        code = u32::from(*bad)
+    )]
+    AuthorCharset {
+        /// The name as given.
+        name: String,
+        /// The first character refused.
+        bad: char,
+    },
     /// A key was blank, `.` or `..`, or held `/` or a control character, any
     /// of which would forge or hide another id's path.
     #[error(
@@ -939,14 +1054,17 @@ pub enum WorkError {
         /// The existing id.
         id: NodeId,
     },
-    /// `revise` expected a version that is no longer current: another writer
-    /// moved the node first. Nothing was written.
-    #[error("work node {id} is no longer at version {expected}; another writer moved it first")]
+    /// A write anchored on a version that is no longer current: another
+    /// writer changed the node first. Nothing was written.
+    #[error("work node {id} is no longer at version {expected}: {what}")]
     Drift {
         /// The contested node.
         id: NodeId,
         /// The version uuid the caller revised from.
         expected: Uuid,
+        /// What the other writer changed, in words: a card's column, pin,
+        /// style or text, a column's order, or the node going.
+        what: String,
     },
     /// A title was blank.
     #[error("title must not be empty")]
@@ -2275,11 +2393,9 @@ impl WorkGraph {
     ) -> Result<WorkNode, WorkError> {
         expect_kind(question, WorkNodeKind::Question)?;
         let row = self.storage.get_node(&self.scope, &question.id).await?;
-        if decode(&row)?.uuid != question.uuid {
-            return Err(WorkError::Drift {
-                id: question.id.clone(),
-                expected: question.uuid,
-            });
+        let now = decode(&row)?;
+        if now.uuid != question.uuid {
+            return Err(WorkError::drift(question, Some(&now)));
         }
         for edge in self.edges_from(&question.id).await? {
             if edge.kind == WorkEdgeKind::On && self.read_node(&edge.to).await?.column.is_none() {
@@ -2515,6 +2631,47 @@ impl WorkGraph {
         decode(&self.storage.get_node(&self.scope, id).await?)
     }
 
+    /// `id` at HEAD when it is still the version `version` a caller was shown;
+    /// otherwise [`WorkError::Drift`] saying what changed since that version.
+    ///
+    /// # Errors
+    /// [`WorkError::Drift`], a missing node, malformed row or storage failure.
+    pub async fn as_shown(&self, id: &NodeId, version: &str) -> Result<WorkNode, WorkError> {
+        let now = self.read_node(id).await?;
+        if now.uuid.to_string() == version {
+            return Ok(now);
+        }
+        let shown = self
+            .history(id)
+            .await?
+            .into_iter()
+            .map(|v| v.node)
+            .find(|node| node.uuid.to_string() == version);
+        Err(match shown {
+            Some(shown) => WorkError::drift(&shown, Some(&now)),
+            None => WorkError::Drift {
+                id: id.clone(),
+                expected: Uuid::parse_str(version).unwrap_or_default(),
+                what: format!("{version:?} is no version this node ever had"),
+            },
+        })
+    }
+
+    /// The refusal of a write anchored on `read`, saying what another writer
+    /// changed: the node is read again to see.
+    ///
+    /// # Errors
+    /// A malformed row or storage failure on that read.
+    async fn drifted(&self, read: &WorkNode) -> Result<WorkError, WorkError> {
+        match self.read_node(&read.id).await {
+            Ok(now) => Ok(WorkError::drift(read, Some(&now))),
+            Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => {
+                Ok(WorkError::drift(read, None))
+            }
+            Err(other) => Err(other),
+        }
+    }
+
     /// Replaces `expected`'s author and body as ONE versioned write: the
     /// current window closes and a new one opens in the same transaction, so
     /// every prior version stays readable through [`history`](Self::history).
@@ -2683,10 +2840,7 @@ impl WorkGraph {
             let thread: std::collections::BTreeSet<&NodeId> =
                 doomed.iter().filter(|id| **id != expected.id).collect();
             if thread != seen.iter().collect() {
-                return Err(WorkError::Drift {
-                    id: expected.id.clone(),
-                    expected: expected.uuid,
-                });
+                return Err(thread_changed(expected));
             }
         }
         // What hangs on an item belongs to it and has no life of its own, so it
@@ -2722,10 +2876,7 @@ impl WorkGraph {
                 None => false,
             };
             if outside.iter().any(joined) {
-                return Err(WorkError::Drift {
-                    id: expected.id.clone(),
-                    expected: expected.uuid,
-                });
+                return Err(thread_changed(expected));
             }
             let mut by: Vec<NodeId> = outside.into_iter().map(|e| e.from).collect();
             if !by.is_empty() {
@@ -2745,11 +2896,11 @@ impl WorkGraph {
             let row = self.storage.get_node(&self.scope, id).await?;
             // The card is anchored at the version the caller read, so a revise
             // that landed since drifts rather than being deleted unseen.
-            if *id == expected.id && decode(&row)?.uuid != expected.uuid {
-                return Err(WorkError::Drift {
-                    id: expected.id.clone(),
-                    expected: expected.uuid,
-                });
+            if *id == expected.id {
+                let now = decode(&row)?;
+                if now.uuid != expected.uuid {
+                    return Err(WorkError::drift(expected, Some(&now)));
+                }
             }
             anchors.insert(
                 id.clone(),
@@ -2805,12 +2956,14 @@ impl WorkGraph {
         match retired {
             Ok(_) => {}
             Err(StorageError::CasDrift {
+                id: drifted,
                 cause: CasDriftCause::AnchorDrift | CasDriftCause::TargetAbsent,
                 ..
             }) => {
-                return Err(WorkError::Drift {
-                    id: expected.id.clone(),
-                    expected: expected.uuid,
+                return Err(if drifted == expected.id {
+                    self.drifted(expected).await?
+                } else {
+                    thread_changed(expected)
                 });
             }
             Err(other) => return Err(other.into()),
@@ -2979,10 +3132,7 @@ impl WorkGraph {
     async fn current(&self, expected: &WorkNode) -> Result<WorkNode, WorkError> {
         let read = self.read_node(&expected.id).await?;
         if read.uuid != expected.uuid {
-            return Err(WorkError::Drift {
-                id: expected.id.clone(),
-                expected: expected.uuid,
-            });
+            return Err(WorkError::drift(expected, Some(&read)));
         }
         Ok(read)
     }
@@ -3009,14 +3159,10 @@ impl WorkGraph {
         change: impl FnOnce(&mut WorkNode),
     ) -> Result<WorkNode, WorkError> {
         let id = &expected.id;
-        let drift = || WorkError::Drift {
-            id: id.clone(),
-            expected: expected.uuid,
-        };
         let current = self.storage.get_node(&self.scope, id).await?;
         let read = decode(&current)?;
         if read.uuid != expected.uuid {
-            return Err(drift());
+            return Err(WorkError::drift(expected, Some(&read)));
         }
         for (edge, target) in links {
             let to = match &mint {
@@ -3091,7 +3237,7 @@ impl WorkGraph {
                 cause: CasDriftCause::AnchorDrift | CasDriftCause::TargetAbsent,
                 ..
             }) if drifted == *id => {
-                return Err(drift());
+                return Err(self.drifted(expected).await?);
             }
             Err(other) => return Err(other.into()),
         }
@@ -3134,6 +3280,10 @@ impl WorkGraph {
             Err(WorkError::AlreadyExists { id }) => Err(WorkError::Drift {
                 expected: self.read_node(&id).await?.uuid,
                 id,
+                what: format!(
+                    "another writer put the column {} in order first",
+                    write.column
+                ),
             }),
             Err(other) => Err(other),
         }
@@ -3246,11 +3396,9 @@ impl WorkGraph {
         let mut anchors = BTreeMap::new();
         for (read, next) in &revisions {
             let current = self.storage.get_node(&self.scope, &read.id).await?;
-            if decode(&current)?.uuid != read.uuid {
-                return Err(WorkError::Drift {
-                    id: read.id.clone(),
-                    expected: read.uuid,
-                });
+            let now = decode(&current)?;
+            if now.uuid != read.uuid {
+                return Err(WorkError::drift(read, Some(&now)));
             }
             anchors.insert(
                 read.id.clone(),
@@ -3318,15 +3466,13 @@ impl WorkGraph {
                 cause: CasDriftCause::AnchorDrift | CasDriftCause::TargetAbsent,
                 ..
             }) if anchors.contains_key(&drifted) => {
-                let expected = revisions
-                    .iter()
-                    .find(|(read, _)| read.id == drifted)
-                    .map(|(read, _)| read.uuid)
-                    .unwrap_or_default();
-                Err(WorkError::Drift {
-                    id: drifted,
-                    expected,
-                })
+                let Some((read, _)) = revisions.iter().find(|(read, _)| read.id == drifted) else {
+                    return Err(WorkError::Corrupt {
+                        id: drifted,
+                        reason: "a drifted anchor names no revision".to_owned(),
+                    });
+                };
+                Err(self.drifted(read).await?)
             }
             Err(other) => Err(other.into()),
         }
@@ -3899,6 +4045,30 @@ mod tests {
     #[test]
     fn blank_author_is_refused() {
         assert!(matches!(Author::new("  "), Err(WorkError::EmptyAuthor)));
+    }
+
+    /// A caller-given name holds only the declared characters, so nothing
+    /// that looks like one name can be another.
+    #[test]
+    fn a_named_author_holds_only_the_declared_characters() {
+        for ok in ["developer", "orchestrator", "builder-2", "lane_a.b", "0"] {
+            assert_eq!(Author::named(ok).expect(ok).as_str(), ok);
+        }
+        assert!(matches!(Author::named(""), Err(WorkError::EmptyAuthor)));
+        for (name, bad) in [
+            ("d\u{0435}veloper", '\u{0435}'),
+            ("developer\u{200b}", '\u{200b}'),
+            ("\u{feff}developer", '\u{feff}'),
+            ("Developer", 'D'),
+            (" developer", ' '),
+            ("dev/eloper", '/'),
+            ("dev\u{0301}eloper", '\u{0301}'),
+        ] {
+            match Author::named(name) {
+                Err(WorkError::AuthorCharset { bad: got, .. }) => assert_eq!(got, bad, "{name:?}"),
+                other => panic!("{name:?} was not refused: {other:?}"),
+            }
+        }
     }
 
     #[test]

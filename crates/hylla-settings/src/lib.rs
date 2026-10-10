@@ -89,7 +89,8 @@ pub use attachment_folders::{
 };
 pub use attachment_limits::{ATTACHMENT_LIMITS_KEY, AttachmentLimits, shipped_attachment_limits};
 pub use board_control::{
-    ArchivedLane, BOARD_ARCHIVED_LANE_KEY, BoardColourDecl, BoardTagDecl, BoardTags, shown_column,
+    ArchivedLane, BOARD_ARCHIVED_LANE_KEY, BoardColourDecl, BoardTagDecl, BoardTags,
+    ESCALATION_ENTRY_LABEL, shown_column,
 };
 pub use board_recipients::{BOARD_RECIPIENTS_KEY, BoardRecipients, shipped_board_recipients};
 pub use board_search::{BOARD_SEARCH_KEY, BoardSearchSettings, shipped_board_search};

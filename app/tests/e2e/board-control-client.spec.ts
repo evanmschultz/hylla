@@ -1,7 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { BACKEND_URL } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
-import { workWrite } from "./work-writes";
 
 /**
  * The person's board control through the app's own client, on its HTTP arm,
@@ -23,19 +22,32 @@ test.describe("board control client against the real backend", () => {
     const stamp = `${testInfo.project.name}-${Date.now().toString(36)}`;
     const key = `e2e-control-${stamp}`;
     const title = `Board control ${stamp}`;
-    const card = workWrite("hylla_card_create", {
-      card_id: key,
-      author: "orchestrator",
-      column: "backlog",
-      title,
-      body: "Plain text.",
-    }) as { node_id: string };
+    // The card starts and ends in a column of its own, so no other spec's
+    // cards change place while this one runs.
+    const home = `e2e-home-${stamp}`.toLowerCase();
+    const opened = await page.request.post(`${BACKEND_URL}/board_column`, {
+      data: { op: "add", name: home },
+    });
+    expect(opened.ok(), `add ${home}: ${opened.status()}`).toBe(true);
+    // The person's card: the orchestrator's own serve reads the shipped
+    // columns only, so it could not make one in this test's column.
+    const made = await page.request.post(`${BACKEND_URL}/card_create`, {
+      data: {
+        key,
+        title,
+        body: "Plain text.",
+        column: home,
+        to: ["orchestrator"],
+      },
+    });
+    expect(made.ok(), `create ${key}: ${await made.text()}`).toBe(true);
+    const card = (await made.json()) as { node_id: string };
     const column = `e2e-col-${stamp}`.toLowerCase();
     const colour = `e2e-${stamp}`.toLowerCase();
 
     await page.goto("/kanban.html");
     const result = await page.evaluate(
-      async ({ backend, id, column, colour }) => {
+      async ({ backend, id, column, colour, home }) => {
         const clientModule = "/src/lib/hylla/client.ts";
         const mod = await import(clientModule);
         const client = mod.createHyllaClient({
@@ -103,16 +115,27 @@ test.describe("board control client against the real backend", () => {
         });
         // A column holding a card cannot go, so the card leaves first.
         ({ card } = await read());
-        steps.left = await client.kanbanCardMove(id, card.version, "backlog");
+        steps.left = await client.kanbanCardMove(id, card.version, home);
         steps.removed = await client.boardColumnChange({
           op: "remove",
           name: column,
         });
         await client.boardTagChange({ op: "remove_colour", name: colour });
         steps.after = (await read()).board;
+        // The card goes, then its column.
+        ({ card } = await read());
+        // Every change above wrote a line in the card's thread.
+        const thread = (
+          card as unknown as { comments: { id: string }[] }
+        ).comments.map((c) => c.id);
+        await client.kanbanCardDelete(id, card.version, thread);
+        steps.homeRemoved = await client.boardColumnChange({
+          op: "remove",
+          name: home,
+        });
         return steps;
       },
-      { backend: BACKEND_URL, id: card.node_id, column, colour },
+      { backend: BACKEND_URL, id: card.node_id, column, colour, home },
     );
 
     type Outcome = {
@@ -148,7 +171,7 @@ test.describe("board control client against the real backend", () => {
       archived: false,
       column,
     });
-    expect((result.left as Outcome).column).toBe("backlog");
+    expect((result.left as Outcome).column).toBe(home);
     expect(named(result.added)?.label).toBe("Checking");
     expect(named(result.renamed)?.label).toBe("Checked");
     expect(named(result.hidden)?.hidden).toBe(true);
@@ -160,9 +183,13 @@ test.describe("board control client against the real backend", () => {
     };
     expect(named(after.columns)).toBeUndefined();
     expect(after.free_cards.find((c) => c.id === card.node_id)).toMatchObject({
-      column: "backlog",
+      column: home,
       pinned: true,
     });
+    expect(
+      (result.homeRemoved as Column[]).some((c) => c.name === home),
+      "the card's own column is gone again",
+    ).toBe(false);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 });

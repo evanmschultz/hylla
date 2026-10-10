@@ -306,8 +306,10 @@ async fn card(work: &WorkGraph, key: &str) -> anyhow::Result<WorkNode> {
     Ok(node)
 }
 
+/// Who makes the change, refused unless the name holds only
+/// [`hylla_work::AUTHOR_NAME_CHARS`], so no look-alike name passes.
 fn author(name: &str) -> anyhow::Result<Author> {
-    Author::new(name).context("name who makes the change")
+    Author::named(name).context("name who makes the change")
 }
 
 fn card_json(key: &str, card: &WorkNode) -> Value {

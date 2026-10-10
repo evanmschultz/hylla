@@ -719,10 +719,12 @@ test.describe("answering a board question (live devserver)", () => {
       "Waiting on you",
     );
     // No column on the board is headed by an id with an underscore in it.
+    // Other specs add columns of their own while this runs, so the shipped
+    // ones are checked in their order among whatever else is there.
     const heads = await page
       .locator("[data-column] [data-column-label]")
       .allTextContents();
-    expect(heads).toEqual([
+    const shipped = [
       "Backlog",
       "Ready",
       "Running",
@@ -731,7 +733,13 @@ test.describe("answering a board question (live devserver)", () => {
       "Failed",
       "Skipped",
       "Done",
-    ]);
+      "Drafts",
+    ];
+    expect(heads.filter((h) => shipped.includes(h))).toEqual(shipped);
+    expect(
+      heads.filter((h) => h.includes("_")),
+      "no column headed by its id",
+    ).toEqual([]);
     await column.scrollIntoViewIfNeeded();
     await page.screenshot({
       path: testInfo.outputPath(

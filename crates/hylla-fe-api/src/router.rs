@@ -6124,9 +6124,11 @@ mod tests {
         assert_eq!(tail_ids, ["c"]);
     }
 
-    /// Parks an ingest inside its declaration read until released, so a test
-    /// can hold an ingest open for as long as a language server would.
+    /// The host's real declaration port, parked inside its declaration read
+    /// until released, so a test can hold an ingest open for as long as a
+    /// language server would.
     struct ParkedGate {
+        inner: crate::api::SettingsPromptGate,
         entered: Arc<tokio::sync::Notify>,
         release: Arc<tokio::sync::Notify>,
     }
@@ -6135,21 +6137,27 @@ mod tests {
     impl crate::api::PromptProfileGate for ParkedGate {
         async fn ingest_declaration(
             &self,
-            _: &str,
-            _: &str,
+            artifact_type: &str,
+            prompt_set: &str,
         ) -> Result<crate::api::IngestDeclared, FeError> {
             self.entered.notify_one();
             self.release.notified().await;
-            Err(FeError::IngestDeclarationUnavailable)
+            self.inner
+                .ingest_declaration(artifact_type, prompt_set)
+                .await
         }
-        async fn record_prompt_set(&self, _: &ArtifactRef, _: &str) -> Result<(), FeError> {
-            Ok(())
+        async fn record_prompt_set(
+            &self,
+            artifact: &ArtifactRef,
+            set: &str,
+        ) -> Result<(), FeError> {
+            self.inner.record_prompt_set(artifact, set).await
         }
         async fn ingest_choices(&self) -> Result<crate::dto::IngestChoices, FeError> {
-            Err(FeError::IngestDeclarationUnavailable)
+            self.inner.ingest_choices().await
         }
-        async fn set_type_default(&self, _: &str, _: Option<&str>) -> Result<(), FeError> {
-            Ok(())
+        async fn set_type_default(&self, kind: &str, set: Option<&str>) -> Result<(), FeError> {
+            self.inner.set_type_default(kind, set).await
         }
     }
 
@@ -6168,6 +6176,7 @@ mod tests {
                 SqliteStorage::open_in_memory().await.expect("corpus"),
             ))
             .with_prompt_profile_gate(Arc::new(ParkedGate {
+                inner: crate::api::SettingsPromptGate::new(db.clone(), None),
                 entered: Arc::clone(&entered),
                 release: Arc::clone(&release),
             })),
@@ -6212,9 +6221,11 @@ mod tests {
                 .status(),
             StatusCode::NO_CONTENT
         );
+        // The settings.db declares no `code` prompt set, so the real port
+        // refuses the ingest once released, before anything is read.
         assert!(
-            matches!(ingested, Err(FeError::IngestDeclarationUnavailable)),
-            "the parked ingest must end with its own refusal"
+            matches!(ingested, Err(FeError::PromptProfile(_))),
+            "the parked ingest must end with the port's own refusal: {ingested:?}"
         );
     }
 

@@ -23,6 +23,10 @@ use crate::{BoardColumnDecl, SealDriverError, SettingsDb, SettingsError};
 /// The `settings` key holding [`ArchivedLane`].
 pub const BOARD_ARCHIVED_LANE_KEY: &str = "board.archived_lane";
 
+/// The entry label an escalation carries when its writer gives none: the
+/// seeded row's name. Its words are the user's, edited like any label's.
+pub const ESCALATION_ENTRY_LABEL: &str = "escalation";
+
 /// Whether the board shows the Archived lane, last after every column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
