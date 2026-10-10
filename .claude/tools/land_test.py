@@ -303,10 +303,20 @@ def hook_rebuild_failures() -> list[str]:
             'LANE="$(pwd)"\n'
             f'( cd / && exec "{sys.executable}" -B "{writer}" "$LANE" 0.5 3 ) >/dev/null 2>&1 &\n')
         hook.chmod(0o755)
+        # The merge into main fires post-merge, whose graph block would rebuild main in the
+        # background while land rebuilds it in the foreground: land skips it too.
+        merged_marker = Path(tmp) / "post-merge-rebuilt"
+        post_merge = hook.with_name("post-merge")
+        post_merge.write_text("#!/bin/sh\n"
+                              '[ "${GRAPHIFY_SKIP_HOOK:-0}" = "1" ] && exit 0\n'
+                              f'touch "{merged_marker}"\n')
+        post_merge.chmod(0o755)
         rc = land_main("hook", "-m", "feat(x): land it")
         time.sleep(4.5)
         if rc != 0:
             bad.append("the full land path failed")
+        if merged_marker.exists():
+            bad.append("land's merge into main started the post-merge graph rebuild")
         if lane.exists():
             bad.append(f"a graphify rebuild recreated the landed lane: {sorted(os.listdir(lane))}")
         if git("branch", "--list", branch, cwd=repo).stdout.strip():
@@ -871,6 +881,63 @@ def discard_race_failures() -> list[str]:
     return bad
 
 
+def committed_lane_failures() -> list[str]:
+    """A lane whose work is already committed lands with -m: no stage, no commit, the merge, the
+    reap and main's graph as for any landing. So does a branch whose worktree is already gone. A
+    lane with nothing to commit and nothing main lacks is still refused. Landing, reaping and
+    discarding each drop the lane's recorded disposition (worktrees.record_mint)."""
+    import worktrees
+    bad = []
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        repo, _, lane, branch = make_lane(Path(tmp), "done", merged=False)
+        git("add", "-A", cwd=lane)
+        git("commit", "-q", "-m", "feat(x): committed in the lane", cwd=lane)
+        tip = git("rev-parse", "HEAD", cwd=lane).stdout.strip()
+        worktrees.record_mint(str(repo), "done", "card-done")
+        rc, out, err = land_capture("done", "--check")
+        if rc != 0 or "READY" not in out:
+            bad.append(f"--check refused a clean lane holding commits main lacks: {rc} {out}{err}")
+        rc, out, err = land_capture("done", "-m", "feat(x): land committed work")
+        if rc != 0:
+            bad.append(f"-m refused a clean lane holding commits main lacks: {err!r}")
+        if "ok commit" in out:
+            bad.append(f"-m made a commit in a lane with nothing to commit: {out!r}")
+        if git("merge-base", "--is-ancestor", tip, "main", cwd=repo).returncode:
+            bad.append("the committed lane's tip is not in main after landing")
+        if lane.exists() or git("branch", "--list", branch, cwd=repo).stdout.strip():
+            bad.append("landing a committed lane left its worktree or branch")
+        graph = Path(lanegraph.graph_json(repo))
+        if not graph.is_file() or "b.txt" not in graph.read_text():
+            bad.append("landing a committed lane did not rebuild main's graph with its file")
+        if "done" in worktrees.lane_config(str(repo)):
+            bad.append("landing left the lane's disposition in the git config")
+
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        repo, _, lane, branch = make_lane(Path(tmp), "gone", merged=False)
+        git("add", "-A", cwd=lane)
+        git("commit", "-q", "-m", "feat(x): committed, then its worktree removed", cwd=lane)
+        git("worktree", "remove", "--force", str(lane), cwd=repo)
+        rc, out, err = land_capture("gone", "-m", "feat(x): land a branch with no worktree")
+        if rc != 0:
+            bad.append(f"-m refused a branch whose worktree is gone: {err!r}")
+        elif git("branch", "--list", branch, cwd=repo).stdout.strip():
+            bad.append("landing a worktree-less branch left the branch")
+
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        repo, _, lane, _ = make_lane(Path(tmp), "empty", merged=False)
+        (lane / "b.txt").unlink()
+        rc, _, err = land_capture("empty", "-m", "feat(x): nothing")
+        if rc == 0 or "nothing to commit" not in err:
+            bad.append(f"-m accepted a lane with nothing to commit and nothing to merge: {err!r}")
+
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        repo, _, lane, _ = make_lane(Path(tmp), "reaped")
+        worktrees.record_mint(str(repo), "reaped", "card-r")
+        if land_main("reaped", "--reap") != 0 or "reaped" in worktrees.lane_config(str(repo)):
+            bad.append("--reap left the lane's disposition in the git config")
+    return bad
+
+
 REFUSED = [
     ("Feat(x): capitalised type", "not a conventional type"),
     ("banana(x): unknown type", "not a conventional type"),
@@ -974,6 +1041,7 @@ def main() -> int:
     failures.extend(foreign_reap_failures())
     failures.extend(discard_failures())
     failures.extend(discard_race_failures())
+    failures.extend(committed_lane_failures())
     failures.extend(scratch_guard_failures())
 
     for line in failures:
