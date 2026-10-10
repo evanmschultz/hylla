@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hylla_sessions::modes::{Modes, PROMPT_RESET};
 use hylla_sessions::{
-    Client, ClientError, Event, Handover, Listed, Open, identify, list, rename, reset_modes,
+    Client, ClientError, Event, Listed, Open, identify, list, rename, reset_modes,
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
@@ -475,7 +475,9 @@ fn a_name_past_the_declared_limit_is_refused_and_the_list_stays_quick() {
 }
 
 /// An update moves every session to a new daemon; the name and the start
-/// move with it.
+/// move with it. macOS only, like `tests/handover.rs`: elsewhere the new daemon
+/// cannot watch adopted shells, so a handover is refused by design.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_handover_keeps_the_name_and_the_start() {
     let dir = socket_dir();
@@ -490,7 +492,7 @@ fn a_handover_keeps_the_name_and_the_start() {
 
     let new = hylla_sessions::handover(
         &daemon.socket,
-        &Handover {
+        &hylla_sessions::Handover {
             exe: BIN.into(),
             timeout_ms: 10_000,
             client_write_timeout_ms: None,
