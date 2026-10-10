@@ -1,0 +1,122 @@
+# Dependabot here is a WEEKLY STALENESS SIGNAL and an advisory source, never a
+# merge path.
+#
+# - A version-update pull request says "this pin is behind". The orchestrator
+#   repeats the move in a lane, with all three Cargo lockfiles together, under
+#   HYLLA.md section 2 (exact pins, the 72-hour rule). Nobody merges the bot's
+#   pull request; dependency-guard.yml refuses it without the maintainer's label.
+# - A security-update pull request is the same signal, sooner.
+# - The option names and values below come from GitHub's "Dependabot options
+#   reference" and "Optimizing the creation of pull requests for Dependabot
+#   version updates".
+#
+# Cooldown: 3 days, the 72-hour rule. Per the options reference, cooldown applies
+# to version updates only, never to security updates, so a security fix is not
+# held back.
+#
+# Grouping: every update for one directory goes in ONE pull request, so a week
+# opens at most one per directory and ecosystem. Group names must start and end
+# with a letter.
+#
+# Versioning: `increase` raises the requirement to the new version and so keeps
+# an exact pin exact. The reference does not say how Cargo's `=X.Y.Z` operator is
+# rewritten; if a pull request widens a pin, that is one more reason it is never
+# merged as it stands.
+#
+# Labels: GitHub ignores a label that does not exist in the repository.
+#
+# What this does NOT watch, and what does instead:
+# - Repository advisories that are in no database (GHSA-w28w-mhc8-qvjv was one):
+#   upstream-advisories.yml, weekly.
+# - Pins outside every ecosystem: tool versions in workflow `tool:` lists, Node,
+#   Go, uv, gopls, TypeScript and basedpyright in .github/actions, pnpm, the
+#   pdfium build. `.claude/tools/freshness.py` reports the Cargo and package.json
+#   pins; the rest are read by hand.
+# - The actions inside .github/actions/language-servers: GitHub's page on
+#   keeping actions up to date names only "/" (the workflows directory).
+
+version: 2
+
+updates:
+    # Three separate Cargo workspaces: the root, and the two Tauri shells, which
+    # the root workspace excludes.
+    - package-ecosystem: "cargo"
+      directories:
+          - "/"
+          - "/app/src-tauri"
+          - "/mobile/src-tauri"
+      schedule:
+          interval: "weekly"
+          day: "monday"
+          time: "06:00"
+          timezone: "UTC"
+      cooldown:
+          default-days: 3
+      versioning-strategy: "increase"
+      groups:
+          cargo:
+              patterns:
+                  - "*"
+      labels:
+          - "dependencies"
+          - "rust"
+
+    # pnpm uses the `npm` ecosystem. The options reference lists pnpm v7 to v10;
+    # these lockfiles are pnpm 12 (app/package.json `packageManager`), written as
+    # two YAML documents, and GitHub's dependency graph reads only the first one
+    # (it listed 30 npm packages here, all of them pnpm itself). So GitHub
+    # may see none of the front-end tree, and these pull requests and alerts may
+    # never come. osv-scanner in security.yml reads both documents of both
+    # lockfiles daily; it is what watches the front-end tree.
+    - package-ecosystem: "npm"
+      directories:
+          - "/app"
+          - "/mobile"
+      schedule:
+          interval: "weekly"
+          day: "monday"
+          time: "06:00"
+          timezone: "UTC"
+      cooldown:
+          default-days: 3
+      versioning-strategy: "increase"
+      groups:
+          frontend:
+              patterns:
+                  - "*"
+      labels:
+          - "dependencies"
+          - "javascript"
+
+    # Actions are pinned by commit SHA with the release in a comment
+    # (`cargo xtask ci-job lint`, action pins). A bump keeps that form.
+    - package-ecosystem: "github-actions"
+      directory: "/"
+      schedule:
+          interval: "weekly"
+          day: "monday"
+          time: "06:00"
+          timezone: "UTC"
+      cooldown:
+          default-days: 3
+      groups:
+          actions:
+              patterns:
+                  - "*"
+      labels:
+          - "dependencies"
+          - "github-actions"
+
+    # rust-toolchain.toml at the root.
+    - package-ecosystem: "rust-toolchain"
+      directory: "/"
+      schedule:
+          interval: "weekly"
+          day: "monday"
+          time: "06:00"
+          timezone: "UTC"
+      cooldown:
+          default-days: 3
+      labels:
+          - "dependencies"
+          - "rust"

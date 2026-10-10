@@ -237,6 +237,12 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # the drag removes among them, and reads what the shell was typed and the kept copy's bytes.
 # `real_app_card_drop` drops files on an open board card, one of them while a comment is
 # still sending, and reads the files waiting in the box and the saved copies.
+# `real_app_board_control` holds two tests, each calling commands over the real IPC as the
+# client's Tauri arm sends them and reading the stores after:
+# `real_app_board_control_reaches_the_stores_over_ipc` calls every board-control command, and
+# `real_app_client_commands_reach_the_stores_over_ipc` calls the client's other commands: the
+# card and board reads and writes, files and their trust, harness and model settings, the
+# workflow events, and an ingest the app refuses.
 # The binary embeds the front end, so the front end is built first. The WebDriver build shares
 # the Tauri dir: features are part of cargo's unit hash, so neither build evicts the other's
 # artifacts, and this step runs after `tauri-test` so its binary is the one at the path.
@@ -245,7 +251,7 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # `shared` here, else `lane`. The map's xtask builds in the gate's own dir.
 GATE_BACKEND="$(env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-backend --checkout . --base "${GATE_BASE:-origin/main}")" \
   || { echo "GATE_RESULT: FAIL (no backend decision)"; exit 1; }
-GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_card_drop)'
+GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_card_drop) | binary(real_app_board_control)'
 if runs real-app; then
   step real-app-frontend env -C app pnpm build
   if [ "$GATE_BACKEND" = shared ]; then
@@ -335,13 +341,22 @@ and why startup REFUSES without `models.embed_content`. Hylla ships no default e
 rule), so the devserver cannot start undeclared and no compiled fallback may be added to make it.
 
 **⚠ HOSTED CI AND THIS GATE OVERLAP BUT NEITHER CONTAINS THE OTHER, SO A GREEN CI CONFIRMS ONLY WHAT IT RUNS.** Re-derived
-from `.github/workflows/{ci,coverage,security,dependency-guard}.yml` and `xtask/src/ci_job.rs`. **Every hosted job but `dependency-guard` keeps only
+from `.github/workflows/{ci,coverage,security,dependency-guard,upstream-advisories,scheduled-failure}.yml` and `xtask/src/ci_job.rs`. **Every hosted job but `dependency-guard` and `scheduled-failure` keeps only
 runner setup plus ONE call to `cargo xtask ci-job <job>`**; the checks live in that entry point, and
 `ci-job lint` fails on drift between the YAML and the entry points (`xtask/src/workflow_drift.rs`).
 `ci.yml` runs `changes` (the PR path-filter selector, `ci-job select`; filters live in `ci_job.rs`
 only), `lint`, `test`, `frontend-static` and `frontend-unit` (Linux) and `tauri-suites` (macOS).
 `security.yml` runs `deps-security` on every PR, on push to `main`, and daily. `coverage.yml` runs
-`coverage` nightly and on dispatch, blocking where it runs.
+`coverage` nightly and on dispatch, blocking where it runs. `upstream-advisories.yml` runs
+`upstream-advisories` weekly and on dispatch: the repositories in `.github/upstream-advisories.toml`
+against our lockfiles, for advisories no database holds.
+- **A failed scheduled run reaches the maintainer through `scheduled-failure.yml`**: it opens or
+  comments on a `scheduled-failure` issue assigned to him. It runs no repository code, so it owes no
+  entry point, and its token may write issues and nothing else (`WRITE_WORKFLOWS` in
+  `xtask/src/action_pins.rs`). The session-side twin is `python3 -B .claude/tools/scheduled_runs.py`.
+- `.github/dependabot.yml` is a weekly staleness signal, never a merge path; why is in its header.
+  `python3 -B .claude/tools/freshness.py` reports every exact pin against the newest stable release
+  older than 72 hours.
 **What each job runs is `steps()` in `xtask/src/ci_job.rs` — read it there, never from a list here.**
 What the code cannot say for itself:
 - `lint` runs cargo-shear and cargo-deny bans over all three Cargo graphs: an unused or a

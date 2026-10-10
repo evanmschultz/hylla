@@ -460,14 +460,7 @@ async fn one_board_read_at_five_hundred_cards() {
         crate::work_board::kanban_board_mark(&work, &settings)
             .await
             .expect("mark");
-        KanbanBoard {
-            columns: Vec::new(),
-            runs: Vec::new(),
-            cards: Vec::new(),
-            free_cards: Vec::new(),
-            person: None,
-            recipients_default: Vec::new(),
-        }
+        KanbanBoard::default()
     })
     .await;
     let wire = serde_json::to_vec(&board).unwrap().len();

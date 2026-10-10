@@ -9,14 +9,19 @@ use std::process::Stdio;
 
 use serde_json::{Value, json};
 
+mod person;
 mod settings_rows;
 
 const ORCH: &str = "orchestrator";
-const BOARD_STATE_WRITES: [&str; 4] = [
+const BOARD_STATE_WRITES: [&str; 8] = [
     "hylla_card_move",
     "hylla_card_archive",
     "hylla_card_unarchive",
     "hylla_card_delete",
+    "hylla_card_pin",
+    "hylla_card_edit",
+    "hylla_card_style",
+    "hylla_board_column_change",
 ];
 
 struct Env {
@@ -170,8 +175,13 @@ fn the_board_writes_are_listed_with_their_generated_docs() {
             .as_object()
             .expect("props");
         assert!(
-            props.contains_key("card_key") && !props.contains_key("card_id"),
-            "{name} names its card card_key, so a lagom ceiling keeps it with no card pin"
+            !props.contains_key("card_id"),
+            "{name} declares no card_id, so a lagom ceiling keeps it with no card pin"
+        );
+        // A column change is the board's, not a card's.
+        assert!(
+            props.contains_key("card_key") || name == "hylla_board_column_change",
+            "{name} names its card card_key"
         );
     }
 }
@@ -403,6 +413,469 @@ fn a_card_pinned_serve_does_not_list_the_board_writes() {
     }
 }
 
+/// `hylla --json board <args>`: the person's own surface. Returns the
+/// report's `result`, or the refusal's text when `ok` is false.
+fn cli(data_dir: &Path, args: &[&str], ok: bool) -> Value {
+    let out = settings_rows::hylla(data_dir)
+        .arg("--json")
+        .arg("board")
+        .args(args)
+        .output()
+        .expect("run hylla board");
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    if !ok {
+        assert!(!out.status.success(), "board {args:?} must refuse");
+        return json!(stderr);
+    }
+    assert!(out.status.success(), "board {args:?}: {stderr}");
+    let report: Value = serde_json::from_slice(&out.stdout).expect("json report");
+    assert_eq!(report["kind"], json!("Board"), "{report}");
+    report["result"].clone()
+}
+
+/// The command line takes an author name only from the declared characters:
+/// one that looks like the person's through a look-alike or an invisible
+/// character is refused before anything is written, naming the character.
+#[test]
+fn the_command_line_refuses_an_author_name_outside_the_declared_characters() {
+    let env = env();
+    create(&env.data_dir, "mine", None);
+    for (name, code) in [
+        ("d\u{0435}veloper", "U+0435"),
+        ("developer\u{200b}", "U+200B"),
+        ("Developer", "U+0044"),
+    ] {
+        let refused = cli(
+            &env.data_dir,
+            &["card", "pin", "mine", "--author", name],
+            false,
+        );
+        let said = refused.as_str().expect("refusal text");
+        assert!(said.contains(code), "{name:?}: {said}");
+    }
+    let cards = board(&env.data_dir, true);
+    assert_eq!(
+        card(&cards, "mine").expect("mine")["pinned"],
+        json!(false),
+        "a refused author wrote nothing"
+    );
+    let pinned = cli(
+        &env.data_dir,
+        &["card", "pin", "mine", "--author", "builder-2"],
+        true,
+    );
+    assert_eq!(pinned["pinned"], json!(true), "{pinned}");
+}
+
+/// The board-change lines in a card's thread, as an agent reads them.
+fn changes(read: &Value) -> Vec<Value> {
+    read["comments"]
+        .as_array()
+        .expect("comments")
+        .iter()
+        .filter(|c| c["kind"] == json!("board_change"))
+        .cloned()
+        .collect()
+}
+
+/// The person adds, renames, orders, hides, shows and removes columns from
+/// the command line; a column holding a card cannot be removed, and the
+/// refusal names the card.
+#[test]
+fn the_person_controls_the_columns_from_the_command_line() {
+    let env = env();
+    let added = cli(
+        &env.data_dir,
+        &["column", "add", "review", "--label", "In review"],
+        true,
+    );
+    assert_eq!(added["label"], json!("In review"));
+    cli(
+        &env.data_dir,
+        &["column", "rename", "review", "--label", "Checking"],
+        true,
+    );
+    let names: Vec<String> = cli(&env.data_dir, &["columns"], true)["columns"]
+        .as_array()
+        .expect("columns")
+        .iter()
+        .map(|c| c["name"].as_str().expect("name").to_owned())
+        .rev()
+        .collect();
+    let mut order = vec!["column", "order"];
+    order.extend(names.iter().map(String::as_str));
+    let reordered = cli(&env.data_dir, &order, true);
+    assert_eq!(reordered[0]["name"], json!(names[0]));
+    cli(&env.data_dir, &["column", "hide", "review"], true);
+    let read = cli(&env.data_dir, &["columns"], true);
+    let review = read["columns"]
+        .as_array()
+        .expect("columns")
+        .iter()
+        .find(|c| c["name"] == json!("review"))
+        .expect("review")
+        .clone();
+    assert_eq!(review["hidden"], json!(true));
+    assert_eq!(review["label"], json!("Checking"));
+    assert_eq!(
+        read["archived_lane_shown"],
+        json!(false),
+        "Archived ships hidden"
+    );
+    let drafts = read["columns"]
+        .as_array()
+        .expect("columns")
+        .iter()
+        .find(|c| c["name"] == json!("drafts"))
+        .expect("Drafts ships")
+        .clone();
+    assert_eq!(drafts["private"], json!(true));
+    cli(&env.data_dir, &["column", "show", "review"], true);
+    cli(&env.data_dir, &["archived", "show"], true);
+    assert_eq!(
+        cli(&env.data_dir, &["columns"], true)["archived_lane_shown"],
+        json!(true)
+    );
+
+    ok(
+        &env.data_dir,
+        "hylla_card_create",
+        json!({"card_id": "held", "author": ORCH, "column": "review", "title": "Held here", "body": "b"}),
+    );
+    let refused = cli(&env.data_dir, &["column", "remove", "review"], false);
+    assert!(
+        refused.as_str().is_some_and(|s| s.contains("“Held here”")),
+        "{refused}"
+    );
+    let unknown = cli(&env.data_dir, &["column", "rename", "nowhere"], false);
+    assert!(
+        unknown
+            .as_str()
+            .is_some_and(|s| s.contains("Waiting on you")),
+        "the refusal lists the columns in the user's words: {unknown}"
+    );
+    cli(&env.data_dir, &["card", "move", "held", "backlog"], true);
+    cli(&env.data_dir, &["column", "remove", "review"], true);
+}
+
+/// Marks `column` in `data_dir`'s work.db as a removal does before it takes
+/// the column out of settings.db: the state a removal that stopped there
+/// leaves behind.
+fn interrupted_removal(data_dir: &Path, column: &str) {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+                .expect("shipped definition"),
+        );
+        cascade.push(hylla_config::Layer::from_pairs(std::iter::once((
+            "HYLLA_DATA_DIR".to_owned(),
+            data_dir.to_str().expect("utf8").to_owned(),
+        ))));
+        let dirs = hylla_config::resolve_data_dirs(&cascade, None).expect("data dirs");
+        let settings = hylla_settings::SettingsDb::open(&dirs.settings_db.path)
+            .await
+            .expect("settings.db");
+        let declared = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .get(column)
+            .expect("declared")
+            .uuid
+            .clone();
+        let work = hylla_work::WorkGraph::open(&dirs, &cascade)
+            .await
+            .expect("work.db");
+        work.mark_column_removal(
+            column,
+            &declared,
+            &hylla_work::Author::new("developer").expect("author"),
+        )
+        .await
+        .expect("mark");
+    });
+}
+
+/// A removal that stopped after marking its column leaves the column
+/// refusing cards with its own error on the command line and over MCP: the
+/// column by name, that a removal is running or was interrupted, and how to
+/// finish it; never "not declared", which it still is. Running the removal
+/// again from the command line finishes it.
+#[test]
+fn an_interrupted_column_removal_says_so_and_running_it_again_finishes_it() {
+    let env = env();
+    cli(&env.data_dir, &["column", "add", "spare"], true);
+    create(&env.data_dir, "mover", None);
+    interrupted_removal(&env.data_dir, "spare");
+
+    let out = settings_rows::hylla(&env.data_dir)
+        .args(["--json", "board", "card", "move", "mover", "spare"])
+        .output()
+        .expect("run hylla board");
+    assert!(!out.status.success(), "the move must refuse");
+    let failure: Value = serde_json::from_slice(&out.stdout).expect("json failure");
+    assert_eq!(
+        failure["error"],
+        json!({"type": "column_being_removed", "column": "spare"}),
+        "{failure}"
+    );
+    let mcp = serve(
+        &env.data_dir,
+        &[],
+        &[(
+            "hylla_card_create",
+            json!({"card_id": "arrival", "author": ORCH, "column": "spare",
+                   "title": "The arrival", "body": "b"}),
+        )],
+    )
+    .remove(0);
+    refused(&mcp, "column-being-removed");
+    assert_eq!(mcp["error"]["data"]["column"], json!("spare"), "{mcp}");
+    for said in [
+        failure["message"].as_str().expect("message"),
+        mcp["error"]["message"].as_str().expect("message"),
+    ] {
+        for words in [
+            "spare",
+            "being removed",
+            "interrupted",
+            "remove the column again",
+        ] {
+            assert!(said.contains(words), "{words:?} in {said}");
+        }
+    }
+    let cards = board(&env.data_dir, true);
+    assert_eq!(
+        card(&cards, "mover").expect("mover")["column"],
+        json!("backlog"),
+        "the refused move wrote nothing"
+    );
+    assert!(
+        card(&cards, "arrival").is_none(),
+        "the refused create wrote nothing"
+    );
+
+    cli(&env.data_dir, &["column", "remove", "spare"], true);
+    let names = cli(&env.data_dir, &["columns"], true)["columns"].clone();
+    assert!(
+        !names
+            .as_array()
+            .expect("columns")
+            .iter()
+            .any(|c| c["name"] == json!("spare")),
+        "the removal finished: {names}"
+    );
+}
+
+/// The person's card changes from the command line and the orchestrator's
+/// over MCP each write a line in the card's thread with who and when; the
+/// person's lines are addressed to the orchestrator, an agent's to no one.
+/// Order, pins, kind and colour read back through the board.
+#[test]
+fn every_card_change_is_a_line_in_its_thread_on_every_surface() {
+    let env = env();
+    for key in ["a", "b", "c"] {
+        create(&env.data_dir, key, None);
+    }
+    cli(
+        &env.data_dir,
+        &["card", "move", "a", "backlog", "--position", "2"],
+        true,
+    );
+    cli(&env.data_dir, &["card", "pin", "c"], true);
+    cli(
+        &env.data_dir,
+        &["card", "edit", "b", "--title", "Sharper"],
+        true,
+    );
+    cli(
+        &env.data_dir,
+        &[
+            "card", "style", "b", "--kind", "question", "--colour", "teal",
+        ],
+        true,
+    );
+    let moved = ok(
+        &env.data_dir,
+        "hylla_card_move",
+        json!({"card_key": "b", "author": ORCH, "column": "backlog", "position": 0}),
+    );
+    assert_eq!(moved["kind"], json!("question"), "{moved}");
+
+    let cards = board(&env.data_dir, false);
+    let place = |key: &str| card(&cards, key).expect("card")["position"].clone();
+    assert_eq!(place("c"), json!(0), "pinned on top");
+    assert_eq!(place("b"), json!(1));
+    assert_eq!(place("a"), json!(2));
+    let b = card(&cards, "b").expect("b");
+    assert_eq!(b["title"], json!("Sharper"));
+    assert_eq!(b["colour"], json!("teal"));
+    let lines = changes(b);
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert_eq!(lines[0]["author"], json!("developer"));
+    assert_eq!(lines[0]["to"], json!(["orchestrator"]));
+    assert_eq!(lines[0]["change"]["action"], json!("edited"));
+    assert!(lines[0]["sent_at"].is_string(), "when");
+    assert_eq!(lines[2]["author"], json!(ORCH));
+    assert!(
+        lines[2].get("to").is_none(),
+        "an agent's move reaches no one"
+    );
+    assert_eq!(lines[2]["change"]["action"], json!("reordered"));
+
+    let history = ok(
+        &env.data_dir,
+        "hylla_card_history",
+        json!({"card_key": "b"}),
+    );
+    let titles: Vec<&Value> = history["versions"]
+        .as_array()
+        .expect("versions")
+        .iter()
+        .map(|v| &v["title"])
+        .collect();
+    assert_eq!(titles.first(), Some(&&json!("b")), "the first title stays");
+    let stale = serve(
+        &env.data_dir,
+        &[],
+        &[(
+            "hylla_card_edit",
+            json!({"card_key": "b", "author": ORCH, "version": history["versions"][0]["version"], "body": "x"}),
+        )],
+    );
+    refused(&stale[0], "drift");
+    let bad_kind = serve(
+        &env.data_dir,
+        &[],
+        &[(
+            "hylla_card_style",
+            json!({"card_key": "b", "author": ORCH, "kind": "bug"}),
+        )],
+    );
+    refused(&bad_kind[0], "declaration-undeclared");
+    assert_eq!(bad_kind[0]["error"]["data"]["kind"], json!("bug"));
+
+    cli(&env.data_dir, &["card", "archive", "a"], true);
+    let restored = cli(&env.data_dir, &["card", "restore", "a"], true);
+    assert_eq!(restored["archived"], json!(false));
+    let order = cli(&env.data_dir, &["order"], true);
+    assert_eq!(order["columns"]["backlog"], json!(["c", "b", "a"]));
+}
+
+/// Drafts are the person's alone: no agent lists, reads, searches, writes on
+/// or puts a card in a card there, and nothing counts it.
+#[test]
+fn an_agent_never_sees_or_writes_a_draft() {
+    let env = env();
+    create(&env.data_dir, "secret", None);
+    create(&env.data_dir, "open", None);
+    cli(&env.data_dir, &["card", "move", "secret", "drafts"], true);
+    let listed = ok(
+        &env.data_dir,
+        "hylla_board_get",
+        json!({"include_archived": true}),
+    );
+    assert!(card(listed["cards"].as_array().expect("cards"), "secret").is_none());
+    assert_eq!(listed["filtered"]["on_board"], json!(1), "{listed}");
+    let calls = serve(
+        &env.data_dir,
+        &[],
+        &[
+            ("hylla_card_get", json!({"card_id": "secret"})),
+            (
+                "hylla_card_move",
+                json!({"card_key": "open", "author": ORCH, "column": "drafts"}),
+            ),
+            (
+                "hylla_card_create",
+                json!({"card_id": "new", "author": ORCH, "column": "drafts", "title": "t", "body": "b"}),
+            ),
+            (
+                "hylla_card_pin",
+                json!({"card_key": "secret", "author": ORCH, "pinned": true}),
+            ),
+            ("hylla_board_search", json!({"query": "secret"})),
+        ],
+    );
+    refused(&calls[0], "card-not-found");
+    refused(&calls[1], "column-private");
+    refused(&calls[2], "column-private");
+    refused(&calls[3], "card-not-found");
+    let found = &calls[4]["result"]["structuredContent"];
+    assert_eq!(found["cards"], json!([]), "{found}");
+    assert_eq!(found["filtered"]["on_board"], json!(1), "{found}");
+}
+
+/// The board's declarations as an agent reads them, and the new tools listed
+/// with their generated docs.
+#[test]
+fn an_agent_reads_the_board_declarations() {
+    let env = env();
+    let read = ok(&env.data_dir, "hylla_board_columns", json!({}));
+    let names: Vec<&str> = read["columns"]
+        .as_array()
+        .expect("columns")
+        .iter()
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+    assert!(names.contains(&"drafts") && names.contains(&"waiting_on_human"));
+    assert!(read["card_kinds"].as_array().is_some_and(|k| !k.is_empty()));
+    assert!(
+        read["entry_labels"]
+            .as_array()
+            .is_some_and(|l| !l.is_empty())
+    );
+    assert!(read["colours"].as_array().is_some_and(|c| !c.is_empty()));
+    let listed = serve(&env.data_dir, &[], &[("tools/list", json!({}))]).remove(0);
+    for name in ["hylla_board_columns", "hylla_card_history"] {
+        let tool = listed["result"]["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .find(|t| t["name"] == json!(name))
+            .unwrap_or_else(|| panic!("{name} not listed"))
+            .clone();
+        let spec = hylla_mcp::registry::find(name).expect("registered");
+        assert_eq!(tool["description"], json!(spec.summary), "{name}");
+    }
+}
+
+/// A comment carries its own label and notify flag; an undeclared label is
+/// refused and writes nothing.
+#[test]
+fn a_comment_carries_its_label_and_notify_flag() {
+    let env = env();
+    create(&env.data_dir, "talk", None);
+    let written = ok(
+        &env.data_dir,
+        "hylla_card_comment",
+        json!({"card_key": "talk", "author": ORCH, "body": "fyi", "label": "note", "notify": false}),
+    );
+    assert!(
+        written.get("notify").is_none(),
+        "notifies no one: {written}"
+    );
+    let bad = serve(
+        &env.data_dir,
+        &[],
+        &[(
+            "hylla_card_comment",
+            json!({"card_key": "talk", "author": ORCH, "body": "x", "label": "nope"}),
+        )],
+    );
+    refused(&bad[0], "declaration-undeclared");
+    let cards = board(&env.data_dir, false);
+    let comments = card(&cards, "talk").expect("talk")["comments"]
+        .as_array()
+        .expect("comments")
+        .clone();
+    assert_eq!(comments.len(), 1, "{comments:?}");
+    assert_eq!(comments[0]["label"], json!("note"));
+    assert_eq!(comments[0]["notify"], json!(false));
+    assert_eq!(comments[0]["kind"], json!("comment"));
+}
+
 #[test]
 fn a_blank_comment_is_refused_and_writes_nothing() {
     let env = env();
@@ -430,4 +903,84 @@ fn a_blank_comment_is_refused_and_writes_nothing() {
         quiet["comments"].as_array().is_none_or(Vec::is_empty),
         "{quiet}"
     );
+}
+
+/// Through the real serve, the orchestrator changes one of the person's
+/// columns only with the person's yes to that exact change, written in the
+/// app; it cannot answer for them, and one yes approves one change
+/// (DL-574 item 6).
+#[test]
+fn a_column_changes_only_with_the_persons_yes() {
+    let env = env();
+    create(&env.data_dir, "tidy", None);
+    let asked = ok(
+        &env.data_dir,
+        "hylla_question_ask",
+        json!({"card_id": "tidy", "author": ORCH,
+               "title": "May I rename the column backlog to Later?", "body": "Shorter."}),
+    );
+    let question = asked["node_id"].as_str().expect("question id").to_owned();
+    let rename = |approved_by: &str| {
+        json!({"change": {"action": "rename", "name": "backlog", "label": "Later"},
+               "approved_by": approved_by, "author": ORCH})
+    };
+    let tries = serve(
+        &env.data_dir,
+        &[],
+        &[
+            ("hylla_board_column_change", rename(&question)),
+            (
+                "hylla_question_answer",
+                json!({"question_id": question, "author": "developer", "body": "yes"}),
+            ),
+        ],
+    );
+    refused(&tries[0], "not-approved");
+    refused(&tries[1], "author-is-the-person");
+
+    let no = person::answer(&env.data_dir, &question, "no: I search for it by name");
+    let denied = serve(
+        &env.data_dir,
+        &[],
+        &[("hylla_board_column_change", rename(&no))],
+    );
+    refused(&denied[0], "not-approved");
+    assert!(
+        denied[0]["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("I search for it by name")),
+        "the person's reason goes back: {}",
+        denied[0]
+    );
+
+    let asked = ok(
+        &env.data_dir,
+        "hylla_question_ask",
+        json!({"card_id": "tidy", "author": ORCH,
+               "title": "Then may I rename the column backlog to Later?", "body": "Shorter."}),
+    );
+    let yes = person::answer(
+        &env.data_dir,
+        asked["node_id"].as_str().expect("question id"),
+        "Yes",
+    );
+    let changed = ok(&env.data_dir, "hylla_board_column_change", rename(&yes));
+    let backlog = |columns: &Value| {
+        columns["columns"]
+            .as_array()
+            .expect("columns")
+            .iter()
+            .find(|c| c["name"] == json!("backlog"))
+            .expect("backlog")
+            .clone()
+    };
+    assert_eq!(backlog(&changed)["label"], json!("Later"));
+    let read = ok(&env.data_dir, "hylla_board_columns", json!({}));
+    assert_eq!(backlog(&read)["label"], json!("Later"));
+    let again = serve(
+        &env.data_dir,
+        &[],
+        &[("hylla_board_column_change", rename(&yes))],
+    );
+    refused(&again[0], "approval-used");
 }

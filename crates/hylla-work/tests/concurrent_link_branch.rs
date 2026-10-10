@@ -585,7 +585,7 @@ async fn a_create_aimed_below_a_rival_write_lands_above_it() {
     let path = Utf8PathBuf::from_path_buf(tmp.path().join("work.db")).expect("utf8 path");
     let (stale, work, _) = staged(&path, &["rival"]).await;
     let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("work scope"));
-    let columns = DeclaredColumns::new(["todo"]).expect("declared columns");
+    let columns = DeclaredColumns::new(["todo", "doing"]).expect("declared columns");
 
     let stale_head = Storage::high_water(&*stale, &scope)
         .await
@@ -619,7 +619,9 @@ async fn a_create_aimed_below_a_rival_write_lands_above_it() {
                 key: "late".to_owned(),
                 author: orch(),
                 title: "late".to_owned(),
-                column: "todo".to_owned(),
+                // Another column than the rival's, so nothing this write
+                // advances was read at the rival's snapshot.
+                column: "doing".to_owned(),
                 body: "aimed at the rival's snapshot".to_owned(),
                 to: Vec::new(),
             },
@@ -711,7 +713,7 @@ async fn racing_links_leave_exactly_one_branch_node_per_card() {
         for (branch, linked) in race(&handles, &card, round).await {
             match linked {
                 Ok(node) => winners.push((branch, node)),
-                Err(WorkError::Drift { id, expected }) => {
+                Err(WorkError::Drift { id, expected, .. }) => {
                     assert_eq!(id, card.id, "drift names the contested card");
                     assert_eq!(expected, card.uuid, "drift names the stale version");
                 }

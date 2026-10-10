@@ -80,23 +80,15 @@ use hylla_workflow::EventEmitter;
 const DEFAULT_ADDR_TOML: &str = "fe_api_addr = \"127.0.0.1:4952\"\n";
 
 /// The least-specific layer of this process's cascade: the pinned address plus
-/// the shipped `hylla-config` definitions, disjoint keys folded into ONE
-/// defaults string.
+/// every shipped `hylla-config` definition, the same list the command line and
+/// the desktop app load, folded into ONE defaults string.
 ///
-/// The batch definition is what lets an ingest this server serves plan a request
-/// with NO declared bound — `resolve_max_batch_tokens` compiles no fallback.
 /// Carried as the `Cascade::standard` defaults argument so a `--config` file and
 /// the environment both outrank it by construction.
 fn shipped_defaults_toml() -> String {
     format!(
-        "{DEFAULT_ADDR_TOML}{}{}{}{}{}",
-        hylla_config::WEIGHTS_DEFAULTS_TOML,
-        hylla_config::EMBED_BATCH_DEFAULTS_TOML,
-        hylla_config::STORAGE_WRITE_DEFAULTS_TOML,
-        // A run an answer resumes is driven under these, and they compile no fallback.
-        hylla_config::WORKFLOW_RUN_DEFAULTS_TOML,
-        // Fallback `split` splits at this size and compiles none of its own.
-        hylla_config::SPLIT_DEFAULTS_TOML
+        "{DEFAULT_ADDR_TOML}{}",
+        hylla_config::shipped_defaults_document()
     )
 }
 
@@ -1099,6 +1091,24 @@ mod tests {
                 "{name} must be unset for this test to be hermetic"
             );
         }
+    }
+
+    /// Every shipped definition the command line's serve loads, this server
+    /// loads too, key for key: a card edit sized by `work.limits` once failed
+    /// here with a missing key while the serve and the desktop had it.
+    #[test]
+    fn every_shipped_definition_the_serve_loads_is_loaded_here() {
+        let cascade =
+            Cascade::standard(&shipped_defaults_toml(), None).expect("the production defaults");
+        for toml in hylla_config::SHIPPED_DEFAULTS_TOML {
+            let layer = hylla_config::Layer::defaults(toml).expect("a shipped definition");
+            for key in layer.keys() {
+                cascade
+                    .resolve_raw(key)
+                    .unwrap_or_else(|e| panic!("the devserver lacks {key}: {e}"));
+            }
+        }
+        hylla_config::resolve_work_limits(&cascade).expect("a card edit's limits resolve");
     }
 
     /// An ingest this server serves plans a request off the SHIPPED definition

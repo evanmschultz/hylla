@@ -175,7 +175,16 @@ describe("KanbanPage answer whose link dropped", () => {
     const dialog = screen.getByTestId("kanban-card-detail");
     expect(dialog.textContent).toContain("Checking");
     expect(dialog.textContent).not.toContain("No response yet");
-    expect(within(dialog).queryByRole("alert")).toBeNull();
+    // The reply raises nothing; the board's own read failing is said once,
+    // in the card's scrolling part.
+    expect(
+      within(screen.getByTestId("kanban-answer-form")).queryByRole("alert"),
+    ).toBeNull();
+    expect(
+      within(screen.getByTestId("kanban-card-body")).getByTestId(
+        "kanban-card-load-error",
+      ),
+    ).toBeTruthy();
   }, 20_000);
 });
 
@@ -214,11 +223,9 @@ describe("KanbanPage answer that timed out with the link up", () => {
     vi.useRealTimers();
 
     const dialog = screen.getByTestId("kanban-card-detail");
-    const alert = await within(dialog).findByRole(
-      "alert",
-      {},
-      { timeout: POLL_INTERVAL_MS * 3 },
-    );
+    const alert = await within(
+      screen.getByTestId("kanban-answer-form"),
+    ).findByRole("alert", {}, { timeout: POLL_INTERVAL_MS * 3 });
     expect(alert.textContent).toContain("No response yet");
     expect(alert.textContent).toContain("store locked");
     expect(dialog.textContent).not.toContain("Checking");

@@ -4,6 +4,7 @@
 //! connection, with `count(node_id)` / `count(from_id)`, never `count(*)`
 //! (DL-192): a refused group must leave no row of ANY member behind.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,6 +13,7 @@ use hylla_model::{
     ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId, NodeIdBuilder, Scope,
     Snapshot, SnapshotWindow, corpus_concept_namespace,
 };
+use hylla_storage::traits::VeracityAnchor;
 use hylla_storage::{CasDriftCause, CasExpectation, CasIntent};
 use hylla_storage_sqlite::{SqliteError, SqliteStorage, WriteContention};
 use tokio::sync::Barrier;
@@ -63,11 +65,38 @@ fn link(from: &str, to: &str, band: i64) -> Edge {
 }
 
 fn group(gated: &str, band: i64) -> CasExpectation {
+    anchored_group(gated, band, BTreeMap::new())
+}
+
+fn anchored_group(
+    gated: &str,
+    band: i64,
+    anchors: BTreeMap<NodeId, VeracityAnchor>,
+) -> CasExpectation {
     CasExpectation {
         node_id: id(gated),
         expected_version_start: Snapshot::committed(band).expect("committed"),
-        intent: CasIntent::CreateGroup,
+        intent: CasIntent::CreateGroup { anchors },
     }
+}
+
+/// The anchor naming `node` as it was written.
+fn anchor_of(node: &Node) -> (NodeId, VeracityAnchor) {
+    (
+        node.core.id.clone(),
+        VeracityAnchor {
+            expected_version_start: node.version.version_start,
+            expected_content_hash: node.core.content_fingerprint(),
+        },
+    )
+}
+
+fn open_rows(path: &std::path::Path, segment: &str) -> i64 {
+    count(
+        path,
+        "SELECT count(node_id) FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+        segment,
+    )
 }
 
 fn batch(nodes: Vec<Node>, edges: Vec<Edge>) -> ChangeSet {
@@ -376,4 +405,151 @@ async fn of_racing_groups_on_one_id_one_lands_and_no_loser_leaves_a_member() {
             assert_eq!(node_rows(&path, &segment), expect, "{segment}");
         }
     }
+}
+
+/// A group anchored on an existing node lands with that node advanced: its
+/// old row closes and the batch's row is the open one.
+#[tokio::test]
+async fn an_anchored_group_lands_and_advances_its_anchor() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("group-anchored.db");
+    let storage = opened(&path).await;
+    let column = node("column", "open v1", 1);
+    storage
+        .apply(batch(
+            vec![node("card", "the card", 1), column.clone()],
+            Vec::new(),
+        ))
+        .await
+        .expect("seed");
+
+    let mut cs = comment_with_files(2, "f");
+    cs.nodes.push(node("column", "open v2", 2));
+    storage
+        .apply_cas(
+            cs,
+            anchored_group("comment-f", 2, BTreeMap::from([anchor_of(&column)])),
+        )
+        .await
+        .expect("the anchored group lands");
+
+    assert_eq!(node_rows(&path, "comment-f"), 1);
+    assert_eq!(node_rows(&path, "column"), 2, "the anchor gained a version");
+    assert_eq!(open_rows(&path, "column"), 1, "one version is open");
+    let conn = rusqlite::Connection::open(&path).expect("verification connection");
+    let open: String = conn
+        .query_row(
+            "SELECT content FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+            [id("column").as_str()],
+            |row| row.get(0),
+        )
+        .expect("open column row");
+    assert_eq!(open, "open v2");
+}
+
+/// A rival that wrote the anchored node after the creator read it refuses the
+/// whole group, naming the anchor, and none of the group lands.
+#[tokio::test]
+async fn a_rival_write_to_the_anchor_refuses_the_whole_group() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("group-anchor-drift.db");
+    let storage = opened(&path).await;
+    let read = node("column", "open v1", 1);
+    storage
+        .apply(batch(
+            vec![node("card", "the card", 1), read.clone()],
+            vec![],
+        ))
+        .await
+        .expect("seed");
+    storage
+        .apply(batch(vec![node("column", "removing", 2)], vec![]))
+        .await
+        .expect("the rival's write");
+
+    let mut cs = comment_with_files(3, "g");
+    cs.nodes.push(node("column", "open v2", 3));
+    let err = storage
+        .apply_cas(
+            cs,
+            anchored_group("comment-g", 3, BTreeMap::from([anchor_of(&read)])),
+        )
+        .await
+        .expect_err("the anchor moved");
+    assert!(
+        matches!(
+            &err,
+            SqliteError::CasDrift { id: drifted, cause: CasDriftCause::AnchorDrift, .. }
+                if *drifted == id("column")
+        ),
+        "{err:?}"
+    );
+    for segment in ["comment-g", "original-g", "copy-g"] {
+        assert_eq!(node_rows(&path, segment), 0, "{segment}");
+    }
+    assert_eq!(
+        node_rows(&path, "column"),
+        2,
+        "the group wrote no column row"
+    );
+}
+
+/// An anchor the batch does not advance, one it does not carry, an anchored
+/// node the group would create, and a link sourced at an anchored node are
+/// each refused before any transaction.
+#[tokio::test]
+async fn a_malformed_anchored_group_is_refused_before_any_write() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("group-anchor-malformed.db");
+    let storage = opened(&path).await;
+    let column = node("column", "open v1", 1);
+    storage
+        .apply(batch(
+            vec![node("card", "the card", 1), column.clone()],
+            vec![],
+        ))
+        .await
+        .expect("seed");
+    let anchors = || BTreeMap::from([anchor_of(&column)]);
+
+    let absent = comment_with_files(2, "h");
+    let mut same_band = comment_with_files(1, "h");
+    same_band.nodes.push(node("column", "open v2", 1));
+    let mut from_anchor = comment_with_files(2, "h");
+    from_anchor.nodes.push(node("column", "open v2", 2));
+    from_anchor.edges.push(link("column", "card", 2));
+    let mut gated = comment_with_files(2, "h");
+    gated.nodes.push(node("column", "open v2", 2));
+    let cases = [
+        ("an anchor not in the batch", absent, "comment-h", anchors()),
+        ("an anchor not advanced", same_band, "comment-h", anchors()),
+        (
+            "a link sourced at an anchor",
+            from_anchor,
+            "comment-h",
+            anchors(),
+        ),
+        ("the gated node anchored", gated, "column", anchors()),
+    ];
+    for (what, cs, gated, anchors) in cases {
+        let band = cs.nodes[0].version.version_start.value() / Snapshot::SCALE;
+        let err = storage
+            .apply_cas(cs, anchored_group(gated, band, anchors))
+            .await
+            .expect_err(what);
+        assert!(
+            matches!(
+                &err,
+                SqliteError::CasDrift {
+                    cause: CasDriftCause::MalformedIntent,
+                    ..
+                }
+            ),
+            "{what}: {err:?}"
+        );
+    }
+    for segment in ["comment-h", "original-h", "copy-h"] {
+        assert_eq!(node_rows(&path, segment), 0, "{segment}");
+    }
+    assert_eq!(node_rows(&path, "column"), 1, "the anchor is untouched");
 }

@@ -143,6 +143,7 @@ import {
   keepRecipients,
   readKeptRecipients,
 } from "./keptRecipients";
+import { BOARD_DOWN, FEED_DOWN, LoadError } from "./LoadError";
 import {
   DesktopMarkupSheet,
   DesktopMarkupStatus,
@@ -2355,6 +2356,10 @@ function replyTarget(
  * @param misses board reads failed with the link up; one after a send that got no
  *   reply ends the wait, since the board may not be readable again soon
  * @param boardError why the last board read failed, shown when the wait ends on it
+ * @param loadFailed why the board cannot be read now, said at the top of the
+ *   card's scrolling part; null where the read is fine or where the link's
+ *   own band already says so
+ * @param feedFailed the same for the workflow runs feed
  * @param focusQuestionId the question or comment a tapped push opened; focus
  *   lands on it
  */
@@ -2373,6 +2378,8 @@ export function KanbanCardDetail({
   reads = 0,
   misses = 0,
   boardError = null,
+  loadFailed = null,
+  feedFailed = null,
   focusQuestionId = null,
   columns = NO_COLUMNS,
   person = null,
@@ -2401,6 +2408,8 @@ export function KanbanCardDetail({
   reads?: number;
   misses?: number;
   boardError?: string | null;
+  loadFailed?: string | null;
+  feedFailed?: string | null;
   focusQuestionId?: string | null;
 }): ReactElement | null {
   // The pinned box's text box, whichever question or comment it is on.
@@ -2914,6 +2923,18 @@ export function KanbanCardDetail({
             head.hidden ? "pt-3" : ""
           }`}
         >
+          {/* In the part that scrolls, so it never takes the thread's or the
+              reply box's room: the card shown is the last one read. */}
+          <LoadError
+            testId="kanban-card-load-error"
+            title={BOARD_DOWN}
+            error={loadFailed}
+          />
+          <LoadError
+            testId="kanban-card-feed-error"
+            title={FEED_DOWN}
+            error={feedFailed}
+          />
           {left && (
             // A notice, not an error: nothing here failed. An archived
             // card's questions still take an answer and a deleted card's

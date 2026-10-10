@@ -208,20 +208,6 @@ export function pasteBytes(text: string, bracketed: boolean): string {
   return bracketed ? `\x1b[200~${body}\x1b[201~` : body;
 }
 
-/** Word under a column, as xterm `select()` wants it; null on whitespace. */
-export function wordAt(
-  line: string,
-  col: number,
-): { start: number; length: number } | null {
-  const isWord = (c: string | undefined) => c !== undefined && /\S/.test(c);
-  if (!isWord(line[col])) return null;
-  let start = col;
-  while (start > 0 && isWord(line[start - 1])) start--;
-  let end = col + 1;
-  while (end < line.length && isWord(line[end])) end++;
-  return { start, length: end - start };
-}
-
 export type Modifier = "ctrl" | "alt" | "shift";
 export type ModifierState = "off" | "once";
 export type Modifiers = Readonly<Record<Modifier, ModifierState>>;

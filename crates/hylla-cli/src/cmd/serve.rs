@@ -557,7 +557,7 @@ fn board_channel(
         })?;
     Ok(Some(hylla_mcp::board_channel::BoardChannel::new(
         poll_interval,
-        hylla_work::Author::new(author).context("name the board channel's author")?,
+        hylla_work::Author::named(author).context("name the board channel's author")?,
         card,
     )))
 }

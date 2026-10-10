@@ -42,7 +42,12 @@ const NATIVE_REPORT = path.join(
 /** The shipped `terminal.sessions` `name_max_chars`. */
 const NAME_MAX = 120;
 
-type Session = { id: number; name: string | null; ended: number | null };
+type Session = {
+  id: number;
+  name: string | null;
+  ended: number | null;
+  outputMs: number | null;
+};
 
 describe.skipIf(WEBDRIVER === undefined)(
   "terminal sessions on the real desktop app",
@@ -573,5 +578,115 @@ describe.skipIf(WEBDRIVER === undefined)(
         focused: true,
       });
     }, 60_000);
+
+    /**
+     * What the Edit menu's Copy leaves on the app's private pasteboard, after
+     * `before` was put there: Copy goes through AppKit's menu to WebKit, which
+     * asks the focused terminal for its selection.
+     */
+    async function menuCopy(before: string): Promise<string | null> {
+      await wd.nativeInput(NATIVE_REPORT, { kind: "put_text", text: before });
+      await wd.nativeInput(NATIVE_REPORT, { kind: "menu_item", chars: "c" });
+      const board = await wd.nativeInput(NATIVE_REPORT, {
+        kind: "read_pasteboard",
+      });
+      expect(board.private, "the copy went to the private pasteboard").toBe(
+        true,
+      );
+      return (board.text as string | null) ?? null;
+    }
+
+    /** The shown terminal's first row, end to end, in page px. */
+    const firstRow = () =>
+      wd.run<{ left: number; right: number; y: number; dpr: number } | null>(
+        `const x = [...document.querySelectorAll('.xterm')]
+           .find((t) => t.offsetParent !== null);
+         const r = x?.querySelector('.xterm-screen')?.getBoundingClientRect();
+         return r ? { left: r.left + 1, right: r.right - 1, y: r.top + 4,
+                      dpr: window.devicePixelRatio } : null;`,
+      );
+
+    /**
+     * A drag along the first row with Option held, as page events: AppKit's
+     * mouse here takes no modifier, and xterm reads Option off the event
+     * whichever way it came.
+     */
+    const optionDrag = (row: { left: number; right: number; y: number }) =>
+      wd.run(
+        `const x = [...document.querySelectorAll('.xterm')]
+           .find((t) => t.offsetParent !== null);
+         const screen = x.querySelector('.xterm-screen');
+         const at = (clientX) => ({ clientX, clientY: arguments[0].y,
+           altKey: true, bubbles: true, cancelable: true });
+         screen.dispatchEvent(new MouseEvent('mousedown',
+           { ...at(arguments[0].left), button: 0, buttons: 1, detail: 1 }));
+         document.dispatchEvent(new MouseEvent('mousemove',
+           { ...at(arguments[0].right), buttons: 1 }));
+         document.dispatchEvent(new MouseEvent('mouseup',
+           { ...at(arguments[0].right), button: 0 }));`,
+        row,
+      );
+
+    it("selects under a program that holds the mouse, copies, and keeps it through output", async () => {
+      const id = await newTerminal();
+      const lastOutput = async () =>
+        (await sessions()).find((s) => s.id === id)?.outputMs ?? 0;
+      /** A primary-button drag along `row` by AppKit's own mouse. */
+      const appKitDrag = async (row: {
+        left: number;
+        right: number;
+        y: number;
+        dpr: number;
+      }) => {
+        for (const [phase, x] of [
+          ["down", row.left],
+          ["drag", row.right],
+          ["up", row.right],
+        ] as const) {
+          await wd.nativeInput(NATIVE_REPORT, {
+            kind: "left_mouse",
+            phase,
+            x,
+            y: row.y,
+            device_pixel_ratio: row.dpr,
+          });
+        }
+      };
+
+      // With no program holding the mouse, a plain drag selects.
+      await typeLine("clear; printf 'a plain drag selects\\n'");
+      const plain = await wd.until("the terminal's first row", firstRow);
+      await wd.until("the printed line", async () =>
+        (await lastOutput()) > 0 ? true : null,
+      );
+      await new Promise((r) => setTimeout(r, 500));
+      await appKitDrag(plain);
+      expect(await menuCopy("BEFORE")).toBe("a plain drag selects");
+      // As Claude Code does: every button reported, and output still coming.
+      await typeLine(
+        "clear; printf 'select THIS WORD here\\n\\033[?1002h\\033[?1006h'; for i in 1 2 3 4 5; do sleep 1; printf 'tick %s\\n' $i; done; sleep 600",
+      );
+      await waitMouse(true, "the program's mouse on");
+      const row = await wd.until("the terminal's first row", firstRow);
+
+      // AppKit's own drag goes to the program: nothing is selected to copy.
+      await appKitDrag(row);
+      expect(await menuCopy("BEFORE")).toBe("BEFORE");
+
+      // Option-drag selects the row, and Copy copies it.
+      await optionDrag(row);
+      await shot("option-drag-selected");
+      expect(await menuCopy("BEFORE")).toBe("select THIS WORD here");
+
+      // The program's ticks of output arrive; the selection stays.
+      const selectedAt = await lastOutput();
+      await wd.until(
+        "more output after the selection",
+        async () => ((await lastOutput()) > selectedAt ? true : null),
+        10_000,
+      );
+      await shot("selected-after-output");
+      expect(await menuCopy("BEFORE")).toBe("select THIS WORD here");
+    }, 120_000);
   },
 );
