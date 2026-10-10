@@ -18914,3 +18914,15 @@ left; the header or the reply box is expanded when a card first opens.
 
 Broken if: a reopened panel differs from its last set size; any size changes after an update,
 restart, unfocus or resize of another part without the person dragging it.
+
+## DL-607 · ON A PHONE, AN OPEN CARD'S TITLE BAR REPLACES THE "BOARD" BAR (dev-ruled 2026-10-10; extends DL-583 and DL-605; optimized minimalism)
+
+1. **Below iPad width, an open card has ONE top bar**: the back arrow (in the same place as today)
+   and the card's title on one line, cut with an ellipsis; pressing the title expands it. No separate
+   "Board" bar, and no fold arrow on that bar.
+2. **The card fills everything between that bar and the bottom navigation bar**: no gap, box or
+   padding.
+3. iPad and desktop follow the same idea at their size (DL-605): one bar, the card filling the rest.
+
+Broken if: a phone shows a "Board" bar above an open card; the title bar wraps to more than one line
+before it is pressed; empty space sits between the title bar and the card's content.
