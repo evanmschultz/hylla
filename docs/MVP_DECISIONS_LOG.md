@@ -18902,3 +18902,15 @@ the theme does not define.
 
 Broken if: an open card shows a surrounding box or padding; a "⋯ Card actions" button sits on the
 left; the header or the reply box is expanded when a card first opens.
+
+## DL-606 · EVERY PANEL KEEPS THE SIZE THE PERSON GAVE IT, THROUGH EVERYTHING BUT THE PERSON (dev-ruled 2026-10-10)
+
+1. **Sidebars, the right-hand panel (board), terminal splits and every resizable box keep the size
+   the person last set.** Hiding and showing a panel brings it back at that exact size.
+2. **Nothing but the person changes a size**: not an update, a restart, a relaunch, a window losing
+   focus, a narrow window, or another panel opening. A size that cannot fit is drawn smaller for now
+   and returns to the person's size when room comes back; the stored size is never overwritten.
+3. A new install opens panels at sensible defaults, never at maximum.
+
+Broken if: a reopened panel differs from its last set size; any size changes after an update,
+restart, unfocus or resize of another part without the person dragging it.
