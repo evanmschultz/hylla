@@ -1,11 +1,12 @@
 //! The developer answers a question on a suspended run's card: the answer lands in the work graph
-//! as the developer's, and the run waiting at that card's gate resumes on it.
+//! as the developer's, and the run waiting at that card's gate resumes on it, its agent reaching
+//! the real `hylla serve`.
 
 #[path = "support/card_run.rs"]
 mod card_run;
 
 use card_run::{
-    AFTER, AGENT, ANSWER, DEVELOPER, Fixture, GATED, HOUR_MS, RUN_ID, data_dir, gate,
+    AFTER, AGENT, ANSWER, DEVELOPER, Fixture, GATED, HOUR_MS, RUN_ID, data_dir,
     racing_answer_landed, suspended_with_question,
 };
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, resolve_data_dirs};
@@ -540,7 +541,7 @@ async fn card_answer_on_a_board_card_needs_no_run_declaration() {
         resolve_data_dirs(&undeclared, None).expect("data dirs resolve"),
         undeclared,
         Author::new(DEVELOPER).expect("author"),
-        gate(),
+        fixture.program.clone(),
     )
     .await
     .expect("opening needs no run declaration");

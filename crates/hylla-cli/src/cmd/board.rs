@@ -551,7 +551,9 @@ async fn column(
             )
         }
         ColumnAction::Remove { name } => {
-            board.remove_column(&name).await?;
+            board
+                .remove_column(&name, &Author::new(hylla_work::DEVELOPER)?)
+                .await?;
             BoardReport::new(
                 "column remove",
                 format!("removed {name}"),

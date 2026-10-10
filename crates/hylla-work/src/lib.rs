@@ -76,10 +76,14 @@ pub enum WorkNodeKind {
     Receipt,
     /// The order the person put one column's cards in ("Your order").
     Order,
+    /// One board column's own node: every card written into the column
+    /// lands with it, and a removal marks it first, so a card arriving and
+    /// the column going cannot both succeed.
+    Column,
 }
 
 impl WorkNodeKind {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Run,
         Self::Card,
         Self::Comment,
@@ -90,6 +94,7 @@ impl WorkNodeKind {
         Self::Attachment,
         Self::Receipt,
         Self::Order,
+        Self::Column,
     ];
 
     /// Whether a node of this kind is something written for someone to read,
@@ -126,6 +131,7 @@ impl WorkNodeKind {
             Self::Attachment => "work.attachment",
             Self::Receipt => "work.receipt",
             Self::Order => "work.order",
+            Self::Column => "work.column",
         }
     }
 
@@ -297,6 +303,13 @@ fn what_changed(read: &WorkNode, now: Option<&WorkNode>) -> String {
     if read.kind == WorkNodeKind::Order {
         return format!("another writer reordered the column {} first", now.body);
     }
+    if read.kind == WorkNodeKind::Column {
+        return if now.removing.is_some() {
+            format!("the column {} is being removed", now.body)
+        } else {
+            format!("another writer put a card in the column {} first", now.body)
+        };
+    }
     let mut said: Vec<String> = Vec::new();
     if read.column != now.column {
         said.push(match &now.column {
@@ -440,6 +453,11 @@ pub struct WorkNode {
     /// The cards of one column in the order the person put them, on an order
     /// node; `None` on every other kind.
     pub order: Option<Vec<NodeId>>,
+    /// On a column node, the declaration a removal is taking away, by its
+    /// row id in `settings.db`: no card is written into the column while it
+    /// is declared by that row. `None` on every other kind and while no
+    /// removal is under way.
+    pub removing: Option<String>,
 }
 
 impl WorkNode {
@@ -469,6 +487,7 @@ impl WorkNode {
             notify: None,
             change: None,
             order: None,
+            removing: None,
         }
     }
 }
@@ -907,9 +926,11 @@ fn one_plain_line(title: &str) -> Result<(), WorkError> {
 
 /// The board columns a caller's registry declares. Columns are an open
 /// registry owned outside this crate, so the caller hands the declared set in
-/// and a move to any other name is refused.
+/// and a move to any other name is refused. Each name may carry the id of the
+/// declaration it was read from, which tells a column declared again apart
+/// from one a removal is taking away.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DeclaredColumns(std::collections::BTreeSet<String>);
+pub struct DeclaredColumns(BTreeMap<String, Option<String>>);
 
 impl DeclaredColumns {
     /// # Errors
@@ -920,16 +941,28 @@ impl DeclaredColumns {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        let mut set = std::collections::BTreeSet::new();
-        for name in names {
+        Self::with_ids(names.into_iter().map(|name| (name, None)))
+    }
+
+    /// The columns `declared` names, each with the id of its declaration.
+    ///
+    /// # Errors
+    /// As [`new`](Self::new).
+    pub fn with_ids<I, S>(declared: I) -> Result<Self, WorkError>
+    where
+        I: IntoIterator<Item = (S, Option<String>)>,
+        S: Into<String>,
+    {
+        let mut map = BTreeMap::new();
+        for (name, id) in declared {
             let name = name.into();
             if name.trim().is_empty() {
                 return Err(WorkError::EmptyColumn);
             }
             refuse_padded(&name)?;
-            set.insert(name);
+            map.insert(name, id);
         }
-        Ok(Self(set))
+        Ok(Self(map))
     }
 
     /// Refuses `column` unless it is declared, as a card write would.
@@ -937,14 +970,20 @@ impl DeclaredColumns {
     /// # Errors
     /// [`WorkError::UndeclaredColumn`] naming what is declared.
     pub fn admit(&self, column: &str) -> Result<(), WorkError> {
-        if self.0.contains(column) {
+        if self.0.contains_key(column) {
             Ok(())
         } else {
             Err(WorkError::UndeclaredColumn {
                 column: column.to_owned(),
-                declared: self.0.iter().cloned().collect(),
+                declared: self.0.keys().cloned().collect(),
             })
         }
+    }
+
+    /// The id of the declaration `column` was read from, when the caller
+    /// gave one.
+    fn declaration(&self, column: &str) -> Option<&str> {
+        self.0.get(column).and_then(Option::as_deref)
     }
 }
 
@@ -1125,6 +1164,13 @@ pub enum WorkError {
         column: String,
         /// What the registry declares.
         declared: Vec<String>,
+    },
+    /// A card was written into a column a removal is taking away. Nothing
+    /// was written.
+    #[error("the column {column} is being removed, so no card can go into it; nothing was written")]
+    ColumnGoing {
+        /// The column.
+        column: String,
     },
     /// A branch name was blank.
     #[error("branch name must not be empty")]
@@ -1464,6 +1510,8 @@ struct Payload {
     change: Option<BoardChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     order: Option<Vec<NodeId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    removing: Option<String>,
 }
 
 impl Payload {
@@ -1489,6 +1537,7 @@ impl Payload {
             notify: node.notify,
             change: node.change.clone(),
             order: node.order.clone(),
+            removing: node.removing.clone(),
         }
     }
 }
@@ -1622,10 +1671,61 @@ struct Mint {
 
 /// A new node created in the same write as a new node it goes with, with its
 /// own outgoing links.
+#[derive(Clone)]
 struct Rider {
     node: WorkNode,
     key: String,
     links: Vec<(WorkEdgeKind, NodeId)>,
+}
+
+/// How many times a card write into a column reads the column's node again
+/// after another card landed in it first, before it gives up as drift.
+const COLUMN_ATTEMPTS: usize = 8;
+
+/// A column's own node as a card write into the column read it: the write
+/// lands with the node's next version, anchored on this one, so it cannot
+/// land once a removal has marked the column.
+#[derive(Debug, Clone)]
+pub(crate) struct ColumnGuard {
+    column: String,
+    id: NodeId,
+    key: String,
+    /// The node and the stored row it was read from; `None` while the column
+    /// has no node yet, which the write then creates.
+    read: Option<(WorkNode, Node)>,
+}
+
+impl ColumnGuard {
+    /// The node's next version, written by `author`. A write passes only a
+    /// column no removal is taking, so any older mark is cleared.
+    fn next(&self, author: &Author) -> WorkNode {
+        let mut next = match &self.read {
+            Some((node, _)) => node.clone(),
+            None => WorkNode::fresh(
+                self.id.clone(),
+                WorkNodeKind::Column,
+                author.clone(),
+                self.column.clone(),
+            ),
+        };
+        next.author = author.clone();
+        next.removing = None;
+        next.uuid = Uuid::new_v4();
+        next
+    }
+
+    /// The anchor the write's batch carries for the node, when it exists.
+    fn anchor(&self) -> Option<(NodeId, VeracityAnchor)> {
+        self.read.as_ref().map(|(_, row)| {
+            (
+                self.id.clone(),
+                VeracityAnchor {
+                    expected_version_start: row.version.version_start,
+                    expected_content_hash: row.core.content_fingerprint(),
+                },
+            )
+        })
+    }
 }
 
 fn expect_kind(node: &WorkNode, expected: WorkNodeKind) -> Result<(), WorkError> {
@@ -1727,6 +1827,9 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         (None, true) => return Err(corrupt("order node carries no order".to_owned())),
         (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries an order"))),
     };
+    if kind != WorkNodeKind::Column && payload.removing.is_some() {
+        return Err(corrupt(format!("{kind:?} node marks a column removal")));
+    }
     Ok(WorkNode {
         id: node.core.id.clone(),
         uuid: payload.uuid,
@@ -1750,6 +1853,7 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         notify: payload.notify,
         change: payload.change,
         order,
+        removing: payload.removing,
     })
 }
 
@@ -2012,7 +2116,23 @@ impl WorkGraph {
         }
         one_plain_line(&new.title)?;
         Ok(self
-            .insert_card(new, columns, Vec::new(), &[], None, Vec::new())
+            .insert_card(new, columns, Vec::new(), &[], None, Vec::new(), None)
+            .await?
+            .0)
+    }
+
+    /// [`create_card`](Self::create_card) landing with the column's node as
+    /// `guard` read it, as a writer that read the column before a removal
+    /// marked it would.
+    #[cfg(test)]
+    pub(crate) async fn create_card_read_at(
+        &self,
+        new: NewCard,
+        columns: &DeclaredColumns,
+        guard: ColumnGuard,
+    ) -> Result<WorkNode, WorkError> {
+        Ok(self
+            .insert_card(new, columns, Vec::new(), &[], None, Vec::new(), Some(guard))
             .await?
             .0)
     }
@@ -2033,7 +2153,7 @@ impl WorkGraph {
             return Err(WorkError::EmptyTitle);
         }
         one_plain_line(&new.title)?;
-        self.insert_card(new, columns, Vec::new(), &[], None, files)
+        self.insert_card(new, columns, Vec::new(), &[], None, files, None)
             .await
     }
 
@@ -2060,11 +2180,16 @@ impl WorkGraph {
         limits.check_title(&new.title)?;
         limits.check_body("body", &new.body)?;
         Ok(self
-            .insert_card(new, columns, refs, related, parent, Vec::new())
+            .insert_card(new, columns, refs, related, parent, Vec::new(), None)
             .await?
             .0)
     }
 
+    /// Creates the card `new` describes in one guarded write with its links,
+    /// its files and its column's node, the node as `guard` read it or as
+    /// read now. Another card landing in the column first makes the write
+    /// read the node again; a removal marking it refuses the card.
+    #[allow(clippy::too_many_arguments)]
     async fn insert_card(
         &self,
         new: NewCard,
@@ -2073,6 +2198,7 @@ impl WorkGraph {
         related: &[NodeId],
         parent: Option<&NodeId>,
         files: Vec<AttachmentFile>,
+        guard: Option<ColumnGuard>,
     ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
         columns.admit(&new.column)?;
         refuse_duplicate_refs(&refs)?;
@@ -2101,12 +2227,35 @@ impl WorkGraph {
             .zip(keys)
             .map(|(file, key)| self.attachment_rider(new.author.clone(), file, &id, key))
             .collect::<Result<Vec<_>, _>>()?;
+        let mut guard = match guard {
+            Some(guard) => guard,
+            None => self.column_guard(&new.column, columns).await?,
+        };
+        let author = new.author.clone();
         let mut fresh = WorkNode::fresh(id, WorkNodeKind::Card, new.author, new.body);
         fresh.title = Some(new.title);
         fresh.column = Some(new.column);
         fresh.refs = refs;
         fresh.to = new.to;
-        self.insert_with(fresh, &new.key, &links, riders).await
+        let mut attempt = 1;
+        loop {
+            let landed = self
+                .insert_with(
+                    fresh.clone(),
+                    &new.key,
+                    &links,
+                    riders.clone(),
+                    Some((&guard, &author)),
+                )
+                .await;
+            match landed {
+                Err(WorkError::Drift { id, .. }) if id == guard.id && attempt < COLUMN_ATTEMPTS => {
+                    attempt += 1;
+                    guard = self.column_guard(&guard.column, columns).await?;
+                }
+                other => return other,
+            }
+        }
     }
 
     /// The card `card` was created under, if any.
@@ -2457,17 +2606,23 @@ impl WorkGraph {
         key: &str,
         links: &[(WorkEdgeKind, NodeId)],
     ) -> Result<WorkNode, WorkError> {
-        Ok(self.insert_with(fresh, key, links, Vec::new()).await?.0)
+        Ok(self
+            .insert_with(fresh, key, links, Vec::new(), None)
+            .await?
+            .0)
     }
 
     /// Creates `fresh` with its links and every rider with theirs, in one
-    /// guarded write: all of them land, or none.
+    /// guarded write: all of them land, or none. With a `guard`, the write
+    /// also lands the column node's next version by its author, anchored on
+    /// the version the guard read, so it is refused once the column changed.
     async fn insert_with(
         &self,
         mut fresh: WorkNode,
         key: &str,
         links: &[(WorkEdgeKind, NodeId)],
         riders: Vec<Rider>,
+        guard: Option<(&ColumnGuard, &Author)>,
     ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
         if !fresh.kind.is_item() && !fresh.to.is_empty() {
             return Err(WorkError::RecipientsNotTaken { kind: fresh.kind });
@@ -2508,6 +2663,12 @@ impl WorkGraph {
             }
         }
 
+        let guarded = guard.map(|(guard, author)| (guard, guard.next(author)));
+        let anchors: BTreeMap<NodeId, VeracityAnchor> = guarded
+            .iter()
+            .filter_map(|(guard, _)| guard.anchor())
+            .collect();
+
         // Existence is decided by the storage gate inside the write transaction,
         // not by the read above: that read only spares a doomed write, and two
         // handles (or processes) on one work.db both pass it. Node and links ride
@@ -2529,6 +2690,9 @@ impl WorkGraph {
                             .map(|(kind, to)| self.edge(&rider.node.id, *kind, to, window)),
                     );
                 }
+                if let Some((guard, next)) = &guarded {
+                    nodes.push(self.guard_row(guard, next, window)?);
+                }
                 Ok((
                     ChangeSet {
                         scope: self.scope.clone(),
@@ -2539,17 +2703,29 @@ impl WorkGraph {
                     CasExpectation {
                         node_id: id.clone(),
                         expected_version_start: window.version_start,
-                        intent: if riders.is_empty() {
+                        intent: if riders.is_empty() && guarded.is_none() {
                             CasIntent::InitializeContent {
                                 expected: InitializeContentExpected::Missing,
                             }
                         } else {
-                            CasIntent::CreateGroup
+                            CasIntent::CreateGroup {
+                                anchors: anchors.clone(),
+                            }
                         },
                     },
                 ))
             })
             .await?;
+        // The column's node moved, or a rival made it, after the guard read it.
+        if let Err(StorageError::CasDrift {
+            id: drifted,
+            cause: CasDriftCause::AnchorDrift | CasDriftCause::TargetAbsent,
+            ..
+        }) = &claimed
+            && let Some((guard, _)) = guarded.iter().find(|(guard, _)| guard.id == *drifted)
+        {
+            return Err(self.guard_lost(guard).await?);
+        }
         match claimed {
             Ok(_) => {}
             // The gate found a row of this id, open or closed: a closed one is
@@ -2721,11 +2897,20 @@ impl WorkGraph {
         if expected.column.as_deref() == Some(column.as_str()) {
             return self.current(expected).await;
         }
-        self.advance(expected, &[], |next| {
-            next.author = author;
-            next.column = Some(column);
-        })
-        .await
+        let mut next = self.current(expected).await?;
+        next.author = author.clone();
+        next.column = Some(column.clone());
+        next.uuid = Uuid::new_v4();
+        self.land_into(
+            vec![(expected.clone(), next.clone())],
+            Vec::new(),
+            Some(&column),
+            columns,
+            &author,
+            None,
+        )
+        .await?;
+        Ok(next)
     }
 
     /// Hides a board card from the default board read as one guarded versioned
@@ -3115,8 +3300,22 @@ impl WorkGraph {
         const ATTEMPTS: usize = 8;
         let mut attempt = 1;
         loop {
-            let at = self.next_snapshot().await?;
-            let (changes, expect) = build(at)?;
+            let mut at = self.next_snapshot().await?;
+            let (mut changes, mut expect) = build(at)?;
+            // A row the write advances must land past the version it was read
+            // at; a mark read before that row would aim too low.
+            let advanced = match &expect.intent {
+                CasIntent::VeracityWrite { anchors } | CasIntent::CreateGroup { anchors } => {
+                    anchors.values().map(|a| a.expected_version_start).max()
+                }
+                _ => None,
+            };
+            if let Some(read_at) = advanced
+                && read_at >= at
+            {
+                at = Snapshot::committed(read_at.value() / Snapshot::SCALE + 1)?;
+                (changes, expect) = build(at)?;
+            }
             let landed = self.storage.apply_cas_forward(changes, expect).await;
             match landed {
                 Err(StorageError::CasDrift {
@@ -3258,6 +3457,157 @@ impl WorkGraph {
         }
     }
 
+    /// `column`'s own node as it is now, the one every card written into the
+    /// column lands with. Refused while a removal is taking away the
+    /// declaration `columns` read the column from, or any declaration of it
+    /// when `columns` names none.
+    ///
+    /// # Errors
+    /// [`WorkError::ColumnGoing`], a malformed row or storage failure.
+    pub(crate) async fn column_guard(
+        &self,
+        column: &str,
+        columns: &DeclaredColumns,
+    ) -> Result<ColumnGuard, WorkError> {
+        let guard = self.read_column_guard(column).await?;
+        if let Some((node, _)) = &guard.read
+            && let Some(going) = &node.removing
+            && columns
+                .declaration(column)
+                .is_none_or(|declared| declared == going)
+        {
+            return Err(WorkError::ColumnGoing {
+                column: column.to_owned(),
+            });
+        }
+        Ok(guard)
+    }
+
+    async fn read_column_guard(&self, column: &str) -> Result<ColumnGuard, WorkError> {
+        let key = order_key(column);
+        let id = self.id_for(WorkNodeKind::Column, &key)?;
+        let read = match self.storage.get_node(&self.scope, &id).await {
+            Ok(row) => Some((decode(&row)?, row)),
+            Err(StorageError::NodeNotFound { .. }) => None,
+            Err(other) => return Err(other.into()),
+        };
+        Ok(ColumnGuard {
+            column: column.to_owned(),
+            id,
+            key,
+            read,
+        })
+    }
+
+    /// The refusal of a write that lost the race for `guard`'s node: another
+    /// card landed in the column first, or a removal marked it.
+    async fn guard_lost(&self, guard: &ColumnGuard) -> Result<WorkError, WorkError> {
+        let now = self.read_column_guard(&guard.column).await?;
+        let now = now.read.map(|(node, _)| node);
+        Ok(match &guard.read {
+            Some((read, _)) => WorkError::drift(read, now.as_ref()),
+            None => WorkError::Drift {
+                id: guard.id.clone(),
+                expected: Uuid::nil(),
+                what: match now {
+                    Some(now) if now.removing.is_some() => {
+                        format!("the column {} is being removed", guard.column)
+                    }
+                    _ => format!(
+                        "another writer put a card in the column {} first",
+                        guard.column
+                    ),
+                },
+            },
+        })
+    }
+
+    /// `guard`'s node row in a write landing at `window`: its next version
+    /// over the row it was read at, or a new row when it had none.
+    fn guard_row(
+        &self,
+        guard: &ColumnGuard,
+        next: &WorkNode,
+        window: SnapshotWindow,
+    ) -> Result<Node, WorkError> {
+        match &guard.read {
+            Some((_, row)) => {
+                let mut row = row.clone();
+                row.version = window;
+                row.core.content = Some(encode(&guard.id, &Payload::of(next))?);
+                Ok(row)
+            }
+            None => self.row(next, &guard.key, window),
+        }
+    }
+
+    /// Marks `column`'s node as taken by a removal of its declaration
+    /// `declared` (its row id in `settings.db`): from this write on, every
+    /// card write into the column under that declaration is refused. A card
+    /// written into the column meanwhile makes the mark read the node again.
+    /// Returns the node as marked, which [`unmark_column_removal`]
+    /// (Self::unmark_column_removal) takes to undo it.
+    ///
+    /// # Errors
+    /// [`WorkError::Drift`] when card writes kept landing in the column, a
+    /// malformed row or storage failure.
+    pub async fn mark_column_removal(
+        &self,
+        column: &str,
+        declared: &str,
+        author: &Author,
+    ) -> Result<WorkNode, WorkError> {
+        let mut attempt = 1;
+        loop {
+            let guard = self.read_column_guard(column).await?;
+            let marked = match &guard.read {
+                Some((node, _)) => {
+                    let declared = declared.to_owned();
+                    let author = author.clone();
+                    self.advance(node, &[], move |next| {
+                        next.author = author;
+                        next.removing = Some(declared);
+                    })
+                    .await
+                }
+                None => {
+                    let mut fresh = guard.next(author);
+                    fresh.removing = Some(declared.to_owned());
+                    match self.insert(fresh, &guard.key, &[]).await {
+                        Err(WorkError::AlreadyExists { .. }) => {
+                            Err(self.guard_lost(&guard).await?)
+                        }
+                        other => other,
+                    }
+                }
+            };
+            match marked {
+                Err(WorkError::Drift { .. }) if attempt < COLUMN_ATTEMPTS => attempt += 1,
+                other => return other,
+            }
+        }
+    }
+
+    /// Takes the mark [`mark_column_removal`](Self::mark_column_removal) put
+    /// on a column's node off again, when the removal did not go ahead.
+    ///
+    /// # Errors
+    /// [`WorkError::Drift`] when the node changed since it was marked, a
+    /// malformed row or storage failure.
+    pub async fn unmark_column_removal(
+        &self,
+        marked: &WorkNode,
+        author: &Author,
+    ) -> Result<WorkNode, WorkError> {
+        expect_kind(marked, WorkNodeKind::Column)?;
+        let author = author.clone();
+        self.advance(marked, &[], move |next| {
+            next.author = author;
+            next.removing = None;
+        })
+        .await
+    }
+
     /// The order node of `column` as the writer read it, so the revision is
     /// anchored on what its new list was made from. A column with no order
     /// when it was read gets an empty one now; one a rival made since then
@@ -3311,6 +3661,21 @@ impl WorkGraph {
         line: ChangeLine,
         columns: &DeclaredColumns,
     ) -> Result<WorkNode, WorkError> {
+        self.change_card_read_at(expected, change, orders, line, columns, None)
+            .await
+    }
+
+    /// [`change_card`](Self::change_card), a move landing with the node of
+    /// the column it moves into as `guard` read it, or as read now.
+    pub(crate) async fn change_card_read_at(
+        &self,
+        expected: &WorkNode,
+        change: CardChange,
+        orders: Vec<OrderWrite>,
+        line: ChangeLine,
+        columns: &DeclaredColumns,
+        guard: Option<ColumnGuard>,
+    ) -> Result<WorkNode, WorkError> {
         expect_kind(expected, WorkNodeKind::Card)?;
         if expected.column.is_none() {
             return Err(WorkError::NotABoardCard {
@@ -3330,6 +3695,8 @@ impl WorkGraph {
             checked_tag(field, tag.as_ref().and_then(Option::as_deref))?;
         }
         check_recipients(&line.to)?;
+        let into = change.column.clone();
+        let author = line.author.clone();
 
         let mut revisions: Vec<(WorkNode, WorkNode)> = Vec::new();
         let card_after = if change.is_empty() {
@@ -3352,8 +3719,52 @@ impl WorkGraph {
             revisions.push((read, next));
         }
         let rider = self.change_rider(&expected.id, line)?;
-        self.land_revisions(revisions, vec![rider]).await?;
+        self.land_into(
+            revisions,
+            vec![rider],
+            into.as_deref(),
+            columns,
+            &author,
+            guard,
+        )
+        .await?;
         Ok(card_after)
+    }
+
+    /// Lands `revisions` and `riders` in one write. With `into`, the column a
+    /// card is written into, the write also lands that column's node,
+    /// anchored on the version `guard` read or one read now; another card
+    /// landing in the column first makes it read the node again, and a
+    /// removal marking the column refuses the write.
+    async fn land_into(
+        &self,
+        revisions: Vec<(WorkNode, WorkNode)>,
+        riders: Vec<Rider>,
+        into: Option<&str>,
+        columns: &DeclaredColumns,
+        author: &Author,
+        guard: Option<ColumnGuard>,
+    ) -> Result<(), WorkError> {
+        let Some(column) = into else {
+            return self.land_revisions(revisions, riders, None).await;
+        };
+        let mut guard = match guard {
+            Some(guard) => guard,
+            None => self.column_guard(column, columns).await?,
+        };
+        let mut attempt = 1;
+        loop {
+            let landed = self
+                .land_revisions(revisions.clone(), riders.clone(), Some((&guard, author)))
+                .await;
+            match landed {
+                Err(WorkError::Drift { id, .. }) if id == guard.id && attempt < COLUMN_ATTEMPTS => {
+                    attempt += 1;
+                    guard = self.column_guard(column, columns).await?;
+                }
+                other => return other,
+            }
+        }
     }
 
     /// The thread line `line` as a new comment on `card`, not yet written.
@@ -3384,9 +3795,15 @@ impl WorkGraph {
         &self,
         revisions: Vec<(WorkNode, WorkNode)>,
         riders: Vec<Rider>,
+        guard: Option<(&ColumnGuard, &Author)>,
     ) -> Result<(), WorkError> {
         let Some(first) = revisions.first().map(|(read, _)| read.id.clone()) else {
             // Nothing to anchor on: a write of riders alone is a create.
+            let mut riders = riders.into_iter();
+            if let Some(rider) = riders.next() {
+                self.insert_with(rider.node, &rider.key, &rider.links, Vec::new(), guard)
+                    .await?;
+            }
             for rider in riders {
                 self.insert(rider.node, &rider.key, &rider.links).await?;
             }
@@ -3422,10 +3839,26 @@ impl WorkGraph {
                 }
             }
         }
+        let guarded = guard.map(|(guard, author)| (guard, guard.next(author)));
+        if let Some((id, anchor)) = guarded.as_ref().and_then(|(guard, _)| guard.anchor()) {
+            anchors.insert(id, anchor);
+        }
+        // A write that creates nodes, its thread line or the column's first
+        // node, is a group create anchored on every node it revises; one that
+        // only revises is anchored on them all alone.
+        let created = riders
+            .first()
+            .map(|rider| rider.node.id.clone())
+            .or_else(|| {
+                guarded
+                    .as_ref()
+                    .filter(|(guard, _)| guard.read.is_none())
+                    .map(|(guard, _)| guard.id.clone())
+            });
         let (_, landed) = self
             .land_forward(|at| {
                 let window = SnapshotWindow::open(at);
-                let mut nodes = Vec::with_capacity(rows.len() + riders.len());
+                let mut nodes = Vec::with_capacity(rows.len() + riders.len() + 1);
                 for (current, content) in &rows {
                     let mut next = current.clone();
                     next.version = window;
@@ -3442,6 +3875,25 @@ impl WorkGraph {
                             .map(|(kind, to)| self.edge(&rider.node.id, *kind, to, window)),
                     );
                 }
+                if let Some((guard, next)) = &guarded {
+                    nodes.push(self.guard_row(guard, next, window)?);
+                }
+                let expect = match &created {
+                    Some(gated) => CasExpectation {
+                        node_id: gated.clone(),
+                        expected_version_start: window.version_start,
+                        intent: CasIntent::CreateGroup {
+                            anchors: anchors.clone(),
+                        },
+                    },
+                    None => CasExpectation {
+                        node_id: first.clone(),
+                        expected_version_start: first_start,
+                        intent: CasIntent::VeracityWrite {
+                            anchors: anchors.clone(),
+                        },
+                    },
+                };
                 Ok((
                     ChangeSet {
                         scope: self.scope.clone(),
@@ -3449,16 +3901,19 @@ impl WorkGraph {
                         nodes,
                         edges,
                     },
-                    CasExpectation {
-                        node_id: first.clone(),
-                        expected_version_start: first_start,
-                        intent: CasIntent::VeracityWrite {
-                            anchors: anchors.clone(),
-                        },
-                    },
+                    expect,
                 ))
             })
             .await?;
+        if let Err(StorageError::CasDrift {
+            id: drifted,
+            cause: CasDriftCause::AnchorDrift | CasDriftCause::TargetAbsent,
+            ..
+        }) = &landed
+            && let Some((guard, _)) = guarded.iter().find(|(guard, _)| guard.id == *drifted)
+        {
+            return Err(self.guard_lost(guard).await?);
+        }
         match landed {
             Ok(_) => Ok(()),
             Err(StorageError::CasDrift {
@@ -3804,8 +4259,14 @@ impl WorkGraph {
         let mut fresh = WorkNode::fresh(id, WorkNodeKind::Comment, new.author, new.body);
         fresh.to = new.to;
         Self::mark_entry(&mut fresh, meta)?;
-        self.insert_with(fresh, &new.key, &[(WorkEdgeKind::On, card.clone())], riders)
-            .await
+        self.insert_with(
+            fresh,
+            &new.key,
+            &[(WorkEdgeKind::On, card.clone())],
+            riders,
+            None,
+        )
+        .await
     }
 
     /// The attachment `original`, refused unless it is on `card` or on an

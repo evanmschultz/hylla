@@ -282,7 +282,6 @@ pub async fn card_create(
     }
     let files = attachment_save::probe(work, settings, request.attachments).await?;
     let key = request.key;
-    let column = request.column.clone();
     let (card, attached) = work
         .create_card_with_files(
             NewCard {
@@ -298,9 +297,6 @@ pub async fn card_create(
         )
         .await
         .map_err(|e| already_saved("card", &key, e))?;
-    hylla_work::Board::new(work, settings)
-        .keep_column(&board, &column)
-        .await?;
     trust_all(settings, &attached).await?;
     Ok(CardWriteOutcome {
         node_id: card.id.as_str().to_owned(),
@@ -459,6 +455,8 @@ fn already_saved(what: &'static str, key: &str, e: WorkError) -> CardWriteError 
             what,
             key: key.to_owned(),
         },
+        // A removal is taking the column: to this write it is already gone.
+        WorkError::ColumnGoing { column } => CardWriteError::UndeclaredColumn { column },
         other => other.into(),
     }
 }

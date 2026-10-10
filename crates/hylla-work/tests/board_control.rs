@@ -484,7 +484,10 @@ async fn a_column_with_cards_cannot_be_removed() {
         .archive(&now(&s, &a).await, &developer(), true)
         .await
         .expect("archive");
-    let refused = board.remove_column("review").await.expect_err("held");
+    let refused = board
+        .remove_column("review", &developer())
+        .await
+        .expect_err("held");
     let BoardControlError::ColumnNotEmpty { column, cards, ids } = &refused else {
         panic!("{refused:?}");
     };
@@ -497,9 +500,12 @@ async fn a_column_with_cards_cannot_be_removed() {
         .place(&now(&s, &a).await, &developer(), "backlog", None)
         .await
         .expect("move it out");
-    board.remove_column("review").await.expect("now empty");
+    board
+        .remove_column("review", &developer())
+        .await
+        .expect("now empty");
     assert!(matches!(
-        board.remove_column("review").await,
+        board.remove_column("review", &developer()).await,
         Err(BoardControlError::Settings(_))
     ));
 }
@@ -818,8 +824,8 @@ async fn an_entry_carries_its_label_and_notify_flag() {
 
 /// A removal and moves into the same column, racing through two handles:
 /// whichever lands first, no card is ever left in a column the board no
-/// longer has, and a removal that a card beat is refused with the column put
-/// back as it was.
+/// longer has, a removal and a move into the column never both succeed, and
+/// a removal that a card beat is refused with the column as it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_column_removal_racing_moves_never_strands_a_card() {
     use std::sync::Arc;
@@ -893,7 +899,7 @@ async fn a_column_removal_racing_moves_never_strands_a_card() {
             tokio::spawn(async move {
                 barrier.wait().await;
                 Board::new(&handles[1], &settings)
-                    .remove_column(&column)
+                    .remove_column(&column, &developer())
                     .await
             })
         };
@@ -907,6 +913,10 @@ async fn a_column_removal_racing_moves_never_strands_a_card() {
         if matches!(removal, Err(BoardControlError::ColumnNotEmpty { .. })) {
             refused += 1;
         }
+        assert!(
+            !(removal.is_ok() && moved > 0),
+            "round {round}: the removal and {moved} moves into {column} all answered ok"
+        );
         let now = board_columns(&settings).await.expect("columns");
         let head = handles[0].head().await.expect("head");
         let mut held = 0;
@@ -932,8 +942,9 @@ async fn a_column_removal_racing_moves_never_strands_a_card() {
 }
 
 /// New cards racing a removal of their column, each made as every surface
-/// makes one: checked against the columns read before, written, then the
-/// column kept. No card is left in a column the board no longer has.
+/// makes one: checked against the columns read before, then written. No card
+/// is left in a column the board no longer has, and the removal and a new
+/// card in the column never both succeed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_column_removal_racing_new_cards_never_strands_one() {
     use std::sync::Arc;
@@ -963,7 +974,7 @@ async fn a_column_removal_racing_new_cards_never_strands_one() {
                 let columns = board_columns(&settings).await.expect("columns");
                 let declared = columns.declared().expect("declared");
                 barrier.wait().await;
-                let made = handles[m % 2]
+                handles[m % 2]
                     .create_card(
                         NewCard {
                             key: format!("n{round}-{m}"),
@@ -976,12 +987,6 @@ async fn a_column_removal_racing_new_cards_never_strands_one() {
                         &declared,
                     )
                     .await
-                    .expect("card");
-                Board::new(&handles[m % 2], &settings)
-                    .keep_column(&columns, &column)
-                    .await
-                    .expect("kept");
-                made
             }));
         }
         let remover = {
@@ -994,23 +999,30 @@ async fn a_column_removal_racing_new_cards_never_strands_one() {
             tokio::spawn(async move {
                 barrier.wait().await;
                 Board::new(&handles[1], &settings)
-                    .remove_column(&column)
+                    .remove_column(&column, &developer())
                     .await
             })
         };
+        let mut made = 0;
         for maker in makers {
-            maker.await.expect("maker");
+            match maker.await.expect("maker") {
+                Ok(_) => made += 1,
+                Err(WorkError::ColumnGoing { column: going }) => assert_eq!(going, column),
+                Err(other) => panic!("round {round}: a new card failed: {other:?}"),
+            }
         }
-        if matches!(
-            remover.await.expect("remover"),
-            Err(BoardControlError::ColumnNotEmpty { .. })
-        ) {
+        let removal = remover.await.expect("remover");
+        if matches!(removal, Err(BoardControlError::ColumnNotEmpty { .. })) {
             refused += 1;
         }
+        assert!(
+            !(removal.is_ok() && made > 0),
+            "round {round}: the removal and {made} new cards in {column} all answered ok"
+        );
         let now = board_columns(&settings).await.expect("columns");
         assert!(
-            now.get(&column).is_ok(),
-            "round {round}: {MAKERS} cards were made in {column}, which the board no longer has"
+            made == 0 || now.get(&column).is_ok(),
+            "round {round}: {made} cards were made in {column}, which the board no longer has"
         );
     }
     eprintln!("{refused} of {ROUNDS} removals were refused by a card that arrived");

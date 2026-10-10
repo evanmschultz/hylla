@@ -232,8 +232,12 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # the drag removes among them, and reads what the shell was typed and the kept copy's bytes.
 # `real_app_card_drop` drops files on an open board card, one of them while a comment is
 # still sending, and reads the files waiting in the box and the saved copies.
-# `real_app_board_control` calls every board-control command over the real IPC, as the client's
-# Tauri arm sends it, and reads the stores after.
+# `real_app_board_control` holds two tests, each calling commands over the real IPC as the
+# client's Tauri arm sends them and reading the stores after:
+# `real_app_board_control_reaches_the_stores_over_ipc` calls every board-control command, and
+# `real_app_client_commands_reach_the_stores_over_ipc` calls the client's other commands: the
+# card and board reads and writes, files and their trust, harness and model settings, the
+# workflow events, and an ingest the app refuses.
 # The binary embeds the front end, so the front end is built first. The WebDriver build shares
 # the Tauri dir: features are part of cargo's unit hash, so neither build evicts the other's
 # artifacts, and this step runs after `tauri-test` so its binary is the one at the path.

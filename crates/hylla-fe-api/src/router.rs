@@ -922,9 +922,11 @@ async fn board_column_route(
     State(state): State<RouterState>,
     WireJson(req): WireJson<BoardColumnRequest>,
 ) -> Result<Json<Vec<KanbanColumn>>, SettingsHttpError> {
+    let person = board_person(&state)?;
     let _guard = state.settings_write.lock().await;
     Ok(Json(
-        crate::board_control::board_column_change(&state.work, &state.settings, req).await?,
+        crate::board_control::board_column_change(&state.work, &state.settings, req, person)
+            .await?,
     ))
 }
 

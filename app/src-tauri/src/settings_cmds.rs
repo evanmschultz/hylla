@@ -689,7 +689,7 @@ pub async fn hylla_board_column(
     state: State<'_, HyllaState>,
     request: BoardColumnRequest,
 ) -> Result<Vec<KanbanColumn>, String> {
-    board_control::board_column_change(state.work(), state.settings(), request)
+    board_control::board_column_change(state.work(), state.settings(), request, board_person()?)
         .await
         .map_err(|e| e.to_string())
 }

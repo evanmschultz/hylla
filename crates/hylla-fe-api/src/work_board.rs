@@ -1573,6 +1573,8 @@ pub(crate) fn change_refused(card_id: &str, e: WorkError) -> CardChangeError {
             card_id: card_id.to_owned(),
             what,
         },
+        // A removal is taking the column: to this write it is already gone.
+        WorkError::ColumnGoing { column } => CardChangeError::UndeclaredColumn { column },
         other => CardChangeError::Work(other),
     }
 }

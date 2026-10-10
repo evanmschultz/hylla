@@ -146,7 +146,11 @@ impl BoardColumns {
     /// [`WorkError::EmptyColumn`] or [`WorkError::PaddedName`] for a stored
     /// name no write could have made.
     pub fn declared(&self) -> Result<DeclaredColumns, WorkError> {
-        DeclaredColumns::new(self.list.iter().map(|c| c.name.clone()))
+        DeclaredColumns::with_ids(
+            self.list
+                .iter()
+                .map(|c| (c.name.clone(), Some(c.uuid.clone()))),
+        )
     }
 }
 
@@ -432,12 +436,7 @@ impl<'a> Board<'a> {
             column: Some(column.to_owned()),
             ..CardChange::default()
         };
-        let moved = self.write(card, change, orders, line, &columns).await?;
-        // Read after the write: a removal that took the column meanwhile
-        // either sees this card and puts the column back, or went before
-        // this read and is undone here.
-        self.keep_column(&columns, column).await?;
-        Ok(moved)
+        self.write(card, change, orders, line, &columns).await
     }
 
     /// Pins `card` to the top of its column, or unpins it. A card already as
@@ -648,30 +647,33 @@ impl<'a> Board<'a> {
         Ok(held)
     }
 
-    /// Removes column `name`, refused while any card sits in it, archived
-    /// cards included, since a restored card would land in a column the board
-    /// no longer has.
+    /// Removes column `name` as `by`, refused while any card sits in it,
+    /// archived cards included, since a restored card would land in a column
+    /// the board no longer has.
     ///
     /// The cards live in `work.db` and the column in `settings.db`, so no one
-    /// write covers both. The column goes first and the cards are read again
-    /// after: a card that arrived in between puts the column back as it was,
-    /// and a write that read the column before it went puts it back itself
-    /// ([`keep_column`](Self::keep_column)), so no card is left in a column
-    /// the board no longer has.
+    /// write covers both. Every card write into a column lands with the
+    /// column's own node in `work.db`, so the removal marks that node first
+    /// ([`WorkGraph::mark_column_removal`]): a card write that read the node
+    /// before the mark is refused when it lands, naming the column, and one
+    /// that landed before it is seen by the read of the column's cards that
+    /// follows, which refuses the removal and takes the mark off. Only then
+    /// does the column go.
     ///
     /// # Errors
     /// [`BoardControlError::ColumnNotEmpty`] naming the cards, or as
     /// [`SettingsDb::board_column_remove`].
-    pub async fn remove_column(&self, name: &str) -> Result<(), BoardControlError> {
-        self.remove_column_after_read(name, || async {}).await
+    pub async fn remove_column(&self, name: &str, by: &Author) -> Result<(), BoardControlError> {
+        self.remove_column_after_read(name, by, || async {}).await
     }
 
     /// [`remove_column`](Self::remove_column), with `between` run after the
-    /// first read of the column's cards and before the column goes: where
-    /// another writer's card can land unseen by that read.
+    /// first read of the column's cards and before the column's node is
+    /// marked: where another writer's card can land unseen by that read.
     async fn remove_column_after_read<F, Fut>(
         &self,
         name: &str,
+        by: &Author,
         between: F,
     ) -> Result<(), BoardControlError>
     where
@@ -679,7 +681,7 @@ impl<'a> Board<'a> {
         Fut: std::future::Future<Output = ()>,
     {
         let columns = board_columns(self.settings).await?;
-        columns.get(name)?;
+        let declared = columns.get(name)?.uuid.clone();
         let not_empty = |held: BTreeMap<NodeId, String>| {
             let (ids, cards) = held.into_iter().unzip();
             BoardControlError::ColumnNotEmpty {
@@ -693,40 +695,21 @@ impl<'a> Board<'a> {
             return Err(not_empty(held));
         }
         between().await;
-        let removed = self.settings.board_column_remove(name).await?;
+        let marked = self.work.mark_column_removal(name, &declared, by).await?;
         let arrived = self.held_in(name).await?;
         if !arrived.is_empty() {
-            self.settings.board_column_restore(&removed).await?;
+            self.work.unmark_column_removal(&marked, by).await?;
             return Err(not_empty(arrived));
         }
-        Ok(())
-    }
-
-    /// Puts `column` back as `columns` read it when a removal took it while
-    /// a card was being written into it, so the card is never left in a
-    /// column the board no longer has. Every write that puts a card in a
-    /// column calls this after the write lands, with the columns it checked
-    /// the card against.
-    ///
-    /// # Errors
-    /// Storage failure.
-    pub async fn keep_column(
-        &self,
-        columns: &BoardColumns,
-        column: &str,
-    ) -> Result<(), SettingsError> {
-        let now = board_columns(self.settings).await?;
-        if now.get(column).is_ok() {
-            return Ok(());
-        }
-        if let Ok(read) = columns.get(column) {
-            self.settings.board_column_restore(read).await?;
+        if let Err(refused) = self.settings.board_column_remove(name).await {
+            self.work.unmark_column_removal(&marked, by).await?;
+            return Err(refused.into());
         }
         Ok(())
     }
 
-    /// Makes one change to the board's columns and returns every column after
-    /// it, in display order.
+    /// Makes one change to the board's columns as `by` and returns every
+    /// column after it, in display order.
     ///
     /// # Errors
     /// As the change's own [`SettingsDb`] call;
@@ -735,6 +718,7 @@ impl<'a> Board<'a> {
     pub async fn change_column(
         &self,
         change: &ColumnChange,
+        by: &Author,
     ) -> Result<Vec<BoardColumnDecl>, BoardControlError> {
         let s = self.settings;
         match change {
@@ -756,7 +740,7 @@ impl<'a> Board<'a> {
             ColumnChange::Colour { name, colour } => {
                 s.board_column_set_colour(name, colour.as_deref()).await?;
             }
-            ColumnChange::Remove { name } => self.remove_column(name).await?,
+            ColumnChange::Remove { name } => self.remove_column(name, by).await?,
         }
         Ok(board_columns(s).await?.list)
     }
@@ -874,7 +858,7 @@ impl<'a> Board<'a> {
             Err(WorkError::AlreadyExists { .. }) => return Err(used),
             Err(e) => return Err(e.into()),
         }
-        self.change_column(change).await
+        self.change_column(change, by).await
     }
 }
 
@@ -1102,7 +1086,7 @@ mod tests {
             };
             let landed = std::sync::Mutex::new(None);
             let result = board
-                .remove_column_after_read("spare", || async {
+                .remove_column_after_read("spare", &orchestrator(), || async {
                     let card = match &waiting {
                         Some(card) => board
                             .place(card, &orchestrator(), "spare", None)
@@ -1150,6 +1134,114 @@ mod tests {
             assert_eq!(
                 work.node(&card.id).await.expect("card").column.as_deref(),
                 Some("spare")
+            );
+            // The refused removal took its mark off: the column takes cards.
+            let columns = board_columns(&settings).await.expect("columns");
+            work.create_card(
+                NewCard {
+                    key: "after".into(),
+                    author: orchestrator(),
+                    title: "After".into(),
+                    column: "spare".into(),
+                    body: String::new(),
+                    to: Vec::new(),
+                },
+                &columns.declared().expect("declared"),
+            )
+            .await
+            .expect("the column takes cards again");
+        }
+    }
+
+    /// A card write that read the column's node before a removal marked it,
+    /// and lands after the removal went, is refused naming the column: the
+    /// removal's answer stands and no card sits in a column the board no
+    /// longer has. Both a create and a move. Writing without the column's
+    /// node lets the card land in the removed column, and this test red.
+    #[tokio::test]
+    async fn a_card_write_that_read_the_column_before_its_removal_is_refused() {
+        for by_move in [false, true] {
+            let (work, settings) = stores().await;
+            let board = Board::new(&work, &settings);
+            let declared = board_columns(&settings)
+                .await
+                .expect("columns")
+                .declared()
+                .expect("declared");
+            let card = |key: &str, column: &str| NewCard {
+                key: key.into(),
+                author: orchestrator(),
+                title: format!("The {key}"),
+                column: column.into(),
+                body: String::new(),
+                to: Vec::new(),
+            };
+            let mover = if by_move {
+                Some(
+                    work.create_card(card("mover", "backlog"), &declared)
+                        .await
+                        .expect("a card to move"),
+                )
+            } else {
+                None
+            };
+            // The writer reads the column first, as every card write does.
+            let read = work
+                .column_guard("spare", &declared)
+                .await
+                .expect("the column is open");
+            board
+                .remove_column("spare", &orchestrator())
+                .await
+                .expect("no card is in it yet, so it goes");
+            let refused = match &mover {
+                None => work
+                    .create_card_read_at(card("arrival", "spare"), &declared, read)
+                    .await
+                    .expect_err("the column went"),
+                Some(mover) => work
+                    .change_card_read_at(
+                        mover,
+                        CardChange {
+                            column: Some("spare".into()),
+                            ..CardChange::default()
+                        },
+                        Vec::new(),
+                        ChangeLine {
+                            author: orchestrator(),
+                            body: "Moved from backlog to Spare.".into(),
+                            change: BoardChange::Moved {
+                                from: "backlog".into(),
+                                to: "spare".into(),
+                                position: None,
+                                revealed: false,
+                                concealed: false,
+                            },
+                            to: Vec::new(),
+                        },
+                        &declared,
+                        Some(read),
+                    )
+                    .await
+                    .expect_err("the column went"),
+            };
+            assert!(
+                matches!(&refused, WorkError::ColumnGoing { column } if column == "spare"),
+                "by_move {by_move}: {refused:?}"
+            );
+            assert!(
+                board_columns(&settings)
+                    .await
+                    .expect("columns")
+                    .get("spare")
+                    .is_err(),
+                "by_move {by_move}: the removal stands"
+            );
+            let order = board_order(&work).await.expect("order");
+            assert!(
+                !order.columns.contains_key("spare"),
+                "by_move {by_move}: a card sits in the removed column: {:?}",
+                order.columns
             );
         }
     }

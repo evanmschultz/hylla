@@ -123,8 +123,8 @@ pub async fn kanban_card_history(
         .collect())
 }
 
-/// Makes one change to the board's columns and returns every column after
-/// it. A column still holding a card cannot be removed.
+/// Makes one change to the board's columns as `by` and returns every column
+/// after it. A column still holding a card cannot be removed.
 ///
 /// # Errors
 /// [`CardChangeError::Declaration`] naming what the board declares,
@@ -133,6 +133,7 @@ pub async fn board_column_change(
     work: &WorkGraph,
     settings: &SettingsDb,
     request: BoardColumnRequest,
+    by: hylla_work::Author,
 ) -> Result<Vec<KanbanColumn>, CardChangeError> {
     let (named, change) = match request {
         BoardColumnRequest::Add { name, label } => {
@@ -154,7 +155,7 @@ pub async fn board_column_change(
         BoardColumnRequest::Remove { name } => (name.clone(), ColumnChange::Remove { name }),
     };
     Board::new(work, settings)
-        .change_column(&change)
+        .change_column(&change, &by)
         .await
         .map_err(|e| CardChangeError::of(&named, e))?;
     declared_columns(settings)

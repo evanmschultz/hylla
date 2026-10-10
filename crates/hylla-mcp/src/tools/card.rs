@@ -481,7 +481,10 @@ impl CardToolError {
     /// Splits a work-graph error into a caller refusal or a server failure.
     fn refused_or_work(tool: &'static str, source: WorkError) -> Self {
         let code = match &source {
-            WorkError::UndeclaredColumn { .. } => "column-undeclared",
+            // A removal is taking the column: to this write it is already gone.
+            WorkError::UndeclaredColumn { .. } | WorkError::ColumnGoing { .. } => {
+                "column-undeclared"
+            }
             WorkError::InvalidRef { .. } | WorkError::DuplicateRef { .. } => "ref-invalid",
             WorkError::UnknownRef { .. } => "ref-not-found",
             WorkError::UnknownParent { .. } => "parent-not-found",
@@ -704,7 +707,9 @@ impl CardToolError {
                 _ => None,
             },
             Self::Refused { source, .. } => match source.as_ref() {
-                WorkError::UndeclaredColumn { column, .. } => Some(("column", column.clone())),
+                WorkError::UndeclaredColumn { column, .. } | WorkError::ColumnGoing { column } => {
+                    Some(("column", column.clone()))
+                }
                 WorkError::UnknownRef { id } => Some(("work_ref", id.to_string())),
                 WorkError::UnknownParent { id } => Some(("parent", id.to_string())),
                 WorkError::StillReferenced { node, .. } => Some(("node", node.to_string())),
@@ -3282,10 +3287,6 @@ impl HyllaServer {
             )
             .await
             .map_err(refuse)?;
-        self.board_for(TOOL)?
-            .keep_column(&columns.read, &column)
-            .await
-            .map_err(|source| CardToolError::settings(TOOL, source))?;
         // Attached before any question is raised, so the card a tap opens
         // already shows them.
         attach_files(work, TOOL, &card.id, &author, step.files).await?;
@@ -7227,6 +7228,78 @@ mod tests {
             failures.is_empty(),
             "{} of {reads} reads failed, first: {}",
             failures.len(),
+            failures[0]
+        );
+    }
+
+    /// A card read while cards are deleted reads one consistent card: one
+    /// deleted after the read began is either there with its whole thread or
+    /// not found, never a "node not found" half way through.
+    #[tokio::test]
+    async fn a_card_read_racing_deletes_reads_one_consistent_card() {
+        const CARDS: usize = 40;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = board_server(&dir).await;
+        for i in 0..CARDS {
+            orch_card(&orch, &format!("c{i:02}"), &format!("Card {i}")).await;
+            orch.run_card_note(
+                "hylla_card_comment",
+                WorkNodeKind::Comment,
+                CardNoteParams {
+                    card_key: Some(format!("c{i:02}")),
+                    author: Some("orchestrator".into()),
+                    body: "a thread entry".into(),
+                    ..CardNoteParams::default()
+                },
+            )
+            .await
+            .expect("comment");
+        }
+        let work = orch.work_graph().expect("work");
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let deleting = async {
+            for i in 0..CARDS {
+                let id = work
+                    .id_for(WorkNodeKind::Card, &format!("c{i:02}"))
+                    .expect("id");
+                let card = work.node(&id).await.expect("card");
+                work.delete_card(&card).await.expect("delete");
+                tokio::task::yield_now().await;
+            }
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+        };
+        let reading = async {
+            let (mut whole, mut gone) = (0usize, 0usize);
+            let mut failures = Vec::new();
+            let mut i = 0;
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                let card_id = format!("c{:02}", i % CARDS);
+                i += 1;
+                match orch.run_card_get(CardGetParams { card_id }).await {
+                    Ok(card) => {
+                        assert!(
+                            card.comments.len() == 1 && card.counts.comments == 1,
+                            "{}: half a thread",
+                            card.card_id
+                        );
+                        whole += 1;
+                    }
+                    Err(CardToolError::CardNotFound { .. }) => gone += 1,
+                    Err(e) => failures.push(e.to_string()),
+                }
+            }
+            (whole, gone, failures)
+        };
+        let ((), (whole, gone, failures)) = tokio::join!(deleting, reading);
+        assert!(
+            whole > 0 && gone > 0,
+            "the reads did not race the deletes: {whole} whole, {gone} gone"
+        );
+        assert!(
+            failures.is_empty(),
+            "{} of {} reads failed, first: {}",
+            failures.len(),
+            whole + gone + failures.len(),
             failures[0]
         );
     }

@@ -421,8 +421,7 @@ impl SettingsDb {
         .await
     }
 
-    /// Removes column `name` and returns it as it was, so a caller that finds
-    /// a card arrived meanwhile can put it back whole. Whether any card still
+    /// Removes column `name` and returns it as it was. Whether any card still
     /// sits in it is the caller's to check; this refuses a column a workflow
     /// event moves steps to, naming the events.
     ///
@@ -458,40 +457,6 @@ impl SettingsDb {
             )
             .seal()?;
             Ok(removed)
-        })
-        .await
-    }
-
-    /// Puts back `column` exactly as [`board_column_remove`](Self::board_column_remove)
-    /// returned it, its uuid included. A column of that name declared since
-    /// is kept as it is. Returns whether the column was put back.
-    ///
-    /// # Errors
-    /// Storage failure.
-    pub async fn board_column_restore(
-        &self,
-        column: &BoardColumnDecl,
-    ) -> Result<bool, SettingsError> {
-        let column = column.clone();
-        self.board_change(move |conn| {
-            let added = conn
-                .run(
-                    "INSERT OR IGNORE INTO workflow_board_columns \
-                     (name, position, needs_human, uuid, label, hidden, private, colour) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                    (
-                        column.name.as_str(),
-                        column.position,
-                        column.needs_human,
-                        column.uuid.as_str(),
-                        column.label.as_deref(),
-                        column.hidden,
-                        column.private,
-                        column.colour.as_deref(),
-                    ),
-                )
-                .seal()?;
-            Ok(added > 0)
         })
         .await
     }
