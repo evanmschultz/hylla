@@ -59,6 +59,9 @@ export function timesLine(s: TerminalSession, now: number): string {
   return parts.join(" · ");
 }
 
+/** Something said about one terminal. */
+type About = { id: number; text: string };
+
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -68,7 +71,10 @@ export function TerminalSessionsSection() {
   const names = useTerminalNames((s) => s.names);
   const loadError = useTerminalNames((s) => s.error);
   const loaded = useTerminalNames((s) => s.loaded);
-  const [actionError, setActionError] = useState<string | null>(null);
+  // What a Rename, Reset or Close said, and the terminal it is about: it goes
+  // when that terminal does, so nothing stays on screen about a terminal that
+  // is no longer there.
+  const [actionError, setActionError] = useState<About | null>(null);
   // The terminal the confirm asks about, and its name as the person saw it,
   // kept once the confirm goes, so its title still names it while it fades
   // out.
@@ -80,13 +86,27 @@ export function TerminalSessionsSection() {
   const [renaming, setRenaming] = useState<number | null>(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
-  const [said, setSaid] = useState<string | null>(null);
+  const [said, setSaid] = useState<About | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     startTerminalNames();
     void refreshTerminalNames();
   }, []);
+
+  // A terminal that closed or whose shell ended takes what was said of it.
+  useEffect(() => {
+    const live = (about: About | null) =>
+      about !== null &&
+      sessions.some((s) => s.id === about.id && s.ended === null);
+    setSaid((about) => (live(about) ? about : null));
+    setActionError((about) => (live(about) ? about : null));
+  }, [sessions]);
+
+  const forget = () => {
+    setSaid(null);
+    setActionError(null);
+  };
 
   // Ages read "started 5m ago"; a list left open keeps them true.
   useEffect(() => {
@@ -98,14 +118,16 @@ export function TerminalSessionsSection() {
 
   const close = async (s: TerminalSession) => {
     setBusy(true);
-    setActionError(null);
-    setSaid(null);
+    forget();
     try {
       // Ended, not let go: the tab showing it hears the exit and closes.
       await invoke("pty_end", { id: s.id });
       await refreshTerminalNames();
     } catch (err) {
-      setActionError(`Could not close “${nameOf(s)}”: ${message(err)}`);
+      setActionError({
+        id: s.id,
+        text: `Could not close “${nameOf(s)}”: ${message(err)}`,
+      });
     } finally {
       setBusy(false);
       setConfirming(false);
@@ -114,15 +136,18 @@ export function TerminalSessionsSection() {
 
   const reset = async (s: TerminalSession) => {
     setBusy(true);
-    setActionError(null);
-    setSaid(null);
+    forget();
     try {
       await resetTerminalModes(s.id);
-      setSaid(
-        `Reset “${nameOf(s)}”: mouse reporting and the full-screen mode are off, and the cursor shows.`,
-      );
+      setSaid({
+        id: s.id,
+        text: `Reset “${nameOf(s)}”: mouse reporting and the full-screen mode are off, and the cursor shows.`,
+      });
     } catch (err) {
-      setActionError(`Could not reset “${nameOf(s)}”: ${message(err)}`);
+      setActionError({
+        id: s.id,
+        text: `Could not reset “${nameOf(s)}”: ${message(err)}`,
+      });
     } finally {
       setBusy(false);
     }
@@ -130,13 +155,15 @@ export function TerminalSessionsSection() {
 
   const saveName = async (s: TerminalSession) => {
     setBusy(true);
-    setActionError(null);
-    setSaid(null);
+    forget();
     try {
       await renameTerminal(s.id, draft);
       setRenaming(null);
     } catch (err) {
-      setActionError(`Could not rename “${nameOf(s)}”: ${message(err)}`);
+      setActionError({
+        id: s.id,
+        text: `Could not rename “${nameOf(s)}”: ${message(err)}`,
+      });
     } finally {
       setBusy(false);
     }
@@ -164,7 +191,7 @@ export function TerminalSessionsSection() {
         <Alert variant="destructive" data-tone="error">
           <AlertTitle>That did not work</AlertTitle>
           <AlertDescription className="[overflow-wrap:anywhere]">
-            {actionError}
+            {actionError.text}
           </AlertDescription>
         </Alert>
       ) : null}
@@ -180,7 +207,7 @@ export function TerminalSessionsSection() {
         role="status"
         data-testid="terminal-sessions-said"
       >
-        {said}
+        {said?.text}
       </p>
 
       {loaded && !loadError && sessions.length === 0 ? (
@@ -227,7 +254,10 @@ export function TerminalSessionsSection() {
                     type="button"
                     size="sm"
                     variant="ghost"
-                    onClick={() => setRenaming(null)}
+                    onClick={() => {
+                      setRenaming(null);
+                      forget();
+                    }}
                   >
                     Cancel
                   </Button>
@@ -300,7 +330,10 @@ export function TerminalSessionsSection() {
           variant="outline"
           size="sm"
           disabled={busy}
-          onClick={() => void refreshTerminalNames()}
+          onClick={() => {
+            forget();
+            void refreshTerminalNames();
+          }}
         >
           Refresh
         </Button>

@@ -7,7 +7,9 @@ import { WebDriver } from "./webdriver";
 /**
  * THE TERMINAL SESSIONS ON THE REAL DESKTOP APP (DL-429, DL-462, DL-435): the
  * Settings list of every terminal the app's terminal service runs, naming one
- * there with Enter, a name past the declared limit refused by name, a long
+ * there with Enter, a name past the declared limit refused by name, an
+ * invisible format character refused by its code point, Cancel taking the
+ * refusal away, a long
  * name cut on one line with every button still in reach, resetting one,
  * closing one and its tab, and "Reset terminal" from the command palette.
  * Everything runs on the app's own windows and its own terminal service.
@@ -18,7 +20,8 @@ import { WebDriver } from "./webdriver";
  *
  * Opt-in, as every test that opens a window is: it needs a desktop built with
  * the `wdio` feature, running in the background. Without that it reports
- * SKIP.
+ * SKIP. The gate runs this file through `src-tauri/tests/real_app_terminals.rs`,
+ * on an app of its own: it takes that app's focus and windows.
  *
  *   HYLLA_REALAPP_WEBDRIVER  the app's WebDriver, http://127.0.0.1:<port>
  *   HYLLA_REALAPP_SHOTS      where screenshots go (optional; read them)
@@ -175,15 +178,26 @@ describe.skipIf(WEBDRIVER === undefined)(
       await waitMouse(true, "the program's mouse on in the terminal");
     }
 
-    /** The Settings window, open on the terminal list and read afresh. */
+    /**
+     * The Settings window, open on the terminal list and read afresh with its
+     * own Refresh: the window may have read the list before these terminals
+     * started. Not a reload: a WebDriver call sent while the page navigates
+     * can go unanswered until the request times out.
+     */
     async function settings(): Promise<string> {
       await ok("open_settings_window", { tab: "terminals" });
       const handle = await windowShowing(/settings\.html$/);
-      await wd.run("window.__realappStale = true; location.reload();");
-      await wd.until("the terminal list, read afresh", async () =>
-        (await wd.run<boolean>("return window.__realappStale === true;"))
-          ? null
-          : wd.find('[data-testid="terminal-sessions"]'),
+      await wd.click(
+        await wd.until("the terminal list's Refresh", async () =>
+          (await wd.run<boolean>(
+            `const b = [...document.querySelectorAll('[data-testid="terminal-sessions"] button')]
+               .find((b) => b.textContent.trim() === 'Refresh' && !b.disabled);
+             b?.setAttribute('data-realapp-refresh', '');
+             return b !== undefined;`,
+          ))
+            ? wd.find("[data-realapp-refresh]")
+            : null,
+        ),
       );
       return handle;
     }
@@ -235,6 +249,28 @@ describe.skipIf(WEBDRIVER === undefined)(
         window: "settings",
       });
       await wd.switchTo(settingsWindow);
+    }
+
+    /** Cancels the rename open on `id`'s row; the refusal goes with it. */
+    async function cancelRename(id: number): Promise<void> {
+      await wd.click(
+        await wd.until("Cancel", async () =>
+          (await wd.run<boolean>(
+            `const b = [...document.querySelectorAll(arguments[0] + ' button')]
+               .find((b) => b.textContent.trim() === 'Cancel');
+             document.querySelectorAll('[data-realapp-cancel]')
+               .forEach((e) => e.removeAttribute('data-realapp-cancel'));
+             b?.setAttribute('data-realapp-cancel', '');
+             return b !== undefined;`,
+            row(id),
+          ))
+            ? wd.find("[data-realapp-cancel]")
+            : null,
+        ),
+      );
+      await wd.until("the refusal gone on Cancel", async () =>
+        (await alerts()).length === 0 ? true : null,
+      );
     }
 
     const rowName = (id: number) =>
@@ -331,19 +367,16 @@ describe.skipIf(WEBDRIVER === undefined)(
       });
       expect(refused.join("\n")).toContain("name_max_chars");
       await shot("too-long-refused");
-      await wd.click(
-        await wd.until("Cancel", async () =>
-          (await wd.run<boolean>(
-            `const b = [...document.querySelectorAll(arguments[0] + ' button')]
-               .find((b) => b.textContent.trim() === 'Cancel');
-             b?.setAttribute('data-realapp-cancel', '');
-             return b !== undefined;`,
-            row(first),
-          ))
-            ? wd.find("[data-realapp-cancel]")
-            : null,
-        ),
+      await cancelRename(first);
+
+      // An invisible character that turns the text around is refused by its
+      // code point: the name shown would not be the name kept.
+      await renameByEnter(settingsWindow, first, "‮evil tab");
+      await wd.until("the format character refused", async () =>
+        (await alerts()).some((a) => a.includes("U+202E")) ? true : null,
       );
+      await shot("format-character-refused");
+      await cancelRename(first);
       expect((await sessions()).find((s) => s.id === first)?.name).toBe(
         "REAL APP MAIN",
       );

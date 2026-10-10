@@ -134,6 +134,19 @@ describe("TabBar new-tab button", () => {
     expect(scroller?.contains(plus)).toBe(false);
   });
 
+  // An icon-only button: a title is only a hover tip, and VoiceOver on a
+  // phone does not always read it, so the name is its own label.
+  it("new_tab_button_has_an_accessible_name_of_its_own", () => {
+    for (const phone of [false, true]) {
+      if (phone) phoneBuild();
+      bar(phone);
+      const plus = screen.getByRole("button", { name: "New tab" });
+      expect(plus.getAttribute("aria-label")).toBe("New tab");
+      expect(plus.getAttribute("aria-haspopup")).toBe("menu");
+      cleanup();
+    }
+  });
+
   it("desktop_new_tab_button_keeps_its_place_after_the_tabs", () => {
     bar(false);
     const plus = screen.getByTitle("New tab");

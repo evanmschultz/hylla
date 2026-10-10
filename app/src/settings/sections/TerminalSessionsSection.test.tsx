@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import {
+  refreshTerminalNames,
   type TerminalSession,
   useTerminalNames,
 } from "@/modules/terminal/lib/terminalNames";
@@ -237,6 +238,112 @@ describe("Settings › Terminal sessions", () => {
     expect(alert.getAttribute("data-tone")).toBe("error");
     expect(alert.textContent).toContain("Could not reset “hylla · zsh”");
     expect(alert.textContent).toContain("nothing to reset");
+  });
+
+  describe("what it said about a terminal goes once it no longer holds", () => {
+    const said = () => screen.getByTestId("terminal-sessions-said").textContent;
+
+    async function resetZsh() {
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole("button", { name: "Reset hylla · zsh" }),
+        );
+      });
+      await waitFor(() => expect(said()).toMatch(/^Reset “hylla · zsh”/));
+    }
+
+    async function refusedRename() {
+      refuse = "a terminal's name may not hold U+202E";
+      fireEvent.click(
+        screen.getByRole("button", { name: "Rename hylla · zsh" }),
+      );
+      fireEvent.change(screen.getByRole("textbox"), {
+        target: { value: "‮evil" },
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      });
+      expect((await screen.findByRole("alert")).textContent).toContain(
+        "Could not rename “hylla · zsh”",
+      );
+      refuse = null;
+    }
+
+    const cancel = () =>
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    const refresh = async () => {
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+      });
+    };
+
+    /** Terminal `id` ended somewhere else: a tab, the phone, its shell. */
+    const closedElsewhere = async (id: number) => {
+      held = held.filter((t) => t.id !== id);
+      await act(async () => {
+        await refreshTerminalNames();
+      });
+    };
+
+    it("on Cancel", async () => {
+      render(<TerminalSessionsSection />);
+      await rows();
+      await resetZsh();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Rename hylla · zsh" }),
+      );
+      cancel();
+      expect(said()).toBe("");
+
+      await refusedRename();
+      cancel();
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("on Refresh", async () => {
+      render(<TerminalSessionsSection />);
+      await rows();
+      await resetZsh();
+      await refresh();
+      expect(said()).toBe("");
+
+      await refusedRename();
+      await refresh();
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("when that terminal closes, and not when another does", async () => {
+      render(<TerminalSessionsSection />);
+      await rows();
+      await resetZsh();
+      // Control: another terminal closing leaves what was said of this one.
+      await closedElsewhere(7);
+      expect(screen.getAllByTestId("terminal-session-row")).toHaveLength(1);
+      expect(said()).toMatch(/^Reset “hylla · zsh”/);
+      await closedElsewhere(3);
+      expect(said()).toBe("");
+
+      held = [terminal(3)];
+      await act(async () => {
+        await refreshTerminalNames();
+      });
+      await rows();
+      await refusedRename();
+      await closedElsewhere(3);
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("when that terminal's shell ends", async () => {
+      render(<TerminalSessionsSection />);
+      await rows();
+      await resetZsh();
+      held = held.map((t) => (t.id === 3 ? { ...t, ended: 0 } : t));
+      await act(async () => {
+        await refreshTerminalNames();
+      });
+      expect(said()).toBe("");
+    });
   });
 
   it("an ended terminal says so, and cannot be reset", async () => {

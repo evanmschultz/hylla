@@ -218,6 +218,45 @@ fn a_name_is_kept_until_taken_away_and_a_bad_one_is_refused() {
     assert!(!rename(&daemon.socket, "gone", Some("x"), NAME_MAX, TIMEOUT).unwrap());
 }
 
+/// An invisible format character (Unicode category Cf) makes a name show
+/// different text from what is stored: a right-to-left override shows
+/// "evil tab" as "bat live". Each is refused, naming its code point, and the
+/// kept name stays.
+#[test]
+fn a_name_with_an_invisible_format_character_is_refused_by_its_code_point() {
+    let dir = socket_dir();
+    let work = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(&dir.path().join("s.sock"));
+    let _client = Client::open(&daemon.socket, &shell("s", work.path()), TIMEOUT).expect("open");
+
+    // Positive control: visible letters from any script are a name.
+    let kept = "café ✓ 日本 עברית";
+    assert!(rename(&daemon.socket, "s", Some(kept), NAME_MAX, TIMEOUT).unwrap());
+    assert_eq!(listed(&daemon.socket, "s").name.as_deref(), Some(kept));
+
+    for (bad, point) in [
+        ("\u{202E}evil tab", "U+202E"),
+        ("zero\u{200B}width", "U+200B"),
+        ("joiner\u{200D}", "U+200D"),
+        ("\u{FEFF}bom", "U+FEFF"),
+        ("isolate \u{2066}x", "U+2066"),
+        ("soft\u{00AD}hyphen", "U+00AD"),
+        ("tag\u{E0041}", "U+E0041"),
+    ] {
+        match rename(&daemon.socket, "s", Some(bad), NAME_MAX, TIMEOUT) {
+            Err(ClientError::Refused(why)) => {
+                assert!(why.contains(point), "{bad:?}: {why}");
+            }
+            other => panic!("{bad:?} was not refused: {other:?}"),
+        }
+    }
+    assert_eq!(
+        listed(&daemon.socket, "s").name.as_deref(),
+        Some(kept),
+        "a refused name replaced the one kept"
+    );
+}
+
 /// A program that turned the mouse on and never turned it off: a reset
 /// reaches the client attached now, and a client attaching later replays the
 /// session into the same modes the attached one is in.
