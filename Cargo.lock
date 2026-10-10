@@ -2970,6 +2970,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+ "unicode-properties",
 ]
 
 [[package]]
@@ -3017,6 +3018,7 @@ dependencies = [
  "rusqlite",
  "tempfile",
  "thiserror",
+ "time",
  "tokio",
 ]
 

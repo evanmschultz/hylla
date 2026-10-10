@@ -420,9 +420,10 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
         (await rowsInBell()).some((r) => r.includes(ELSEWHERE)) ? true : null,
       30_000,
     );
+    // No board tool writes as the person, so another agent answers.
     workWrite("hylla_question_answer", {
       question_id: other.questionId,
-      author: "developer",
+      author: "reviewer",
       body: "Yes, on the phone.",
     });
     await wd.until(

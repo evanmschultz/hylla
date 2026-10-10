@@ -27,14 +27,23 @@ async function boardCards(page: Page): Promise<FreeCard[]> {
   return ((await res.json()) as { free_cards: FreeCard[] }).free_cards;
 }
 
-/** This project's card to delete; `undefined` once it is gone. */
+/**
+ * This project's card to delete; `undefined` once it is gone. Its place in
+ * the column is left out: every project's seeded cards share Backlog, so the
+ * place moves while this card does not.
+ */
 async function deleteTarget(
   page: Page,
   project: string,
 ): Promise<FreeCard | undefined> {
-  return (await boardCards(page)).find((c) =>
+  const card = (await boardCards(page)).find((c) =>
     c.id.endsWith(`/e2e-delete-${project}`),
   );
+  if (card === undefined) return undefined;
+  const { position: _place, ...rest } = card as FreeCard & {
+    position?: unknown;
+  };
+  return rest;
 }
 
 async function openPanel(page: Page, card: FreeCard) {

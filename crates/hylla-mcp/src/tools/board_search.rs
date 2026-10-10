@@ -165,7 +165,8 @@ pub struct BoardSearchCardDto {
 /// What the search left out, and why.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct BoardSearchReportDto {
-    /// Cards on the board, archived ones included.
+    /// Cards on the board an agent may read, archived ones included; the
+    /// person's own columns are not counted.
     pub on_board: usize,
     /// Left out by `columns`.
     pub not_in_columns: usize,
@@ -527,11 +528,21 @@ impl HyllaServer {
             limit: params.limit,
             cursor: params.cursor,
         };
-        let page = hylla_work::search_board_as_declared(
+        // The person's own columns are not an agent's to search: their cards
+        // are neither returned nor counted (DL-574 item 3).
+        let withheld = match self.settings_db().ok() {
+            Some(db) => hylla_work::board_columns(db)
+                .await
+                .map_err(BoardSearchRefusal::from)?
+                .private(),
+            None => std::collections::BTreeSet::new(),
+        };
+        let page = hylla_work::search_board_withholding(
             work,
             self.settings_db().ok(),
             self.board_cascade(),
             request,
+            withheld,
         )
         .await?;
         Ok(output(page))

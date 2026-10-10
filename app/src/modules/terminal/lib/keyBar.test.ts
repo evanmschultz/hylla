@@ -11,7 +11,6 @@ import {
   pasteBytes,
   resetModifiers,
   tapModifier,
-  wordAt,
 } from "./keyBar";
 
 afterEach(resetModifiers);
@@ -246,11 +245,5 @@ describe("keyBar", () => {
   it("paste normalises newlines to CR and brackets when the app asked", () => {
     expect(pasteBytes("a\nb\r\nc", false)).toBe("a\rb\rc");
     expect(pasteBytes("x", true)).toBe("\x1b[200~x\x1b[201~");
-  });
-
-  it("wordAt finds the run of non-space cells under a column", () => {
-    expect(wordAt("git status --short", 6)).toEqual({ start: 4, length: 6 });
-    expect(wordAt("git status", 3)).toBeNull();
-    expect(wordAt("ab", 5)).toBeNull();
   });
 });

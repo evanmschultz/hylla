@@ -14,13 +14,14 @@
 //! every event from a channel it has not approved, and the gate's probe copy
 //! of this serve may be the one that sent it.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use hylla_model::{NodeId, Snapshot};
 use hylla_work::{
-    Author, ReceiptStage, WorkEdgeKind, WorkError, WorkGraph, WorkHead, WorkNode, WorkNodeKind,
+    Author, BoardChange, ReceiptStage, WorkEdgeKind, WorkError, WorkGraph, WorkHead, WorkNode,
+    WorkNodeKind,
 };
 use rmcp::model::{CustomNotification, ServerNotification};
 use rmcp::service::{Peer, RoleServer, ServiceError};
@@ -81,7 +82,7 @@ impl BoardChannel {
     /// What Claude is told about the events when the server connects.
     pub(crate) fn instructions(&self) -> String {
         format!(
-            "Board events arrive as <channel kind=\"card|comment|answer|follow_up|question\" card_id=… item_id=…>.\n\
+            "Board events arrive as <channel kind=\"card|comment|board_change|answer|follow_up|question\" card_id=… item_id=…>.\n\
              Each one is a board item addressed to you, carried in full.\n\
              Read the rest of the card's thread with {}.\n\
              After reading one, call hylla_card_ack with card_key set to its card_id, and its item_id.",
@@ -97,6 +98,9 @@ pub enum BoardChannelError {
     /// Reading or writing `work.db` failed.
     #[error("board channel could not use work.db: {0}")]
     Work(#[from] WorkError),
+    /// Reading which columns are the person's alone failed.
+    #[error("board channel could not read the declared columns: {0}")]
+    Settings(#[from] hylla_settings::SettingsError),
     /// The notification could not be written to the client.
     #[error("board channel could not send an event: {0}")]
     Send(#[source] ServiceError),
@@ -139,6 +143,16 @@ fn whole(question: &WorkNode) -> String {
     match question.title.as_deref().map(str::trim) {
         Some(title) if !title.is_empty() && title != body => format!("{title}\n{body}"),
         _ => body.to_owned(),
+    }
+}
+
+/// A card in full: its title over its text.
+fn whole_card(card: &WorkNode, title: &str) -> String {
+    let body = card.body.trim();
+    if body.is_empty() {
+        title.to_owned()
+    } else {
+        format!("{title}\n{body}")
     }
 }
 
@@ -187,11 +201,15 @@ fn followed(head: &WorkHead, question: &NodeId) -> Result<Option<WorkNode>, Work
     Ok(None)
 }
 
-/// What one scan found waiting for the channel's author.
+/// What one scan found waiting for the channel's author. Nothing on a card in
+/// a column that is the person's alone (`private`) goes out (DL-574 item 3),
+/// whoever it names, save the one line saying the card went in; that line
+/// shows the card by its key alone, since its title may have changed inside.
 fn due_events(
     head: &WorkHead,
     channel: &BoardChannel,
     sent: &HashSet<NodeId>,
+    private: &BTreeSet<String>,
 ) -> Result<Vec<ChannelEvent>, WorkError> {
     let me = channel.author.as_str();
     let mut events = Vec::new();
@@ -206,7 +224,11 @@ fn due_events(
                 continue;
             }
             let item = head.node(&id)?;
-            if item.author.as_str() == me || !item.to.iter().any(|to| to == me) {
+            // An entry that says it notifies no one is recorded, never sent.
+            if item.author.as_str() == me
+                || !item.to.iter().any(|to| to == me)
+                || item.notify == Some(false)
+            {
                 continue;
             }
             let Some(card_id) = card_of(head, &item)? else {
@@ -216,32 +238,48 @@ fn due_events(
             if channel.card.as_deref().is_some_and(|pin| pin != card_key) {
                 continue;
             }
+            let card = head.node(&card_id)?;
+            let hidden = card.column.as_ref().is_some_and(|c| private.contains(c));
+            let went_in = matches!(
+                item.change,
+                Some(BoardChange::Moved {
+                    concealed: true,
+                    ..
+                })
+            );
+            if hidden && !went_in {
+                continue;
+            }
             let receipts = head.receipts_of(&id)?;
             let mine = |stage| receipts.iter().any(|r| r.to == me && r.stage == stage);
             if mine(ReceiptStage::Received) {
                 continue;
             }
-            let card = head.node(&card_id)?;
             let again = mine(ReceiptStage::Delivered);
             let files = head.attachments_of(&id)?.len();
-            events.push(event(head, &item, &card, &card_key, again, files)?);
+            let title = if hidden {
+                card_key.clone()
+            } else {
+                card.title.clone().unwrap_or_else(|| card_key.clone())
+            };
+            events.push(event(head, &item, &card, &card_key, &title, again, files)?);
         }
     }
     events.sort_by(|a, b| a.order.cmp(&b.order));
     Ok(events)
 }
 
-/// The event for `item` on `card`.
+/// The event for `item` on `card`, which it names as `title`.
 fn event(
     head: &WorkHead,
     item: &WorkNode,
     card: &WorkNode,
     card_key: &str,
+    title: &str,
     again: bool,
     files: usize,
 ) -> Result<ChannelEvent, WorkError> {
     let who = item.author.as_str();
-    let title = card.title.clone().unwrap_or_else(|| card_key.to_owned());
     let mut meta = BTreeMap::from([
         ("card_id", card_key.to_owned()),
         ("item_id", item.id.to_string()),
@@ -253,6 +291,23 @@ fn event(
             format!("{who} made card {card_key}: {title}"),
             item.body.clone(),
         ),
+        // A board change: the line says what changed. A card leaving the
+        // person's own column is sent whole, since nothing of it was before.
+        WorkNodeKind::Comment if item.change.is_some() => {
+            let change = item.change.as_ref().map(BoardChange::action);
+            meta.insert("action", change.unwrap_or_default().to_owned());
+            let revealed = matches!(item.change, Some(BoardChange::Moved { revealed: true, .. }));
+            let rest = if revealed {
+                format!("{}\n\n{}", item.body, whole_card(card, title))
+            } else {
+                item.body.clone()
+            };
+            (
+                "board_change",
+                format!("{who} changed {card_key} \"{title}\":"),
+                rest,
+            )
+        }
         WorkNodeKind::Comment => (
             "comment",
             format!("{who} commented on {card_key} \"{title}\":"),
@@ -325,6 +380,10 @@ fn corrupt(item: &WorkNode, reason: &str) -> WorkError {
 pub(crate) struct Watcher {
     channel: BoardChannel,
     work: Arc<WorkGraph>,
+    /// Where the columns are declared, read at each look so a column made
+    /// the person's alone holds back what is on its cards from the next one.
+    /// A serve with no `settings.db` declares no columns, so none is private.
+    settings: Option<hylla_settings::SettingsDb>,
     /// The write the last scan read up to; `None` before the first, so the
     /// first poll reads the board whatever was written while no one watched.
     last: Option<Snapshot>,
@@ -335,10 +394,15 @@ pub(crate) struct Watcher {
 
 impl Watcher {
     /// Nothing counts as seen: the first poll offers every item still waiting.
-    pub(crate) fn start(channel: BoardChannel, work: Arc<WorkGraph>) -> Self {
+    pub(crate) fn start(
+        channel: BoardChannel,
+        work: Arc<WorkGraph>,
+        settings: Option<hylla_settings::SettingsDb>,
+    ) -> Self {
         Self {
             channel,
             work,
+            settings,
             last: None,
             sent: HashSet::new(),
             rows_read: 0,
@@ -359,9 +423,13 @@ impl Watcher {
             return Ok(Vec::new());
         }
         let head = self.work.head().await?;
+        let private = match &self.settings {
+            Some(db) => hylla_work::board_columns(db).await?.private(),
+            None => BTreeSet::new(),
+        };
         self.last = Some(head.at());
         self.rows_read = head.rows_read();
-        Ok(due_events(&head, &self.channel, &self.sent)?)
+        Ok(due_events(&head, &self.channel, &self.sent, &private)?)
     }
 
     /// Records that `event` was handed over, so this serve never sends it
@@ -518,7 +586,7 @@ mod tests {
         )
         .await;
 
-        let mut watcher = Watcher::start(channel(Some("c1")), Arc::clone(&work));
+        let mut watcher = Watcher::start(channel(Some("c1")), Arc::clone(&work), None);
         let events = take(&mut watcher).await;
         let items: Vec<&str> = events.iter().map(|e| e.meta["item_id"].as_str()).collect();
         assert_eq!(
@@ -566,7 +634,7 @@ mod tests {
         let on = card(&work, "c1", "orchestrator", &[]).await;
         let mine = ask(&work, &on, "q-mine", "orchestrator", "mine?\nmore").await;
         let theirs = ask(&work, &on, "q-theirs", "someone", "theirs?").await;
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work));
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
         assert!(take(&mut watcher).await.is_empty(), "nothing addressed yet");
 
         let answer = work
@@ -624,13 +692,13 @@ mod tests {
         let read = comment(&work, &on, "read", "developer", &["orchestrator"]).await;
         let unread = comment(&work, &on, "unread", "developer", &["orchestrator"]).await;
 
-        let mut first = Watcher::start(channel(None), Arc::clone(&work));
+        let mut first = Watcher::start(channel(None), Arc::clone(&work), None);
         assert_eq!(take(&mut first).await.len(), 2);
         work.record_receipt(&read.id, &author("orchestrator"), ReceiptStage::Received)
             .await
             .expect("ack");
 
-        let mut second = Watcher::start(channel(None), Arc::clone(&work));
+        let mut second = Watcher::start(channel(None), Arc::clone(&work), None);
         let events = take(&mut second).await;
         assert_eq!(events.len(), 1, "{events:?}");
         assert_eq!(events[0].meta["item_id"], unread.id.to_string());
@@ -673,7 +741,7 @@ mod tests {
                 .expect("attach");
         }
 
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work));
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
         let events = take(&mut watcher).await;
         assert_eq!(events.len(), 1, "{events:?}");
         assert_eq!(
@@ -690,7 +758,7 @@ mod tests {
         let work = work(&dir).await;
         let on = card(&work, "c1", "orchestrator", &[]).await;
         let said = comment(&work, &on, "c", "developer", &["orchestrator"]).await;
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work));
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
         assert!(
             work.receipts_of(std::slice::from_ref(&said.id))
                 .await
@@ -713,6 +781,162 @@ mod tests {
         );
     }
 
+    /// The person's board changes reach the orchestrator as `board_change`
+    /// events (DL-574 item 4); an agent's change and an entry that says it
+    /// notifies no one never do; a card leaving the person's own column
+    /// arrives whole (item 3).
+    #[tokio::test]
+    async fn the_persons_board_changes_reach_the_orchestrator_and_nothing_else_does() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: names(&["orchestrator"]),
+            })
+            .await
+            .expect("recipients");
+        let declared = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let on = work
+            .create_card(
+                NewCard {
+                    key: "c1".to_owned(),
+                    author: author("orchestrator"),
+                    title: "Title c1".to_owned(),
+                    column: "drafts".to_owned(),
+                    body: "the draft text".to_owned(),
+                    to: Vec::new(),
+                },
+                &declared,
+            )
+            .await
+            .expect("card");
+        let board = hylla_work::Board::new(&work, &settings);
+        let developer = author(hylla_work::DEVELOPER);
+        board
+            .place(&on, &developer, "ready", None)
+            .await
+            .expect("out of drafts");
+        let on = work.node(&on.id).await.expect("read");
+        board
+            .pin(&on, &author("orchestrator"), true)
+            .await
+            .expect("an agent's change");
+        work.create_entry(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "quiet".to_owned(),
+                author: author("developer"),
+                body: "just a note".to_owned(),
+                to: names(&["orchestrator"]),
+            },
+            &[(WorkEdgeKind::On, on.id.clone())],
+            hylla_work::EntryMeta {
+                label: None,
+                notify: Some(false),
+            },
+        )
+        .await
+        .expect("quiet entry");
+
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        let events = take(&mut watcher).await;
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].meta["kind"], "board_change");
+        assert_eq!(events[0].meta["action"], "moved");
+        assert_eq!(
+            events[0].content,
+            "developer changed c1 \"Title c1\":\nMoved from Drafts to Ready.\n\nTitle c1\nthe draft text"
+        );
+    }
+
+    /// Nothing on a card in a column that is the person's alone reaches the
+    /// orchestrator, whoever it names (DL-574 item 3): not the card, not a
+    /// comment on it, not an edit while it is there. The one line saying the
+    /// card went in does, naming the card by its key alone, so a title
+    /// changed inside never shows.
+    #[tokio::test]
+    async fn nothing_in_a_private_column_reaches_the_orchestrator_but_the_line_in() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: names(&["orchestrator"]),
+            })
+            .await
+            .expect("recipients");
+        let declared = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let new = |key: &str, column: &str| NewCard {
+            key: key.to_owned(),
+            author: author(hylla_work::DEVELOPER),
+            title: format!("SECRET {key}"),
+            column: column.to_owned(),
+            body: format!("secret body {key}"),
+            to: names(&["orchestrator"]),
+        };
+        let draft = work
+            .create_card(new("d1", "drafts"), &declared)
+            .await
+            .expect("draft");
+        comment(&work, &draft, "inside", "developer", &["orchestrator"]).await;
+        let open = work
+            .create_card(new("o1", "ready"), &declared)
+            .await
+            .expect("open");
+        let board = hylla_work::Board::new(&work, &settings);
+        let developer = author(hylla_work::DEVELOPER);
+        board
+            .place(&open, &developer, "drafts", None)
+            .await
+            .expect("into drafts");
+        let open = work.node(&open.id).await.expect("read");
+        board
+            .edit(
+                &open,
+                &developer,
+                Some("SECRET renamed".to_owned()),
+                None,
+                &WorkLimits::resolve(&cascade()).expect("limits"),
+            )
+            .await
+            .expect("edit inside");
+
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        let events = take(&mut watcher).await;
+        assert!(
+            events.iter().all(|e| !e.content.contains("SECRET renamed")
+                && !e.content.contains("secret body d1")
+                && !e.content.contains("says inside")),
+            "a draft leaked: {events:?}"
+        );
+        let kinds: Vec<(&str, &str)> = events
+            .iter()
+            .map(|e| (e.meta["card_id"].as_str(), e.meta["kind"].as_str()))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![("o1", "board_change")],
+            "only the line saying the card went in; the card itself is private now: {events:?}"
+        );
+        assert_eq!(
+            events[0].content,
+            "developer changed o1 \"o1\":\nMoved from Ready to Drafts."
+        );
+    }
+
     /// How many rows one look at the board reads, at n, 2n and 4n items.
     /// Shown, never gated on.
     #[tokio::test]
@@ -720,7 +944,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let work = work(&dir).await;
         let on = card(&work, "c1", "orchestrator", &[]).await;
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work));
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
         let mut written = 0;
         for n in [25, 50, 100] {
             while written < n {

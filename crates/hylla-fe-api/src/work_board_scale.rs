@@ -16,8 +16,8 @@ use hylla_model::{
 use hylla_settings::SettingsDb;
 use hylla_storage::{
     ArtifactMeta, CasExpectation, GraphHead, PromoteReport, PromoteWorking, ReconcileReport,
-    SnapshotVersion, Storage, StorageError, VectorIndex, WorkingAdvance, WorkingAdvanceReport,
-    WorkingSetOp,
+    RowWindowTimes, SnapshotTime, SnapshotVersion, Storage, StorageError, VectorIndex,
+    WorkingAdvance, WorkingAdvanceReport, WorkingSetOp,
 };
 use hylla_storage_sqlite::SqliteStorage;
 use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNode, WorkNodeKind};
@@ -92,6 +92,23 @@ impl Storage for CallCount {
         r: &ArtifactRef,
     ) -> Result<Vec<SnapshotVersion>, StorageError> {
         self.inner.snapshot_versions(r).await
+    }
+    async fn snapshot_time(
+        &self,
+        scope: &Scope,
+        snapshot: Snapshot,
+    ) -> Result<Option<SnapshotTime>, StorageError> {
+        self.inner.snapshot_time(scope, snapshot).await
+    }
+    async fn row_window_times(&self, uuid: &str) -> Result<Option<RowWindowTimes>, StorageError> {
+        self.inner.row_window_times(uuid).await
+    }
+    async fn node_windows(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+    ) -> Result<Vec<RowWindowTimes>, StorageError> {
+        self.inner.node_windows(scope, id).await
     }
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
         self.inner.apply(cs).await
@@ -443,14 +460,7 @@ async fn one_board_read_at_five_hundred_cards() {
         crate::work_board::kanban_board_mark(&work, &settings)
             .await
             .expect("mark");
-        KanbanBoard {
-            columns: Vec::new(),
-            runs: Vec::new(),
-            cards: Vec::new(),
-            free_cards: Vec::new(),
-            person: None,
-            recipients_default: Vec::new(),
-        }
+        KanbanBoard::default()
     })
     .await;
     let wire = serde_json::to_vec(&board).unwrap().len();
@@ -481,6 +491,44 @@ async fn one_board_read_at_five_hundred_cards() {
     // first versions of the cards: four calls, whatever the board holds.
     assert_eq!((calls, streams), (4, 3), "batched board read");
     assert_eq!((mark_calls, mark_streams), (1, 0), "mark read");
+}
+
+/// The counting spy answers snapshot times from the real store it wraps,
+/// never with the trait's refusal.
+#[tokio::test]
+async fn the_call_counter_forwards_snapshot_times() {
+    use hylla_test_support::fixtures::{make_changeset, make_node, test_artifact};
+
+    let dir = tempfile::tempdir().unwrap();
+    let storage = SqliteStorage::open_local(dir.path().join("hylla.db"))
+        .await
+        .expect("store");
+    let spy = CallCount::new(Arc::new(storage));
+    spy.ensure_schema().await.expect("schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let c1 = Snapshot::committed(1).expect("c1");
+    let node = make_node(&artifact, "dated", c1.value());
+    spy.apply(make_changeset(scope.clone(), vec![node.clone()]))
+        .await
+        .expect("apply");
+
+    let made = spy
+        .snapshot_time(&scope, c1)
+        .await
+        .expect("forwarded")
+        .expect("the written snapshot is dated");
+    let windows = spy
+        .node_windows(&scope, &node.core.id)
+        .await
+        .expect("forwarded");
+    assert_eq!(windows.len(), 1);
+    let found = spy
+        .row_window_times(&windows[0].uuid)
+        .await
+        .expect("forwarded")
+        .expect("the row's uuid is found");
+    assert_eq!(found.start, made);
 }
 
 /// The batched read and the per-card read agree on the small shapes the board

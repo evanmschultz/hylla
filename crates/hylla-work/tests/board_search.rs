@@ -404,7 +404,11 @@ async fn keyword_search_reads_past_the_index_page_and_reports_every_cut() {
             .try_collect()
             .await
             .expect("edges");
-        assert_eq!(nodes.len(), 45, "control: one row per card, nothing else");
+        assert_eq!(
+            nodes.len(),
+            46,
+            "control: one row per card and the column's own, nothing else"
+        );
         assert_eq!(all.report.keyword_hits_read, 45, "{:?}", all.report);
         assert_eq!(
             all.report.board_rows_read,

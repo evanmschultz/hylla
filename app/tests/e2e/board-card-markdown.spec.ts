@@ -63,9 +63,10 @@ test.describe("card text as Markdown (live devserver)", () => {
       title: QUESTION,
       body: "Say which, and **why**.",
     }) as { node_id: string };
+    // No board tool writes as the person, so another agent answers.
     workWrite("hylla_question_answer", {
       question_id: asked.node_id,
-      author: "developer",
+      author: "reviewer",
       body: ANSWER,
     });
     workWrites(

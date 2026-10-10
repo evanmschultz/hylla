@@ -1198,7 +1198,7 @@ impl HyllaServer {
             .map_err(|err| {
                 let message = if board_write {
                     format!(
-                        "`{}` is orchestrator-only; an agent cannot move or archive a board card",
+                        "`{}` is orchestrator-only; an agent cannot change a board card's place, pin, archive, text or look, or the board's columns",
                         request.name
                     )
                 } else {
@@ -1561,6 +1561,7 @@ async fn serve_session(server: HyllaServer) -> Result<(), ServeStdioError> {
         (Some(channel), Some(work)) => Some(board_channel::Watcher::start(
             channel.clone(),
             std::sync::Arc::clone(work),
+            server.settings.clone(),
         )),
     };
     let running = server

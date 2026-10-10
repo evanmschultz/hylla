@@ -266,7 +266,7 @@ describe("the card actions control", () => {
 
   it("shows a refused move with the desktop's reason, and keeps the card", async () => {
     desktop.hylla_card_move = () => {
-      throw `card "${ID}" changed since it was read; reload and try again`;
+      throw `another writer moved it to done first, so card "${ID}" was not changed; reload and try again`;
     };
     const { onMoved } = open();
     await pick("Move right to Done");
@@ -274,7 +274,9 @@ describe("the card actions control", () => {
     expect(alert.getAttribute("role")).toBe("alert");
     expect(alert.getAttribute("data-tone")).toBe("error");
     expect(alert.textContent).toContain("Move refused");
-    expect(alert.textContent).toContain("changed since it was read");
+    expect(alert.textContent).toContain(
+      "another writer moved it to done first, so card",
+    );
     expect(onMoved).not.toHaveBeenCalled();
     expect(status()).toBe("In Waiting on you");
   });

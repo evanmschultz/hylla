@@ -12,6 +12,10 @@ pub mod api;
 /// folder and attached by reference; feature-gated with the board it lands on.
 #[cfg(feature = "work-board")]
 pub mod attachment_save;
+/// The person's board control: pins, edits, kinds and colours, history, and
+/// the board's columns and declarations; feature-gated with the board.
+#[cfg(feature = "work-board")]
+pub mod board_control;
 /// One search over the board, and the setting that turns board embeddings on;
 /// feature-gated with the board it searches.
 #[cfg(feature = "work-board")]
@@ -60,7 +64,7 @@ pub use hylla_work::Author;
 #[cfg(feature = "work-board")]
 pub use hylla_work::{
     AttachPolicy, AttachmentFile, DEVELOPER, DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind,
-    WorkNode, WorkNodeKind, plain_size, probe_all,
+    WorkLimits, WorkNode, WorkNodeKind, plain_size, probe_all,
 };
 /// Re-exported so a host opens `work.db` through the seam it already holds,
 /// never a second dep edge that could resolve the path differently.
@@ -71,16 +75,18 @@ pub use hylla_work::{WorkError, WorkGraph};
 pub use api::SettingsPromptGate;
 pub use api::{FeApi, IngestDeclared, LanguageServerSource, LiveFeApi, PromptProfileGate};
 pub use dto::{
-    ArtifactSummary, ArtifactTypeChoice, CardAnswerOutcome, CardAnswerRequest, CardArchiveRequest,
-    CardChangeOutcome, CardCommentRequest, CardCreateRequest, CardDeleteOutcome, CardDeleteRequest,
-    CardMoveRequest, CardWriteOutcome, DECL_LEVEL_EXCLUDED_KINDS, EnrichmentCoverage, FeError,
-    GraphExclusions, GraphNode, GraphView, GraphViewQuery, IngestChoices, IngestRequest,
-    IngestSummary, IngestTypeDefaultRequest, KanbanAttachment, KanbanBoard, KanbanBoardMark,
-    KanbanCard, KanbanCardRead, KanbanColumn, KanbanCopyOf, KanbanEntry, KanbanFreeCard,
-    KanbanQuestion, KanbanReceipt, KanbanRun, MarkupCopy, MarkupOriginal, NodeDetail,
-    PromptSetChoice, SearchRequest, ServerWithoutReadySignal, UnservedLanguage, VectorMode,
-    VectorRefusal, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest,
-    parse_node_id, passes_decl_level_filter,
+    ArchivedLaneRequest, ArtifactSummary, ArtifactTypeChoice, BoardColumnRequest, BoardTagRequest,
+    CardAnswerOutcome, CardAnswerRequest, CardArchiveRequest, CardChangeOutcome,
+    CardCommentRequest, CardCreateRequest, CardDeleteOutcome, CardDeleteRequest, CardEditRequest,
+    CardMoveRequest, CardPinRequest, CardStyleRequest, CardWriteOutcome, DECL_LEVEL_EXCLUDED_KINDS,
+    EnrichmentCoverage, FeError, GraphExclusions, GraphNode, GraphView, GraphViewQuery,
+    IngestChoices, IngestRequest, IngestSummary, IngestTypeDefaultRequest, KanbanAttachment,
+    KanbanBoard, KanbanBoardMark, KanbanCard, KanbanCardRead, KanbanCardVersion, KanbanColumn,
+    KanbanCopyOf, KanbanEntry, KanbanFreeCard, KanbanQuestion, KanbanReceipt, KanbanRun, KanbanTag,
+    MarkupCopy, MarkupOriginal, NodeDetail, PromptSetChoice, SearchRequest,
+    ServerWithoutReadySignal, UnservedLanguage, VectorMode, VectorRefusal, WorkflowEvent,
+    WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest, parse_node_id,
+    passes_decl_level_filter,
 };
 /// DL-163: the ONE path by which `app/src-tauri` reaches the shared
 /// content-embedding resolver.

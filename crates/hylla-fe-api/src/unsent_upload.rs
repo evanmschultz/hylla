@@ -325,6 +325,7 @@ mod tests {
                             attachment_id: self.original_id.clone(),
                         },
                     }],
+                    label: None,
                 },
                 now,
             )
