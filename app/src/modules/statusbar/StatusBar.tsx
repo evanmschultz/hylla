@@ -48,6 +48,12 @@ type Props = {
   /** Active editor has unsaved edits; the phone shows a Save button. */
   saveDirty?: boolean;
   onSave?: () => void;
+  /**
+   * The open view's own text surface (`tabFontSurface`), when it is a
+   * terminal or an editor: its status is its chrome, so that view's own size
+   * reaches it (DL-599). The window's controls in the bar keep the window's.
+   */
+  surface?: "terminal" | "editor";
 };
 
 // What a private tab really does: it is never saved, so it never comes back.
@@ -75,6 +81,7 @@ export function StatusBar({
   compact = false,
   saveDirty = false,
   onSave,
+  surface,
 }: Props) {
   const panelOpen = useChatStore((s) => s.panelOpen);
   const openPanel = useChatStore((s) => s.openPanel);
@@ -84,6 +91,8 @@ export function StatusBar({
       <footer
         data-phone-status
         data-testid="phone-status-strip"
+        // The whole strip is the open terminal's or editor's own row.
+        data-font-surface={surface}
         // Padding on every side: a button drawn edge to edge reads as part of
         // the strip's border, and the strip is as tall as its buttons need.
         className="@container flex shrink-0 items-center gap-1 border-t border-border/60 bg-card/60 py-1 pr-1 pl-3 text-small"
@@ -143,42 +152,49 @@ export function StatusBar({
     <footer className="flex h-8 shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-card/60 pl-3 pr-4 text-small">
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <WorkspaceEnvSelector onSelect={onWorkspaceChange} />
-        <CwdBreadcrumb
-          cwd={cwd}
-          filePath={filePath}
-          home={home}
-          onCd={onCd}
-          fallbackLabel={fallbackLabel}
-        />
-        <LspStatusPill filePath={filePath ?? null} />
-        <DiagnosticsBadge filePath={filePath ?? null} />
-        {privateActive ? (
-          // A toggletip, not a hover tooltip: pressing it is how anyone, on a
-          // keyboard or a screen reader too, asks for the detail.
-          <Popover>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                className="flex shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-amber-500/15 px-2 py-0.5 text-small text-amber-700 outline-none focus-visible:ring-3 focus-visible:ring-ring/30 dark:text-amber-400"
+        {/* The open view's own status, at that view's own size. */}
+        <div
+          data-font-surface={surface}
+          // The bar's own role, restated: a surface's element sets its body.
+          className="flex min-w-0 flex-1 items-center gap-2 text-small"
+        >
+          <CwdBreadcrumb
+            cwd={cwd}
+            filePath={filePath}
+            home={home}
+            onCd={onCd}
+            fallbackLabel={fallbackLabel}
+          />
+          <LspStatusPill filePath={filePath ?? null} />
+          <DiagnosticsBadge filePath={filePath ?? null} />
+          {privateActive ? (
+            // A toggletip, not a hover tooltip: pressing it is how anyone, on a
+            // keyboard or a screen reader too, asks for the detail.
+            <Popover>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className="flex shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-amber-500/15 px-2 py-0.5 text-small text-amber-700 outline-none focus-visible:ring-3 focus-visible:ring-ring/30 dark:text-amber-400"
+                >
+                  <HugeiconsIcon
+                    icon={IncognitoIcon}
+                    size={11}
+                    strokeWidth={2}
+                    aria-hidden
+                  />
+                  <span>{PRIVATE_LABEL}</span>
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                side="top"
+                align="start"
+                className="w-auto max-w-64 rounded-lg p-2 text-body leading-relaxed"
               >
-                <HugeiconsIcon
-                  icon={IncognitoIcon}
-                  size={11}
-                  strokeWidth={2}
-                  aria-hidden
-                />
-                <span>{PRIVATE_LABEL}</span>
-              </button>
-            </PopoverTrigger>
-            <PopoverContent
-              side="top"
-              align="start"
-              className="w-auto max-w-64 rounded-lg p-2 text-body leading-relaxed"
-            >
-              {PRIVATE_DETAIL}
-            </PopoverContent>
-          </Popover>
-        ) : null}
+                {PRIVATE_DETAIL}
+              </PopoverContent>
+            </Popover>
+          ) : null}
+        </div>
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
         {/* Desktop width only: the compact bar is also what the phone build

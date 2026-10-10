@@ -2,6 +2,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { KEY_SEP } from "@/lib/platform";
 import type { EditorPaneHandle } from "@/modules/editor";
+import { tabFontSurface } from "@/modules/settings/fontSettings";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { getBindingTokens, SHORTCUTS } from "@/modules/shortcuts/shortcuts";
 import { Cancel01Icon, Search01Icon } from "@hugeicons/core-free-icons";
@@ -149,6 +150,9 @@ export const SearchInline = forwardRef<SearchInlineHandle, Props>(
 
     return (
       <div
+        // A terminal's or an editor's find field is its chrome, drawn from
+        // that view's own size (DL-599).
+        data-font-surface={tabFontSurface(target?.kind)}
         className={
           fill && expanded
             ? "relative h-7 min-w-0 flex-1"

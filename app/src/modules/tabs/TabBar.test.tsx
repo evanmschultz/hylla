@@ -116,6 +116,60 @@ describe("TabBar unsaved marker", () => {
   });
 });
 
+// DL-599: a terminal's or an editor's own size reaches its tab too, so the
+// tab is drawn from the same base as what it shows.
+describe("TabBar tabs take their view's own text size", () => {
+  it("a terminal tab is the terminal's, an editor's the editor's, and others neither", () => {
+    const all = [
+      tabs()[0],
+      {
+        id: 3,
+        kind: "editor",
+        spaceId: "default",
+        title: "notes.txt",
+        path: "/w/notes.txt",
+        dirty: false,
+        preview: false,
+      },
+      {
+        id: 4,
+        kind: "preview",
+        spaceId: "default",
+        title: "localhost",
+        url: "http://localhost:3000",
+      },
+    ] as unknown as Tab[];
+    render(
+      <TabBar
+        tabs={all}
+        activeId={1}
+        onSelect={noop}
+        onNew={noop}
+        onNewBlock={noop}
+        onNewPrivate={noop}
+        onNewPreview={noop}
+        onNewEditor={noop}
+        onNewGitGraph={noop}
+        onClose={noop}
+        onPin={noop}
+        onRename={noop}
+        onReorder={noop}
+        compact={false}
+      />,
+    );
+    const surfaceOf = (id: number) =>
+      document
+        .querySelector(`[data-tab-id="${id}"]`)
+        ?.closest("[data-font-surface]")
+        ?.getAttribute("data-font-surface") ?? null;
+    expect([surfaceOf(1), surfaceOf(3), surfaceOf(4)]).toEqual([
+      "terminal",
+      "editor",
+      null,
+    ]);
+  });
+});
+
 describe("TabBar new-tab button", () => {
   it("desktop_build_narrow_header_keeps_the_button_after_the_tabs", () => {
     bar(true);

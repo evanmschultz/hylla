@@ -65,14 +65,16 @@
     --text-9xl--line-height: var(--lh-page, 1.4375rem);
     /* TWO WEIGHTS (DL-589, DL-598): the chosen weight, and bold at the bold
      * weight. Bold is thicker, never larger. Tailwind's other steps, for markup
-     * the app does not write, are one of the two. */
+     * the app does not write, are one of the two: Streamdown draws Markdown's
+     * bold and headings `font-semibold`, so semibold is bold, or a reader of
+     * Markdown would see no bold at all. */
     --font-weight-normal: var(--weight-normal, 400);
     --font-weight-bold: var(--weight-bold, 700);
     --font-weight-thin: var(--weight-normal, 400);
     --font-weight-extralight: var(--weight-normal, 400);
     --font-weight-light: var(--weight-normal, 400);
     --font-weight-medium: var(--weight-normal, 400);
-    --font-weight-semibold: var(--weight-normal, 400);
+    --font-weight-semibold: var(--weight-bold, 700);
     --font-weight-extrabold: var(--weight-bold, 700);
     --font-weight-black: var(--weight-bold, 700);
 }

@@ -21,6 +21,7 @@ import {
 } from "@/modules/editor/lib/languageDefinitions";
 import { resolveDisplayName } from "@/modules/editor/lib/languageResolver";
 import { fileIconUrl, useIconMode } from "@/modules/explorer/lib/iconResolver";
+import { tabFontSurface } from "@/modules/settings/fontSettings";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { findLeafLaunch, isLeaf } from "@/modules/terminal/lib/panes";
 import {
@@ -467,6 +468,7 @@ export function TabBar({
                   {showGap(i) && <DropIndicator />}
                   <div
                     data-tab-id={t.id}
+                    data-font-surface={tabFontSurface(t.kind)}
                     className={cn(
                       "flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-accent text-label text-foreground",
                       compact ? "px-1.5" : "px-2",
@@ -588,6 +590,8 @@ export function TabBar({
               <div
                 data-tab-id={t.id}
                 data-tab-active={isActive ? "true" : undefined}
+                // A terminal's or an editor's own size reaches its tab (DL-599).
+                data-font-surface={tabFontSurface(t.kind)}
                 onAuxClick={(e) => {
                   if (e.button === 1 && tabs.length > 1) {
                     e.preventDefault();

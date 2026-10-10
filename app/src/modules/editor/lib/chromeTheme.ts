@@ -132,7 +132,8 @@ const TOOLTIP_ENTER = {
     "cm-tooltip-enter var(--dur-fast, 120ms) var(--ease-premium, ease-out)",
 };
 
-// Text sizes are rem so they follow the General font size on the root.
+// Text sizes are roles, read where the editor sits, so the editor's own size
+// reaches its find panel and tooltips too (DL-599).
 const chrome = EditorView.theme({
   "@keyframes cm-tooltip-enter": {
     from: { opacity: 0, transform: "scale(0.98) translateY(2px)" },

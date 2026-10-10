@@ -21,6 +21,7 @@ import {
   surfaceOwnSize,
   TEXT_ROLE_NAMES,
   TEXT_ROLES,
+  tabFontSurface,
   terminalFont,
   typeScale,
   uiFontStack,
@@ -195,6 +196,36 @@ describe("surfaces with their own size", () => {
     expect(css).toContain(
       '[data-font-surface="sidebar"]{--fs-small:10px;--fs-body:11px;--fs-label:11px;--fs-section:13px;--fs-panel:14px;--fs-page:17px;--lh-small:15px;--lh-body:17px;--lh-label:17px;--lh-section:18px;--lh-panel:18px;--lh-page:21px}',
     );
+  });
+
+  // DL-599: a terminal's or an editor's own size reaches its chrome too, and
+  // every view that draws code at the editor's size is the editor's.
+  it("names the surface each kind of tab belongs to", () => {
+    expect({
+      terminal: tabFontSurface("terminal"),
+      editor: tabFontSurface("editor"),
+      aiDiff: tabFontSurface("ai-diff"),
+      gitDiff: tabFontSurface("git-diff"),
+      commitFile: tabFontSurface("git-commit-file"),
+      preview: tabFontSurface("preview"),
+      markdown: tabFontSurface("markdown"),
+      history: tabFontSurface("git-history"),
+      home: tabFontSurface("home"),
+      board: tabFontSurface("kanban"),
+      none: tabFontSurface(undefined),
+    }).toEqual({
+      terminal: "terminal",
+      editor: "editor",
+      aiDiff: "editor",
+      gitDiff: "editor",
+      commitFile: "editor",
+      preview: undefined,
+      markdown: undefined,
+      history: undefined,
+      home: undefined,
+      board: undefined,
+      none: undefined,
+    });
   });
 
   // A fractional line puts a form's foot a fraction of a pixel past the area

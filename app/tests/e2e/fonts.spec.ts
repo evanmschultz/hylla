@@ -116,6 +116,8 @@ type Drawn = {
   pad: number;
   ui: number;
   uiFamily: string;
+  /** The terminal's tab label: the terminal's chrome (DL-599). */
+  tab: number;
   terminal: number;
   terminalFamily: string;
   terminalWeight: string;
@@ -132,11 +134,25 @@ async function drawn(page: Page): Promise<Drawn> {
       if (el === null) throw new Error("font probe: element missing");
       return getComputedStyle(el);
     };
-    // The header's own tab label: interface text drawn by a Tailwind class.
-    const tab = [...document.querySelectorAll("[data-room] *")].find(
-      (el) => el.childElementCount === 0 && el.textContent?.trim() === "shell",
+    const leaves = [...document.querySelectorAll("[data-room] *")].filter(
+      (el) =>
+        el.childElementCount === 0 &&
+        el.getClientRects().length > 0 &&
+        (el.textContent?.trim() ?? "") !== "",
     );
-    const ui = style(tab ?? null);
+    // The header's own text outside any tab: the window's, drawn by a
+    // Tailwind class. A terminal's tab is the terminal's (DL-599).
+    const ui = style(
+      leaves.find(
+        (el) =>
+          el.closest("[data-font-surface]") === null &&
+          el.closest("[data-tab-id]") === null,
+      ) ?? null,
+    );
+    // The terminal's tab label, drawn from the terminal's own size.
+    const tab = style(
+      leaves.find((el) => el.textContent?.trim() === "shell") ?? null,
+    );
     const rows = style(document.querySelector(".xterm-rows"));
     const editor = style(
       document.querySelector('[data-testid="font-probe-editor"] .cm-scroller'),
@@ -148,6 +164,7 @@ async function drawn(page: Page): Promise<Drawn> {
       ),
       ui: Number.parseFloat(ui.fontSize),
       uiFamily: ui.fontFamily,
+      tab: Number.parseFloat(tab.fontSize),
       terminal: Number.parseFloat(rows.fontSize),
       terminalFamily: rows.fontFamily,
       // xterm puts the weight on each run of text, not on its rows.
@@ -252,6 +269,9 @@ test("an area's own font wins only while its override switch is on", async ({
   await set(page, "setEditorFontOverride", true);
   await expect.poll(async () => (await drawn(page)).editor).toBe(20);
 
+  // The terminal's own size reaches its tab too, not only its grid (DL-599).
+  await expect.poll(async () => (await drawn(page)).tab).toBe(11);
+
   // General still moves the rest of the app, and only the rest.
   await set(page, "setFontSize", 20);
   await expect
@@ -259,12 +279,14 @@ test("an area's own font wins only while its override switch is on", async ({
     .toBeCloseTo((base.ui * 20) / 12, 1);
   now = await drawn(page);
   expect(now.terminal).toBe(11);
+  expect(now.tab).toBe(11);
   expect(now.editor).toBe(20);
 
-  // Off again: General takes both back.
+  // Off again: General takes both back, the tab with its terminal.
   await set(page, "setTerminalFontOverride", false);
   await set(page, "setEditorFontOverride", false);
   await expect.poll(async () => (await drawn(page)).terminal).toBe(20);
+  await expect.poll(async () => (await drawn(page)).tab).toBe(20);
   expect((await drawn(page)).editor).toBe(20);
 });
 

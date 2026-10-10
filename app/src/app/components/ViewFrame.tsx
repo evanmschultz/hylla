@@ -18,7 +18,11 @@ export function ViewFrame({
   return (
     <div className="flex h-full min-h-0 flex-col" data-view-frame={label}>
       <div className="flex h-8 shrink-0 items-center gap-2 border-b border-border/60 pr-1 pl-3">
-        <span className="min-w-0 flex-1 shrink-0 text-body whitespace-nowrap text-muted-foreground">
+        {/* The view's title: a panel title, the size of every panel's. */}
+        <span
+          data-panel-title=""
+          className="min-w-0 flex-1 shrink-0 text-panel whitespace-nowrap text-muted-foreground"
+        >
           {label}
         </span>
         {actions}

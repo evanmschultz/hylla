@@ -1,6 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
-import { workWrite } from "./work-writes";
+import { workWrite, workWrites } from "./work-writes";
 
 /**
  * ONE SET OF TEXT ROLES, EVERY SIZE A SHARE OF THE GLOBAL BASE, AND BOLD THAT
@@ -218,6 +218,84 @@ test("every board text is a role of the base; attention is bold at the same size
       path: info.outputPath(`board-${base}-${weight}.png`),
     });
   }
+  expect(errors, errors.join("\n")).toHaveLength(0);
+});
+
+/**
+ * A card's text and a comment on it, as Markdown: their bold and headings are
+ * thicker and never larger (DL-598 item 3), at the bold weight, never at the
+ * normal one. The board's title is a panel title (DL-598 item 2).
+ */
+test("Markdown bold and headings draw bold at their role's size; the board's title is a panel title", async ({
+  page,
+}, info) => {
+  test.setTimeout(120_000);
+  const errors = collectBrowserErrors(page);
+  const key = `e2e-roles-md-${info.project.name}-${Date.now().toString(36)}`;
+  const card = workWrite("hylla_card_create", {
+    card_id: key,
+    author: ORCH,
+    column: "backlog",
+    title: "Roles markdown",
+    body: "## Steps\n\nSay **this** now.",
+  }) as { node_id: string };
+  // A comment is the card's own agent's: only a card-pinned serve takes it.
+  workWrites(
+    [
+      [
+        "hylla_card_comment",
+        {
+          card_id: key,
+          agent_id: "builder",
+          body: "### Seen\n\nIt reads **well**.",
+        },
+      ],
+    ],
+    { cardKey: key, agentId: "builder" },
+  );
+  await page.goto(KANBAN_URL);
+  const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+  await expect(opener).toBeAttached({ timeout: 30_000 });
+  const [base, weight, normal, bold] = BASES[0];
+  await applyFonts(page, base, weight);
+  const title = page.locator("[data-board-header] [data-panel-title]");
+  await expect
+    .poll(async () =>
+      title.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return [Number.parseFloat(cs.fontSize), Number(cs.fontWeight)];
+      }),
+    )
+    .toEqual([Math.round(base * ROLES.panel), normal]);
+
+  await opener.scrollIntoViewIfNeeded();
+  await opener.click();
+  const detail = page.getByTestId("kanban-card-detail");
+  await expect(detail).toBeVisible();
+  await detail.getByRole("button", { name: "Show details" }).click();
+  await expect(detail.getByText("well", { exact: true })).toBeVisible();
+  const drawn = await detail.evaluate((root) =>
+    [
+      ...root.querySelectorAll(
+        '[data-streamdown="strong"], [data-markdown-heading]',
+      ),
+    ].map((el) => {
+      const cs = getComputedStyle(el);
+      return {
+        words: el.textContent ?? "",
+        px: Number.parseFloat(cs.fontSize),
+        weight: Number(cs.fontWeight),
+      };
+    }),
+  );
+  const section = Math.round(base * ROLES.section);
+  expect(drawn).toEqual([
+    { words: "Steps", px: section, weight: bold },
+    { words: "this", px: base, weight: bold },
+    { words: "Seen", px: section, weight: bold },
+    { words: "well", px: base, weight: bold },
+  ]);
+  await page.screenshot({ path: info.outputPath(`markdown-${base}.png`) });
   expect(errors, errors.join("\n")).toHaveLength(0);
 });
 

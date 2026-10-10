@@ -58,6 +58,7 @@ import { NoticesBridge } from "@/modules/notices/NoticesBridge";
 import { loadNoticeBoard, openTappedTerminal } from "@/modules/notices/open";
 import { PhoneNav, terminalsPanel, usePhoneDrawer } from "@/modules/phoneNav";
 import type { PreviewPaneHandle } from "@/modules/preview";
+import { tabFontSurface } from "@/modules/settings/fontSettings";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
@@ -1943,6 +1944,7 @@ export default function App() {
               compact={compact}
               saveDirty={activeEditorDirty}
               onSave={saveActiveFile}
+              surface={tabFontSurface(activeTab?.kind)}
             />
           ) : null}
 

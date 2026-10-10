@@ -127,6 +127,33 @@ describe("compact status bar", () => {
     expect(path.textContent).toContain("hv-note.txt");
   });
 
+  // DL-599: the open view's status is its chrome, so a terminal's or an
+  // editor's own size reaches it; the rest of the bar keeps the window's.
+  it("draws the open view's status from that view's own size", () => {
+    desktop();
+    const surfaceOf = (el: Element | null) =>
+      el?.closest("[data-font-surface]")?.getAttribute("data-font-surface") ??
+      null;
+    const view = render(<StatusBar {...base} surface="editor" />);
+    const path = screen.getByRole("navigation", { name: "breadcrumb" });
+    // The bar itself, which holds the window's own controls, is the window's.
+    const bar = screen.getByRole("contentinfo");
+    expect([surfaceOf(path), surfaceOf(bar)]).toEqual(["editor", null]);
+    view.unmount();
+
+    render(<StatusBar {...base} surface="terminal" compact />);
+    const keys = screen
+      .getByTestId("phone-status-strip")
+      .querySelector("[data-keys-slot]");
+    expect(surfaceOf(keys)).toBe("terminal");
+  });
+
+  it("control: with no terminal or editor open, nothing in the bar takes one's size", () => {
+    desktop();
+    render(<StatusBar {...base} />);
+    expect(document.querySelector("[data-font-surface]")).toBeNull();
+  });
+
   it("desktop layout never renders the phone Save button", async () => {
     desktop();
     await act(async () => {

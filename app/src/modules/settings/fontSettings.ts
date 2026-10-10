@@ -105,6 +105,28 @@ export const SURFACE_NAMES: Record<FontSurface, string> = {
 export const SURFACE_ATTR = "data-font-surface";
 
 /**
+ * The surface a tab's view belongs to, so the terminal's or the editor's own
+ * size reaches all its chrome (its tab, its find field, its status) and not
+ * only the grid or the code (DL-599). Every view that draws code at the
+ * editor's size is the editor's; every other view is the window's.
+ */
+export function tabFontSurface(
+  kind: string | undefined,
+): "terminal" | "editor" | undefined {
+  switch (kind) {
+    case "terminal":
+      return "terminal";
+    case "editor":
+    case "ai-diff":
+    case "git-diff":
+    case "git-commit-file":
+      return "editor";
+    default:
+      return undefined;
+  }
+}
+
+/**
  * A stored own-size map, kept to surfaces and sizes the picker offers; a
  * stray entry is dropped, never trusted.
  */

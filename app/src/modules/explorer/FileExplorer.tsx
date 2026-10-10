@@ -1174,15 +1174,19 @@ export const FileExplorer = memo(
             <h2
               className="min-w-0 flex-[1_1_auto] break-words py-2 text-panel font-bold leading-tight text-foreground"
               aria-live="polite"
+              data-panel-title=""
               data-testid="explorer-folder-name"
             >
               {basename(shownPath)}
             </h2>
           ) : (
+            // The panel's title bar names the folder: a panel title, the size
+            // of every panel's.
             <span
-              className="flex flex-1 items-center truncate text-body text-foreground/80"
+              className="flex flex-1 items-center truncate text-panel text-foreground/80"
               // A pointer hovers for the full path.
               title={shownPath}
+              data-panel-title=""
               data-testid="explorer-folder-name"
             >
               <img

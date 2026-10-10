@@ -144,7 +144,9 @@ export function NodeDetailPanel({
         className="fixed inset-y-0 right-0 z-50 flex w-full flex-col gap-3 overflow-y-auto border-l bg-popover p-4 text-body shadow-xl md:static md:z-auto md:w-80 md:shrink-0 md:shadow-none"
       >
         <div className="flex items-center justify-between">
-          <h2 className="text-panel">Node detail</h2>
+          <h2 data-panel-title="" className="text-panel">
+            Node detail
+          </h2>
           <button
             type="button"
             onClick={() => select(null)}

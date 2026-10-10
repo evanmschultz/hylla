@@ -127,6 +127,26 @@ describe("text sizes and weights", () => {
     );
   });
 
+  // Markup the app does not write (Streamdown's bold, headings and table
+  // heads are `font-semibold`) is bold at the bold weight, never the normal
+  // one; its lighter steps are the chosen weight. The app's own source still
+  // writes only `font-bold` and `font-normal` (below).
+  it.each([
+    ["font-semibold", "bold"],
+    ["font-extrabold", "bold"],
+    ["font-black", "bold"],
+    ["font-medium", "normal"],
+    ["font-light", "normal"],
+    ["font-extralight", "normal"],
+    ["font-thin", "normal"],
+  ])("markup the app does not write: %s is the %s weight", (token, weight) => {
+    const css = cssFor(token) ?? "";
+    expect(css).not.toMatch(SIZE);
+    expect(css).toMatch(
+      new RegExp(`font-weight:\\s*var\\(--weight-${weight}[,)]`),
+    );
+  });
+
   // The positive control: the oracle refuses what it exists to refuse, under
   // every spelling.
   it.each([

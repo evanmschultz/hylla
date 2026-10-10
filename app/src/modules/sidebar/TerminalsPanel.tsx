@@ -92,7 +92,11 @@ export function TerminalsPanel({
       className="flex h-full min-h-0 flex-col"
     >
       <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-x-2 border-b border-border/60 pr-1 pl-3">
-        <h2 id="sidebar-terminals-title" className="text-section">
+        <h2
+          id="sidebar-terminals-title"
+          data-panel-title=""
+          className="text-panel"
+        >
           Terminals
         </h2>
         <Button

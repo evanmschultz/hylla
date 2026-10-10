@@ -583,7 +583,10 @@ export default function KanbanPage({
             </div>
           ) : (
             <div className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              <h1 className="text-page tracking-tight">{VIEW_NAME.kanban}</h1>
+              {/* The panel's title, the size of every panel's (DL-598 item 2). */}
+              <h1 data-panel-title="" className="text-panel tracking-tight">
+                {VIEW_NAME.kanban}
+              </h1>
               {newCard}
             </div>
           )}

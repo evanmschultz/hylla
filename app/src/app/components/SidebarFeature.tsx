@@ -18,6 +18,15 @@ type Props = {
   onMoveHere: () => void;
 };
 
+/** The view's name over its stand-in: a panel title, the size of every panel's. */
+function PanelTitle({ label }: { label: string }) {
+  return (
+    <h2 data-panel-title="" className="text-panel text-foreground">
+      {label}
+    </h2>
+  );
+}
+
 const quiet =
   "w-full cursor-pointer rounded-md border border-border/60 bg-card px-3 py-2 text-label text-foreground outline-none hover:bg-foreground/[0.06] focus-visible:ring-2 focus-visible:ring-primary/40";
 
@@ -49,7 +58,7 @@ export function SidebarFeature({
   if (inMain) {
     return (
       <div className="flex h-full min-h-0 flex-col gap-3 p-3">
-        <h2 className="text-section text-foreground">{label}</h2>
+        <PanelTitle label={label} />
         <p className="text-body text-muted-foreground">
           Open in the main area.
         </p>
@@ -96,7 +105,7 @@ function NeedsRoom({
   }, [focusKey]);
   return (
     <div className="flex h-full flex-col gap-3 p-3">
-      <h2 className="text-section text-foreground">{label}</h2>
+      <PanelTitle label={label} />
       <p className="text-body text-muted-foreground">
         The {lower} needs more room.
       </p>
