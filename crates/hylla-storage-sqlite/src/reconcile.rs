@@ -1380,6 +1380,7 @@ mod tests {
             (1, 1),
             "committed edge restored to HEAD (open again)"
         );
+        crate::snapshot_time::assert_every_window_is_dated(&store).await;
     }
 
     /// F1 (close-the-class, adapter-local): `reconcile_working_band` is an

@@ -1854,6 +1854,9 @@ mod tests {
             meta.latest_version.band(),
             "column band == derived committed head band (no divergence)"
         );
+        // The working edit and its promotion both moved windows: every end
+        // they name is dated.
+        crate::snapshot_time::assert_every_window_is_dated(&store).await;
     }
 
     /// DL-79 head-band unify (fork A): a FAILED promote leaves the column

@@ -140,6 +140,12 @@ pub enum AuditError {
     #[error("stored audit row failed to reconstruct a valid value: {0}")]
     CorruptRow(String),
 
+    /// A time handed to the store has no stored form: every audit time is
+    /// stored as RFC 3339 UTC with milliseconds, which holds the years 0000
+    /// to 9999 only. Nothing was written.
+    #[error(transparent)]
+    Time(#[from] hylla_sqlite::utc::TimeError),
+
     /// [`crate::AuditDb::promote_if_absent`] found the `run_id` already durable
     /// but with a DIFFERENT `transcript_xxh64` — the retry is not the same run (a
     /// `run_id` collision or a divergent promotion marker). Surfaced fail-loud

@@ -647,6 +647,14 @@ fn invert_applied_candidate(tx: &Connection, scoped: (&str, &str, i64)) -> Resul
         )?;
     }
 
+    // The candidate was never published; its retry is made at its own time.
+    tx.execute(
+        "DELETE FROM snapshots
+             WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+               AND snapshot = ?3",
+        scoped,
+    )?;
+
     Ok(())
 }
 
@@ -3451,7 +3459,11 @@ mod tests {
     /// Every table an ingest candidate can write, in a deterministic order so two
     /// dumps compare exactly. `SELECT *` deliberately: a column added later joins
     /// the residue lock without touching this list.
-    const DUMPED_TABLES: [(&str, &str); 6] = [
+    const DUMPED_TABLES: [(&str, &str); 7] = [
+        (
+            "snapshots",
+            "SELECT * FROM snapshots ORDER BY scope_kind, artifact_id, branch, snapshot",
+        ),
         (
             "artifacts",
             "SELECT * FROM artifacts ORDER BY artifact_id, branch",

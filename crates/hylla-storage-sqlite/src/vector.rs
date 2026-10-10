@@ -349,7 +349,11 @@ impl SqliteStorage {
         // table at ITS width between our absent pre-check and here, our
         // `CREATE TABLE IF NOT EXISTS` silently no-opped — verify the width we
         // actually ended up sharing and fail loud on drift.
-        Self::verify_on_disk_width(conn, configured)
+        Self::verify_on_disk_width(conn, configured)?;
+
+        // After every rebuild above, which drops the table's triggers with it.
+        conn.execute_batch(&crate::schema::snapshot_trigger_sql("node_embeddings"))?;
+        Ok(())
     }
 
     /// Re-reads the ACTUAL on-disk `embedding` width and fails loud if it
@@ -3460,6 +3464,8 @@ mod tests {
             vec![(v1.value(), Some(v2.value())), (v2.value(), None)],
             "re-embed at v2 closes [v1,v2) and opens [v2,HEAD) — no clobber"
         );
+        // v2 is named by an embedding window alone, and is dated all the same.
+        crate::snapshot_time::assert_every_window_is_dated(&storage).await;
     }
 
     /// Acceptance (b): `top_k` returns HEAD rows ONLY. Upsert `e1` at v1, then
