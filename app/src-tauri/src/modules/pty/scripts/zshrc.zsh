@@ -36,6 +36,11 @@ if [[ -z "$__HYLLA_HOOKS_LOADED" ]]; then
 
   _hylla_precmd() {
     local _hylla_ret=$?
+    # A program killed outright never switches off the mouse, the alternate
+    # screen or the hidden cursor; nothing at a prompt wants them, and left on,
+    # every scroll is typed into the shell. Same bytes as PROMPT_RESET in
+    # crates/hylla-sessions/src/modes.rs, which says why 1047 and not 1049.
+    printf '\e[?1047l\e[?9l\e[?1000l\e[?1002l\e[?1003l\e[?1004l\e[?1005l\e[?1006l\e[?1015l\e[?1016l\e[?2026l\e[?25h'
     printf '\e]133;D;%s\e\\' "$_hylla_ret"
     printf '\e]7;file://%s%s\e\\' "${HOST}" "$(_hylla_urlencode "$PWD")"
     # In block mode the host renders its own input bar, so suppress the shell

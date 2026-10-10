@@ -78,6 +78,14 @@ const COMMAND: usize = 1 << 20;
 enum Input {
     /// A Cmd chord: `chars` is what the key types, `key_code` its virtual key.
     CommandKey { chars: String, key_code: u16 },
+    /// One key with no modifier, pressed and let go in the webview window
+    /// `window`: a trusted key, so the page's own default actions run, as
+    /// Enter submitting the form its text box is in.
+    Key {
+        chars: String,
+        key_code: u16,
+        window: String,
+    },
     /// The main-menu item whose key equivalent is Cmd+`chars`, chosen as
     /// AppKit chooses it for an active app: its action sent to the window's
     /// first responder. The menu's own dispatch sends a nil-targeted action to
@@ -665,12 +673,27 @@ unsafe fn command_key(
     uptime: f64,
     number: isize,
 ) -> *mut AnyObject {
+    key_event(kind, chars, key_code, COMMAND, uptime, number)
+}
+
+/// A key event with `modifiers` addressed to window `number`.
+///
+/// # Safety
+/// Main thread only, as every AppKit call here.
+unsafe fn key_event(
+    kind: usize,
+    chars: &str,
+    key_code: u16,
+    modifiers: usize,
+    uptime: f64,
+    number: isize,
+) -> *mut AnyObject {
     let text = NSString::from_str(chars);
     msg_send![
         class(c"NSEvent"),
         keyEventWithType: kind,
         location: Point { x: 0.0, y: 0.0 },
-        modifierFlags: COMMAND,
+        modifierFlags: modifiers,
         timestamp: uptime,
         windowNumber: number,
         context: std::ptr::null_mut::<AnyObject>(),
@@ -816,8 +839,12 @@ unsafe fn mouse_event(
 }
 
 fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
-    let Some(main) = app.get_webview_window("main") else {
-        return serde_json::json!({ "error": "no main window" });
+    let label = match input {
+        Input::Key { window, .. } => window.as_str(),
+        _ => "main",
+    };
+    let Some(main) = app.get_webview_window(label) else {
+        return serde_json::json!({ "error": format!("no window {label:?}") });
     };
     let window = match main.ns_window() {
         Ok(w) => w as *mut AnyObject,
@@ -876,6 +903,14 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                     }
                 }
                 let _: () = msg_send![window, sendEvent: event(KEY_UP)];
+            }
+            Input::Key {
+                chars, key_code, ..
+            } => {
+                let event = |kind: usize| key_event(kind, chars, *key_code, 0, uptime, number);
+                let _: () = msg_send![window, sendEvent: event(KEY_DOWN)];
+                let _: () = msg_send![window, sendEvent: event(KEY_UP)];
+                taken_by.push("window keyDown");
             }
             Input::LeftMouse {
                 phase,

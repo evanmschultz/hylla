@@ -1,5 +1,11 @@
 import { expect, type Page, test } from "@playwright/test";
-import { answerCommands, BACKEND, SETTINGS_ROUTES, settled } from "./a11y-ipc";
+import {
+  answerCommands,
+  BACKEND,
+  SETTINGS_ROUTES,
+  settled,
+  terminalSessions,
+} from "./a11y-ipc";
 import {
   AxeBuilder,
   colourAlpha,
@@ -215,6 +221,7 @@ const PHONE_SETTINGS_TABS = [
   "Editor",
   "Themes",
   "Shortcuts",
+  "Terminal sessions",
   "Harnesses",
   "Prompts",
   "About & licences",
@@ -235,6 +242,8 @@ async function openPhoneSettings(page: Page): Promise<void> {
   await answerCommands(page, {
     pty_list_shells: [],
     wsl_list_distros: [],
+    // The desktop's terminals, as the link carries them to the phone.
+    pty_sessions: terminalSessions(Date.now()),
     // The browser leg's answer: no theme authority serves this page.
     theme_authority_snapshot: null,
     // The phone app's own identity, which About shows.

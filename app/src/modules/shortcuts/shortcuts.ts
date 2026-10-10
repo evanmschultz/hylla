@@ -27,6 +27,7 @@ export type ShortcutId =
   | "pane.focusPrev"
   | "pane.source"
   | "terminal.clear"
+  | "terminal.reset"
   | "terminal.toggleInput"
   | "blocks.prev"
   | "blocks.next"
@@ -175,6 +176,15 @@ export const SHORTCUTS: Shortcut[] = [
     // macOS — on other platforms Ctrl+K is readline's kill-line, so we leave it
     // unbound and let users assign their own in settings.
     defaultBindings: IS_MAC ? [{ meta: true, key: "k" }] : [],
+  },
+  {
+    id: "terminal.reset",
+    label: "Reset terminal",
+    group: "Terminal",
+    // For a terminal left typing mouse scrolls as text by a program that was
+    // killed. Unbound: the command palette and the terminal list reach it,
+    // and a key of its own can be set in settings.
+    defaultBindings: [],
   },
   {
     id: "terminal.toggleInput",

@@ -73,7 +73,10 @@ function global:prompt {
     if ($null -eq $lec) { $lec = if ($?) { 0 } else { 1 } }
     $esc = [char]27
 
-    $oscD = "$esc]133;D;$lec$esc\"
+    # A program killed outright never switches off the mouse, the alternate
+    # screen or the hidden cursor; see the zsh integration.
+    $reset = "$esc[?1047l$esc[?9l$esc[?1000l$esc[?1002l$esc[?1003l$esc[?1004l$esc[?1005l$esc[?1006l$esc[?1015l$esc[?1016l$esc[?2026l$esc[?25h"
+    $oscD = "$reset$esc]133;D;$lec$esc\"
     $oscA = "$esc]133;A$esc\"
     $oscB = "$esc]133;B$esc\"
 

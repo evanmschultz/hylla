@@ -303,7 +303,10 @@ fn reopening_a_name_after_its_shell_exits_starts_a_new_shell() {
         [true],
         "{listed:?}"
     );
-    assert!(hylla_sessions::dismiss(&daemon.socket, "main", timeout).expect("dismiss"));
+    assert!(
+        hylla_sessions::dismiss(&daemon.socket, "main", Duration::from_secs(1), timeout)
+            .expect("dismiss")
+    );
 
     let mut again = Client::open(&daemon.socket, &shell("main"), timeout).expect("reopen");
     assert!(

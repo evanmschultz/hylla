@@ -19,9 +19,11 @@ pub const TERMINAL_SESSIONS_KEY: &str = "terminal.sessions";
 
 const SEED_TERMINAL_SESSIONS: &str = include_str!("../seed/terminal_sessions.json");
 
-/// Every bound on the session daemon and the app's connections to it, in
-/// milliseconds. The daemon's own three are read when the app starts one; a
-/// daemon already running keeps the bounds it was started with.
+/// Every bound on the session daemon and the app's connections to it: times in
+/// milliseconds, a name's length in characters. The daemon's own three times
+/// are read when the app starts one; a daemon already running keeps the
+/// times it was started with. The name limit and the close grace travel with
+/// each rename and close, so they hold from the next launch of the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TerminalSessionBounds {
@@ -41,6 +43,14 @@ pub struct TerminalSessionBounds {
     /// How long moving every terminal to the daemon of a newer Hylla may
     /// take; past it the older daemon keeps them and goes on serving.
     pub handover_timeout_ms: NonZeroU64,
+    /// The longest name a person may give a terminal, in characters. A longer
+    /// one is refused, naming this limit, on every surface that renames.
+    pub name_max_chars: NonZeroU64,
+    /// How long a closed terminal's processes have to end after its hang-up
+    /// before whatever is left in its session is killed: a job started with
+    /// `nohup` ignores the hang-up, and closing a terminal ends everything in
+    /// it.
+    pub close_grace_ms: NonZeroU64,
 }
 
 /// The shipped seed, parsed.
@@ -138,6 +148,63 @@ mod tests {
         );
         db.seed_default_terminal_sessions().await.expect("reseed");
         assert_eq!(db.terminal_sessions().await.expect("read"), None);
+    }
+
+    /// An install whose row predates the name limit and the close grace keeps
+    /// reading cleanly after the upgrade, with the shipped values written into
+    /// its row where the user can see and edit them; every bound it held is
+    /// kept, and a row that already has them keeps its own.
+    #[tokio::test]
+    async fn a_row_from_before_the_name_limit_and_close_grace_gains_the_shipped_ones() {
+        let shipped = shipped_terminal_sessions().expect("seed parses");
+        let mut older = serde_json::to_value(TerminalSessionBounds {
+            input_timeout_ms: NonZeroU64::new(7).expect("nonzero"),
+            ..shipped
+        })
+        .expect("json");
+        let fields = older.as_object_mut().expect("an object");
+        fields.remove("name_max_chars");
+        fields.remove("close_grace_ms");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf-8 path");
+        let db = SettingsDb::open(&path).await.expect("open");
+        db.setting_set(TERMINAL_SESSIONS_KEY, &older)
+            .await
+            .expect("the old row is written");
+        db.conn()
+            .execute_batch(&format!(
+                "PRAGMA user_version = {}",
+                crate::migrate::TERMINAL_SESSIONS_STEP - 1
+            ))
+            .await
+            .expect("the file predates the step");
+        drop(db);
+        let db = SettingsDb::open(&path).await.expect("reopen migrates");
+        assert_eq!(
+            db.terminal_sessions().await.expect("reads cleanly"),
+            Some(TerminalSessionBounds {
+                input_timeout_ms: NonZeroU64::new(7).expect("nonzero"),
+                ..shipped
+            })
+        );
+
+        let chosen = TerminalSessionBounds {
+            name_max_chars: NonZeroU64::new(40).expect("nonzero"),
+            close_grace_ms: NonZeroU64::new(9).expect("nonzero"),
+            ..shipped
+        };
+        db.terminal_sessions_set(&chosen).await.expect("edit");
+        db.conn()
+            .execute_batch(&format!(
+                "PRAGMA user_version = {}",
+                crate::migrate::TERMINAL_SESSIONS_STEP - 1
+            ))
+            .await
+            .expect("rewind");
+        drop(db);
+        let db = SettingsDb::open(&path).await.expect("reopen migrates");
+        assert_eq!(db.terminal_sessions().await.expect("read"), Some(chosen));
     }
 
     #[tokio::test]

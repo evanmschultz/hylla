@@ -30,6 +30,8 @@ function ctx(
     closeActiveTabOrPane: noop,
     splitPaneRight: noop,
     splitPaneDown: noop,
+    resetTerminal: noop,
+    openTerminalSessions: noop,
     focusSearch: noop,
     focusExplorerSearch: noop,
     toggleSidebar: noop,

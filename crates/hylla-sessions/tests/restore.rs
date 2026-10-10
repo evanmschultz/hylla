@@ -16,6 +16,9 @@ use hylla_sessions::{Client, ClientError, Event, Listed, Open, dismiss, list};
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
 const TIMEOUT: Duration = Duration::from_secs(2);
+/// Longer than a shell takes to die of its hang-up, so the exit these tests
+/// read is the hang-up's.
+const CLOSE_GRACE: Duration = Duration::from_secs(2);
 
 struct Daemon {
     child: Child,
@@ -136,23 +139,35 @@ fn every_session_is_listed_by_name_with_its_shells_pid() {
     let a = Client::open(&daemon.socket, &shell("a"), TIMEOUT).expect("open a");
     let b = Client::open(&daemon.socket, &shell("b"), TIMEOUT).expect("open b");
     let got = list(&daemon.socket, TIMEOUT).expect("list");
+    // What the system says of each shell, and when it printed, are
+    // `tests/listing.rs`'s subject; here only who is listed.
+    let who = |l: &Listed| Listed {
+        command: None,
+        folder: None,
+        started_ms: None,
+        output_ms: None,
+        ..l.clone()
+    };
     assert_eq!(
-        got,
+        got.iter().map(who).collect::<Vec<_>>(),
         [
             Listed {
                 session: "a".into(),
                 pid: a.attached().pid,
                 ring_bytes: 64 * 1024,
-                exited: None,
+                argv: vec!["/bin/sh".into()],
+                ..Listed::default()
             },
             Listed {
                 session: "b".into(),
                 pid: b.attached().pid,
                 ring_bytes: 64 * 1024,
-                exited: None,
+                argv: vec!["/bin/sh".into()],
+                ..Listed::default()
             },
         ]
     );
+    assert!(got.iter().all(|l| l.started_ms.is_some()), "{got:?}");
 }
 
 /// A restoring app has no command to start a shell with, so a session that
@@ -212,10 +227,10 @@ fn a_shell_that_ends_with_no_client_is_kept_ended_until_it_is_dismissed() {
             "attach {attach} made the daemon forget an ended session"
         );
     }
-    assert!(dismiss(&daemon.socket, "s", TIMEOUT).expect("dismiss"));
+    assert!(dismiss(&daemon.socket, "s", CLOSE_GRACE, TIMEOUT).expect("dismiss"));
     assert_eq!(list(&daemon.socket, TIMEOUT).expect("list"), []);
     assert!(
-        !dismiss(&daemon.socket, "s", TIMEOUT).expect("dismiss again"),
+        !dismiss(&daemon.socket, "s", CLOSE_GRACE, TIMEOUT).expect("dismiss again"),
         "a dismissed session was still held"
     );
     let fresh = Client::open(&daemon.socket, &shell("s"), TIMEOUT).expect("reopen");
@@ -309,7 +324,7 @@ fn a_dismissed_running_shell_is_hung_up_and_its_holder_hears_the_exit() {
     let pid = holder.attached().pid;
     holder.send(b"echo up$((1+1))\n").expect("send");
     read_until(&mut holder, "up2");
-    assert!(dismiss(&daemon.socket, "s", TIMEOUT).expect("dismiss"));
+    assert!(dismiss(&daemon.socket, "s", CLOSE_GRACE, TIMEOUT).expect("dismiss"));
     let deadline = Instant::now() + Duration::from_secs(10);
     let exit = loop {
         assert!(Instant::now() < deadline, "no exit after the dismissal");
@@ -323,7 +338,7 @@ fn a_dismissed_running_shell_is_hung_up_and_its_holder_hears_the_exit() {
     assert!(!alive(pid), "pid {pid} survived its dismissal");
     listed_until(&daemon.socket, "gone", <[Listed]>::is_empty);
     assert!(
-        !dismiss(&daemon.socket, "gone", TIMEOUT).expect("dismiss"),
+        !dismiss(&daemon.socket, "gone", CLOSE_GRACE, TIMEOUT).expect("dismiss"),
         "a name the daemon never held was dismissed"
     );
 }
