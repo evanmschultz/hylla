@@ -339,13 +339,22 @@ and why startup REFUSES without `models.embed_content`. Hylla ships no default e
 rule), so the devserver cannot start undeclared and no compiled fallback may be added to make it.
 
 **⚠ HOSTED CI AND THIS GATE OVERLAP BUT NEITHER CONTAINS THE OTHER, SO A GREEN CI CONFIRMS ONLY WHAT IT RUNS.** Re-derived
-from `.github/workflows/{ci,coverage,security,dependency-guard}.yml` and `xtask/src/ci_job.rs`. **Every hosted job but `dependency-guard` keeps only
+from `.github/workflows/{ci,coverage,security,dependency-guard,upstream-advisories,scheduled-failure}.yml` and `xtask/src/ci_job.rs`. **Every hosted job but `dependency-guard` and `scheduled-failure` keeps only
 runner setup plus ONE call to `cargo xtask ci-job <job>`**; the checks live in that entry point, and
 `ci-job lint` fails on drift between the YAML and the entry points (`xtask/src/workflow_drift.rs`).
 `ci.yml` runs `changes` (the PR path-filter selector, `ci-job select`; filters live in `ci_job.rs`
 only), `lint`, `test`, `frontend-static` and `frontend-unit` (Linux) and `tauri-suites` (macOS).
 `security.yml` runs `deps-security` on every PR, on push to `main`, and daily. `coverage.yml` runs
-`coverage` nightly and on dispatch, blocking where it runs.
+`coverage` nightly and on dispatch, blocking where it runs. `upstream-advisories.yml` runs
+`upstream-advisories` weekly and on dispatch: the repositories in `.github/upstream-advisories.toml`
+against our lockfiles, for advisories no database holds.
+- **A failed scheduled run reaches the maintainer through `scheduled-failure.yml`**: it opens or
+  comments on a `scheduled-failure` issue assigned to him. It runs no repository code, so it owes no
+  entry point, and its token may write issues and nothing else (`WRITE_WORKFLOWS` in
+  `xtask/src/action_pins.rs`). The session-side twin is `python3 -B .claude/tools/scheduled_runs.py`.
+- `.github/dependabot.yml` is a weekly staleness signal, never a merge path; why is in its header.
+  `python3 -B .claude/tools/freshness.py` reports every exact pin against the newest stable release
+  older than 72 hours.
 **What each job runs is `steps()` in `xtask/src/ci_job.rs` — read it there, never from a list here.**
 What the code cannot say for itself:
 - `lint` runs cargo-shear and cargo-deny bans over all three Cargo graphs: an unused or a
