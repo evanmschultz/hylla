@@ -35,9 +35,9 @@ export function SettingRow({
     >
       {/* The narrowest the words may get before the control moves below them. */}
       <div className="flex min-w-0 flex-[1_1_9rem] flex-col gap-0.5">
-        <span className="text-[0.78125rem] font-medium">{title}</span>
+        <span className="text-body">{title}</span>
         {description ? (
-          <span className="text-[0.65625rem] leading-relaxed text-muted-foreground">
+          <span className="text-small leading-relaxed text-muted-foreground">
             {description}
           </span>
         ) : null}

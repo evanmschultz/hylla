@@ -75,10 +75,9 @@ const PAGE = 200;
  * A line the search says to the reader. It is read, not glanced at, so it is
  * the explorer's body size, a tree row's, never a caption's.
  */
-const SAYS = "px-3 py-2 text-[0.8125rem] text-muted-foreground";
-const SAYS_ERROR = "px-3 py-2 text-[0.8125rem] text-destructive";
-const SAYS_WARNING =
-  "px-3 py-2 text-[0.8125rem] text-amber-700 dark:text-amber-400";
+const SAYS = "px-3 py-2 text-body text-muted-foreground";
+const SAYS_ERROR = "px-3 py-2 text-body text-destructive";
+const SAYS_WARNING = "px-3 py-2 text-body text-amber-700 dark:text-amber-400";
 /**
  * The phone panel's one left edge, the `pl-4` its title, path line and tree
  * rows take: with a finger, the box, the hits and every line said start there.
@@ -400,7 +399,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                 autoCorrect="off"
                 spellCheck={false}
                 className={cn(
-                  "rounded-full pl-6.5 text-xs",
+                  "rounded-full pl-6.5 text-label",
                   // The clear control sits inside the box's right end.
                   touch ? "h-(--touch-target) pr-(--touch-target)" : "h-7 pr-7",
                 )}
@@ -509,7 +508,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                           className={cn(
                             // Body size, as a tree row's name: the name searched
                             // for is never smaller than the path beside it.
-                            "flex w-full items-center gap-1.5 px-2 py-1 text-left text-[0.8125rem] transition-colors",
+                            "flex w-full items-center gap-1.5 px-2 py-1 text-left text-body transition-colors",
                             touch && ["min-h-(--touch-target)", TOUCH_EDGE],
                             isSelected
                               ? "bg-accent text-foreground"
@@ -539,7 +538,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                           {/* Where it is, never its name a second time: a
                               hit right where the search began has none. */}
                           {folderOf(hit.rel) ? (
-                            <span className="ml-auto min-w-0 truncate text-[0.8125rem] text-muted-foreground">
+                            <span className="ml-auto min-w-0 truncate text-body text-muted-foreground">
                               {folderOf(hit.rel)}
                             </span>
                           ) : null}
@@ -684,7 +683,7 @@ function SkippedProtected({
             title={f}
             // Set in under the line's words, as what it holds.
             className={cn(
-              "flex min-w-0 items-center gap-1.5 px-3 py-1 pl-7 text-[0.8125rem]",
+              "flex min-w-0 items-center gap-1.5 px-3 py-1 pl-7 text-body",
               touch && "pl-8",
             )}
           >

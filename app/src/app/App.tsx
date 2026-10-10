@@ -1533,7 +1533,8 @@ export default function App() {
             splitPaneDown: () => splitActivePaneInActiveTab("col"),
             resetTerminal: () =>
               resetTabTerminal(tabs.find((t) => t.id === activeId) ?? null),
-            openTerminalSessions: () => void openSettingsWindow("terminals"),
+            openTerminalSessions: () =>
+              void openSettingsWindow("terminal-sessions"),
             focusSearch: () => searchInlineRef.current?.focus(),
             focusExplorerSearch: () => explorerRef.current?.focusSearch(),
             toggleSidebar,

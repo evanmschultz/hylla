@@ -208,7 +208,7 @@ function Textarea({
         // engine, and a box that also sized itself would fight it.
         // A word longer than the box (a pasted link) wraps: WebKit otherwise
         // runs it off the side, where no growing shows it.
-        "flex field-sizing-fixed w-full resize-none [overflow-wrap:anywhere] rounded-2xl border border-transparent bg-input/50 px-3 py-3 text-base transition-[color,box-shadow,background-color] outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 md:text-sm dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40",
+        "flex field-sizing-fixed w-full resize-none [overflow-wrap:anywhere] rounded-2xl border border-transparent bg-input/50 px-3 py-3 text-body transition-[color,box-shadow,background-color] outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40",
         !autoGrow && "min-h-16",
         className,
       )}

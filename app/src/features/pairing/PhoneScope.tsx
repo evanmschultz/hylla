@@ -70,10 +70,11 @@ export function PhoneScopeAsk({
 
   return (
     <div data-testid="phone-scope-ask" className="flex flex-col gap-3">
-      <Heading className="text-[0.9375rem] font-semibold">
+      {/* A question waiting on the person: bold, at a section title's size. */}
+      <Heading className="text-section font-bold">
         Let “{label || "this device"}” use the whole app?
       </Heading>
-      <p className="flex flex-col text-[0.75rem] text-muted-foreground">
+      <p className="flex flex-col text-body text-muted-foreground">
         <span>It can open terminals and run commands here.</span>
         <span>Choose less to pick what it may start.</span>
       </p>
@@ -89,7 +90,7 @@ export function PhoneScopeAsk({
         <p
           role="alert"
           data-tone="error"
-          className="whitespace-pre-line text-[0.75rem] text-destructive"
+          className="whitespace-pre-line text-body text-destructive"
         >
           {problem}
         </p>

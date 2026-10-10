@@ -10,6 +10,8 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { TEXT_ROLES } from "@/modules/settings/fontSettings";
+import { roleOf } from "@/styles/textRole.test-support";
 import { ExplorerSearch } from "./ExplorerSearch";
 
 // Only the desktop's command is answered here, at the Tauri boundary, in its
@@ -51,21 +53,12 @@ beforeAll(() => {
 afterEach(cleanup);
 
 /**
- * The explorer's body text: a tree row's name. A line the search says to the
- * reader is read as body text, so it is never smaller than a row.
+ * The share of the base a role draws at (DL-598), or 0 where no role is named,
+ * so a line with no role never passes as large enough.
  */
-const BODY_REM = 0.8125;
-
-/** The rem size a Tailwind text class asks for, or null where none is given. */
-function remOf(el: Element): number | null {
-  for (const c of (el.getAttribute("class") ?? "").split(/\s+/)) {
-    if (c === "text-xs") return 0.75;
-    if (c === "text-sm") return 0.875;
-    if (c === "text-base") return 1;
-    const m = /^text-\[([\d.]+)rem\]$/.exec(c);
-    if (m) return Number(m[1]);
-  }
-  return null;
+function shareOf(el: Element | null): number {
+  const role = roleOf(el);
+  return role === null ? 0 : TEXT_ROLES[role];
 }
 
 function show(): void {
@@ -80,15 +73,16 @@ function show(): void {
 }
 
 describe("what the file search says reads as body text", () => {
-  it("the instrument reads each size it may meet", () => {
+  it("the instrument reads each role it may meet", () => {
     const at = (cls: string) => {
       const el = document.createElement("div");
       el.className = cls;
-      return remOf(el);
+      return roleOf(el);
     };
-    expect(at("px-3 text-[0.6875rem]")).toBe(0.6875);
-    expect(at("text-xs")).toBe(0.75);
-    expect(at("text-sm py-1")).toBe(0.875);
+    expect(at("px-3 text-small")).toBe("small");
+    expect(at("text-body")).toBe("body");
+    expect(at("text-label! py-1")).toBe("label");
+    expect(at("md:text-section")).toBeNull();
     expect(at("px-3")).toBeNull();
   });
 
@@ -117,8 +111,9 @@ describe("what the file search says reads as body text", () => {
     );
     // Nothing reads as if the list were whole, or as a cap with no number.
     expect(screen.queryByText(/Some results only|Type more/)).toBeNull();
+    // Read as body text: never smaller than a row's name.
     for (const said of [skipped, count, stopped]) {
-      expect(remOf(said)).toBeGreaterThanOrEqual(BODY_REM);
+      expect(shareOf(said)).toBeGreaterThanOrEqual(TEXT_ROLES.body);
     }
   });
 
@@ -156,22 +151,13 @@ describe("what the file search says reads as body text", () => {
     });
     const path = await waitFor(() => screen.getByText("src"));
     expect({
-      rem: remOf(path),
+      role: roleOf(path),
       muted: (path.getAttribute("class") ?? "")
         .split(/\s+/)
         .includes("text-muted-foreground"),
-    }).toEqual({ rem: BODY_REM, muted: true });
+    }).toEqual({ role: "body", muted: true });
   });
 });
-
-/** The size a span is drawn at: its own class, else the nearest one above. */
-function drawnRem(el: Element | null): number | null {
-  for (let at = el; at !== null; at = at.parentElement) {
-    const rem = remOf(at);
-    if (rem !== null) return rem;
-  }
-  return null;
-}
 
 describe("a search hit", () => {
   it("names the file at least as large as its path, and first", async () => {
@@ -183,9 +169,8 @@ describe("a search hit", () => {
     const name = screen.getByText("main.ts");
     // Where it is, never its name a second time.
     expect(screen.queryByText("src/main.ts")).toBeNull();
-    const pathRem = drawnRem(path) ?? 0;
     expect({
-      nameAtLeastPath: (drawnRem(name) ?? 0) >= pathRem,
+      nameAtLeastPath: shareOf(name) >= shareOf(path) && shareOf(path) > 0,
       nameFirst: Boolean(
         name.compareDocumentPosition(path) & Node.DOCUMENT_POSITION_FOLLOWING,
       ),

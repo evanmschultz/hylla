@@ -88,6 +88,87 @@ const SEARCH_TREE: Record<string, FakeEntry[]> = {
   "/Songs.musiclibrary": [{ name: "abc.txt", kind: "file" }],
 };
 
+/**
+ * Every piece of text the window draws: its size, its weight, the role its
+ * own class names and the role it sits under (DL-598). What the terminal and
+ * the editor draw is their renderers', read by their own cases.
+ */
+const MEASURE = `const ROLE = /^text-(small|body|label|section|panel|page)!?$/;
+  const own = (el) => {
+    for (const c of (el.getAttribute("class") || "").split(/\\s+/)) {
+      const m = ROLE.exec(c);
+      if (m) return m[1];
+    }
+    return null;
+  };
+  const role = (el) => {
+    for (let at = el; at; at = at.parentElement) {
+      const r = own(at);
+      if (r) return r;
+    }
+    return null;
+  };
+  const text = [];
+  for (const el of document.body.querySelectorAll("*")) {
+    if (el.closest(".xterm, .cm-editor")) continue;
+    if (el.getClientRects().length === 0) continue;
+    const words = [...el.childNodes]
+      .filter((n) => n.nodeType === Node.TEXT_NODE)
+      .map((n) => n.textContent.trim())
+      .join(" ")
+      .trim();
+    if (!words) continue;
+    const cs = getComputedStyle(el);
+    // Never drawn: the terminal's cell measure, read by its own check.
+    if (cs.visibility === "hidden") continue;
+    text.push({
+      words: words.slice(0, 40),
+      px: parseFloat(cs.fontSize),
+      weight: parseFloat(cs.fontWeight),
+      own: own(el),
+      role: role(el),
+      tree: el.closest('[role="tree"]') !== null,
+    });
+  }
+  return { text };`;
+
+/**
+ * Every size drawn by text shown on screen, by the surface it sits in: its
+ * own size's roles reach it there, the window's everywhere else. What the
+ * terminal's grid and the editor's code draw is read by their own checks.
+ */
+const BY_SURFACE = `const by = {};
+  for (const el of document.body.querySelectorAll("*")) {
+    if (el.closest(".xterm, .cm-editor")) continue;
+    if (el.getClientRects().length === 0) continue;
+    const cs = getComputedStyle(el);
+    if (cs.visibility === "hidden") continue;
+    if (el.closest('[aria-hidden="true"]')) continue;
+    const own = [...el.childNodes].some(
+      (n) => n.nodeType === Node.TEXT_NODE && n.textContent.trim(),
+    );
+    if (!own) continue;
+    const at = el.closest("[data-font-surface]");
+    const key = at ? at.getAttribute("data-font-surface") : "window";
+    const px = parseFloat(cs.fontSize);
+    by[key] = [...new Set([...(by[key] ?? []), px])].sort((a, b) => a - b);
+  }
+  return by;`;
+
+/** Every panel title on screen: its words, size and weight (DL-598 item 2). */
+const PANEL_TITLES = `return [...document.querySelectorAll("[data-panel-title]")]
+  .filter((el) => el.getClientRects().length > 0 &&
+    getComputedStyle(el).visibility !== "hidden" &&
+    !el.closest('[aria-hidden="true"]'))
+  .map((el) => {
+    const cs = getComputedStyle(el);
+    return {
+      words: el.textContent.trim().slice(0, 30),
+      px: parseFloat(cs.fontSize),
+      weight: parseFloat(cs.fontWeight),
+    };
+  });`;
+
 function makeTree(
   root: string,
   tree: Record<string, FakeEntry[]> = TREE,
@@ -969,4 +1050,542 @@ describe.skipIf(!declared)("the real desktop app's files", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 90_000);
+
+  /**
+   * ONE SET OF TEXT ROLES ON THE DESKTOP'S OWN WINDOW (DL-598): every piece of
+   * text is a share of the global base in whole px, a role is one size
+   * wherever it is used, bold is a weight and never a size, and a file-tree
+   * row is never bold. Read off the real window at three bases and two
+   * weights, through the same saved settings and change event the Settings
+   * window uses.
+   */
+  it("every text is a role of the base, the same everywhere, and bold is weight only", async () => {
+    const KEYS = [
+      "fontSize",
+      "codeFontWeight",
+      "boldStep",
+      "surfaceFontSizes",
+      "terminalFontOverride",
+      "terminalFontSize",
+      "editorFontOverride",
+      "editorFontSize",
+    ] as const;
+    const before: Record<string, unknown> = {};
+    for (const key of KEYS) {
+      const got = await wd.invoke("hylla_app_store_get", {
+        store: "settings",
+        key,
+      });
+      before[key] = "ok" in got ? got.ok : null;
+    }
+    // What a window reads for a key nobody saved (`DEFAULT_PREFERENCES`).
+    const SHIPPED: Record<string, unknown> = {
+      fontSize: 12,
+      codeFontWeight: "300",
+      boldStep: 100,
+      surfaceFontSizes: {},
+      terminalFontOverride: false,
+      terminalFontSize: 12,
+      editorFontOverride: false,
+      editorFontSize: 12,
+    };
+    const save = async (key: string, value: unknown) => {
+      const done =
+        value === null
+          ? await wd.invoke("hylla_app_store_delete", {
+              store: "settings",
+              key,
+            })
+          : await wd.invoke("hylla_app_store_set", {
+              store: "settings",
+              key,
+              value,
+            });
+      expect(done, `${key} saved`).toHaveProperty("ok");
+      await wd.invoke("plugin:event|emit", {
+        event: "hylla://prefs-changed",
+        payload: { key, value: value ?? SHIPPED[key] },
+      });
+    };
+    await wd.until("a row in the file list", () =>
+      wd.find('[role="tree"] [data-fs-path]'),
+    );
+    /** Runs `command` from the palette, as a person does (`terminals.test.ts`). */
+    const palette = async (command: string) => {
+      await wd.click(
+        await wd.until("the palette button", async () =>
+          (await wd.run<boolean>(
+            `const b = [...document.querySelectorAll("button")].find((b) =>
+               (b.getAttribute("aria-label") || b.title || b.textContent.trim()) === "Command palette");
+             b?.setAttribute("data-realapp-palette", "");
+             return b !== undefined;`,
+          ))
+            ? wd.find("[data-realapp-palette]")
+            : null,
+        ),
+      );
+      const box = await wd.until("the palette", () =>
+        wd.find('input[placeholder^="Type a command"]'),
+      );
+      await wd.type(box, command);
+      await wd.until(`"${command}" in the palette`, async () =>
+        (await wd.run<boolean>(
+          `return [...document.querySelectorAll('[role="option"]')]
+             .some((o) => (o.textContent ?? "").includes(arguments[0]));`,
+          command,
+        ))
+          ? true
+          : null,
+      );
+      await wd.press("");
+    };
+    // A terminal to read: a fresh app opens on Home, with none.
+    if ((await wd.find(".xterm")) === null) await palette("New terminal");
+    await wd.until("a terminal measuring its cell", () =>
+      wd.find("[data-hylla-char-measure], .xterm-char-measure-element"),
+    );
+    const RATIOS = {
+      small: 0.9,
+      body: 1,
+      label: 1,
+      section: 1.15,
+      panel: 1.3,
+      page: 1.5,
+    };
+    try {
+      // Every surface follows the base until the last steps give one its own.
+      await save("surfaceFontSizes", {});
+      await save("terminalFontOverride", false);
+      await save("editorFontOverride", false);
+      // Bold is the weight plus the bold step (DL-609 item 2).
+      for (const [base, weight, normal, bold, step] of [
+        [11, "300", 300, 400, 100],
+        [11, "normal", 400, 600, 200],
+        [12, "300", 300, 600, 300],
+        [12, "normal", 400, 500, 100],
+        [16, "300", 300, 400, 100],
+        [16, "normal", 400, 700, 300],
+      ] as const) {
+        await save("fontSize", base);
+        await save("codeFontWeight", weight);
+        await save("boldStep", step);
+        await wd.until(
+          `the window at ${base} px, weight ${weight}`,
+          async () =>
+            (await wd.run<boolean>(
+              `const s = getComputedStyle(document.documentElement);
+             return s.getPropertyValue("--fs-body").trim() === arguments[0] &&
+               s.getPropertyValue("--weight-normal").trim() === arguments[1];`,
+              `${base}px`,
+              String(normal),
+            ))
+              ? true
+              : null,
+        );
+        const measure = () =>
+          wd.run<{
+            text: {
+              words: string;
+              px: number;
+              weight: number;
+              own: string | null;
+              role: string | null;
+              tree: boolean;
+            }[];
+          }>(MEASURE);
+        // Tabs animate their text's properties: read once no transition runs.
+        await wd.until(
+          `the text settled at ${base} px, weight ${weight}`,
+          async () =>
+            (await wd.run<number>(
+              `return document.getAnimations()
+                 .filter((a) => a instanceof CSSTransition && a.playState === "running")
+                 .length;`,
+            )) === 0
+              ? true
+              : null,
+        );
+        const drawn = await measure();
+        const size = (r: keyof typeof RATIOS) => Math.round(base * RATIOS[r]);
+        const allowed = Object.keys(RATIOS).map((r) =>
+          size(r as keyof typeof RATIOS),
+        );
+        const at = `base ${base}, weight ${weight}`;
+        // The window's chrome, a tab and the tree, at least: a read that
+        // found nothing would pass every check below.
+        expect(drawn.text.length, at).toBeGreaterThan(5);
+        // R1: every size is one of the roles of the base.
+        expect(
+          drawn.text.filter((t) => !allowed.includes(t.px)),
+          `${at}: sizes off the roles ${allowed}`,
+        ).toEqual([]);
+        // R2: a role is one size wherever its class is set.
+        expect(
+          drawn.text.filter(
+            (t) =>
+              t.own !== null && t.px !== size(t.own as keyof typeof RATIOS),
+          ),
+          `${at}: a role drawn at another size`,
+        ).toEqual([]);
+        // R3: two weights only, and bold text is its role's size.
+        expect(
+          drawn.text.filter((t) => t.weight !== normal && t.weight !== bold),
+          `${at}: weights other than ${normal} and ${bold}`,
+        ).toEqual([]);
+        expect(
+          drawn.text.filter(
+            (t) =>
+              t.weight === bold &&
+              t.role !== null &&
+              t.px !== size(t.role as keyof typeof RATIOS),
+          ),
+          `${at}: bold text larger than its role`,
+        ).toEqual([]);
+        // R4: a file-tree row is body text, never bold.
+        const tree = drawn.text.filter((t) => t.tree);
+        expect(tree.length, `${at}: tree rows read`).toBeGreaterThan(0);
+        expect(
+          tree.filter((t) => t.weight !== normal || t.px !== size("body")),
+          `${at}: tree rows`,
+        ).toEqual([]);
+        // R5: the terminal draws at the base while it follows General. Its
+        // cell is measured from a span set to the size xterm draws at
+        // (`charMeasure.ts`), and xterm's own measure element beside it.
+        // Only a laid-out terminal: one behind another tab is not displayed,
+        // and WebKit leaves its styles as they were when it last was.
+        const terminal = await wd.run<number[]>(
+          `return [...document.querySelectorAll("[data-hylla-char-measure], .xterm-char-measure-element")]
+             .filter((el) => el.getClientRects().length > 0)
+             .map((el) => parseFloat(getComputedStyle(el).fontSize));`,
+        );
+        expect(terminal, `${at}: terminal size`).not.toEqual([]);
+        expect(
+          terminal.filter((px) => px !== base),
+          `${at}: terminal size`,
+        ).toEqual([]);
+        await shot(`desktop-roles-${base}-${weight}`);
+      }
+
+      // R6: a surface given its own size draws every text in it from that
+      // size, text that names no role included, while the rest of the window
+      // keeps the base. The board panel holds such text, so it is opened.
+      if ((await wd.find('[data-font-surface="board"]')) === null)
+        await palette("Open the board");
+      await wd.until("the board drawn", () =>
+        wd.find('[data-font-surface="board"] [data-column-label]'),
+      );
+      await save("fontSize", 11);
+      await save("surfaceFontSizes", { sidebar: 16, board: 14 });
+      await wd.until("the sidebar at its own 16 px", async () =>
+        (await wd.run<boolean>(
+          `const row = document.querySelector('[role="tree"] [data-fs-path]');
+           return row !== null && getComputedStyle(row).fontSize === "16px";`,
+        ))
+          ? true
+          : null,
+      );
+      await wd.until("the text settled with the sidebar at 16 px", async () =>
+        (await wd.run<number>(
+          `return document.getAnimations()
+             .filter((a) => a instanceof CSSTransition && a.playState === "running")
+             .length;`,
+        )) === 0
+          ? true
+          : null,
+      );
+      const by = await wd.run<Record<string, number[]>>(BY_SURFACE);
+      const rolesOf = (b: number) =>
+        Object.values(RATIOS).map((r) => Math.round(b * r));
+      const off = (key: string, b: number) =>
+        (by[key] ?? []).filter((px) => !rolesOf(b).includes(px));
+      expect(
+        {
+          sidebarRead: (by.sidebar ?? []).length > 0,
+          boardRead: (by.board ?? []).length > 0,
+          sidebar: off("sidebar", 16),
+          board: off("board", 14),
+          window: off("window", 11),
+        },
+        JSON.stringify(by),
+      ).toEqual({
+        sidebarRead: true,
+        boardRead: true,
+        sidebar: [],
+        board: [],
+        window: [],
+      });
+      await shot("desktop-roles-own-sizes-at-11");
+
+      // The developer's own settings from here on: base 11, weight 300.
+      await save("surfaceFontSizes", {});
+      await save("fontSize", 11);
+      await save("codeFontWeight", "300");
+      await save("boldStep", 100);
+      await wd.until("the window at 11 px, weight 300", async () =>
+        (await wd.run<boolean>(
+          `const s = getComputedStyle(document.documentElement);
+           return s.getPropertyValue("--fs-body").trim() === "11px" &&
+             s.getPropertyValue("--weight-normal").trim() === "300";`,
+        ))
+          ? true
+          : null,
+      );
+      const settled = (what: string) =>
+        wd.until(`the text settled: ${what}`, async () =>
+          (await wd.run<number>(
+            `return document.getAnimations()
+               .filter((a) => a instanceof CSSTransition && a.playState === "running")
+               .length;`,
+          )) === 0
+            ? true
+            : null,
+        );
+
+      // F2: every panel's title is the panel role of the base, at the normal
+      // weight: the graph's bar, the board's heading, the file list's bar and
+      // the terminals list's heading.
+      if ((await wd.find("[data-view-frame] [data-panel-title]")) === null)
+        await wd.click(
+          await wd.until("the graph's button", () =>
+            wd.find('[data-testid="open-graph"]'),
+          ),
+        );
+      await wd.until("the graph's bar", () =>
+        wd.find("[data-view-frame] [data-panel-title]"),
+      );
+      await settled("graph open");
+      type Title = { words: string; px: number; weight: number };
+      const withFiles = await wd.run<Title[]>(PANEL_TITLES);
+      await shot("desktop-panel-titles-files-11-300");
+      await wd.click(
+        await wd.until("the Terminals panel's button", () =>
+          wd.find('[data-panel-id="terminals"]'),
+        ),
+      );
+      await wd.until("the Terminals panel", () =>
+        wd.find("#sidebar-terminals-title"),
+      );
+      await settled("terminals panel");
+      const withTerminals = await wd.run<Title[]>(PANEL_TITLES);
+      await shot("desktop-panel-titles-terminals-11-300");
+      await wd.click(
+        await wd.until("the Files panel's button", () =>
+          wd.find('[data-panel-id="explorer"]'),
+        ),
+      );
+      const titles = [...withFiles, ...withTerminals];
+      const titled = new Set(titles.map((t) => t.words));
+      expect(
+        ["Graph", "Board", "Terminals"].filter((w) => !titled.has(w)),
+        `panel titles read: ${JSON.stringify(titles)}`,
+      ).toEqual([]);
+      // The file list's bar names its folder.
+      expect(titles.length, JSON.stringify(titles)).toBeGreaterThanOrEqual(4);
+      expect(
+        titles.filter((t) => t.px !== 14 || t.weight !== 300),
+        "panel titles at 11 px, weight 300",
+      ).toEqual([]);
+
+      // F1: Markdown's bold and headings are bold at the bold weight, never
+      // larger than their role, in the app's one Markdown renderer.
+      const notes = path.join(root, "ROLES.md");
+      writeFileSync(notes, "# Roles\n\n## Steps\n\nSay **this** now.\n");
+      if ((await wd.find(TREE_ROW(notes))) === null)
+        await wd.click(
+          await wd.until("this run's folder", () => wd.find(TREE_ROW(root))),
+        );
+      await wd.click(
+        await wd.until(
+          "the Markdown file",
+          () => wd.find(TREE_ROW(notes)),
+          30_000,
+        ),
+      );
+      const md = await wd.until("the Markdown file rendered", () =>
+        wd.run<{ words: string; px: number; weight: number }[] | null>(
+          `const pane = [...document.querySelectorAll("fieldset[data-markdown-view]")]
+             .map((f) => f.parentElement)
+             .find((p) => p.closest('[aria-hidden]')?.getAttribute("aria-hidden") === "false");
+           if (!pane || !pane.textContent.includes("this")) return null;
+           return [...pane.querySelectorAll('h1, h2, [data-streamdown="strong"]')].map((el) => {
+             const cs = getComputedStyle(el);
+             return { words: el.textContent.trim(), px: parseFloat(cs.fontSize), weight: parseFloat(cs.fontWeight) };
+           });`,
+        ),
+      );
+      await settled("markdown");
+      await shot("desktop-markdown-bold-11-300");
+      expect(md).toEqual([
+        // A document's own headings, at the page and panel roles; bold is
+        // the weight plus the step, 300 + 100.
+        { words: "Roles", px: 17, weight: 400 },
+        { words: "Steps", px: 14, weight: 400 },
+        { words: "this", px: 11, weight: 400 },
+      ]);
+
+      // F3: a terminal's and an editor's own size reaches their own chrome,
+      // the find field, as well as the grid and the code. The tab strip and
+      // the status bar are shared chrome and keep the window's base, as does
+      // the rest of the window.
+      await save("terminalFontOverride", true);
+      await save("terminalFontSize", 16);
+      await save("editorFontOverride", true);
+      await save("editorFontSize", 14);
+      await wd.until("the terminal's and the editor's own roles", async () =>
+        (await wd.run<boolean>(
+          `const t = document.querySelector('[data-font-surface="terminal"]');
+           const e = document.querySelector('[data-font-surface="editor"]');
+           return t !== null && e !== null &&
+             getComputedStyle(t).getPropertyValue("--fs-body").trim() === "16px" &&
+             getComputedStyle(e).getPropertyValue("--fs-body").trim() === "14px";`,
+        ))
+          ? true
+          : null,
+      );
+      /** Opens the find field on the tab shown, and reads it. */
+      const find = async () => {
+        await palette("Find in current tab");
+        // Read and pictured once the palette has gone, not while it fades.
+        await wd.until("the palette closed", async () =>
+          (await wd.find('input[placeholder^="Type a command"]')) === null &&
+          (await wd.run<number>(
+            "return document.getAnimations().filter((a) => a.playState === 'running' && a.effect?.getComputedTiming().iterations !== Infinity).length;",
+          )) === 0
+            ? true
+            : null,
+        );
+        const field = await wd.until("the find field", () =>
+          wd.run<{ px: number; surface: string | null } | null>(
+            `const f = [...document.querySelectorAll("input")]
+               .find((i) => (i.placeholder || "").startsWith("Search"));
+             if (!f) return null;
+             return {
+               px: parseFloat(getComputedStyle(f).fontSize),
+               surface: f.closest("[data-font-surface]")?.getAttribute("data-font-surface") ?? null,
+             };`,
+          ),
+        );
+        return field;
+      };
+      /** The shown tab's label and the status bar's path, as drawn. */
+      const chrome = () =>
+        wd.run<{ tab: number; status: number[] }>(
+          `const tab = document.querySelector('[data-tab-active="true"]');
+           const path = document.querySelector('nav[aria-label="breadcrumb"]');
+           const sizes = [];
+           for (const el of path ? path.querySelectorAll("*") : []) {
+             const own = [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.textContent.trim());
+             if (own && el.getClientRects().length > 0) sizes.push(parseFloat(getComputedStyle(el).fontSize));
+           }
+           return { tab: parseFloat(getComputedStyle(tab).fontSize), status: [...new Set(sizes)] };`,
+        );
+
+      // The terminal this test runs in: the last terminal tab, shown whole in
+      // a strip that may scroll, pressed where a person presses it.
+      await wd.click(
+        await wd.until("a terminal's tab", async () =>
+          (await wd.run<boolean>(
+            `const tabs = [...document.querySelectorAll('[data-tab-id][data-tab-kind="terminal"]')];
+             const press = tabs.at(-1)?.querySelector("[data-tab-activation]");
+             if (!press) return false;
+             press.scrollIntoView({ inline: "center", block: "nearest" });
+             press.setAttribute("data-realapp-terminal-tab", "");
+             return true;`,
+          ))
+            ? wd.find("[data-realapp-terminal-tab]")
+            : null,
+        ),
+      );
+      await wd.until("the terminal shown", () =>
+        wd.find('[data-tab-active="true"][data-tab-kind="terminal"]'),
+      );
+      await settled("terminal shown");
+      // The tabs first: an open find field takes the whole top row.
+      const term = await chrome();
+      const termBy = await wd.run<Record<string, number[]>>(BY_SURFACE);
+      const cell = await wd.run<number[]>(
+        `return [...document.querySelectorAll("[data-hylla-char-measure], .xterm-char-measure-element")]
+           .filter((el) => el.getClientRects().length > 0)
+           .map((el) => parseFloat(getComputedStyle(el).fontSize));`,
+      );
+      await shot("desktop-terminal-own-16-at-11");
+      const termFind = await find();
+      await settled("terminal find");
+      await shot("desktop-terminal-find-own-16-at-11");
+      await wd.press("");
+
+      const mainTs = TREE_ROW(`${root}/src/main.ts`);
+      if ((await wd.find(mainTs)) === null) {
+        if ((await wd.find(TREE_ROW(`${root}/src`))) === null)
+          await wd.click(
+            await wd.until("this run's folder", () => wd.find(TREE_ROW(root))),
+          );
+        await wd.click(
+          await wd.until("this run's src folder", () =>
+            wd.find(TREE_ROW(`${root}/src`)),
+          ),
+        );
+      }
+      await wd.click(
+        await wd.until("main.ts", () =>
+          wd.find(TREE_ROW(`${root}/src/main.ts`)),
+        ),
+      );
+      await wd.until("the editor shown", () =>
+        wd.find('[data-tab-active="true"][data-tab-kind="editor"]'),
+      );
+      await wd.until("the code drawn", () =>
+        wd.find('[data-font-surface="editor"] .cm-content'),
+      );
+      await settled("editor shown");
+      const edit = await chrome();
+      const editBy = await wd.run<Record<string, number[]>>(BY_SURFACE);
+      const code = await wd.run<number>(
+        `const s = [...document.querySelectorAll('[data-font-surface="editor"] .cm-scroller')]
+           .find((el) => el.getClientRects().length > 0);
+         return s ? parseFloat(getComputedStyle(s).fontSize) : 0;`,
+      );
+      await shot("desktop-editor-own-14-at-11");
+      const editFind = await find();
+      await settled("editor find");
+      await shot("desktop-editor-find-own-14-at-11");
+      await wd.press("");
+
+      const offRoles = (sizes: number[] | undefined, b: number) =>
+        (sizes ?? []).filter((px) => !rolesOf(b).includes(px));
+      expect(
+        {
+          termFind,
+          termTab: term.tab,
+          termStatus: term.status,
+          cell: [...new Set(cell)],
+          termOff: offRoles(termBy.terminal, 16),
+          windowOffWithTerminal: offRoles(termBy.window, 11),
+          editFind,
+          editTab: edit.tab,
+          editStatus: edit.status,
+          code,
+          editOff: offRoles(editBy.editor, 14),
+          windowOffWithEditor: offRoles(editBy.window, 11),
+        },
+        JSON.stringify({ termBy, editBy }),
+      ).toEqual({
+        termFind: { px: 16, surface: "terminal" },
+        termTab: 11,
+        // The window's small role at base 11.
+        termStatus: [10],
+        cell: [16],
+        termOff: [],
+        windowOffWithTerminal: [],
+        editFind: { px: 14, surface: "editor" },
+        editTab: 11,
+        editStatus: [10],
+        code: 14,
+        editOff: [],
+        windowOffWithEditor: [],
+      });
+    } finally {
+      for (const key of KEYS) await save(key, before[key] ?? null);
+    }
+  }, 120_000);
 });

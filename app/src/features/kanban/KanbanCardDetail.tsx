@@ -269,7 +269,7 @@ function EntryHead({
       >
         <p
           data-entry-by=""
-          className="min-w-0 flex-[1_1_6rem] text-xs wrap-anywhere text-muted-foreground"
+          className="min-w-0 flex-[1_1_6rem] text-small wrap-anywhere text-muted-foreground"
         >
           {children}
         </p>
@@ -294,7 +294,7 @@ function EntryHead({
           or the controls take the next line. */}
       <p
         data-entry-by=""
-        className="min-w-0 flex-[1_1_6rem] text-xs wrap-anywhere text-muted-foreground"
+        className="min-w-0 flex-[1_1_6rem] text-small wrap-anywhere text-muted-foreground"
       >
         {children}
       </p>
@@ -372,7 +372,8 @@ function Entry({
       >
         {fresh && (
           <>
-            <span className="font-medium text-primary">New</span>
+            {/* What the reader has not seen yet: bold marks it (DL-598). */}
+            <span className="font-bold text-primary">New</span>
             {" · "}
           </>
         )}
@@ -484,7 +485,7 @@ function Section({
   const id = useId();
   return (
     <section aria-labelledby={id} className="flex flex-col gap-2">
-      <h3 id={id} className="text-sm font-medium">
+      <h3 id={id} className="text-section">
         {title}
       </h3>
       {children}
@@ -597,11 +598,15 @@ function CopyText({ text }: { text: string }): ReactElement {
         Copy my text
       </Button>
       {/* Always mounted: a live region inserted with its text is not announced. */}
-      <span role="status" className="text-sm text-muted-foreground">
+      <span role="status" className="text-body text-muted-foreground">
         {copied ? "Copied." : null}
       </span>
       {refused !== null && (
-        <p role="alert" data-tone="error" className="text-sm text-destructive">
+        <p
+          role="alert"
+          data-tone="error"
+          className="text-body text-destructive"
+        >
           Couldn't copy. Select the text and copy it. Reason: {refused}
         </p>
       )}
@@ -771,7 +776,7 @@ function AnswerForm({
         <p
           role="status"
           data-testid="kanban-answer-checking"
-          className="text-sm text-muted-foreground"
+          className="text-body text-muted-foreground"
         >
           {state.dropped
             ? "The link dropped before your computer responded. Checking the board once it's back…"
@@ -808,10 +813,10 @@ function AnswerForm({
                   : refusalReason(state.message)}
             </AlertDescription>
             {!state.away && !state.unsure && (
-              <p className="text-sm">Your text is kept.</p>
+              <p className="text-body">Your text is kept.</p>
             )}
             {state.boardError !== undefined && (
-              <p className="text-sm break-words">
+              <p className="text-body break-words">
                 Board read failed: {state.boardError}
               </p>
             )}
@@ -891,7 +896,7 @@ function AnswerForm({
             <p
               role="status"
               data-testid="kanban-answer-closed"
-              className="text-sm font-medium"
+              className="text-body"
             >
               This question was closed.
               <br />
@@ -1232,7 +1237,7 @@ function QuestionItem({
       }`}
     >
       {headline !== null ? (
-        <h4 id={headingId} className="text-base font-medium break-words">
+        <h4 id={headingId} className="text-section break-words">
           <CardText
             inline
             text={headline}
@@ -1264,7 +1269,7 @@ function QuestionItem({
         className="flex flex-col gap-2"
       >
         {question.caused_by !== null && (
-          <p className="text-sm" data-follows-up={question.caused_by}>
+          <p className="text-body" data-follows-up={question.caused_by}>
             {priorIndex === -1 ? (
               "Follows up a question on another card."
             ) : (
@@ -1317,7 +1322,7 @@ function QuestionItem({
           <p
             ref={sentLine}
             data-testid="kanban-answer-sent"
-            className="flex items-center gap-1.5 text-sm font-medium"
+            className="flex items-center gap-1.5 text-body"
           >
             <HugeiconsIcon
               icon={Tick02Icon}
@@ -1334,7 +1339,7 @@ function QuestionItem({
             asksTheCard ? null : (
               <p
                 data-testid="kanban-replying-here"
-                className="text-sm text-muted-foreground"
+                className="text-body text-muted-foreground"
               >
                 Your reply goes in the box below.
               </p>
@@ -2044,16 +2049,17 @@ function CardActions({
             </AlertDialogDescription>
           </AlertDialogHeader>
           {/* Stacked, as on a phone, Cancel is last: nearest the thumb,
-              where iOS puts it, and the filled, heavier one of the two. The
+              where iOS puts it, and the filled one of the two. The
               action is outlined above it, so the button the eye lands on
               first is never the one that acts. The wider gap keeps a thumb
-              that falls short of Cancel off it. */}
+              that falls short of Cancel off it. Bold too: the safe choice
+              is the heavier one, at the same size. */}
           <AlertDialogFooter className="gap-4 sm:gap-2">
             <AlertDialogCancel
               data-ask-cancel
               variant="default"
               size="touch"
-              className="font-semibold"
+              className="font-bold"
             >
               Cancel
             </AlertDialogCancel>
@@ -2173,7 +2179,7 @@ function KeptList({
     <ul className="flex flex-col gap-3">
       {kept.map((k) => (
         <li key={k.questionId} className="flex flex-col gap-1.5">
-          <p className="text-sm break-words">
+          <p className="text-body break-words">
             {k.headline ?? "Its question is no longer shown."}
           </p>
           <Textarea
@@ -2262,7 +2268,7 @@ function CardGone({
             data-gone-keep
             variant="default"
             size="touch"
-            className="font-semibold"
+            className="font-bold"
           >
             Keep it open
           </AlertDialogCancel>
@@ -2696,12 +2702,13 @@ export function KanbanCardDetail({
     <h2
       id={titleId}
       data-slot="card-title"
+      // The open card's title is a panel title; folded to the one line kept
+      // while a reply is typed, it is body text, so that line stays one line
+      // (the one place a card's title leaves its role).
       className={
         head.hidden
-          ? "min-w-0 flex-1 truncate text-sm font-medium text-foreground"
-          : isBoardCard(card)
-            ? "text-lg font-medium break-words text-foreground"
-            : "text-base font-medium text-foreground"
+          ? "min-w-0 flex-1 truncate text-body text-foreground"
+          : "text-panel break-words text-foreground"
       }
     >
       {title}
@@ -2757,7 +2764,7 @@ export function KanbanCardDetail({
         // a scrolling header slides the title out of reach. A reading width
         // at most, centred: a card and its reply box as wide as an iPad are
         // hard to read across.
-        className="relative mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col rounded-lg border bg-card text-sm text-card-foreground outline-none focus-visible:outline-2 focus-visible:outline-ring"
+        className="relative mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col rounded-lg border bg-card text-body text-card-foreground outline-none focus-visible:outline-2 focus-visible:outline-ring"
         onKeyDown={(e) => {
           // A dialog opened from the card (a file, a delete) is drawn
           // elsewhere in the page but still hands its keys up here: its own
@@ -2888,7 +2895,7 @@ export function KanbanCardDetail({
             tabIndex={-1}
             data-testid="kanban-answer-status"
             // It can name an agent, whose id is often one long word.
-            className="text-sm font-medium wrap-break-word text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            className="text-body wrap-break-word text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             style={head.hidden ? HEADER_AWAY : undefined}
           >
             {savedText}

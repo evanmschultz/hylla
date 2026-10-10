@@ -63,7 +63,7 @@ export function DeliveryLine({ item }: { item: Sent }): ReactElement | null {
         summary={
           <ul
             id={summaryId}
-            className="flex flex-col gap-1 text-xs text-muted-foreground"
+            className="flex flex-col gap-1 text-small text-muted-foreground"
           >
             {groups.map((g) => (
               <li
@@ -96,7 +96,7 @@ export function DeliveryLine({ item }: { item: Sent }): ReactElement | null {
           </ul>
         }
       >
-        <ul className="flex flex-col gap-0.5 text-xs">
+        <ul className="flex flex-col gap-0.5 text-small">
           <li>
             Sent{" "}
             {item.sent_at == null ? (

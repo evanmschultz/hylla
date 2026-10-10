@@ -33,7 +33,7 @@ export function DraftOffer({
       role="alert"
       aria-labelledby={titleId}
       data-tone="warning"
-      className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/60 bg-amber-500/15 px-3 py-2 text-xs text-foreground"
+      className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/60 bg-amber-500/15 px-3 py-2 text-body text-foreground"
     >
       {/* Two lines of why get the width to themselves; the choices go below. */}
       <div className={unopened ? "min-w-0 basis-full" : "min-w-0 flex-1"}>

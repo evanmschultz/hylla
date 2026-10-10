@@ -116,6 +116,60 @@ describe("TabBar unsaved marker", () => {
   });
 });
 
+// The tab strip is shared chrome: every label follows the window's base, never
+// the own size of the view it opens, so one strip holds one size.
+describe("TabBar tabs follow the window's text size", () => {
+  it("a terminal's, an editor's and any other tab sit in no view's own size", () => {
+    const all = [
+      tabs()[0],
+      {
+        id: 3,
+        kind: "editor",
+        spaceId: "default",
+        title: "notes.txt",
+        path: "/w/notes.txt",
+        dirty: false,
+        preview: false,
+      },
+      {
+        id: 4,
+        kind: "preview",
+        spaceId: "default",
+        title: "localhost",
+        url: "http://localhost:3000",
+      },
+    ] as unknown as Tab[];
+    render(
+      <TabBar
+        tabs={all}
+        activeId={1}
+        onSelect={noop}
+        onNew={noop}
+        onNewBlock={noop}
+        onNewPrivate={noop}
+        onNewPreview={noop}
+        onNewEditor={noop}
+        onNewGitGraph={noop}
+        onClose={noop}
+        onPin={noop}
+        onRename={noop}
+        onReorder={noop}
+        compact={false}
+      />,
+    );
+    const surfaceOf = (id: number) =>
+      document
+        .querySelector(`[data-tab-id="${id}"]`)
+        ?.closest("[data-font-surface]")
+        ?.getAttribute("data-font-surface") ?? null;
+    expect([surfaceOf(1), surfaceOf(3), surfaceOf(4)]).toEqual([
+      null,
+      null,
+      null,
+    ]);
+  });
+});
+
 describe("TabBar new-tab button", () => {
   it("desktop_build_narrow_header_keeps_the_button_after_the_tabs", () => {
     bar(true);

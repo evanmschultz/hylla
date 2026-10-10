@@ -85,7 +85,7 @@ export function AiOpenButton({ onOpen }: { onOpen: () => void }) {
       type="button"
       onClick={onOpen}
       className={cn(
-        "flex h-6 items-center gap-1.5 rounded-md border border-border/60 bg-card px-2 text-xs",
+        "flex h-6 items-center gap-1.5 rounded-md border border-border/60 bg-card px-2 text-label",
         "text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground",
         "animate-in slide-in-from-top-2 duration-200 ease-out",
       )}
@@ -172,9 +172,9 @@ function ComposerControls() {
         size="xs"
         variant="ghost"
         aria-label="Close AI panel"
-        className="text-[0.6875rem] text-foreground/85 px-1"
+        className="text-small text-foreground/85 px-1"
       >
-        <Kbd className="h-4 gap-px px-2 font-mono text-[0.6875rem]">
+        <Kbd className="h-4 gap-px px-2 font-mono">
           {fmtShortcut(MOD_KEY, "I")}
         </Kbd>
       </Button>
@@ -299,7 +299,7 @@ function ModelDropdown() {
           variant="ghost"
           size="sm"
           className={cn(
-            "h-5.5 gap-1 rounded-md px-1.5 my-1 text-xs hover:bg-accent hover:text-foreground",
+            "h-5.5 gap-1 rounded-md px-1.5 my-1 text-label hover:bg-accent hover:text-foreground",
             currentProviderHasKey
               ? "text-muted-foreground"
               : "text-amber-600 dark:text-amber-400",
@@ -341,7 +341,7 @@ function ModelDropdown() {
             onChange={(e) => setSearch(e.target.value)}
             onKeyDown={(e) => e.stopPropagation()}
             placeholder="Search models, providers, capabilities…"
-            className="w-full bg-transparent text-xs outline-none placeholder:text-muted-foreground/60"
+            className="w-full bg-transparent text-label outline-none placeholder:text-muted-foreground/60"
           />
         </div>
 
@@ -406,7 +406,7 @@ function ModelDropdown() {
           {/* Models list */}
           <div className="min-h-0 flex-1 overflow-y-auto py-1">
             {activeProvider === COMPAT_PROVIDER_ID && (
-              <div className="flex items-center gap-1.5 px-3 pt-1 pb-1.5 text-[0.6875rem] font-medium tracking-tight text-muted-foreground/90">
+              <div className="flex items-center gap-1.5 px-3 pt-1 pb-1.5 text-small tracking-tight text-muted-foreground/90">
                 <HugeiconsIcon icon={PlugIcon} size={13} strokeWidth={1.75} />
                 <span>OpenAI Compatible</span>
               </div>
@@ -421,7 +421,7 @@ function ModelDropdown() {
               <ProviderConfigureCTA providerId={activeProvider as ProviderId} />
             ) : null}
             {filtered.length === 0 ? (
-              <div className="flex items-center justify-center px-4 py-10 text-xs text-muted-foreground/70">
+              <div className="flex items-center justify-center px-4 py-10 text-body text-muted-foreground/70">
                 {tab === "favorites"
                   ? "No favorites yet — star a model to pin it here."
                   : tab === "recent"
@@ -473,7 +473,7 @@ function TabButton({
       type="button"
       onClick={onClick}
       className={cn(
-        "flex items-center gap-1.5 rounded-md px-2 py-1 text-[0.6875rem] transition-colors",
+        "flex items-center gap-1.5 rounded-md px-2 py-1 text-small transition-colors",
         active
           ? "bg-accent text-foreground"
           : "text-muted-foreground hover:bg-accent/40 hover:text-foreground",
@@ -482,7 +482,7 @@ function TabButton({
       <HugeiconsIcon icon={icon} size={12} strokeWidth={1.75} />
       {label}
       {count != null ? (
-        <span className="rounded-sm bg-muted/60 px-1.5 text-[0.59375rem] tabular-nums text-muted-foreground">
+        <span className="rounded-sm bg-muted/60 px-1.5 text-small tabular-nums text-muted-foreground">
           {count}
         </span>
       ) : null}
@@ -526,7 +526,7 @@ function ProviderHeader({ providerId }: { providerId: ProviderId }) {
   const p = PROVIDERS.find((x) => x.id === providerId);
   if (!p) return null;
   return (
-    <div className="flex items-center gap-1.5 px-3 pt-1 pb-1.5 text-[0.6875rem] font-medium tracking-tight text-muted-foreground/90">
+    <div className="flex items-center gap-1.5 px-3 pt-1 pb-1.5 text-small tracking-tight text-muted-foreground/90">
       <HugeiconsIcon icon={PROVIDER_ICON[p.id]} size={13} strokeWidth={1.75} />
       <span>{p.label}</span>
     </div>
@@ -540,13 +540,13 @@ function ProviderConfigureCTA({ providerId }: { providerId: ProviderId }) {
     <button
       type="button"
       onClick={() => void openSettingsWindow("models")}
-      className="group mx-2 mb-1 flex w-[calc(100%-1rem)] items-center gap-2 rounded-md border border-dashed border-border/70 bg-muted/20 px-3 py-2 text-left text-[0.6875rem] text-muted-foreground transition-colors hover:border-border hover:bg-accent/40 hover:text-foreground"
+      className="group mx-2 mb-1 flex w-[calc(100%-1rem)] items-center gap-2 rounded-md border border-dashed border-border/70 bg-muted/20 px-3 py-2 text-left text-small text-muted-foreground transition-colors hover:border-border hover:bg-accent/40 hover:text-foreground"
     >
       <HugeiconsIcon icon={Settings01Icon} size={13} strokeWidth={1.75} />
       <span className="flex-1 truncate">
         Configure {p.label} to use these models.
       </span>
-      <span className="shrink-0 text-[0.625rem] underline-offset-2 group-hover:underline">
+      <span className="shrink-0 text-small underline-offset-2 group-hover:underline">
         Open
       </span>
     </button>
@@ -615,10 +615,8 @@ function ModelRow({
       ) : null}
 
       <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
-        <span className="shrink-0 text-[0.75rem] font-medium leading-none">
-          {model.label}
-        </span>
-        <span className="truncate text-[0.65625rem] leading-none text-muted-foreground">
+        <span className="shrink-0 text-body leading-none">{model.label}</span>
+        <span className="truncate text-small leading-none text-muted-foreground">
           {model.description}
         </span>
       </div>

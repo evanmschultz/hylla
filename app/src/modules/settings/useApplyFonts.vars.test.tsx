@@ -80,16 +80,12 @@ describe("the font variables each window writes", () => {
     expect(root("--code-font-weight")).toBe("bold");
   });
 
-  it("bold code is the chosen weight + 300 until a bold weight is set", async () => {
+  it("bold code is the chosen weight plus the bold step, 400 as shipped", async () => {
     const { usePreferencesStore, useApplyFonts } = await load();
     release();
-    usePreferencesStore.setState({
-      codeFontWeight: "300",
-      codeFontBoldWeight: "auto",
-    });
     renderHook(() => useApplyFonts());
-    expect(root("--code-font-weight-bold")).toBe("600");
-    act(() => usePreferencesStore.setState({ codeFontBoldWeight: "500" }));
+    expect(root("--code-font-weight-bold")).toBe("400");
+    act(() => usePreferencesStore.setState({ boldStep: 200 }));
     expect(root("--code-font-weight-bold")).toBe("500");
   });
 
@@ -98,17 +94,70 @@ describe("the font variables each window writes", () => {
     release();
     usePreferencesStore.setState({
       codeFontWeight: "300",
-      codeFontBoldWeight: "auto",
+      boldStep: 300,
       terminalFontOverride: false,
       terminalFontWeight: "500",
-      terminalFontBoldWeight: "900",
     });
     renderHook(() => useApplyFonts());
     expect(root("--terminal-font-weight")).toBe("300");
     expect(root("--terminal-font-weight-bold")).toBe("600");
     act(() => usePreferencesStore.setState({ terminalFontOverride: true }));
     expect(root("--terminal-font-weight")).toBe("500");
-    expect(root("--terminal-font-weight-bold")).toBe("900");
+    expect(root("--terminal-font-weight-bold")).toBe("800");
+  });
+
+  // DL-598: every role in whole px from the base, and two weights.
+  it("writes each text role from the base, and moves them all with it", async () => {
+    const { usePreferencesStore, useApplyFonts } = await load();
+    release();
+    usePreferencesStore.setState({ fontSize: 11 });
+    renderHook(() => useApplyFonts());
+    const roles = () =>
+      ["small", "body", "label", "section", "panel", "page"].map((r) =>
+        root(`--fs-${r}`),
+      );
+    expect(roles()).toEqual(["10px", "11px", "11px", "13px", "14px", "17px"]);
+    act(() => usePreferencesStore.setState({ fontSize: 16 }));
+    expect(roles()).toEqual(["14px", "16px", "16px", "18px", "21px", "24px"]);
+  });
+
+  it("the interface's two weights are the chosen weight and its bold", async () => {
+    const { usePreferencesStore, useApplyFonts } = await load();
+    release();
+    usePreferencesStore.setState({ codeFontWeight: "300", boldStep: 100 });
+    renderHook(() => useApplyFonts());
+    expect([root("--weight-normal"), root("--weight-bold")]).toEqual([
+      "300",
+      "400",
+    ]);
+    act(() =>
+      usePreferencesStore.setState({ codeFontWeight: "normal", boldStep: 300 }),
+    );
+    expect([root("--weight-normal"), root("--weight-bold")]).toEqual([
+      "400",
+      "700",
+    ]);
+  });
+
+  it("a surface with its own size gets its own roles; clearing it returns it to General", async () => {
+    const { usePreferencesStore, useApplyFonts } = await load();
+    release();
+    usePreferencesStore.setState({ fontSize: 11, surfaceFontSizes: {} });
+    renderHook(() => useApplyFonts());
+    const sheet = () =>
+      document.getElementById("hylla-surface-fonts")?.textContent ?? "";
+    expect(sheet()).toContain('[data-font-surface="board"]{--fs-small:10px;');
+    act(() =>
+      usePreferencesStore.setState({ surfaceFontSizes: { board: 16 } }),
+    );
+    expect(sheet()).toContain('[data-font-surface="board"]{--fs-small:14px;');
+    // General no longer moves it.
+    act(() => usePreferencesStore.setState({ fontSize: 20 }));
+    expect(sheet()).toContain('[data-font-surface="board"]{--fs-small:14px;');
+    act(() => usePreferencesStore.setState({ surfaceFontSizes: {} }));
+    expect(sheet()).toContain('[data-font-surface="board"]{--fs-small:18px;');
+    // One sheet per window, however often it is written.
+    expect(document.querySelectorAll("#hylla-surface-fonts")).toHaveLength(1);
   });
 
   it("the terminal's chrome takes the terminal's face: its own while the switch is on, else the Code font", async () => {

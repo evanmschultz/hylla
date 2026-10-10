@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 
+import { goBack, nextBackOrder, pushBack } from "@/lib/back";
+import { usePreferencesStore } from "@/modules/settings/preferences";
+import { roleOf } from "@/styles/textRole.test-support";
 import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
@@ -20,8 +23,6 @@ import {
   it,
   vi,
 } from "vitest";
-import { goBack, nextBackOrder, pushBack } from "@/lib/back";
-import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
   FakeDisk,
   type FakeEntry,
@@ -774,6 +775,12 @@ describe("the desktop's file tree is unchanged", () => {
     expect(row("src")?.className).toContain("h-6");
     expect(back()).toBeNull();
     expect(folderName()).toBe("proj");
+    // The bar naming the panel is a panel title, as every panel's is.
+    const title = screen.getByTestId("explorer-folder-name");
+    expect([roleOf(title), title.hasAttribute("data-panel-title")]).toEqual([
+      "panel",
+      true,
+    ]);
     // A pointer hovers for the full path.
     expect(
       screen.getByTestId("explorer-folder-name").getAttribute("title"),

@@ -585,7 +585,7 @@ export const EditorPane = memo(
     if (mediaKind(path) === "pdf") return <MediaView path={path} kind="pdf" />;
     if (doc.status === "loading") {
       return (
-        <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+        <div className="flex h-full items-center justify-center text-body text-muted-foreground">
           Loading…
         </div>
       );
@@ -620,10 +620,10 @@ export const EditorPane = memo(
         doc.status === "toolarge" && doc.size <= FORCE_READ_LIMIT;
       return (
         <div className="flex h-full flex-col items-center justify-center gap-1 px-6 text-center">
-          <div className="text-sm text-foreground">
+          <div className="text-section text-foreground">
             {doc.status === "binary" ? "Binary file" : "File too large"}
           </div>
-          <div className="text-xs text-muted-foreground">
+          <div className="text-body text-muted-foreground">
             {formatBytes(doc.size)} ·{" "}
             {canForce ? "syntax features disabled" : "preview not supported"}
           </div>
@@ -631,7 +631,7 @@ export const EditorPane = memo(
             <button
               type="button"
               onClick={openAnyway}
-              className="mt-2 rounded-md border border-border bg-muted/60 px-3 py-1 text-xs text-foreground hover:bg-accent"
+              className="mt-2 rounded-md border border-border bg-muted/60 px-3 py-1 text-label text-foreground hover:bg-accent"
             >
               Open anyway
             </button>

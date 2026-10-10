@@ -233,8 +233,11 @@ test.describe("the in-app AI chat has no way in", () => {
       "aria-selected",
       "true",
     );
-    // Control: General drew its whole body from the shell list, not a crash.
-    await expect(page.getByText("Integrated terminal shell")).toBeVisible();
+    // Control: General drew its whole body, its last font row included, not a
+    // crash.
+    await expect(
+      page.getByRole("combobox", { name: "Bold step" }),
+    ).toBeVisible();
 
     const file = testInfo.outputPath(
       `settings-agents-link-${testInfo.project.name}.png`,

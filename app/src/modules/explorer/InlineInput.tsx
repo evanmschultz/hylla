@@ -94,7 +94,7 @@ export function InlineInput({
         commit();
       }}
       className={cn(
-        "flex-1 min-w-0 truncate rounded-sm border border-border bg-background px-1.5 py-0.5 text-xs text-foreground outline-none ring-0 focus:border-ring",
+        "flex-1 min-w-0 truncate rounded-sm border border-border bg-background px-1.5 py-0.5 text-body text-foreground outline-none ring-0 focus:border-ring",
         touch && "h-(--touch-target)",
       )}
     />

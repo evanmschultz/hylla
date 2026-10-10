@@ -3,7 +3,13 @@
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { ThemeProvider } from "@/modules/theme";
 import { clearMocks } from "@tauri-apps/api/mocks";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import {
   afterEach,
   beforeAll,
@@ -13,8 +19,8 @@ import {
   it,
   vi,
 } from "vitest";
-import { GeneralSection } from "./GeneralSection";
-import { type Call, settingsHost } from "./settingsHost.test-support";
+import { FONTS_NOTE, GeneralSection } from "./GeneralSection";
+import { settingsHost } from "./settingsHost.test-support";
 
 // The section, the settings store and the theme run for real; only the native
 // side answers, through Tauri's own IPC mock. Installed before any module
@@ -33,16 +39,14 @@ beforeAll(() => {
   };
 });
 
-/** Every native call the section made. */
-let calls: Call[];
-
 beforeEach(() => {
   usePreferencesStore.setState({
     terminalFontOverride: true,
     terminalFontNotice: false,
-    codeFontWeight: "normal",
+    codeFontWeight: "300",
+    boldStep: 100,
   });
-  ({ calls } = settingsHost({
+  settingsHost({
     // The font lookup as `fonts.rs` answers: one installed font, by name.
     installed_font_family: ({ name }) => {
       if (name === "IosevkaTerm Nerd Font Mono") {
@@ -50,7 +54,7 @@ beforeEach(() => {
       }
       throw { kind: "not_installed", family: name };
     },
-  }));
+  });
 });
 
 afterEach(async () => {
@@ -70,57 +74,78 @@ async function general() {
   });
 }
 
-const noticeWrites = () =>
-  calls.filter(
-    (c) =>
-      c.cmd === "hylla_app_store_set" && c.args.key === "terminalFontNotice",
+/** The titles of the rows under `root`, in order. */
+const rowTitles = (root: Element) =>
+  [...root.querySelectorAll('[data-slot="setting-row"]')].map((r) =>
+    r.getAttribute("data-setting-title"),
   );
 
-describe("the note that the font update turned the terminal's own font on", () => {
-  it("says what happened and how to undo it, and is cleared so it shows once", async () => {
-    usePreferencesStore.setState({ terminalFontNotice: true });
+// DL-609 item 3: General holds only the global font settings.
+describe("General's fonts", () => {
+  it("are the global ones only: size, the two faces, weight and bold step", async () => {
     await general();
-    const note = screen.getByRole("status", { name: /font update/i });
-    expect(note.textContent).toMatch(/Own font for the terminal/);
-    expect(note.textContent).toMatch(/turn it off/i);
-    expect(noticeWrites()).toEqual([
-      {
-        cmd: "hylla_app_store_set",
-        args: { store: "settings", key: "terminalFontNotice", value: false },
-      },
+    expect(rowTitles(screen.getByTestId("global-fonts"))).toEqual([
+      "Font size",
+      "Interface font",
+      "Code font",
+      "Font weight",
+      "Bold step",
     ]);
   });
 
-  it("is not shown once said", async () => {
+  it("hold no part's own size or font, and no bold picker of their own", async () => {
     await general();
-    expect(screen.queryByRole("status", { name: /font update/i })).toBeNull();
-    expect(noticeWrites()).toEqual([]);
+    const titles = rowTitles(document.body).join("\n");
+    // Notices name the terminal and the board; no row sizes or fonts them.
+    expect(titles).not.toMatch(
+      /(terminal|editor|sidebar|board).*(size|font|weight)|surface/i,
+    );
+    expect(screen.queryByTestId("surface-font-sizes")).toBeNull();
+    expect(screen.queryByRole("combobox", { name: /bold weight/i })).toBeNull();
+    expect(screen.queryByRole("switch", { name: /own font/i })).toBeNull();
+  });
+
+  // DL-609 item 4.
+  it("carry a circled i that says every part shares them, and where a part is changed", async () => {
+    await general();
+    const fonts = screen.getByTestId("global-fonts");
+    const info = screen.getByRole("button", { name: "About fonts" });
+    expect(fonts.contains(info)).toBe(true);
+    fireEvent.click(info);
+    const note = screen.getByRole("dialog");
+    expect(note.textContent).toBe(FONTS_NOTE);
+    expect(FONTS_NOTE).toMatch(
+      /every part of the app uses the same font and size/,
+    );
+    expect(FONTS_NOTE).toMatch(/in its own settings/);
+  });
+
+  it("offer the weight Thin to Bold, showing the saved one", async () => {
+    await general();
+    const select = screen.getByRole("combobox", { name: "Font weight" });
+    expect(select.textContent).toMatch(/Light/);
   });
 });
 
-describe("a font the terminal cannot draw", () => {
-  const lookups = () => calls.filter((c) => c.cmd === "installed_font_family");
-
-  it("is said beside the terminal's own font box, which names it", async () => {
-    usePreferencesStore.setState({
-      terminalFontOverride: true,
-      terminalFontFamily: "No Such Font",
-      codeFontFamily: "",
-    });
+// DL-609 item 2: bold is the chosen weight plus the bold step.
+describe("the bold step", () => {
+  it("shows the step and the weight bold then draws at", async () => {
     await general();
-    const note = await screen.findByTestId("terminal-font-family-problem");
-    expect(note.getAttribute("role")).toBe("alert");
-    expect(note.textContent).toMatch(/can't use this font/);
-    expect(note.textContent).toMatch(
-      /No installed font is named "No Such Font"/,
-    );
-    expect(note.textContent).toMatch(/fallback font/);
-    const box = screen.getByRole("textbox", { name: "Terminal font" });
-    expect(box.getAttribute("aria-describedby")).toBe(note.id);
-    expect(box.getAttribute("aria-invalid")).toBe("true");
-    expect(screen.queryByTestId("code-font-family-problem")).toBeNull();
+    expect(
+      screen.getByRole("combobox", { name: "Bold step" }).textContent,
+    ).toBe("+100, bold 400");
   });
 
+  it("follows the weight it sits on", async () => {
+    usePreferencesStore.setState({ codeFontWeight: "normal", boldStep: 300 });
+    await general();
+    expect(
+      screen.getByRole("combobox", { name: "Bold step" }).textContent,
+    ).toBe("+300, bold 700");
+  });
+});
+
+describe("a Code font the terminal cannot draw", () => {
   it("is said beside the Code font while the terminal follows it", async () => {
     usePreferencesStore.setState({
       terminalFontOverride: false,
@@ -134,57 +159,5 @@ describe("a font the terminal cannot draw", () => {
     );
     const box = screen.getByRole("textbox", { name: "Code font" });
     expect(box.getAttribute("aria-describedby")).toBe(note.id);
-  });
-
-  it("an installed font is said nowhere", async () => {
-    usePreferencesStore.setState({
-      terminalFontOverride: true,
-      terminalFontFamily: "IosevkaTerm Nerd Font Mono",
-    });
-    await general();
-    await vi.waitFor(() =>
-      expect(lookups().map((c) => c.args.name)).toContain(
-        "IosevkaTerm Nerd Font Mono",
-      ),
-    );
-    await act(async () => {});
-    expect(screen.queryByTestId("terminal-font-family-problem")).toBeNull();
-    expect(screen.queryByTestId("code-font-family-problem")).toBeNull();
-  });
-});
-
-describe("the General code weight", () => {
-  it("is offered under Fonts, Thin to Bold, showing the saved weight", async () => {
-    usePreferencesStore.setState({ codeFontWeight: "300" });
-    await general();
-    const select = screen.getByRole("combobox", { name: "Code font weight" });
-    expect(select.textContent).toMatch(/Light/);
-  });
-});
-
-describe("the bold weight, beside each weight picker", () => {
-  it("by default says what bold draws at: the chosen weight + 300", async () => {
-    usePreferencesStore.setState({
-      codeFontWeight: "300",
-      codeFontBoldWeight: "auto",
-      terminalFontOverride: true,
-      terminalFontWeight: "normal",
-      terminalFontBoldWeight: "auto",
-    });
-    await general();
-    const code = screen.getByRole("combobox", { name: "Code bold weight" });
-    expect(code.textContent).toBe("Auto: Semi-Bold");
-    const term = screen.getByRole("combobox", { name: "Terminal bold weight" });
-    expect(term.textContent).toBe("Auto: Bold");
-  });
-
-  it("shows a chosen bold weight by its name", async () => {
-    usePreferencesStore.setState({
-      codeFontWeight: "300",
-      codeFontBoldWeight: "300",
-    });
-    await general();
-    const code = screen.getByRole("combobox", { name: "Code bold weight" });
-    expect(code.textContent).toBe("Light");
   });
 });

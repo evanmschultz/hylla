@@ -166,7 +166,7 @@ export function MediaView({
     return (
       <p
         role="status"
-        className="flex h-full items-center justify-center text-xs text-muted-foreground"
+        className="flex h-full items-center justify-center text-body text-muted-foreground"
       >
         Loading…
       </p>

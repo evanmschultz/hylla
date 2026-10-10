@@ -49,7 +49,7 @@ export function BlockWatermark({ leafId, subscribe }: Props) {
         draggable={false}
         className="size-24 rounded-3xl shadow-lg shadow-black/25"
       />
-      <div className="grid grid-cols-[auto_auto] items-center gap-x-12 gap-y-3 text-[0.8125rem]">
+      <div className="grid grid-cols-[auto_auto] items-center gap-x-12 gap-y-3 text-body">
         <Hint label="Browse your command history" keys="↑" />
         <Hint label="Autocomplete paths and commands" keys="Tab" />
         {AI_CHAT_ON_THIS_BUILD && (
@@ -100,7 +100,7 @@ function ShortcutKeys({ id }: { id: Parameters<typeof useShortcutLabel>[0] }) {
 
 function Key({ children }: { children: React.ReactNode }) {
   return (
-    <kbd className="inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-md border border-border/45 bg-muted/30 px-1.5 font-sans text-[0.6875rem] font-medium text-muted-foreground/80">
+    <kbd className="inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-md border border-border/45 bg-muted/30 px-1.5 font-sans text-small text-muted-foreground/80">
       {children}
     </kbd>
   );

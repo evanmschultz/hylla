@@ -4,7 +4,7 @@ import { collectBrowserErrors } from "./console-collectors";
 import { noticesUndeclared } from "./tauri-shell-bridge";
 
 /**
- * Settings > General > Board > "Largest attachment" against the LIVE
+ * Settings > Board > "Largest attachment" against the LIVE
  * devserver: the row shows the limit settings.db declares, and a size picked
  * there is the row the attach path reads.
  *
@@ -55,12 +55,12 @@ async function installTauriMock(page: Page): Promise<void> {
             if (!res.ok) throw `${res.status} ${await res.text()}`;
             return res.json();
           }
-          // General lists these on mount.
+          // The settings store loads on mount.
           case "hylla_app_store_entries":
           case "pty_list_shells":
           case "wsl_list_distros":
             return [];
-          // General's Notices row reads this on mount; no row declared here.
+          // General's Notices row reads this, if General is opened.
           case "hylla_notices_get":
             return notices;
           default:
@@ -104,7 +104,7 @@ test.describe("Settings > Largest attachment (live devserver, 3 viewports)", () 
   }, testInfo) => {
     const consoleErrors = collectBrowserErrors(page);
     await installTauriMock(page);
-    await page.goto("/settings.html");
+    await page.goto("/settings.html?tab=board");
     const row = page.getByTestId("attachment-limit");
     await expect(row).toBeVisible({ timeout: 30_000 });
     const select = row.getByRole("combobox", { name: "Largest attachment" });
@@ -137,7 +137,7 @@ test.describe("Settings > Largest attachment (live devserver, 3 viewports)", () 
     expect(before).toEqual({ max_bytes: 25 * MB });
     try {
       await installTauriMock(page);
-      await page.goto("/settings.html");
+      await page.goto("/settings.html?tab=board");
       const row = page.getByTestId("attachment-limit");
       await expect(row).toBeVisible({ timeout: 30_000 });
       const select = row.getByRole("combobox", { name: "Largest attachment" });

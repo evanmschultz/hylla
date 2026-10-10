@@ -53,7 +53,7 @@ export function SettingsSheet(): JSX.Element {
         <Suspense
           fallback={
             <div className="flex items-start justify-between p-4">
-              <div className="text-sm text-muted-foreground" role="status">
+              <div className="text-body text-muted-foreground" role="status">
                 Loading settings…
               </div>
               {closeButton}

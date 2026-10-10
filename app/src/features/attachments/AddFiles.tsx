@@ -651,7 +651,7 @@ export function AddFiles({
             className={
               compact && (!noFolder || inBar)
                 ? "sr-only"
-                : "min-w-0 text-xs break-words text-muted-foreground"
+                : "min-w-0 text-small break-words text-muted-foreground"
             }
           >
             {noFolder
@@ -682,7 +682,7 @@ export function AddFiles({
         )}
       </div>
       {!phone && !compact && (
-        <p className="text-xs text-muted-foreground">
+        <p className="text-small text-muted-foreground">
           Or paste or drop files here.
         </p>
       )}
@@ -695,7 +695,7 @@ export function AddFiles({
         aria-live="polite"
         data-testid="add-files-status"
         // Compact: what was added shows in the list of files beside it.
-        className={compact ? "sr-only" : "text-sm"}
+        className={compact ? "sr-only" : "text-body"}
       >
         {heldSays ?? status}
       </p>
@@ -707,7 +707,7 @@ export function AddFiles({
           <p
             data-testid="add-files-held"
             aria-hidden="true"
-            className="min-w-0 text-xs break-words text-muted-foreground"
+            className="min-w-0 text-small break-words text-muted-foreground"
           >
             {heldSays}
           </p>,

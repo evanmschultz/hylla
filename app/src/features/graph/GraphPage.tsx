@@ -126,13 +126,13 @@ function GraphBody(): React.ReactElement {
     return (
       <div className="flex min-h-dvh items-center justify-center p-6 pb-24">
         <div
-          className="text-center text-sm text-muted-foreground"
+          className="text-center text-body text-muted-foreground"
           role="status"
           data-testid="graph-empty"
         >
           {isCorpusScope ? (
             <>
-              <p className="font-medium text-foreground">
+              <p className="text-section text-foreground">
                 No nodes in the whole-corpus view
               </p>
               <p>
@@ -142,7 +142,7 @@ function GraphBody(): React.ReactElement {
             </>
           ) : (
             <>
-              <p className="font-medium text-foreground">
+              <p className="text-section text-foreground">
                 Nothing ingested yet
               </p>
               <p>Ingest a repository below.</p>

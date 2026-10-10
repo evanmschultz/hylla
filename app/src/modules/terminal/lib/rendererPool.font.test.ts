@@ -128,12 +128,11 @@ const SEEDED = {
   fontSize: 12,
   codeFontFamily: "",
   codeFontWeight: "normal",
-  codeFontBoldWeight: "auto",
+  boldStep: 300,
   terminalFontOverride: true,
   terminalFontSize: 12,
   terminalFontFamily: "IosevkaTerm Nerd Font Mono",
   terminalFontWeight: "normal",
-  terminalFontBoldWeight: "auto",
   terminalLetterSpacing: 0,
 };
 
@@ -213,7 +212,7 @@ describe("an installed face reaches the terminal as a web font", () => {
     );
   });
 
-  it("Light text with auto bold registers and draws bold at Semi-Bold, a new grid included", async () => {
+  it("Light text with a step of 300 registers and draws bold at Semi-Bold, a new grid included", async () => {
     added.length = 0;
     usePreferencesStore.setState({ terminalFontWeight: "300" });
     const slot = await acquire(13);
@@ -230,9 +229,9 @@ describe("an installed face reaches the terminal as a web font", () => {
         fontFamily: `"${alias}", ${resolveFontFamily(INSTALLED)}`,
       });
     }
-    // A chosen bold weight replaces it everywhere at once.
-    usePreferencesStore.setState({ terminalFontBoldWeight: "300" });
-    expect(slot.term.options.fontWeightBold).toBe("300");
+    // A new bold step replaces it everywhere at once.
+    usePreferencesStore.setState({ boldStep: 100 });
+    expect(slot.term.options.fontWeightBold).toBe("400");
   });
 
   it("a family the host does not have keeps the declared stack", async () => {

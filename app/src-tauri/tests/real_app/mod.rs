@@ -216,9 +216,15 @@ const SPEC_RUN_LIMIT: Duration = Duration::from_secs(900);
 /// parallel, and two specs driving one app's focus, windows and AppKit keys at
 /// once break each other.
 pub async fn run_specs(test: &str, specs: &[&str]) {
-    let bin = wdio_bin(test);
     let data = tempfile::tempdir().expect("data dir");
-    let app = RealApp::launch(&bin, data.path()).await;
+    run_specs_on(test, specs, data.path(), &[]).await;
+}
+
+/// [`run_specs`] on `data`, a data dir the caller has already seeded, with
+/// `env` set for the specs as well.
+pub async fn run_specs_on(test: &str, specs: &[&str], data: &Path, env: &[(&str, &Path)]) {
+    let bin = wdio_bin(test);
+    let app = RealApp::launch(&bin, data).await;
     let base = app.base().to_owned();
     // The folder the app opens its file list on, inside its own home.
     let workspace = app.app.home().join("workspace");
@@ -235,7 +241,7 @@ pub async fn run_specs(test: &str, specs: &[&str]) {
         "NOT RUN: {} is missing; run `pnpm install --frozen-lockfile` in app/",
         vitest.display()
     );
-    let report = data.path().join("vitest.json");
+    let report = data.join("vitest.json");
     let mut command = std::process::Command::new(&vitest);
     command
         .current_dir(&app_dir)
@@ -247,9 +253,13 @@ pub async fn run_specs(test: &str, specs: &[&str]) {
         .arg(format!("--outputFile.json={}", report.display()))
         .env("HYLLA_REALAPP_WEBDRIVER", &base)
         .env("HYLLA_REALAPP_HOME", &workspace)
-        .env_remove("HYLLA_REALAPP_SHOTS");
+        .env_remove("HYLLA_REALAPP_SHOTS")
+        .env_remove("HYLLA_REALAPP_PICTURES");
     if let Ok(shots) = std::env::var(SHOT_DIR_ENV) {
         command.env("HYLLA_REALAPP_SHOTS", shots);
+    }
+    for (name, value) in env {
+        command.env(name, value);
     }
     let mut child = command.spawn().expect("start vitest");
     let deadline = Instant::now() + SPEC_RUN_LIMIT;

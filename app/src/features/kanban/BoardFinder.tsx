@@ -463,8 +463,8 @@ export function BoardFinder({
           aria-busy={searching}
           className={
             shown === 0
-              ? "text-sm font-medium text-foreground"
-              : "text-sm text-muted-foreground"
+              ? "text-body text-foreground"
+              : "text-body text-muted-foreground"
           }
         >
           {/* The count is the cards on screen now, never held for the
@@ -489,9 +489,7 @@ export function BoardFinder({
         role="status"
         data-testid="kanban-search-notice"
         className={
-          modeNotice === null
-            ? "sr-only"
-            : "text-sm font-medium [overflow-wrap:anywhere]"
+          modeNotice === null ? "sr-only" : "text-body [overflow-wrap:anywhere]"
         }
       >
         {modeNotice}
@@ -503,7 +501,7 @@ export function BoardFinder({
           data-testid="kanban-search-error"
           // The host's own words can hold one long name; it breaks rather
           // than runs past a narrow panel.
-          className="flex flex-col gap-1 text-sm font-medium text-destructive [overflow-wrap:anywhere]"
+          className="flex flex-col gap-1 text-body font-bold text-destructive [overflow-wrap:anywhere]"
         >
           <p>{searchError.said}</p>
           {searchError.detail !== null && (

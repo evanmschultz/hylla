@@ -65,7 +65,7 @@ export function LaunchCommandDialog({
               : "Hylla types this in this tab after a restart."}
           </DialogDescription>
         </DialogHeader>
-        <label htmlFor={inputId} className="text-xs font-medium">
+        <label htmlFor={inputId} className="text-label">
           Command
         </label>
         <Input
@@ -89,11 +89,11 @@ export function LaunchCommandDialog({
           autoCorrect="off"
         />
         {error ? (
-          <p role="alert" className="text-xs text-destructive">
+          <p role="alert" className="text-body text-destructive">
             {error}
           </p>
         ) : (
-          <p className="text-xs text-muted-foreground">
+          <p className="text-small text-muted-foreground">
             Leave empty to run nothing.
           </p>
         )}

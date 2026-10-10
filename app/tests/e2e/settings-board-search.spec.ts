@@ -4,7 +4,7 @@ import { collectBrowserErrors } from "./console-collectors";
 import { noticesUndeclared } from "./tauri-shell-bridge";
 
 /**
- * Settings > General > Board > "Search by meaning" against the LIVE
+ * Settings > Board > "Search by meaning" against the LIVE
  * devserver: the rows show the `board.search` row settings.db declares, the
  * model list is the declared models, and a value the desktop refuses is said
  * as an alert with nothing written.
@@ -73,7 +73,7 @@ async function installTauriMock(page: Page): Promise<void> {
             return get("/model_settings");
           case "hylla_attachment_limits_get":
             return (await get("/attachment_limits")).limits;
-          // General lists these on mount.
+          // The settings store loads on mount.
           case "hylla_app_store_entries":
           case "pty_list_shells":
           case "wsl_list_distros":
@@ -117,7 +117,7 @@ const WRITER = "desktop-1280x800";
 
 async function open(page: Page) {
   await installTauriMock(page);
-  await page.goto("/settings.html");
+  await page.goto("/settings.html?tab=board");
   const rows = page.getByTestId("board-search-setting");
   await expect(rows).toBeVisible({ timeout: 30_000 });
   const meaning = rows.getByRole("switch", { name: "Search by meaning" });
