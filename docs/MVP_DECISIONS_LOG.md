@@ -18800,3 +18800,32 @@ matching, unused developer answer; an MCP write is credited to the developer.
 
 Broken if: an answer not beginning with "yes" approves a change; an author name outside the set
 is stored.
+
+## DL-598 · ONE GLOBAL BASE SIZE, A SHARED TYPE SCALE, BOLD IS THICKER NEVER BIGGER (dev-ruled 2026-10-09, card ae8a9cc9; clarifies DL-589 and DL-592 item 3)
+
+1. **The base is the user's global font-size setting.** Every surface (sidebars, file tree, board,
+   graph, terminal, editor, Settings, menus, phone) uses one shared set of text roles, each a fixed
+   ratio of the base, so everything moves together when the base changes. Roles: small 0.9, body
+   1.0, label/button 1.0, section title 1.15, panel title 1.3, page title 1.5; whole pixels. A role
+   may differ only where good UI/UX calls for it, and it still scales with the base.
+2. **The same role is the same size on every surface** (a board heading equals a Settings heading).
+3. **Bold means thicker, never larger**: bold changes weight only; size comes from the role alone.
+4. **Bold marks attention, not structure**: the file tree is never bold; a board card is normal
+   size and weight unless it needs the user's attention, and then it is bold with its notification
+   bubble.
+5. Terminal and editor draw at the base (DL-589).
+
+Broken if: two surfaces draw the same role at different sizes; text draws at a size no role gives;
+bold text is larger than the same role unbolded; a file-tree row is bold; a board card that needs no
+attention is bold.
+
+## DL-599 · ANY SURFACE MAY TAKE ITS OWN SIZE; THE GLOBAL SIZE STOPS MOVING IT (dev-ruled 2026-10-09, card ae8a9cc9; extends DL-598, keeps DL-589's overrides)
+
+1. **The global size controls every surface by default.** Each surface (sidebar and file tree,
+   board, graph, terminal, editor, Settings, phone terminal) may be given its own base in Settings;
+   its roles then scale from that base and the global size no longer moves it. Setting it back to
+   "follows global" rejoins the global size.
+2. Saved overrides carry over unchanged.
+
+Broken if: changing the global size moves a surface that has its own size; a surface with no own
+size does not follow the global size.
