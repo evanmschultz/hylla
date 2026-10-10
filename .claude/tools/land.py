@@ -26,7 +26,10 @@ So does a `work/<lane>` branch whose worktree is already gone. Committing is how
 "parked" count, so refusing a committed lane is what stranded it.
 
 EVERY PATH THAT REMOVES A LANE DROPS ITS DISPOSITION (`lane.<lane>.*` in the common git config,
-`worktrees.record_mint`), so a later lane of the same name starts with none.
+`worktrees.record_mint`), so a later lane of the same name starts with none: this one, and
+`worktrees.remove`, `recover --remove`, `stale --delete` and `reap.py sweep` through
+`worktrees.forget_settled`, which keeps a disposition only while its lane is registered or its
+branch holds unmerged work. The sweep is the backstop for a lane removed by hand.
 
 REFUSES rather than guesses:
   · a lane with nothing to commit and no commit main lacks

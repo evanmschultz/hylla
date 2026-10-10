@@ -6,9 +6,10 @@ main, where every agent starts), and a graph a commit, merge or rebase has moved
 code that is no longer there. Either answer reads as current, so neither is let through:
 
 - Bash: every `graphify query|path|explain` on the line carries `--graph <absolute path to
-  <checkout>/graphify-out/graph.json>` (graphify reads the flag only as two words), and that
-  checkout's graph is built at its HEAD (`lanegraph.freshness`). A line handing text to a shell or
-  xargs beside the word graphify is refused, since what it runs cannot be read here.
+  <checkout>/graphify-out/graph.json>` where graphify itself reads one (`graph_read`: two words,
+  after the leading positional words, the last one kept), and every --graph value on it names a
+  checkout whose graph is built at its HEAD (`lanegraph.freshness`). A line handing text to a shell
+  or xargs beside the word graphify is refused, since what it runs cannot be read here.
 - MCP: every `mcp__graphify__*` call carries an absolute `project_path`, whose graph is built at
   its HEAD.
 - `graphify hook install` is refused: its current template skips every linked worktree, and in
@@ -34,6 +35,9 @@ from lane_mint_guard import ASSIGNMENT, feeds_executor, lex, nested_commands, si
 
 MCP_PREFIX = "mcp__graphify__"
 QUERIES = {"query", "path", "explain"}
+# The words graphify reads by position after the verb, before any flag: the question, path's two
+# endpoints, explain's label.
+POSITIONALS = {"query": 1, "path": 2, "explain": 1}
 LITERAL_PATH = re.compile(r"^/[A-Za-z0-9_./@+:,=-]+$")
 WAIT = f"python3 -B {os.path.join(TOOLS, 'lanegraph.py')} wait"
 
@@ -89,14 +93,41 @@ def _command_refusal(command, depth=0):
             if any(w.startswith("--graph=") for w in rest):
                 return ("graphify reads --graph only as two words (`--graph <path>`); "
                         "`--graph=<path>` is ignored and the query falls back to another graph")
-            value = None
-            for j, w in enumerate(rest):
-                if w == "--graph":
-                    value = rest[j + 1] if j + 1 < len(rest) else ""
-                    break
-            if why := _graph_refusal(value):
-                return why
+            args = rest[rest.index(verb) + 1:]
+            # Every value, whichever graphify keeps, and the one it does keep must exist.
+            for j, w in enumerate(args):
+                if w == "--graph" and (why := _graph_refusal(args[j + 1] if j + 1 < len(args)
+                                                             else "")):
+                    return why
+            if graph_read(verb, args) is None:
+                return _graph_refusal(None) + (
+                    f" (a --graph standing in {verb}'s {POSITIONALS[verb]} leading word(s), or "
+                    "as the value of another flag, is not read as one)"
+                    if "--graph" in args else "")
     return None
+
+
+def graph_read(verb, args):
+    """The --graph value graphify itself keeps for `graphify <verb> <args...>`, or None when it
+    keeps none and falls back to its default graph. Mirrors graphify's cli.py: the leading
+    positional words come first; `query` steps over the value of --budget, --context and --graph,
+    while `path` and `explain` read the word after every --graph; the last one wins."""
+    args = args[POSITIONALS[verb]:]
+    found = None
+    if verb == "query":
+        i = 0
+        while i < len(args):
+            if args[i] in ("--budget", "--context", "--graph") and i + 1 < len(args):
+                if args[i] == "--graph":
+                    found = args[i + 1]
+                i += 2
+            else:
+                i += 1
+        return found
+    for i, w in enumerate(args):
+        if w == "--graph" and i + 1 < len(args):
+            found = args[i + 1]
+    return found
 
 
 def _mcp_refusal(tool_input):

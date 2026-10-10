@@ -1145,6 +1145,100 @@ with tempfile.TemporaryDirectory() as tmp:
     rc, out, err = run_cli("lease", "--checkout", repo)
     check("`lease` in main is a quiet no-op", rc == 0, f"{rc} {err!r}")
 
+    # The Stop hook cannot read the lanes: it BLOCKS, saying so, once per stop; never silent.
+    nogit = os.path.join(tmp, "not-a-repo")
+    os.makedirs(nogit)
+    rc, out, err = run_cli("unlanded", "--repo", nogit, "--hook", "stop",
+                           stdin=json.dumps({"stop_hook_active": False}))
+    decision = json.loads(out) if out.strip().startswith("{") else {}
+    check("the Stop hook blocks, naming the failure, when it cannot read the lanes",
+          rc == 0 and decision.get("decision") == "block"
+          and "cannot read" in decision.get("reason", "") and nogit in decision.get("reason", ""),
+          f"{rc} {out!r} {err!r}")
+    rc, out, err = run_cli("unlanded", "--repo", nogit, "--hook", "stop",
+                           stdin=json.dumps({"stop_hook_active": True}))
+    check("an unreadable lane list still blocks at most once per stop",
+          rc == 0 and not out.strip(), f"{rc} {out!r} {err!r}")
+    saved_unlanded = wt.unlanded
+
+    def broken(*a, **k):
+        raise RuntimeError("a defect in the listing itself")
+    wt.unlanded = broken
+    try:
+        rc, out, err = wt.hook(repo, "stop", json.dumps({"stop_hook_active": False}))
+    finally:
+        wt.unlanded = saved_unlanded
+    decision = json.loads(out) if out.strip().startswith("{") else {}
+    check("the Stop hook blocks on any failure reading the lanes, not only a git one",
+          rc == 0 and decision.get("decision") == "block"
+          and "a defect in the listing itself" in decision.get("reason", ""), f"{rc} {out!r} {err!r}")
+
+# EVERY PATH THAT REMOVES A LANE DROPS ITS DISPOSITION once nothing unmerged needs it: remove,
+# recover --remove, stale --delete, and the sweep for a lane removed by hand. A disposition still
+# answering for a branch with unmerged work, or for a registered lane, stays.
+with tempfile.TemporaryDirectory() as tmp, \
+        tempfile.TemporaryDirectory(dir=BOX, prefix="wt-forget-") as scratch:
+    repo = fresh_repo(tmp)
+    reg = os.path.join(tmp, "live.json")
+    os.environ[wt.reap.SCRATCH_VAR] = scratch
+    os.environ[wt.reap.MIN_FREE_VAR] = "0"
+    wt.reap.init_root(scratch)
+
+    def jobs():
+        return set(wt.lane_config(repo))
+
+    live = wt.create(repo, "livelane", pid=os.getpid())
+    wt.record_mint(repo, "livelane", "card-live")
+
+    wt.create(repo, "rmmerged")
+    wt.record_mint(repo, "rmmerged", "card-rm")
+    kept_path = wt.create(repo, "rmunmerged")
+    commit_file(kept_path, "unmerged.txt")
+    wt.record_mint(repo, "rmunmerged", "card-um")
+    wt.keep(repo, "rmunmerged", card="card-um", ruling="DL-1")
+    wt.remove(repo, "rmmerged")
+    wt.remove(repo, "rmunmerged")
+    check("remove drops a merged lane's disposition", "rmmerged" not in jobs(), str(jobs()))
+    check("remove keeps the disposition of a branch it kept for unmerged work",
+          wt.lane_config(repo).get("rmunmerged", {}).get("keep"), str(wt.lane_config(repo)))
+
+    wt.create(repo, "crashed", pid=999979)
+    wt.record_mint(repo, "crashed", "card-c")
+    report = wt.recover(repo)
+    check("recover without --remove forgets nothing", "crashed" in jobs(), str(jobs()))
+    report = wt.recover(repo, remove=True)
+    check("recover --remove drops a removed lane's disposition", "crashed" not in jobs(),
+          f"{jobs()} {report}")
+
+    loose = wt.create(repo, "loose")
+    git(repo, "worktree", "unlock", loose)
+    wt.record_mint(repo, "loose", "card-l")
+    wt.stale(repo, registry=reg)
+    check("stale without --delete forgets nothing", "loose" in jobs(), str(jobs()))
+    report = wt.stale(repo, delete=True, registry=reg)
+    check("stale --delete drops the disposition of a lane it removed",
+          not os.path.exists(loose) and "loose" not in jobs(), f"{jobs()} {report['actions']}")
+
+    # Removed by hand: worktree and branch gone, its config left behind.
+    byhand = wt.create(repo, "byhand")
+    wt.record_mint(repo, "byhand", "card-h")
+    git(repo, "worktree", "unlock", byhand)
+    git(repo, "worktree", "remove", "--force", byhand)
+    git(repo, "branch", "-D", wt.BRANCH_PREFIX + "byhand")
+    lsof_none = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
+    sweep_kw = dict(root=scratch, repo=repo, env={wt.reap.IDLE_VAR: "6"}, lsof=lsof_none,
+                    registry=reg, uid=4242)
+    dry = wt.reap.sweep(dry_run=True, **sweep_kw)
+    check("a dry-run sweep forgets nothing but says what it would",
+          "byhand" in jobs() and any("byhand" in n for n in dry["notes"]), str(dry["notes"]))
+    swept = wt.reap.sweep(**sweep_kw)
+    check("the sweep drops the disposition of a lane removed by hand",
+          "byhand" not in jobs() and any("byhand" in n for n in swept["notes"]),
+          f"{jobs()} {swept['notes']}")
+    check("no removal path dropped a live lane's disposition or an unmerged branch's keep",
+          {"livelane", "rmunmerged"} <= jobs(), str(jobs()))
+    wt.remove(repo, "livelane")
+
 for name, ok, detail in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}" + ("" if ok else f"\n        {detail}"))
 print("RESULT:", "PASS" if all(ok for _, ok, _ in checks) else "FAIL")

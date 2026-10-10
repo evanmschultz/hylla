@@ -1105,7 +1105,9 @@ LEASE_RUN = ('top=$(git rev-parse --show-toplevel) && python3 -B "$top/.claude/t
              'worktrees.py predates \\`lease\\`: merge main into it, or run lanes.py renew)" >&2')
 # Every move of HEAD rebuilds the checkout's graph in the background (lanegraph.rebuild_bg).
 # GRAPHIFY_SKIP_HOOK=1 is land.py's: it rebuilds main itself and deletes the lane. A rebase
-# commits once per picked commit; post-rewrite rebuilds once at its end instead.
+# checks out its base, then commits once per picked commit; post-checkout and post-commit stay out
+# while its state dir exists, and post-rewrite rebuilds once at its end instead. `rebase --apply`
+# shows no state dir to its first post-checkout, so it costs one extra build.
 GRAPH_MARK = "hylla-lanegraph-rebuild"
 GRAPH_RUN = ('top=$(git rev-parse --show-toplevel) && { python3 -B "$top/.claude/tools/lanegraph.py" '
              'rebuild-bg "$top" >/dev/null || echo "graph rebuild NOT started for $top: run '
@@ -1125,7 +1127,8 @@ HOOK_BLOCKS = (
     (GRAPH_MARK, "post-commit", f"if {GRAPH_SKIP} && {GRAPH_NO_REBASE}; then\n  {GRAPH_RUN}\nfi"),
     (GRAPH_MARK, "post-merge", f"if {GRAPH_SKIP}; then\n  {GRAPH_RUN}\nfi"),
     (GRAPH_MARK, "post-rewrite", f"if {GRAPH_SKIP}; then\n  {GRAPH_RUN}\nfi"),
-    (GRAPH_MARK, "post-checkout", f"if {GRAPH_SKIP} && {GRAPH_CHECKOUT}; then\n  {GRAPH_RUN}\nfi"),
+    (GRAPH_MARK, "post-checkout",
+     f"if {GRAPH_SKIP} && {GRAPH_NO_REBASE} && {GRAPH_CHECKOUT}; then\n  {GRAPH_RUN}\nfi"),
 )
 HOOK_WHY = {HOOK_MARK: "a lane's build dirs follow every merge (DL-591)",
             LEASE_MARK: "a commit renews the lane's lease",

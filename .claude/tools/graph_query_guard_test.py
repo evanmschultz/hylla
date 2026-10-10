@@ -13,15 +13,20 @@ import subprocess
 import sys
 import tempfile
 
-HOOKS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks")
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+HOOKS = os.path.join(os.path.dirname(TOOLS), "hooks")
 GUARD = sys.argv[1] if len(sys.argv) > 1 else "graph_query_guard.py"
 BOX = tempfile.mkdtemp(dir="/private/tmp", prefix="graph-guard-test-box-")
 atexit.register(shutil.rmtree, BOX, True)
+sys.path.insert(0, TOOLS)
+import lanegraph  # noqa: E402
 
 failures = []
 
 
-def checkout(name, fresh):
+def checkout(name, fresh, stamped=True):
+    """A checkout whose graph.json records HEAD itself; lanegraph's stamp says HEAD when `fresh`,
+    an older commit when not, and is absent when not `stamped`."""
     co = os.path.join(BOX, name)
     os.makedirs(os.path.join(co, "graphify-out"))
     for args in (["init", "-q", "-b", "main"], ["-c", "user.email=t@t", "-c", "user.name=t",
@@ -29,9 +34,10 @@ def checkout(name, fresh):
         subprocess.run(["git", *args], cwd=co, check=True, capture_output=True)
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=co, capture_output=True, text=True,
                           check=True).stdout.strip()
-    built = head if fresh else "1" * 40
     with open(os.path.join(co, "graphify-out", "graph.json"), "w") as fh:
-        fh.write('{"nodes": [{"id": "a"}], "built_at_commit": "%s"}' % built)
+        fh.write('{"nodes": [{"id": "a"}], "built_at_commit": "%s"}' % head)
+    if stamped:
+        lanegraph.write_stamp(co, head if fresh else "1" * 40)
     return co
 
 
@@ -74,7 +80,31 @@ def expect(want, got, label):
 
 def main():
     fresh, stale = checkout("fresh", True), checkout("stale", False)
+    unstamped = checkout("unstamped", True, stamped=False)
     fg, sg = (os.path.join(c, "graphify-out", "graph.json") for c in (fresh, stale))
+    ug = os.path.join(unstamped, "graphify-out", "graph.json")
+
+    # graph.json's own built_at_commit says HEAD here; without lanegraph's stamp it is not trusted.
+    expect("deny", bash(f'graphify query "x" --graph {ug}'), "a graph lanegraph never stamped")
+    expect("deny", mcp("query_graph", {"question": "x", "project_path": unstamped}),
+           "MCP on a graph lanegraph never stamped")
+    # graphify keeps the LAST --graph; every one must be fresh, whichever it keeps.
+    expect("deny", bash(f'graphify query "x" --graph {fg} --graph {sg}'),
+           "a fresh --graph followed by a stale one")
+    expect("deny", bash(f'graphify query "x" --graph {sg} --graph {fg}'),
+           "a stale --graph followed by a fresh one")
+    expect("deny", bash(f"graphify explain X --graph {fg} --graph"),
+           "a trailing --graph with no path")
+    # graphify reads its positional words first: a --graph standing where the question or a path
+    # endpoint goes is a label, and the query falls back to the default graph.
+    expect("deny", bash(f"graphify query --graph {fg}"), "--graph in the question's place")
+    expect("deny", bash(f"graphify path --graph {fg} B"), "--graph in path's endpoint places")
+    expect("deny", bash(f"graphify explain --graph {fg}"), "--graph in explain's label place")
+    expect("deny", bash(f'graphify query "x" --context --graph {fg}'),
+           "--graph as the value of query's --context")
+    expect("allow", bash(f'graphify query "x" --budget 50 --graph {fg} --dfs'),
+           "a fresh query with other flags around --graph")
+    expect("allow", bash(f'graphify path "A" "B" --graph {fg}'), "a path query, fresh")
 
     # Bash: names its graph and that graph is at HEAD, or it is refused.
     expect("allow", bash(f'graphify query "who calls x" --graph {fg}'), "a query of a fresh graph")

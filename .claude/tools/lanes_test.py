@@ -1938,6 +1938,40 @@ def hooks_lease_and_rebuild_on_commit():
         if not fresh_within(240):
             fail(f"the post-merge hook did not rebuild the lane's graph to HEAD: "
                  f"{lanegraph.freshness(lane)[1]}")
+
+        def builds():
+            with open(lanegraph.LOG) as fh:
+                return sum(f"start cwd={os.path.realpath(lane)} " in ln for ln in fh)
+
+        # graphify leaves graph.json untouched when a commit changes no topology; one build must
+        # still bring the graph to HEAD, never BG_ROUNDS of them.
+        for label, rel, text in (("a function body edited in place", "util/src/hooked.rs",
+                                  "pub fn rebuilt_by_the_hook() -> u32 { 6 }\n"),
+                                 ("a file graphify does not index", "notes.txt", "notes\n")):
+            n0 = builds()
+            write(f"{lane}/{rel}", text)
+            git("add", "-A", cwd=lane)
+            git("commit", "-q", "-m", "chore(x): no topology change", cwd=lane)
+            if not fresh_within(240):
+                fail(f"after a commit changing {label} the hook never brought the graph to HEAD: "
+                     f"{lanegraph.freshness(lane)[1]}")
+            elif builds() - n0 != 1:
+                fail(f"a commit changing {label} ran {builds() - n0} graph builds, want 1")
+        # A rebase: post-checkout at its start and post-commit per pick stay out; post-rewrite
+        # rebuilds once at its end, at the rebased HEAD.
+        write(f"{repo}/util/src/frommain2.rs", "pub fn from_main_again() {}\n")
+        git("add", "-A", cwd=repo)
+        git("commit", "-q", "-m", "feat(x): main moves again", cwd=repo)
+        n0 = builds()
+        git("rebase", "-q", "main", cwd=lane)
+        if not fresh_within(240):
+            fail(f"the post-rewrite hook did not rebuild the rebased lane's graph to HEAD: "
+                 f"{lanegraph.freshness(lane)[1]}")
+        elif builds() - n0 != 1:
+            fail(f"a rebase ran {builds() - n0} graph builds, want 1 (post-checkout mid-rebase "
+                 "must start none)")
+        elif not any(s.endswith("util/src/frommain2.rs") for s in graph_sources(lane)):
+            fail("the graph rebuilt after the rebase lacks main's new file")
     finally:
         os.environ["GRAPHIFY_SKIP_HOOK"] = saved
         fresh_within(240)

@@ -92,6 +92,10 @@ contract at the tag we build against, never at `main`. Prefer `rg` (add `--no-ig
   the orchestrator included). The CLI names the graph with `--graph <absolute
   checkout>/graphify-out/graph.json`; MCP calls pass `project_path=<absolute checkout>`. A bare
   query would get main's graph, wherever the agent works.
+- **"Built at HEAD" is lanegraph's own stamp** (`graphify-out/.hylla-built-at`), never graph.json's
+  `built_at_commit`: graphify leaves that on an older commit when a commit changes no topology. A
+  graph built any other way, `graphify update .` by hand included, reads stale until `wait`
+  rebuilds it.
 - **Before dispatching, and whenever a query is refused as stale**: `python3 -B
   .claude/tools/lanegraph.py wait <checkout>`. It returns once the graph is at HEAD, rebuilding it
   when nothing else is.

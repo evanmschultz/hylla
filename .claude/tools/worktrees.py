@@ -220,7 +220,18 @@ def remove(repo, job, delete_branch=True, tmp_root=None, prefix=None):
                                capture_output=True, text=True)
             done.append(f"deleted branch {BRANCH_PREFIX + job}" if p.returncode == 0
                         else f"KEPT branch {BRANCH_PREFIX + job}: {(p.stderr or '').strip()}")
+        done += _drop_leftover_dispositions(repo)
     return done
+
+
+def _drop_leftover_dispositions(repo):
+    """`forget_settled`, as report lines; a failure is reported, never raised past a removal that
+    already happened."""
+    try:
+        return [f"dropped the leftover disposition of lane {j} (git config {LANE_SECTION}.{j}.*)"
+                for j in forget_settled(repo)]
+    except (WorktreeError, OSError) as e:
+        return [f"FAILED to drop leftover lane dispositions: {e}"]
 
 
 def _alive(pid):
@@ -339,6 +350,7 @@ def recover(repo, remove=False, prefix=None):
                 report["kept_dirty"].append(f"{path}: target dirs kept ({e})")
         if remove:
             _git(repo, "worktree", "prune")
+            report["dispositions"] = _drop_leftover_dispositions(repo)
         # EVERY worktree, not just prefixed lanes: a branch checked out anywhere is held, and
         # reporting a held branch as an orphan sends the next reader to delete live work.
         live = {w.get("branch", "").removeprefix("refs/heads/") for w in list_worktrees(repo)}
@@ -873,7 +885,7 @@ def stale(repo=None, base=None, delete=False, registry=None, remote=None, delete
     cache = {}
     with (_locked(repo) if delete else contextlib.nullcontext()):
         items = _classify(repo, base, base_sha, units, cache)
-        actions = _delete_merged(repo, items) if delete else []
+        actions = _delete_merged(repo, items) + _drop_leftover_dispositions(repo) if delete else []
     report = {"repo": repo, "base": base, "items": items, "actions": actions, "delete": delete,
               "remote": None, "remote_base": None, "remote_items": [], "remote_actions": [],
               "remote_error": None, "delete_remote": delete_remote}
@@ -1032,6 +1044,39 @@ def forget(repo, job):
     p = _config(repo, "--remove-section", f"{LANE_SECTION}.{job}")
     if p.returncode and "no such section" not in p.stderr.lower():
         raise WorktreeError(f"git config --remove-section {LANE_SECTION}.{job}: {p.stderr.strip()}")
+
+
+def forget_settled(repo, dry_run=False):
+    """Drop every disposition nothing still needs; returns the jobs dropped (or that would be).
+
+    A disposition answers for a lane's unmerged work, so it stays while its lane's worktree is
+    registered, or while `work/<job>` holds a commit the default branch lacks. Once the lane is
+    removed and its branch is gone or merged, it is left over, and a later lane of the same name
+    must not inherit it. The caller holds the worktrees lock, so no lane is mid-mint (`lanes.py`
+    registers the worktree before it records the card). When the default branch cannot be read,
+    only dispositions whose branch is gone are dropped.
+    """
+    conf = lane_config(repo)
+    if not conf:
+        return []
+    registered = {os.path.basename(w["worktree"])[len(PREFIX):] for w in list_lanes(repo)}
+    try:
+        base_sha = _branch_sha(repo, default_branch(repo))
+    except WorktreeError:
+        base_sha = None
+    dropped = []
+    for job in sorted(conf):
+        if job in registered:
+            continue
+        tip = _run(repo, "rev-parse", "--verify", "--quiet",
+                   f"refs/heads/{BRANCH_PREFIX}{job}^{{commit}}").stdout.decode().strip()
+        if tip and (base_sha is None or not _yes_no(repo, "merge-base", "--is-ancestor", tip,
+                                                     base_sha)):
+            continue
+        if not dry_run:
+            forget(repo, job)
+        dropped.append(job)
+    return dropped
 
 
 def record_mint(repo, job, card, now=None):
@@ -1231,7 +1276,14 @@ def stop_decision(items, now=None):
 
 
 def hook(repo, which, stdin_text, environ=None):
-    """(exit status, stdout, stderr) for `unlanded --hook <which>`."""
+    """(exit status, stdout, stderr) for `unlanded --hook <which>`.
+
+    Stop BLOCKS when it cannot read the lanes, for any reason: a turn that ends over a lane list
+    nobody could read is the silent case this hook exists to end. It still blocks at most once per
+    stop, since `stop_hook_active` is read first. Input that is not a JSON object cannot say
+    whether this stop already continues from a block, so it is reported and never blocks: blocking
+    there could hold every stop forever.
+    """
     environ = os.environ if environ is None else environ
     if which == "stop":
         try:
@@ -1244,8 +1296,14 @@ def hook(repo, which, stdin_text, environ=None):
             return 0, "", ""
         try:
             decision = stop_decision(unlanded(repo))
-        except (WorktreeError, OSError) as e:
-            return 1, "", f"unlanded stop hook: cannot read the lanes ({e}); not blocking\n"
+        except Exception as e:  # noqa: BLE001 - every failure to read the lanes blocks, loudly
+            decision = {"decision": "block",
+                        "reason": (f"The unlanded-lane check cannot read the lanes of {repo} "
+                                   f"({type(e).__name__}: {e}), so whether a lane holds unmerged "
+                                   "work nobody accounts for is unknown. Run `python3 -B "
+                                   ".claude/tools/worktrees.py unlanded` and fix what it reports "
+                                   f"before ending the turn ({STOP_OFF_VAR}=off silences this "
+                                   "hook).")}
         return 0, (json.dumps(decision) + "\n") if decision else "", ""
     try:
         text = format_session(unlanded(repo))
@@ -1282,6 +1340,7 @@ def format_recover(report):
     if report.get("unaccounted_error"):
         lines.append(f"UNACCOUNTED lanes could not be read: {report['unaccounted_error']}")
     lines += [f"orphan branch (never auto-deleted): {b}" for b in report["orphan_branches"]]
+    lines += report.get("dispositions", [])
     return "\n".join(lines) or "no crashed lanes, no orphan branches"
 
 

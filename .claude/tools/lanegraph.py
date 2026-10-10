@@ -23,9 +23,18 @@ loop holds `graphify-out/.hylla-rebuild.lock`, and a request that finds it held 
 marker and exits, so the running loop builds once more when it ends. A burst of commits costs at
 most one extra build, never one each.
 
-WHY FRESHNESS IS READ FROM THE END OF graph.json: graphify writes `built_at_commit` after every
-node, and main's graph is near 80 MB, too big to parse on every query. A tail that holds no such
-field, a file mid-write included, is "cannot tell", never "fresh".
+WHY FRESHNESS IS OUR OWN STAMP AND NEVER graph.json's `built_at_commit`: graphify leaves
+graph.json untouched when a commit changes no graph topology (a function body edited in place, a
+file it does not index), so its `built_at_commit` stays on an older commit though the graph is
+current, and every build after it would read stale. After each successful build lanegraph writes
+`graphify-out/.hylla-built-at`: the HEAD the build started at, and graph.json's size, mtime and
+inode as the build left it. The HEAD at the START, because a commit landing mid-build is not in the
+tree that was read. graph.json's identity, because a graph written since by anything else (graphify
+run by hand, a copy) is not the graph the stamp vouches for. A missing, unreadable or mismatched
+stamp is "cannot tell", never "fresh".
+
+WHY THE BUILD UNSETS GRAPHIFY_OUT: graphify writes wherever it names, and a build that wrote
+elsewhere would stamp the old graph.json as current.
 
 WHY THE LOG CARRIES cwd, HEAD AND A TIMESTAMP: the hooks, land and lanes all append to one file,
 and without them a line in it cannot be tied to a checkout, a commit or a moment.
@@ -57,8 +66,8 @@ GRAPHIFY_LOCK = ".rebuild.lock"
 # A detached loop builds at most this many times in a row before it leaves the rest to the next
 # hook: a checkout committing faster than a build finishes must not keep a process alive forever.
 BG_ROUNDS = 5
-TAIL_BYTES = 64 * 1024
-_BUILT = re.compile(r'"built_at_commit"\s*:\s*"([0-9a-f]{7,64})"')
+STAMP = ".hylla-built-at"
+_STAMP = re.compile(r"([0-9a-f]{40,64}) (\d+):(\d+):(\d+)")
 POLL_S = 0.5
 
 
@@ -119,33 +128,65 @@ def node_count(checkout):
         raise GraphError(f"{path}: {e}") from None
 
 
-def built_commit(checkout):
-    """The `built_at_commit` graphify recorded last in the checkout's graph.json, or None."""
+def stamp_path(checkout):
+    return os.path.join(_out(checkout), STAMP)
+
+
+def _identity(checkout):
+    st = os.stat(graph_json(checkout))
+    return (st.st_size, st.st_mtime_ns, st.st_ino)
+
+
+def write_stamp(checkout, commit):
+    """Record that the checkout's graph.json, as it is on disk now, was built from `commit`."""
+    size, mtime, ino = _identity(checkout)
+    path = stamp_path(checkout)
+    tmp = f"{path}.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(f"{commit} {size}:{mtime}:{ino}\n")
+    os.replace(tmp, path)
+
+
+def _read_stamp(checkout):
+    """(commit, (size, mtime_ns, inode)) from the checkout's stamp, or None when absent or garbled."""
     try:
-        with open(graph_json(checkout), "rb") as fh:
-            fh.seek(0, os.SEEK_END)
-            size = fh.tell()
-            fh.seek(max(0, size - TAIL_BYTES))
-            tail = fh.read().decode("utf-8", errors="replace")
+        with open(stamp_path(checkout), encoding="utf-8") as fh:
+            m = _STAMP.fullmatch(fh.read().strip())
+    except (OSError, UnicodeDecodeError):
+        return None
+    return (m.group(1), tuple(int(g) for g in m.group(2, 3, 4))) if m else None
+
+
+def stamped_commit(checkout):
+    """The commit lanegraph last built the checkout's graph from, or None when no readable stamp
+    vouches for the graph.json on disk now."""
+    stamp = _read_stamp(checkout)
+    try:
+        return stamp[0] if stamp and stamp[1] == _identity(checkout) else None
     except OSError:
         return None
-    found = _BUILT.findall(tail)
-    return found[-1] if found else None
 
 
 def freshness(checkout):
-    """(True, why) when the checkout's graph was built at its HEAD; (False, why) otherwise."""
+    """(True, why) when lanegraph built the checkout's graph at its HEAD; (False, why) otherwise."""
     real = os.path.realpath(checkout)
     if not os.path.isfile(graph_json(real)):
         return False, f"{real} has no graph ({graph_json(real)} is missing)"
     head = full_head(real)
     if head is None:
         return False, f"{real} has no git HEAD to compare its graph with"
-    built = built_commit(real)
-    if built is None:
-        return False, (f"{graph_json(real)} records no built_at_commit (an old graphify, or a "
-                       "file still being written)")
-    if not head.startswith(built):
+    stamp = _read_stamp(real)
+    if stamp is None:
+        return False, (f"{real}'s graph carries no readable lanegraph stamp "
+                       f"({stamp_path(real)}): lanegraph did not build it")
+    built, identity = stamp
+    try:
+        if identity != _identity(real):
+            return False, (f"{graph_json(real)} changed after lanegraph stamped it at "
+                           f"{built[:12]}: something else wrote it")
+    except OSError as e:
+        return False, f"{graph_json(real)} cannot be read: {e}"
+    if built != head:
         return False, (f"{real}'s graph was built at {built[:12]}, but HEAD is {head[:12]}: "
                        "it does not hold what the checkout holds now")
     return True, f"{real}'s graph is built at HEAD {head[:12]}"
@@ -201,6 +242,8 @@ def busy(checkout):
 def _build(cwd, timeout, log, argv):
     env = {**os.environ, "PYTHONHASHSEED": "0",
            "GRAPHIFY_MAX_WORKERS": os.environ.get("GRAPHIFY_MAX_WORKERS", WORKERS)}
+    env.pop("GRAPHIFY_OUT", None)
+    head = full_head(cwd)
     _log(log, f"[{_now()}] start cwd={cwd} head={_head(cwd)} pid={os.getpid()} "
               f"$ {' '.join(argv)}")
     t0 = time.monotonic()
@@ -225,6 +268,8 @@ def _build(cwd, timeout, log, argv):
     nodes = node_count(cwd)
     if nodes == 0:
         raise GraphError(f"`{' '.join(argv)}` in {cwd} exited 0 but {graph_json(cwd)} has no nodes")
+    if head is not None:
+        write_stamp(cwd, head)
     return nodes, secs
 
 
