@@ -18854,3 +18854,16 @@ a timeout is raised instead of the test being fixed.
 
 Broken if: migration code for a step already run on his data remains after release prep; a
 backfilled time equals or follows the upgrade time.
+
+## DL-602 · LANE GATES RUN ONLY THEIR MAPPED BROWSER TESTS; RE-RUN ONLY TIMEOUTS; THE LANE CAP MOVES ONLY ON MEASUREMENT (dev-ruled 2026-10-09, card 17245788; amends DL-440 and DL-600 item 2)
+
+1. **A lane's gate runs only the browser (e2e) specs its change maps to, at desktop width.** The full
+   six-project browser matrix runs once, in the push gate. "Only if we build right and catch
+   mistakes": a change the map cannot place runs everything, as today.
+2. **The load re-run (DL-600 item 2) applies to timeouts only.** A wrong value is a real failure and
+   is never re-run.
+3. **The Rust lane cap stays at two** until a measured ladder (2 to 6 lanes, every tier within 1.3x
+   of its quiet time with zero timeouts) shows more is safe; then the developer rules the new number.
+
+Broken if: a lane gate runs the full browser matrix for a mapped change; a non-timeout failure is
+re-run to a pass; the lane cap is raised without the measured ladder.
