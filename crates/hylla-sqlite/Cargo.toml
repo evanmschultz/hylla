@@ -16,6 +16,7 @@ raw = []
 [dependencies]
 rusqlite = { workspace = true }
 thiserror = { workspace = true }
+time = { workspace = true }
 tokio = { workspace = true }
 
 [dev-dependencies]

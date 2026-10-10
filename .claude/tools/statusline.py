@@ -1,8 +1,10 @@
 """The Claude Code status line: the developer's own line and a short hygiene count, on ONE line.
 
 The hygiene part names what a human would otherwise have to notice: commits on main that exist
-only on this machine, lanes left idle with unlanded work, clean lanes behind main that may be
-spent, and junk left in the tree or the bare root. It says nothing when all are zero.
+only on this machine, lanes whose committed work main lacks and nobody accounts for (no standing
+lease or keep, `worktrees.unlanded`), lanes left idle with uncommitted work, clean lanes behind
+main that may be spent, and junk left in the tree or the bare root. It says nothing when all are
+zero.
 
 A status line runs locally and costs no tokens, which is why this is not a prompt hook: a hook's
 context is read by the model on every prompt. `--details` prints the full lists for a person or
@@ -29,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # ONE source of truth for lane naming — see the note in land.py.
 from reap import REGISTRY_NAME, WORKTREES_LOCK, ReapError, scratch_root  # noqa: E402
 from worktrees import BRANCH_PREFIX, BUILD_DIRS, PREFIX, main_checkout  # noqa: E402
+import worktrees  # noqa: E402
 
 REPO = main_checkout(Path(__file__).resolve().parents[2])
 LANES = REPO.parent / "lanes"
@@ -211,6 +214,15 @@ def bare_layout(repo: Path, lanes: Path) -> set[str]:
             REGISTRY_NAME, REGISTRY_NAME + ".lock", WORKTREES_LOCK}
 
 
+def unlanded_lanes(repo: Path) -> list[str]:
+    """Lanes holding commits main lacks with no standing lease or keep (`worktrees.unlanded`). A
+    clean committed lane is neither parked nor to reap, so without this it shows nowhere."""
+    try:
+        return [worktrees.describe(it) for it in worktrees.unaccounted(str(repo))]
+    except (worktrees.WorktreeError, OSError) as e:
+        raise GitError(f"unlanded lanes: {e}") from e
+
+
 def collect(repo: Path, lanes: Path) -> dict[str, list[str]]:
     unpushed = [line for line in git("log", "--oneline", "origin/main..main", cwd=repo).splitlines()
                 if line.strip()]
@@ -218,6 +230,7 @@ def collect(repo: Path, lanes: Path) -> dict[str, list[str]]:
             + [f"{repo.parent.name}/{n}" for n in bare_junk(repo.parent, bare_layout(repo, lanes))])
     return {
         "unpushed": unpushed,
+        "unlanded": unlanded_lanes(repo),
         "parked": lanes_with_uncommitted(lanes),
         "to_reap": spent_lanes_still_present(repo, lanes),
         "junk": junk,
@@ -225,8 +238,8 @@ def collect(repo: Path, lanes: Path) -> dict[str, list[str]]:
 
 
 # (key, label) in the order the line reads. Plain words, one idea per item.
-LABELS = (("unpushed", "unpushed"), ("parked", "parked lanes"), ("to_reap", "lanes to reap"),
-          ("junk", "junk files"))
+LABELS = (("unpushed", "unpushed"), ("unlanded", "unlanded"), ("parked", "parked lanes"),
+          ("to_reap", "lanes to reap"), ("junk", "junk files"))
 
 
 def summary(found: dict[str, list[str]]) -> str:

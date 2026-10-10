@@ -187,6 +187,32 @@ def lanes_are_judged_by_idleness():
         shutil.rmtree(bare, True)
 
 
+def unlanded_lanes_are_counted():
+    """A clean lane whose branch holds commits main lacks, with no standing lease or keep, is
+    neither parked nor to reap, so it gets its own count: `N unlanded`. A leased one is not
+    counted."""
+    import worktrees
+    bare, main = layout()
+    try:
+        for name in ("stranded", "leased"):
+            path = lane(main, name, idle=False)
+            touch(path / f"{name}.rs")
+            git("add", "-A", cwd=path)
+            git("commit", "-q", "-m", f"feat(x): {name}", cwd=path)
+            age(path)
+        worktrees.record_mint(str(main), "leased", "card-l")
+        found = sl.collect(main, bare / "lanes")
+        got = found.get("unlanded", [])
+        if len(got) != 1 or not got[0].startswith(f"{sl.BRANCH_PREFIX}stranded:"):
+            fail(f"unlanded lanes: {got}")
+        if found["parked"] or found["to_reap"]:
+            fail(f"control: a clean committed lane read as parked or to reap: {found}")
+        if "1 unlanded" not in sl.summary(found):
+            fail(f"the line does not say `1 unlanded`: {sl.summary(found)!r}")
+    finally:
+        shutil.rmtree(bare, True)
+
+
 def summary_is_short_and_silent_when_clean():
     if sl.summary({"unpushed": [], "parked": [], "to_reap": [], "junk": []}) != "":
         fail("a clean state must print nothing")
@@ -457,7 +483,7 @@ def a_failing_personal_line_is_named():
 
 def main():
     for case in (tree_junk, image_inside_a_kept_ignored_dir, test_runner_output_is_not_junk,
-                 bare_root_junk, lanes_are_judged_by_idleness,
+                 bare_root_junk, lanes_are_judged_by_idleness, unlanded_lanes_are_counted,
                  summary_is_short_and_silent_when_clean, main_end_to_end,
                  the_render_never_runs_git, the_detached_refresh_writes_the_cache_once,
                  evidence_is_not_junk, an_old_count_says_how_old, a_lane_copy_counts_for_main,

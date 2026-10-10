@@ -1745,6 +1745,26 @@ mod tests {
         ) -> Result<Vec<SnapshotVersion>, StorageError> {
             self.inner.snapshot_versions(r).await
         }
+        async fn snapshot_time(
+            &self,
+            scope: &Scope,
+            snapshot: Snapshot,
+        ) -> Result<Option<hylla_storage::SnapshotTime>, StorageError> {
+            self.inner.snapshot_time(scope, snapshot).await
+        }
+        async fn row_window_times(
+            &self,
+            uuid: &str,
+        ) -> Result<Option<hylla_storage::RowWindowTimes>, StorageError> {
+            self.inner.row_window_times(uuid).await
+        }
+        async fn node_windows(
+            &self,
+            scope: &Scope,
+            id: &NodeId,
+        ) -> Result<Vec<hylla_storage::RowWindowTimes>, StorageError> {
+            self.inner.node_windows(scope, id).await
+        }
         async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
             self.inner.apply(cs).await
         }
@@ -2015,6 +2035,39 @@ mod tests {
         }
         assert_eq!(spy.node_streams(), 0, "refused scope opened a node drain");
         assert_eq!(spy.edge_streams(), 0, "refused scope opened an edge drain");
+    }
+
+    /// The spy answers snapshot times from the real store it wraps, never with
+    /// the trait's refusal.
+    #[tokio::test]
+    async fn the_drain_spy_forwards_snapshot_times() {
+        use hylla_test_support::fixtures::{make_changeset, make_node};
+
+        let spy = DrainSpy::new(store().await);
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let c1 = Snapshot::committed(1).expect("c1");
+        let node = make_node(&artifact, "dated", c1.value());
+        spy.apply(make_changeset(scope.clone(), vec![node.clone()]))
+            .await
+            .expect("apply");
+
+        let made = spy
+            .snapshot_time(&scope, c1)
+            .await
+            .expect("forwarded")
+            .expect("the written snapshot is dated");
+        let windows = spy
+            .node_windows(&scope, &node.core.id)
+            .await
+            .expect("forwarded");
+        assert_eq!(windows.len(), 1);
+        let found = spy
+            .row_window_times(&windows[0].uuid)
+            .await
+            .expect("forwarded")
+            .expect("the row's uuid is found");
+        assert_eq!(found.start, made);
     }
 
     #[tokio::test]
