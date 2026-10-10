@@ -18880,3 +18880,13 @@ re-run to a pass; the lane cap is raised without the measured ladder.
 
 Broken if: an ingest of an open, unchanged project cold-starts its servers; one workspace's
 readiness blocks another's; a revert happens without a ruling.
+
+## DL-604 · THE NOTIFICATION BELL LIVES TOP RIGHT BY THE SETTINGS GEAR, IN THE THEME'S COLOUR (dev-ruled 2026-10-10; amends DL-578's E1 placement)
+
+1. **The bell is for global, unfocused things**, so on the desktop it sits in the top bar's right end,
+   beside the settings gear, not in a sidebar's bar.
+2. **Its count badge uses the theme's accent colour**, and follows the theme; never a fixed red.
+3. One bell component, used once on the desktop; the phone keeps its own placement (DL-556).
+
+Broken if: the desktop bell sits anywhere but beside the settings gear; a count badge draws a colour
+the theme does not define.
