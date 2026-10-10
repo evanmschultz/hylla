@@ -1,0 +1,501 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { WebDriver } from "./webdriver";
+
+/**
+ * THE TERMINAL SESSIONS ON THE REAL DESKTOP APP (DL-429, DL-462, DL-435): the
+ * Settings list of every terminal the app's terminal service runs, naming one
+ * there with Enter, a name past the declared limit refused by name, a long
+ * name cut on one line with every button still in reach, resetting one,
+ * closing one and its tab, and "Reset terminal" from the command palette.
+ * Everything runs on the app's own windows and its own terminal service.
+ *
+ * A reset is seen where a person sees it: xterm marks a terminal whose
+ * program asked for the mouse with `enable-mouse-events`, which is what turns
+ * a scroll into text typed at the prompt; the reset takes it off.
+ *
+ * Opt-in, as every test that opens a window is: it needs a desktop built with
+ * the `wdio` feature, running in the background. Without that it reports
+ * SKIP.
+ *
+ *   HYLLA_REALAPP_WEBDRIVER  the app's WebDriver, http://127.0.0.1:<port>
+ *   HYLLA_REALAPP_SHOTS      where screenshots go (optional; read them)
+ */
+
+const WEBDRIVER = process.env.HYLLA_REALAPP_WEBDRIVER;
+const SHOTS = process.env.HYLLA_REALAPP_SHOTS;
+
+/** WebDriver's Enter key. */
+const ENTER = "";
+/** AppKit's virtual key for Return. */
+const KVK_RETURN = 36;
+/** Where the app writes AppKit's report on a native key. */
+const NATIVE_REPORT = path.join(
+  tmpdir(),
+  `hylla-terminals-native-${process.pid}.json`,
+);
+/** The shipped `terminal.sessions` `name_max_chars`. */
+const NAME_MAX = 120;
+
+type Session = { id: number; name: string | null; ended: number | null };
+
+describe.skipIf(WEBDRIVER === undefined)(
+  "terminal sessions on the real desktop app",
+  () => {
+    let wd: WebDriver;
+    let main: string;
+    const made: number[] = [];
+
+    async function shot(name: string): Promise<void> {
+      if (!SHOTS) return;
+      mkdirSync(SHOTS, { recursive: true });
+      writeFileSync(
+        path.join(SHOTS, `terminals-${name}.png`),
+        await wd.screenshot(),
+      );
+    }
+
+    async function ok(cmd: string, args: Record<string, unknown> = {}) {
+      const said = await wd.invoke(cmd, args);
+      if (!("ok" in said))
+        throw new Error(`${cmd}: ${JSON.stringify(said.err)}`);
+      return said.ok;
+    }
+
+    const sessions = async () => (await ok("pty_sessions")) as Session[];
+
+    /** The open window whose page path matches `page`, made current. */
+    const windowShowing = (page: RegExp) =>
+      wd.until(`the window on ${page}`, async () => {
+        for (const h of await wd.windowHandles()) {
+          await wd.switchTo(h);
+          if (page.test(await wd.run<string>("return location.pathname;")))
+            return h;
+        }
+        return null;
+      });
+
+    /** Runs `command` from the main window's command palette. */
+    async function palette(command: string): Promise<void> {
+      await wd.switchTo(main);
+      const PALETTE = 'input[placeholder^="Type a command"]';
+      if ((await wd.find(PALETTE)) === null)
+        await wd.click(
+          await wd.until("the palette button", async () =>
+            (await wd.run<boolean>(
+              `const b = [...document.querySelectorAll("button")].find((b) =>
+                 (b.getAttribute("aria-label") || b.title || b.textContent.trim()) === "Command palette");
+               b?.setAttribute("data-realapp-palette", "");
+               return b !== undefined;`,
+            ))
+              ? wd.find("[data-realapp-palette]")
+              : null,
+          ),
+        );
+      const box = await wd.until("the palette", () => wd.find(PALETTE));
+      await wd.clear(box);
+      await wd.type(box, command);
+      await wd.until(`"${command}" in the palette`, async () =>
+        (await wd.run<boolean>(
+          `return [...document.querySelectorAll('[role="option"]')]
+             .some((o) => (o.textContent ?? "").includes(arguments[0]));`,
+          command,
+        ))
+          ? true
+          : null,
+      );
+      await wd.press(ENTER);
+    }
+
+    /** A new terminal from the palette: its number, once its shell runs. */
+    async function newTerminal(): Promise<number> {
+      const before = new Set((await sessions()).map((s) => s.id));
+      await palette("New terminal");
+      const id = await wd.until("the new terminal's shell", async () => {
+        const fresh = (await sessions()).find((s) => !before.has(s.id));
+        return fresh === undefined ? null : fresh.id;
+      });
+      made.push(id);
+      return id;
+    }
+
+    /** Types `line` and Enter into the terminal the main window shows. */
+    async function typeLine(line: string): Promise<void> {
+      await wd.switchTo(main);
+      const typed = await wd.run<boolean>(
+        `const ta = [...document.querySelectorAll('.xterm-helper-textarea')]
+           .find((t) => t.closest('.xterm')?.offsetParent !== null);
+         if (!ta) return false;
+         ta.focus();
+         ta.dispatchEvent(new InputEvent('input',
+           { data: arguments[0], inputType: 'insertText', bubbles: true, cancelable: true }));
+         for (const type of ['keydown', 'keyup'])
+           ta.dispatchEvent(new KeyboardEvent(type,
+             { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+         return true;`,
+        line,
+      );
+      expect(typed, "a terminal is showing").toBe(true);
+    }
+
+    /** Whether the terminal the main window shows has the mouse on. */
+    async function mouseOn(): Promise<boolean | null> {
+      await wd.switchTo(main);
+      return wd.run<boolean | null>(
+        `const x = [...document.querySelectorAll('.xterm')]
+           .find((t) => t.offsetParent !== null);
+         return x ? x.classList.contains('enable-mouse-events') : null;`,
+      );
+    }
+
+    async function waitMouse(on: boolean, what: string): Promise<void> {
+      await wd.until(what, async () =>
+        (await mouseOn()) === on ? true : null,
+      );
+    }
+
+    /**
+     * A program in the terminal shown asks for the mouse and keeps running:
+     * the shell's own prompt turns the mouse off again, so only a reset can
+     * while the program runs. Ctrl+C first ends one an earlier step left.
+     */
+    async function leaveMouseOn(): Promise<void> {
+      await wd.switchTo(main);
+      await wd.run(
+        `const ta = [...document.querySelectorAll('.xterm-helper-textarea')]
+           .find((t) => t.closest('.xterm')?.offsetParent !== null);
+         ta?.focus();
+         for (const type of ['keydown', 'keyup'])
+           ta?.dispatchEvent(new KeyboardEvent(type,
+             { key: 'c', code: 'KeyC', keyCode: 67, ctrlKey: true, bubbles: true, cancelable: true }));`,
+      );
+      await typeLine("printf '\\033[?1000h\\033[?1006h'; sleep 600");
+      await waitMouse(true, "the program's mouse on in the terminal");
+    }
+
+    /** The Settings window, open on the terminal list and read afresh. */
+    async function settings(): Promise<string> {
+      await ok("open_settings_window", { tab: "terminals" });
+      const handle = await windowShowing(/settings\.html$/);
+      await wd.run("window.__realappStale = true; location.reload();");
+      await wd.until("the terminal list, read afresh", async () =>
+        (await wd.run<boolean>("return window.__realappStale === true;"))
+          ? null
+          : wd.find('[data-testid="terminal-sessions"]'),
+      );
+      return handle;
+    }
+
+    const row = (id: number) =>
+      `[data-testid="terminal-session-row"][data-session="${id}"]`;
+
+    /** The button `label` in terminal `id`'s Settings row. */
+    async function rowButton(id: number, label: RegExp): Promise<string> {
+      return wd.until(`${label} on terminal ${id}`, async () =>
+        (await wd.run<boolean>(
+          `const b = [...document.querySelectorAll(arguments[0] + ' button')]
+             .find((b) => new RegExp(arguments[1]).test(b.getAttribute('aria-label') ?? ''));
+           document.querySelectorAll('[data-realapp-button]')
+             .forEach((e) => e.removeAttribute('data-realapp-button'));
+           b?.setAttribute('data-realapp-button', '');
+           return b !== undefined && !b.disabled;`,
+          row(id),
+          label.source,
+        ))
+          ? wd.find("[data-realapp-button]")
+          : null,
+      );
+    }
+
+    /**
+     * Opens the rename box on `id`'s row in Settings, types `name`, and
+     * presses Return through AppKit: WebDriver's own key is a page event, and
+     * a page event never runs the browser's default action, which is all
+     * Enter in a form's text box relies on.
+     */
+    async function renameByEnter(
+      settingsWindow: string,
+      id: number,
+      name: string,
+    ): Promise<void> {
+      await wd.switchTo(settingsWindow);
+      await wd.click(await rowButton(id, /^Rename /));
+      const box = await wd.until("the rename box", () =>
+        wd.find(`${row(id)} input`),
+      );
+      await wd.clear(box);
+      await wd.type(box, name);
+      await wd.switchTo(main);
+      await wd.nativeInput(NATIVE_REPORT, {
+        kind: "key",
+        chars: "\r",
+        key_code: KVK_RETURN,
+        window: "settings",
+      });
+      await wd.switchTo(settingsWindow);
+    }
+
+    const rowName = (id: number) =>
+      wd.run<string | null>(
+        `return document.querySelector(arguments[0] + ' [data-testid="terminal-session-name"]')?.textContent ?? null;`,
+        row(id),
+      );
+
+    /**
+     * Whether anything in the terminal list, or the box it scrolls in, is
+     * wider than its room: what makes the page scroll sideways.
+     */
+    const sideways = () =>
+      wd.run<boolean>(
+        `const wide = (e) => e.scrollWidth > e.clientWidth + 1;
+         let at = document.querySelector('[data-testid="terminal-sessions"]');
+         while (at) {
+           if (wide(at)) return true;
+           at = at.parentElement;
+         }
+         return [...document.querySelectorAll('[role="alertdialog"], [role="alertdialog"] *')].some(wide);`,
+      );
+
+    const alerts = () =>
+      wd.run<string[]>(
+        `return [...document.querySelectorAll('[role="alert"]')].map((a) => a.textContent ?? "");`,
+      );
+
+    beforeAll(async () => {
+      wd = await WebDriver.open(WEBDRIVER as string);
+      await wd.until("the IPC bridge in the page", async () =>
+        (await wd.run<boolean>(
+          "return typeof window.__TAURI_INTERNALS__?.invoke === 'function'",
+        ))
+          ? true
+          : null,
+      );
+      main = await windowShowing(/^\/(index\.html)?$/);
+    }, 60_000);
+
+    afterAll(async () => {
+      for (const id of made) {
+        // Already ended by the test is fine; the rest are ended here.
+        await wd?.invoke("pty_end", { id }).catch(() => {});
+      }
+      await wd?.close();
+    });
+
+    it("lists, names, resets and closes terminals, and the palette resets one", async () => {
+      const first = await newTerminal();
+      const second = await newTerminal();
+      // The second shows now; a program in it leaves the mouse on.
+      await leaveMouseOn();
+
+      // Every row the service gives has the fields the front end reads, and
+      // the app's tests answer `pty_sessions` with (`TerminalSession` in
+      // `terminalNames.ts`), and no others.
+      for (const s of await sessions()) {
+        expect(Object.keys(s).sort()).toEqual([
+          "command",
+          "ended",
+          "folder",
+          "id",
+          "name",
+          "outputMs",
+          "service",
+          "shellPid",
+          "startedMs",
+        ]);
+      }
+
+      const settingsWindow = await settings();
+      for (const id of [first, second]) {
+        await wd.until(`terminal ${id} listed`, () => wd.find(row(id)));
+      }
+      await shot("listed");
+
+      // Named with Enter, as a person names it.
+      await renameByEnter(settingsWindow, first, "REAL APP MAIN");
+      await wd.until("the new name on the row", async () =>
+        (await rowName(first)) === "REAL APP MAIN" ? true : null,
+      );
+      expect((await sessions()).find((s) => s.id === first)?.name).toBe(
+        "REAL APP MAIN",
+      );
+
+      // One past the declared limit is refused, naming it; the name stays.
+      await renameByEnter(settingsWindow, first, "y".repeat(NAME_MAX + 1));
+      const refused = await wd.until("the refusal", async () => {
+        const said = await alerts();
+        return said.some((a) => a.includes(`at most ${NAME_MAX} characters`))
+          ? said
+          : null;
+      });
+      expect(refused.join("\n")).toContain("name_max_chars");
+      await shot("too-long-refused");
+      await wd.click(
+        await wd.until("Cancel", async () =>
+          (await wd.run<boolean>(
+            `const b = [...document.querySelectorAll(arguments[0] + ' button')]
+               .find((b) => b.textContent.trim() === 'Cancel');
+             b?.setAttribute('data-realapp-cancel', '');
+             return b !== undefined;`,
+            row(first),
+          ))
+            ? wd.find("[data-realapp-cancel]")
+            : null,
+        ),
+      );
+      expect((await sessions()).find((s) => s.id === first)?.name).toBe(
+        "REAL APP MAIN",
+      );
+
+      // A name at the limit: one line, cut with an ellipsis, every button
+      // inside the window.
+      const longest = `LONG ${"z".repeat(NAME_MAX - 5)}`;
+      await renameByEnter(settingsWindow, second, longest);
+      await wd.until("the longest name on the row", async () =>
+        (await rowName(second)) === longest ? true : null,
+      );
+      const fit = await wd.run<{
+        lines: number;
+        cut: boolean;
+        title: string | null;
+        buttons: boolean[];
+      }>(
+        `const name = document.querySelector(arguments[0] + ' [data-testid="terminal-session-name"]');
+         const style = getComputedStyle(name);
+         const width = document.documentElement.clientWidth;
+         return {
+           lines: Math.round(name.getBoundingClientRect().height / parseFloat(style.lineHeight)),
+           cut: name.scrollWidth > name.clientWidth && style.textOverflow === 'ellipsis',
+           title: name.getAttribute('title'),
+           buttons: [...document.querySelectorAll(arguments[0] + ' button')].map((b) => {
+             const r = b.getBoundingClientRect();
+             return r.width > 0 && r.left >= 0 && r.right <= width;
+           }),
+         };`,
+        row(second),
+      );
+      await shot("longest-name");
+      expect(fit).toEqual({
+        lines: 1,
+        cut: true,
+        title: longest,
+        buttons: [true, true, true],
+      });
+
+      // The tab shows the name, cut, and whole on hover.
+      await wd.switchTo(main);
+      const tab = await wd.until(
+        "the named tab",
+        async () =>
+          (await wd.run<{ cut: boolean; text: string } | null>(
+            `const b = [...document.querySelectorAll('[data-tab-activation]')]
+             .find((b) => b.getAttribute('title') === arguments[0]);
+           if (!b) return null;
+           const label = b.querySelector('.truncate');
+           return { cut: label.scrollWidth > label.clientWidth, text: label.textContent };`,
+            longest,
+          )) ?? null,
+      );
+      expect(tab).toEqual({ cut: true, text: longest });
+      await shot("longest-tab");
+
+      // Reset from Settings: the terminal shown loses the program's mouse.
+      await wd.switchTo(settingsWindow);
+      await wd.click(await rowButton(second, /^Reset /));
+      await wd.until("Settings says it reset", async () =>
+        (await wd.run<boolean>(
+          `return [...document.querySelectorAll('[role="status"]')]
+             .some((s) => (s.textContent ?? "").startsWith('Reset '));`,
+        ))
+          ? true
+          : null,
+      );
+      await waitMouse(false, "the mouse off after Settings reset it");
+      // What Settings says names the terminal whole, and wraps it: the page
+      // never scrolls sideways.
+      await wd.switchTo(settingsWindow);
+      expect(await sideways()).toBe(false);
+      await shot("settings-reset");
+
+      // Reset from the palette, the same.
+      await leaveMouseOn();
+      await palette("Reset terminal");
+      await waitMouse(false, "the mouse off after the palette reset it");
+      await shot("palette-reset");
+
+      // The one showing, with its program still running, closed from
+      // Settings after a confirm that says what happens to its tab.
+      const tabsBefore = await wd.run<number>(
+        "return document.querySelectorAll('[data-tab-activation]').length;",
+      );
+      await wd.switchTo(settingsWindow);
+      await wd.click(await rowButton(second, /^Close /));
+      const dialog = await wd.until(
+        "the confirm",
+        async () =>
+          (await wd.run<string | null>(
+            `return document.querySelector('[role="alertdialog"]')?.textContent ?? null;`,
+          )) ?? null,
+      );
+      expect(dialog).toContain(`Close “${longest}”?`);
+      expect(dialog).toContain(
+        "Its tab closes, or says the shell ended if it is not showing.",
+      );
+      // Wait for it to finish appearing, then: the whole of it inside the
+      // window.
+      await wd.until("the confirm settled", async () =>
+        (await wd.run<boolean>(
+          `const d = document.querySelector('[role="alertdialog"]');
+           return d !== null && getComputedStyle(d).opacity === '1';`,
+        ))
+          ? true
+          : null,
+      );
+      expect(
+        await wd.run<boolean>(
+          `const r = document.querySelector('[role="alertdialog"]').getBoundingClientRect();
+           return r.left >= 0 && r.right <= document.documentElement.clientWidth;`,
+        ),
+      ).toBe(true);
+      expect(await sideways()).toBe(false);
+      await shot("close-confirm");
+      await wd.click(
+        await wd.until("Close terminal", async () =>
+          (await wd.run<boolean>(
+            `const b = [...document.querySelectorAll('[role="alertdialog"] button')]
+               .find((b) => b.textContent.trim() === 'Close terminal');
+             b?.setAttribute('data-realapp-confirm', '');
+             return b !== undefined;`,
+          ))
+            ? wd.find("[data-realapp-confirm]")
+            : null,
+        ),
+      );
+      await wd.until("the row gone", async () =>
+        (await wd.find(row(second))) === null ? true : null,
+      );
+      await wd.until("the terminal gone from the service", async () =>
+        (await sessions()).some((s) => s.id === second) ? null : true,
+      );
+      await wd.switchTo(main);
+      await wd.until("its tab closed", async () =>
+        (await wd.run<number>(
+          "return document.querySelectorAll('[data-tab-activation]').length;",
+        )) ===
+        tabsBefore - 1
+          ? true
+          : null,
+      );
+      const titles = await wd.run<(string | null)[]>(
+        `return [...document.querySelectorAll('[data-tab-activation]')]
+           .map((b) => b.getAttribute('title'));`,
+      );
+      expect(titles).not.toContain(longest);
+      expect(titles).toContain("REAL APP MAIN");
+      await wd.switchTo(settingsWindow);
+      expect(await alerts()).toEqual([]);
+      await shot("closed");
+    }, 240_000);
+  },
+);

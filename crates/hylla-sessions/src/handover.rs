@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::daemon::{
-    Core, Daemon, DaemonError, ExitSource, Host, Session, Timeouts, Waiter, lock, log,
+    About, Core, Daemon, DaemonError, ExitSource, Host, Session, Timeouts, Waiter, lock, log,
     start_reader, start_waiter,
 };
 use crate::exits::Watcher;
@@ -181,6 +181,12 @@ struct Carried {
     /// The offset its moved client had reached; its output is held until
     /// that client attaches again.
     moved: Option<u64>,
+    /// Its name, command and start. Absent from a daemon that kept none.
+    #[serde(default)]
+    about: About,
+    /// When it last printed anything; 0 if never.
+    #[serde(default)]
+    output_ms: u64,
 }
 
 fn failed(reason: impl Into<String>) -> HandoverResult {
@@ -476,6 +482,8 @@ fn run_give(
                 .flatten(),
             closed: session.closed.load(Ordering::Acquire),
             moved: moved.get(name).copied(),
+            about: lock(&session.about).clone(),
+            output_ms: session.output_ms.load(Ordering::Relaxed),
         });
         rings.push(bytes);
     }
@@ -1048,6 +1056,7 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
         );
         let (session, output) = Session::new(
             carried.pid,
+            carried.about,
             File::from(master),
             ring,
             source,
@@ -1055,6 +1064,9 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
         )
         .map_err(|e| fail(format!("{}: {e}", carried.name)))?;
         session.closed.store(carried.closed, Ordering::Release);
+        session
+            .output_ms
+            .store(carried.output_ms, Ordering::Relaxed);
         if carried.moved.is_some() {
             session.reader.hold();
         }

@@ -1,14 +1,16 @@
+import { terminalName } from "@/modules/terminal/lib/terminalNames";
+
 /**
  * What a running terminal is called, on the computer and on every phone paired
- * with it. The number is the one the computer gave the terminal, so the same
- * terminal carries the same name on both screens.
+ * with it: the person's own name for it, else its folder and running command,
+ * as the terminal service reports them (`terminalNames.ts`).
  */
 export function sessionName(sessionId: number): string {
-  return `Terminal ${sessionId}`;
+  return terminalName(sessionId);
 }
 
-/** The name an earlier build gave a terminal, as it sits in a saved tab. */
-const EARLIER_NAME = /^desktop (\d+)$/;
+/** A name an earlier build gave a terminal, as it sits in a saved tab. */
+const EARLIER_NAME = /^(?:desktop|Terminal) (\d+)$/;
 
 /**
  * A saved tab's title as the reader's own, or undefined where it is only the

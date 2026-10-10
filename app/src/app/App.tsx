@@ -152,6 +152,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { boardOnScreen } from "./boardShown";
 import { CloseDialogs } from "./components/CloseDialogs";
 import { FeatureSurface } from "./components/FeatureSurface";
 import { MainViewsArea } from "./components/MainViews";
@@ -165,11 +166,15 @@ import { WorkspaceSurface } from "./components/WorkspaceSurface";
 import { useAppCloseGuard } from "./hooks/useAppCloseGuard";
 import { useTabCloseGuards } from "./hooks/useTabCloseGuards";
 import {
+  resetTabTerminal,
+  useRenameTerminalTab,
+  useTerminalNameSync,
+} from "./hooks/useTerminalNames";
+import {
   useActivateTerminalTarget,
   usePhoneLaunchMirror,
 } from "./hooks/useTerminalTargets";
 import { useWorkspaceSwitcher } from "./hooks/useWorkspaceSwitcher";
-import { boardOnScreen } from "./boardShown";
 import { useTabTrail } from "./tabTrail";
 import {
   type DockedSidebar,
@@ -241,6 +246,7 @@ export default function App() {
     updateTab,
     selectByIndex,
     setLeafCwd,
+    setSessionTitles,
     setTabLaunch,
     focusPane,
     focusNextPaneInTab,
@@ -254,6 +260,8 @@ export default function App() {
   // (e.g. cdInNewTab) read the latest pane state instead of a stale closure.
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
+
+  useTerminalNameSync(tabs, setSessionTitles, updateTab);
 
   const activeTerminalTab = useMemo(() => {
     const t = tabs.find((x) => x.id === activeId);
@@ -1106,6 +1114,10 @@ export default function App() {
       "terminal.clear": () => {
         clearFocusedTerminal();
       },
+      "terminal.reset": () =>
+        resetTabTerminal(
+          tabsRef.current.find((t) => t.id === activeId) ?? null,
+        ),
       "terminal.toggleInput": () =>
         window.dispatchEvent(new CustomEvent(TOGGLE_BLOCK_INPUT_EVENT)),
       "blocks.prev": () => navigateFocusedBlocks(-1),
@@ -1361,10 +1373,7 @@ export default function App() {
     [updateTab],
   );
 
-  const handleRenameTab = useCallback(
-    (id: number, title: string) => updateTab(id, { customTitle: title.trim() }),
-    [updateTab],
-  );
+  const handleRenameTab = useRenameTerminalTab(tabsRef, updateTab);
 
   const searchTarget = useMemo<SearchTarget>(() => {
     if (isTerminalTab && activeLeafId !== null && activeSearchAddon)
@@ -1509,6 +1518,9 @@ export default function App() {
             closeActiveTabOrPane: handleCloseTabOrPane,
             splitPaneRight: () => splitActivePaneInActiveTab("row"),
             splitPaneDown: () => splitActivePaneInActiveTab("col"),
+            resetTerminal: () =>
+              resetTabTerminal(tabs.find((t) => t.id === activeId) ?? null),
+            openTerminalSessions: () => void openSettingsWindow("terminals"),
             focusSearch: () => searchInlineRef.current?.focus(),
             focusExplorerSearch: () => explorerRef.current?.focusSearch(),
             toggleSidebar,

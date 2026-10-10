@@ -165,6 +165,31 @@ function nothingDeclared(): Record<string, Answer> {
     hylla_file_trust_list: empty,
     // No language server found on the PATH.
     lsp_detect: () => null,
+    // Two terminals running, one ended: the sessions list is judged full.
+    pty_sessions: () => [
+      {
+        id: 1,
+        shellPid: 101,
+        name: null,
+        command: "zsh",
+        folder: "/Users/me/hylla",
+        startedMs: 0,
+        outputMs: 0,
+        ended: null,
+        service: "/data/sessions.sock",
+      },
+      {
+        id: 2,
+        shellPid: 102,
+        name: "HYLLA - MAIN",
+        command: null,
+        folder: null,
+        startedMs: 0,
+        outputMs: 0,
+        ended: 0,
+        service: "/data/sessions.sock",
+      },
+    ],
     "plugin:app|name": () => "Hylla",
     "plugin:app|version": () => "0.0.0",
     "plugin:app|identifier": () => "app.hylla.test",

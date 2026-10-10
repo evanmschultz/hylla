@@ -41,6 +41,12 @@ export type TerminalTab = TabBase & {
   private?: boolean;
   /** User-set label that overrides the cwd-derived name. Survives cd. */
   customTitle?: string;
+  /**
+   * The name the terminal service gives this tab's terminal: the person's own,
+   * else its folder and running command. Never saved: the service keeps it, and
+   * the phone reads the same one.
+   */
+  sessionTitle?: string;
   /** A desktop session this tab mirrors; the desktop owns its shell and size. */
   remote?: RemoteTarget;
 };
@@ -786,9 +792,9 @@ export function useTabs(initial?: Partial<TerminalTab>) {
         kind: "terminal",
         spaceId: activeSpaceIdRef.current,
         title: sessionName(remote.sessionId),
-        // Held as the tab's own title too, so the folder the shell reports
-        // later never replaces the name the terminal list shows.
-        customTitle: sessionName(remote.sessionId),
+        // The terminal list's own name: the folder the shell reports later
+        // never replaces it.
+        sessionTitle: sessionName(remote.sessionId),
         paneTree: { kind: "leaf", id: leafId },
         activeLeafId: leafId,
         remote,
@@ -1073,6 +1079,29 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     [tabs],
   );
 
+  /**
+   * Gives each terminal tab the name the terminal service has for it, by
+   * `titleOf`; a tab whose name has not changed is left as it is, so a call
+   * that changes nothing renders nothing.
+   */
+  const setSessionTitles = useCallback(
+    (titleOf: (tab: TerminalTab) => string | undefined) => {
+      setTabs((curr) => {
+        let changed = false;
+        const next = curr.map((t) => {
+          if (t.kind !== "terminal") return t;
+          const sessionTitle = titleOf(t);
+          if (sessionTitle === undefined || sessionTitle === t.sessionTitle)
+            return t;
+          changed = true;
+          return { ...t, sessionTitle };
+        });
+        return changed ? next : curr;
+      });
+    },
+    [],
+  );
+
   /** Update a leaf's cwd; mirror to the tab's `cwd` when the leaf is active.
    * Bails out without setTabs when nothing actually changed — shell integration
    * re-emits OSC 7 on every prompt, including empty Enters, so this fires at
@@ -1293,6 +1322,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     updateTab,
     selectByIndex,
     setLeafCwd,
+    setSessionTitles,
     setTabLaunch,
     focusPane,
     focusNextPaneInTab,

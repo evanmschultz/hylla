@@ -813,6 +813,206 @@ mod unix {
             assert_eq!(pane, terminal);
         }
 
+        /// The prompt-start marker every integration script writes.
+        const PROMPT_START: &[u8] = b"\x1b]133;A\x1b\\";
+
+        /// What a full-screen program switches on as it starts, as Claude Code
+        /// does, written by a program that is then killed with SIGKILL: it
+        /// never gets to switch any of it off.
+        const KILLED_MOUSE_PROGRAM: &str = "sh -c 'printf \"\\033[?1049h\\033[?1000h\\033[?1002h\\033[?1006h\\033[?1004h\\033[?25l\"; printf \"MOUSE-%s\" ON; kill -9 $$'\r";
+
+        fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+            haystack
+                .get(from..)?
+                .windows(needle.len())
+                .position(|w| w == needle)
+                .map(|at| at + from)
+        }
+
+        fn modes_after(bytes: &[u8]) -> hylla_sessions::modes::Modes {
+            let mut modes = hylla_sessions::modes::Modes::default();
+            modes.feed(bytes);
+            modes
+        }
+
+        /// Starts `cmd` on a PTY as a pane does, runs [`KILLED_MOUSE_PROGRAM`]
+        /// at its first prompt, and returns the terminal's modes as a viewer
+        /// replaying the output would hold them: at the prompt the program
+        /// was typed at, as the program died, and at the next prompt.
+        fn modes_around_a_killed_mouse_program(cmd: CommandBuilder) -> [String; 3] {
+            use portable_pty::{native_pty_system, PtySize};
+            use std::io::{Read, Write};
+            use std::sync::{Arc, Mutex};
+            use std::time::{Duration, Instant};
+
+            let pair = native_pty_system()
+                .openpty(PtySize {
+                    rows: 24,
+                    cols: 200,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .unwrap();
+            let mut reader = pair.master.try_clone_reader().unwrap();
+            let out = Arc::new(Mutex::new(Vec::new()));
+            let into = out.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = reader.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    into.lock().unwrap().extend_from_slice(&buf[..n]);
+                }
+            });
+            let mut writer = pair.master.take_writer().unwrap();
+            let mut child = pair.slave.spawn_command(cmd).unwrap();
+            drop(pair.slave);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let wait_for = |what: &str, done: &dyn Fn(&[u8]) -> bool| {
+                while !done(&out.lock().unwrap()) {
+                    if Instant::now() >= deadline {
+                        let seen = String::from_utf8_lossy(&out.lock().unwrap()).into_owned();
+                        panic!("{what} never came; the shell wrote {seen:?}");
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            };
+            wait_for("the first prompt", &|o| find(o, PROMPT_START, 0).is_some());
+            // A prompt may be drawn after its marker; typed early, the
+            // command would still reach the line editor.
+            std::thread::sleep(Duration::from_millis(300));
+            writer.write_all(KILLED_MOUSE_PROGRAM.as_bytes()).unwrap();
+            wait_for("the prompt after the killed program", &|o| {
+                find(o, b"MOUSE-ON", 0).is_some_and(|m| find(o, PROMPT_START, m).is_some())
+            });
+            // The next prompt's own drawing is read too, not just its marker.
+            std::thread::sleep(Duration::from_millis(300));
+            let _ = writer.write_all(b"exit\r");
+            let _ = child.kill();
+            let out = out.lock().unwrap().clone();
+            let died = find(&out, b"MOUSE-ON", 0).unwrap() + b"MOUSE-ON".len();
+            let typed_at = out[..died]
+                .windows(PROMPT_START.len())
+                .rposition(|w| w == PROMPT_START)
+                .expect("a prompt before the program")
+                + PROMPT_START.len();
+            let next = find(&out, PROMPT_START, died).unwrap() + PROMPT_START.len();
+            let header =
+                |end: usize| String::from_utf8(modes_after(&out[..end]).header()).expect("ASCII");
+            [header(typed_at), header(died), header(next)]
+        }
+
+        /// The modes a viewer holds after `before` and then the bytes the
+        /// killed program wrote.
+        fn switched_on_by_the_program(before: &str) -> String {
+            let mut modes = modes_after(before.as_bytes());
+            modes.feed(b"\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?1004h\x1b[?25l");
+            String::from_utf8(modes.header()).expect("ASCII")
+        }
+
+        /// A clean HOME and the terminal a pane declares, so nothing from the
+        /// machine running the test decides what the shell prints.
+        fn bare_shell(path: &str, home: &Path) -> CommandBuilder {
+            let mut cmd = CommandBuilder::new(path);
+            cmd.env("HOME", home);
+            cmd.env("TERM", "xterm-256color");
+            cmd.env_remove("ZDOTDIR");
+            cmd.env_remove(super::super::USER_ZDOTDIR_ENV);
+            cmd.env_remove(super::super::BLOCKS_ENV);
+            cmd.env_remove("__HYLLA_HOOKS_LOADED");
+            cmd.env_remove("PROMPT_COMMAND");
+            cmd.cwd(home);
+            cmd
+        }
+
+        /// A program that turned mouse reporting on and was killed with
+        /// SIGKILL leaves it on; the next prompt turns it off, so a scroll is
+        /// never typed into the shell. Real zsh and bash, each version found.
+        #[test]
+        fn the_prompt_after_a_killed_mouse_program_has_the_mouse_off() {
+            let shells: [(&str, Shell); 4] = [
+                ("/bin/zsh", Shell::Zsh),
+                ("/usr/bin/zsh", Shell::Zsh),
+                ("/bin/bash", Shell::Bash),
+                ("/opt/homebrew/bin/bash", Shell::Bash),
+            ];
+            let mut ran = 0;
+            for (path, shell) in shells {
+                if !Path::new(path).is_file() {
+                    eprintln!("SKIP {path}: not on this machine");
+                    continue;
+                }
+                let home = tempfile::tempdir().unwrap();
+                let root = tempfile::tempdir().unwrap();
+                let mut cmd = bare_shell(path, home.path());
+                apply_shell_init(&mut cmd, &shell, path, Ok(root.path()));
+                let [typed_at, died, next] = modes_around_a_killed_mouse_program(cmd);
+                // Positive control: the program's switches reached the
+                // terminal, so the check below can see them stay or go.
+                assert_eq!(died, switched_on_by_the_program(&typed_at), "{path}");
+                assert_eq!(next, typed_at, "{path}: the next prompt kept {next:?}");
+                ran += 1;
+            }
+            assert!(ran > 0, "no zsh or bash on this machine");
+        }
+
+        /// fish and PowerShell are not on every machine; where one is, it is
+        /// held to the same check.
+        #[test]
+        fn the_prompt_after_a_killed_mouse_program_has_the_mouse_off_in_fish() {
+            let Some(fish) = [
+                "/opt/homebrew/bin/fish",
+                "/usr/local/bin/fish",
+                "/usr/bin/fish",
+            ]
+            .into_iter()
+            .find(|p| Path::new(p).is_file()) else {
+                eprintln!(
+                    "SKIP the_prompt_after_a_killed_mouse_program_has_the_mouse_off_in_fish: no fish"
+                );
+                return;
+            };
+            let home = tempfile::tempdir().unwrap();
+            let mut cmd = bare_shell(fish, home.path());
+            cmd.env(crate::modules::agent::TERMINAL_ENV, "1");
+            apply_shell_init(&mut cmd, &Shell::Fish, fish, Err("unused"));
+            let [typed_at, died, next] = modes_around_a_killed_mouse_program(cmd);
+            assert_eq!(died, switched_on_by_the_program(&typed_at));
+            assert_eq!(next, typed_at);
+        }
+
+        /// Every script writes [`hylla_sessions::modes::PROMPT_RESET`]'s
+        /// bytes, spelled as its own `printf` or string reads them.
+        #[test]
+        fn every_script_writes_the_prompt_reset() {
+            let spelled: String = hylla_sessions::modes::PROMPT_RESET
+                .iter()
+                .map(|&b| match b {
+                    0x1b => "\\e".to_owned(),
+                    b => char::from(b).to_string(),
+                })
+                .collect();
+            for (name, script) in [
+                ("zshrc", ZSHRC),
+                ("bashrc", BASHRC),
+                ("init.fish", FISH_INIT),
+            ] {
+                assert_eq!(
+                    script.matches(&spelled).count(),
+                    1,
+                    "{name} must write {spelled} once"
+                );
+            }
+            let powershell = include_str!("scripts/profile.ps1");
+            let ps_spelled = spelled.replace("\\e", "$esc");
+            assert_eq!(
+                powershell.matches(&ps_spelled).count(),
+                1,
+                "profile.ps1 must write {ps_spelled} once"
+            );
+        }
+
         #[test]
         fn the_injected_zshenv_carries_the_header_the_check_reads() {
             assert!(ZSHENV.starts_with(super::super::ZSHENV_HEADER));

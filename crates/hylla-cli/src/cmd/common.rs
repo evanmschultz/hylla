@@ -450,6 +450,11 @@ pub async fn open_settings_db(config_path: Option<&Utf8Path>) -> anyhow::Result<
     db.seed_default_board_recipients()
         .await
         .with_context(|| format!("seed the default board recipients into {path}"))?;
+    // Insert-if-absent, as the desktop app seeds it: the terminal tools reach
+    // the desktop's terminals under these bounds, whichever host opens first.
+    db.seed_default_terminal_sessions()
+        .await
+        .with_context(|| format!("seed the terminal session bounds into {path}"))?;
     Ok(db)
 }
 

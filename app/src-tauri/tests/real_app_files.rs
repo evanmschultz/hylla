@@ -2,7 +2,9 @@
 //! app: `app/tests/real-app/explorer.test.ts`, `attachments.test.ts` and
 //! `markup.test.ts`. They hold the front end's boundary fakes (`FakeDisk`,
 //! `FakeAttachments`, `FakeMarkupDesktop`) to the real commands, call for
-//! call, and drive a mouse drag through AppKit.
+//! call, and drive a mouse drag through AppKit. `terminals.test.ts` drives the
+//! terminal sessions in Settings and the palette's reset on the real app's
+//! own terminal service.
 //!
 //! WHY a Rust test runs vitest: the fakes are only honest while something
 //! compares them with the app, and a comparison no gate runs compares nothing.
@@ -23,10 +25,11 @@ use std::time::{Duration, Instant};
 use real_app::{wdio_bin, RealApp};
 
 /// The specs this test runs, relative to `app/`.
-const SPECS: [&str; 3] = [
+const SPECS: [&str; 4] = [
     "tests/real-app/explorer.test.ts",
     "tests/real-app/attachments.test.ts",
     "tests/real-app/markup.test.ts",
+    "tests/real-app/terminals.test.ts",
 ];
 
 /// Where the specs write the screenshots they take, when set. Read them.

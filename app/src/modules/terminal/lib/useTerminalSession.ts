@@ -39,6 +39,7 @@ import {
   reattachPty,
 } from "./pty-bridge";
 import { attachRemote, type RemoteTarget } from "./remote-bridge";
+import { noteTerminalActivity } from "./terminalNames";
 import "../block/block.css";
 import { ensureAgentActivityListener, isAgentActivePty } from "./agentActivity";
 import {
@@ -1426,6 +1427,8 @@ function bindLeafToSlot(leafId: number, s: Session): void {
         (running, mark) => {
           onLeafCommandState(leafId, running);
           clockCommand(leafId, s, running, mark);
+          // A program started or ended: the terminal's name says which runs.
+          if (!replaying()) noteTerminalActivity();
         },
       );
       const cwd = registerCwdHandler(
@@ -1436,6 +1439,7 @@ function bindLeafToSlot(leafId: number, s: Session): void {
           if (s.lastCwd === next) return;
           s.lastCwd = next;
           s.callbacks.onCwd?.(next);
+          noteTerminalActivity();
         },
         shellState,
       );

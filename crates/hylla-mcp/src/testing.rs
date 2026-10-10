@@ -281,7 +281,9 @@ pub(crate) enum RowFault {
 /// A REAL store with one injected fault. Every [`hylla_storage::Storage`]
 /// method forwards to `inner`; only the call a field names behaves otherwise,
 /// so a guard is proven against the adapter's own answers everywhere else.
-/// Each test using it names the real-path test of the same code.
+/// Each test using it names the real-path test of the same code. It is a fault
+/// injector, not a stand-in: each fault is one the real adapter cannot be made
+/// to produce on demand, and nothing else about the store is replaced.
 pub(crate) struct Faulty {
     pub(crate) inner: Arc<dyn Storage>,
     pub(crate) nodes: Option<RowFault>,

@@ -386,6 +386,13 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
     keywords: ["keys", "keyboard", "hotkeys", "bindings"],
   },
   {
+    tab: "terminals",
+    title: "Terminal sessions",
+    description:
+      "Every terminal this computer runs. They keep running when Hylla quits.",
+    keywords: ["terminal", "shell", "session", "close", "kill", "rename"],
+  },
+  {
     tab: "models",
     title: "Models",
     description:
@@ -445,6 +452,7 @@ export const TAB_LABELS: Record<SettingsTab, string> = {
   editor: "Editor",
   themes: "Themes",
   shortcuts: "Shortcuts",
+  terminals: "Terminal sessions",
   models: "Models",
   agents: "Agents",
   harness: "Harnesses",

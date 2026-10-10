@@ -15,6 +15,8 @@ mod exits;
 pub mod handover;
 pub mod modes;
 #[cfg(unix)]
+mod process;
+#[cfg(unix)]
 pub mod proto;
 #[cfg(unix)]
 mod pty;
@@ -22,9 +24,13 @@ pub mod ring;
 
 #[cfg(unix)]
 pub mod serve;
+#[cfg(unix)]
+pub mod terminals;
 
 #[cfg(unix)]
-pub use client::{Client, ClientError, Event, Parts, dismiss, handover, identify, list};
+pub use client::{
+    Client, ClientError, Event, Parts, dismiss, handover, identify, list, rename, reset_modes,
+};
 #[cfg(unix)]
 pub use daemon::{Config, Daemon, DaemonError, leave_launcher_session};
 #[cfg(unix)]

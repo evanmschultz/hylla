@@ -557,6 +557,25 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::Sm,
         planned: false,
     },
+    // The desktop's terminals, as its Settings and the phone list and close
+    // them (DL-429). `Sm`: a terminal runs anything its user can, so only the
+    // orchestrator's unpinned serve sees or ends one.
+    ToolSpec {
+        wire_name: "hylla_terminal_list",
+        summary: "Orch-only: lists the desktop's terminals with name, foreground program, folder, age and idle time.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_terminal_close",
+        summary: "Orch-only: ends one of the desktop's terminals by number, hanging up its shell and everything in it.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
     // Kanban card surface over work.db. card_id and agent_id are pinned per
     // spawn and checked against the serve's own pin: the read is `O`, the three
     // writes `Wc`. The read, a comment and an outcome also answer the
@@ -1260,6 +1279,8 @@ mod tests {
             "hylla_admin_routes_list",
             "hylla_admin_phone_link_get",
             "hylla_admin_phone_link_set",
+            "hylla_terminal_list",
+            "hylla_terminal_close",
             "hylla_board_get",
             "hylla_board_search",
             "hylla_settings_board_search_get",
@@ -1413,6 +1434,8 @@ mod tests {
             ("hylla_admin_routes_list", Sm),
             ("hylla_admin_phone_link_get", Sm),
             ("hylla_admin_phone_link_set", Sm),
+            ("hylla_terminal_list", Sm),
+            ("hylla_terminal_close", Sm),
             ("hylla_card_get", O),
             ("hylla_card_comment", Wc),
             ("hylla_card_ask", Wc),

@@ -615,6 +615,9 @@ export function TabBar({
                 <button
                   type="button"
                   data-tab-activation={t.id}
+                  // A long label ends in an ellipsis; the whole of it shows on
+                  // hover, and the text a screen reader reads is never cut.
+                  title={labelFor(t)}
                   aria-pressed={isActive}
                   tabIndex={isActive ? 0 : -1}
                   onClick={(e) => {

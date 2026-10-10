@@ -135,7 +135,11 @@ Each call is made on the real app and on the fake, and the answers must match.
 `explorer.test.ts` also drags with the OS's own mouse (`left_mouse` in
 `src-tauri/src/wdio_native.rs`).
 
-`src-tauri/tests/real_app_files.rs` runs both specs on an app it starts in the
+`terminals.test.ts` drives the terminal sessions in Settings (list, rename
+with Enter, the name limit, reset, close) and "Reset terminal" from the
+command palette on the app's own terminal service.
+
+`src-tauri/tests/real_app_files.rs` runs these specs on an app it starts in the
 background, on a throwaway home and data dir. A skipped spec fails it. The
 §2.1 gate recipe runs it as `real-app-files` (`docs/constitution/gate.md`).
 Hosted CI does not.
