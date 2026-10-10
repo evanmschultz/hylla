@@ -24,6 +24,25 @@
 //! own error, and the seam's own faults reach that error through
 //! [`From<Fault>`].
 
+pub mod utc;
+
+/// A column `DEFAULT` minting a random RFC 4122 v4 UUID as lowercase
+/// hyphenated text, evaluated per row, so every insert path, including a raw
+/// writer that never names the column, gets one. SQL-side because a table
+/// rebuild backfills every copied row through it in the same statement.
+///
+/// The variant nibble uses `random() & 3` rather than `abs(random()) % 4`:
+/// `abs` raises an integer-overflow error on `i64::MIN`, which would fail an
+/// insert at random.
+#[macro_export]
+macro_rules! uuid_v4_default {
+    () => {
+        "DEFAULT (lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || \
+         substr(lower(hex(randomblob(2))), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || \
+         substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))))"
+    };
+}
+
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 use std::time::Duration;

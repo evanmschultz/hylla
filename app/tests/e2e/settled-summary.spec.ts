@@ -178,6 +178,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-card-in-place.spec.ts": "not-readiness",
   "board-card-load-error.spec.ts": "not-readiness",
   "board-card-markdown.spec.ts": "not-readiness",
+  "board-control-client.spec.ts": "not-readiness",
   // Its `ready` is `document.fonts.ready`, never the graph renderer.
   "board-finder-narrow.spec.ts": "not-readiness",
   "board-fold-keys.spec.ts": "not-readiness",
@@ -198,6 +199,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-sort-filter.spec.ts": "not-readiness",
   // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
   "board-typed-line.spec.ts": "not-readiness",
+  "client-routes.spec.ts": "not-readiness",
   "concept-groups.spec.ts": "not-readiness",
   "concept-pane.spec.ts": "not-readiness",
   "console-collectors.ts": "not-readiness",
@@ -251,6 +253,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "mount/terminalEditIpc.ts": "not-readiness",
   "mount/terminalKeys.tsx": "not-readiness",
   "mount/terminalOwner.tsx": "not-readiness",
+  "mount/terminalSelect.tsx": "not-readiness",
   "palette-focus.spec.ts": "not-readiness",
   "palette.ts": "not-readiness",
   "phone-compose.spec.ts": "not-readiness",
@@ -267,6 +270,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   // Its `ready` is `document.fonts.ready`, never the graph renderer.
   "phone-terminal-edit.spec.ts": "not-readiness",
   "phone-terminal-keys.spec.ts": "not-readiness",
+  // Its `ready` is `document.fonts.ready`, never the graph renderer.
+  "phone-terminal-select.spec.ts": "not-readiness",
   "phone-terminal-typing.spec.ts": "not-readiness",
   "phone-vite.ts": "not-readiness",
   "picture.ts": "not-readiness",

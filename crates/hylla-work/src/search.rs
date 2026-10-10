@@ -162,6 +162,10 @@ pub struct BoardSearch {
     pub limit: Option<NonZeroUsize>,
     /// The `next_cursor` of the page before.
     pub after: Option<String>,
+    /// Columns whose cards this search never reads: the person's own, when an
+    /// agent searches (DL-574 item 3). Their cards are neither returned nor
+    /// counted.
+    pub withheld: BTreeSet<String>,
 }
 
 /// Which piece of a card's text matched.
@@ -498,6 +502,9 @@ impl Board {
                 (None, true) => (CardKind::RunStep, Some(node.body.clone())),
                 (None, false) => (CardKind::RunStep, None),
             };
+            if column.as_ref().is_some_and(|c| req.withheld.contains(c)) {
+                continue;
+            }
             let idx = board.cards.len();
             let key = head.key(&id)?.to_owned();
             let own = match kind {

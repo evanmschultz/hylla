@@ -166,6 +166,7 @@ impl AuditDb {
             return Err(AuditError::EmptyRunId);
         }
         let start = start.clone();
+        let started_at = stored_at(start.started_ms)?;
         self.write(move |tx| {
             if count_text(
                 tx,
@@ -180,7 +181,7 @@ impl AuditDb {
             tx.execute(
                 "INSERT INTO runs (
                     run_id, workflow_id, agent_id, run_kind, step_key, harness, model,
-                    started_ms, ended_ms, outcome, usage_json, transcript_xxh64
+                    started_at, ended_at, outcome, usage_json, transcript_xxh64
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9, ?10, ?11)",
                 params![
                     start.run_id,
@@ -190,7 +191,7 @@ impl AuditDb {
                     start.step_key,
                     start.harness,
                     start.model,
-                    start.started_ms,
+                    started_at,
                     RUNNING_OUTCOME,
                     RUNNING_USAGE_JSON,
                     RUNNING_TRANSCRIPT_XXH64,
@@ -219,6 +220,7 @@ impl AuditDb {
     ) -> Result<LifecycleToolCall, AuditError> {
         let run_id = run_id.to_owned();
         let start = start.clone();
+        let at = stored_at(start.ts_ms)?;
         self.write(move |tx| {
             require_running(tx, &run_id)?;
             let max_seq: Option<i64> = tx
@@ -238,12 +240,12 @@ impl AuditDb {
             };
             tx.execute(
                 "INSERT INTO tool_calls (
-                    run_id, seq, ts_ms, tool_name, args_json, result_digest, result_bytes, is_error
+                    run_id, seq, at, tool_name, args_json, result_digest, result_bytes, is_error
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
                 params![
                     run_id,
                     seq,
-                    start.ts_ms,
+                    at,
                     start.tool_name,
                     start.args_json,
                     PENDING_RESULT_DIGEST,
@@ -340,6 +342,7 @@ impl AuditDb {
     ) -> Result<LifecycleRun, AuditError> {
         let run_id = run_id.to_owned();
         let finish = finish.clone();
+        let ended_at = stored_at(finish.ended_ms)?;
         self.write(move |tx| {
             let Some(mut run) = read_run(tx, &run_id)? else {
                 return Err(AuditError::RunNotFound { run_id });
@@ -358,14 +361,14 @@ impl AuditDb {
             let changed = returned_rows(
                 tx,
                 "UPDATE runs
-                 SET ended_ms = ?2, outcome = ?3, usage_json = ?4, transcript_xxh64 = ?5
-                 WHERE run_id = ?1 AND ended_ms IS NULL
+                 SET ended_at = ?2, outcome = ?3, usage_json = ?4, transcript_xxh64 = ?5
+                 WHERE run_id = ?1 AND ended_at IS NULL
                    AND outcome = 'running' AND usage_json = '{}'
                    AND transcript_xxh64 = ''
                  RETURNING 1",
                 params![
                     run_id,
-                    finish.ended_ms,
+                    ended_at,
                     finish.outcome,
                     finish.usage_json,
                     finish.transcript_xxh64,
@@ -402,10 +405,11 @@ impl AuditDb {
     ) -> Result<Vec<String>, AuditError> {
         let agent_id = agent_id.to_owned();
         let finish = finish.clone();
+        let ended_at = stored_at(finish.ended_ms)?;
         self.write(move |tx| {
             let open: Vec<String> = query_all(
                 tx,
-                "SELECT run_id FROM runs WHERE agent_id = ?1 AND ended_ms IS NULL \
+                "SELECT run_id FROM runs WHERE agent_id = ?1 AND ended_at IS NULL \
                  ORDER BY run_id",
                 [&agent_id],
                 |row| row.get(0),
@@ -427,12 +431,12 @@ impl AuditDb {
                 let changed = returned_rows(
                     tx,
                     "UPDATE runs
-                     SET ended_ms = ?2, outcome = ?3, usage_json = ?4, transcript_xxh64 = ?5
-                     WHERE run_id = ?1 AND ended_ms IS NULL AND outcome = 'running'
+                     SET ended_at = ?2, outcome = ?3, usage_json = ?4, transcript_xxh64 = ?5
+                     WHERE run_id = ?1 AND ended_at IS NULL AND outcome = 'running'
                      RETURNING 1",
                     params![
                         run_id,
-                        finish.ended_ms,
+                        ended_at,
                         finish.outcome,
                         finish.usage_json,
                         finish.transcript_xxh64,
@@ -481,7 +485,7 @@ impl AuditDb {
             let changed = returned_rows(
                 tx,
                 "UPDATE runs SET failure_detail = ?2
-                 WHERE run_id = ?1 AND ended_ms IS NOT NULL AND failure_detail IS NULL
+                 WHERE run_id = ?1 AND ended_at IS NOT NULL AND failure_detail IS NULL
                  RETURNING 1",
                 params![run_id, detail],
             )?;
@@ -679,7 +683,7 @@ impl AuditDb {
         workflow_id: &str,
         limit: Option<usize>,
     ) -> Result<Listing<RunMeta>, AuditError> {
-        let sql = format!("{RUN_SELECT} WHERE workflow_id = ?1 ORDER BY started_ms DESC, run_id");
+        let sql = format!("{RUN_SELECT} WHERE workflow_id = ?1 ORDER BY started_at DESC, run_id");
         self.list(sql, workflow_id, limit, run_from_row).await
     }
 
@@ -694,7 +698,7 @@ impl AuditDb {
         workflow_run_id: &str,
         limit: Option<usize>,
     ) -> Result<Listing<RunMeta>, AuditError> {
-        let sql = format!("{RUN_SELECT} WHERE workflow_run_id = ?1 ORDER BY started_ms, run_id");
+        let sql = format!("{RUN_SELECT} WHERE workflow_run_id = ?1 ORDER BY started_at, run_id");
         self.list(sql, workflow_run_id, limit, run_from_row).await
     }
 
@@ -707,7 +711,7 @@ impl AuditDb {
         agent_id: &str,
         limit: Option<usize>,
     ) -> Result<Listing<RunMeta>, AuditError> {
-        let sql = format!("{RUN_SELECT} WHERE agent_id = ?1 ORDER BY started_ms DESC, run_id");
+        let sql = format!("{RUN_SELECT} WHERE agent_id = ?1 ORDER BY started_at DESC, run_id");
         self.list(sql, agent_id, limit, run_from_row).await
     }
 
@@ -753,19 +757,30 @@ impl AuditDb {
     /// NO SILENT CAP (SPEC INV-003). [`Retention::Forever`] prunes nothing but
     /// still writes a zero-count `gc_log` row (an auditable "kept all").
     ///
-    /// Age anchor is `COALESCE(ended_ms, started_ms)`: a run with no recorded
+    /// Age anchor is `COALESCE(ended_at, started_at)`: a run with no recorded
     /// end ages from its start, so an in-flight-that-crashed run cannot linger
-    /// forever.
+    /// forever. Stored times compare as text, which is time order.
     ///
     /// # Errors
-    /// Driver failures (rolled back — the prune + journal are one transaction).
+    /// [`AuditError::Time`] for a `now_ms` outside the years 0000 to 9999;
+    /// driver failures (rolled back — the prune + journal are one transaction).
     pub async fn gc(&self, retention: Retention, now_ms: i64) -> Result<GcReport, AuditError> {
+        let now_at = stored_at(now_ms)?;
         let (label, cutoff) = match &retention {
             // Saturate an implausibly-huge window to i64::MAX rather than panic;
             // still bounded, still deterministic.
             Retention::Window(w) => {
                 let window_ms = i64::try_from(w.as_millis()).unwrap_or(i64::MAX);
-                (format!("window_ms:{window_ms}"), Some(now_ms - window_ms))
+                // No stored time is older than the earliest storable one, so a
+                // cutoff before it prunes exactly what the true cutoff would:
+                // nothing.
+                let cutoff_ms = now_ms
+                    .saturating_sub(window_ms)
+                    .max(hylla_sqlite::utc::MIN_MS);
+                (
+                    format!("window_ms:{window_ms}"),
+                    Some(stored_at(cutoff_ms)?),
+                )
             }
             Retention::Forever => ("forever".to_owned(), None),
         };
@@ -777,49 +792,47 @@ impl AuditDb {
                     pruned_calls: 0,
                     pruned_workflow_audits: 0,
                 },
-                Some(cutoff_ms) => {
+                Some(cutoff) => {
+                    let cutoff = cutoff.as_str();
                     // Count children BEFORE deleting so the report is exact, then
                     // delete children first (contributions are not journaled —
                     // gc_log records runs, calls and reports), parent last.
-                    let pruned_calls = count(
+                    let pruned_calls = count_text(
                         tx,
                         "SELECT COUNT(*) FROM tool_calls WHERE run_id IN \
-                         (SELECT run_id FROM runs WHERE COALESCE(ended_ms, started_ms) < ?1)",
-                        cutoff_ms,
+                         (SELECT run_id FROM runs WHERE COALESCE(ended_at, started_at) < ?1)",
+                        cutoff,
                     )?;
-                    let pruned_runs = count(
+                    let pruned_runs = count_text(
                         tx,
-                        "SELECT COUNT(*) FROM runs WHERE COALESCE(ended_ms, started_ms) < ?1",
-                        cutoff_ms,
+                        "SELECT COUNT(*) FROM runs WHERE COALESCE(ended_at, started_at) < ?1",
+                        cutoff,
                     )?;
 
                     let expired = "run_id IN (SELECT run_id FROM runs WHERE \
-                                   COALESCE(ended_ms, started_ms) < ?1)";
-                    tx.execute(
-                        &format!("DELETE FROM tool_calls WHERE {expired}"),
-                        [cutoff_ms],
-                    )
-                    .seal()?;
+                                   COALESCE(ended_at, started_at) < ?1)";
+                    tx.execute(&format!("DELETE FROM tool_calls WHERE {expired}"), [cutoff])
+                        .seal()?;
                     tx.execute(
                         &format!("DELETE FROM contributions WHERE {expired}"),
-                        [cutoff_ms],
+                        [cutoff],
                     )
                     .seal()?;
                     tx.execute(
-                        "DELETE FROM runs WHERE COALESCE(ended_ms, started_ms) < ?1",
-                        [cutoff_ms],
+                        "DELETE FROM runs WHERE COALESCE(ended_at, started_at) < ?1",
+                        [cutoff],
                     )
                     .seal()?;
                     // A report ages from when it was written: the runs it was computed from are
                     // older still, so they are already past the window with it.
-                    let pruned_workflow_audits = count(
+                    let pruned_workflow_audits = count_text(
                         tx,
-                        "SELECT COUNT(*) FROM workflow_audits WHERE created_ms < ?1",
-                        cutoff_ms,
+                        "SELECT COUNT(*) FROM workflow_audits WHERE created_at < ?1",
+                        cutoff,
                     )?;
                     tx.execute(
-                        "DELETE FROM workflow_audits WHERE created_ms < ?1",
-                        [cutoff_ms],
+                        "DELETE FROM workflow_audits WHERE created_at < ?1",
+                        [cutoff],
                     )
                     .seal()?;
 
@@ -833,10 +846,10 @@ impl AuditDb {
 
             tx.execute(
                 "INSERT INTO gc_log \
-                 (ts_ms, retention, pruned_runs, pruned_calls, pruned_workflow_audits) \
+                 (at, retention, pruned_runs, pruned_calls, pruned_workflow_audits) \
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
-                    now_ms,
+                    now_at,
                     label,
                     report.pruned_runs as i64,
                     report.pruned_calls as i64,
@@ -889,6 +902,7 @@ impl AuditDb {
             }
         }
         let admission = admission.clone();
+        let created_at = stored_at(admission.created_ms)?;
         self.write(move |tx| {
             if count_text(
                 tx,
@@ -904,7 +918,7 @@ impl AuditDb {
             tx.execute(
                 "INSERT INTO workflow_admissions (
                     workflow_run_id, root_workflow_run_id, parent_workflow_run_id,
-                    parent_agent_run_id, depth, definition_ancestry, capability_hash, created_ms,
+                    parent_agent_run_id, depth, definition_ancestry, capability_hash, created_at,
                     artifact_id, branch, snapshot
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
@@ -915,7 +929,7 @@ impl AuditDb {
                     admission.depth,
                     admission.definition_ancestry,
                     admission.capability_hash,
-                    admission.created_ms,
+                    created_at,
                     admission.artifact_id,
                     admission.branch,
                     admission.snapshot,
@@ -1084,6 +1098,7 @@ impl AuditDb {
             return Err(AuditError::EmptyWorkflowId);
         }
         let audit = audit.clone();
+        let created_at = stored_at(audit.created_ms)?;
         self.write(move |tx| {
             if count_text(
                 tx,
@@ -1097,12 +1112,12 @@ impl AuditDb {
                 });
             }
             tx.execute(
-                "INSERT INTO workflow_audits (workflow_run_id, workflow_id, created_ms, report_json) \
+                "INSERT INTO workflow_audits (workflow_run_id, workflow_id, created_at, report_json) \
                  VALUES (?1, ?2, ?3, ?4)",
                 params![
                     audit.workflow_run_id,
                     audit.workflow_id,
-                    audit.created_ms,
+                    created_at,
                     audit.report_json,
                 ],
             )
@@ -1124,14 +1139,14 @@ impl AuditDb {
         let workflow_run_id = workflow_run_id.to_owned();
         self.with_conn(move |conn| {
             conn.query_row(
-                "SELECT workflow_run_id, workflow_id, created_ms, report_json \
+                "SELECT workflow_run_id, workflow_id, created_at, report_json \
                  FROM workflow_audits WHERE workflow_run_id = ?1",
                 [&workflow_run_id],
                 |row| {
                     Ok(WorkflowAudit {
                         workflow_run_id: row.get(0)?,
                         workflow_id: row.get(1)?,
-                        created_ms: row.get(2)?,
+                        created_ms: ms_at(row, 2)?,
                         report_json: row.get(3)?,
                     })
                 },
@@ -1166,7 +1181,7 @@ impl AuditDb {
 /// The `workflow_admissions` column list, in [`admission_from_row`] order.
 const ADMISSION_SELECT: &str = "SELECT workflow_run_id, root_workflow_run_id, \
      parent_workflow_run_id, parent_agent_run_id, depth, definition_ancestry, capability_hash, \
-     created_ms, artifact_id, branch, snapshot FROM workflow_admissions";
+     created_at, artifact_id, branch, snapshot FROM workflow_admissions";
 
 /// Decodes one [`ADMISSION_SELECT`] row.
 fn admission_from_row(row: &Row<'_>) -> rusqlite::Result<AdmissionRecord> {
@@ -1178,7 +1193,7 @@ fn admission_from_row(row: &Row<'_>) -> rusqlite::Result<AdmissionRecord> {
         depth: row.get(4)?,
         definition_ancestry: row.get(5)?,
         capability_hash: row.get(6)?,
-        created_ms: row.get(7)?,
+        created_ms: ms_at(row, 7)?,
         artifact_id: row.get(8)?,
         branch: row.get(9)?,
         snapshot: row.get(10)?,
@@ -1187,11 +1202,11 @@ fn admission_from_row(row: &Row<'_>) -> rusqlite::Result<AdmissionRecord> {
 
 /// The `runs` column list, in [`run_from_row`] order.
 const RUN_SELECT: &str = "SELECT run_id, workflow_id, agent_id, run_kind, step_key, harness, \
-     model, started_ms, ended_ms, outcome, usage_json, transcript_xxh64, \
+     model, started_at, ended_at, outcome, usage_json, transcript_xxh64, \
      applied_deny_json, failure_detail, workflow_run_id, output_bytes FROM runs";
 
 /// The `tool_calls` column list, in [`tool_call_from_row`] order.
-const CALL_SELECT: &str = "SELECT seq, ts_ms, tool_name, args_json, result_digest, \
+const CALL_SELECT: &str = "SELECT seq, at, tool_name, args_json, result_digest, \
      result_bytes, is_error FROM tool_calls";
 
 /// Builds the exact row written by [`AuditDb::start_live_run`].
@@ -1485,7 +1500,7 @@ fn insert_run_atomic(
     tx.execute(
         "INSERT INTO runs (
             run_id, workflow_id, agent_id, run_kind, step_key, harness, model,
-            started_ms, ended_ms, outcome, usage_json, transcript_xxh64,
+            started_at, ended_at, outcome, usage_json, transcript_xxh64,
             applied_deny_json, failure_detail, workflow_run_id, output_bytes
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
@@ -1496,8 +1511,8 @@ fn insert_run_atomic(
             run.step_key,
             run.harness,
             run.model,
-            run.started_ms,
-            run.ended_ms,
+            stored_at(run.started_ms)?,
+            stored_at_opt(run.ended_ms)?,
             run.outcome,
             run.usage_json,
             run.transcript_xxh64,
@@ -1514,12 +1529,12 @@ fn insert_run_atomic(
     for call in tool_calls {
         tx.execute(
             "INSERT INTO tool_calls (
-                run_id, seq, ts_ms, tool_name, args_json, result_digest, result_bytes, is_error
+                run_id, seq, at, tool_name, args_json, result_digest, result_bytes, is_error
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 run.run_id,
                 call.seq,
-                call.ts_ms,
+                stored_at(call.ts_ms)?,
                 call.tool_name,
                 call.args_json,
                 call.result_digest,
@@ -1548,10 +1563,35 @@ fn insert_run_atomic(
     Ok(())
 }
 
-/// Runs a scalar `COUNT(*)` with a single `i64` `?1` parameter.
-fn count(conn: &Connection, sql: &str, param: i64) -> Result<u64, AuditError> {
-    let n: i64 = conn.query_row(sql, [param], |row| row.get(0)).seal()?;
-    Ok(n.max(0) as u64)
+/// `ms` epoch milliseconds in the one stored time form. Callers hand this
+/// crate epoch millis; only the stored form reaches the file.
+fn stored_at(ms: i64) -> Result<String, AuditError> {
+    Ok(hylla_sqlite::utc::format_ms(ms)?)
+}
+
+/// As [`stored_at`], for a time that may be absent.
+fn stored_at_opt(ms: Option<i64>) -> Result<Option<String>, AuditError> {
+    ms.map(stored_at).transpose()
+}
+
+/// Column `idx` of `row`, a stored time, as epoch milliseconds. Text in any
+/// other shape is a conversion failure naming the column, never a guess.
+fn ms_at(row: &Row<'_>, idx: usize) -> rusqlite::Result<i64> {
+    let text: String = row.get(idx)?;
+    hylla_sqlite::utc::parse_ms(&text).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(idx, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+
+/// As [`ms_at`], for a column that may be NULL.
+fn ms_at_opt(row: &Row<'_>, idx: usize) -> rusqlite::Result<Option<i64>> {
+    let text: Option<String> = row.get(idx)?;
+    text.map(|text| {
+        hylla_sqlite::utc::parse_ms(&text).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(idx, rusqlite::types::Type::Text, Box::new(e))
+        })
+    })
+    .transpose()
 }
 
 /// Runs a scalar `COUNT(*)` with a single TEXT `?1` parameter (e.g. a `run_id`
@@ -1622,8 +1662,8 @@ fn run_from_row(row: &Row<'_>) -> rusqlite::Result<RunMeta> {
         step_key: row.get(4)?,
         harness: row.get(5)?,
         model: row.get(6)?,
-        started_ms: row.get(7)?,
-        ended_ms: row.get(8)?,
+        started_ms: ms_at(row, 7)?,
+        ended_ms: ms_at_opt(row, 8)?,
         outcome: row.get(9)?,
         usage_json: row.get(10)?,
         transcript_xxh64: row.get(11)?,
@@ -1638,7 +1678,7 @@ fn run_from_row(row: &Row<'_>) -> rusqlite::Result<RunMeta> {
 fn tool_call_from_row(row: &Row<'_>) -> rusqlite::Result<ToolCallRecord> {
     Ok(ToolCallRecord {
         seq: row.get(0)?,
-        ts_ms: row.get(1)?,
+        ts_ms: ms_at(row, 1)?,
         tool_name: row.get(2)?,
         args_json: row.get(3)?,
         result_digest: row.get(4)?,
@@ -3040,13 +3080,14 @@ mod tests {
             .expect("second connection")
             .query_row(
                 "SELECT workflow_run_id, root_workflow_run_id, parent_workflow_run_id, \
-                 parent_agent_run_id, depth, definition_ancestry, capability_hash, created_ms, \
+                 parent_agent_run_id, depth, definition_ancestry, capability_hash, created_at, \
                  artifact_id, branch, snapshot \
                  FROM workflow_admissions WHERE workflow_run_id = ?1",
                 [id],
                 // Decoded here, by position, so the production decoder is not
                 // its own oracle.
                 |row| {
+                    let created_at: String = row.get(7)?;
                     Ok(AdmissionRecord {
                         workflow_run_id: row.get(0)?,
                         root_workflow_run_id: row.get(1)?,
@@ -3055,7 +3096,8 @@ mod tests {
                         depth: row.get(4)?,
                         definition_ancestry: row.get(5)?,
                         capability_hash: row.get(6)?,
-                        created_ms: row.get(7)?,
+                        created_ms: hylla_sqlite::utc::parse_ms(&created_at)
+                            .expect("a stored admission time"),
                         artifact_id: row.get(8)?,
                         branch: row.get(9)?,
                         snapshot: row.get(10)?,

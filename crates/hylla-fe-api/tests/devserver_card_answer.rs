@@ -1,10 +1,11 @@
-//! The devserver answers a card end to end: the REAL binary, started over a declared data dir
-//! holding a run suspended at its gate, resumes that run on a `POST /card_answer` and returns
-//! each refusal at its own status.
+//! The devserver answers a card end to end: the REAL devserver binary, started over a declared
+//! data dir holding a run suspended at its gate, resumes that run on a `POST /card_answer`, its
+//! agent reaching the real `hylla serve`, and returns each refusal at its own status. With no
+//! declared data dir it refuses answers naming the key to declare.
 
 #![cfg(feature = "devserver")]
 
-#[path = "support/card_run.rs"]
+#[path = "../../hylla-cli/tests/support/card_run.rs"]
 mod card_run;
 
 use std::io::{Read, Write};
@@ -14,12 +15,18 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use card_run::{
-    ANSWER, Fixture, HOUR_MS, RUN_ID, data_dir, racing_answer_landed, suspended_with_question,
+    ANSWER, Fixture, HOUR_MS, RUN_ID, Upstream, data_dir, racing_answer_landed,
+    suspended_with_question,
 };
 use hylla_work::{Author, DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind, WorkNodeKind};
 use serde_json::{Value, json};
 
 const RACED_RUN_ID: &str = "run-card-answer-raced";
+
+/// The run fixture, its route naming the `hylla` binary by path: the devserver serves no MCP.
+async fn declared() -> Fixture {
+    Fixture::declare_over(HOUR_MS, Upstream::Named).await
+}
 
 /// Kills the devserver on scope exit; a leaked child holds the port and the stores.
 struct ServerGuard(Child);
@@ -65,11 +72,15 @@ fn post(addr: SocketAddr, target: &str, body: &Value) -> (u16, Value) {
     (status, json)
 }
 
-/// Starts the devserver with a complete embedding declaration plus `extra` environment.
-fn start_devserver(extra: &[(&str, &Path)]) -> (ServerGuard, SocketAddr) {
+/// Starts the devserver with a complete embedding declaration, over the data dir `data` when
+/// one is given.
+fn start_devserver(data: Option<&Path>) -> (ServerGuard, SocketAddr) {
     let port = free_port();
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().expect("literal addr");
     let mut command = Command::new(env!("CARGO_BIN_EXE_devserver"));
+    if let Some(data) = data {
+        command.env("HYLLA_DATA_DIR", data);
+    }
     command
         .env("HYLLA_FE_API_ADDR", addr.to_string())
         .env("HYLLA_MODELS__EMBED_CONTENT__MODEL", "fixture/embed")
@@ -86,9 +97,6 @@ fn start_devserver(extra: &[(&str, &Path)]) -> (ServerGuard, SocketAddr) {
         .env("HYLLA_PROVIDERS__FIXTURE__TIMEOUT_MS", "30000")
         .env("HYLLA_PROVIDERS__FIXTURE__CONNECT_TIMEOUT_MS", "5000")
         .stdout(Stdio::null());
-    for (name, value) in extra {
-        command.env(name, value);
-    }
     let mut guard = ServerGuard(command.spawn().expect("devserver binary spawns"));
     let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {
@@ -115,6 +123,24 @@ fn answer(card: &str, question: &str, text: &str) -> Value {
     json!({"card_id": card, "question_id": question, "text": text, "to": [shipped_default()]})
 }
 
+/// A devserver whose cascade declares no data dir has no run stores open, so an answer is
+/// refused 501 naming the declaration to add; nothing on the real data dir is opened.
+#[test]
+fn devserver_without_a_declared_data_dir_refuses_answers_naming_the_key() {
+    let (_server, addr) = start_devserver(None);
+    let (status, body) = post(
+        addr,
+        "/card_answer",
+        &json!({"card_id": "c", "question_id": "q", "text": "t", "to": [shipped_default()]}),
+    );
+    assert_eq!(status, 501, "{body}");
+    let message = body["error"].as_str().expect("typed body");
+    assert!(
+        message.contains("data_dir") && message.contains("HYLLA_DATA_DIR"),
+        "{message}"
+    );
+}
+
 /// The devserver refuses a card, a comment or an answer that names no one, or
 /// names someone nobody can pick, each 400 before anything is written; the
 /// error a refused pick carries is the person's own words. One that names a
@@ -123,7 +149,7 @@ fn answer(card: &str, question: &str, text: &str) -> Value {
 /// addresses it untouched.
 #[tokio::test(flavor = "multi_thread")]
 async fn devserver_refuses_an_empty_or_unknown_recipient_and_defaults_a_missing_one() {
-    let fixture = Fixture::declare(HOUR_MS).await;
+    let fixture = declared().await;
     let work = fixture.work().await;
     let author = || Author::new("orchestrator").expect("author");
     let card = work
@@ -159,7 +185,7 @@ async fn devserver_refuses_an_empty_or_unknown_recipient_and_defaults_a_missing_
     }
     let card_id = card.id.to_string();
     drop(work);
-    let (_server, addr) = start_devserver(&[("HYLLA_DATA_DIR", &data_dir(fixture.tmp.path()))]);
+    let (_server, addr) = start_devserver(Some(&data_dir(fixture.tmp.path())));
     // A column every settings.db declares from its first migration.
     let column = "backlog";
 
@@ -251,15 +277,14 @@ async fn devserver_refuses_an_empty_or_unknown_recipient_and_defaults_a_missing_
 /// landed first, 409.
 #[tokio::test(flavor = "multi_thread")]
 async fn devserver_answer_on_a_suspended_run_completes_it_and_refusals_carry_their_status() {
-    let fixture = Fixture::declare(HOUR_MS).await;
+    let fixture = declared().await;
     let (card, question) = suspended_with_question(&fixture, RUN_ID).await;
     let (raced_card, raced_question) = suspended_with_question(&fixture, RACED_RUN_ID).await;
     racing_answer_landed(&fixture, RACED_RUN_ID, &raced_question).await;
 
     // No lagom row and no policy file anywhere: the run's ceiling and floor resolve from
     // settings.db, the ceiling from its shipped definition.
-    let root = fixture.tmp.path();
-    let (_server, addr) = start_devserver(&[("HYLLA_DATA_DIR", &data_dir(root))]);
+    let (_server, addr) = start_devserver(Some(&data_dir(fixture.tmp.path())));
 
     let refusals = [
         ("blank", answer(&card, &question, "  "), 400),
@@ -298,7 +323,7 @@ async fn devserver_answer_on_a_suspended_run_completes_it_and_refusals_carry_the
 /// second answer 409, a blank one 400 and an unknown question 404.
 #[tokio::test(flavor = "multi_thread")]
 async fn devserver_answers_a_board_card_question() {
-    let fixture = Fixture::declare(HOUR_MS).await;
+    let fixture = declared().await;
     let work = fixture.work().await;
     let author = || Author::new("orchestrator").expect("author");
     let card = work
@@ -330,7 +355,7 @@ async fn devserver_answers_a_board_card_question() {
         .expect("a question on it");
     drop(work);
     let (card, question) = (card.id.as_str(), question.id.as_str());
-    let (_server, addr) = start_devserver(&[("HYLLA_DATA_DIR", &data_dir(fixture.tmp.path()))]);
+    let (_server, addr) = start_devserver(Some(&data_dir(fixture.tmp.path())));
 
     let (status, body) = post(addr, "/card_answer", &answer(card, question, "   "));
     assert_eq!(status, 400, "blank: {body}");
@@ -354,18 +379,4 @@ async fn devserver_answers_a_board_card_question() {
     assert_eq!(status, 409, "a second answer: {body}");
     let message = body["error"].as_str().expect("typed body");
     assert!(message.contains("already answered"), "{message}");
-}
-
-/// A devserver whose cascade declares no data dir has no run stores open, so an answer is
-/// refused 501 naming the declaration to add; nothing on the real data dir is opened.
-#[test]
-fn devserver_without_a_declared_data_dir_refuses_answers_naming_the_key() {
-    let (_server, addr) = start_devserver(&[]);
-    let (status, body) = post(addr, "/card_answer", &answer("c", "q", "t"));
-    assert_eq!(status, 501, "{body}");
-    let message = body["error"].as_str().expect("typed body");
-    assert!(
-        message.contains("data_dir") && message.contains("HYLLA_DATA_DIR"),
-        "{message}"
-    );
 }

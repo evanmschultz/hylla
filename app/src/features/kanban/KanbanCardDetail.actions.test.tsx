@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
-import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import { goBack } from "@/lib/back";
+import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import {
   type AttachmentTrust,
   createHyllaClient,
@@ -9,6 +9,7 @@ import {
   type KanbanColumn,
   type KanbanFreeCard,
 } from "@/lib/hylla";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -18,7 +19,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pickCardAction } from "./cardActions.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
@@ -266,7 +266,7 @@ describe("the card actions control", () => {
 
   it("shows a refused move with the desktop's reason, and keeps the card", async () => {
     desktop.hylla_card_move = () => {
-      throw `card "${ID}" changed since it was read; reload and try again`;
+      throw `another writer moved it to done first, so card "${ID}" was not changed; reload and try again`;
     };
     const { onMoved } = open();
     await pick("Move right to Done");
@@ -274,7 +274,9 @@ describe("the card actions control", () => {
     expect(alert.getAttribute("role")).toBe("alert");
     expect(alert.getAttribute("data-tone")).toBe("error");
     expect(alert.textContent).toContain("Move refused");
-    expect(alert.textContent).toContain("changed since it was read");
+    expect(alert.textContent).toContain(
+      "another writer moved it to done first, so card",
+    );
     expect(onMoved).not.toHaveBeenCalled();
     expect(status()).toBe("In Waiting on you");
   });

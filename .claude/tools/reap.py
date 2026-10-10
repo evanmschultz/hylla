@@ -1439,6 +1439,8 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
                 keep(path, "a lane worktree claimed it between the listing and the delete")
             else:
                 consider(path, root_real, "no registered lane worktree owns it", False)
+        if lanes is not None:
+            _sweep_dispositions(repo, dry_run, report)
 
     for name in names:
         path = os.path.join(root_real, name)
@@ -1485,6 +1487,21 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
                     else:
                         consider(spath, path, "old session scratch, idle", True, sess_real)
     return report
+
+
+def _sweep_dispositions(repo, dry_run, report):
+    """A lane removed by hand leaves its `lane.<job>.*` disposition in git config; drop each one
+    nothing still needs (`worktrees.forget_settled`), under the worktrees lock the caller holds.
+    Imported here, not at module top: worktrees imports reap."""
+    import worktrees
+    try:
+        gone = worktrees.forget_settled(repo, dry_run=dry_run)
+    except (worktrees.WorktreeError, OSError) as e:
+        report["notes"].append(f"leftover lane dispositions not checked: {e}")
+        return
+    verb = "would drop" if dry_run else "dropped"
+    report["notes"] += [f"{verb} the leftover disposition of lane {j} (git config lane.{j}.*): "
+                        "its lane is gone and nothing unmerged needs it" for j in gone]
 
 
 def _sweep_foreign_lane(name, root_real, keep, consider):

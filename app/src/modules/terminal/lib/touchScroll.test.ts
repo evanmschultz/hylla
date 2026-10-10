@@ -258,6 +258,58 @@ describe("trackTouchScroll", () => {
     expect(wheels).toHaveLength(0);
   });
 
+  /** A move as the page hands it on, and whether it was kept from the page. */
+  function moveTo(el: HTMLElement, y: number): boolean {
+    const e = createEvent.touchMove(el, finger(y));
+    fireEvent(el, e);
+    return e.defaultPrevented;
+  }
+
+  // A selection's handle is dragged by the system, from the page's moves.
+  it("leaves a drag that starts on a selection's handle to the selection", () => {
+    const { term, wheels } = fakeTerm("alternate");
+    const el = document.createElement("div");
+    document.body.append(el);
+    trackTouchScroll(el, {
+      term: () => term,
+      rowHeight: () => ROW,
+      yields: (at) => at.y === 100,
+    });
+
+    fireEvent.touchStart(el, finger(100));
+    expect(moveTo(el, 150)).toBe(false);
+    expect(moveTo(el, 200)).toBe(false);
+    fireEvent.touchEnd(el, { touches: [] });
+    expect(wheels).toHaveLength(0);
+
+    // Anywhere else the same drag scrolls.
+    fireEvent.touchStart(el, finger(300));
+    expect(moveTo(el, 350)).toBe(true);
+    expect(moveTo(el, 400)).toBe(true);
+    fireEvent.touchEnd(el, { touches: [] });
+    expect(wheels.length).toBeGreaterThan(0);
+  });
+
+  // A long-press selects while the finger is still down; moving on widens it.
+  it("leaves the selection a drag whose long-press just made one", () => {
+    const { term, wheels } = fakeTerm("alternate");
+    const el = document.createElement("div");
+    document.body.append(el);
+    let selected = false;
+    trackTouchScroll(el, {
+      term: () => term,
+      rowHeight: () => ROW,
+      yields: () => selected,
+    });
+
+    fireEvent.touchStart(el, finger(100));
+    selected = true;
+    expect(moveTo(el, 150)).toBe(false);
+    expect(moveTo(el, 200)).toBe(false);
+    fireEvent.touchEnd(el, { touches: [] });
+    expect(wheels).toHaveLength(0);
+  });
+
   it("stops listening once unbound", () => {
     const { term, wheels } = fakeTerm("alternate");
     const el = document.createElement("div");

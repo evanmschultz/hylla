@@ -770,50 +770,12 @@ fn check_name(name: &str, max_chars: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// Unicode general category Cf (Format), Unicode 16.0, as inclusive ranges in
-/// order: bidi overrides and isolates, zero-width characters, the byte-order
-/// mark and tags. Each draws nothing, and some reorder what is around them.
-///
-/// WHY a table and not a crate: std exposes no general category, and this
-/// crate takes no Unicode dependency. Cf grows rarely; a test holds the table
-/// to the release named here.
-const FORMAT: &[(u32, u32)] = &[
-    (0x00AD, 0x00AD),
-    (0x0600, 0x0605),
-    (0x061C, 0x061C),
-    (0x06DD, 0x06DD),
-    (0x070F, 0x070F),
-    (0x0890, 0x0891),
-    (0x08E2, 0x08E2),
-    (0x180E, 0x180E),
-    (0x200B, 0x200F),
-    (0x202A, 0x202E),
-    (0x2060, 0x2064),
-    (0x2066, 0x206F),
-    (0xFEFF, 0xFEFF),
-    (0xFFF9, 0xFFFB),
-    (0x110BD, 0x110BD),
-    (0x110CD, 0x110CD),
-    (0x13430, 0x1343F),
-    (0x1BCA0, 0x1BCA3),
-    (0x1D173, 0x1D17A),
-    (0xE0001, 0xE0001),
-    (0xE0020, 0xE007F),
-];
-
+/// Unicode general category Cf (Format): bidi overrides and isolates,
+/// zero-width characters, the byte-order mark and tags. Each draws nothing,
+/// and some reorder what is around them.
 fn is_format(c: char) -> bool {
-    let c = u32::from(c);
-    FORMAT
-        .binary_search_by(|&(lo, hi)| {
-            if hi < c {
-                std::cmp::Ordering::Less
-            } else if lo > c {
-                std::cmp::Ordering::Greater
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        })
-        .is_ok()
+    use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
+    c.general_category() == GeneralCategory::Format
 }
 
 pub(crate) struct Session {
@@ -1799,27 +1761,44 @@ fn kill(child: &mut std::process::Child) {
 mod tests {
     use super::*;
 
-    /// The Cf table is Unicode 16.0's: 170 code points (DerivedGeneralCategory
-    /// 16.0.0, `Cf`), in ordered, disjoint ranges the search relies on, with
-    /// both edges of every range inside and their neighbours outside.
+    /// Unicode 16.0's Cf (DerivedGeneralCategory 16.0.0): 170 code points.
+    /// The crate's check refuses exactly these, so no character a name could
+    /// hide behind slipped out when the hand-kept table went.
+    const UNICODE_16_CF: &[(u32, u32)] = &[
+        (0x00AD, 0x00AD),
+        (0x0600, 0x0605),
+        (0x061C, 0x061C),
+        (0x06DD, 0x06DD),
+        (0x070F, 0x070F),
+        (0x0890, 0x0891),
+        (0x08E2, 0x08E2),
+        (0x180E, 0x180E),
+        (0x200B, 0x200F),
+        (0x202A, 0x202E),
+        (0x2060, 0x2064),
+        (0x2066, 0x206F),
+        (0xFEFF, 0xFEFF),
+        (0xFFF9, 0xFFFB),
+        (0x110BD, 0x110BD),
+        (0x110CD, 0x110CD),
+        (0x13430, 0x1343F),
+        (0x1BCA0, 0x1BCA3),
+        (0x1D173, 0x1D17A),
+        (0xE0001, 0xE0001),
+        (0xE0020, 0xE007F),
+    ];
+
     #[test]
-    fn the_format_table_is_unicode_16s_cf_in_order() {
-        let count: u32 = FORMAT.iter().map(|(lo, hi)| hi - lo + 1).sum();
+    fn the_cf_check_matches_unicode_16s_cf_on_every_code_point() {
+        let count: u32 = UNICODE_16_CF.iter().map(|(lo, hi)| hi - lo + 1).sum();
         assert_eq!(count, 170);
-        for pair in FORMAT.windows(2) {
-            assert!(pair[0].1 + 1 < pair[1].0, "{pair:x?} overlap or touch");
-        }
-        let char_at = |n: u32| char::from_u32(n).expect("a char");
-        for &(lo, hi) in FORMAT {
-            assert!(lo <= hi);
-            assert!(
-                is_format(char_at(lo)) && is_format(char_at(hi)),
-                "{lo:x}..{hi:x}"
-            );
-            assert!(!is_format(char_at(lo - 1)), "{:x}", lo - 1);
-            assert!(!is_format(char_at(hi + 1)), "{:x}", hi + 1);
-        }
-        assert!(!is_format('a') && !is_format('é') && !is_format('日'));
+        let in_set = |n: u32| UNICODE_16_CF.iter().any(|&(lo, hi)| (lo..=hi).contains(&n));
+        let differ: Vec<u32> = (0..=0x10_FFFFu32)
+            .filter_map(|n| char::from_u32(n).map(|c| (n, c)))
+            .filter(|&(n, c)| is_format(c) != in_set(n))
+            .map(|(n, _)| n)
+            .collect();
+        assert!(differ.is_empty(), "{differ:x?}");
     }
 
     fn hello(stream: &mut UnixStream) {

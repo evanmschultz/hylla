@@ -404,6 +404,29 @@ impl Storage for Faulty {
         self.inner.snapshot_versions(r).await
     }
 
+    async fn snapshot_time(
+        &self,
+        scope: &Scope,
+        snapshot: Snapshot,
+    ) -> Result<Option<hylla_storage::SnapshotTime>, StorageError> {
+        self.inner.snapshot_time(scope, snapshot).await
+    }
+
+    async fn row_window_times(
+        &self,
+        uuid: &str,
+    ) -> Result<Option<hylla_storage::RowWindowTimes>, StorageError> {
+        self.inner.row_window_times(uuid).await
+    }
+
+    async fn node_windows(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+    ) -> Result<Vec<hylla_storage::RowWindowTimes>, StorageError> {
+        self.inner.node_windows(scope, id).await
+    }
+
     async fn record_external_facts(&self, facts: &[ExternalFact]) -> Result<(), StorageError> {
         self.inner.record_external_facts(facts).await
     }
