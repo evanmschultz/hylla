@@ -8,7 +8,13 @@ import {
   layOutCells,
   parsed,
 } from "../terminalBoundary.test-support";
-import { selectedText, TEXT_LAYER_CLASS, TextLayerAddon } from "./textLayer";
+import {
+  holdWordAt,
+  selectedText,
+  TEXT_LAYER_CLASS,
+  TextLayerAddon,
+  wordCellsAt,
+} from "./textLayer";
 
 // A real xterm and the real layer. jsdom lays nothing out, so the cell is
 // given the way the app's measure and the WebGL renderer would give it; the
@@ -125,6 +131,24 @@ function copied(): string | null {
   return e.defaultPrevented ? text : null;
 }
 
+/** The grid's screen at `at` on the page, one 8 x 15 px cell a column. */
+function gridAt(term: Terminal, at: { left: number; top: number }) {
+  const screen = term.element?.querySelector<HTMLElement>(".xterm-screen");
+  if (!screen) throw new Error("no screen");
+  screen.getBoundingClientRect = () =>
+    ({
+      left: at.left,
+      top: at.top,
+      width: term.cols * 8,
+      height: term.rows * ROW,
+      right: at.left + term.cols * 8,
+      bottom: at.top + term.rows * ROW,
+      x: at.left,
+      y: at.top,
+      toJSON: () => ({}),
+    }) as DOMRect;
+}
+
 const shift = (term: Terminal) =>
   layer(term).querySelector<HTMLElement>("[data-term-rows]")?.style.transform;
 
@@ -222,6 +246,129 @@ describe("the text laid over a phone terminal's grid", () => {
     await show(term, "\r\nf\r\ng");
     expect(document.getSelection()?.toString()).toBe("e");
     expect(shift(term)).toBe(`translateY(${-2 * ROW}px)`);
+  });
+
+  // A held selection copies the text it shows: what its cells hold now.
+
+  it("follows its cells when the program rewrites them in place", async () => {
+    const term = open({});
+    await show(term, "hello world");
+    select(term, [0, 6], [0, 11]);
+    expect(copied()).toBe("world");
+    // The line drawn again over itself, as a prompt or a status line is.
+    await show(term, "\rhello WORLD");
+    expect(rowTexts(term)[0]).toBe("hello WORLD");
+    expect(document.getSelection()?.toString()).toBe("WORLD");
+    expect(copied()).toBe("WORLD");
+  });
+
+  it("keeps its word while the program redraws the rest of the row", async () => {
+    const term = open({});
+    await show(term, "hello world");
+    select(term, [0, 6], [0, 11]);
+    await show(term, "\x1b7\x1b[1;15H*\x1b8");
+    expect(rowTexts(term)[0]).toBe("hello world   *");
+    expect(document.getSelection()?.toString()).toBe("world");
+    expect(copied()).toBe("world");
+  });
+
+  it("is cleared, visibly, when the words under it are erased", async () => {
+    const term = open({});
+    await show(term, "hello world");
+    select(term, [0, 6], [0, 11]);
+    await show(term, "\r\x1b[2K");
+    expect(rowTexts(term)[0]).toBe("");
+    expect(document.getSelection()?.isCollapsed ?? true).toBe(true);
+    expect(copied()).toBeNull();
+    expect(selectedText(term)).toBe("");
+  });
+
+  it("is cleared, visibly, when the other screen takes over", async () => {
+    const term = open({});
+    await show(term, "hello world");
+    select(term, [0, 6], [0, 11]);
+    // A full-screen program starts: its screen, not these words, is shown.
+    await show(term, "\x1b[?1049h\x1b[Hfull screen");
+    expect(rowTexts(term)[0]).toBe("full screen");
+    expect(document.getSelection()?.isCollapsed ?? true).toBe(true);
+    expect(copied()).toBeNull();
+  });
+
+  it("on the full-screen program's screen, follows its cells as it redraws", async () => {
+    const term = open({ rows: 4 });
+    await show(term, "\x1b[?1049h\x1b[?1002h\x1b[H> pick this\r\nstatus 1");
+    select(term, [0, 2], [0, 6]);
+    expect(copied()).toBe("pick");
+    // The status line ticks: the selection is untouched.
+    await show(term, "\x1b[2;1H\x1b[2Kstatus 2");
+    expect(document.getSelection()?.toString()).toBe("pick");
+    // The program redraws the whole screen, the same words where they were.
+    await show(term, "\x1b[2J\x1b[H> pick that\r\nstatus 3");
+    expect(rowTexts(term).slice(0, 2)).toEqual(["> pick that", "status 3"]);
+    expect(document.getSelection()?.toString()).toBe("pick");
+    expect(copied()).toBe("pick");
+  });
+
+  it("follows its words through a resize that wraps them onto the next row", async () => {
+    const term = open({ rows: 4, cols: 20 });
+    await show(term, "resize me please\r\n");
+    select(term, [0, 10], [0, 16]);
+    // A phone turned: fewer columns, and fewer rows too.
+    term.resize(8, 3);
+    await rendered(term);
+    // What is laid is what the grid shows now, and the words are on it.
+    expect(rowTexts(term)).toEqual(["resize m", "e please", ""]);
+    expect(document.getSelection()?.toString()).toBe("please");
+    expect(copied()).toBe("please");
+    // Back out to the first width: one row again, still on its words.
+    term.resize(20, 4);
+    await rendered(term);
+    expect(rowTexts(term)[0]).toBe("resize me please");
+    expect(document.getSelection()?.toString()).toBe("please");
+    expect(copied()).toBe("please");
+  });
+
+  it("is cleared, visibly, when its line is trimmed from the history", async () => {
+    const term = open({ rows: 2, scrollback: 1 });
+    await show(term, "gone soon\r\nb");
+    select(term, [0, 0], [0, 4]);
+    await show(term, "\r\nc\r\nd\r\ne");
+    expect(document.getSelection()?.isCollapsed ?? true).toBe(true);
+    expect(copied()).toBeNull();
+    expect(rowTexts(term)).toEqual(["d", "e"]);
+  });
+
+  it("finds the word under a finger from the grid's cells, past a wide character too", async () => {
+    const term = open({});
+    await show(term, "界 git status");
+    gridAt(term, { left: 10, top: 20 });
+    const at = (col: number) => wordCellsAt(term, 10 + col * 8 + 1, 25);
+    // 界 takes two cells and the space one: "git" starts on the fourth.
+    expect(at(4)).toEqual({ line: 0, start: 3, end: 6 });
+    // The wide character's second cell is the character.
+    expect(at(1)).toEqual({ line: 0, start: 0, end: 2 });
+    expect(at(2)).toBeNull();
+    expect(at(19)).toBeNull();
+  });
+
+  it("selects a pressed word from its cells after its row was laid again", async () => {
+    const term = open({ rows: 4 });
+    await show(term, "x\r\ny\r\nhello world");
+    gridAt(term, { left: 0, top: 0 });
+    // "world" on the third row, a finger on its "r".
+    const word = holdWordAt(term, 8 * 8 + 2, 2 * ROW + 5);
+    if (!word) throw new Error("no word under the finger");
+    // Output scrolls the grid a row: every row is laid again under the press.
+    const before = rowEls(term)[2].firstChild;
+    await show(term, "\r\n1\r\n2");
+    expect(before?.isConnected).toBe(false);
+    expect(rowTexts(term)).toEqual(["y", "hello world", "1", "2"]);
+    expect(word.select()).toBe(true);
+    word.dispose();
+    expect(document.getSelection()?.toString()).toBe("world");
+    expect(copied()).toBe("world");
+    // Nothing under a finger past the line's end.
+    expect(holdWordAt(term, 15 * 8, 1 * ROW + 5)).toBeNull();
   });
 
   it("leaves the page when its terminal is disposed", async () => {

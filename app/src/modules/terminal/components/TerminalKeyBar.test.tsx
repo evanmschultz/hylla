@@ -668,6 +668,54 @@ describe("long-press on the terminal", () => {
     }
   });
 
+  /**
+   * Output arriving while the finger is down lays the pressed row again, as
+   * a status line or a spinner on it would: the word is still selected on
+   * lift, from its cells, and Copy gives it.
+   */
+  it("with the keyboard up and output arriving, still selects the pressed word on lift", async () => {
+    const { term, el, text } = await laidOver();
+    const caret = document.createRange();
+    caret.setStart(text, 8);
+    Object.defineProperty(document, "caretRangeFromPoint", {
+      configurable: true,
+      value: () => caret,
+    });
+    try {
+      term.focus();
+      vi.useFakeTimers();
+      const finger = [{ clientX: 85, clientY: 5 }];
+      fireEvent.touchStart(el, { touches: finger, changedTouches: finger });
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      vi.useRealTimers();
+      // A mark drawn further along the pressed row, the cursor put back.
+      await new Promise<void>((done) =>
+        term.write("\x1b7\x1b[1;14H!\x1b8", done),
+      );
+      term.refresh(0, term.rows - 1);
+      await waitFor(() =>
+        expect(
+          term.element?.querySelector("[data-term-row]")?.textContent,
+        ).toBe("hello world  !"),
+      );
+      // Precondition: the press's row was laid again, its old text is gone.
+      expect(text.isConnected).toBe(false);
+      fireEvent.touchEnd(el, { touches: [], changedTouches: finger });
+      await waitFor(() =>
+        expect(document.getSelection()?.toString()).toBe("world"),
+      );
+      const { selectedText } = await import("../lib/textLayer");
+      expect(selectedText(term)).toBe("world");
+      expect(screen.queryByRole("toolbar", { name: "Edit" })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      Reflect.deleteProperty(document, "caretRangeFromPoint");
+      document.getSelection()?.removeAllRanges();
+    }
+  });
+
   it("with the keyboard down, leaves a press on a word to the system", async () => {
     const { el, text } = await laidOver();
     const caret = document.createRange();

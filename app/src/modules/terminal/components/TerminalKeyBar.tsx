@@ -41,7 +41,6 @@ import {
   pasteBytes,
   resetModifiers,
   subscribeModifiers,
-  wordAt,
 } from "../lib/keyBar";
 import { KEYS_OPEN_FLAG, useTerminalKeysSlot } from "../lib/keysSlot";
 import { noteTypedInto } from "../lib/mirrorFit";
@@ -61,7 +60,13 @@ import {
   reportPasteFailure,
   writeTerminalClipboard,
 } from "../lib/terminalClipboard";
-import { selectedText, selectionIn, wordRangeAt } from "../lib/textLayer";
+import {
+  type HeldWord,
+  holdWordAt,
+  selectedText,
+  selectionIn,
+  wordCellsAt,
+} from "../lib/textLayer";
 import { useTap } from "../lib/useTap";
 import {
   desktopPtyForLeaf,
@@ -648,31 +653,22 @@ function useTerminalGestures(
       timer: ReturnType<typeof setTimeout>;
     } | null = null;
     let pressed = false;
-    /** The word a press that ends now selects. */
-    let liftSelects: Range | null = null;
+    /**
+     * The word a press that ends now selects, held by its cells: output
+     * arriving while the finger is down lays its row again.
+     */
+    let liftSelects: HeldWord | null = null;
+    const dropLift = () => {
+      liftSelects?.dispose();
+      liftSelects = null;
+    };
     const cancelPress = () => {
       if (press) clearTimeout(press.timer);
       press = null;
     };
-    /** Whether a word of the grid lies under (x, y). */
-    const wordUnder = (x: number, y: number): boolean => {
-      const term = getSlotForLeaf(leafId)?.term;
-      const screen = term?.element?.querySelector(".xterm-screen");
-      if (!term || !screen) return false;
-      const r = screen.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) return false;
-      const col = Math.floor((x - r.left) / (r.width / term.cols));
-      const row = Math.floor((y - r.top) / (r.height / term.rows));
-      if (col < 0 || col >= term.cols || row < 0 || row >= term.rows) {
-        return false;
-      }
-      const bufRow = term.buffer.active.viewportY + row;
-      const line =
-        term.buffer.active.getLine(bufRow)?.translateToString(false) ?? "";
-      return wordAt(line, col) !== null;
-    };
     const longPress = (x: number, y: number) => {
-      if (!wordUnder(x, y)) {
+      const term = getSlotForLeaf(leafId)?.term;
+      if (!term || !wordCellsAt(term, x, y)) {
         pressed = true;
         setAt({ x, y });
         return;
@@ -684,9 +680,10 @@ function useTerminalGestures(
       // selection made under the finger is dropped when the press ends.
       const typing = document.activeElement;
       if (!(typing instanceof HTMLElement) || !el.contains(typing)) return;
-      const word = wordRangeAt(el, x, y);
+      const word = holdWordAt(term, x, y);
       if (!word) return;
       pressed = true;
+      dropLift();
       liftSelects = word;
       typing.blur();
     };
@@ -728,11 +725,10 @@ function useTerminalGestures(
       liftSelects = null;
       if (word && e.type === "touchend") {
         setTimeout(() => {
-          const sel = document.getSelection();
-          sel?.removeAllRanges();
-          sel?.addRange(word);
+          word.select();
+          word.dispose();
         }, 0);
-      }
+      } else word?.dispose();
     };
     const opts = { capture: true, passive: false } as const;
     el.addEventListener("touchstart", onStart, opts);
@@ -741,6 +737,7 @@ function useTerminalGestures(
     el.addEventListener("touchcancel", onEnd, opts);
     return () => {
       cancelPress();
+      dropLift();
       unpinch();
       // Unbinding mid-pinch reports no release, and a left-behind scale or
       // clip would outlive the gesture on a surface that is still on screen.

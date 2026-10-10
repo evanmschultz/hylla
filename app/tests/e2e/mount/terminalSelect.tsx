@@ -10,6 +10,7 @@ import "@xterm/xterm/css/xterm.css";
 import "@/mobile/phoneSelect.css";
 import { installDomCharMeasure } from "@/modules/terminal/lib/charMeasure";
 import {
+  holdWordAt,
   selectionHandleNear,
   TextLayerAddon,
 } from "@/modules/terminal/lib/textLayer";
@@ -21,6 +22,8 @@ declare global {
   interface Window {
     __term: Terminal;
     __renderer: "webgl" | "dom";
+    /** The phone's long-press: the word under a finger, held by its cells. */
+    __holdWordAt: typeof holdWordAt;
   }
 }
 
@@ -74,5 +77,6 @@ export async function mountTerminalSelect(lines: string[]): Promise<void> {
     yields: (at) => selectionHandleNear(surface, at.x, at.y),
   });
   await new Promise<void>((done) => term.write(lines.join("\r\n"), done));
+  window.__holdWordAt = holdWordAt;
   window.__term = term;
 }
