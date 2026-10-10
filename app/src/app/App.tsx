@@ -173,6 +173,7 @@ import { useTabCloseGuards } from "./hooks/useTabCloseGuards";
 import {
   resetTabTerminal,
   useRenameTerminalTab,
+  useShellFolders,
   useTerminalNameSync,
 } from "./hooks/useTerminalNames";
 import {
@@ -726,10 +727,12 @@ export default function App() {
   });
   useThemeFileEditing({ tabsRef, openFileTab });
 
+  const shellFolders = useShellFolders(activeId, !isPhoneBuild());
   const { explorerRoot, inheritedCwdForNewTab } = useWorkspaceCwd(
     activeTab,
     tabs,
     launchCwd ?? home,
+    shellFolders,
   );
 
   useWindowTitle(activeTab, explorerRoot);

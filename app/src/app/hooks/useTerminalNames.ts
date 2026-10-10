@@ -1,5 +1,6 @@
 import type { Tab, TerminalTab } from "@/modules/tabs";
 import { givenTitle, sessionName } from "@/modules/tabs/lib/sessionName";
+import type { ShellFolders } from "@/modules/tabs/lib/useWorkspaceCwd";
 import {
   refreshTerminalNames,
   renameTerminal,
@@ -8,15 +9,64 @@ import {
   useTerminalNames,
 } from "@/modules/terminal/lib/terminalNames";
 import {
+  desktopPtyForLeaf,
   ptyIdForLeaf,
   subscribeAnyPtyId,
 } from "@/modules/terminal/lib/useTerminalSession";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 /** The terminal a tab shows: its active pane's, or the desktop's it mirrors. */
 export function sessionOfTab(tab: TerminalTab): number | null {
   return tab.remote?.sessionId ?? ptyIdForLeaf(tab.activeLeafId);
+}
+
+/**
+ * Each terminal tab's folder, as the terminal service reports its shell, and
+ * the folder of the live terminal that printed last, for a phone showing none
+ * of them.
+ *
+ * `tabsHearShells` is false on a phone: its tab never hears its shell move,
+ * so the folder it carries is only the desktop's launch folder it was opened
+ * with, and is never taken for where the person works.
+ */
+export function useShellFolders(
+  shown: unknown,
+  tabsHearShells = true,
+): ShellFolders {
+  const sessions = useTerminalNames((s) => s.sessions);
+  useEffect(() => startTerminalNames(), []);
+  // Read again whenever the person moves to another tab: a shell that moved
+  // folder says so to no screen mirroring it, so the phone would go on
+  // naming the folder the shell was in when the list was last read.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `shown` is the trigger.
+  useEffect(() => {
+    void refreshTerminalNames();
+  }, [shown]);
+  return useMemo(() => {
+    const live = sessions.filter(
+      (s) => s.ended === null && s.folder !== null && s.folder !== "",
+    );
+    const folders = new Map(live.map((s) => [s.id, s.folder as string]));
+    let latest: string | null = null;
+    let latestAt = Number.NEGATIVE_INFINITY;
+    for (const s of live) {
+      const at = s.outputMs ?? s.startedMs ?? Number.NEGATIVE_INFINITY;
+      if (latest === null || at > latestAt) {
+        latest = s.folder;
+        latestAt = at;
+      }
+    }
+    return {
+      // The service's report first: it reads the shell itself.
+      folderOf: (tab: TerminalTab) => {
+        const id = sessionOfTab(tab) ?? desktopPtyForLeaf(tab.activeLeafId);
+        const reported = id === null ? undefined : folders.get(id);
+        return reported ?? (tabsHearShells ? (tab.cwd ?? null) : null);
+      },
+      latest,
+    };
+  }, [sessions, tabsHearShells]);
 }
 
 /**

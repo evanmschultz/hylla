@@ -338,6 +338,79 @@ describe("AddFiles", () => {
     );
   });
 
+  it("compact, beside Send, shows where files go and lets the person change it before adding", async () => {
+    const place = repo();
+    const onSaved = vi.fn();
+    const note = document.createElement("div");
+    document.body.append(note);
+    try {
+      render(
+        <AddFiles
+          client={desktop(place)}
+          dir="/work/hylla/src"
+          compact
+          noteIn={note}
+          onSaved={onSaved}
+        />,
+      );
+      const where = await screen.findByText(
+        "Saves to hylla/.hylla/attachments",
+      );
+      // Drawn on the line beside Send, not only heard with the "+".
+      expect(note.contains(where)).toBe(true);
+      expect(where.className).not.toContain("sr-only");
+      const change = screen.getByRole("button", {
+        name: "Change where files go",
+      });
+      // Its press keeps focus in the box being typed in, so the phone's
+      // keyboard stays and the button stays under the finger.
+      expect(fireEvent.mouseDown(change)).toBe(false);
+      fireEvent.click(change);
+      const picker = await screen.findByTestId("attachment-folder-picker");
+      fireEvent.click(
+        within(picker).getByRole("button", { name: "Use this folder" }),
+      );
+      await waitFor(() =>
+        expect(place.choices).toEqual(["/work/hylla/.hylla/attachments"]),
+      );
+      expect(screen.queryByTestId("attachment-folder-picker")).toBeNull();
+      // Nothing was added by choosing.
+      expect(onSaved).not.toHaveBeenCalled();
+    } finally {
+      note.remove();
+    }
+  });
+
+  it("in a bar of keys, keeps where files go heard only, with no change link", async () => {
+    render(
+      <AddFiles
+        client={desktop(repo())}
+        dir="/work/hylla"
+        compact
+        inBar
+        onSaved={vi.fn()}
+      />,
+    );
+    const where = await screen.findByText("Saves to hylla/.hylla/attachments");
+    expect(where.className).toContain("sr-only");
+    expect(screen.queryByTestId("add-files-change")).toBeNull();
+  });
+
+  it("in a bar of keys with no folder open, says why only to the ear: drawn, it pushed the keys off the screen", () => {
+    render(
+      <AddFiles
+        client={desktop(repo())}
+        dir={null}
+        compact
+        inBar
+        onSaved={vi.fn()}
+      />,
+    );
+    const place = screen.getByTestId("add-files-place");
+    expect(place.textContent).toBe(NO_FOLDER);
+    expect(place.className).toContain("sr-only");
+  });
+
   it("refuses a pasted file when no folder is open, in the same words", async () => {
     const place = repo();
     const box = createRef<HTMLTextAreaElement>();

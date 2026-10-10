@@ -21,6 +21,8 @@ import type { AttachmentPlace, HyllaClient } from "@/lib/hylla";
 import { HyllaClientError, isTauriRuntime } from "@/lib/hylla";
 import { FileExplorer } from "@/modules/explorer/FileExplorer";
 import { currentWorkspaceEnv } from "@/modules/workspace";
+import { Folder01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { invoke } from "@tauri-apps/api/core";
 import { type ReactElement, useEffect, useState } from "react";
 import { folderLabel, ownFolderOf } from "./AddFiles";
@@ -125,9 +127,27 @@ export default function FolderPicker({
               onFolderShown={setFolder}
             />
           ) : (
-            <p className="p-3 text-sm text-muted-foreground">
-              Hylla makes this folder when it saves the first file.
-            </p>
+            // The folder files will go to, named in the box itself: a box
+            // holding only a note reads as nothing chosen.
+            <div
+              data-testid="attachment-folder-pending"
+              className="flex flex-col gap-1 p-3"
+            >
+              <p className="flex min-w-0 items-center gap-2 text-sm font-medium">
+                <HugeiconsIcon
+                  icon={Folder01Icon}
+                  strokeWidth={2}
+                  className="size-4 shrink-0"
+                  aria-hidden="true"
+                />
+                <span className="min-w-0 break-words">
+                  {folderLabel(start, project)}
+                </span>
+              </p>
+              <p className="text-sm text-muted-foreground">
+                Hylla makes this folder when it saves the first file.
+              </p>
+            </div>
           )}
         </div>
         <p

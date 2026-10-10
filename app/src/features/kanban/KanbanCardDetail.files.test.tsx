@@ -163,9 +163,13 @@ describe("a new file on a card", () => {
     fireEvent.click(screen.getByRole("button", { name: "Comment instead" }));
     const form = screen.getByTestId("kanban-comment-form");
     const group = within(form).getByTestId("add-files");
-    const place = await within(group).findByText(
+    // Drawn on the line beside Send, where it can be changed before adding.
+    const place = await within(form).findByText(
       "Saves to hylla/.hylla/attachments",
     );
+    expect(
+      within(form).getByRole("button", { name: "Change where files go" }),
+    ).toBeTruthy();
     expect(
       within(group)
         .getByRole("button", { name: "Add file" })
@@ -208,6 +212,42 @@ describe("a new file on a card", () => {
     ).toBe("");
     expect(within(form).queryByText("layout.png")).toBeNull();
     expect(d.calls("hylla_card_attach")).toEqual([]);
+  });
+
+  it("lets a file be taken off a comment before sending, keeping what was typed", async () => {
+    const d = desk();
+    panel(d.client);
+    fireEvent.click(screen.getByRole("button", { name: "Comment instead" }));
+    const form = screen.getByTestId("kanban-comment-form");
+    const box = within(form).getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "Typed before the file" } });
+    const group = within(form).getByTestId("add-files");
+    await within(form).findByText(/Saves to/);
+    pickInto(group, "wrong.png");
+    await within(form).findByText("wrong.png");
+    const remove = within(form).getByRole("button", {
+      name: "Do not send wrong.png",
+    });
+    // Its press keeps focus in the box: on the phone, focus leaving the box
+    // drops the keyboard and moves the button from under the finger.
+    expect(fireEvent.mouseDown(remove)).toBe(false);
+    fireEvent.click(remove);
+    expect(within(form).queryByText("wrong.png")).toBeNull();
+    expect(box.value).toBe("Typed before the file");
+
+    fireEvent.click(within(form).getByRole("button", { name: "Send comment" }));
+    await waitFor(() =>
+      expect(d.calls("hylla_card_comment")).toEqual([
+        {
+          request: {
+            card_id: CARD,
+            key: expect.stringMatching(/^[0-9a-f-]{36}$/),
+            text: "Typed before the file",
+            to: DEFAULT_TO,
+          },
+        },
+      ]),
+    );
   });
 
   it("keeps the text and files when the comment is refused, and sends again under the same key", async () => {
@@ -394,7 +434,7 @@ describe("a new file on a reply", () => {
     panel(d.client);
     const form = screen.getByTestId("kanban-answer-form");
     const group = within(form).getByTestId("add-files");
-    await within(group).findByText(/Saves to/);
+    await within(form).findByText(/Saves to/);
     pickInto(group, "a.png");
     await within(form).findByText("a.png");
     pickInto(group, "b.png");

@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const desktop = vi.hoisted(() => ({
   refusal: null as string | null,
   renames: [] as unknown[],
+  folder: "/Users/me/hylla",
 }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string, args: unknown) => {
@@ -22,10 +23,22 @@ vi.mock("@tauri-apps/api/core", () => ({
           shellPid: 503,
           name: null,
           command: "zsh",
-          folder: "/Users/me/hylla",
+          folder: desktop.folder,
           startedMs: 0,
           outputMs: 0,
           ended: null,
+          service: "/data/sessions.sock",
+        },
+        // Ended since, though it printed last: no one works in it now.
+        {
+          id: 5,
+          shellPid: 505,
+          name: null,
+          command: null,
+          folder: "/Users/me/gone",
+          startedMs: 0,
+          outputMs: 10,
+          ended: 0,
           service: "/data/sessions.sock",
         },
       ];
@@ -46,7 +59,8 @@ vi.mock("@tauri-apps/api/event", () => ({
 const toast = vi.hoisted(() => Object.assign(vi.fn(), { error: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
 
-import { useTerminalNameSync } from "./useTerminalNames";
+import type { ShellFolders } from "@/modules/tabs/lib/useWorkspaceCwd";
+import { useShellFolders, useTerminalNameSync } from "./useTerminalNames";
 
 /** A tab mirroring terminal 3, with a name it kept on its own. */
 const tab = (customTitle: string): Tab =>
@@ -68,6 +82,7 @@ function Sync(props: { tabs: Tab[]; updateTab: (id: number) => void }) {
 beforeEach(async () => {
   desktop.refusal = null;
   desktop.renames = [];
+  desktop.folder = "/Users/me/hylla";
   // The names are one store for the page, read once it starts; each test
   // reads the service afresh.
   useTerminalNames.setState({
@@ -82,6 +97,80 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup();
   toast.error.mockClear();
+});
+
+describe("the folder a terminal tab's shell is in", () => {
+  let seen: ShellFolders | null = null;
+  function Folders({ shown = 1 }: { shown?: number }) {
+    seen = useShellFolders(shown);
+    return null;
+  }
+
+  it("is read again when the person moves to another tab, so a shell that moved is followed", async () => {
+    const { rerender } = render(<Folders shown={1} />);
+    await waitFor(() => expect(seen?.latest).toBe("/Users/me/hylla"));
+    // The shell moved on the desktop; nothing told this screen.
+    desktop.folder = "/Users/me/hylla/main";
+    rerender(<Folders shown={2} />);
+    await waitFor(() => expect(seen?.latest).toBe("/Users/me/hylla/main"));
+  });
+
+  it("is the service's report for a mirrored tab, which carries none", async () => {
+    render(<Folders />);
+    await waitFor(() => expect(seen?.latest).toBe("/Users/me/hylla"));
+    const mirrored = tab("") as unknown as Parameters<
+      ShellFolders["folderOf"]
+    >[0];
+    expect(seen?.folderOf(mirrored)).toBe("/Users/me/hylla");
+  });
+
+  it("is the service's report over the folder a phone's tab was opened in", async () => {
+    render(<Folders />);
+    await waitFor(() => expect(seen?.latest).toBe("/Users/me/hylla"));
+    // A phone's tab keeps the folder it was opened in; its shell moved since.
+    const opened = {
+      ...(tab("") as object),
+      cwd: "/Users/me/workspace",
+    } as Parameters<ShellFolders["folderOf"]>[0];
+    expect(seen?.folderOf(opened)).toBe("/Users/me/hylla");
+  });
+
+  it("is the tab's own report where the service has none", async () => {
+    render(<Folders />);
+    await waitFor(() => expect(seen?.latest).toBe("/Users/me/hylla"));
+    const own = {
+      ...(tab("") as object),
+      cwd: "/Users/me/own",
+      remote: { sessionId: 99 },
+    } as Parameters<ShellFolders["folderOf"]>[0];
+    expect(seen?.folderOf(own)).toBe("/Users/me/own");
+  });
+
+  it("on a phone, is nothing for a tab bound to no live terminal, never the folder it was opened with", async () => {
+    const phone: { now: ShellFolders | null } = { now: null };
+    function PhoneFolders() {
+      phone.now = useShellFolders(1, false);
+      return null;
+    }
+    render(<PhoneFolders />);
+    await waitFor(() => expect(phone.now?.latest).toBe("/Users/me/hylla"));
+    const unbound = {
+      ...(tab("") as object),
+      cwd: "/Users/me/workspace",
+      remote: undefined,
+    } as Parameters<ShellFolders["folderOf"]>[0];
+    expect(phone.now?.folderOf(unbound)).toBeNull();
+  });
+
+  it("is nothing for a terminal whose shell has ended", async () => {
+    render(<Folders />);
+    await waitFor(() => expect(seen?.latest).toBe("/Users/me/hylla"));
+    const ended = {
+      ...(tab("") as object),
+      remote: { sessionId: 5 },
+    } as Parameters<ShellFolders["folderOf"]>[0];
+    expect(seen?.folderOf(ended)).toBeNull();
+  });
 });
 
 describe("a name a tab kept on its own", () => {

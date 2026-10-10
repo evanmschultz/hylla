@@ -329,6 +329,9 @@ export function AddFiles({
   }, [inBar, refusal]);
   // On a finger's lift: iOS WebKit can hold the click back.
   const dismissTap = useTap(() => setRefusal(null));
+  const changeTap = useTap(() => {
+    if (place.kind === "ready") setChoosing(place.place.project);
+  });
   // Drawn where the caller said, it is brought into view as it lands: in a
   // short box over the phone's keyboard that place can be scrolled away.
   const refusalBox = useRef<HTMLDivElement | null>(null);
@@ -560,8 +563,34 @@ export function AddFiles({
   // a line.
   const beside = (note: ReactElement): ReactNode =>
     noteIn !== null ? createPortal(note, noteIn) : note;
+  // Compact anywhere but a bar of keys, where a file goes is drawn too, with
+  // the way to change it: the moment of adding is when a person picks.
+  const placeShown = !(compact && inBar);
   const noted = (note: ReactElement): ReactNode =>
-    compact && noFolder ? beside(note) : note;
+    compact && placeShown ? beside(note) : note;
+  const change = ready !== null && !(compact && inBar) && (
+    <Button
+      type="button"
+      variant="link"
+      size={phone ? "touch" : "xs"}
+      className="h-auto px-1"
+      data-testid="add-files-change"
+      // The line beside Send gives it a row of its own (`Composer`).
+      data-add-files-change=""
+      aria-label={
+        ready.folder === null
+          ? "Choose folder for files"
+          : "Change where files go"
+      }
+      // Under a box typed in over the phone's keyboard, the press keeps
+      // focus in the box and the lift acts: focus leaving drops the keyboard
+      // and moves this from under the finger, so the press did nothing.
+      onMouseDown={(e) => e.preventDefault()}
+      {...changeTap}
+    >
+      {ready.folder === null ? "Choose folder" : "Change"}
+    </Button>
+  );
   const heldSays =
     held.length === 0
       ? null
@@ -644,14 +673,15 @@ export function AddFiles({
           <span
             id={placeId}
             data-testid="add-files-place"
-            // Compact: heard with the button, not drawn, unless it is why the
-            // button is held back; a reason nobody can see is no reason. A
-            // bar of keys has no room for words: there the terminal it types
-            // into always has a folder.
+            // Marks why the "+" is held back, which a line hidden while the
+            // keyboard is up keeps (`phoneInputs.css`).
+            data-add-files-why={noFolder ? "" : undefined}
+            // A bar of keys has no room for words: there it is heard with the
+            // button, and the terminal it types into always has a folder.
             className={
-              compact && (!noFolder || inBar)
-                ? "sr-only"
-                : "min-w-0 text-xs break-words text-muted-foreground"
+              placeShown
+                ? "min-w-0 text-xs break-words text-muted-foreground"
+                : "sr-only"
             }
           >
             {noFolder
@@ -669,17 +699,7 @@ export function AddFiles({
                         : NOT_IN_REPO}
           </span>,
         )}
-        {ready !== null && !compact && (
-          <Button
-            type="button"
-            variant="link"
-            size={phone ? "touch" : "xs"}
-            className="px-1"
-            onClick={() => setChoosing(ready.project)}
-          >
-            {ready.folder === null ? "Choose folder" : "Change"}
-          </Button>
-        )}
+        {compact ? change !== false && beside(change) : change}
       </div>
       {!phone && !compact && (
         <p className="text-xs text-muted-foreground">

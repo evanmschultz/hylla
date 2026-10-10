@@ -184,6 +184,10 @@ describe("the attachments folder browser", () => {
       ),
     ).toBeTruthy();
     expect(screen.queryByRole("tree")).toBeNull();
+    // The box names the folder itself, never only a note.
+    expect(screen.getByTestId("attachment-folder-frame").textContent).toContain(
+      "proj/.hylla/attachments",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Use this folder" }));
     await waitFor(() => expect(onChosen).toHaveBeenCalledTimes(1));
     expect(place.choices).toEqual([`${PROJECT}/.hylla/attachments`]);
