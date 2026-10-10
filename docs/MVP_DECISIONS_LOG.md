@@ -18789,3 +18789,14 @@ work row has no uuid.
 
 Broken if: a terminal name over the declared limit is stored; an MCP column change lands without a
 matching, unused developer answer; an MCP write is credited to the developer.
+
+## DL-597 · AN APPROVING ANSWER BEGINS WITH "YES"; AUTHOR NAMES USE A SAFE CHARACTER SET (orchestrator-ruled 2026-10-09 under DL-337 item 10; amends DL-596 items 2-3)
+
+1. **An answer approves a change only when it begins with "yes"** (case-insensitive, after trimming);
+   any other answer refuses the change, saying why. A "no" can never approve.
+2. **Board author and agent names use lowercase ASCII letters, digits, `-`, `_` and `.` only**,
+   refused loudly otherwise, so no name can imitate another with look-alike or invisible
+   characters.
+
+Broken if: an answer not beginning with "yes" approves a change; an author name outside the set
+is stored.
