@@ -117,7 +117,15 @@ describe("searching", () => {
 
   it("finds by description and by keyword", () => {
     const thick = searchSettings("thick", tabs, false).map((e) => e.title);
-    expect(thick).toEqual(["Code font weight", "Terminal font weight"]);
+    expect(thick).toEqual([
+      "Code font weight",
+      "Code bold weight",
+      "Terminal font weight",
+      "Terminal bold weight",
+    ]);
+    expect(searchSettings("starship", tabs, false).map((e) => e.title)).toEqual(
+      ["Code bold weight", "Terminal bold weight"],
+    );
     expect(searchSettings("dark mode", tabs, false)[0]?.title).toBe(
       "Appearance",
     );

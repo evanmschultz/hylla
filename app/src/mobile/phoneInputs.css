@@ -33,7 +33,7 @@ select,
 /* Floored on the scroller, not only the content, so gutter numbers keep the
  * same line box as the text they label. */
 .cm-editor .cm-scroller {
-  font-size: max(16px, var(--editor-font-size, 0.8125rem)) !important;
+  font-size: max(16px, var(--editor-font-size, 0.75rem)) !important;
 }
 }
 

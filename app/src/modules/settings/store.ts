@@ -27,12 +27,13 @@ import {
   resolveAutoSaveMode,
 } from "@/modules/settings/autoSaveMode";
 import {
+  BOLD_WEIGHT_AUTO,
   clampFontSize,
-  EDITOR_DESIGN_SIZE,
   FONT_SETTINGS_VERSION,
   FONT_SIZE_DEFAULT,
   migrateFontPrefs,
   terminalFont,
+  weightNumber,
 } from "@/modules/settings/fontSettings";
 import {
   checkPhoneTextSizeMax,
@@ -169,6 +170,8 @@ export type Preferences = {
   codeFontFamily: string;
   /** The General code weight: the editor always, the terminal while it follows General. */
   codeFontWeight: string;
+  /** Bold code text's weight, beside `codeFontWeight`; `auto` is it + 300. */
+  codeFontBoldWeight: string;
   /**
    * The font upgrade turned the terminal's own font on to keep its look, and
    * Settings has not yet said so. Settings says it once, then clears it.
@@ -212,6 +215,7 @@ export type Preferences = {
   terminalCursorBlink: boolean;
   terminalFontFamily: string;
   terminalFontWeight: string;
+  terminalFontBoldWeight: string;
   terminalShell: string;
   terminalLetterSpacing: number;
   terminalFontSize: number;
@@ -293,6 +297,7 @@ const KEY_FONT_SIZE = "fontSize";
 const KEY_UI_FONT_FAMILY = "uiFontFamily";
 const KEY_CODE_FONT_FAMILY = "codeFontFamily";
 const KEY_CODE_FONT_WEIGHT = "codeFontWeight";
+const KEY_CODE_FONT_BOLD_WEIGHT = "codeFontBoldWeight";
 const KEY_TERMINAL_FONT_NOTICE = "terminalFontNotice";
 const KEY_EDITOR_FONT_OVERRIDE = "editorFontOverride";
 const KEY_TERMINAL_FONT_OVERRIDE = "terminalFontOverride";
@@ -332,6 +337,7 @@ const KEY_TERMINAL_WEBGL_ENABLED = "terminalWebglEnabled";
 const KEY_TERMINAL_CURSOR_BLINK = "terminalCursorBlink";
 const KEY_TERMINAL_FONT_FAMILY = "terminalFontFamily";
 const KEY_TERMINAL_FONT_WEIGHT = "terminalFontWeight";
+const KEY_TERMINAL_FONT_BOLD_WEIGHT = "terminalFontBoldWeight";
 const KEY_TERMINAL_SHELL = "terminalShell";
 const KEY_TERMINAL_LETTER_SPACING = "terminalLetterSpacing";
 const KEY_TERMINAL_FONT_SIZE = "terminalFontSize";
@@ -371,7 +377,8 @@ export const TERMINAL_FONT_SIZES = [
   10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24,
 ] as const;
 
-export const EDITOR_FONT_SIZE_DEFAULT = EDITOR_DESIGN_SIZE;
+/** The General size, so switching the override on changes nothing until the size moves. */
+export const EDITOR_FONT_SIZE_DEFAULT = FONT_SIZE_DEFAULT;
 export const EDITOR_FONT_SIZE_MIN = 8;
 export const EDITOR_FONT_SIZE_MAX = 32;
 export const EDITOR_FONT_SIZES = [
@@ -398,6 +405,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   uiFontFamily: "",
   codeFontFamily: "",
   codeFontWeight: "normal",
+  codeFontBoldWeight: BOLD_WEIGHT_AUTO,
   terminalFontNotice: false,
   editorFontOverride: false,
   editorFontSize: EDITOR_FONT_SIZE_DEFAULT,
@@ -434,6 +442,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   terminalCursorBlink: false,
   terminalFontFamily: "",
   terminalFontWeight: "normal",
+  terminalFontBoldWeight: BOLD_WEIGHT_AUTO,
   terminalShell: "",
   terminalLetterSpacing: 0,
   terminalFontSize: TERMINAL_FONT_SIZE_DEFAULT,
@@ -529,6 +538,10 @@ export async function loadPreferences(): Promise<Preferences> {
       get<string>(KEY_CODE_FONT_FAMILY) ?? DEFAULT_PREFERENCES.codeFontFamily,
     codeFontWeight: coerceFontWeight(
       get<string>(KEY_CODE_FONT_WEIGHT) ?? DEFAULT_PREFERENCES.codeFontWeight,
+    ),
+    codeFontBoldWeight: coerceBoldWeight(
+      get<string>(KEY_CODE_FONT_BOLD_WEIGHT) ??
+        DEFAULT_PREFERENCES.codeFontBoldWeight,
     ),
     terminalFontNotice:
       get<boolean>(KEY_TERMINAL_FONT_NOTICE) ??
@@ -629,6 +642,10 @@ export async function loadPreferences(): Promise<Preferences> {
     terminalFontWeight: coerceFontWeight(
       get<string>(KEY_TERMINAL_FONT_WEIGHT) ??
         DEFAULT_PREFERENCES.terminalFontWeight,
+    ),
+    terminalFontBoldWeight: coerceBoldWeight(
+      get<string>(KEY_TERMINAL_FONT_BOLD_WEIGHT) ??
+        DEFAULT_PREFERENCES.terminalFontBoldWeight,
     ),
     terminalShell:
       get<string>(KEY_TERMINAL_SHELL) ?? DEFAULT_PREFERENCES.terminalShell,
@@ -732,6 +749,10 @@ export async function clearTerminalFontNotice(): Promise<void> {
 
 export async function setCodeFontWeight(value: string): Promise<void> {
   await writePref(KEY_CODE_FONT_WEIGHT, coerceFontWeight(value));
+}
+
+export async function setCodeFontBoldWeight(value: string): Promise<void> {
+  await writePref(KEY_CODE_FONT_BOLD_WEIGHT, coerceBoldWeight(value));
 }
 
 export async function setFontSize(value: number): Promise<void> {
@@ -984,8 +1005,41 @@ export function coerceFontWeight(value: string): string {
   return FONT_WEIGHT_VALUES.has(v) ? v : "normal";
 }
 
+/**
+ * The weights offered for bold: every text weight and the two heavier ones a
+ * bold can reach, after `auto`.
+ */
+export const BOLD_WEIGHTS = [
+  ...FONT_WEIGHTS,
+  { value: "800", label: "Extra-Bold" },
+  { value: "900", label: "Black" },
+] as const;
+
+const BOLD_WEIGHT_VALUES = new Set<string>([
+  BOLD_WEIGHT_AUTO,
+  ...BOLD_WEIGHTS.map((w) => w.value),
+]);
+
+/** A stored bold weight no picker offers is `auto`, never trusted. */
+export function coerceBoldWeight(value: string): string {
+  const v = value.trim();
+  return BOLD_WEIGHT_VALUES.has(v) ? v : BOLD_WEIGHT_AUTO;
+}
+
+/** A weight's name in the pickers, for a value `boldWeight` resolved too. */
+export function weightLabel(value: string): string {
+  const n = weightNumber(value);
+  return (
+    BOLD_WEIGHTS.find((w) => weightNumber(w.value) === n)?.label ?? String(n)
+  );
+}
+
 export async function setTerminalFontWeight(value: string): Promise<void> {
   await writePref(KEY_TERMINAL_FONT_WEIGHT, coerceFontWeight(value));
+}
+
+export async function setTerminalFontBoldWeight(value: string): Promise<void> {
+  await writePref(KEY_TERMINAL_FONT_BOLD_WEIGHT, coerceBoldWeight(value));
 }
 
 export async function setTerminalShell(value: string): Promise<void> {
@@ -1052,6 +1106,10 @@ export function terminalFontFamilyOf(prefs: TerminalFontPrefs): string {
 
 export function terminalFontWeightOf(prefs: TerminalFontPrefs): string {
   return terminalFont(prefs, isPhoneBuild()).weight;
+}
+
+export function terminalFontBoldWeightOf(prefs: TerminalFontPrefs): string {
+  return terminalFont(prefs, isPhoneBuild()).boldWeight;
 }
 
 export function terminalLetterSpacingOf(prefs: TerminalFontPrefs): number {
@@ -1222,6 +1280,7 @@ export async function onPreferencesChange(
     [KEY_UI_FONT_FAMILY]: "uiFontFamily",
     [KEY_CODE_FONT_FAMILY]: "codeFontFamily",
     [KEY_CODE_FONT_WEIGHT]: "codeFontWeight",
+    [KEY_CODE_FONT_BOLD_WEIGHT]: "codeFontBoldWeight",
     [KEY_TERMINAL_FONT_NOTICE]: "terminalFontNotice",
     [KEY_EDITOR_FONT_OVERRIDE]: "editorFontOverride",
     [KEY_TERMINAL_FONT_OVERRIDE]: "terminalFontOverride",
@@ -1257,6 +1316,7 @@ export async function onPreferencesChange(
     [KEY_TERMINAL_CURSOR_BLINK]: "terminalCursorBlink",
     [KEY_TERMINAL_FONT_FAMILY]: "terminalFontFamily",
     [KEY_TERMINAL_FONT_WEIGHT]: "terminalFontWeight",
+    [KEY_TERMINAL_FONT_BOLD_WEIGHT]: "terminalFontBoldWeight",
     [KEY_TERMINAL_SHELL]: "terminalShell",
     [KEY_TERMINAL_LETTER_SPACING]: "terminalLetterSpacing",
     [KEY_TERMINAL_FONT_SIZE]: "terminalFontSize",

@@ -219,7 +219,7 @@
   --app-zoom: 1;
   /* Rem, so it follows the General font size until `useApplyFonts` writes the
    * editor's resolved size. */
-  --editor-font-size: 0.8125rem;
+  --editor-font-size: 0.75rem;
   /* The notch and home-bar insets. iOS reports them unscaled under the phone's
    * zoom, so read raw they would grow with it and eat the screen. */
   --safe-top: calc(env(safe-area-inset-top) / var(--app-zoom));
