@@ -1654,7 +1654,8 @@ impl FeApi for LiveFeApi {
 
 // Every ingest here goes through the real prompt-declaration port, which the
 // `work-board` feature builds; the gates run this crate with all features.
-#[cfg(all(test, feature = "work-board"))]
+#[cfg(test)]
+#[cfg(feature = "work-board")]
 mod tests {
     use std::num::NonZeroU32;
     use std::sync::atomic::{AtomicUsize, Ordering};
