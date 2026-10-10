@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { APP_TEXT_DESIGN_PX } from "./fontSettings";
 import { PHONE_TEXT_SIZE_MAX_DEFAULT } from "./phoneTextSizeMax";
 import { usePreferencesStore } from "./preferences";
+import { DEFAULT_PREFERENCES } from "./store";
 import { useApplyFonts } from "./useApplyFonts";
 
 /**
@@ -155,10 +156,17 @@ describe("on the desktop, nothing changes", () => {
     expect(rootSize()).toBeCloseTo(100);
   });
 
-  it("at the default General size the app's text draws at that size, as the terminal does", () => {
+  it("at the shipped General size the root is the browser's own and the app's text draws 12 px", () => {
+    usePreferencesStore.setState({ fontSize: DEFAULT_PREFERENCES.fontSize });
+    renderHook(() => useApplyFonts());
+    expect(rootSize()).toBe(100);
+    // `text-xs` is 0.75rem: at the default it draws 12 px, as the terminal does.
+    expect(((rootSize() / 100) * 16 * 0.75).toFixed(4)).toBe("12.0000");
+  });
+
+  it("at 14 the app's text draws 14 px, as the terminal does", () => {
     usePreferencesStore.setState({ fontSize: 14 });
     renderHook(() => useApplyFonts());
-    // `text-xs` is 0.75rem: at 14 it draws 14 px.
     expect(((rootSize() / 100) * 16 * 0.75).toFixed(4)).toBe("14.0000");
   });
 });

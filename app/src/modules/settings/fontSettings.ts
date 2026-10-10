@@ -7,12 +7,6 @@
  * prefs.
  */
 
-/** The General size a fresh install starts at. */
-export const FONT_SIZE_DEFAULT = 14;
-export const FONT_SIZE_MIN = 10;
-export const FONT_SIZE_MAX = 24;
-export const FONT_SIZES = [10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24] as const;
-
 /**
  * The px the app's main text is written at against a 16px root: `text-xs`,
  * 0.75rem, the size the interface uses most. The root is scaled so this text
@@ -21,6 +15,16 @@ export const FONT_SIZES = [10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24] as const;
  * its proportion to it.
  */
 export const APP_TEXT_DESIGN_PX = 12;
+
+/**
+ * The General size a fresh install starts at: the developer's own, and the
+ * app text's design size, so by default the root stays the browser's 100% and
+ * every surface draws as designed.
+ */
+export const FONT_SIZE_DEFAULT = APP_TEXT_DESIGN_PX;
+export const FONT_SIZE_MIN = 10;
+export const FONT_SIZE_MAX = 24;
+export const FONT_SIZES = [10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24] as const;
 
 /**
  * The editor's size before the General font existed. Settings saved then are

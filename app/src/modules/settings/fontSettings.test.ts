@@ -67,6 +67,17 @@ describe("one General size, and every area following it draws at exactly that si
     expect(APP_TEXT).toBe("0.75rem");
   });
 
+  // DL-592 item 2: 12 by default, so every surface draws at its design size.
+  it("a fresh install starts at 12, with the root at the browser's own 100%", () => {
+    expect(FONT_SIZE_DEFAULT).toBe(12);
+    const p = { ...BASE, fontSize: FONT_SIZE_DEFAULT };
+    expect(rootFontSize(p)).toBe("100%");
+    expect(terminalFont(p, false).size).toBe(12);
+    expect(terminalFont(p, true).size).toBe(12);
+    expect(editorFontSize(p)).toBe(12);
+    expect(remPx(APP_TEXT, p)).toBe(12);
+  });
+
   it("a bigger General size grows the interface, the terminal and the editor together", () => {
     const p = { ...BASE, fontSize: 18 };
     expect(fontScale(p)).toBeCloseTo(18 / APP_TEXT_DESIGN_PX);
@@ -265,12 +276,24 @@ describe("migrating settings saved before the General font existed", () => {
 
   it("a saved size equal to the General default needs no override", () => {
     expect(
-      migrateFontPrefs(from({ terminalFontSize: 14 }), false),
+      migrateFontPrefs(from({ terminalFontSize: FONT_SIZE_DEFAULT }), false),
     ).toMatchObject({ terminalFontOverride: false });
   });
 
+  // The old default is no longer what General gives the terminal, so a size
+  // saved at it is kept, not shrunk to the new default.
+  it("a saved 14, the old default, keeps the terminal at 14", () => {
+    const saved = { terminalFontSize: 14 };
+    const m = migrateFontPrefs(from(saved), false);
+    expect(m).toMatchObject({ terminalFontOverride: true });
+    expect(terminalFont({ ...BASE, ...saved, ...m }, false).size).toBe(14);
+  });
+
   it("the phone reads its own saved size, never the desktop key", () => {
-    const saved = from({ terminalFontSize: 18, phoneTerminalFontSize: 14 });
+    const saved = from({
+      terminalFontSize: 18,
+      phoneTerminalFontSize: FONT_SIZE_DEFAULT,
+    });
     expect(migrateFontPrefs(saved, true)).toMatchObject({
       terminalFontOverride: false,
     });

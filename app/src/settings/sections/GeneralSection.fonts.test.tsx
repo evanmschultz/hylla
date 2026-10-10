@@ -2,8 +2,8 @@
 
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { ThemeProvider } from "@/modules/theme";
-import { act, cleanup, render, screen } from "@testing-library/react";
 import { clearMocks } from "@tauri-apps/api/mocks";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import {
   afterEach,
   beforeAll,

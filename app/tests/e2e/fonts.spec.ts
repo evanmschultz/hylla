@@ -185,24 +185,25 @@ test("the General size and faces reach the interface, the terminal and the edito
   await openApp(page, [["fontSettingsVersion", 1]]);
 
   const before = await drawn(page);
-  // The design size draws each area as it always has.
+  // The shipped size, 12 (DL-592), is the app text's design size: the root is
+  // the browser's own, and the terminal and editor draw that same 12 (DL-589).
   expect(before.root).toBe(16);
   expect(before.pad).toBe(8);
-  expect(before.terminal).toBe(14);
-  expect(before.editor).toBe(13);
-  await page.screenshot({ path: info.outputPath("app-font-14.png") });
+  expect(before.terminal).toBe(12);
+  expect(before.editor).toBe(12);
+  await page.screenshot({ path: info.outputPath("app-font-12.png") });
 
   await set(page, "setFontSize", 18);
   await expect.poll(async () => (await drawn(page)).terminal).toBe(18);
   // The tab animates its properties, so its text is read once it settles.
   await expect
     .poll(async () => (await drawn(page)).ui)
-    .toBeCloseTo((before.ui * 18) / 14, 1);
+    .toBeCloseTo((before.ui * 18) / 12, 1);
   const bigger = await drawn(page);
-  expect(bigger.root).toBeCloseTo((16 * 18) / 14, 1);
-  expect(bigger.editor).toBeCloseTo((13 * 18) / 14, 1);
+  expect(bigger.root).toBeCloseTo((16 * 18) / 12, 1);
+  expect(bigger.editor).toBe(18);
   // Spacing is rem as well, so the layout grows with the text it holds.
-  expect(bigger.pad).toBeCloseTo((8 * 18) / 14, 1);
+  expect(bigger.pad).toBeCloseTo((8 * 18) / 12, 1);
   await page.screenshot({ path: info.outputPath("app-font-18.png") });
 
   await set(page, "setUiFontFamily", "Georgia");
@@ -243,7 +244,7 @@ test("an area's own font wins only while its override switch is on", async ({
   await expect.poll(async () => (await drawn(page)).terminal).toBe(16);
   let now = await drawn(page);
   expect(now.terminalFamily).not.toMatch(/Courier New/);
-  expect(now.editor).toBeCloseTo((13 * 16) / 14, 1);
+  expect(now.editor).toBe(16);
 
   await set(page, "setTerminalFontOverride", true);
   await expect.poll(async () => (await drawn(page)).terminal).toBe(11);
@@ -255,7 +256,7 @@ test("an area's own font wins only while its override switch is on", async ({
   await set(page, "setFontSize", 20);
   await expect
     .poll(async () => (await drawn(page)).ui)
-    .toBeCloseTo((base.ui * 20) / 14, 1);
+    .toBeCloseTo((base.ui * 20) / 12, 1);
   now = await drawn(page);
   expect(now.terminal).toBe(11);
   expect(now.editor).toBe(20);
@@ -264,7 +265,7 @@ test("an area's own font wins only while its override switch is on", async ({
   await set(page, "setTerminalFontOverride", false);
   await set(page, "setEditorFontOverride", false);
   await expect.poll(async () => (await drawn(page)).terminal).toBe(20);
-  expect((await drawn(page)).editor).toBeCloseTo((13 * 20) / 14, 1);
+  expect((await drawn(page)).editor).toBe(20);
 });
 
 test("the settings window's own switch and controls move the main window's terminal, at once", async ({
@@ -373,14 +374,16 @@ test.describe("the Fonts settings", () => {
     // The terminal's own settings are hidden while they count for nothing.
     await expect(page.getByTestId("terminal-font-size")).toHaveCount(0);
 
-    const at14 = await titleSize(page);
+    // The shipped size (DL-592).
+    await expect(page.getByTestId("font-size")).toHaveText(/12 px/);
+    const at12 = await titleSize(page);
     await page.getByText("Font size", { exact: true }).scrollIntoViewIfNeeded();
-    await page.screenshot({ path: info.outputPath("settings-fonts-14.png") });
+    await page.screenshot({ path: info.outputPath("settings-fonts-12.png") });
 
     await page.getByTestId("font-size").click();
     await page.getByRole("option", { name: "18 px" }).click();
     await expect(page.getByTestId("font-size")).toHaveText(/18 px/);
-    await expect.poll(() => titleSize(page)).toBeCloseTo((at14 * 18) / 14, 1);
+    await expect.poll(() => titleSize(page)).toBeCloseTo((at12 * 18) / 12, 1);
     expect(await seededStoreWrites(page)).toContainEqual({
       key: "fontSize",
       value: 18,
