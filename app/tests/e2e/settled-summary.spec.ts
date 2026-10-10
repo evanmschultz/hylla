@@ -176,6 +176,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-card-delete.spec.ts": "not-readiness",
   // Its `ready` is the board's Ready column, never the graph renderer.
   "board-card-in-place.spec.ts": "not-readiness",
+  "board-card-load-error.spec.ts": "not-readiness",
   "board-card-markdown.spec.ts": "not-readiness",
   "board-control-client.spec.ts": "not-readiness",
   // Its `ready` is `document.fonts.ready`, never the graph renderer.
