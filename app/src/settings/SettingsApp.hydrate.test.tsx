@@ -1,88 +1,83 @@
 // @vitest-environment jsdom
 
+import { clearDesktop } from "@/features/pairing/desktop.test-support";
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import {
+  type Answer,
+  settingsHost,
+} from "./sections/settingsHost.test-support";
 
 /**
  * The settings window draws in its own page, and its first frame comes before
  * its settings have loaded. A row drawn then shows the defaults — the terminal
  * switch off, the font size 14 — as if they were the person's own, and a
  * person who changes one is changing a setting they cannot see.
+ *
+ * The window, every section and the settings store run for real; only the
+ * desktop answers, through Tauri's own IPC mock.
  */
-const host = vi.hoisted(() => ({
-  entries: (): Promise<[string, unknown][]> => Promise.resolve([]),
-}));
 
-vi.mock("@tauri-apps/api/webview", () => ({
-  getCurrentWebview: () => ({ async setZoom() {} }),
-}));
-vi.mock("@tauri-apps/api/webviewWindow", () => ({
-  getCurrentWebviewWindow: () => ({ listen: async () => () => {} }),
-}));
-vi.mock("@/lib/hylla/transport", () => ({ isTauriRuntime: () => true }));
-vi.mock("@/lib/appStore", () => ({
-  appStore: () => ({
-    async set() {},
-    async save() {},
-    entries: () => host.entries(),
-  }),
-}));
-vi.mock("@tauri-apps/api/event", () => ({
-  emit: async () => {},
-  listen: async () => () => {},
-}));
-vi.mock("./sections/GeneralSection", async () => {
-  const { usePreferencesStore } = await import(
-    "@/modules/settings/preferences"
-  );
-  return {
-    GeneralSection: () => {
-      const on = usePreferencesStore((s) => s.terminalFontOverride);
-      return (
-        <div data-testid="general">
-          Own font for the terminal: {on ? "on" : "off"}
-        </div>
-      );
-    },
+beforeAll(() => {
+  globalThis.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
   };
 });
-const blank = () => null;
-vi.mock("./sections/AboutSection", () => ({ AboutSection: blank }));
-vi.mock("./sections/AgentsSection", () => ({ AgentsSection: blank }));
-vi.mock("./sections/EditorSection", () => ({ EditorSection: blank }));
-vi.mock("./sections/HarnessSection", () => ({ HarnessSection: blank }));
-vi.mock("./sections/ModelsSection", () => ({ ModelsSection: blank }));
-vi.mock("./sections/ShortcutsSection", () => ({ ShortcutsSection: blank }));
-vi.mock("./sections/ThemesSection", () => ({ ThemesSection: blank }));
-vi.mock("./sections/TrustedFoldersSection", () => ({
-  TrustedFoldersSection: blank,
-}));
-vi.mock("./components/ShippedDefaultsNotice", () => ({
-  ShippedDefaultsNotice: blank,
-}));
-vi.mock("@/features/pairing/PairingPanel", () => ({ PairingPanel: blank }));
-
 beforeEach(() => {
+  // The settings store reads once per page: each test is a fresh window.
   vi.resetModules();
 });
-afterEach(cleanup);
+afterEach(async () => {
+  cleanup();
+  await clearDesktop();
+});
 
-async function mount() {
+/** A fresh settings window whose saved settings come from `entries`. */
+async function mount(entries: Answer) {
+  const { desktop } = settingsHost({ hylla_app_store_entries: entries });
+  const { ThemeProvider } = await import("@/modules/theme");
   const { SettingsApp } = await import("./SettingsApp");
   await act(async () => {
-    render(<SettingsApp />);
+    render(
+      <ThemeProvider>
+        <SettingsApp initialTab="general" />
+      </ThemeProvider>,
+    );
   });
+  return desktop;
 }
 
-describe("the settings window before its settings load", () => {
+const ownFont = () =>
+  screen.queryByRole("switch", { name: "Own font for the terminal" });
+
+// Each test loads the whole window and every section fresh: past the 5s
+// default on a loaded machine, with no hang to hide.
+describe("the settings window before its settings load", {
+  timeout: 30_000,
+}, () => {
   it("draws no setting until the saved ones are in", async () => {
-    let release: (v: [string, unknown][]) => void = () => {};
-    host.entries = () =>
-      new Promise((r) => {
-        release = r;
-      });
-    await mount();
-    expect(screen.queryByTestId("general")).toBeNull();
+    // The window and its theme each read them; both wait.
+    const waiting: ((v: [string, unknown][]) => void)[] = [];
+    const release = (v: [string, unknown][]) => {
+      for (const r of waiting) r(v);
+    };
+    const desktop = await mount(
+      () =>
+        new Promise((r) => {
+          waiting.push(r);
+        }),
+    );
+    expect(ownFont()).toBeNull();
     expect(
       screen.getByRole("status", { name: "Settings" }).textContent,
     ).toMatch(/Loading/);
@@ -92,15 +87,26 @@ describe("the settings window before its settings load", () => {
         ["terminalFontOverride", true],
       ]);
     });
-    expect(screen.getByTestId("general").textContent).toMatch(/on$/);
+    const own = await screen.findByRole("switch", {
+      name: "Own font for the terminal",
+    });
+    expect(own.getAttribute("aria-checked")).toBe("true");
+    expect(desktop.refused()).toEqual([]);
   });
 
   it("says so loudly when they cannot load, and draws no defaults in their place", async () => {
-    host.entries = () => Promise.reject(new Error("settings.db is busy"));
-    await mount();
-    expect(screen.queryByTestId("general")).toBeNull();
-    const alert = screen.getByRole("alert");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    await mount(() => {
+      throw "settings.db is busy";
+    });
+    const alert = await screen.findByRole("alert");
+    expect(ownFont()).toBeNull();
     expect(alert.textContent).toMatch(/could not load/i);
     expect(alert.textContent).toMatch(/settings\.db is busy/);
+    // The theme's own read of the same settings fails too, and says so.
+    expect(logged).toHaveBeenCalledWith(
+      "The theme could not read the saved settings: settings.db is busy",
+    );
+    logged.mockRestore();
   });
 });

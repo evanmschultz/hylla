@@ -927,6 +927,19 @@ pub struct AttachmentDto {
     pub media_type: String,
     /// Who attached it.
     pub author: String,
+    /// The file this one is a marked copy of: the person marked it up to show
+    /// what must change. Absent for a file that is not a copy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copy_of: Option<CopyOfDto>,
+}
+
+/// The file a marked copy was made from, on the same card.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct CopyOfDto {
+    /// Node id of the original attachment.
+    pub attachment_id: String,
+    /// The original's last path segment.
+    pub file_name: String,
 }
 
 /// `hylla_card_attach` output.
@@ -1304,10 +1317,14 @@ impl<'a> BoardPush<'a> {
     }
 }
 
-/// Pushes one board notice to the declared sink, with a tap target opening
-/// the node it names when this root declares a phone app.
+/// Pushes one board notice to every declared sink: its one-line title where
+/// the sink may carry it, and a tap target opening the node it names when
+/// this root declares a phone app. `devices` holds the phones' Apple push
+/// tokens, and `apns` sends to them.
 async fn push_board(
+    apns: &crate::notify::apns::ApnsSender,
     config: &hylla_config::NotifyConfig,
+    devices: Option<&hylla_settings::SettingsDb>,
     link: Option<&hylla_settings::QuestionLink>,
     push: BoardPush<'_>,
 ) -> NotifyOutcome {
@@ -1326,7 +1343,7 @@ async fn push_board(
         Ok(s) => s,
         Err(e) => return failed(e),
     };
-    let sent = crate::notify::notify_push(config, push.heading, &summary).await;
+    let sent = crate::notify::notify_push_via(apns, config, devices, push.heading, &summary).await;
     if let Err(err) = &sent {
         tracing::warn!(error = %err, "board push failed; the write is still on the board");
     }
@@ -1514,7 +1531,9 @@ pub struct BoardOutput {
     pub filtered: BoardFilterReport,
 }
 
-fn attachment_dto(node: &WorkNode) -> Option<AttachmentDto> {
+/// `node` as an agent reads it; `original` is the file it is a marked copy
+/// of, if it is one.
+fn attachment_dto(node: &WorkNode, original: Option<&WorkNode>) -> Option<AttachmentDto> {
     let file = node.attachment.as_ref()?;
     Some(AttachmentDto {
         attachment_id: node.id.to_string(),
@@ -1524,16 +1543,25 @@ fn attachment_dto(node: &WorkNode) -> Option<AttachmentDto> {
         sha256: file.sha256().to_owned(),
         media_type: file.media_type().to_owned(),
         author: node.author.as_str().to_owned(),
+        copy_of: original.and_then(|o| {
+            Some(CopyOfDto {
+                attachment_id: o.id.to_string(),
+                file_name: o.attachment.as_ref()?.file_name().to_owned(),
+            })
+        }),
     })
 }
 
 async fn attachments_on(work: &WorkGraph, id: &NodeId) -> Result<Vec<AttachmentDto>, WorkError> {
-    Ok(work
-        .attachments_of(id)
-        .await?
-        .iter()
-        .filter_map(attachment_dto)
-        .collect())
+    let mut out = Vec::new();
+    for node in work.attachments_of(id).await? {
+        let original = match work.copy_of(&node.id).await? {
+            Some(of) => Some(work.attachment(&of).await?),
+            None => None,
+        };
+        out.extend(attachment_dto(&node, original.as_ref()));
+    }
+    Ok(out)
 }
 
 async fn entry(work: &WorkGraph, node: WorkNode) -> Result<WorkEntryDto, WorkError> {
@@ -3311,7 +3339,14 @@ impl HyllaServer {
                 }
             }
         }
-        push_board(notify, self.question_link(), push).await
+        push_board(
+            self.apns(),
+            notify,
+            self.settings.as_ref(),
+            self.question_link(),
+            push,
+        )
+        .await
     }
 
     pub(crate) async fn run_question_ask(
@@ -3502,7 +3537,8 @@ async fn attach_files(
             .attach(target, author.clone(), file)
             .await
             .map_err(|source| CardToolError::refused_or_work(tool, source))?;
-        written.extend(attachment_dto(&node));
+        // A file attached here is never a copy: a copy rides its comment.
+        written.extend(attachment_dto(&node, None));
     }
     Ok(written)
 }
@@ -5446,6 +5482,118 @@ mod tests {
             .with_settings(settings)
             .with_work_limits(limits)
             .with_notify(notify)
+    }
+
+    /// A question reaches every phone registered in this serve's settings
+    /// store: the store is handed to Apple push, which reads the phones'
+    /// tokens from it. Observed on the wire at a stand-in for Apple's host.
+    #[tokio::test]
+    async fn an_asked_question_is_pushed_to_the_phones_in_the_serves_settings_store() {
+        use hylla_test_support::apns_server;
+
+        const TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let key_path = dir.path().join("AuthKey_TEST.p8");
+        std::fs::write(&key_path, apns_server::SIGNING_KEY_P8).expect("key");
+        let (team, kid, key) = (
+            "CARD_PUSH_TEST_TEAM",
+            "CARD_PUSH_TEST_KID",
+            "CARD_PUSH_TEST_KEY",
+        );
+        // SAFETY: nextest runs each test in its own process, and only this
+        // test names these variables.
+        unsafe {
+            std::env::set_var(team, "TEAMID1234");
+            std::env::set_var(kid, "KEYID56789");
+            std::env::set_var(key, &key_path);
+        }
+        let mut cascade = Cascade::new();
+        cascade.push(
+            Layer::defaults(&format!(
+                "[notify]\nenabled = true\nkind = \"apns\"\napns_topic = \"io.hylla.mobile\"\n\
+                 apns_team_id_env_var = \"{team}\"\napns_key_id_env_var = \"{kid}\"\n\
+                 apns_key_path_env_var = \"{key}\"\ntimeout_ms = 5000\nconnect_timeout_ms = 5000\n"
+            ))
+            .expect("declaration"),
+        );
+        let notify = hylla_config::resolve_notify_config(&cascade).expect("notify");
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).expect("limits"));
+        let limits = WorkLimits::resolve(&cascade).expect("limits");
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        let mut notices = hylla_settings::shipped_notices().expect("shipped");
+        notices.phone.question = true;
+        settings.notices_set(&notices).await.expect("notices");
+        settings
+            .apns_device_set(
+                "phone-1",
+                TOKEN,
+                hylla_settings::ApnsEnvironment::Production,
+                None,
+            )
+            .await
+            .expect("register");
+        let (base, log) = apns_server::spawn_apns(apns_server::accept_all());
+        let base = url::Url::parse(&base).expect("base");
+        let sender = crate::notify::apns::ApnsSender::new(
+            crate::notify::apns::ApnsEndpoints::trusting(base.clone(), base, apns_server::CA_PEM)
+                .expect("roots"),
+        );
+        let orch = server(Some(work_graph(&dir).await), None)
+            .await
+            .with_settings(settings)
+            .with_work_limits(limits)
+            .with_notify(notify)
+            .with_question_link(Some(hylla_settings::shipped_question_link(
+                hylla_config::DataFlavor::Dev,
+            )))
+            .with_apns(std::sync::Arc::new(sender));
+        orch.run_card_create(CardCreateParams {
+            card_id: Some("ship".into()),
+            author: "orchestrator".into(),
+            column: "backlog".into(),
+            title: "ship".into(),
+            body: "b".into(),
+            refs: Vec::new(),
+            work_refs: Vec::new(),
+            parent_card_id: None,
+            attachments: Vec::new(),
+        })
+        .await
+        .expect("card");
+
+        let asked = orch
+            .run_question_ask(QuestionAskParams {
+                card_id: "ship".into(),
+                author: "orchestrator".into(),
+                title: "Ship it?".into(),
+                body: "the private reasons".into(),
+                refs: Vec::new(),
+                work_refs: Vec::new(),
+                attachments: Vec::new(),
+            })
+            .await
+            .expect("ask");
+
+        let pushed = asked.notify.expect("a question reports its push");
+        assert_eq!(
+            (pushed.status, pushed.error.as_deref()),
+            (NotifyStatus::Sent, None)
+        );
+        let seen = log.lock().expect("log");
+        assert_eq!(seen.len(), 1, "one push, to the one registered phone");
+        assert_eq!(seen[0].path, format!("/3/device/{TOKEN}"));
+        let payload: serde_json::Value = serde_json::from_slice(&seen[0].body).expect("json");
+        let link = url::Url::parse(payload["link"].as_str().expect("a tap link")).expect("url");
+        assert_eq!(
+            link.query_pairs()
+                .find(|(k, _)| k == "id")
+                .map(|(_, v)| v.into_owned()),
+            Some(asked.node_id.clone()),
+            "the tap opens the asked question"
+        );
     }
 
     /// Files named on create and on ask are probed before anything is written

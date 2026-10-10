@@ -10,21 +10,17 @@ import {
   it,
   vi,
 } from "vitest";
+import { DesktopIpc } from "./terminalBoundary.test-support";
 
+/** The desktop's answer to each command, across IPC. */
 const invoke = vi.fn(async (_cmd: string, _args?: unknown) => null as unknown);
-type Handler = (event: { payload: unknown }) => void;
-let emit: Handler = () => {};
+const ipc = new DesktopIpc().install();
+ipc.answer = (cmd, args) => invoke(cmd, args);
 
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: (cmd: string, args?: unknown) => invoke(cmd, args),
-  transformCallback: () => 1,
-}));
-vi.mock("@tauri-apps/api/event", () => ({
-  listen: async (_event: string, fn: Handler) => {
-    emit = fn;
-    return () => {};
-  },
-}));
+const OWNER_EVENT = "hylla:terminal-owner";
+/** The desktop's word on who owns a terminal, as it emits it. */
+const emit = (event: { payload: unknown }) =>
+  ipc.emit(OWNER_EVENT, event.payload);
 
 const PTY = 9;
 
@@ -47,7 +43,7 @@ async function shown(
       <mod.TerminalOwnerCursor pty={PTY} onTap={onTap} />
     </div>,
   );
-  await vi.waitFor(() => expect(typeof emit).toBe("function"));
+  await vi.waitFor(() => expect(ipc.listening(OWNER_EVENT)).toBeGreaterThan(0));
   return mod;
 }
 
@@ -358,7 +354,9 @@ describe("the ownership blur, for assistive tech", () => {
         <mod.TerminalOwnerCursor pty={PTY} />
       </CoverOnTouch.Provider>,
     );
-    await vi.waitFor(() => expect(typeof emit).toBe("function"));
+    await vi.waitFor(() =>
+      expect(ipc.listening(OWNER_EVENT)).toBeGreaterThan(0),
+    );
     emit({ payload: word(3) });
 
     const blur = await screen.findByTestId("terminal-owner-blur");

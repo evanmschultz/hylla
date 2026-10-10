@@ -10,8 +10,8 @@
  * A box starts as one line, grows with its text to `maxLines`, then scrolls
  * inside. Plain Enter keeps its newline; Ctrl+Enter or ⌘+Enter sends.
  *
- * Pinned under a card's thread it folds away with the one fold arrow
- * (DL-546), leaving its label line, so the thread gets the room.
+ * Pinned under a card's thread it folds away from its label line (DL-564),
+ * leaving that line, so the thread gets the room.
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -22,8 +22,8 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { FoldBar } from "@/components/ui/fold-bar";
 import { More } from "@/components/ui/fold-more";
-import { FoldToggle } from "@/components/ui/fold-toggle";
 import { Label } from "@/components/ui/label";
 import { RemovableChip } from "@/components/ui/removable-chip";
 import { Textarea } from "@/components/ui/textarea";
@@ -82,6 +82,34 @@ export const COMPOSER = "[data-composer]";
  */
 export const COMPOSER_MAX_LINES = 6;
 
+/**
+ * What is held at the top of a pinned box's area covers the box scrolled
+ * under it, its focus ring too: the ring is drawn outside the box, and a
+ * cover only as wide as the box left its sides showing beside the held
+ * lines.
+ */
+const HELD_COVERS = "-mx-1 bg-card px-1";
+
+/**
+ * The Send row of a pinned box is not drawn while the card leaves the box
+ * too little room (`data-card-tight`, `markTightPanel`), nothing in the box
+ * has focus and nothing is written in it, as in a short window with the
+ * card's header open: there the card's foot cut Send in half. The label,
+ * who it goes to and the box show whole. Moving into the box, or to anything
+ * in it, brings the row back, and the header folds for the writing where it
+ * must (`useCardHeader`). Only an empty box's: its Send cannot be pressed,
+ * so the row never goes from under a press, as WebKit moving focus to the
+ * card on a press of Send would make it. A menu opened from the box's area,
+ * as who it goes to opens, takes focus into the menu but keeps the row: gone,
+ * it moved the menu's button and the menu under the press that opened it,
+ * and the release picked a name.
+ *
+ * Decided by the stylesheet, so `markTightPanel` measures with the row in
+ * place and the row comes back in the frame focus moves.
+ */
+const SEND_ROW_AWAY_AT_REST =
+  "[[data-card-tight]_[data-card-dock]:not(:focus-within):not(:has([aria-haspopup=menu][aria-expanded=true]))_[data-composer-empty]_&]:hidden";
+
 /** The bar's Markdown keys over a composer, in the order they show. */
 const MARKDOWN_KEYS: readonly {
   mark: MarkdownMark;
@@ -101,6 +129,52 @@ const MARKDOWN_KEYS: readonly {
 function setRef<T>(ref: Ref<T> | undefined, value: T | null): void {
   if (typeof ref === "function") ref(value);
   else if (ref != null) (ref as { current: T | null }).current = value;
+}
+
+/**
+ * Where what is held at the top of a pinned box's area ends, on screen: the
+ * label line and the "To" row as drawn now. The box's scroll margin can say
+ * more, as it keeps the row's room while the phone's keyboard hides the row.
+ */
+export function heldFoot(box: HTMLElement, area: HTMLElement): number {
+  const areaTop = area.getBoundingClientRect().top + area.clientTop;
+  let foot = areaTop;
+  for (const el of box
+    .closest(COMPOSER)
+    ?.querySelectorAll<HTMLElement>("[data-composer-held]") ?? [])
+    if (el.offsetHeight > 0)
+      foot = Math.max(foot, el.getBoundingClientRect().bottom);
+  return foot;
+}
+
+/**
+ * Scrolls `area`, and only `area`, so the box's last line, where the caret
+ * is as text is typed, shows clear of what is held over the area's top, and
+ * `send` shows under it, moving the area as little as it can. Where both do
+ * not fit, the typed line wins.
+ *
+ * `scrollIntoView` scrolls every box around it as well, and WebKit scrolled
+ * the card's thread with it: the thread jumped under the person typing.
+ */
+export function revealTyping(
+  box: HTMLElement,
+  send: HTMLElement | null,
+  area: HTMLElement,
+): void {
+  const style = getComputedStyle(box);
+  const r = box.getBoundingClientRect();
+  const lineTop =
+    r.bottom -
+    (Number.parseFloat(style.paddingBottom) || 0) -
+    (Number.parseFloat(style.lineHeight) || 0);
+  const foot = Math.max(r.bottom, send?.getBoundingClientRect().bottom ?? 0);
+  const top = heldFoot(box, area);
+  const bottom =
+    area.getBoundingClientRect().top + area.clientTop + area.clientHeight;
+  // Down far enough for the foot, never so far the typed line goes under
+  // what is held at the top.
+  if (foot > bottom) area.scrollTop += Math.min(foot - bottom, lineTop - top);
+  else if (lineTop < top) area.scrollTop -= top - lineTop;
 }
 
 /**
@@ -158,16 +232,19 @@ export function sendFailure(err: unknown): SendFailure {
 
 /**
  * A send that did not land, under the box whose text is kept. `what` names
- * what was sent: "Comment", "Card".
+ * what was sent: "Comment", "Card". `kept` says what is still there to send
+ * again, where more than the text is.
  */
 export function SendRefused({
   what,
   failure,
   onDismiss,
+  kept = "Your text is kept.",
 }: {
   what: string;
   failure: SendFailure;
   onDismiss: () => void;
+  kept?: string;
 }): ReactElement {
   const more = failure.unsure ? failure.message : failure.detail;
   return (
@@ -185,13 +262,13 @@ export function SendRefused({
             <>
               Hylla cannot tell if it was saved.
               <br />
-              Your text is kept. Sending again never saves it twice.
+              {kept} Sending again never saves it twice.
             </>
           ) : (
             <>
               {failure.message}
               <br />
-              Your text is kept.
+              {kept}
             </>
           )}
           {more !== undefined && <More title="More">{more}</More>}
@@ -451,9 +528,8 @@ export interface ComposerProps {
    */
   namedBy?: { lead: string; id: string };
   /**
-   * The fold arrow at the end of the label's line, for a box pinned under a
-   * thread: folded, only that line shows. `what` names the box in the
-   * arrow's name.
+   * The label's whole line folds the box, for a box pinned under a thread:
+   * folded, only that line shows. `what` names the box in the fold's name.
    */
   fold?: { folded: boolean; onToggle: () => void; what: string };
   /** Fields above the box, such as a new card's title and column. */
@@ -498,6 +574,11 @@ export interface ComposerProps {
    * a box under a question that needs its room.
    */
   filesInFull?: boolean;
+  /**
+   * Where files dropped from Finder join the files waiting to go, such as
+   * the whole card a box is pinned under. The box itself when not given.
+   */
+  dropRegion?: HTMLElement | null;
   formRef?: Ref<HTMLFormElement>;
   boxRef?: Ref<HTMLTextAreaElement>;
   className?: string;
@@ -529,6 +610,7 @@ export function Composer({
   previewUnder,
   maxLines,
   filesInFull = false,
+  dropRegion,
   formRef,
   boxRef,
   className = "",
@@ -548,8 +630,12 @@ export function Composer({
     },
     [boxRef],
   );
+  const [formEl, setFormEl] = useState<HTMLFormElement | null>(null);
   const attachForm = useCallback(
-    (el: HTMLFormElement | null) => setRef(formRef, el),
+    (el: HTMLFormElement | null) => {
+      setFormEl(el);
+      setRef(formRef, el);
+    },
     [formRef],
   );
 
@@ -644,6 +730,8 @@ export function Composer({
       compact={!filesInFull}
       alertsIn={alerts}
       noteIn={note}
+      dropRegion={dropRegion === undefined ? formEl : dropRegion}
+      dropSays={`Drop files to send with ${previewOf}`}
       onSaved={(saved) => setFiles((was) => [...was, saved])}
     />
   );
@@ -720,72 +808,110 @@ export function Composer({
     return () => observer.disconnect();
   }, [top]);
   const stuck = pinned && held !== "none";
-  // What is held at the top changes as the card around it gives or takes
-  // room, as when its header folds for the writing. The box being written in
-  // was brought into view clear of what was held then; it is put clear of
-  // what is held now, never left under the "To" row.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when what is held changes.
+  // While the box is written in, its last line, where the caret is, and Send
+  // stay in sight in the pinned area: as the box grows with the text, as the
+  // area grows or shrinks when the card's header folds or opens, and as what
+  // is held at the area's top changes. A box that grows past the area's foot
+  // would otherwise take the line being typed out of sight, and the browser
+  // brings the caret into view before the box has grown, not after.
+  const [sendButton, setSendButton] = useState<HTMLButtonElement | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when what is held changes, as well as on every resize it watches.
   useLayoutEffect(() => {
     const b = box.current;
-    if (!pinned || b === null || document.activeElement !== b) return;
-    // jsdom has no scrolling to do.
-    b.scrollIntoView?.({ block: "nearest" });
-  }, [pinned, held, heldHeight]);
+    const area = top?.parentElement?.parentElement;
+    if (!pinned || b === null || area == null) return;
+    const keep = () => {
+      if (document.activeElement !== b) return;
+      // Text put in by the page, as a Markdown key does, moves no caret into
+      // view inside the box the way a typed key does: with the caret at the
+      // end, the box's own text is scrolled to its end.
+      if (b.selectionEnd === b.value.length) b.scrollTop = b.scrollHeight;
+      revealTyping(b, sendButton, area);
+    };
+    keep();
+    // Moving into the box: the browser shows the box, not Send under it.
+    b.addEventListener("focus", keep);
+    // A key typed once the box is at its most lines grows nothing, and
+    // WebKit then brings the caret into view by scrolling the area too,
+    // to just the caret: Send goes under the area's foot. Put right once
+    // that has happened, a frame on.
+    let frame = 0;
+    const typed = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(keep);
+    };
+    b.addEventListener("input", typed);
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(keep);
+    observer?.observe(b);
+    observer?.observe(area);
+    return () => {
+      cancelAnimationFrame(frame);
+      b.removeEventListener("focus", keep);
+      b.removeEventListener("input", typed);
+      observer?.disconnect();
+    };
+  }, [pinned, top, sendButton, held, heldHeight]);
 
-  const head = (
-    <div
-      data-composer-head=""
-      className={`flex min-w-0 items-center gap-2 ${pinned ? "min-h-11" : ""}`}
+  const labelLine = (
+    <Label
+      htmlFor={boxId}
+      className="block min-w-0 flex-1 truncate leading-normal [&_*]:whitespace-nowrap!"
     >
-      <Label
-        htmlFor={boxId}
-        className="block min-w-0 flex-1 truncate leading-normal [&_*]:whitespace-nowrap!"
-      >
-        {label}
-      </Label>
-      {recipients !== undefined && !closed && (
-        // Shown in place of the "To" row while the box is typed in above a
-        // phone's keyboard (`phoneInputs.css`): the thread needs that row's
-        // room, and who it goes to is still said, on a line already drawn.
-        // The first name and how many more, never a name cut off unsaid;
-        // every name is the box's description, so a screen reader hears them.
-        <span
-          data-composer-to-summary=""
-          className="hidden max-w-[55%] min-w-0 shrink text-sm text-muted-foreground"
-        >
-          <span id={`${boxId}-recipients`} className="sr-only">
-            {toWords(recipients.picked)}
-          </span>
-          <span aria-hidden="true" className="flex min-w-0">
-            {recipients.picked.length === 0 ? (
-              <span className="truncate">{PICK_RECIPIENT}</span>
-            ) : (
-              <>
-                <span className="min-w-0 truncate">
-                  To {recipients.picked[0]}
-                </span>
-                <span className="shrink-0 whitespace-pre">
-                  {andMore(recipients.picked)}
-                </span>
-              </>
-            )}
-          </span>
-        </span>
-      )}
-      {labelExtra}
-      {fold !== undefined && (
-        <FoldToggle
-          folded={fold.folded}
-          onToggle={fold.onToggle}
-          what={fold.what}
-          foldsTo="bottom"
-          aria-controls={`${boxId}-body`}
-          data-testid="composer-fold"
-          className="-mr-2 shrink-0"
-        />
-      )}
-    </div>
+      {label}
+    </Label>
   );
+  const toSummary = recipients !== undefined && !closed && (
+    // Shown in place of the "To" row while the box is typed in above a
+    // phone's keyboard (`phoneInputs.css`): the thread needs that row's
+    // room, and who it goes to is still said, on a line already drawn.
+    // The first name and how many more, never a name cut off unsaid;
+    // every name is the box's description, so a screen reader hears them.
+    <span
+      data-composer-to-summary=""
+      className="hidden max-w-[55%] min-w-0 shrink text-sm text-muted-foreground"
+    >
+      <span id={`${boxId}-recipients`} className="sr-only">
+        {toWords(recipients.picked)}
+      </span>
+      <span aria-hidden="true" className="flex min-w-0">
+        {recipients.picked.length === 0 ? (
+          <span className="truncate">{PICK_RECIPIENT}</span>
+        ) : (
+          <>
+            <span className="min-w-0 truncate">To {recipients.picked[0]}</span>
+            <span className="shrink-0 whitespace-pre">
+              {andMore(recipients.picked)}
+            </span>
+          </>
+        )}
+      </span>
+    </span>
+  );
+  const head =
+    fold === undefined ? (
+      <div data-composer-head="" className="flex min-w-0 items-center gap-2">
+        {labelLine}
+        {toSummary}
+        {labelExtra}
+      </div>
+    ) : (
+      // The whole label line folds the box (DL-564).
+      <FoldBar
+        data-composer-head=""
+        folded={fold.folded}
+        onToggle={fold.onToggle}
+        what={fold.what}
+        foldsTo="bottom"
+        bodyId={`${boxId}-body`}
+        controls={labelExtra}
+        pressTestId="composer-fold"
+        className="flex-nowrap gap-x-2"
+      >
+        {labelLine}
+        {toSummary}
+      </FoldBar>
+    );
 
   return (
     <form
@@ -793,7 +919,9 @@ export function Composer({
       onSubmit={onSubmit}
       data-testid={testId}
       data-composer=""
-      className={`flex flex-col gap-1.5 ${className}`}
+      data-composer-empty={text.trim() === "" ? "" : undefined}
+      // Positioned: the sign for files dragged over it covers it.
+      className={`relative flex flex-col gap-1.5 ${className}`}
       style={
         stuck
           ? ({ "--composer-top": `${heldHeight}px` } as CSSProperties)
@@ -807,7 +935,7 @@ export function Composer({
             ref={setTop}
             data-composer-top=""
             data-composer-held={held === "both" ? "" : undefined}
-            className={`flex flex-col gap-1.5 ${held === "both" ? "sticky top-0 z-10 bg-card" : ""}`}
+            className={`flex flex-col gap-1.5 ${held === "both" ? `sticky top-0 z-10 ${HELD_COVERS}` : ""}`}
           >
             {head}
             {/* Folded, only the label line shows. */}
@@ -818,7 +946,9 @@ export function Composer({
           {held !== "both" && !fold.folded && toRow !== false && (
             <div
               data-composer-held={held === "row" ? "" : undefined}
-              className={held === "row" ? "sticky top-0 z-10 bg-card" : ""}
+              className={
+                held === "row" ? `sticky top-0 z-10 ${HELD_COVERS}` : ""
+              }
             >
               {toRow}
             </div>
@@ -940,10 +1070,11 @@ export function Composer({
           // the row where it has room for them, and wrap under it where not.
           <div
             data-composer-send-row=""
-            className="flex flex-wrap items-center gap-x-3 gap-y-1"
+            className={`flex flex-wrap items-center gap-x-3 gap-y-1 ${pinned ? SEND_ROW_AWAY_AT_REST : ""}`}
           >
             <span className="flex shrink-0 items-center gap-x-3">
               <Button
+                ref={setSendButton}
                 type="submit"
                 disabled={!sendable}
                 {...tap}

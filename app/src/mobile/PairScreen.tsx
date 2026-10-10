@@ -1,9 +1,8 @@
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Fold } from "@/components/ui/fold-bar";
 import { Input } from "@/components/ui/input";
 import { thisDevice } from "@/modules/sidebar/lib/desktopSession";
-import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
 import {
   checkPermissions,
   Format,
@@ -59,7 +58,6 @@ export function PairScreen({
   const [label, setLabel] = React.useState(thisDevice);
   const [waiting, setWaiting] = React.useState(false);
   const [scanProblem, setScanProblem] = React.useState<ScanProblem>(null);
-  const [moreOpen, setMoreOpen] = React.useState(false);
   const trimmed = code.trim();
   const name = label.trim() || thisDevice();
 
@@ -172,31 +170,12 @@ export function PairScreen({
         </Alert>
       ) : null}
 
-      <details
-        className="text-base"
-        onToggle={(e) => setMoreOpen(e.currentTarget.open)}
-      >
-        {/* A flex summary drops the browser's own marker, so it draws one:
-            without it More reads as a label, not something that opens. */}
-        <summary className="flex min-h-(--touch-target) cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden">
-          <span
-            data-disclosure-marker
-            aria-hidden="true"
-            className={`flex transition-transform motion-reduce:transition-none${
-              moreOpen ? " rotate-90" : ""
-            }`}
-          >
-            {/* Drawn in the text colour: iOS shows a ▶ character as a colour
-                emoji tile. */}
-            <HugeiconsIcon icon={ArrowRight01Icon} size={16} strokeWidth={2} />
-          </span>
-          More
-        </summary>
+      <Fold title="More" className="text-base" testId="pair-more">
         <div className="flex flex-col gap-5 pt-2">
           {/* Prefilled, so it is a thing to change rather than a thing to do. */}
           <div className="flex flex-col gap-2">
             <label htmlFor="device-name" className="font-medium">
-              Phone name
+              Device name
             </label>
             <Input
               id="device-name"
@@ -261,7 +240,7 @@ export function PairScreen({
             Scan in Hylla, not the Camera app.
           </p>
         </div>
-      </details>
+      </Fold>
     </main>
   );
 }

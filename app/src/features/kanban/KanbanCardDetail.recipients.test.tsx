@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
-import type { HyllaClient, KanbanFreeCard } from "@/lib/hylla";
+import type { KanbanFreeCard } from "@/lib/hylla";
 import {
   act,
   cleanup,
@@ -11,8 +11,22 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type AnswerDesk, replyDesktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
+
+// The card and Hylla's own client run for real; only the desktop answers,
+// through Tauri's own IPC mock (`desktop.test-support.ts`). Installed before
+// any module loads: some ask the desktop as they import.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  // Until a test's own desktop answers, a command is refused, never null.
+  mocks.mockIPC((cmd) => {
+    throw `the test's desktop has no ${cmd}`;
+  });
+});
 
 /**
  * Who what the reader writes on a card goes to (DL-554): the default
@@ -24,6 +38,7 @@ import { KanbanCardDetail } from "./KanbanCardDetail";
 beforeEach(() => stubDraftStorage());
 afterEach(() => {
   cleanup();
+  clearMocks();
   vi.unstubAllGlobals();
 });
 
@@ -56,24 +71,44 @@ function boardCard(over: Partial<KanbanFreeCard> = {}): KanbanFreeCard {
   };
 }
 
+/**
+ * The desktop behind Hylla's own client: its comment and reply commands save
+ * and are handed what the client sent, field by field, so a test reads who
+ * each send went to as the desktop received it.
+ */
 function client() {
-  return {
-    kanbanCardComment: vi.fn(async () => ({
+  const comment = vi.fn(
+    (
+      _card: string,
+      _key: string,
+      _text: string,
+      _to: string[],
+      _attachments: string[],
+    ) => ({
       node_id: "hylla.work@main/comment/new",
       card_id: CARD,
       attached: 0,
-    })),
-    kanbanCardAnswer: vi.fn(async () => ({
-      answer_id: "hylla.work@main/answer/new",
-      run_id: null,
-      step_key: null,
-      run_status: null,
-    })),
-    kanbanCardDelete: vi.fn(),
-  } as unknown as HyllaClient & {
-    kanbanCardComment: ReturnType<typeof vi.fn>;
-    kanbanCardAnswer: ReturnType<typeof vi.fn>;
-  };
+    }),
+  );
+  const answer = vi.fn<AnswerDesk>(() => ({
+    answer_id: "hylla.work@main/answer/new",
+    run_id: null,
+    step_key: null,
+    run_status: null,
+  }));
+  const d = replyDesktop(answer, undefined, {
+    hylla_card_comment: ({ request }) => {
+      const r = request as {
+        card_id: string;
+        key: string;
+        text: string;
+        to: string[];
+        attachments?: string[];
+      };
+      return comment(r.card_id, r.key, r.text, r.to, r.attachments ?? []);
+    },
+  });
+  return { client: d.client, comment, answer };
 }
 
 function panel(card: KanbanFreeCard, c = client()) {
@@ -82,7 +117,7 @@ function panel(card: KanbanFreeCard, c = client()) {
       card={card}
       person={ME}
       recipientsDefault={DEFAULT_TO}
-      client={c}
+      client={c.client}
       onAnswered={vi.fn()}
       onClose={vi.fn()}
       onDeleted={vi.fn()}
@@ -141,7 +176,7 @@ describe("the comment box's recipients", () => {
     const c = panel(boardCard());
     expect(chips()).toEqual(DEFAULT_TO);
     await sendComment("Looks right.");
-    expect(c.kanbanCardComment).toHaveBeenCalledWith(
+    expect(c.comment).toHaveBeenCalledWith(
       CARD,
       expect.any(String),
       "Looks right.",
@@ -190,7 +225,7 @@ describe("Respond and Respond all (DL-554 item 3, DL-555 item 3)", () => {
       within(screen.getByTestId("kanban-comment-form")).getByRole("textbox"),
     );
     await sendComment("Agreed.");
-    expect(c.kanbanCardComment).toHaveBeenCalledWith(
+    expect(c.comment).toHaveBeenCalledWith(
       CARD,
       expect.any(String),
       "Agreed.",
@@ -210,7 +245,7 @@ describe("Respond and Respond all (DL-554 item 3, DL-555 item 3)", () => {
     );
     expect(chips()).toEqual(["builder", "planner"]);
     await sendComment("Both of you.");
-    expect(c.kanbanCardComment).toHaveBeenCalledWith(
+    expect(c.comment).toHaveBeenCalledWith(
       CARD,
       expect.any(String),
       "Both of you.",
@@ -289,7 +324,7 @@ describe("writing in a short window", () => {
     expect(detail.getAttribute("data-card-head")).toBe("hidden");
 
     await sendComment("Agreed.");
-    expect(c.kanbanCardComment).toHaveBeenCalled();
+    expect(c.comment).toHaveBeenCalled();
     expect(detail.getAttribute("data-card-head")).toBe("shown");
     expect(screen.getByTestId("kanban-answer-status").textContent).toBe(
       "Comment saved.",
@@ -323,7 +358,7 @@ describe("who it goes to is kept with the text", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Send comment" }));
     });
-    expect(c.kanbanCardComment).toHaveBeenCalledWith(
+    expect(c.comment).toHaveBeenCalledWith(
       CARD,
       expect.any(String),
       "All of you.",
@@ -384,9 +419,7 @@ describe("who it goes to is kept with the text", () => {
         within(form()).getByRole("button", { name: "Send reply" }),
       );
     });
-    expect(c.kanbanCardAnswer).toHaveBeenCalledWith(CARD, "q-open", "Yes.", [
-      "builder",
-    ]);
+    expect(c.answer).toHaveBeenCalledWith(CARD, "q-open", "Yes.", ["builder"]);
   });
 });
 
@@ -453,7 +486,7 @@ describe("the pinned box's To row on a narrow screen", () => {
         ).toBe("lead and 1 more"),
       );
       await sendComment("Both.");
-      expect(c.kanbanCardComment).toHaveBeenCalledWith(
+      expect(c.comment).toHaveBeenCalledWith(
         CARD,
         expect.any(String),
         "Both.",
@@ -603,7 +636,7 @@ describe("a reply's recipients", () => {
     await act(async () => {
       fireEvent.click(within(form).getByRole("button", { name: "Send reply" }));
     });
-    expect(c.kanbanCardAnswer).toHaveBeenCalledWith(CARD, "q-open", "Yes.", [
+    expect(c.answer).toHaveBeenCalledWith(CARD, "q-open", "Yes.", [
       "builder",
       ...DEFAULT_TO,
     ]);

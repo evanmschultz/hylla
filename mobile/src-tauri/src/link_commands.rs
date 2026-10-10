@@ -95,9 +95,10 @@ impl std::fmt::Display for LinkCommandError {
 impl std::error::Error for LinkCommandError {}
 
 /// Which posture the webview takes, by the cause this side can actually name. `refused` is the
-/// desktop ANSWERING no and `unreachable` is a desktop never reached — the one kind the webview
-/// keeps dialling — so an arm in the wrong posture either spends the declared retry budget on a
-/// desktop that can never admit this phone, or gives up on one a redial would have reached.
+/// desktop ANSWERING no and `unreachable` is a desktop never reached. The webview redials both
+/// within the declared budget and stops as refused only when every dial in the run was refused,
+/// a stop no hint redials; so an arm in the wrong posture either keeps asking a desktop that can
+/// never admit this phone, or settles as refused on one a later dial would have reached.
 /// Matched arm by arm with no wildcard: a new client failure must be placed by hand rather than
 /// inherit a cause nobody checked.
 fn client_kind(e: &ClientError) -> &'static str {
@@ -952,9 +953,10 @@ mod tests {
     }
 
     /// A desktop that re-keyed cannot read a hello sealed to the key this phone pinned, so it
-    /// answers with the uniform refusal. The webview stops dialling on `refused` and keeps
-    /// dialling on `unreachable`, so calling this the network would spend the whole declared
-    /// budget against a desktop that can never admit this pin.
+    /// answers with the uniform refusal. The webview redials both kinds within the declared
+    /// budget, but only a run refused on every dial stops as `refused`, which no foreground or
+    /// network hint redials. Calling this the network would stop as "can't reach" instead and
+    /// redial on every hint against a desktop that can never admit this pin.
     #[test]
     fn a_desktop_that_rekeyed_is_refused_rather_than_reported_unreachable() {
         let store = Arc::new(MemoryStore::default());

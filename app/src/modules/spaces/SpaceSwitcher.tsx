@@ -6,6 +6,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { useShortcutLabel } from "@/modules/shortcuts";
 import { labelFor, type Tab, TabIcon } from "@/modules/tabs";
 import {
@@ -17,7 +18,7 @@ import {
   PlusSignIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { InlineRename } from "./components/InlineRename";
 import { accentFor } from "./lib/spaceColor";
@@ -427,6 +428,7 @@ function SpaceRow({
   onJumpTab,
   onCloseTab,
 }: SpaceRowProps) {
+  const tabsId = useId();
   const isDragging = dragging?.kind === "space" && dragging.id === space.id;
   const moveTarget = drop?.kind === "into-space" && drop.spaceId === space.id;
   const reorderEdge =
@@ -463,15 +465,26 @@ function SpaceRow({
               : "hover:bg-accent/50",
         )}
       >
+        {/* A tree row's arrow, as a folder's in the file tree (DL-564): the
+            row goes to the space, and only this shows or hides its tabs. A
+            finger's size on a phone. On a desktop a pointer's 24 px, its
+            margin keeping the row as tall and the name where they were. */}
         <button
           type="button"
           data-no-drag
-          aria-label={expanded ? "Collapse" : "Expand"}
+          aria-label={`${expanded ? "Hide" : "Show"} tabs in ${space.name}`}
+          aria-expanded={expanded}
+          aria-controls={expanded ? tabsId : undefined}
           onClick={(e) => {
             e.stopPropagation();
             onToggle();
           }}
-          className="flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground/60 hover:text-foreground"
+          className={cn(
+            "flex shrink-0 items-center justify-center rounded-sm text-muted-foreground/60 hover:text-foreground",
+            isPhoneBuild()
+              ? "-my-1.5 -ml-1.5 size-(--touch-target)"
+              : "-m-1 size-6",
+          )}
         >
           <HugeiconsIcon
             icon={expanded ? ArrowDown01Icon : ArrowRight01Icon}
@@ -525,7 +538,7 @@ function SpaceRow({
       </div>
 
       {expanded && (
-        <div className="flex flex-col gap-px py-0.5 pl-10 pr-0.5">
+        <div id={tabsId} className="flex flex-col gap-px py-0.5 pl-10 pr-0.5">
           {tabs.map((t) => (
             <TabRow
               key={t.id}

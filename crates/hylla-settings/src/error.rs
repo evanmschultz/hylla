@@ -659,6 +659,16 @@ pub enum SettingsError {
         primary_code: i32,
     },
 
+    /// A board search declaration that cannot be honoured, such as embeddings
+    /// turned on with no model named. Refused before it is written.
+    #[error("board search setting refused: {reason}")]
+    InvalidBoardSearch {
+        /// The field at fault.
+        field: &'static str,
+        /// What is wrong with it.
+        reason: &'static str,
+    },
+
     /// An underlying storage-driver failure (SQL, IO, or a `CHECK`/constraint
     /// violation — e.g. `json_valid` rejecting a malformed `definition`).
     /// Callers cannot branch on it by variant; the payload is [`BackendError`],
@@ -712,7 +722,8 @@ impl SettingsError {
             | Self::InvalidRouteEffort { .. }
             | Self::InvalidProfileEnvName { .. }
             | Self::InvalidLagomAsset { .. }
-            | Self::UnknownLagomAsset { .. } => true,
+            | Self::UnknownLagomAsset { .. }
+            | Self::InvalidBoardSearch { .. } => true,
             Self::LagomAssetInUse { .. }
             | Self::PromptNotFound { .. }
             | Self::UnsupportedSchemaVersion { .. }

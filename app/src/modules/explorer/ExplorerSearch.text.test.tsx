@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ExplorerSearch } from "./ExplorerSearch";
@@ -129,18 +130,23 @@ describe("what the file search says reads as body text", () => {
     const skipped = await waitFor(() =>
       screen.getByTestId("explorer-search-skipped-protected"),
     );
-    expect(skipped.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByText(/Library/)).toBeNull();
-    fireEvent.click(skipped);
-    expect(skipped.getAttribute("aria-expanded")).toBe("true");
+    const press = within(skipped).getByRole("button", {
+      name: "Show 1 protected folder skipped",
+    });
     const list = document.getElementById(
-      skipped.getAttribute("aria-controls") ?? "",
+      press.getAttribute("aria-controls") ?? "",
     );
+    expect(press.getAttribute("aria-expanded")).toBe("false");
+    expect(list?.hidden).toBe(true);
+    // The line's words open it, not only its arrow (DL-564).
+    fireEvent.click(within(skipped).getByText("1 protected folder skipped"));
+    expect(press.getAttribute("aria-expanded")).toBe("true");
+    expect(list?.hidden).toBe(false);
     // The whole path, on one line, so its end can be the part kept; the
     // marks that hold its direction are not read as characters.
     expect(list?.textContent?.replace(/‎/g, "")).toBe("/w/Library");
     fireEvent.click(skipped);
-    expect(screen.queryByText(/Library/)).toBeNull();
+    expect(list?.hidden).toBe(true);
   });
 
   it("gives a hit's path at body size, muted as the rest of what it says", async () => {

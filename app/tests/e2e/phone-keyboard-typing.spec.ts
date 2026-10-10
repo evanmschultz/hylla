@@ -492,11 +492,12 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     await expect(detail.getByRole("button", { name: /delete/i })).toHaveCount(
       0,
     );
-    // Back is the board header's plain arrow, above the card (DL-557 item 3).
+    // The header's fold button first: it is the bar the actions sit on. Back
+    // is the board header's plain arrow, above the card (DL-557 item 3).
     const headerKeys = detail.locator('[data-slot="card-header"] button');
     await expect(headerKeys).toHaveCount(2);
-    await expect(headerKeys.nth(0)).toHaveAccessibleName("Card actions");
-    await expect(headerKeys.nth(1)).toHaveAccessibleName("Hide header");
+    await expect(headerKeys.nth(0)).toHaveAccessibleName("Hide header");
+    await expect(headerKeys.nth(1)).toHaveAccessibleName("Card actions");
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });

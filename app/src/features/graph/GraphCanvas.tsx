@@ -7,6 +7,7 @@
  * React StrictMode's throwaway mount.
  */
 
+import { Fold } from "@/components/ui/fold-bar";
 import { Graph } from "@cosmos.gl/graph";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConceptPane } from "./ConceptPane";
@@ -1257,13 +1258,12 @@ export function GraphCanvas({
               {layingOut && <p data-testid="graph-layout-state">laying out…</p>}
             </div>
             {notDrawnByKind.length > 0 && (
-              <details
+              <Fold
+                title="Why not drawn?"
                 className="pointer-events-auto relative mt-1"
-                data-testid="graph-not-drawn-detail"
+                labelClassName="text-muted-foreground"
+                testId="graph-not-drawn-detail"
               >
-                <summary className="cursor-pointer rounded-sm text-muted-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
-                  Why not drawn?
-                </summary>
                 {/* md+ opens SIDEWAYS into empty canvas so the box does not grow:
                   growing would push `rendered` — the number this panel exists
                   to explain — behind the picker, hiding the fact at the moment
@@ -1306,7 +1306,7 @@ export function GraphCanvas({
                     Current nodes only.
                   </p>
                 </div>
-              </details>
+              </Fold>
             )}
           </div>
           <div

@@ -1,60 +1,23 @@
+// @vitest-environment jsdom
 import { Slider } from "@/components/ui/slider";
-import type {
-  CustomThemeDeletionReceipt,
-  ThemeAuthorityJsonValue,
-  ThemeAuthorityMutationResult,
-} from "@/modules/theme/customThemes";
+import { DEFAULT_THEME_ID, ThemeProvider, useTheme } from "@/modules/theme";
+import type { ThemeAuthorityJsonValue } from "@/modules/theme/customThemes";
+import {
+  idb,
+  installFakeIndexedDb,
+} from "@/modules/theme/indexedDb.test-support";
+import { LEGACY_THEME_FILE_EXT } from "@/modules/theme/themeFileExt";
 import type { Theme } from "@/modules/theme/types";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { act, cleanup, render } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
-
-vi.mock("@/modules/settings/preferences", () => ({
-  usePreferencesStore: vi.fn(),
-}));
-
-vi.mock("@/modules/settings/store", () => ({
-  EDITOR_THEME_AUTO: "auto",
-  EDITOR_THEME_LABELS: {},
-  EDITOR_THEME_MODE: {},
-  EDITOR_THEMES: [],
-  setThemeId: vi.fn(),
-  setBackgroundBlur: vi.fn(),
-  setBackgroundImageId: vi.fn(),
-  setBackgroundKind: vi.fn(),
-  setBackgroundOpacity: vi.fn(),
-  setEditorTheme: vi.fn(),
-}));
-
-vi.mock("@/modules/theme", () => ({ useTheme: vi.fn() }));
-vi.mock("@/modules/theme/bgImageStore", () => ({
-  deleteBgImage: vi.fn(),
-  importBgImageFromFile: vi.fn(),
-}));
-vi.mock("@/modules/theme/customThemes", async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import("@/modules/theme/customThemes")>();
-  return {
-    ...original,
-    deleteCustomTheme: vi.fn(),
-    repairCustomThemeIdentityConflicts: vi.fn(),
-    restoreCustomThemeDeletion: vi.fn(),
-    saveCustomTheme: vi.fn(),
-    selectAuthoritativeTheme: vi.fn(),
-  };
-});
-vi.mock("@/modules/theme/themeFiles", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/modules/theme/themeFiles")>()),
-  emitThemeEdit: vi.fn(),
-  themeFilePath: vi.fn(),
-}));
-vi.mock("@/modules/workspace", () => ({ currentWorkspaceEnv: vi.fn() }));
-vi.mock("@tauri-apps/api/core", () => ({
-  convertFileSrc: vi.fn(),
-  invoke: vi.fn(),
-}));
-vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: vi.fn() }));
-vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: vi.fn() }));
-
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  type Answer,
+  type Call,
+  settingsHost,
+  themeAuthority,
+} from "./settingsHost.test-support";
 import {
   assertBoundedFiles,
   backgroundBlurValueText,
@@ -71,10 +34,41 @@ import {
   ThemeMutationSerialQueue,
   TransactionError,
 } from "./ThemesSection";
-import { LEGACY_THEME_FILE_EXT } from "@/modules/theme/themeFileExt";
 
-function sliderAttributes(markup: string): string {
-  return markup.match(/<span\b([^>]*\brole="slider"[^>]*)>/)?.[1] ?? "";
+// Every transaction runs its real steps: the custom-theme client, the settings
+// store and the background-image store. Only what sits outside Hylla answers:
+// the desktop, through Tauri's own IPC mock, and the browser's IndexedDB,
+// which jsdom lacks. Installed before any module loads: some ask the host as
+// they import.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("settings");
+  mocks.mockIPC(() => null);
+});
+installFakeIndexedDb();
+
+// One desktop for the whole file: the custom-theme client keeps the last
+// revision it saw for as long as the page lives, as it does in the app.
+const themes = themeAuthority();
+
+/** The desktop's app-config folder, its path joins and its file delete. */
+const PATHS: Record<string, Answer> = {
+  "plugin:path|resolve_directory": () => "/config",
+  "plugin:path|join": ({ paths }) => (paths as string[]).join("/"),
+  fs_delete: () => null,
+};
+
+/** Where background images live in the browser. */
+const BG_DB = "hylla-bg-images";
+
+/** The stored background images, by id. */
+function images(): Map<string, Blob> {
+  let held = idb.dbs.get(BG_DB);
+  if (held === undefined) {
+    held = new Map();
+    idb.dbs.set(BG_DB, held);
+  }
+  return held;
 }
 
 const theme: Theme = {
@@ -88,173 +82,213 @@ const themeRecord: ThemeAuthorityJsonValue = {
   variants: { dark: { colors: { background: "#000" } } },
 };
 
-function mutation(
-  selectedThemeId: string,
-  revision: number,
-): ThemeAuthorityMutationResult {
-  return {
-    status: "committed",
-    requestId: "00000000-0000-4000-8000-000000000001",
-    revision,
-    originalOutcome: "committed",
-    repairs: [],
-    snapshot: {
-      schemaVersion: 1,
-      revision,
-      replayReceiptCapacity: 256,
-      oldestReplayRevision: 1,
-      selectedThemeId,
-      records: selectedThemeId === theme.id ? [themeRecord] : [],
-      usableRecords: selectedThemeId === theme.id ? [theme] : [],
-      conflicts: [],
-      migrationDiagnostics: [],
-    },
+/** What the desktop's theme authority holds, as another window left it. */
+function seed(records: ThemeAuthorityJsonValue[], selected: string) {
+  themes.state.records = structuredClone(records) as { id: string }[];
+  themes.state.selected = selected;
+  themes.state.revision += 1;
+}
+
+let answers: Record<string, Answer>;
+let host: { calls: Call[]; disk: { desktop: Record<string, unknown> } };
+
+beforeEach(() => {
+  seed([], "terax-default");
+  idb.abortCommitOf = null;
+  images().clear();
+  answers = { ...themes.answers, ...PATHS };
+  host = settingsHost(answers);
+});
+
+afterEach(async () => {
+  cleanup();
+  await new Promise((r) => setTimeout(r, 0));
+  clearMocks();
+});
+
+/**
+ * The writes each transaction made, in order: theme-authority mutations,
+ * theme-file deletes and stored preferences. Reads are left out.
+ */
+function steps(calls: Call[] = host.calls): string[] {
+  return calls.flatMap(({ cmd, args }) => {
+    if (cmd === "theme_authority_mutate") {
+      const op = (
+        args.request as {
+          operation: {
+            kind: string;
+            themeId?: string;
+            record?: { id: string };
+          };
+        }
+      ).operation;
+      return [`${op.kind}:${op.themeId ?? op.record?.id ?? ""}`];
+    }
+    if (cmd === "fs_delete") return [`delete-file:${args.path}`];
+    if (cmd === "hylla_app_store_set") return [`${args.key}=${args.value}`];
+    return [];
+  });
+}
+
+/** The desktop's answer to a `kind` mutation is garbled: whether it ran is unknown. */
+function garble(kind: string) {
+  const real = themes.answers.theme_authority_mutate;
+  answers.theme_authority_mutate = (args) =>
+    (args.request as { operation: { kind: string } }).operation.kind === kind
+      ? { status: "garbled" }
+      : real(args);
+}
+
+/**
+ * The desktop refuses to store `key` the first `times` it is asked, saying
+ * `said`; `onRefuse` runs as it refuses.
+ */
+function refuseWrite(
+  key: string,
+  said: string,
+  times = Number.POSITIVE_INFINITY,
+  onRefuse: () => void = () => {},
+) {
+  let refused = 0;
+  answers.hylla_app_store_set = (args) => {
+    if (args.key === key && refused < times) {
+      refused += 1;
+      onRefuse();
+      throw said;
+    }
+    host.disk.desktop[args.key as string] = args.value;
+    return null;
   };
 }
 
-function deletionReceipt(
-  selectedThemeIdBeforeDeletion = theme.id,
-  selectedThemeIdObservedInResultSnapshot = "terax-default",
-): CustomThemeDeletionReceipt {
-  return {
-    id: theme.id,
-    theme,
-    record: themeRecord,
-    revision: 2,
-    selectedThemeIdBeforeDeletion,
-    selectedThemeIdObservedInResultSnapshot,
-    resultSnapshotRevision: 2,
+/** The theme provider, mounted on this desktop, for its authority refresh. */
+async function provider(): Promise<() => ReturnType<typeof useTheme>> {
+  let view: ReturnType<typeof useTheme> | undefined;
+  function Probe() {
+    view = useTheme();
+    return null;
+  }
+  await act(async () => {
+    render(
+      <ThemeProvider>
+        <Probe />
+      </ThemeProvider>,
+    );
+  });
+  // Only what the transaction under test does is counted.
+  host.calls.length = 0;
+  return () => {
+    if (view === undefined) throw new Error("the provider never rendered");
+    return view;
   };
 }
 
-const receipt = deletionReceipt();
+const THEME_FILE = "/config/themes/custom.hylla-theme";
 
 describe("importCustomThemeTransaction", () => {
   it("serially saves, authoritatively selects, then mirrors the preference", async () => {
-    const calls: string[] = [];
-    const selected = await importCustomThemeTransaction(theme, {
-      saveTheme: vi.fn(async () => {
-        calls.push("save");
-        return mutation("terax-default", 1);
-      }),
-      selectTheme: vi.fn(async () => {
-        calls.push("select");
-        return theme.id;
-      }),
-    });
+    await expect(importCustomThemeTransaction(theme)).resolves.toBe(theme.id);
 
-    expect(selected).toBe(theme.id);
-    expect(calls).toEqual(["save", "select"]);
+    expect(steps()).toEqual([
+      `upsert:${theme.id}`,
+      `select:${theme.id}`,
+      `themeId=${theme.id}`,
+    ]);
+    expect(themes.state.records).toEqual([themeRecord]);
+    expect(themes.state.selected).toBe(theme.id);
   });
 
   it("preserves a committed import and stops the queue on unknown selection", async () => {
-    const selectTheme = vi.fn(async () => {
-      throw new Error("malformed accepted response");
-    });
-    const result = importCustomThemeTransaction(theme, {
-      saveTheme: vi.fn(async () => mutation("terax-default", 1)),
-      selectTheme,
-    });
+    garble("select");
+    const result = importCustomThemeTransaction(theme);
 
     await expect(result).rejects.toMatchObject({
       name: "TransactionError",
       stateKnown: false,
     });
     await expect(result).rejects.toThrow("no destructive rollback");
-    expect(selectTheme).toHaveBeenCalledOnce();
+    // Saved, asked to select once, and nothing undone.
+    expect(steps()).toEqual([`upsert:${theme.id}`, `select:${theme.id}`]);
+    expect(themes.state.records).toEqual([themeRecord]);
   });
 
   it("does not attempt selection or rollback after an unknown save outcome", async () => {
-    const selectTheme = vi.fn();
-    const result = importCustomThemeTransaction(theme, {
-      saveTheme: vi.fn(async () => {
-        throw new Error("malformed save response");
-      }),
-      selectTheme,
-    });
+    garble("upsert");
+    const result = importCustomThemeTransaction(theme);
 
     await expect(result).rejects.toBeInstanceOf(TransactionError);
     await expect(result).rejects.toMatchObject({ stateKnown: false });
-    expect(selectTheme).not.toHaveBeenCalled();
+    expect(steps()).toEqual([`upsert:${theme.id}`]);
   });
 });
 
 describe("background transactions", () => {
-  const file = new File(["image"], "background.png", { type: "image/png" });
+  // A GIF is stored as it is; a still image would be decoded and re-encoded,
+  // which jsdom cannot do.
+  const file = new File(["GIF89a"], "background.gif", { type: "image/gif" });
 
   it("publishes the new reference before deleting the previous image", async () => {
-    const calls: string[] = [];
+    images().set("old", new Blob(["old"]));
+    // Whether the previous image was still stored as each preference landed.
+    const oldHeld: boolean[] = [];
+    answers.hylla_app_store_set = (args) => {
+      oldHeld.push(images().has("old"));
+      host.disk.desktop[args.key as string] = args.value;
+      return null;
+    };
+
     const result = await importBackgroundTransaction(
       { kind: "image", id: "old" },
       file,
-      {
-        importImage: vi.fn(async () => {
-          calls.push("import");
-          return { id: "new", blob: new Blob(["image"]) };
-        }),
-        setImageId: vi.fn(async (id) => {
-          calls.push(`image:${id}`);
-        }),
-        setKind: vi.fn(async (kind) => {
-          calls.push(`kind:${kind}`);
-        }),
-        deleteImage: vi.fn(async (id) => {
-          calls.push(`delete:${id}`);
-        }),
-      },
     );
 
-    expect(result).toEqual({ kind: "image", id: "new" });
-    expect(calls).toEqual(["import", "image:new", "kind:image", "delete:old"]);
+    const id = result.id as string;
+    expect(result).toEqual({ kind: "image", id });
+    expect(steps()).toEqual([
+      `backgroundImageId=${id}`,
+      "backgroundKind=image",
+    ]);
+    expect(oldHeld).toEqual([true, true]);
+    expect([...images().keys()]).toEqual([id]);
   });
 
   it("restores preferences and reports an orphan when imported-image cleanup fails", async () => {
+    images().set("old", new Blob(["old"]));
+    // The kind is refused once, and from then on the image store can commit
+    // nothing, so the imported image cannot be taken back out.
+    refuseWrite("backgroundKind", "kind save failed", 1, () => {
+      idb.abortCommitOf = BG_DB;
+    });
+
     const result = importBackgroundTransaction(
       { kind: "image", id: "old" },
       file,
-      {
-        importImage: vi.fn(async () => ({
-          id: "new",
-          blob: new Blob(["image"]),
-        })),
-        setImageId: vi
-          .fn()
-          .mockResolvedValueOnce(undefined)
-          .mockResolvedValueOnce(undefined),
-        setKind: vi
-          .fn()
-          .mockRejectedValueOnce(new Error("kind save failed"))
-          .mockResolvedValueOnce(undefined),
-        deleteImage: vi.fn(async () => {
-          throw new Error("cleanup failed");
-        }),
-      },
     );
 
-    await expect(result).rejects.toMatchObject({
-      stateKnown: true,
-      orphanImageIds: ["new"],
+    await expect(result).rejects.toMatchObject({ stateKnown: true });
+    const orphan = [...images().keys()].filter((id) => id !== "old");
+    expect(orphan).toHaveLength(1);
+    await expect(result).rejects.toMatchObject({ orphanImageIds: orphan });
+    expect(host.disk.desktop).toMatchObject({
+      backgroundKind: "image",
+      backgroundImageId: "old",
     });
   });
 
   it("restores the previous reference when physical background removal fails", async () => {
-    const setKind = vi.fn(async () => undefined);
-    const setImageId = vi.fn(async () => undefined);
-    const result = removeBackgroundTransaction(
-      { kind: "image", id: "old" },
-      {
-        importImage: vi.fn(),
-        setKind,
-        setImageId,
-        deleteImage: vi.fn(async () => {
-          throw new Error("file busy");
-        }),
-      },
-    );
+    images().set("old", new Blob(["old"]));
+    idb.abortCommitOf = BG_DB;
+
+    const result = removeBackgroundTransaction({ kind: "image", id: "old" });
 
     await expect(result).rejects.toMatchObject({ stateKnown: true });
-    expect(setKind.mock.calls).toEqual([["none"], ["image"]]);
-    expect(setImageId.mock.calls).toEqual([[null], ["old"]]);
+    expect(steps()).toEqual([
+      "backgroundKind=none",
+      "backgroundImageId=null",
+      "backgroundKind=image",
+      "backgroundImageId=old",
+    ]);
+    expect(images().has("old")).toBe(true);
   });
 });
 
@@ -291,6 +325,10 @@ describe("file import bounds", () => {
     ).toThrow("at most 1 file");
   });
 });
+
+function sliderAttributes(markup: string): string {
+  return markup.match(/<span\b([^>]*\brole="slider"[^>]*)>/)?.[1] ?? "";
+}
 
 describe("background slider accessibility", () => {
   it("names opacity and exposes the same rounded percentage shown visibly", () => {
@@ -335,182 +373,157 @@ describe("background slider accessibility", () => {
 
 describe("removeCustomThemeTransaction", () => {
   it("never touches compatibility files after an unknown authority outcome", async () => {
-    const removeFile = vi.fn();
-    const restoreDeletion = vi.fn();
-    const result = removeCustomThemeTransaction(theme, {
-      deleteTheme: vi.fn(async () => {
-        throw new Error("transport response invalid");
-      }),
-      restoreDeletion,
-      selectAuthority: vi.fn(),
-      persistSelection: vi.fn(),
-      removeFile,
-    });
+    seed([themeRecord], theme.id);
+    garble("delete");
+
+    const result = removeCustomThemeTransaction(theme);
 
     await expect(result).rejects.toMatchObject({ stateKnown: false });
-    expect(removeFile).not.toHaveBeenCalled();
-    expect(restoreDeletion).not.toHaveBeenCalled();
+    expect(steps()).toEqual([`delete:${theme.id}`]);
   });
 
   it("restores the exact raw record and authoritative selection when file cleanup fails", async () => {
-    const calls: string[] = [];
-    const restoreDeletion = vi.fn(async (actual) => {
-      calls.push("restore-record");
-      expect(actual).toBe(receipt);
-    });
-    const result = removeCustomThemeTransaction(theme, {
-      deleteTheme: vi.fn(async () => {
-        calls.push("delete-authority");
-        return receipt;
-      }),
-      removeFile: vi.fn(async () => {
-        calls.push("remove-file");
-        throw new Error("file busy");
-      }),
-      restoreDeletion,
-      selectAuthority: vi.fn(async (id) => {
-        calls.push(`restore-selection:${id}`);
-        return mutation(id, 4);
-      }),
-      persistSelection: vi.fn(async (id) => {
-        calls.push(`restore-preference:${id}`);
-      }),
-    });
+    seed([themeRecord], theme.id);
+    answers.fs_delete = () => {
+      throw "file busy";
+    };
+
+    const result = removeCustomThemeTransaction(theme);
 
     await expect(result).rejects.toMatchObject({
       stateKnown: true,
       knownSelectedThemeId: theme.id,
     });
-    expect(calls).toEqual([
-      "delete-authority",
-      "remove-file",
-      "restore-record",
-      `restore-selection:${theme.id}`,
-      `restore-preference:${theme.id}`,
+    expect(steps()).toEqual([
+      `delete:${theme.id}`,
+      `delete-file:${THEME_FILE}`,
+      `upsert:${theme.id}`,
+      `select:${theme.id}`,
+      `themeId=${theme.id}`,
     ]);
+    expect(themes.state.records).toEqual([themeRecord]);
+    expect(themes.state.selected).toBe(theme.id);
   });
 
   it("carries the known default selection when only the preference shadow fails", async () => {
-    const restoreDeletion = vi.fn();
-    const result = removeCustomThemeTransaction(theme, {
-      deleteTheme: vi.fn(async () => receipt),
-      removeFile: vi.fn(async () => undefined),
-      restoreDeletion,
-      selectAuthority: vi.fn(),
-      persistSelection: vi.fn(async () => {
-        throw new Error("preference unavailable");
-      }),
-    });
+    seed([themeRecord], theme.id);
+    refuseWrite("themeId", "preference unavailable");
 
-    await expect(result).resolves.toEqual({
+    await expect(removeCustomThemeTransaction(theme)).resolves.toEqual({
       wasSelected: true,
-      selectedThemeId: "terax-default",
+      selectedThemeId: DEFAULT_THEME_ID,
       compatibilityError: "preference unavailable",
     });
-    expect(restoreDeletion).not.toHaveBeenCalled();
+    // Nothing is restored: the deletion stands.
+    expect(steps()).toEqual([
+      `delete:${theme.id}`,
+      `delete-file:${THEME_FILE}`,
+      `themeId=${DEFAULT_THEME_ID}`,
+    ]);
+    expect(themes.state.records).toEqual([]);
   });
 
   it("adopts default before retry and never reselects the deleted id", async () => {
-    const outcome = await removeCustomThemeTransaction(theme, {
-      deleteTheme: vi.fn(async () => receipt),
-      removeFile: vi.fn(async () => undefined),
-      restoreDeletion: vi.fn(),
-      selectAuthority: vi.fn(),
-      persistSelection: vi.fn(async () => {
-        throw new Error("preference unavailable");
-      }),
-    });
+    seed([themeRecord], theme.id);
+    const view = await provider();
+    refuseWrite("themeId", "preference unavailable");
+    const outcome = await removeCustomThemeTransaction(theme);
+    // The desktop stops answering reads before the view is reconciled.
+    answers.theme_authority_snapshot = () => {
+      throw "reload unavailable";
+    };
+    const before = host.calls.length;
     const adopted: string[] = [];
-    const reconciled: string[] = [];
+
     const result = reconcileThemeRemovalOutcome(
       theme,
       outcome,
       (id) => adopted.push(id),
-      async () => {
-        reconciled.push("refresh");
-        throw new Error("reload unavailable");
-      },
+      view().refreshThemeAuthority,
     );
 
-    expect(adopted).toEqual(["terax-default"]);
-    await expect(result).rejects.toMatchObject({ stateKnown: true });
-    expect(reconciled).toEqual(["refresh"]);
-    expect(reconciled).not.toContain(theme.id);
+    expect(adopted).toEqual([DEFAULT_THEME_ID]);
+    await expect(result).rejects.toMatchObject({
+      stateKnown: true,
+      knownSelectedThemeId: DEFAULT_THEME_ID,
+    });
+    expect(adopted).toEqual([DEFAULT_THEME_ID]);
+    // Asked for the authority once, and selected nothing.
+    expect(host.calls.slice(before).map((c) => c.cmd)).toEqual([
+      "theme_authority_snapshot",
+    ]);
+    expect(steps()).not.toContain(`select:${theme.id}`);
   });
 
   it("uses cross-window receipt selection Y instead of stale caller T or default", async () => {
-    const authorityReceipt = deletionReceipt("theme-y", "theme-y");
-    const persistSelection = vi.fn(async () => undefined);
-    const outcome = await removeCustomThemeTransaction(theme, {
-      deleteTheme: vi.fn(async () => authorityReceipt),
-      removeFile: vi.fn(async () => undefined),
-      restoreDeletion: vi.fn(),
-      selectAuthority: vi.fn(),
-      persistSelection,
-    });
-    let callerRef = "theme-t";
-    const refresh = vi.fn(async () => "theme-y");
+    // Another window selected Y; this one still thinks T.
+    seed([themeRecord], "dracula");
+    const view = await provider();
+    const outcome = await removeCustomThemeTransaction(theme);
+    let callerRef = "everforest";
+
     await reconcileThemeRemovalOutcome(
       theme,
       outcome,
       (id) => {
         callerRef = id;
       },
-      refresh,
+      view().refreshThemeAuthority,
     );
 
-    expect(outcome).toMatchObject({
+    expect(outcome).toEqual({
       wasSelected: false,
-      selectedThemeId: "theme-y",
+      selectedThemeId: "dracula",
+      compatibilityError: null,
     });
-    expect(callerRef).toBe("theme-y");
-    expect(persistSelection).toHaveBeenCalledWith("theme-y");
-    expect(refresh).toHaveBeenCalledWith();
+    expect(callerRef).toBe("dracula");
+    expect(steps()).toEqual([
+      `delete:${theme.id}`,
+      `delete-file:${THEME_FILE}`,
+      "themeId=dracula",
+    ]);
   });
 
   it("retains event selection Y when a delete receipt observed X", async () => {
-    const authorityReceipt = deletionReceipt("theme-x", "theme-x");
-    const outcome = await removeCustomThemeTransaction(theme, {
-      deleteTheme: vi.fn(async () => authorityReceipt),
-      removeFile: vi.fn(async () => undefined),
-      restoreDeletion: vi.fn(),
-      selectAuthority: vi.fn(),
-      persistSelection: vi.fn(async () => undefined),
-    });
+    seed([themeRecord], "everforest");
+    const view = await provider();
+    const outcome = await removeCustomThemeTransaction(theme);
+    // Another window selects Y after the delete and before the refresh.
+    themes.state.selected = "dracula";
+    themes.state.revision += 1;
     const adopted: string[] = [];
-    const refresh = vi.fn(async () => "theme-y");
 
     await reconcileThemeRemovalOutcome(
       theme,
       outcome,
       (id) => adopted.push(id),
-      refresh,
+      view().refreshThemeAuthority,
     );
 
-    expect(adopted).toEqual(["theme-x", "theme-y"]);
-    expect(refresh).toHaveBeenCalledWith();
+    expect(adopted).toEqual(["everforest", "dracula"]);
   });
 
   it("keeps receipt-proven selection Y on rollback when delete did not change it", async () => {
-    const authorityReceipt = deletionReceipt("theme-y", "theme-y");
-    const selectAuthority = vi.fn();
-    const persistSelection = vi.fn(async () => undefined);
-    const result = removeCustomThemeTransaction(theme, {
-      deleteTheme: vi.fn(async () => authorityReceipt),
-      removeFile: vi.fn(async () => {
-        throw new Error("file busy");
-      }),
-      restoreDeletion: vi.fn(async () => undefined),
-      selectAuthority,
-      persistSelection,
-    });
+    seed([themeRecord], "dracula");
+    answers.fs_delete = () => {
+      throw "file busy";
+    };
+
+    const result = removeCustomThemeTransaction(theme);
 
     await expect(result).rejects.toMatchObject({
       stateKnown: true,
-      knownSelectedThemeId: "theme-y",
+      knownSelectedThemeId: "dracula",
     });
-    expect(selectAuthority).not.toHaveBeenCalled();
-    expect(persistSelection).toHaveBeenCalledWith("theme-y");
+    // Restored, and the selection never asked for: the delete left it be.
+    expect(steps()).toEqual([
+      `delete:${theme.id}`,
+      `delete-file:${THEME_FILE}`,
+      `upsert:${theme.id}`,
+      "themeId=dracula",
+    ]);
+    expect(themes.state.records).toEqual([themeRecord]);
+    expect(themes.state.selected).toBe("dracula");
   });
 });
 
@@ -527,34 +540,29 @@ describe("theme mutation queue", () => {
   });
 
   it("reconciles repair from non-mutating refresh and never reselects stale X", async () => {
-    let selected = "theme-x";
-    const selectTheme = vi.fn();
-    const refresh = vi.fn(async () => "theme-y");
+    seed([], "dracula");
+    const view = await provider();
+    let selected = "everforest";
 
     await expect(
-      refreshAndAdoptThemeAuthority(refresh, (id) => {
+      refreshAndAdoptThemeAuthority(view().refreshThemeAuthority, (id) => {
         selected = id;
       }),
-    ).resolves.toBe("theme-y");
+    ).resolves.toBe("dracula");
 
-    expect(selected).toBe("theme-y");
-    expect(refresh).toHaveBeenCalledWith();
-    expect(selectTheme).not.toHaveBeenCalled();
+    expect(selected).toBe("dracula");
+    expect(steps()).toEqual([]);
   });
 
   it("stops later mutations after an ambiguous repair failure", async () => {
+    garble("repairIds");
     const queue = new ThemeMutationSerialQueue();
     const unknown = vi.fn();
     const laterMutation = vi.fn(async () => undefined);
 
     await expect(
       queue.enqueue(
-        () =>
-          repairCustomThemeTransaction({
-            repair: vi.fn(async () => {
-              throw new Error("malformed accepted repair response");
-            }),
-          }).then(() => undefined),
+        () => repairCustomThemeTransaction().then(() => undefined),
         unknown,
       ),
     ).rejects.toMatchObject({ stateKnown: false });
@@ -564,5 +572,6 @@ describe("theme mutation queue", () => {
 
     expect(unknown).toHaveBeenCalledOnce();
     expect(laterMutation).not.toHaveBeenCalled();
+    expect(steps()).toEqual(["repairIds:"]);
   });
 });

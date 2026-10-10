@@ -10,6 +10,7 @@
  * layer surfaces `.message` via a `[role="alert"]`/`[data-tone="error"]` node.
  */
 
+import { isLinkFailure } from "@/mobile/ipc/routes";
 import { invoke } from "@tauri-apps/api/core";
 
 /**
@@ -462,15 +463,35 @@ export async function tauriInvokeRaw<T>(
       deadline,
     ]);
   } catch (cause) {
-    if (cause instanceof HyllaClientError) throw cause;
-    const body = wireErrorBody(cause);
-    const message =
-      body?.error ??
-      (typeof cause === "string" ? cause : `invoke ${command} failed`);
-    throw new HyllaClientError("tauri", message, { cause, body });
+    throw invokeFailure(cause);
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** What a call says when the phone's link to its desktop is away. */
+export const LINK_DOWN = "Can't reach the desktop";
+
+/** A rejection nobody worded: the words say so, and `cause` keeps the rest. */
+const UNWORDED = "That did not work, and the app could not say why";
+
+/**
+ * An `invoke` rejection as the typed error. The backend's own words are kept;
+ * a dropped phone link and a rejection carrying no words get plain ones, since
+ * a command name in a banner tells the reader nothing they can act on.
+ */
+function invokeFailure(cause: unknown): HyllaClientError {
+  // A timeout already IS the typed error — re-raise as-is, never re-wrap.
+  if (cause instanceof HyllaClientError) return cause;
+  const body = wireErrorBody(cause);
+  const message =
+    body?.error ??
+    (typeof cause === "string"
+      ? cause
+      : isLinkFailure(cause)
+        ? LINK_DOWN
+        : UNWORDED);
+  return new HyllaClientError("tauri", message, { cause, body });
 }
 
 /**
@@ -512,13 +533,7 @@ export async function tauriInvoke<T>(
   try {
     return await Promise.race([invoke<T>(command, args), deadline]);
   } catch (cause) {
-    // A timeout already IS the typed error — re-raise as-is, never re-wrap.
-    if (cause instanceof HyllaClientError) throw cause;
-    const body = wireErrorBody(cause);
-    const message =
-      body?.error ??
-      (typeof cause === "string" ? cause : `invoke ${command} failed`);
-    throw new HyllaClientError("tauri", message, { cause, body });
+    throw invokeFailure(cause);
   } finally {
     clearTimeout(timer);
   }

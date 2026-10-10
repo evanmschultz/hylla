@@ -117,8 +117,9 @@ impl Fixture {
                 card_id,
                 key: key.to_owned(),
                 text: text.to_owned(),
-                to: names(to),
+                to: Some(names(to)),
                 attachments: Vec::new(),
+                markups: Vec::new(),
             },
         )
         .await
@@ -461,7 +462,7 @@ async fn a_card_and_an_answer_the_person_sends_arrive_as_their_own_kinds() {
             title: "Fix the login".to_owned(),
             body: "It loops.".to_owned(),
             column: COLUMN.to_owned(),
-            to: names(&[ASKER]),
+            to: Some(names(&[ASKER])),
             attachments: Vec::new(),
         },
     )
@@ -487,7 +488,7 @@ async fn a_card_and_an_answer_the_person_sends_arrive_as_their_own_kinds() {
             question.id.as_str(),
             "The second one.",
             Vec::new(),
-            names(&[ASKER]),
+            Some(names(&[ASKER])),
         )
         .await
         .expect("the person's answer");

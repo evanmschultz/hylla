@@ -260,6 +260,15 @@ pub struct Activation {
 /// Edges pointing AT the target are not checked: the batch never writes them.
 /// Any other edge, and any edge on a `Blank` heal, drifts.
 ///
+/// `CreateGroup` is `InitializeContent`'s `Missing` create for several new
+/// nodes that only make sense together, such as a comment and the files sent
+/// with it: every node of the batch is gated exactly as a `Missing` create is,
+/// and every edge must be sourced at a batch node at its `version_start`. An
+/// edge target outside the batch must have an open row under the write lock;
+/// one inside it is created by the same write. Any one gate failing writes
+/// nothing, so a reader sees all of the group or none of it. `expect.node_id`
+/// names the node whose drift reports a rival create of the group.
+///
 /// `ConceptMutation` is the cross-scope concept-coordination substrate. Its
 /// anchors name exact live corpus `concept.Concept` identities and the precise
 /// open lineage + live alias inventory the caller observed. An artifact-scoped
@@ -296,6 +305,9 @@ pub enum CasIntent {
         /// physically created the row.
         expected: InitializeContentExpected,
     },
+    /// Atomically create every node of the batch, each physically absent, with
+    /// their own outgoing edges.
+    CreateGroup,
     /// GDD structural re-ingest: graft the open row's `veracity` forward; gate
     /// `expect.node_id` on `expect.expected_version_start` + this
     /// `expected_region_hash` (the pre-edit region anchor the file leg resolved
@@ -1936,8 +1948,13 @@ pub trait Storage: Send + Sync {
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError>;
 
     /// The compare-and-set variant of [`Storage::apply`] (SPEC §6.7.6.2),
-    /// serving six writers selected by [`CasExpectation::intent`]:
+    /// serving seven writers selected by [`CasExpectation::intent`]:
     ///
+    /// - [`CasIntent::CreateGroup`] — the `Missing` create below, for every node
+    ///   of the batch at once: each physically absent with no edge sourced at
+    ///   it, every edge sourced at a batch node, and every target the batch does
+    ///   not create open when the transaction runs (`TargetAbsent`). All of the
+    ///   group lands or none of it.
     /// - [`CasIntent::InitializeContent`] — atomically initializes exactly one
     ///   target node's first non-blank content. The eviction-free one-node batch
     ///   must carry an open committed payload; under `Missing` it may also carry
@@ -3290,6 +3307,87 @@ mod tests {
             store.total_retrievals().await,
             Err(StorageError::ActivationUnsupported)
         ));
+    }
+
+    /// An adapter that does not back the working band inherits defaults that
+    /// fail LOUD with [`StorageError::WorkingAdvanceUnsupported`], for the
+    /// single-node advance and for every leg of the set — node and edge alike —
+    /// never a silent success.
+    #[tokio::test]
+    async fn working_advance_methods_default_to_unsupported() {
+        use hylla_model::{
+            ConfidenceTier, EdgeFamily, HashHex, NodeCore, NodeIdBuilder, Snapshot, SnapshotWindow,
+        };
+
+        let store = DefaultOnlyStore;
+        let artifact = ArtifactRef::new("github.com/hylla-io/working-default", "main").unwrap();
+        let region = HashHex::parse("ef46db3751d8e999").unwrap();
+        let req = || WorkingAdvance {
+            node: Node {
+                core: NodeCore {
+                    id: NodeIdBuilder::new(&artifact).segment("n").build(),
+                    scope: Scope::Artifact(artifact.clone()),
+                    kind: "code.Function".into(),
+                    name: "n".into(),
+                    locator: None,
+                    content: None,
+                    veracity: None,
+                    embedding_rejected: false,
+                    external_calls: Vec::new(),
+                    split_label: None,
+                    structural_only: false,
+                },
+                version: SnapshotWindow::open(Snapshot::committed(2).unwrap()),
+                enrichment: None,
+            },
+            expected_snapshot: Snapshot::committed(2).unwrap(),
+            expected_region_hash: region.clone(),
+        };
+        let from = NodeIdBuilder::new(&artifact).segment("f").build();
+        let to = NodeIdBuilder::new(&artifact).segment("t").build();
+        let edge = Edge {
+            from: from.clone(),
+            to: to.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("calls".into()),
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: "tree-sitter@0.1.0".into(),
+            confidence: 0.9,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(Snapshot::working(2, 1).unwrap()),
+        };
+
+        let refused = [
+            store.advance_working(req()).await.err(),
+            store
+                .advance_working_set(vec![WorkingSetOp::Advance(req())])
+                .await
+                .err(),
+            store
+                .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge })])
+                .await
+                .err(),
+            store
+                .advance_working_set(vec![WorkingSetOp::EdgeClose(WorkingEdgeClose {
+                    scope: Scope::Artifact(artifact.clone()),
+                    from,
+                    to,
+                    edge_family: EdgeFamily::DependsOn,
+                    relation_kind: Some("calls".to_string()),
+                    expected_snapshot: Snapshot::working(2, 1).unwrap(),
+                    expected_content_hash: region,
+                })])
+                .await
+                .err(),
+        ];
+        for err in refused {
+            assert!(
+                matches!(err, Some(StorageError::WorkingAdvanceUnsupported)),
+                "{err:?}"
+            );
+        }
     }
 
     /// Both atomic-or-nothing defaults fail LOUD rather than landing part of

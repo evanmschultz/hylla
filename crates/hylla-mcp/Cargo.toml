@@ -44,6 +44,8 @@ gix = { workspace = true, features = ["revision", "status", "sha1", "tree-editor
 rmcp = { workspace = true }
 # The question-notify POST; the workspace pin hylla-llm already builds.
 reqwest = { workspace = true }
+# Signs the Apple push provider token (ES256).
+ring = { workspace = true }
 url = { workspace = true }
 schemars = { workspace = true }
 uuid = { workspace = true }
@@ -57,11 +59,8 @@ time = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-# Dev-only gate on the in-process embedder the test runtime mints. `testing` is
-# cfg(test), so only the lib-test target compiles it and no crate-level feature
-# is needed — a shipped binary never sees this edge.
-hylla-llm = { path = "../hylla-llm", features = ["test-doubles"] }
-hylla-test-support = { path = "../hylla-test-support" }
+# `apns`: the loopback server standing in for Apple's push service.
+hylla-test-support = { path = "../hylla-test-support", features = ["apns"] }
 # the real adapter every tool suite runs against; no production edge needs it.
 hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 # A prompt test renders the body a fresh install HAS, seeded through the

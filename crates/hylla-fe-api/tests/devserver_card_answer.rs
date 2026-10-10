@@ -115,13 +115,14 @@ fn answer(card: &str, question: &str, text: &str) -> Value {
     json!({"card_id": card, "question_id": question, "text": text, "to": [shipped_default()]})
 }
 
-/// The devserver refuses a card, a comment or an answer that names no
-/// recipients field at all (an older client), names no one, or names someone
-/// nobody can pick, each 400 before anything is written; the error a refused
-/// pick carries is the person's own words. One that names a pickable
-/// recipient lands with exactly those names.
+/// The devserver refuses a card, a comment or an answer that names no one, or
+/// names someone nobody can pick, each 400 before anything is written; the
+/// error a refused pick carries is the person's own words. One that names a
+/// pickable recipient lands with exactly those names, and one with no
+/// recipients field at all (an older client) lands addressed as the composer
+/// addresses it untouched.
 #[tokio::test(flavor = "multi_thread")]
-async fn devserver_refuses_a_missing_empty_or_unknown_recipient() {
+async fn devserver_refuses_an_empty_or_unknown_recipient_and_defaults_a_missing_one() {
     let fixture = Fixture::declare(HOUR_MS).await;
     let work = fixture.work().await;
     let author = || Author::new("orchestrator").expect("author");
@@ -139,34 +140,38 @@ async fn devserver_refuses_a_missing_empty_or_unknown_recipient() {
         )
         .await
         .expect("board card");
-    let question = work
-        .create(
-            NewWorkNode {
-                kind: WorkNodeKind::Question,
-                key: "q-to-http".to_owned(),
-                author: author(),
-                body: "which?".to_owned(),
-                to: Vec::new(),
-            },
-            &[(WorkEdgeKind::On, card.id.clone())],
-        )
-        .await
-        .expect("a question on it");
-    let (card_id, question_id) = (card.id.to_string(), question.id.to_string());
+    let mut questions = Vec::new();
+    for key in ["q-to-http", "q-to-http-old"] {
+        let question = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Question,
+                    key: key.to_owned(),
+                    author: author(),
+                    body: "which?".to_owned(),
+                    to: Vec::new(),
+                },
+                &[(WorkEdgeKind::On, card.id.clone())],
+            )
+            .await
+            .expect("a question on it");
+        questions.push(question.id.to_string());
+    }
+    let card_id = card.id.to_string();
     drop(work);
     let (_server, addr) = start_devserver(&[("HYLLA_DATA_DIR", &data_dir(fixture.tmp.path()))]);
     // A column every settings.db declares from its first migration.
     let column = "backlog";
 
-    let routes = |to: Option<Value>| {
+    let routes = |to: Option<Value>, tag: &str, question_id: &str| {
         let mut bodies = [
             (
                 "/card_create",
-                json!({"key": "new-card", "title": "New", "column": column}),
+                json!({"key": format!("new-card{tag}"), "title": "New", "column": column}),
             ),
             (
                 "/card_comment",
-                json!({"card_id": card_id, "key": "c-to", "text": "see this"}),
+                json!({"card_id": card_id, "key": format!("c-to{tag}"), "text": "see this"}),
             ),
             (
                 "/card_answer",
@@ -181,22 +186,18 @@ async fn devserver_refuses_a_missing_empty_or_unknown_recipient() {
         bodies
     };
     for (what, to, words) in [
-        ("missing", None, None),
-        ("empty", Some(json!([])), Some("Pick who gets this.")),
+        ("empty", json!([]), "Pick who gets this."),
         (
             "unknown",
-            Some(json!(["stranger"])),
-            Some("stranger cannot get this. Pick from the list."),
+            json!(["stranger"]),
+            "stranger cannot get this. Pick from the list.",
         ),
     ] {
-        for (route, body) in routes(to) {
+        for (route, body) in routes(Some(to), "", &questions[0]) {
             let (status, reply) = post(addr, route, &body);
             assert_eq!(status, 400, "{what} {route}: {reply}");
             let error = reply["error"].as_str().expect("typed body");
-            match words {
-                Some(words) => assert_eq!(error, words, "{what} {route}"),
-                None => assert!(error.contains("`to`"), "{what} {route}: {error}"),
-            }
+            assert_eq!(error, words, "{what} {route}");
         }
     }
     let work = fixture.work().await;
@@ -220,9 +221,13 @@ async fn devserver_refuses_a_missing_empty_or_unknown_recipient() {
     );
 
     let to = json!([shipped_default()]);
-    for (route, body) in routes(Some(to.clone())) {
+    for (route, body) in routes(Some(to), "", &questions[0]) {
         let (status, reply) = post(addr, route, &body);
         assert_eq!(status, 200, "{route}: {reply}");
+    }
+    for (route, body) in routes(None, "-old", &questions[1]) {
+        let (status, reply) = post(addr, route, &body);
+        assert_eq!(status, 200, "missing {route}: {reply}");
     }
     let mut landed: Vec<Vec<String>> = Vec::new();
     for kind in [WorkNodeKind::Comment, WorkNodeKind::Answer] {
@@ -230,12 +235,14 @@ async fn devserver_refuses_a_missing_empty_or_unknown_recipient() {
             landed.push(node.to);
         }
     }
-    let made = work
-        .node(&work.id_for(WorkNodeKind::Card, "new-card").expect("id"))
-        .await
-        .expect("the new card");
-    landed.push(made.to);
-    assert_eq!(landed, vec![vec![shipped_default()]; 3]);
+    for key in ["new-card", "new-card-old"] {
+        let made = work
+            .node(&work.id_for(WorkNodeKind::Card, key).expect("id"))
+            .await
+            .expect("the new card");
+        landed.push(made.to);
+    }
+    assert_eq!(landed, vec![vec![shipped_default()]; 6]);
 }
 
 /// THE NAMED TEST. Over a declared data dir the devserver resumes the suspended run to

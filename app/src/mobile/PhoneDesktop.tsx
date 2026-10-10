@@ -30,7 +30,9 @@ import {
   faultText,
   faultTitle,
 } from "./lastFault";
+import { localNetworkFix } from "./localNetwork";
 import { loadLinkDeclaration } from "./phoneStore";
+import { type PushNotice, registerPush } from "./push";
 import {
   answersWithin,
   type LinkDeclaration,
@@ -72,8 +74,6 @@ type Props = {
   dialOptions?: DialOptions;
   /** The phone is locked: no dial starts, since the native gate would refuse it. */
   locked?: boolean;
-  /** Test seam: the declared link bounds, in place of the phone store. */
-  loadDeclared?: () => Promise<LinkDeclaration>;
   /** Test seam: the App mounted on the first live link, in place of the desktop's own. */
   loadApp?: () => Promise<React.ComponentType>;
 };
@@ -104,7 +104,7 @@ class AppCrash extends React.Component<
     return (
       <div className="p-4">
         <Alert variant="destructive" data-tone="error">
-          <AlertTitle>The desktop app failed on the phone</AlertTitle>
+          <AlertTitle>The desktop app failed on this device</AlertTitle>
           <AlertDescription>{message(this.state.error)}</AlertDescription>
         </Alert>
       </div>
@@ -112,11 +112,15 @@ class AppCrash extends React.Component<
   }
 }
 
+/** A run of failed dials: how many, and how many of them the desktop refused. */
+type Run = { readonly tries: number; readonly refused: number };
+const FRESH_RUN: Run = { tries: 0, refused: 0 };
+
 const STOPPED_TITLE: Record<Stopped, string> = {
   unreachable: "Can't reach the desktop",
   paused: "The desktop paused this link",
-  refused: "The desktop refused this phone",
-  phone: "This phone can't start the link",
+  refused: "The desktop refused this device",
+  phone: "This device can't start the link",
   unknown: "The link stopped",
   undeclared: "Lost the desktop",
 };
@@ -125,7 +129,7 @@ const STOPPED_TITLE: Record<Stopped, string> = {
  * The way out of a hold is the lock on this phone, so the line names the act
  * rather than offering a button that cannot perform it.
  */
-const UNLOCK = "Unlock this phone to connect.";
+const UNLOCK = "Unlock this device to connect.";
 
 /**
  * What the dot says and how it reads. A first dial is "Connecting"; every later
@@ -181,15 +185,15 @@ function bodyOf(state: Link): string | null {
  * check inside was declared. With no bound an open link is labelled rather than
  * torn down, once the declaration has been read. A button dials on the user's
  * word wherever the phone will not: once it has stopped trying — the desktop
- * never answered, or its owner said no, and a refusal is never retried without
- * a person asking — and on an open link no declared bound can verify.
+ * never answered, or kept saying no through every declared redial, or its owner
+ * paused it, and none of these is retried again without a person asking — and
+ * on an open link no declared bound can verify.
  */
 export function PhoneDesktop({
   desktop,
   onForget,
   dialOptions,
   locked = false,
-  loadDeclared = loadLinkDeclaration,
   loadApp = loadDesktopApp,
 }: Props): React.ReactElement {
   const [state, setState] = React.useState<Link>({ kind: "connecting" });
@@ -211,7 +215,7 @@ export function PhoneDesktop({
   mountedRef.current = mounted;
 
   const declRef = React.useRef<Promise<LinkDeclaration> | null>(null);
-  declRef.current ??= loadDeclared();
+  declRef.current ??= loadLinkDeclaration();
   const decl = declRef.current;
   const [declared, setDeclared] = React.useState<LinkDeclaration | null>(null);
   // Read by listeners that must not re-subscribe when the declaration lands.
@@ -241,9 +245,13 @@ export function PhoneDesktop({
   // while this app's Local Network permission is off; `appLabel` is this app as
   // Settings lists it.
   const [blocked, setBlocked] = React.useState(false);
+  // Why this phone gets no alerts, from the last link's registration; the
+  // person may put it away, and the next registration replaces it.
+  const [push, setPush] = React.useState<PushNotice | null>(null);
+  const pushDenied = push?.kind === "denied";
   const [appLabel, setAppLabel] = React.useState("Hylla");
   React.useEffect(() => {
-    if (!blocked) return;
+    if (!blocked && !pushDenied) return;
     let live = true;
     getName().then(
       (name) => {
@@ -254,17 +262,17 @@ export function PhoneDesktop({
     return () => {
       live = false;
     };
-  }, [blocked]);
-  const blockedLine = blocked
-    ? `Turn on Local Network for ${appLabel} in iPhone Settings.`
-    : null;
+  }, [blocked, pushDenied]);
+  const blockedLine = blocked ? localNetworkFix(appLabel) : null;
 
-  // Failed tries in a row; the drop that started them is the first.
-  const failures = React.useRef(0);
+  // Failed tries in a row, the drop that started them the first, and how many
+  // of them the desktop refused. The stop is named for the whole run, so one
+  // no after a string of drops still reads as a desktop out of reach.
+  const run = React.useRef(FRESH_RUN);
   const client = React.useRef<RpcClient | null>(null);
   const reconnect = React.useCallback(() => setGeneration((g) => g + 1), []);
   const dialNow = React.useCallback(() => {
-    failures.current = 0;
+    run.current = FRESH_RUN;
     reconnect();
   }, [reconnect]);
 
@@ -297,14 +305,21 @@ export function PhoneDesktop({
       if (!live) return;
       if (client.current === dialled) client.current = null;
       const cause = phone ? faultOfPhone(phone.kind) : faultOf(close);
-      noteFault(cause);
-      // A phone that cannot start a link, and a desktop that answered no, have
-      // both settled the question: redialling asks it again. Unlocking, pairing
+      // The desktop's no is uniform on the wire: a revoked phone, a busy
+      // handshake gate, a handshake slower than the desktop's bound and a
+      // listener going down all close with the same 4000. One refusal is no
+      // evidence this phone was turned away, so it is redialled like a drop.
+      // The stop says "refused" only when every failure in the run was one; a
+      // run with any other failure in it stops as out of reach.
+      const refused = refusedBy(close) && close?.kind !== "desktop-paused";
+      if (!refused) noteFault(cause);
+      // A phone that cannot start a link, and a desktop whose owner paused it,
+      // have settled the question: redialling asks it again. Unlocking, pairing
       // or a person's tap is what changes the answer. A cause the native side
       // could not place stops the schedule too — a link that would not open is
       // not one a timer fixes — but it is named as unplaced rather than pinned
       // on this phone, and a real connectivity change may still dial it.
-      if (phone !== undefined || refusedBy(close)) {
+      if (phone !== undefined || close?.kind === "desktop-paused") {
         setState({
           kind: "lost",
           reason,
@@ -313,23 +328,35 @@ export function PhoneDesktop({
               ? "unknown"
               : phone !== undefined
                 ? "phone"
-                : close?.kind === "desktop-paused"
-                  ? "paused"
-                  : "refused",
+                : "paused",
         });
         return;
       }
-      failures.current += 1;
-      const tries = failures.current;
+      const now = {
+        tries: run.current.tries + 1,
+        refused: run.current.refused + (refused ? 1 : 0),
+      };
+      run.current = now;
+      const allRefused = now.refused === now.tries;
       void decl.then(({ retry }) => {
         if (!live) return;
         if (!retry.ok) {
-          setState({ kind: "lost", reason, stopped: "undeclared" });
+          if (allRefused) noteFault(cause);
+          setState({
+            kind: "lost",
+            reason,
+            stopped: allRefused ? "refused" : "undeclared",
+          });
           return;
         }
-        const wait = retryDelay(retry.policy, tries);
+        const wait = retryDelay(retry.policy, now.tries);
         if (wait === null) {
-          setState({ kind: "lost", reason, stopped: "unreachable" });
+          if (allRefused) noteFault(cause);
+          setState({
+            kind: "lost",
+            reason,
+            stopped: allRefused ? "refused" : "unreachable",
+          });
           return;
         }
         setState({ kind: "retrying", reason });
@@ -349,6 +376,9 @@ export function PhoneDesktop({
       const link = dialled;
       installRpcLink(link);
       client.current = link;
+      void registerPush(link).then((notice) => {
+        if (live) setPush(notice);
+      });
       link.onClose((reason) => down(reason.message, reason.close));
       if (!mountedRef.current) {
         const DesktopApp = await appLoader.current();
@@ -356,7 +386,7 @@ export function PhoneDesktop({
         setApp(() => DesktopApp);
       }
       if (live && !link.closed) {
-        failures.current = 0;
+        run.current = FRESH_RUN;
         noteFault(null);
         setBlocked(false);
         setState({ kind: "live" });
@@ -387,7 +417,7 @@ export function PhoneDesktop({
       onRedialRequest(() => {
         if (lockedRef.current) return;
         if (pausedRef.current) {
-          failures.current = 0;
+          run.current = FRESH_RUN;
           setPaused(false);
           return;
         }
@@ -509,7 +539,7 @@ export function PhoneDesktop({
       ? {
           label: "Resume",
           onClick: () => {
-            failures.current = 0;
+            run.current = FRESH_RUN;
             setPaused(false);
           },
         }
@@ -674,6 +704,40 @@ export function PhoneDesktop({
             ))}
           </div>
           <Button variant="outline" size="touch" onClick={clearLinkNotices}>
+            Dismiss
+          </Button>
+        </div>
+      ) : null}
+      {/* The person's own no is their choice, so it is a hint, not an error. */}
+      {push?.kind === "denied" ? (
+        <div
+          role="status"
+          aria-label="Notifications"
+          className="flex shrink-0 items-center gap-2 border-t bg-muted px-3 py-1 text-xs"
+        >
+          <p className="min-w-0 flex-1">
+            Notifications are off. Turn them on in Settings &gt; Notifications
+            &gt; {appLabel}.
+          </p>
+          <Button variant="outline" size="touch" onClick={() => setPush(null)}>
+            Dismiss
+          </Button>
+        </div>
+      ) : null}
+      {push?.kind === "failed" ? (
+        <div
+          role="alert"
+          aria-label="Notifications"
+          data-tone="error"
+          className="flex shrink-0 items-center gap-2 border-destructive/40 border-t bg-destructive/15 px-3 py-1 text-xs"
+        >
+          <div className="min-w-0 flex-1">
+            <p>
+              Notifications are off: this device could not be set up for them.
+            </p>
+            <p>Why: {push.why}</p>
+          </div>
+          <Button variant="outline" size="touch" onClick={() => setPush(null)}>
             Dismiss
           </Button>
         </div>

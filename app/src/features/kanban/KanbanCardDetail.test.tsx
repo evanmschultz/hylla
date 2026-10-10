@@ -46,12 +46,15 @@ import {
 import { SHORT_PANEL_PX } from "./useCardHeader";
 
 // The panel and Hylla's own client run for real; only the desktop answers,
-// through Tauri's own IPC mock (`desktop.test-support.ts`). Installed before
-// any module loads: some ask the desktop as they import.
+// through Tauri's own IPC mock (`desktop.test-support.ts`), each test its own.
+// Between them, and as modules load, a command nobody answered is refused,
+// so a page that asks for something new fails loud.
 await vi.hoisted(async () => {
   const mocks = await import("@tauri-apps/api/mocks");
   mocks.mockWindows("main");
-  mocks.mockIPC(() => null);
+  mocks.mockIPC((cmd) => {
+    throw `the test's desktop has no ${cmd}`;
+  });
 });
 
 // An unsent answer is kept on the device: each test gets a store of its own,
@@ -395,6 +398,62 @@ describe("the header gives its room to the question", () => {
         panel.querySelector(`[data-question-id="${FIRST_Q}"]`) as HTMLElement
       ).focus(),
     );
+    expect(head()).toBe("shown");
+  });
+
+  it("stays folded through a press on Send that WebKit hands to the card itself, and opens for a press on the thread", async () => {
+    const { panel, head } = opened();
+    laidOut(panel);
+    const dock = panel.querySelector("[data-card-dock]") as HTMLElement;
+    Object.defineProperty(dock, "scrollHeight", { value: 260 });
+    Object.defineProperty(dock, "clientHeight", { value: 120 });
+    const box = screen.getByLabelText(Q_BOX);
+    act(() => panel.focus());
+    fireEvent.pointerDown(box);
+    act(() => box.focus());
+    expect(head()).toBe("hidden");
+    // WebKit gives a pressed button no focus: it goes to the nearest thing
+    // that takes it, the card. Opening the header there moved Send from
+    // under the pointer before the press ended, and the send was lost.
+    const send = screen.getByRole("button", { name: "Send reply" });
+    fireEvent.pointerDown(send);
+    act(() => panel.focus());
+    expect(head()).toBe("hidden");
+    // A press on the thread, focus going to the card the same way, is the
+    // writer done.
+    const question = panel.querySelector(
+      `[data-question-id="${FIRST_Q}"] h4`,
+    ) as HTMLElement;
+    act(() => box.focus());
+    fireEvent.pointerDown(question);
+    act(() => panel.focus());
+    expect(head()).toBe("shown");
+  });
+
+  it("stays folded while Send is pressed, where WebKit hands the press's focus to the card itself", () => {
+    const { panel, head } = opened();
+    laidOut(panel);
+    const dock = panel.querySelector("[data-card-dock]") as HTMLElement;
+    Object.defineProperty(dock, "scrollHeight", { value: 260 });
+    Object.defineProperty(dock, "clientHeight", { value: 120 });
+    const box = screen.getByLabelText(Q_BOX);
+    act(() => panel.focus());
+    fireEvent.pointerDown(box);
+    act(() => box.focus());
+    fireEvent.pointerUp(box);
+    expect(head()).toBe("hidden");
+    // WebKit gives a pressed button no focus: the card takes it instead.
+    // Opening the header here moved Send from under the pointer, and the
+    // release landed elsewhere, so the press sent nothing.
+    const send = screen.getByRole("button", { name: "Send reply" });
+    fireEvent.pointerDown(send);
+    act(() => panel.focus());
+    expect(head()).toBe("hidden");
+    fireEvent.pointerUp(send);
+    expect(head()).toBe("hidden");
+    // Pressed and let go: focus reaching the card later is the writer done.
+    act(() => box.focus());
+    act(() => panel.focus());
     expect(head()).toBe("shown");
   });
 
@@ -1380,15 +1439,17 @@ describe("deleting a card", () => {
         .map((b) => b.getAttribute("aria-label") ?? b.textContent ?? "")
         .filter((name) => /delete|archive/i.test(name)),
     ).toEqual([]);
-    // By accessible name: the actions control lays out its busy words too,
-    // unseen, so its text is more than its name.
     const header = panel.querySelector<HTMLElement>(
       '[data-slot="card-header"]',
     );
+    // By accessible name: the actions control lays out its busy words too,
+    // unseen, so its text is more than its name.
     if (header === null) throw new Error("no card header");
-    // Back is the board header's arrow, outside the card (DL-557 item 3).
+    // The header's fold button first, as on every fold bar: it is the bar,
+    // and what sits on the bar comes after it. Back is the board header's
+    // arrow, outside the card (DL-557 item 3).
     expect(within(header).getAllByRole("button")).toEqual(
-      ["Card actions", "Hide header"].map((name) =>
+      ["Hide header", "Card actions"].map((name) =>
         within(header).getByRole("button", { name }),
       ),
     );
@@ -1868,7 +1929,7 @@ describe("an answer that fails", () => {
 
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain(
-      "The link is downThe phone can't reach your computer right now. Your text is kept.",
+      "The link is downThis device can't reach your computer right now. Your text is kept.",
     );
     // An earlier send of the same text may have landed.
     expect(alert.textContent).not.toMatch(/not sent|send it again/i);

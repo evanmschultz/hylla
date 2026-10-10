@@ -73,6 +73,28 @@ async function openLongQuestion(page: Page, card: FreeCard) {
   };
 }
 
+/**
+ * Where the question's last line sits on screen. Typing where the card leaves
+ * the thread and its box too little room folds the header (DL-495 item 6),
+ * which gives the thread more room and so changes its scroll offset: what must
+ * not move is the line, not the offset.
+ *
+ * Read two frames on, after the fold a keystroke may set off has been laid
+ * out and painted.
+ */
+function lineTop(question: Locator) {
+  const line = question.getByText(LAST_LINE, { exact: false });
+  return () =>
+    line.evaluate(
+      (el) =>
+        new Promise<number>((done) =>
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => done(el.getBoundingClientRect().top)),
+          ),
+        ),
+    );
+}
+
 /** What the reader sees at a point of the scroller: the question, or the box. */
 async function seenAt(page: Page, body: Locator, fraction: number) {
   const scroller = await body.boundingBox();
@@ -165,16 +187,25 @@ test.describe("long board question (live devserver)", () => {
       el.scrollTop = el.scrollHeight;
     });
     await box.focus();
-    const before = await body.evaluate((el) => el.scrollTop);
-    expect(before, "scrolled to the end").toBeGreaterThan(0);
+    expect(
+      await body.evaluate((el) => el.scrollTop),
+      "scrolled to the end",
+    ).toBeGreaterThan(0);
     await expect(question.getByText(LAST_LINE, { exact: false })).toBeVisible();
+    const lastLineTop = lineTop(question);
+    const before = await lastLineTop();
     await page.keyboard.type("B, with a note.");
     await expect(box).toHaveValue("B, with a note.");
-    const after = await body.evaluate((el) => el.scrollTop);
+    const after = await lastLineTop();
     expect(
       Math.abs(after - before),
-      `scrollTop ${before} → ${after} after typing`,
+      `the last line moved from y ${before} to ${after} with the header ${await detail.getAttribute("data-card-head")}`,
     ).toBeLessThanOrEqual(1);
+    // In view as the thread clips it, not merely laid out.
+    await expect(
+      question.getByText(LAST_LINE, { exact: false }),
+    ).toBeInViewport({ ratio: 1 });
+    await expect(box).toBeInViewport({ ratio: 1 });
     await shot("long-question-typing");
 
     // Untouched, the box is one line and grows with its text, measured from
@@ -263,7 +294,10 @@ test.describe("long board question (live devserver)", () => {
       const errors = collectBrowserErrors(page);
       const card = await longCard(page, testInfo);
       await page.setViewportSize({ width: 1280, height });
-      const { body, question, box } = await openLongQuestion(page, card);
+      const { detail, body, question, box } = await openLongQuestion(
+        page,
+        card,
+      );
       await expect(box).toBeFocused();
 
       // Clickable, not under the box.
@@ -293,40 +327,58 @@ test.describe("long board question (live devserver)", () => {
         ),
       });
 
-      // Typing at the end of the question moves nothing here either.
-      await body.evaluate((el) => {
-        el.scrollTop = el.scrollHeight;
-      });
-      await box.focus();
-      // The pinned box is in sight, so focus scrolls nothing; WebKit settles a
-      // frame after the focus all the same. Where it settles is what typing
-      // must not move.
-      const settled = () =>
-        body.evaluate(
-          (el) =>
-            new Promise<number>((done) =>
-              requestAnimationFrame(() =>
-                requestAnimationFrame(() => done(el.scrollTop)),
-              ),
-            ),
-        );
-      let before = await settled();
-      await expect
-        .poll(async () => {
-          const was = before;
-          before = await settled();
-          return Math.abs(before - was);
-        })
-        .toBeLessThanOrEqual(1);
-      await page.keyboard.type("A.");
-      await expect(box).toHaveValue("A.");
-      const head = await page
-        .getByTestId("kanban-card-detail")
-        .getAttribute("data-card-head");
-      expect(
-        Math.abs((await body.evaluate((el) => el.scrollTop)) - before),
-        `scrolled from ${before} with the header ${head}`,
-      ).toBeLessThanOrEqual(1);
+      // Typing moves nothing the reader is looking at, though the window is
+      // too short for the header, the thread and the box, so the header folds
+      // to give the writing its room (DL-495 item 6).
+      const settled = lineTop(question);
+      const typingKeepsTheLine = async (at: "middle" | "end", text: string) => {
+        await body.evaluate((el, where) => {
+          el.scrollTop =
+            where === "end"
+              ? el.scrollHeight
+              : (el.scrollHeight - el.clientHeight) / 2;
+        }, at);
+        await box.focus();
+        // The pinned box is in sight, so focus scrolls nothing; WebKit settles
+        // a frame after the focus all the same. Where it settles is what
+        // typing must not move.
+        let before = await settled();
+        await expect
+          .poll(async () => {
+            const was = before;
+            before = await settled();
+            return Math.abs(before - was);
+          })
+          .toBeLessThanOrEqual(1);
+        const typed = await box.inputValue();
+        await page.keyboard.type(text);
+        await expect(box).toHaveValue(typed + text);
+        await expect(detail).toHaveAttribute("data-card-head", "hidden");
+        const after = await settled();
+        expect(
+          Math.abs(after - before),
+          `typing at the ${at}: the last line moved from y ${before} to ${after}`,
+        ).toBeLessThanOrEqual(1);
+      };
+      // Mid-question, the header's room goes to the thread above the line.
+      await typingKeepsTheLine("middle", "A.");
+      // Focus back on the card: the writing is done. The header returns where
+      // the card has room for it; a card shorter than `SHORT_PANEL_PX` (320)
+      // keeps it folded to its one line, one press away (DL-578 item 5).
+      await detail.focus();
+      const short = await detail.evaluate((el) => el.clientHeight < 320);
+      if (short) {
+        await page.waitForTimeout(200);
+        await expect(detail).toHaveAttribute("data-card-head", "hidden");
+        await expect(
+          detail.getByRole("button", { name: "Show header" }),
+        ).toBeVisible();
+      } else {
+        await expect(detail).toHaveAttribute("data-card-head", "shown");
+      }
+      // At the end, where WebKit pulls the offset back as the scroller
+      // changes size.
+      await typingKeepsTheLine("end", " B.");
 
       expect(
         await page.evaluate(() => {

@@ -6,13 +6,26 @@
 //! this file. That is the whole separation; there is no filter to forget.
 
 mod attachment;
+mod declared;
+mod embed;
 mod head;
+mod search;
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
+pub use declared::{
+    BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, board_search_setting,
+    declare_board_search, offered_modes, search_board_as_declared,
+};
+pub use embed::{BoardEmbedder, BoardEmbedderError, BoardVectors};
 pub use head::{WorkHead, added_order};
+pub use search::{
+    BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, CardHit, CardKind, CardState,
+    MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
+};
 
 use camino::Utf8Path;
 use futures::TryStreamExt;
@@ -129,10 +142,13 @@ pub enum WorkEdgeKind {
     AttachedTo,
     /// receipt -> card | comment | question | answer.
     ReceiptOf,
+    /// attachment -> attachment: a marked copy to the file it was made from,
+    /// both on one card (DL-585 items 1-2).
+    CopyOf,
 }
 
 impl WorkEdgeKind {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::StepOf,
         Self::On,
         Self::Answers,
@@ -142,6 +158,7 @@ impl WorkEdgeKind {
         Self::ChildOf,
         Self::AttachedTo,
         Self::ReceiptOf,
+        Self::CopyOf,
     ];
 
     /// Storage `relation_kind` token.
@@ -157,6 +174,7 @@ impl WorkEdgeKind {
             Self::ChildOf => "child_of",
             Self::AttachedTo => "attached_to",
             Self::ReceiptOf => "receipt_of",
+            Self::CopyOf => "copy_of",
         }
     }
 
@@ -182,6 +200,7 @@ impl WorkEdgeKind {
                     )
             }
             Self::ReceiptOf => from == K::Receipt && to.is_item(),
+            Self::CopyOf => from == K::Attachment && to == K::Attachment,
         }
     }
 }
@@ -595,6 +614,27 @@ impl DeclaredColumns {
     }
 }
 
+/// A file sent in the same write as the comment it goes with.
+#[derive(Debug, Clone)]
+pub struct NewAttachment {
+    /// The file, probed before the write.
+    pub file: AttachmentFile,
+    /// The file this one is a marked copy of, if it is one.
+    pub copy_of: Option<CopyOf>,
+}
+
+/// The file a marked copy was made from (DL-585 item 1): a file already on
+/// the card, or one sent beside the copy because it was not on the card yet
+/// (DL-585 item 6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CopyOf {
+    /// An attachment on the card itself or on anything in its thread.
+    Attached(NodeId),
+    /// An earlier file of the same write, by its place in the list; earlier
+    /// only, so no two files can each be the other's copy.
+    Earlier(usize),
+}
+
 /// Input for [`WorkGraph::create_card`].
 #[derive(Debug, Clone)]
 pub struct NewCard {
@@ -854,6 +894,33 @@ pub enum WorkError {
         /// The id asked for.
         id: String,
     },
+    /// A marked copy named a file that is not on the card it is sent on, so
+    /// whoever reads the copy there could not reach what it was made from.
+    #[error("{original} is not a file on card {card}, so a copy sent there cannot point at it")]
+    CopyOfElsewhere {
+        /// The file named as the original.
+        original: NodeId,
+        /// The card the copy is sent on.
+        card: NodeId,
+    },
+    /// A marked copy is the very file it names as its original, so nothing
+    /// was copied and the original would be marked as its own copy.
+    #[error("the marked copy {path} is the original file itself")]
+    CopyIsOriginal {
+        /// The file given as both.
+        path: String,
+    },
+    /// A marked copy named, as its original, itself or a file after it in the
+    /// same write.
+    #[error(
+        "file {index} of this write cannot be a copy of file {of}: only an earlier file can be"
+    )]
+    CopyOfNotEarlier {
+        /// The copy's place in the list.
+        index: usize,
+        /// The place it named.
+        of: usize,
+    },
     /// An attached file's bytes differ from the ones attached.
     #[error(
         "the attached file {path} changed since it was attached; attach it again to share the new version"
@@ -870,6 +937,88 @@ pub enum WorkError {
         path: String,
         /// Which rule refuses it.
         reason: String,
+    },
+    /// A board search query held no word to search for.
+    #[error("the search text holds no word to search for")]
+    EmptyQuery,
+    /// A vector or mixed board search was asked of a host holding no board
+    /// embeddings.
+    #[error("vector and mixed board search need board embeddings, and none are wired here")]
+    VectorSearchUnavailable,
+    /// A board search cursor this search did not produce.
+    #[error("{cursor:?} is not a board search cursor")]
+    BadSearchCursor {
+        /// The cursor as given.
+        cursor: String,
+    },
+    /// The board changed since the page a cursor came from, so the next page
+    /// would not continue it.
+    #[error(
+        "the board changed since that page (write {cursor_at}, now {board_at}); search again from the first page"
+    )]
+    SearchCursorStale {
+        /// The write the cursor's page was read at.
+        cursor_at: i64,
+        /// The write the board is at now.
+        board_at: i64,
+    },
+    /// A search query longer than the embedding model's declared input cap.
+    #[error("the search text is over the embedding model's input cap of {cap} tokens{}", tokens.map(|t| format!(" ({t} tokens)")).unwrap_or_default())]
+    QueryTooLong {
+        /// The local count, when the cap was checked here.
+        tokens: Option<usize>,
+        /// The cap in force.
+        cap: usize,
+    },
+    /// The board embedding model failed; nothing it would have written was.
+    #[error("board embedding with {model} failed: {source}")]
+    Embedding {
+        /// The model's id.
+        model: String,
+        /// The failure.
+        #[source]
+        source: hylla_llm::LlmError,
+    },
+    /// A board vector handle whose store carries no vector index.
+    #[error("this work.db handle carries no vector index")]
+    VectorIndexAbsent,
+    /// The work.db vector index and the embedding model disagree on width.
+    #[error("the board vector index is {index} wide and the embedding model returns {model}")]
+    VectorWidthMismatch {
+        /// The index's width.
+        index: NonZeroU32,
+        /// The model's width.
+        model: NonZeroU32,
+    },
+    /// A vector index needs a work.db file to open a second handle on.
+    #[error("board vectors need a work.db file; this work graph has none")]
+    VectorsNeedAFile,
+    /// A search leg returned a row from outside this board's artifact and
+    /// branch; the search stops rather than pass on another board's content.
+    #[error(
+        "a board search read {id}, which is not on this board; nothing from another board is returned"
+    )]
+    SearchOutOfScope {
+        /// The foreign row.
+        id: NodeId,
+    },
+    /// A similarity threshold that is not a cosine similarity (-1 to 1).
+    #[error("a board similarity threshold is a number from -1 to 1, not {value}")]
+    BadSimilarityThreshold {
+        /// The threshold given.
+        value: f64,
+    },
+    /// Mixed search was asked with both leg weights 0, so nothing could rank.
+    #[error("mixed board search weighs both keyword and vector at 0, so it can rank nothing")]
+    NoWeightedSearchLeg,
+    /// The corpus search stage the board search runs through failed.
+    #[error(transparent)]
+    Search(#[from] hylla_search::SearchError),
+    /// More rows than one exact vector scan can name.
+    #[error("the board holds {rows} rows, more than one exact vector scan can rank")]
+    BoardTooLargeForVectorScan {
+        /// Open rows in work.db.
+        rows: usize,
     },
     /// A recipient name is blank, padded, or listed twice: stored as given,
     /// `" x"` and `"x"` would be two people, and a repeat two deliveries.
@@ -1061,6 +1210,14 @@ struct Mint {
     key: String,
 }
 
+/// A new node created in the same write as a new node it goes with, with its
+/// own outgoing links.
+struct Rider {
+    node: WorkNode,
+    key: String,
+    links: Vec<(WorkEdgeKind, NodeId)>,
+}
+
 fn expect_kind(node: &WorkNode, expected: WorkNodeKind) -> Result<(), WorkError> {
     if node.kind == expected {
         Ok(())
@@ -1194,6 +1351,9 @@ pub struct WorkGraph {
     /// The folder `work.db` lives in, which is Hylla's data folder: no file in
     /// it is ever attached or read back. `None` for storage with no folder.
     hylla_data: Option<std::path::PathBuf>,
+    /// The `work.db` file, so a second handle with a vector index can open it.
+    /// `None` for storage handed in whole.
+    path: Option<camino::Utf8PathBuf>,
 }
 
 impl WorkGraph {
@@ -1213,6 +1373,31 @@ impl WorkGraph {
     pub async fn open_at(path: &Utf8Path, cascade: &Cascade) -> Result<Self, WorkError> {
         let mut graph = Self::from_storage(Arc::new(open_sqlite_at(path, cascade).await?)).await?;
         graph.hylla_data = path.parent().map(|dir| dir.as_std_path().to_path_buf());
+        graph.path = Some(path.to_owned());
+        Ok(graph)
+    }
+
+    /// A second handle on this graph's `work.db` whose store carries a vector
+    /// index `dim` wide, created on first use. The index lives in the file,
+    /// so every handle on it sees what this one writes.
+    ///
+    /// # Errors
+    /// [`WorkError::VectorsNeedAFile`] for a graph opened from storage alone;
+    /// a store already holding an index of another width, as storage refuses
+    /// it; or as [`open_at`](Self::open_at).
+    pub async fn with_vectors(
+        &self,
+        cascade: &Cascade,
+        dim: NonZeroU32,
+    ) -> Result<Self, WorkError> {
+        let path = self.path.as_deref().ok_or(WorkError::VectorsNeedAFile)?;
+        let storage = open_sqlite_at(path, cascade).await?;
+        storage
+            .configure_embedding_dim(dim)
+            .map_err(StorageError::from)?;
+        let mut graph = Self::from_storage(Arc::new(storage)).await?;
+        graph.hylla_data.clone_from(&self.hylla_data);
+        graph.path = Some(path.to_owned());
         Ok(graph)
     }
 
@@ -1229,6 +1414,7 @@ impl WorkGraph {
             artifact,
             scope,
             hylla_data: None,
+            path: None,
         })
     }
 
@@ -1338,7 +1524,30 @@ impl WorkGraph {
             return Err(WorkError::EmptyTitle);
         }
         one_plain_line(&new.title)?;
-        self.insert_card(new, columns, Vec::new(), &[], None).await
+        Ok(self
+            .insert_card(new, columns, Vec::new(), &[], None, Vec::new())
+            .await?
+            .0)
+    }
+
+    /// [`create_card`](Self::create_card) with `files` attached to the card,
+    /// all in ONE write, so a card is never seen without the files it was made
+    /// with.
+    ///
+    /// # Errors
+    /// As [`create_card`](Self::create_card) and [`attach`](Self::attach).
+    pub async fn create_card_with_files(
+        &self,
+        new: NewCard,
+        columns: &DeclaredColumns,
+        files: Vec<AttachmentFile>,
+    ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
+        if new.title.trim().is_empty() {
+            return Err(WorkError::EmptyTitle);
+        }
+        one_plain_line(&new.title)?;
+        self.insert_card(new, columns, Vec::new(), &[], None, files)
+            .await
     }
 
     /// [`create_card`](Self::create_card) under declared size limits, with a
@@ -1363,7 +1572,10 @@ impl WorkGraph {
     ) -> Result<WorkNode, WorkError> {
         limits.check_title(&new.title)?;
         limits.check_body("body", &new.body)?;
-        self.insert_card(new, columns, refs, related, parent).await
+        Ok(self
+            .insert_card(new, columns, refs, related, parent, Vec::new())
+            .await?
+            .0)
     }
 
     async fn insert_card(
@@ -1373,7 +1585,8 @@ impl WorkGraph {
         refs: Vec<CorpusRef>,
         related: &[NodeId],
         parent: Option<&NodeId>,
-    ) -> Result<WorkNode, WorkError> {
+        files: Vec<AttachmentFile>,
+    ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
         columns.admit(&new.column)?;
         refuse_duplicate_refs(&refs)?;
         let mut links = Vec::new();
@@ -1394,8 +1607,15 @@ impl WorkGraph {
             }
             links.push((WorkEdgeKind::ChildOf, parent.clone()));
         }
+        let id = self.id_for(WorkNodeKind::Card, &new.key)?;
+        let keys = Self::ordered_keys(files.len());
+        let riders = files
+            .into_iter()
+            .zip(keys)
+            .map(|(file, key)| self.attachment_rider(new.author.clone(), file, &id, key))
+            .collect::<Result<Vec<_>, _>>()?;
         let fresh = WorkNode {
-            id: self.id_for(WorkNodeKind::Card, &new.key)?,
+            id,
             uuid: Uuid::new_v4(),
             kind: WorkNodeKind::Card,
             author: new.author,
@@ -1411,7 +1631,7 @@ impl WorkGraph {
             sent_at: None,
             receipt: None,
         };
-        self.insert(fresh, &new.key, &links).await
+        self.insert_with(fresh, &new.key, &links, riders).await
     }
 
     /// The card `card` was created under, if any.
@@ -1760,10 +1980,22 @@ impl WorkGraph {
 
     async fn insert(
         &self,
-        mut fresh: WorkNode,
+        fresh: WorkNode,
         key: &str,
         links: &[(WorkEdgeKind, NodeId)],
     ) -> Result<WorkNode, WorkError> {
+        Ok(self.insert_with(fresh, key, links, Vec::new()).await?.0)
+    }
+
+    /// Creates `fresh` with its links and every rider with theirs, in one
+    /// guarded write: all of them land, or none.
+    async fn insert_with(
+        &self,
+        mut fresh: WorkNode,
+        key: &str,
+        links: &[(WorkEdgeKind, NodeId)],
+        riders: Vec<Rider>,
+    ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
         if !fresh.kind.is_item() && !fresh.to.is_empty() {
             return Err(WorkError::RecipientsNotTaken { kind: fresh.kind });
         }
@@ -1777,14 +2009,29 @@ impl WorkGraph {
             Err(StorageError::NodeNotFound { .. }) => {}
             Err(other) => return Err(other.into()),
         }
-        for (edge, target) in links {
-            let to = self.read_node(target).await?.kind;
-            if !edge.admits(fresh.kind, to) {
-                return Err(WorkError::IllegalEdge {
-                    edge: *edge,
-                    from: fresh.kind,
-                    to,
-                });
+        // A link to a node this same write creates takes its kind from there:
+        // no read can find it yet.
+        let mut born: Vec<(NodeId, WorkNodeKind)> = vec![(id.clone(), fresh.kind)];
+        let mut all_links: Vec<(WorkNodeKind, WorkEdgeKind, NodeId)> = links
+            .iter()
+            .map(|(edge, to)| (fresh.kind, *edge, to.clone()))
+            .collect();
+        for rider in &riders {
+            born.push((rider.node.id.clone(), rider.node.kind));
+            all_links.extend(
+                rider
+                    .links
+                    .iter()
+                    .map(|(edge, to)| (rider.node.kind, *edge, to.clone())),
+            );
+        }
+        for (from, edge, target) in all_links {
+            let to = match born.iter().find(|(id, _)| *id == target) {
+                Some((_, kind)) => *kind,
+                None => self.read_node(&target).await?.kind,
+            };
+            if !edge.admits(from, to) {
+                return Err(WorkError::IllegalEdge { edge, from, to });
             }
         }
 
@@ -1795,22 +2042,36 @@ impl WorkGraph {
         let (_, claimed) = self
             .land_forward(|at| {
                 let window = SnapshotWindow::open(at);
-                let edges = links
+                let mut nodes = vec![self.row(&fresh, key, window)?];
+                let mut edges: Vec<Edge> = links
                     .iter()
                     .map(|(kind, to)| self.edge(&id, *kind, to, window))
                     .collect();
+                for rider in &riders {
+                    nodes.push(self.row(&rider.node, &rider.key, window)?);
+                    edges.extend(
+                        rider
+                            .links
+                            .iter()
+                            .map(|(kind, to)| self.edge(&rider.node.id, *kind, to, window)),
+                    );
+                }
                 Ok((
                     ChangeSet {
                         scope: self.scope.clone(),
                         evict_file_paths: Vec::new(),
-                        nodes: vec![self.row(&fresh, key, window)?],
+                        nodes,
                         edges,
                     },
                     CasExpectation {
                         node_id: id.clone(),
                         expected_version_start: window.version_start,
-                        intent: CasIntent::InitializeContent {
-                            expected: InitializeContentExpected::Missing,
+                        intent: if riders.is_empty() {
+                            CasIntent::InitializeContent {
+                                expected: InitializeContentExpected::Missing,
+                            }
+                        } else {
+                            CasIntent::CreateGroup
                         },
                     },
                 ))
@@ -1833,7 +2094,11 @@ impl WorkGraph {
                 id: drifted,
                 cause: CasDriftCause::TargetAbsent,
                 ..
-            }) if links.iter().any(|(_, target)| *target == drifted) => {
+            }) if links
+                .iter()
+                .chain(riders.iter().flat_map(|r| r.links.iter()))
+                .any(|(_, target)| *target == drifted) =>
+            {
                 return Err(WorkError::Storage(StorageError::NodeNotFound {
                     scope: self.scope.clone(),
                     id: drifted,
@@ -1842,7 +2107,7 @@ impl WorkGraph {
             Err(other) => return Err(other.into()),
         }
 
-        Ok(fresh)
+        Ok((fresh, riders.into_iter().map(|r| r.node).collect()))
     }
 
     fn row(&self, node: &WorkNode, key: &str, window: SnapshotWindow) -> Result<Node, WorkError> {
@@ -2682,6 +2947,33 @@ impl WorkGraph {
         author: Author,
         file: AttachmentFile,
     ) -> Result<WorkNode, WorkError> {
+        match self.storage.get_node(&self.scope, target).await {
+            Ok(_) => {}
+            Err(StorageError::NodeNotFound { .. }) => {
+                return Err(WorkError::UnknownRef { id: target.clone() });
+            }
+            Err(other) => return Err(other.into()),
+        }
+        let rider = self.attachment_rider(author, file, target, Uuid::new_v4().to_string())?;
+        self.insert(rider.node, &rider.key, &rider.links).await
+    }
+
+    /// Keys for `count` files written together. Files of one write share a
+    /// snapshot, so their ids alone order them, and these sort as listed.
+    fn ordered_keys(count: usize) -> impl Iterator<Item = String> {
+        let base = Uuid::new_v4();
+        (0..count).map(move |i| format!("{base}.{i:06}"))
+    }
+
+    /// A new attachment node for `file` under `key`, attached to `target`, not
+    /// yet written.
+    fn attachment_rider(
+        &self,
+        author: Author,
+        file: AttachmentFile,
+        target: &NodeId,
+        key: String,
+    ) -> Result<Rider, WorkError> {
         // The probe that made `file` knew nothing of this graph's own folder.
         if let Some(reason) = self
             .hylla_data
@@ -2693,15 +2985,7 @@ impl WorkGraph {
                 reason,
             });
         }
-        match self.storage.get_node(&self.scope, target).await {
-            Ok(_) => {}
-            Err(StorageError::NodeNotFound { .. }) => {
-                return Err(WorkError::UnknownRef { id: target.clone() });
-            }
-            Err(other) => return Err(other.into()),
-        }
-        let key = Uuid::new_v4().to_string();
-        let fresh = WorkNode {
+        let node = WorkNode {
             id: self.id_for(WorkNodeKind::Attachment, &key)?,
             uuid: Uuid::new_v4(),
             kind: WorkNodeKind::Attachment,
@@ -2719,8 +3003,127 @@ impl WorkGraph {
             sent_at: None,
             receipt: None,
         };
-        self.insert(fresh, &key, &[(WorkEdgeKind::AttachedTo, target.clone())])
+        Ok(Rider {
+            node,
+            key,
+            links: vec![(WorkEdgeKind::AttachedTo, target.clone())],
+        })
+    }
+
+    /// Writes the comment `new` on the board card `card` with `files` attached
+    /// to it, each marked copy linked to the file it was made from, as ONE
+    /// write: a reader never sees the comment without its files, and a send
+    /// that got no reply and is sent again is refused whole as already there.
+    ///
+    /// A copy's original must be a file on `card` or in its thread, or an
+    /// earlier file of this write, so the copy and its original are always
+    /// read, and deleted, with one card.
+    ///
+    /// # Errors
+    /// [`WorkError::WrongKind`] for anything but a comment, or a `card` that
+    /// is not a card; [`WorkError::UnknownAttachment`],
+    /// [`WorkError::CopyOfElsewhere`] or [`WorkError::CopyOfNotEarlier`] for
+    /// an original refused; otherwise as [`create`](Self::create) and
+    /// [`attach`](Self::attach).
+    pub async fn comment_with_files(
+        &self,
+        new: NewWorkNode,
+        card: &NodeId,
+        files: Vec<NewAttachment>,
+    ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
+        let id = self.id_for(new.kind, &new.key)?;
+        if new.kind != WorkNodeKind::Comment {
+            return Err(WorkError::WrongKind {
+                id,
+                expected: WorkNodeKind::Comment,
+                found: new.kind,
+            });
+        }
+        expect_kind(&self.read_node(card).await?, WorkNodeKind::Card)?;
+        let mut riders: Vec<Rider> = Vec::with_capacity(files.len());
+        let keys = Self::ordered_keys(files.len());
+        for ((index, NewAttachment { file, copy_of }), key) in
+            files.into_iter().enumerate().zip(keys)
+        {
+            let path = file.path().to_owned();
+            let mut rider = self.attachment_rider(new.author.clone(), file, &id, key)?;
+            let original = match copy_of {
+                None => None,
+                Some(CopyOf::Earlier(of)) => Some(
+                    riders
+                        .get(of)
+                        .filter(|_| of < index)
+                        .ok_or(WorkError::CopyOfNotEarlier { index, of })?
+                        .node
+                        .clone(),
+                ),
+                Some(CopyOf::Attached(original)) => {
+                    Some(self.check_on_card(&original, card).await?)
+                }
+            };
+            if let Some(original) = original {
+                if original.attachment.as_ref().map(AttachmentFile::path) == Some(path.as_str()) {
+                    return Err(WorkError::CopyIsOriginal { path });
+                }
+                rider.links.push((WorkEdgeKind::CopyOf, original.id));
+            }
+            riders.push(rider);
+        }
+        let fresh = WorkNode {
+            id,
+            uuid: Uuid::new_v4(),
+            kind: WorkNodeKind::Comment,
+            author: new.author,
+            body: new.body,
+            title: None,
+            column: None,
+            branch: None,
+            refs: Vec::new(),
+            archived: false,
+            attachment: None,
+            escalated: false,
+            to: new.to,
+            sent_at: None,
+            receipt: None,
+        };
+        self.insert_with(fresh, &new.key, &[(WorkEdgeKind::On, card.clone())], riders)
             .await
+    }
+
+    /// The attachment `original`, refused unless it is on `card` or on an
+    /// item in its thread.
+    async fn check_on_card(&self, original: &NodeId, card: &NodeId) -> Result<WorkNode, WorkError> {
+        let node = self.attachment(original).await?;
+        let elsewhere = || WorkError::CopyOfElsewhere {
+            original: original.clone(),
+            card: card.clone(),
+        };
+        let target = self
+            .edges_from(original)
+            .await?
+            .into_iter()
+            .find(|e| e.kind == WorkEdgeKind::AttachedTo)
+            .ok_or_else(elsewhere)?
+            .to;
+        let on = self.read_node(&target).await?;
+        if self.hangs_on(&on, card).await? {
+            Ok(node)
+        } else {
+            Err(elsewhere())
+        }
+    }
+
+    /// The file the attachment `id` is a marked copy of, if it is one.
+    ///
+    /// # Errors
+    /// Malformed edge row or storage failure.
+    pub async fn copy_of(&self, id: &NodeId) -> Result<Option<NodeId>, WorkError> {
+        Ok(self
+            .edges_from(id)
+            .await?
+            .into_iter()
+            .find(|e| e.kind == WorkEdgeKind::CopyOf)
+            .map(|e| e.to))
     }
 
     /// The attachments on `target` at HEAD, in the order they were attached.

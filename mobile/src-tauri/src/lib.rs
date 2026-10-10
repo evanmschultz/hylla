@@ -1,12 +1,17 @@
 //! Hylla on the phone: the Tauri v2 iOS shell hosting the Hylla app. Native surfaces are the
-//! encrypted desktop link (device identity and link commands, keys held in the Keychain) and
-//! `tauri-plugin-store`, which the app uses only to delete the pairing link an older build kept.
+//! encrypted desktop link (device identity and link commands, keys held in the Keychain),
+//! Apple's viewer for marking up a file from a card (`markup`), and `tauri-plugin-store`, which
+//! the app uses only to delete the pairing link an older build kept.
 
 pub mod declaration;
 pub mod link_commands;
 pub mod link_identity;
 pub mod link_retry;
+pub mod markup;
+#[cfg(test)]
+mod markup_contract;
 pub mod phone_lock;
+pub mod push;
 pub mod question_link;
 
 /// Every shipped declaration into a store holding none of it, then the lock that
@@ -48,13 +53,21 @@ fn shipped<R: tauri::Runtime>(
 ) -> tauri::Result<tauri::App<R>> {
     builder
         .plugin(tauri_plugin_store::Builder::new().build())
+        // A tapped push opens what an opened link opens, through the same route.
+        .plugin(hylla_push::init(question_link::on_tapped))
         .setup(|app| boot(app.handle(), phone_lock::STORE))
         .manage(link_identity::Secrets(std::sync::Arc::new(
             link_identity::Keychain,
         )))
         .manage(link_commands::LinkSession::default())
         .manage(question_link::Pending::default())
+        .manage(markup::OpenMarkup::default())
         .invoke_handler(tauri::generate_handler![
+            markup::markup_stage,
+            markup::markup_open,
+            markup::markup_pending,
+            markup::markup_read,
+            markup::markup_discard,
             link_identity::link_device_public_key,
             link_commands::link_pair,
             link_commands::link_pair_cancel,
@@ -65,6 +78,7 @@ fn shipped<R: tauri::Runtime>(
             link_commands::link_status,
             phone_lock::phone_unlock,
             phone_lock::phone_lock_state,
+            push::push_device_token,
             question_link::question_link_take
         ])
         .build(context)
@@ -80,7 +94,9 @@ pub fn run() {
     let builder = tauri::Builder::default();
     // The scanner ships no desktop target, so the host build carries no camera.
     #[cfg(target_os = "ios")]
-    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+    let builder = builder
+        .plugin(tauri_plugin_barcode_scanner::init())
+        .plugin(tauri_plugin_hylla_markup::init());
     shipped(builder, tauri::generate_context!())
         .expect("error while building tauri application")
         .run(on_event);
@@ -143,19 +159,19 @@ mod tests {
     /// so a test that sets it holds this until it is done.
     static HOME_HELD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// A `HOME` of this test's own, set for the test's whole run. The shipped
-    /// composition names its store by the bare file name the webview uses, so
-    /// driving it resolves a real app-data directory — and that must never be
-    /// the phone owner's, nor another test's that deletes it on drop.
-    struct ScratchHome {
-        path: std::path::PathBuf,
+    /// A `HOME` of a test's own, for every test that drives the shipped
+    /// composition (here and in `markup_contract`): its stores and its markup
+    /// folders resolve under the app-data directory, and that must never be the
+    /// phone owner's, nor another test's that deletes it on drop.
+    pub(crate) struct ScratchHome {
+        pub(crate) path: std::path::PathBuf,
         previous: Option<std::ffi::OsString>,
         // Dropped after `drop` has put `HOME` back and removed the dir.
         _held: std::sync::MutexGuard<'static, ()>,
     }
 
     impl ScratchHome {
-        fn new(name: &str) -> Self {
+        pub(crate) fn new(name: &str) -> Self {
             // A test that panicked while holding it has already put `HOME` back.
             let held = HOME_HELD
                 .lock()
@@ -342,6 +358,7 @@ mod tests {
         // logic sees it: the composition is where they are supplied.
         app.state::<link_identity::Secrets>();
         app.state::<link_commands::LinkSession>();
+        app.state::<markup::OpenMarkup>();
     }
 
     /// A cold start opens the URL before the webview listens: the shipped
@@ -375,11 +392,58 @@ mod tests {
         assert_eq!(take(), None, "a link is taken once");
     }
 
+    /// A tapped Apple push hands over the link the desktop put in it. The
+    /// shipped composition opens it exactly as a link iOS opened the app with:
+    /// held for the webview, read against this build's own scheme, and a link
+    /// that is not this build's, or not a link at all, opens nothing.
+    #[test]
+    fn a_tapped_push_opens_its_link_through_the_opened_link_route() {
+        let _home = ScratchHome::new("tap");
+
+        let mut context = mock_context(noop_assets());
+        context.config_mut().identifier = "io.hylla.mobile.tap-test".into();
+        context.config_mut().plugins.0.insert(
+            question_link::CONFIG_KEY.into(),
+            json!({"scheme": "hylla-dev"}),
+        );
+        let app = shipped(mock_builder(), context).expect("mock app");
+        let take = || question_link::question_link_take(app.state());
+
+        let mut seen = Vec::new();
+        for link in [
+            "hylla-dev://question?id=hylla-work%40main%2Fquestion%2Fq1",
+            "hylla-dev://terminal?id=4&pid=812",
+            "hylla://question?id=q1",
+            "not a link",
+        ] {
+            question_link::on_tapped(app.handle(), link);
+            seen.push(take());
+        }
+
+        assert_eq!(
+            seen,
+            [
+                Some(question_link::OpenedLink::Question {
+                    id: "hylla-work@main/question/q1".into()
+                }),
+                Some(question_link::OpenedLink::Terminal { id: 4, pid: 812 }),
+                Some(question_link::OpenedLink::Unknown),
+                Some(question_link::OpenedLink::Unknown),
+            ]
+        );
+        assert_eq!(take(), None, "a tap is taken once");
+    }
+
     /// Every command name the webview calls. Restated here on purpose: the
     /// handler list is a macro, so a name can only be checked against a second
     /// copy — which at least makes dropping one a two-site edit rather than the
     /// silent deletion of a screen's only route to the phone.
-    const COMMANDS: [&str; 11] = [
+    const COMMANDS: [&str; 17] = [
+        "markup_stage",
+        "markup_open",
+        "markup_pending",
+        "markup_read",
+        "markup_discard",
         "link_device_public_key",
         "link_pair",
         "link_pair_cancel",
@@ -390,6 +454,7 @@ mod tests {
         "link_status",
         "phone_unlock",
         "phone_lock_state",
+        "push_device_token",
         "question_link_take",
     ];
 

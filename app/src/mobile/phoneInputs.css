@@ -90,9 +90,14 @@ body {
   height: var(--vv-height, 100dvh);
 }
 
+/*
+ * A bottom sheet as tall as its content may be: never taller than the space
+ * below the status bar, or its title and close sit under the clock and the
+ * battery, where a tap reaches neither.
+ */
 [data-slot="sheet-content"][data-side="bottom"] {
   bottom: var(--vv-bottom, 0px);
-  max-height: var(--vv-height, 100dvh);
+  max-height: calc(var(--vv-height, 100dvh) - var(--safe-top, 0px));
   overflow-y: auto;
 }
 
@@ -138,6 +143,18 @@ body {
 html[data-keyboard="open"] [data-slot="dialog-content"],
 html[data-keyboard="open"] [data-slot="alert-dialog-content"] {
   --dialog-inset-bottom: 0px;
+}
+
+/*
+ * A picture full screen is the one dialog that is the whole screen: it pads
+ * itself clear of the status and home bars, and its picture scrolls inside
+ * it, never the dialog.
+ */
+[data-slot="dialog-content"][data-image-fullscreen] {
+  top: var(--vv-top, 0px);
+  height: var(--vv-height, 100dvh);
+  max-height: none;
+  overflow: hidden;
 }
 
 /*
@@ -288,9 +305,9 @@ html[data-keyboard="open"] [data-card-panel] [data-composer-hint] {
 }
 
 /*
- * Card actions stays, as Back does: moving or archiving a card is still a
- * thing to do mid-answer. Its words go, its mark stays, so it keeps Back's
- * row and the header is no taller. The words are still its name.
+ * Card actions stays: moving or archiving a card is still a thing to do
+ * mid-answer. Its words go, its mark stays, so it keeps its row and the
+ * header is no taller. The words are still its name.
  */
 html[data-keyboard="open"] [data-card-tight] [data-card-actions-label] {
   position: absolute;
@@ -336,7 +353,7 @@ html[data-keyboard="open"] [data-card-tight] [data-card-actions-label] {
    */
   html[data-keyboard="open"] [data-card-panel] [data-card-head-extra],
   html[data-keyboard="open"] [data-card-panel] [data-card-actions],
-  html[data-keyboard="open"] [data-card-panel] [data-card-head-toggle],
+  html[data-keyboard="open"] [data-card-panel] [data-card-head-bar] > [data-fold-press],
   html[data-keyboard="open"] [data-card-panel] [data-composer-head],
   html[data-keyboard="open"] [data-card-panel] [data-composer-hint] {
     display: none;
@@ -398,10 +415,14 @@ html[data-keyboard="open"] [data-card-tight] [data-card-actions-label] {
  * A card too short for its open header, as on a phone held sideways, folds it
  * to its one line (`useCardHeader`), and the reply box comes before the
  * thread's floor even with the keyboard down: on that screen the floor would
- * push the box under its own edge.
+ * push the box under its own edge. With the keyboard up the rules above share
+ * the room, and the thread keeps its floor, so what was just sent stays in
+ * sight.
  */
 @container card-panel (max-height: 20rem) {
-  [data-card-panel] [data-testid="kanban-card-body"] {
+  html:not([data-keyboard="open"])
+    [data-card-panel]
+    [data-testid="kanban-card-body"] {
     flex-basis: 0;
     min-height: 0;
   }

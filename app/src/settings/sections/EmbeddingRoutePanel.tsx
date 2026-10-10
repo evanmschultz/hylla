@@ -21,6 +21,7 @@
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Fold } from "@/components/ui/fold-bar";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -714,11 +715,12 @@ export function EmbeddingRoutePanel() {
             </Field>
           </div>
 
-          <details className="rounded-xl border border-border/50 px-3 py-2">
-            <summary className="cursor-pointer text-xs font-medium">
-              Limits and timeouts
-            </summary>
-            <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <Fold
+            title="Limits and timeouts"
+            className="rounded-xl border border-border/50 px-3 py-1"
+            labelClassName="text-xs font-medium"
+          >
+            <div className="mt-3 mb-2 grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Field
                 label="Token limit"
                 id="embed-field-max_input_tokens"
@@ -809,7 +811,7 @@ export function EmbeddingRoutePanel() {
                 />
               </Field>
             </div>
-          </details>
+          </Fold>
 
           <div className="flex justify-end gap-2">
             <Button

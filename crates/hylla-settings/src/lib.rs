@@ -27,12 +27,14 @@
 //!   at all: it is stored exactly as declared, so a literal typed there is
 //!   persisted in plaintext (HYLLA.md §12).
 
+mod apns_devices;
 mod artifact_profile;
 mod artifact_root;
 mod artifact_type;
 mod attachment_folders;
 mod attachment_limits;
 mod board_recipients;
+mod board_search;
 mod composite;
 mod db;
 mod enrich_claim;
@@ -69,11 +71,13 @@ mod terminal_sessions;
 mod trust;
 mod trust_request;
 mod unit_rules;
+mod unsent_uploads;
 mod util;
 mod vocab;
 mod workbench;
 mod workflow;
 
+pub use apns_devices::{APNS_DEVICE_KEY_PREFIX, ApnsDevice, ApnsDeviceError, ApnsEnvironment};
 pub use artifact_profile::{ARTIFACT_PROMPT_PROFILE_KEY_PREFIX, artifact_prompt_profile_key};
 pub use artifact_type::{
     ArtifactType, ArtifactTypeError, ArtifactTypeSeed, shipped_artifact_types,
@@ -84,6 +88,7 @@ pub use attachment_folders::{
 };
 pub use attachment_limits::{ATTACHMENT_LIMITS_KEY, AttachmentLimits, shipped_attachment_limits};
 pub use board_recipients::{BOARD_RECIPIENTS_KEY, BoardRecipients, shipped_board_recipients};
+pub use board_search::{BOARD_SEARCH_KEY, BoardSearchSettings, shipped_board_search};
 pub use composite::{COMPOSITE_SEED_SET, CompositeRow, CompositeSeedReport};
 pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,
@@ -109,8 +114,8 @@ pub use lagom_assets::{
     shipped_lagom_policies, shipped_names,
 };
 pub use lsp::{
-    InvalidLspDeclaration, LspCandidate, LspDeclaration, LspReadyFailure, LspReadySignal,
-    LspServer, shipped_lsp_declarations,
+    InvalidLspDeclaration, LspCandidate, LspDeclaration, LspProjects, LspReadyFailure,
+    LspReadySignal, LspServer, LspWorkspace, shipped_lsp_declarations,
 };
 pub use lsp_session::{
     LSP_SESSION_BOUNDS_KEY, LSP_SESSION_POOL_KEY, LspSessionBounds, LspSessionPoolPolicy,
@@ -153,6 +158,9 @@ pub use terminal_sessions::{
 pub use trust::{Acquired, TrustBinding, TrustDecision, TrustKind, TrustedPath};
 pub use trust_request::TrustRequest;
 pub use unit_rules::{IngestSeedReport, shipped_language_requirements, shipped_unit_rules};
+pub use unsent_uploads::{
+    UNSENT_UPLOAD_KEEP_KEY, UnsentUpload, UnsentUploadKeep, is_send_key, shipped_unsent_upload_keep,
+};
 pub use util::Listing;
 pub use vocab::{BoardColumnDecl, EventNameDecl};
 pub use workbench::{
@@ -334,7 +342,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 49);
+        assert_eq!(v, 53);
 
         for table in [
             "settings",

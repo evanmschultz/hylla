@@ -1,23 +1,63 @@
 // @vitest-environment jsdom
 
-import { act, render, screen } from "@testing-library/react";
+import { ThemeProvider } from "@/modules/theme";
+import { storedPrefs, themeDesk } from "@/modules/theme/themeDesk.test-support";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Toaster } from "./sonner";
 
-vi.mock("@/modules/theme", () => ({
-  useTheme: () => ({ resolvedMode: "light" }),
-}));
+/**
+ * The real toaster under the real theme provider; only the desktop answers,
+ * through Tauri's IPC mock, with settings that hold the dark mode.
+ */
+beforeEach(() => {
+  themeDesk({
+    hylla_app_store_entries: storedPrefs({ theme: "dark" }),
+    // Loading the settings carries old font rows forward, a write.
+    hylla_app_store_set: () => null,
+    theme_authority_snapshot: () => null,
+  });
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn(() => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })),
+  );
+});
+
+afterEach(async () => {
+  cleanup();
+  // The provider lets go of its listeners as it unmounts, through the desktop.
+  await new Promise((r) => setTimeout(r, 0));
+  clearMocks();
+  vi.unstubAllGlobals();
+});
 
 describe("Toaster", () => {
   it("draws the toast description in the theme's muted text colour", async () => {
-    render(<Toaster />);
+    render(
+      <ThemeProvider>
+        <Toaster />
+      </ThemeProvider>,
+    );
     act(() => {
       toast("Saved", { description: "Two files changed" });
     });
     const description = await screen.findByText("Two files changed");
     expect(description.closest("[data-description]")?.className).toContain(
       "text-muted-foreground!",
+    );
+    // In the mode the settings hold, though the system asks for light.
+    await waitFor(() =>
+      expect(
+        description
+          .closest("[data-sonner-toaster]")
+          ?.getAttribute("data-sonner-theme"),
+      ).toBe("dark"),
     );
   });
 });

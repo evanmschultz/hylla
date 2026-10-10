@@ -44,6 +44,21 @@ impl WorkHead {
         })
     }
 
+    /// The stored row of `id`, undecoded.
+    pub(crate) fn row_of(&self, id: &NodeId) -> Result<&Node, WorkError> {
+        self.row(id)
+    }
+
+    /// How many rows are open here, of every kind.
+    pub(crate) fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Every edge this view read.
+    pub(crate) fn edge_count(&self) -> usize {
+        self.from.values().map(Vec::len).sum()
+    }
+
     /// The ids of every node of `kind`, in id order.
     #[must_use]
     pub fn ids_of(&self, kind: WorkNodeKind) -> Vec<NodeId> {
@@ -134,6 +149,19 @@ impl WorkHead {
             .iter()
             .map(|id| self.node(id))
             .collect()
+    }
+
+    /// The attachment the attachment `id` is a marked copy of, if it is one.
+    ///
+    /// # Errors
+    /// An edge of a kind the work graph does not write, or a copy whose
+    /// original has no open row here.
+    pub fn copy_of(&self, id: &NodeId) -> Result<Option<WorkNode>, WorkError> {
+        self.edges_from(id)?
+            .into_iter()
+            .find(|e| e.kind == WorkEdgeKind::CopyOf)
+            .map(|e| self.node(&e.to))
+            .transpose()
     }
 
     /// The receipts on `item`, in the order they were written.

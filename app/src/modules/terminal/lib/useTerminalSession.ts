@@ -234,7 +234,7 @@ function writePty(
 
 // Link words are the phone's: RemoteNotConnected and a dropped link's
 // RemoteError only ever come from its router.
-const LINK_AWAY_WORDS = `The phone can't reach your computer. ${TYPING_NOT_SENT}`;
+const LINK_AWAY_WORDS = `This device can't reach your computer. ${TYPING_NOT_SENT}`;
 
 function writeFailed(
   leafId: number,
@@ -832,7 +832,7 @@ function sayScreen(leafId: number, s: Session): void {
     deliverPtyBytes(
       leafId,
       new TextEncoder().encode(
-        `\r\n\x1b[31m[hylla] this phone's size was refused: ${String(e).replace(/[\x00-\x1f\x7f]/g, " ")}\x1b[0m\r\n`,
+        `\r\n\x1b[31m[hylla] this device's size was refused: ${String(e).replace(/[\x00-\x1f\x7f]/g, " ")}\x1b[0m\r\n`,
       ),
     );
   });
@@ -974,6 +974,17 @@ function sayGone(leafId: number, s: Session, why: string): void {
 
 const QUEUE_MARK = new Uint8Array(0);
 
+/**
+ * Whether `term` is still this leaf's grid. A reset queued behind a write runs
+ * from xterm's parse timer, which outlives the terminal's dispose (a closed
+ * pane, an idle reap); there it asks for a frame that reads a renderer that is
+ * gone. A snap queued outside the write queue may run after the grid has
+ * passed to another leaf.
+ */
+function isLeafGrid(leafId: number, term: Terminal): boolean {
+  return getLiveSlotForLeaf(leafId)?.term === term;
+}
+
 // The reset rides the write queue: a bare reset() runs before output already
 // queued is parsed, and that stale output would land on the fresh screen.
 function resetForReplay(leafId: number, s: Session): void {
@@ -981,7 +992,9 @@ function resetForReplay(leafId: number, s: Session): void {
   s.dormantRing = new DormantRing();
   s.altScreenAtRelease = false;
   const term = getLiveSlotForLeaf(leafId)?.term;
-  term?.write(QUEUE_MARK, () => term.reset());
+  term?.write(QUEUE_MARK, () => {
+    if (isLeafGrid(leafId, term)) term.reset();
+  });
 }
 
 /**
@@ -1483,7 +1496,7 @@ function lockRemoteGrid(leafId: number, s: Session): void {
   if (!s.remote || !term) return;
   const sub = term.onResize(() => {
     queueMicrotask(() => {
-      if (s.disposed || getLiveSlotForLeaf(leafId)?.term !== term) return;
+      if (s.disposed || !isLeafGrid(leafId, term)) return;
       snapToDesktopSize(s, term);
     });
   });

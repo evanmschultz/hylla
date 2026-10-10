@@ -109,6 +109,16 @@ export async function answerAttachmentLimits(page: Page): Promise<void> {
   );
 }
 
+/** General's search-by-meaning rows, read from the live settings.db. */
+export async function answerBoardSearchSettings(page: Page): Promise<void> {
+  await answerFromRoute(
+    page,
+    "hylla_board_search_settings_get",
+    "/board_search_settings",
+    "settings",
+  );
+}
+
 /**
  * The shared settings.db and every other spec's rows are live state, so a
  * surface waits until its own loading lines are gone before it is judged: a

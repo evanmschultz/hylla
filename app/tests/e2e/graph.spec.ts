@@ -35,7 +35,7 @@ const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
 
 /** Isolated throwaway artifact for the live-growth test — NEVER the shared
  * corpus. The id is a literal owned by this file alone, so "no other spec reads
- * it" is greppable. Re-ingesting the same tree upserts (monotonic
+ * it" is greppable. Each ingest replaces the same two functions (monotonic
  * max_snapshot), so it stays tiny + repeatable across runs (no corpus
  * pollution). */
 const GROWTH_ARTIFACT = { artifact_id: "graph-e2e-growth", branch: "main" };
@@ -303,8 +303,12 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     // prevents a refetch crash from passing as mere poll staleness.
     const consoleErrors = collectBrowserErrors(page);
 
-    /** Ingests the throwaway tree into the throwaway artifact; returns nodes_written. */
+    /**
+     * Changes the throwaway tree and ingests it into the throwaway artifact;
+     * returns nodes_written. Unchanged, the tree's rows would all be kept.
+     */
     async function ingestGrowth(): Promise<number> {
+      growthRepo.change();
       const res = await request.post(`http://${BACKEND}/ingest`, {
         data: {
           ...CODE_DECLARATION,

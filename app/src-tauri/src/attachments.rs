@@ -7,9 +7,10 @@
 //! read; and the bytes are served only while they still hash to what was
 //! attached.
 //!
-//! No file is handed to another app, and none is copied. A file a card links
-//! opens where every file opens, once its trust is read here; a thumbnail
-//! shows the bytes read here, on the desktop and on the phone.
+//! A file a card links opens where every file opens, once its trust is read
+//! here; a thumbnail shows the bytes read here, on the desktop and on the
+//! phone. The one file handed to another app is a copy Hylla saved for the
+//! person to mark up there (DL-585 item 3); the original never is.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -432,6 +433,7 @@ pub(crate) async fn attachment_save_impl(
         error: "Hylla could not read which file this is. Add it again.".to_owned(),
         detail: Some(format!("{PART_HEADER}: {e}")),
         choose_folder_for: None,
+        open_folder: None,
     })?;
     authorized(registry, &part.dir)?;
     state
@@ -454,6 +456,7 @@ pub async fn hylla_attachment_save(
         error: "Hylla could not read this file. Add it again.".to_owned(),
         detail: Some(format!("hylla_attachment_save: {what}")),
         choose_folder_for: None,
+        open_folder: None,
     };
     let part = request
         .headers()
@@ -583,7 +586,7 @@ pub(crate) async fn card_comment_impl(
     registry: &WorkspaceRegistry,
     request: CardCommentRequest,
 ) -> Result<CardWriteOutcome, AttachmentSaveRefusal> {
-    files_authorized(registry, &request.attachments)?;
+    files_authorized(registry, &request.sent_paths())?;
     card_comment(
         state.work(),
         state.settings(),
@@ -603,6 +606,76 @@ pub async fn hylla_card_comment(
     request: CardCommentRequest,
 ) -> Result<CardWriteOutcome, AttachmentSaveRefusal> {
     card_comment_impl(&state, &registry, request).await
+}
+
+/// Saves a copy of a card's file beside it, for the person to mark up in
+/// another app (DL-585 item 3). The file is read as an open reads it: by id,
+/// trusted, and only while it still hashes as attached. `send` is the key the
+/// copy's comment is written under; a copy it never links is removed.
+#[tauri::command]
+pub async fn hylla_markup_copy(
+    state: State<'_, HyllaState>,
+    attachment_id: String,
+    send: String,
+) -> Result<SavedAttachment, AttachmentSaveRefusal> {
+    hylla_fe_api::markup::markup_copy(state.work(), state.settings(), &attachment_id, &send)
+        .await
+        .map_err(|e| hylla_fe_api::markup::markup_copy_refusal(&e))
+}
+
+/// Tauri-free core of [`hylla_markup_copy_now`].
+pub(crate) async fn markup_copy_now_impl(
+    state: &HyllaState,
+    registry: &WorkspaceRegistry,
+    path: &str,
+) -> Result<SavedAttachment, AttachmentSaveRefusal> {
+    files_authorized(registry, &[path.to_owned()])?;
+    hylla_fe_api::markup::markup_copy_now(state.work(), state.settings(), path)
+        .await
+        .map_err(|e| hylla_fe_api::markup::markup_copy_refusal(&e))
+}
+
+/// A marked copy as it is now, so Send waits until the person has saved it.
+/// Only a file inside a folder open in Hylla is read.
+#[tauri::command]
+pub async fn hylla_markup_copy_now(
+    state: State<'_, HyllaState>,
+    registry: State<'_, WorkspaceRegistry>,
+    path: String,
+) -> Result<SavedAttachment, AttachmentSaveRefusal> {
+    markup_copy_now_impl(&state, &registry, &path).await
+}
+
+/// The app a marked copy opens in: macOS's own, which has the markup tools
+/// this app lacks (DL-585 item 3).
+const MARKUP_APP: &str = "Preview";
+
+/// Opens a marked copy in Preview. Only a file inside a folder open in Hylla
+/// is handed over.
+#[tauri::command]
+pub async fn hylla_markup_open_elsewhere(
+    app: tauri::AppHandle,
+    registry: State<'_, WorkspaceRegistry>,
+    path: String,
+) -> Result<(), AttachmentSaveRefusal> {
+    use tauri_plugin_opener::OpenerExt;
+    files_authorized(&registry, std::slice::from_ref(&path))?;
+    if !cfg!(target_os = "macos") {
+        return Err(AttachmentSaveRefusal {
+            error: "Marking up a copy in another app works on a Mac.".to_owned(),
+            detail: None,
+            choose_folder_for: None,
+            open_folder: None,
+        });
+    }
+    app.opener()
+        .open_path(path, Some(MARKUP_APP))
+        .map_err(|e| AttachmentSaveRefusal {
+            error: format!("{MARKUP_APP} did not open the copy."),
+            detail: Some(e.to_string()),
+            choose_folder_for: None,
+            open_folder: None,
+        })
 }
 
 /// The attachment size limit on the wire.
@@ -1301,7 +1374,7 @@ mod tests {
                 title: "With a secret".to_owned(),
                 body: String::new(),
                 column: "todo".to_owned(),
-                to: shipped_default(),
+                to: Some(shipped_default()),
                 attachments: vec![s.outside.clone()],
             },
         )
@@ -1328,7 +1401,7 @@ mod tests {
                 title: "With a shot".to_owned(),
                 body: "Details".to_owned(),
                 column: "todo".to_owned(),
-                to: shipped_default(),
+                to: Some(shipped_default()),
                 attachments: vec![s.inside.clone()],
             },
         )
@@ -1345,8 +1418,9 @@ mod tests {
                 card_id: made.card_id.clone(),
                 key: "c-in".to_owned(),
                 text: "and this".to_owned(),
-                to: shipped_default(),
+                to: Some(shipped_default()),
                 attachments: vec![s.inside.clone()],
+                markups: Vec::new(),
             },
         )
         .await
@@ -1358,6 +1432,116 @@ mod tests {
         assert_eq!(card.attachments.len(), 1, "the card keeps only its own");
     }
 
+    /// A marked copy sent over IPC lands on its comment linked to the file on
+    /// the card it was made from; a copy or an original outside the open
+    /// folders refuses the comment whole, as any file there does.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_marked_copy_rides_its_comment_over_ipc() {
+        use hylla_fe_api::{MarkupCopy, MarkupOriginal};
+
+        let s = attach_scene().await;
+        let made = card_create_impl(
+            &s.state,
+            &s.registry,
+            CardCreateRequest {
+                key: "k-mark".to_owned(),
+                title: "Mark it".to_owned(),
+                body: String::new(),
+                column: "todo".to_owned(),
+                to: Some(shipped_default()),
+                attachments: vec![s.inside.clone()],
+            },
+        )
+        .await
+        .expect("card");
+        let original = card_read(&s.state, &made.card_id).await.attachments[0].clone();
+        let inked = s.project.join("shot-markup.png");
+        std::fs::write(&inked, b"\x89PNG\r\n\x1a\ninked").expect("copy");
+        let comment = |key: &str, markup: MarkupCopy| CardCommentRequest {
+            card_id: made.card_id.clone(),
+            key: key.to_owned(),
+            text: "cut off here".to_owned(),
+            to: Some(shipped_default()),
+            attachments: Vec::new(),
+            markups: vec![markup],
+        };
+
+        for markup in [
+            MarkupCopy {
+                path: s.outside.clone(),
+                original: MarkupOriginal::Attachment {
+                    attachment_id: original.attachment_id.clone(),
+                },
+            },
+            MarkupCopy {
+                path: inked.display().to_string(),
+                original: MarkupOriginal::File {
+                    path: s.outside.clone(),
+                },
+            },
+        ] {
+            let refused = card_comment_impl(&s.state, &s.registry, comment("c-out", markup))
+                .await
+                .expect_err("outside the open folders");
+            assert_eq!(
+                refused.error,
+                "That file is outside the folders open in Hylla."
+            );
+        }
+        assert!(card_read(&s.state, &made.card_id).await.comments.is_empty());
+
+        card_comment_impl(
+            &s.state,
+            &s.registry,
+            comment(
+                "c-mark",
+                MarkupCopy {
+                    path: inked.display().to_string(),
+                    original: MarkupOriginal::Attachment {
+                        attachment_id: original.attachment_id.clone(),
+                    },
+                },
+            ),
+        )
+        .await
+        .expect("sent");
+        let card = card_read(&s.state, &made.card_id).await;
+        let copy = &card.comments[0].attachments[0];
+        assert_eq!(copy.file_name, "shot-markup.png");
+        assert_eq!(copy.author, crate::hylla::DEVELOPER);
+        assert_eq!(
+            copy.copy_of
+                .as_ref()
+                .map(|o| (o.attachment_id.as_str(), o.file_name.as_str())),
+            Some((original.attachment_id.as_str(), "shot.png"))
+        );
+    }
+
+    /// A copy's hash is read only inside the open folders, and moves when the
+    /// copy is saved again, which is what Send waits for on the Mac.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_marked_copy_is_read_only_inside_the_open_folders() {
+        let s = attach_scene().await;
+        let refused = markup_copy_now_impl(&s.state, &s.registry, &s.outside)
+            .await
+            .expect_err("outside");
+        assert_eq!(
+            refused.error,
+            "That file is outside the folders open in Hylla."
+        );
+        let copy = s.project.join("shot-markup.png");
+        std::fs::write(&copy, b"\x89PNG\r\n\x1a\nbefore").expect("copy");
+        let path = copy.display().to_string();
+        let before = markup_copy_now_impl(&s.state, &s.registry, &path)
+            .await
+            .expect("inside");
+        std::fs::write(&copy, b"\x89PNG\r\n\x1a\nafter").expect("saved again");
+        let after = markup_copy_now_impl(&s.state, &s.registry, &path)
+            .await
+            .expect("inside");
+        assert_ne!(before.sha256, after.sha256);
+    }
+
     /// The default recipient a fresh desktop `settings.db` is seeded with.
     fn shipped_default() -> Vec<String> {
         hylla_settings::shipped_board_recipients()
@@ -1366,30 +1550,23 @@ mod tests {
     }
 
     /// What the desktop's comment box sends over IPC carries who it is for:
-    /// a request naming no recipients field is refused as it is decoded, an
-    /// empty or unknown pick is refused in the person's words writing
+    /// an empty or unknown pick is refused in the person's words writing
     /// nothing, and a pick from the list is kept on the comment.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_desktop_comment_carries_who_it_is_for() {
         let s = attach_scene().await;
         let card_id = s.card.id.as_str().to_owned();
-        let old_client = serde_json::json!({"card_id": card_id, "key": "c-old", "text": "hi"});
-        let err = serde_json::from_value::<CardCommentRequest>(old_client)
-            .expect_err("a request with no recipients");
-        assert!(err.to_string().contains("`to`"), "{err}");
-
-        let comment = |key: &str, to: Vec<String>| CardCommentRequest {
-            card_id: card_id.clone(),
-            key: key.to_owned(),
-            text: "who gets this?".to_owned(),
-            to,
-            attachments: Vec::new(),
+        let comment = |key: &str, to: serde_json::Value| -> CardCommentRequest {
+            serde_json::from_value(serde_json::json!({
+                "card_id": card_id, "key": key, "text": "who gets this?", "to": to,
+            }))
+            .expect("the request decodes")
         };
         for (to, words) in [
-            (Vec::new(), "Pick who gets this.".to_owned()),
+            (serde_json::json!([]), "Pick who gets this."),
             (
-                vec!["stranger".to_owned()],
-                "stranger cannot get this. Pick from the list.".to_owned(),
+                serde_json::json!(["stranger"]),
+                "stranger cannot get this. Pick from the list.",
             ),
         ] {
             let refused = card_comment_impl(&s.state, &s.registry, comment("c-bad", to))
@@ -1403,9 +1580,13 @@ mod tests {
             "a refused comment was written"
         );
 
-        let said = card_comment_impl(&s.state, &s.registry, comment("c-ok", shipped_default()))
-            .await
-            .expect("commented");
+        let said = card_comment_impl(
+            &s.state,
+            &s.registry,
+            comment("c-ok", serde_json::json!(shipped_default())),
+        )
+        .await
+        .expect("commented");
         let card = card_read(&s.state, &card_id).await;
         let kept = card
             .comments
@@ -1414,6 +1595,54 @@ mod tests {
             .expect("the comment");
         assert_eq!(kept.to, shipped_default());
         assert!(kept.sent_at.is_some(), "the time it was sent is kept");
+    }
+
+    /// A phone installed before `to` existed sends a card and a comment
+    /// naming no one. Both are written, addressed to the declared default
+    /// recipients as the composer addresses them untouched.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_card_and_a_comment_naming_no_one_go_to_the_defaults() {
+        let s = attach_scene().await;
+        s.state
+            .settings()
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: vec![
+                    "orchestrator".to_owned(),
+                    crate::hylla::DEVELOPER.to_owned(),
+                    "planner".to_owned(),
+                ],
+            })
+            .await
+            .expect("recipients");
+        let made = card_create_impl(
+            &s.state,
+            &s.registry,
+            serde_json::from_value(serde_json::json!({
+                "key": "k-old", "title": "From an old phone", "column": "todo",
+            }))
+            .expect("a create naming no one decodes"),
+        )
+        .await
+        .expect("an old phone's card is written");
+        let said = card_comment_impl(
+            &s.state,
+            &s.registry,
+            serde_json::from_value(serde_json::json!({
+                "card_id": made.card_id, "key": "c-old", "text": "and this",
+            }))
+            .expect("a comment naming no one decodes"),
+        )
+        .await
+        .expect("an old phone's comment is written");
+
+        let card = card_read(&s.state, &made.card_id).await;
+        assert_eq!(card.to, ["orchestrator", "planner"]);
+        let kept = card
+            .comments
+            .iter()
+            .find(|c| c.id == said.node_id)
+            .expect("the comment");
+        assert_eq!(kept.to, ["orchestrator", "planner"]);
     }
 
     /// A refusal that names a setting tells the phone reader to change it on

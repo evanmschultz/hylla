@@ -3,8 +3,13 @@
 # the device build `tauri ios build` makes.
 #
 #   ios-build-sim-signed.sh <product name> [tauri args...]
-#   ios-build-sim-signed.sh --device [tauri args...]
+#   ios-build-sim-signed.sh --device [--register-devices] [tauri args...]
 #   e.g. ios-build-sim-signed.sh 'Hylla Dev' --config src-tauri/tauri.dev.conf.json
+#
+# --register-devices lets xcodebuild register the connected device with the
+# Apple team, through register-devices/xcodebuild, which says why tauri cannot
+# pass the flag itself. It changes the team's account, so it is never on by
+# default, and a simulator build refuses it: there is no device to register.
 #
 # Exists because a `--no-sign` build carries no keychain entitlement: every
 # Keychain call fails with OSStatus -34018, so the phone's device key cannot
@@ -52,15 +57,43 @@ if [[ $# -lt 1 ]]; then
   exit 2
 fi
 device=0
+register=0
 product=""
 if [[ $1 == --device ]]; then
   device=1
+  shift
+  if [[ ${1:-} == --register-devices ]]; then
+    register=1
+    shift
+  fi
 else
   product=$1
+  shift
 fi
-shift
+# Anywhere else it would reach tauri, which rejects it, or a simulator build,
+# which has nothing to register.
+for arg in "$product" "$@"; do
+  if [[ $arg == --register-devices ]]; then
+    echo "ios-build-sim-signed: not starting: --register-devices is only for a device build, right after --device" >&2
+    exit 2
+  fi
+done
 
 cd "$(dirname "$0")/.."
+
+shim_dir="$PWD/scripts/register-devices"
+if ((register)) && [[ ! -x $shim_dir/xcodebuild ]]; then
+  echo "ios-build-sim-signed: not starting: $shim_dir/xcodebuild is missing or not executable, so --register-devices cannot reach xcodebuild" >&2
+  exit 2
+fi
+
+# tauri hands an App Store Connect API key found in the environment to
+# xcodebuild, and with one set a simulator build fails its signature check:
+# "code has no resources but signature indicates they must be present". Every
+# build here signs through this Mac's Xcode account instead, so the key is
+# dropped for this run only; the caller keeps it, and ios-testflight.sh uses it
+# for the upload alone.
+unset APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH
 
 APPLE_DEVELOPMENT_TEAM=$(bash scripts/apple-team.sh) || {
   echo "ios-build-sim-signed: not starting: a signed build needs the Apple team id, and apple-team.sh said why above" >&2
@@ -229,6 +262,10 @@ if ((device)); then
   # app's stdout and stderr reach the device's system log. Remove this once a
   # swift-rs release exports its runtime in release builds.
   export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only
+  if ((register)); then
+    export PATH="$shim_dir:$PATH"
+    echo "ios-build-sim-signed: xcodebuild may register the connected device with the Apple team"
+  fi
   echo "ios-build-sim-signed: building for a device, signed"
   node_modules/.bin/tauri ios build "$@"
   exit 0

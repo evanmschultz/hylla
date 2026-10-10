@@ -25,10 +25,12 @@ import {
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import {
+  type BoardSearchMode,
   createHyllaClient,
   type HyllaClient,
   type KanbanBoard,
 } from "@/lib/hylla";
+import { MEANING_SETTING_PLACE } from "@/lib/hylla/boardSearchWords";
 import {
   leaveLinkedQuestion,
   settleQuestion,
@@ -62,6 +64,7 @@ import {
   type BoardFilter,
   cardAuthors,
   NO_FILTER,
+  type ShownSort,
   viewBoard,
 } from "./boardView";
 import { KanbanBoardView } from "./KanbanBoardView";
@@ -71,6 +74,8 @@ import {
   lostThread,
 } from "./KanbanCardDetail";
 import { keepScroll } from "./keepScroll";
+// The extension tells this module from `phoneMarkup.ts` on a case-blind disk.
+import { UnsentMarkup } from "./markup/PhoneMarkup.tsx";
 import { NewCardPanel } from "./NewCard";
 import {
   countCommentsOnce,
@@ -79,7 +84,9 @@ import {
   openOn,
   useSeenQuestions,
 } from "./seen";
+import { useBoardSearch } from "./useBoardSearch";
 import { useBoardSort } from "./useBoardSort";
+import { useFitsSticky } from "./useFitsSticky";
 import { useKanbanBoard } from "./useKanbanBoard";
 import { useWorkflowEvents } from "./useWorkflowEvents";
 
@@ -352,6 +359,37 @@ export default function KanbanPage({
   const boardCards = board?.free_cards.length ?? 0;
   const [sort, setSort] = useBoardSort();
   const [filter, setFilter] = useState<BoardFilter>(NO_FILTER);
+  const [searchMode, setSearchMode] = useState<BoardSearchMode>("keyword");
+  const search = useBoardSearch(seam, filter.text, searchMode, board);
+  // Said when a mode the person chose stops being offered.
+  const [modeNotice, setModeNotice] = useState<string | null>(null);
+  // A mode the host stopped offering, such as meaning turned off in Settings,
+  // falls back to words, and the person is told why.
+  useEffect(() => {
+    if (search.modes.includes(searchMode)) return;
+    setSearchMode("keyword");
+    setModeNotice(
+      `Search by meaning is off now, so the board searches by words. Turn it on in ${MEANING_SETTING_PLACE}.`,
+    );
+  }, [search.modes, searchMode]);
+  // Offered again, the notice no longer holds.
+  useEffect(() => {
+    if (search.modes.length > 1) setModeNotice(null);
+  }, [search.modes]);
+  // While words are in the box the best match comes first, unless the reader
+  // picks another order for this search; the saved sort is left as it was.
+  const searchOn = filter.text.trim() !== "";
+  const [searchSort, setSearchSort] = useState<ShownSort>("best");
+  useEffect(() => {
+    if (!searchOn) setSearchSort("best");
+  }, [searchOn]);
+  const shownSort: ShownSort = searchOn ? searchSort : sort;
+  const [headerBar, setHeaderBar] = useState<HTMLElement | null>(null);
+  const headerSticks = useFitsSticky(headerBar);
+  const chooseSort = (next: ShownSort): void => {
+    if (searchOn) setSearchSort(next);
+    else if (next !== "best") setSort(next);
+  };
 
   // Newest-first (recency = `lastTsMs`) — the selector lists the freshest run at
   // the top and drives the default selection.
@@ -376,8 +414,11 @@ export default function KanbanPage({
   const selectedRun = sortedRuns.find((r) => r.runId === selectedRunId) ?? null;
   const shownRunId = selectedRun?.runId ?? null;
   const view = useMemo(
-    () => (board === null ? null : viewBoard(board, shownRunId, sort, filter)),
-    [board, shownRunId, sort, filter],
+    () =>
+      board === null
+        ? null
+        : viewBoard(board, shownRunId, shownSort, filter, search.answer),
+    [board, shownRunId, shownSort, filter, search.answer],
   );
   const authors = useMemo(
     () => (board === null ? [] : cardAuthors(board, shownRunId)),
@@ -491,8 +532,13 @@ export default function KanbanPage({
           scrolls under it, on every size. Opaque, so no card shows through
           it. */}
       <header
+        ref={setHeaderBar}
         data-board-header=""
-        className="sticky top-0 z-10 -mx-4 -mt-4 border-b bg-background px-4 py-2 @min-[48rem]:-mx-6 @min-[48rem]:-mt-6 @min-[48rem]:px-6"
+        // Held while it takes no more than half the view: the search open
+        // with its Filters at 200% zoom in a short panel scrolls away with
+        // the board instead of hiding every card.
+        data-sticky={headerSticks ? "" : undefined}
+        className={`${headerSticks ? "sticky top-0 z-10" : ""} -mx-4 -mt-4 border-b bg-background px-4 py-2 @min-[48rem]:-mx-6 @min-[48rem]:-mt-6 @min-[48rem]:px-6`}
       >
         {/* Wraps rather than squeezes: in a narrow place the view's actions
             drop below, and the board's name is never squeezed away. */}
@@ -507,14 +553,23 @@ export default function KanbanPage({
           {searching && board !== null && view !== null ? (
             <div className="min-w-0 flex-[1_1_16rem]">
               <BoardFinder
-                sort={sort}
-                onSort={setSort}
+                sort={shownSort}
+                onSort={chooseSort}
                 filter={filter}
                 onFilter={setFilter}
                 columns={board.columns}
                 authors={authors}
                 shown={view.shown}
                 total={view.total}
+                mode={searchMode}
+                modes={search.modes}
+                onMode={(next) => {
+                  setModeNotice(null);
+                  setSearchMode(next);
+                }}
+                modeNotice={modeNotice}
+                searching={search.searching}
+                searchError={search.error}
                 lead={
                   <h1 className="shrink-0 text-base font-semibold">
                     {VIEW_NAME.kanban}
@@ -660,6 +715,17 @@ export default function KanbanPage({
         </Alert>
       )}
 
+      {/* A marked copy a kill or a "later" left on the phone (DL-585). */}
+      {isPhoneBuild() && !away && (
+        <UnsentMarkup
+          onOpenCard={(cardId) => {
+            setNotice(null);
+            setFocusQuestionId(null);
+            showCard(cardId, null);
+          }}
+        />
+      )}
+
       {feedError !== null && !linkDown && (
         <Alert
           variant="destructive"
@@ -705,6 +771,7 @@ export default function KanbanPage({
             <KanbanBoardView
               board={board}
               shown={view?.board}
+              marks={view?.marks}
               onlyColumn={filter.column}
               runId={shownRunId}
               seen={seen}

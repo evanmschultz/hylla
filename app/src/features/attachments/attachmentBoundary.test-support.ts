@@ -1,8 +1,8 @@
 /**
  * The desktop's attachment commands as the webview sees them, for Tauri's
  * `mockIPC`: one project, the folder chosen for its new files, and the files
- * saved, answered in each command's own reply shape and refused in the
- * desktop's own words.
+ * saved or copied in from this computer, answered in each command's own reply
+ * shape and refused in the desktop's own words.
  *
  * The real-app tier (`tests/real-app/attachments.test.ts`) makes the same
  * calls on a real desktop app and compares what comes back, so a test that
@@ -10,8 +10,8 @@
  * through `real_app_files` in `src-tauri/tests`.
  */
 
-import type { AttachmentPlace, SavedAttachment } from "@/lib/hylla";
 import { createHash } from "node:crypto";
+import type { AttachmentPlace, SavedAttachment } from "@/lib/hylla";
 
 /**
  * Where a project's new files go when nothing else is chosen: the shipped
@@ -41,6 +41,7 @@ export type Refusal = {
   error: string;
   detail?: string;
   choose_folder_for?: string;
+  open_folder?: string;
 };
 
 /** The `x-hylla-part` header of one part, as the client writes it. */
@@ -50,12 +51,14 @@ type Part = {
   name: string;
   offset: number;
   total: number;
+  /** The comment the file is saved for, when it is saved only for one. */
+  send?: string;
 };
 
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 /** What the bytes declare, as the desktop reads it off them. */
-function mediaType(name: string, bytes: Uint8Array): string {
+export function mediaType(name: string, bytes: Uint8Array): string {
   if (PNG.every((b, i) => bytes[i] === b)) return "image/png";
   try {
     new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -66,12 +69,19 @@ function mediaType(name: string, bytes: Uint8Array): string {
 }
 
 /** `name`, then `stem (2).ext` and on: an existing file is never replaced. */
-function numbered(name: string, n: number): string {
+export function numbered(name: string, n: number): string {
   if (n === 1) return name;
   const dot = name.lastIndexOf(".");
   return dot > 0
     ? `${name.slice(0, dot)} (${n})${name.slice(dot)}`
     : `${name} (${n})`;
+}
+
+/** `candidate` is `name` or a numbered form of it, as a save names a file. */
+function namedAs(candidate: string, name: string): boolean {
+  if (candidate === name) return true;
+  const n = /^.* \((\d+)\)(\.[^.]*)?$/.exec(candidate)?.[1];
+  return n !== undefined && numbered(name, Number(n)) === candidate;
 }
 
 export class FakeAttachments {
@@ -83,22 +93,30 @@ export class FakeAttachments {
   readonly choices: (string | null)[] = [];
   /** The project's own choice: absent until one is made. */
   private chosen: string | undefined;
+  /** The files saved for each comment, by its key, with their bytes. */
+  private readonly forSend = new Map<
+    string,
+    { saved: SavedAttachment; bytes: Uint8Array }[]
+  >();
   /** The declared size limit. */
   readonly maxBytes: number;
+  /** The folders open in Hylla; every folder when absent. */
+  open: string[] | undefined;
 
   /**
    * @param project the project's root, as the desktop names it (its real path).
    * @param inRepo whether the project is a git repository.
    * @param options a choice already recorded for the project, usable or not,
-   *   and the declared size limit.
+   *   the declared size limit, and the folders open in Hylla.
    */
   constructor(
     readonly project: string,
     readonly inRepo: boolean,
-    options: { chosen?: string; maxBytes?: number } = {},
+    options: { chosen?: string; maxBytes?: number; open?: string[] } = {},
   ) {
     this.chosen = options.chosen;
     this.maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
+    this.open = options.open;
   }
 
   /** The project's own `.hylla` folder: only a folder below it is used. */
@@ -153,24 +171,20 @@ export class FakeAttachments {
   ): { state: "saved"; saved: SavedAttachment } {
     this.parts.push(part);
     // Everything the desktop checks before a byte arrives, in its order:
-    // where the file goes, then its size.
+    // the folder named is open in Hylla, where the file goes, then its size.
+    if (
+      this.open !== undefined &&
+      !this.open.some((f) => part.dir === f || part.dir.startsWith(`${f}/`))
+    ) {
+      throw {
+        error: "That folder is outside the folders open in Hylla.",
+        detail: `Folder: ${part.dir}`,
+        open_folder: part.dir,
+      } satisfies Refusal;
+    }
     const place = this.place();
     if (place.folder === null) {
-      throw (
-        place.chosen || place.in_repo
-          ? {
-              error:
-                "Files go in this project's .hylla folder. Choose a folder there.",
-              detail: `Project: ${this.project}`,
-              choose_folder_for: this.project,
-            }
-          : {
-              error:
-                "This folder is not in a git repository. Choose a folder for its attachments.",
-              detail: `Project: ${this.project}`,
-              choose_folder_for: this.project,
-            }
-      ) satisfies Refusal;
+      throw this.nowhere(place);
     }
     if (part.total > this.maxBytes) {
       throw {
@@ -181,20 +195,108 @@ export class FakeAttachments {
       throw new Error("the fake takes a file in one part");
     }
     const folder = place.folder;
-    const taken = (name: string) =>
-      this.saved.some((s) => s.path === `${folder}/${name}`);
+    if (part.send === undefined) {
+      return { state: "saved", saved: this.keep(folder, part.name, bytes) };
+    }
+    // A file already saved for the same comment, in this folder under this
+    // name or a numbered form of it, whose bytes begin these, is that file:
+    // the same bytes are it again, and fewer are a save cut short, finished.
+    const mine = this.forSend.get(part.send) ?? [];
+    const at = mine.findIndex(
+      (f) =>
+        f.saved.path === `${folder}/${f.saved.file_name}` &&
+        namedAs(f.saved.file_name, part.name) &&
+        f.bytes.byteLength <= bytes.byteLength &&
+        f.bytes.every((b, i) => bytes[i] === b),
+    );
+    if (at >= 0) {
+      const before = mine[at].saved;
+      if (mine[at].bytes.byteLength === bytes.byteLength) {
+        return { state: "saved", saved: before };
+      }
+      const saved = this.described(folder, before.file_name, bytes);
+      this.saved[this.saved.indexOf(before)] = saved;
+      mine[at] = { saved, bytes };
+      return { state: "saved", saved };
+    }
+    const saved = this.keep(folder, part.name, bytes);
+    this.forSend.set(part.send, [...mine, { saved, bytes }]);
+    return { state: "saved", saved };
+  }
+
+  /** Files on this computer a copy-in may read, by path. */
+  private readonly sources = new Map<string, Uint8Array>();
+
+  /** Puts a file at `path` on this computer, for a copy-in to read. */
+  offer(path: string, bytes: Uint8Array): void {
+    this.sources.set(path, bytes);
+  }
+
+  /**
+   * What `hylla_attachment_copy_in` answers: the file at `source`, copied in
+   * as a save of its bytes under its own name would be.
+   */
+  copyIn(source: string): SavedAttachment {
+    const bytes = this.sources.get(source);
+    if (bytes === undefined) {
+      throw new Error(`the fake holds no file at ${source}`);
+    }
+    if (bytes.byteLength > this.maxBytes) {
+      throw new Error("the fake does not answer a copy-in over the limit");
+    }
+    const name = source.slice(source.lastIndexOf("/") + 1);
+    const place = this.place();
+    if (place.folder === null) {
+      throw this.nowhere(place);
+    }
+    return this.keep(place.folder, name, bytes);
+  }
+
+  /** The refusal for a file with no folder to go in. */
+  private nowhere(place: AttachmentPlace): Refusal {
+    return place.chosen || place.in_repo
+      ? {
+          error:
+            "Files go in this project's .hylla folder. Choose a folder there.",
+          detail: `Project: ${this.project}`,
+          choose_folder_for: this.project,
+        }
+      : {
+          error:
+            "This folder is not in a git repository. Choose a folder for its attachments.",
+          detail: `Project: ${this.project}`,
+          choose_folder_for: this.project,
+        };
+  }
+
+  /** Keeps `bytes` as `name` in `folder`, numbered past any file there. */
+  private keep(
+    folder: string,
+    name: string,
+    bytes: Uint8Array,
+  ): SavedAttachment {
+    const taken = (file: string) =>
+      this.saved.some((s) => s.path === `${folder}/${file}`);
     let n = 1;
-    while (taken(numbered(part.name, n))) n += 1;
-    const fileName = numbered(part.name, n);
-    const saved: SavedAttachment = {
+    while (taken(numbered(name, n))) n += 1;
+    const saved = this.described(folder, numbered(name, n), bytes);
+    this.saved.push(saved);
+    return saved;
+  }
+
+  /** `bytes` as the desktop describes them saved as `fileName` in `folder`. */
+  private described(
+    folder: string,
+    fileName: string,
+    bytes: Uint8Array,
+  ): SavedAttachment {
+    return {
       path: `${folder}/${fileName}`,
       file_name: fileName,
       size: bytes.byteLength,
       sha256: createHash("sha256").update(bytes).digest("hex"),
       media_type: mediaType(fileName, bytes),
     };
-    this.saved.push(saved);
-    return { state: "saved", saved };
   }
 
   /**
@@ -212,6 +314,8 @@ export class FakeAttachments {
         return this.place();
       case "hylla_attachment_place_choose":
         return this.choose(String(a.project), (a.folder as string) ?? null);
+      case "hylla_attachment_copy_in":
+        return this.copyIn(String(a.source));
       case "hylla_attachment_save": {
         const header = options?.headers?.["x-hylla-part"];
         if (!header) throw new Error("a part with no x-hylla-part header");

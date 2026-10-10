@@ -11,14 +11,16 @@
 use hylla_settings::{SettingsDb, SettingsError};
 use hylla_storage::StorageError;
 use hylla_work::{
-    AttachmentFile, Author, DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind, WorkError,
-    WorkGraph, WorkNode, WorkNodeKind,
+    Author, CopyOf, DeclaredColumns, NewAttachment, NewCard, NewWorkNode, WorkError, WorkGraph,
+    WorkNode, WorkNodeKind,
 };
 
 use crate::attachment_save::{
     self, AttachmentSaveError, AttachmentSaveRefusal, attachment_save_refusal,
 };
-use crate::dto::{CardCommentRequest, CardCreateRequest, CardWriteOutcome};
+use crate::dto::{
+    CardCommentRequest, CardCreateRequest, CardWriteOutcome, MarkupCopy, MarkupOriginal,
+};
 use crate::work_board::{
     KanbanBoardError, card_writers_of, declared_columns, default_recipients, file_of,
     trust_own_file,
@@ -118,6 +120,7 @@ pub fn recipient_refusal(e: &RecipientError) -> AttachmentSaveRefusal {
         error,
         detail: Some(e.to_string()),
         choose_folder_for: None,
+        open_folder: None,
     }
 }
 
@@ -139,6 +142,30 @@ pub(crate) async fn pickable_recipients(
         names.extend(card_writers_of(work, card_id).await?);
     }
     Ok(names)
+}
+
+/// Who an item goes to when its client names no one: what the composer
+/// holds before the person changes it (`defaultRecipients` and
+/// `replyRecipients` in `app/src/features/kanban/recipients.ts`). That is
+/// `asker` first when it is a reply, then the declared default recipients,
+/// each once and never `person`. The result is still checked as a pick is,
+/// so a board whose defaults leave no one refuses rather than reaching no one.
+///
+/// # Errors
+/// A malformed `board.recipients` row, or a settings read failure.
+pub(crate) async fn unpicked_recipients(
+    settings: &SettingsDb,
+    person: &Author,
+    asker: Option<&str>,
+) -> Result<Vec<String>, KanbanBoardError> {
+    let defaults = default_recipients(settings).await?;
+    let mut to: Vec<String> = Vec::new();
+    for name in asker.map(str::to_owned).into_iter().chain(defaults) {
+        if name != person.as_str() && !to.contains(&name) {
+            to.push(name);
+        }
+    }
+    Ok(to)
 }
 
 /// Refuses `to` unless it names at least one recipient, each once, none of
@@ -177,6 +204,7 @@ pub fn card_write_refusal(e: &CardWriteError) -> AttachmentSaveRefusal {
         error: error.to_owned(),
         detail,
         choose_folder_for: None,
+        open_folder: None,
     };
     match e {
         CardWriteError::BlankText => words("Write something first.", None),
@@ -198,6 +226,16 @@ pub fn card_write_refusal(e: &CardWriteError) -> AttachmentSaveRefusal {
         CardWriteError::Work(WorkError::BadTitle { reason }) => words(
             "The title must be one line of plain text.",
             Some(format!("The title {reason}.")),
+        ),
+        CardWriteError::Work(
+            WorkError::CopyOfElsewhere { .. } | WorkError::UnknownAttachment { .. },
+        ) => words(
+            "The file you marked up is no longer on this card, so nothing was saved.",
+            Some(e.to_string()),
+        ),
+        CardWriteError::Work(WorkError::CopyIsOriginal { .. }) => words(
+            "The marked copy is the original file. Mark up a copy, then send it.",
+            Some(e.to_string()),
         ),
         CardWriteError::Board(_) | CardWriteError::Settings(_) | CardWriteError::Work(_) => {
             words("Hylla could not save this.", Some(e.to_string()))
@@ -227,29 +265,34 @@ pub async fn card_create(
         });
     }
     let columns = DeclaredColumns::new(declared.into_iter().map(|c| c.name))?;
+    let to = match request.to {
+        Some(to) => to,
+        None => unpicked_recipients(settings, author, None).await?,
+    };
     let pickable = pickable_recipients(work, settings, None).await?;
-    check_recipients(&request.to, author, &pickable)?;
+    check_recipients(&to, author, &pickable)?;
     let files = attachment_save::probe(work, settings, request.attachments).await?;
     let key = request.key;
-    let card = work
-        .create_card(
+    let (card, attached) = work
+        .create_card_with_files(
             NewCard {
                 key: key.clone(),
                 author: author.clone(),
                 title: request.title,
                 column: request.column,
                 body: request.body,
-                to: request.to,
+                to,
             },
             &columns,
+            files,
         )
         .await
         .map_err(|e| already_saved("card", &key, e))?;
-    let attached = attach_all(work, settings, author, &card, files).await?;
+    trust_all(settings, &attached).await?;
     Ok(CardWriteOutcome {
         node_id: card.id.as_str().to_owned(),
         card_id: card.id.as_str().to_owned(),
-        attached,
+        attached: attached.len(),
     })
 }
 
@@ -265,6 +308,24 @@ pub async fn card_comment(
     author: &Author,
     request: CardCommentRequest,
 ) -> Result<CardWriteOutcome, CardWriteError> {
+    card_comment_at(
+        work,
+        settings,
+        author,
+        request,
+        std::time::SystemTime::now(),
+    )
+    .await
+}
+
+/// [`card_comment`] with the sweep of other sends' files judged as of `now`.
+pub(crate) async fn card_comment_at(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    author: &Author,
+    request: CardCommentRequest,
+    now: std::time::SystemTime,
+) -> Result<CardWriteOutcome, CardWriteError> {
     if request.text.trim().is_empty() {
         return Err(CardWriteError::BlankText);
     }
@@ -279,29 +340,86 @@ pub async fn card_comment(
         }
         Err(e) => return Err(e.into()),
     };
+    let to = match request.to {
+        Some(to) => to,
+        None => unpicked_recipients(settings, author, None).await?,
+    };
     let pickable = pickable_recipients(work, settings, Some(&request.card_id)).await?;
-    check_recipients(&request.to, author, &pickable)?;
-    let files = attachment_save::probe(work, settings, request.attachments).await?;
+    check_recipients(&to, author, &pickable)?;
+    let mut files: Vec<NewAttachment> = attachment_save::probe(work, settings, request.attachments)
+        .await?
+        .into_iter()
+        .map(|file| NewAttachment {
+            file,
+            copy_of: None,
+        })
+        .collect();
+    for markup in request.markups {
+        markup_files(work, settings, markup, &mut files).await?;
+    }
     let key = request.key;
-    let comment = work
-        .create(
+    // Never this send, wherever the sweep runs: a refused write is tried again
+    // from the open sheet with the copy it already uploaded, so that copy must
+    // outlive the refusal, and the skip is what keeps it.
+    crate::unsent_upload::sweep_others_logged(work, settings, now, &key).await;
+    let written = work
+        .comment_with_files(
             NewWorkNode {
                 kind: WorkNodeKind::Comment,
                 key: key.clone(),
                 author: author.clone(),
                 body: request.text,
-                to: request.to,
+                to,
             },
-            &[(WorkEdgeKind::On, card.id.clone())],
+            &card.id,
+            files,
         )
-        .await
-        .map_err(|e| already_saved("comment", &key, e))?;
-    let attached = attach_all(work, settings, author, &comment, files).await?;
+        .await;
+    // The send under this key is over, whether it landed now or on an
+    // earlier try: a file saved for it that it did not link goes now.
+    if matches!(&written, Ok(_) | Err(WorkError::AlreadyExists { .. })) {
+        crate::unsent_upload::settle_logged(work, settings, &key).await;
+    }
+    let (comment, attached) = written.map_err(|e| already_saved("comment", &key, e))?;
+    trust_all(settings, &attached).await?;
     Ok(CardWriteOutcome {
         node_id: comment.id.as_str().to_owned(),
         card_id: card.id.as_str().to_owned(),
-        attached,
+        attached: attached.len(),
     })
+}
+
+/// Adds one marked copy to `files`, after its original when the original is
+/// not on the card yet, each checked as an added file is.
+async fn markup_files(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    markup: MarkupCopy,
+    files: &mut Vec<NewAttachment>,
+) -> Result<(), CardWriteError> {
+    let original = match markup.original {
+        MarkupOriginal::Attachment { attachment_id } => {
+            let id = crate::parse_node_id(&attachment_id)
+                .map_err(|_| WorkError::UnknownAttachment { id: attachment_id })?;
+            CopyOf::Attached(id)
+        }
+        MarkupOriginal::File { path } => {
+            for file in attachment_save::probe(work, settings, vec![path]).await? {
+                files.push(NewAttachment {
+                    file,
+                    copy_of: None,
+                });
+            }
+            CopyOf::Earlier(files.len() - 1)
+        }
+    };
+    for file in attachment_save::probe(work, settings, vec![markup.path]).await? {
+        files.push(NewAttachment {
+            file,
+            copy_of: Some(original.clone()),
+        });
+    }
+    Ok(())
 }
 
 fn already_saved(what: &'static str, key: &str, e: WorkError) -> CardWriteError {
@@ -314,21 +432,12 @@ fn already_saved(what: &'static str, key: &str, e: WorkError) -> CardWriteError 
     }
 }
 
-/// Attaches every checked file to `to`, as `author`, and records each as
-/// trusted. Answers how many were attached.
-async fn attach_all(
-    work: &WorkGraph,
-    settings: &SettingsDb,
-    author: &Author,
-    to: &WorkNode,
-    files: Vec<AttachmentFile>,
-) -> Result<usize, CardWriteError> {
-    let count = files.len();
-    for file in files {
-        let node = work.attach(&to.id, author.clone(), file).await?;
-        trust_own_file(settings, file_of(&node)?).await?;
+/// Records every file the person sent as trusted: they chose it.
+async fn trust_all(settings: &SettingsDb, attached: &[WorkNode]) -> Result<(), CardWriteError> {
+    for node in attached {
+        trust_own_file(settings, file_of(node)?).await?;
     }
-    Ok(count)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -336,8 +445,10 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use hylla_storage_sqlite::SqliteStorage;
+    use hylla_work::WorkEdgeKind;
 
     use super::*;
+    use crate::dto::KanbanCopyOf;
     use crate::work_board::{attachment_trust, kanban_card};
 
     async fn work() -> WorkGraph {
@@ -391,7 +502,7 @@ mod tests {
             title: title.to_owned(),
             body: "Details here".to_owned(),
             column: column.to_owned(),
-            to: vec![DEFAULT.to_owned()],
+            to: Some(vec![DEFAULT.to_owned()]),
             attachments: files,
         }
     }
@@ -405,8 +516,9 @@ mod tests {
             card_id: card_id.to_owned(),
             key: key.to_owned(),
             text: format!("comment {key}"),
-            to: to(names),
+            to: Some(to(names)),
             attachments: Vec::new(),
+            markups: Vec::new(),
         }
     }
 
@@ -466,6 +578,86 @@ mod tests {
         assert!(mine.receipts.is_empty(), "nothing has reached anyone yet");
     }
 
+    /// A client built before `to` existed sends none. Its card and comment go
+    /// where the composer sends them untouched: the declared defaults, each
+    /// once, never the person writing.
+    #[tokio::test]
+    async fn a_write_that_names_no_one_goes_to_the_default_recipients() {
+        let (work, settings) = (work().await, settings().await);
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: to(&[DEFAULT, "developer", "builder"]),
+            })
+            .await
+            .expect("recipients");
+        let column = a_column(&settings).await;
+        let made = card_create(
+            &work,
+            &settings,
+            &person(),
+            serde_json::from_value(serde_json::json!({
+                "key": "k-old", "title": "From an old phone", "column": column,
+            }))
+            .expect("a create with no `to` decodes"),
+        )
+        .await
+        .expect("an old client's card is written");
+        let said = card_comment(
+            &work,
+            &settings,
+            &person(),
+            serde_json::from_value(serde_json::json!({
+                "card_id": made.card_id, "key": "c-old", "text": "still here",
+            }))
+            .expect("a comment with no `to` decodes"),
+        )
+        .await
+        .expect("an old client's comment is written");
+
+        let card = kanban_card(&work, &made.card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card");
+        assert_eq!(card.to, to(&[DEFAULT, "builder"]));
+        let mine = card
+            .comments
+            .iter()
+            .find(|c| c.id == said.node_id)
+            .expect("the comment");
+        assert_eq!(mine.to, to(&[DEFAULT, "builder"]));
+    }
+
+    /// With no default recipient left once the person is set aside, a write
+    /// that names no one would reach no one, so it is refused as an empty
+    /// pick is.
+    #[tokio::test]
+    async fn a_write_that_names_no_one_on_a_board_with_no_defaults_is_refused() {
+        let (work, settings) = (work().await, settings().await);
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: to(&["developer"]),
+            })
+            .await
+            .expect("recipients");
+        let column = a_column(&settings).await;
+        let e = card_create(
+            &work,
+            &settings,
+            &person(),
+            serde_json::from_value(serde_json::json!({
+                "key": "k-none", "title": "Nobody", "column": column,
+            }))
+            .expect("decodes"),
+        )
+        .await
+        .expect_err("reaches no one");
+        assert!(
+            matches!(e, CardWriteError::Recipients(RecipientError::NoneChosen)),
+            "{e:?}"
+        );
+    }
+
     /// An empty list, a repeated name, the person themself and a name nobody
     /// can pick are each refused before anything is written, card or comment.
     #[tokio::test]
@@ -494,7 +686,7 @@ mod tests {
             ),
         ] {
             let mut request = create("k-bad", "Nobody", &column, vec![]);
-            request.to = names.clone();
+            request.to = Some(names.clone());
             let e = card_create(&work, &settings, &person(), request)
                 .await
                 .expect_err("refused");
@@ -615,8 +807,9 @@ mod tests {
                 card_id: card.card_id.clone(),
                 key: "c-1".to_owned(),
                 text: "Here is what I saw".to_owned(),
-                to: to(&[DEFAULT]),
+                to: Some(to(&[DEFAULT])),
                 attachments: vec![notes.clone()],
+                markups: Vec::new(),
             },
         )
         .await
@@ -748,8 +941,9 @@ mod tests {
             card_id: card_id.to_owned(),
             key: "c-2".to_owned(),
             text: text.to_owned(),
-            to: to(&[DEFAULT]),
+            to: Some(to(&[DEFAULT])),
             attachments: files,
+            markups: Vec::new(),
         };
         let e = card_comment(
             &work,
@@ -792,6 +986,255 @@ mod tests {
         assert_eq!(
             std::fs::read(&shot).expect("untouched"),
             b"\x89PNG\r\n\x1a\nkept"
+        );
+    }
+
+    fn markup(path: &str, original: MarkupOriginal) -> MarkupCopy {
+        MarkupCopy {
+            path: path.to_owned(),
+            original,
+        }
+    }
+
+    /// A marked copy of a file on the card lands on the comment, says what it
+    /// is a copy of when the card is read, and is trusted as the person's own.
+    #[tokio::test]
+    async fn a_marked_copy_reads_back_as_a_copy_of_its_original() {
+        let (work, settings) = (work().await, settings().await);
+        let dir = tempfile::tempdir().expect("dir");
+        let shot = file(dir.path(), "shot.png", b"\x89PNG\r\n\x1a\noriginal");
+        let inked = file(dir.path(), "shot-markup.png", b"\x89PNG\r\n\x1a\ninked");
+        let column = a_column(&settings).await;
+        let card = card_create(
+            &work,
+            &settings,
+            &person(),
+            create("m-1", "Title cut off", &column, vec![shot]),
+        )
+        .await
+        .expect("card");
+        let original = kanban_card(&work, &card.card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card")
+            .attachments[0]
+            .clone();
+
+        let mut request = comment_to(&card.card_id, "m-c1", &[DEFAULT]);
+        request.text = "Cut off here".to_owned();
+        request.markups = vec![markup(
+            &inked,
+            MarkupOriginal::Attachment {
+                attachment_id: original.attachment_id.clone(),
+            },
+        )];
+        let said = card_comment(&work, &settings, &person(), request)
+            .await
+            .expect("sent");
+        assert_eq!(said.attached, 1);
+
+        let read = kanban_card(&work, &card.card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card");
+        assert_eq!(read.attachments.len(), 1, "the original stays on the card");
+        assert_eq!(read.attachments[0].copy_of, None);
+        let copy = &read.comments[0].attachments[0];
+        assert_eq!(copy.file_name, "shot-markup.png");
+        assert_eq!(copy.author, "developer");
+        assert_eq!(
+            copy.copy_of,
+            Some(KanbanCopyOf {
+                attachment_id: original.attachment_id.clone(),
+                file_name: "shot.png".to_owned(),
+            })
+        );
+        let meta = crate::work_board::attachment_meta(&work, &copy.attachment_id)
+            .await
+            .expect("meta");
+        assert_eq!(meta.copy_of, copy.copy_of, "a read by id says it too");
+        let trust = attachment_trust(&work, &settings, &copy.attachment_id)
+            .await
+            .expect("trust");
+        assert_eq!(trust.state, "trusted");
+    }
+
+    /// A file not on the card yet goes on the comment beside its copy.
+    #[tokio::test]
+    async fn an_original_not_on_the_card_goes_on_the_comment_beside_its_copy() {
+        let (work, settings) = (work().await, settings().await);
+        let dir = tempfile::tempdir().expect("dir");
+        let page = file(dir.path(), "page.pdf", b"%PDF-1.7 original");
+        let inked = file(dir.path(), "page-markup.pdf", b"%PDF-1.7 inked");
+        let column = a_column(&settings).await;
+        let card = card_create(
+            &work,
+            &settings,
+            &person(),
+            create("m-2", "Page", &column, vec![]),
+        )
+        .await
+        .expect("card");
+        let mut request = comment_to(&card.card_id, "m-c2", &[DEFAULT]);
+        request.markups = vec![markup(&inked, MarkupOriginal::File { path: page })];
+        card_comment(&work, &settings, &person(), request)
+            .await
+            .expect("sent");
+        let read = kanban_card(&work, &card.card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card");
+        let files = &read.comments[0].attachments;
+        assert_eq!(
+            files
+                .iter()
+                .map(|a| a.file_name.as_str())
+                .collect::<Vec<_>>(),
+            ["page.pdf", "page-markup.pdf"]
+        );
+        assert_eq!(
+            files[1].copy_of.as_ref().map(|o| o.attachment_id.as_str()),
+            Some(files[0].attachment_id.as_str())
+        );
+    }
+
+    /// A copy of a file on another card, of something that is no file, or a
+    /// missing copy, is refused before the comment is written.
+    #[tokio::test]
+    async fn a_marked_copy_with_a_refused_original_writes_nothing() {
+        let (work, settings) = (work().await, settings().await);
+        let dir = tempfile::tempdir().expect("dir");
+        let other_shot = file(dir.path(), "other.png", b"\x89PNG\r\n\x1a\nother");
+        let inked = file(dir.path(), "x-markup.png", b"\x89PNG\r\n\x1a\nx");
+        let column = a_column(&settings).await;
+        let here = card_create(
+            &work,
+            &settings,
+            &person(),
+            create("m-3", "Here", &column, vec![]),
+        )
+        .await
+        .expect("card");
+        let there = card_create(
+            &work,
+            &settings,
+            &person(),
+            create("m-4", "There", &column, vec![other_shot]),
+        )
+        .await
+        .expect("card");
+        let theirs = kanban_card(&work, &there.card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card")
+            .attachments[0]
+            .attachment_id
+            .clone();
+        for (what, original, path) in [
+            (
+                "another card's file",
+                MarkupOriginal::Attachment {
+                    attachment_id: theirs.clone(),
+                },
+                inked.clone(),
+            ),
+            (
+                "not an id",
+                MarkupOriginal::Attachment {
+                    attachment_id: "nothing".to_owned(),
+                },
+                inked.clone(),
+            ),
+            (
+                "the card itself",
+                MarkupOriginal::Attachment {
+                    attachment_id: here.card_id.clone(),
+                },
+                inked.clone(),
+            ),
+            (
+                "a copy that is not there",
+                MarkupOriginal::Attachment {
+                    attachment_id: theirs.clone(),
+                },
+                dir.path().join("gone.png").display().to_string(),
+            ),
+        ] {
+            let mut request = comment_to(&here.card_id, "m-c3", &[DEFAULT]);
+            request.markups = vec![markup(&path, original)];
+            let e = card_comment(&work, &settings, &person(), request)
+                .await
+                .expect_err(what);
+            assert!(
+                card_write_refusal(&e).error.ends_with('.'),
+                "{what}: said in words"
+            );
+        }
+        let read = kanban_card(&work, &here.card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card");
+        assert!(read.comments.is_empty(), "no comment was written");
+        assert_eq!(
+            work.nodes_of(WorkNodeKind::Attachment)
+                .await
+                .expect("files")
+                .len(),
+            1,
+            "only the other card's file exists"
+        );
+    }
+
+    /// The comment and its files are one write: a send that got no reply and
+    /// is sent again is refused whole, never a second comment or file.
+    #[tokio::test]
+    async fn a_comment_and_its_files_are_one_write() {
+        let (work, settings) = (work().await, settings().await);
+        let dir = tempfile::tempdir().expect("dir");
+        let a = file(dir.path(), "a.png", b"\x89PNG\r\n\x1a\na");
+        let b = file(dir.path(), "b.png", b"\x89PNG\r\n\x1a\nb");
+        let column = a_column(&settings).await;
+        let card = card_create(
+            &work,
+            &settings,
+            &person(),
+            create("m-5", "Two", &column, vec![]),
+        )
+        .await
+        .expect("card");
+        let mut request = comment_to(&card.card_id, "m-c5", &[DEFAULT]);
+        request.attachments = vec![a, b];
+        let before = work.high_water().await.expect("mark");
+        card_comment(&work, &settings, &person(), request.clone())
+            .await
+            .expect("sent");
+        let after = work.high_water().await.expect("mark");
+        let scale = hylla_model::Snapshot::SCALE;
+        assert_eq!(after.value() / scale - before.value() / scale, 1);
+        let again = card_comment(&work, &settings, &person(), request)
+            .await
+            .expect_err("sent again");
+        assert!(
+            matches!(
+                again,
+                CardWriteError::AlreadySaved {
+                    what: "comment",
+                    ..
+                }
+            ),
+            "{again:?}"
+        );
+        assert_eq!(
+            work.nodes_of(WorkNodeKind::Attachment)
+                .await
+                .expect("files")
+                .len(),
+            2
         );
     }
 

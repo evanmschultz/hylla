@@ -129,6 +129,8 @@ test.describe("board sort and filter (live devserver)", () => {
     // Search: every card left names the words; the count says how many.
     const search = page.getByRole("searchbox", { name: "Search cards" });
     await search.fill("linked files");
+    const shownCount = page.getByTestId("kanban-shown");
+    await expect(shownCount).toHaveAttribute("aria-busy", "false");
     const titles = page.locator("[data-column] [data-board-card-id]");
     await expect(titles.first()).toBeVisible();
     for (const label of await titles.evaluateAll((b) =>
@@ -184,6 +186,79 @@ test.describe("board sort and filter (live devserver)", () => {
       page.getByRole("button", { name: "Clear filters" }),
     ).toHaveCount(0);
 
+    expect(errors, "browser errors").toEqual([]);
+  });
+
+  test("the search box shows what the one board search finds, a word in a card's question included", async ({
+    page,
+  }, testInfo) => {
+    const project = testInfo.project.name;
+    const errors = collectBrowserErrors(page);
+    await page.goto(KANBAN_URL);
+    await openFinder(page);
+    // "Fjord" is in the seeded release cards' questions, never in a title or
+    // a card's own text, so only a search that reads the thread finds them.
+    // Typed part way: the last word is the start of a word (DL-560).
+    const search = page.getByRole("searchbox", { name: "Search cards" });
+    await search.fill("Fjor");
+    const shown = page.getByTestId("kanban-shown");
+    await expect(shown).toHaveAttribute("aria-busy", "false");
+
+    // The oracle is the devserver's own board search, the MCP's call.
+    const res = await page.request.post(`${BACKEND_URL}/board_search`, {
+      data: { query: "Fjor", mode: "keyword", every_word: true },
+    });
+    expect(res.ok(), `POST /board_search → ${res.status()}`).toBe(true);
+    const answer = (await res.json()) as {
+      cards: { id: string; reasons: { field: string }[] }[];
+      modes: string[];
+    };
+    expect(answer.modes, "board embeddings ship off").toEqual(["keyword"]);
+    const board = await readBoard(page);
+    const onBoard = new Set(board.map((c) => c.id));
+    const expected = answer.cards
+      .map((c) => c.id)
+      .filter((id) => onBoard.has(id));
+    expect(expected.length, "a seeded card asks about Fjord").toBeGreaterThan(
+      0,
+    );
+    for (const card of answer.cards)
+      expect(card.reasons.map((r) => r.field)).toContain("question");
+    const byId = new Map(board.map((c) => [c.id, c]));
+    for (const id of expected)
+      expect(byId.get(id)?.title.toLowerCase() ?? "").not.toContain("fjord");
+
+    await expect
+      .poll(async () =>
+        (
+          await page
+            .locator("[data-column] [data-board-card-id]")
+            .evaluateAll((cards) =>
+              cards.map((c) => c.getAttribute("data-board-card-id") ?? ""),
+            )
+        ).sort(),
+      )
+      .toEqual([...expected].sort());
+    await expect(shown).toHaveText(
+      new RegExp(`^${expected.length} of \\d+ cards$`),
+    );
+    // Each was found in its thread, not its own text, and says where: its
+    // best reason, a question or that question's answer.
+    for (const id of expected) {
+      const card = page.locator(`[data-column] [data-board-card-id="${id}"]`);
+      await expect(card.locator("[data-match-mark]")).toHaveText(
+        /^In an? (question|answer)$/,
+      );
+      await expect(card).toHaveAttribute(
+        "aria-label",
+        /, found in an? (question|answer)/,
+      );
+    }
+    // With embeddings off, words are the only way offered.
+    await expect(page.getByTestId("kanban-search-mode")).toHaveCount(0);
+    await page.screenshot({
+      path: testInfo.outputPath(`board-search-thread-${project}.png`),
+    });
     expect(errors, "browser errors").toEqual([]);
   });
 
@@ -243,6 +318,67 @@ test.describe("board sort and filter (live devserver)", () => {
     await page.screenshot({
       path: testInfo.outputPath(`board-finder-pinned-${project}.png`),
     });
+    expect(errors, "browser errors").toEqual([]);
+  });
+
+  test("a finder taller than half the view scrolls away rather than cover the board (Filters open at 200% zoom)", async ({
+    page,
+  }, testInfo) => {
+    const project = testInfo.project.name;
+    const errors = collectBrowserErrors(page);
+    // A 480 x 682 panel at the app's 200% zoom is 240 x 341 CSS px.
+    await page.setViewportSize({ width: 240, height: 341 });
+    await page.goto(KANBAN_URL);
+    // The finder opens in the board's one header row (DL-557), which holds
+    // at the top only while it is no taller than half the view.
+    await openFinder(page);
+    const bar = page.locator("[data-board-header]");
+    await expect(bar).toBeVisible();
+    await page.evaluate(() =>
+      document.documentElement.style.setProperty("--app-zoom", "2"),
+    );
+    await page.getByRole("button", { name: "Filters", exact: true }).click();
+    await expect(page.getByTestId("kanban-filters")).toBeVisible();
+    const height = (await bar.boundingBox())?.height ?? 0;
+    expect(height, "Filters open makes the finder tall").toBeGreaterThan(
+      341 / 2,
+    );
+    await expect(bar).not.toHaveAttribute("data-sticky");
+
+    // Scrolled to the columns, the finder goes with the page and covers no
+    // card: a stuck one would sit over the top of the column.
+    await page.evaluate(() => {
+      const strip = document.querySelector("[data-column-strip]");
+      if (strip === null) throw new Error("no column strip");
+      window.scrollTo(0, strip.getBoundingClientRect().top + window.scrollY);
+    });
+    await expect
+      .poll(async () => (await bar.boundingBox())?.y ?? 0)
+      .toBeLessThan(0);
+    const firstCard = page
+      .locator("[data-column] [data-board-card-id]")
+      .first();
+    await expect(firstCard).toBeInViewport();
+    const barBox = await bar.boundingBox();
+    const cardBox = await firstCard.boundingBox();
+    if (barBox === null || cardBox === null) throw new Error("no box");
+    expect(barBox.y + barBox.height).toBeLessThanOrEqual(cardBox.y);
+    await page.screenshot({
+      path: testInfo.outputPath(`board-finder-tall-scrolled-${project}.png`),
+    });
+
+    // Control: closed again in a wider view, it is short and sticks.
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.setViewportSize({ width: 900, height: 341 });
+    await page.getByRole("button", { name: "Filters", exact: true }).click();
+    await expect(page.getByTestId("kanban-filters")).toBeHidden();
+    await expect(bar).toHaveAttribute("data-sticky", "");
+    await page.evaluate(() =>
+      window.scrollTo(0, document.documentElement.scrollHeight),
+    );
+    await expect
+      .poll(async () => Math.round((await bar.boundingBox())?.y ?? -1))
+      .toBe(0);
     expect(errors, "browser errors").toEqual([]);
   });
 

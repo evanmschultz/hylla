@@ -18,9 +18,11 @@ use hylla_config::{
 };
 use hylla_settings::{
     ATTACHMENT_LIMITS_KEY, AssetOrigin, AttachmentLimits, BOARD_RECIPIENTS_KEY, BoardRecipients,
-    CorruptAsset, DENY_SET_PREFIX, LAGOM_POLICY_PREFIX, LagomAsset, MODEL_SETTING_PREFIX,
+    CorruptAsset, DENY_SET_PREFIX, LAGOM_POLICY_PREFIX, LSP_SESSION_BOUNDS_KEY,
+    LSP_SESSION_POOL_KEY, LagomAsset, LspSessionBounds, LspSessionPoolPolicy, MODEL_SETTING_PREFIX,
     PROVIDER_SETTING_PREFIX, SettingsDb, ShippedDifference, model_setting_key,
     provider_setting_key, shipped_attachment_limits, shipped_board_recipients,
+    shipped_lsp_session_bounds, shipped_lsp_session_pool,
 };
 use serde::Serialize;
 use serde_json::Value as Json;
@@ -38,14 +40,15 @@ pub struct SettingsArgs {
 /// `hylla settings` actions.
 #[derive(Debug, clap::Subcommand)]
 pub enum SettingsAction {
-    /// Stores a row. `notify`, `board.channel`, `doc.pdf_gate` and
-    /// `ingest.wait` merge the given fields over the stored row;
-    /// `board.attachment_limits`, `board.recipients`, `models.<algo>`,
-    /// `providers.<id>`, `lagom.policy.<name>` and `deny_set.<name>` replace
-    /// it whole.
+    /// Stores a row. `notify`, `board.channel`, `doc.pdf_gate`, `ingest.wait`,
+    /// `lsp.session_bounds` and `lsp.session_pool` merge the given fields over
+    /// the stored row; `board.attachment_limits`, `board.recipients`,
+    /// `models.<algo>`, `providers.<id>`, `lagom.policy.<name>` and
+    /// `deny_set.<name>` replace it whole.
     Set {
         /// `notify`, `board.channel`, `board.attachment_limits`,
-        /// `board.recipients`, `doc.pdf_gate`, `ingest.wait`, `models.<algo>`,
+        /// `board.recipients`, `doc.pdf_gate`, `ingest.wait`,
+        /// `lsp.session_bounds`, `lsp.session_pool`, `models.<algo>`,
         /// `providers.<id>`, `lagom.policy.<name>` or `deny_set.<name>`.
         key: String,
         /// A JSON object. In a merge, `null` removes a field.
@@ -235,10 +238,156 @@ fn classify(key: &str) -> anyhow::Result<RowKey<'_>> {
     let components: Vec<&str> = hylla_config::COMPONENTS.iter().map(|c| c.key).collect();
     bail!(
         "`{key}` is not a settings row; use one of {}, {ATTACHMENT_LIMITS_KEY}, \
-         {BOARD_RECIPIENTS_KEY}, models.<algo>, \
-         providers.<id>, lagom.policy.<name> or deny_set.<name>",
+         {BOARD_RECIPIENTS_KEY}, {LSP_SESSION_BOUNDS_KEY}, {LSP_SESSION_POOL_KEY}, \
+         models.<algo>, providers.<id>, lagom.policy.<name> or deny_set.<name>",
         components.join(", ")
     )
+}
+
+/// A value refused for the row `key`, typed so `--json` names the row and why.
+fn invalid(key: &str, detail: impl std::fmt::Display) -> anyhow::Error {
+    hylla_config::ConfigError::InvalidSettingsRow {
+        key: key.to_owned(),
+        detail: detail.to_string(),
+    }
+    .into()
+}
+
+/// A language-server session row: one typed document every ingest reads, whose
+/// fields are set by name and are all required.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionRow {
+    /// [`LSP_SESSION_BOUNDS_KEY`].
+    Bounds,
+    /// [`LSP_SESSION_POOL_KEY`].
+    Pool,
+}
+
+impl SessionRow {
+    fn of(key: &str) -> Option<Self> {
+        match key {
+            LSP_SESSION_BOUNDS_KEY => Some(Self::Bounds),
+            LSP_SESSION_POOL_KEY => Some(Self::Pool),
+            _ => None,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Bounds => LSP_SESSION_BOUNDS_KEY,
+            Self::Pool => LSP_SESSION_POOL_KEY,
+        }
+    }
+
+    /// The row Hylla ships, as stored.
+    fn shipped(self) -> anyhow::Result<serde_json::Map<String, Json>> {
+        let shipped = match self {
+            Self::Bounds => serde_json::to_value(shipped_lsp_session_bounds()?)?,
+            Self::Pool => serde_json::to_value(shipped_lsp_session_pool()?)?,
+        };
+        match shipped {
+            Json::Object(fields) => Ok(fields),
+            other => bail!("the shipped `{}` row is not an object: {other}", self.key()),
+        }
+    }
+
+    /// Stores `row` once the reader every ingest uses accepts it: an unknown
+    /// field, a missing one, a value of the wrong kind or a zero the reader
+    /// refuses writes nothing. Returns the row as stored.
+    async fn store(self, db: &SettingsDb, row: Json) -> anyhow::Result<Json> {
+        let key = self.key();
+        let fields = self
+            .shipped()?
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let refused = |e: serde_json::Error| {
+            invalid(
+                key,
+                format!("{e}; `{key}` holds exactly these fields, each declared: {fields}"),
+            )
+        };
+        match self {
+            Self::Bounds => {
+                let typed: LspSessionBounds = serde_json::from_value(row).map_err(refused)?;
+                db.lsp_session_bounds_set(&typed).await?;
+            }
+            Self::Pool => {
+                let typed: LspSessionPoolPolicy = serde_json::from_value(row).map_err(refused)?;
+                db.lsp_session_pool_set(&typed).await?;
+            }
+        }
+        stored_row(db, key)
+            .await?
+            .with_context(|| format!("`{key}` is absent after it was saved"))
+    }
+
+    /// Merges `patch`'s fields over the stored row and stores the result.
+    async fn set(self, db: &SettingsDb, patch: &Json) -> anyhow::Result<Json> {
+        let key = self.key();
+        let stored = stored_row(db, key).await?;
+        let row = hylla_config::merge_row(key, stored.as_ref(), patch)?;
+        self.store(db, row).await
+    }
+
+    /// Returns the whole row, or one field of it, to what Hylla ships.
+    async fn reset(self, db: &SettingsDb, field: Option<&str>) -> anyhow::Result<()> {
+        let key = self.key();
+        let shipped = self.shipped()?;
+        let Some(field) = field else {
+            self.store(db, Json::Object(shipped)).await?;
+            return Ok(());
+        };
+        let Some(value) = shipped.get(field) else {
+            return Err(invalid(
+                key,
+                format!(
+                    "`{field}` is not a field of `{key}`; its fields are {}",
+                    shipped.keys().cloned().collect::<Vec<_>>().join(", ")
+                ),
+            ));
+        };
+        let patch = Json::Object([(field.to_owned(), value.clone())].into_iter().collect());
+        self.set(db, &patch).await?;
+        Ok(())
+    }
+
+    /// Every field as stored, then any the row holds that it should not. A
+    /// root with no `settings.db` yet reads the shipped row, which its first
+    /// open seeds.
+    async fn get(self, config_path: Option<&Utf8Path>) -> anyhow::Result<RowEntry> {
+        let key = self.key();
+        let shipped = self.shipped()?;
+        let db = common::settings_for_read(config_path).await?;
+        let (row, source) = match stored_row(&db, key).await? {
+            Some(Json::Object(row)) => (Some(row), format!("settings:{key}")),
+            Some(other) => bail!("the stored `{key}` row is not an object: {other}"),
+            None if !common::settings_db_exists(config_path)? => {
+                (Some(shipped.clone()), "shipped".to_owned())
+            }
+            None => (None, String::new()),
+        };
+        let mut names: Vec<&String> = shipped.keys().collect();
+        if let Some(row) = &row {
+            names.extend(row.keys().filter(|name| !shipped.contains_key(*name)));
+        }
+        let fields = names
+            .into_iter()
+            .map(|name| {
+                let value = row.as_ref().and_then(|row| row.get(name)).cloned();
+                FieldEntry {
+                    key: format!("{key}.{name}"),
+                    source: value.as_ref().map(|_| source.clone()),
+                    value,
+                }
+            })
+            .collect();
+        Ok(RowEntry {
+            key: key.to_owned(),
+            fields,
+        })
+    }
 }
 
 /// Runs a `settings` action.
@@ -248,6 +397,17 @@ pub async fn run(
 ) -> anyhow::Result<SettingsReport> {
     match args.action {
         SettingsAction::Set { key, value } => {
+            if let Some(row) = SessionRow::of(&key) {
+                let patch: Json = serde_json::from_str(&value)
+                    .map_err(|e| invalid(&key, format!("the value is not JSON: {e}")))
+                    .with_context(|| format!("refused `{key}`; nothing was written"))?;
+                let db = common::open_settings_db(config_path).await?;
+                let stored = row
+                    .set(&db, &patch)
+                    .await
+                    .with_context(|| format!("refused `{key}`; nothing was written"))?;
+                return Ok(SettingsReport::Set { key, stored });
+            }
             if key == ATTACHMENT_LIMITS_KEY {
                 let db = common::open_settings_db(config_path).await?;
                 let stored = set_attachment_limits(&db, &value)
@@ -280,6 +440,9 @@ pub async fn run(
             Ok(SettingsReport::Set { key, stored })
         }
         SettingsAction::Get { key } => {
+            if let Some(row) = SessionRow::of(&key) {
+                return Ok(SettingsReport::Get(row.get(config_path).await?));
+            }
             if key == ATTACHMENT_LIMITS_KEY {
                 return Ok(SettingsReport::Get(
                     get_attachment_limits(config_path).await?,
@@ -302,6 +465,9 @@ pub async fn run(
             let mut rows = list(&cascade)?;
             rows.push(get_attachment_limits(config_path).await?);
             rows.push(get_board_recipients(config_path).await?);
+            for row in [SessionRow::Bounds, SessionRow::Pool] {
+                rows.push(row.get(config_path).await?);
+            }
             let db = common::settings_for_read(config_path).await?;
             rows.extend(list_assets(&db).await?);
             Ok(SettingsReport::List { rows })
@@ -329,6 +495,16 @@ pub async fn run(
                             .context(format!("refused to reset `{key}`; nothing was written")),
                     })?;
                 return Ok(SettingsReport::ResetToShipped { id: key });
+            }
+            if let Some(row) = SessionRow::of(&key) {
+                let db = common::open_settings_db(config_path).await?;
+                // Back to the shipped row, never to no row: with none declared,
+                // every ingest that needs a language server refuses.
+                row.reset(&db, field.as_deref())
+                    .await
+                    .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
+                let id = field.map_or(key, |field| format!("{}.{field}", row.key()));
+                return Ok(SettingsReport::ResetToShipped { id });
             }
             if key == ATTACHMENT_LIMITS_KEY {
                 if let Some(field) = field {

@@ -156,6 +156,26 @@ export class WebDriver {
     });
   }
 
+  /**
+   * Types `text` into whatever has focus, key by key, as a person does.
+   * Element Send Keys also scrolls its element into view after typing, which
+   * hides what the page itself does with the scroll as text is typed.
+   */
+  async keys(text: string): Promise<void> {
+    await call(this.base, "POST", `/session/${this.id}/actions`, {
+      actions: [
+        {
+          type: "key",
+          id: "keyboard",
+          actions: [...text].flatMap((key) => [
+            { type: "keyDown", value: key },
+            { type: "keyUp", value: key },
+          ]),
+        },
+      ],
+    });
+  }
+
   /** Types `text` into an element, as WebDriver's Element Send Keys does. */
   async type(element: string, text: string): Promise<void> {
     await call(
@@ -163,6 +183,16 @@ export class WebDriver {
       "POST",
       `/session/${this.id}/element/${element}/value`,
       { text },
+    );
+  }
+
+  /** Empties an editable element, as WebDriver's Element Clear does. */
+  async clear(element: string): Promise<void> {
+    await call(
+      this.base,
+      "POST",
+      `/session/${this.id}/element/${element}/clear`,
+      {},
     );
   }
 
@@ -181,6 +211,29 @@ export class WebDriver {
       width,
       height,
     });
+  }
+
+  /** The window this session drives now, as W3C Get Window Handle names it. */
+  async windowHandle(): Promise<string> {
+    return (await call(
+      this.base,
+      "GET",
+      `/session/${this.id}/window`,
+    )) as string;
+  }
+
+  /** Every window the app has open, as W3C Get Window Handles names them. */
+  async windowHandles(): Promise<string[]> {
+    return (await call(
+      this.base,
+      "GET",
+      `/session/${this.id}/window/handles`,
+    )) as string[];
+  }
+
+  /** Drives the window `handle` from now on, as W3C Switch To Window does. */
+  async switchTo(handle: string): Promise<void> {
+    await call(this.base, "POST", `/session/${this.id}/window`, { handle });
   }
 
   /** The window as it is drawn, PNG bytes. */

@@ -34,8 +34,27 @@ export const CODE_DECLARATION = {
 export interface StandaloneRepo {
   /** Absolute path to pass as an ingest `repo`. */
   readonly path: string;
+  /**
+   * Rewrites `twice`'s body with a value no earlier call wrote. An ingest of
+   * an unchanged tree keeps every row and writes none, so a spec that must see
+   * an ingest write calls this first.
+   */
+  change(): void;
   /** Unlinks the tree. Safe to call twice. */
   remove(): void;
+}
+
+function libSource(factor: number): string {
+  return (
+    "//! A disposable tree for one e2e spec. Two functions, one calling the\n" +
+    "//! other, so the ingest produces an edge as well as nodes.\n" +
+    "\n" +
+    "/// Scales `n`.\n" +
+    `pub fn twice(n: i64) -> i64 {\n    n * ${factor}\n}\n` +
+    "\n" +
+    "/// Scales `n` twice, through [`twice`].\n" +
+    "pub fn four_times(n: i64) -> i64 {\n    twice(twice(n))\n}\n"
+  );
 }
 
 /**
@@ -52,19 +71,18 @@ export function makeStandaloneRepo(tag: string): StandaloneRepo {
       `version = "0.1.0"\nedition = "2021"\npublish = false\n\n[workspace]\n\n[dependencies]\n`,
   );
   mkdirSync(join(dir, "src"), { recursive: true });
-  writeFileSync(
-    join(dir, "src", "lib.rs"),
-    "//! A disposable tree for one e2e spec. Two functions, one calling the\n" +
-      "//! other, so the ingest produces an edge as well as nodes.\n" +
-      "\n" +
-      "/// Doubles `n`.\n" +
-      "pub fn twice(n: i64) -> i64 {\n    n * 2\n}\n" +
-      "\n" +
-      "/// Quadruples `n`, through [`twice`].\n" +
-      "pub fn four_times(n: i64) -> i64 {\n    twice(twice(n))\n}\n",
-  );
+  const lib = join(dir, "src", "lib.rs");
+  writeFileSync(lib, libSource(2));
+  // The artifact outlives this tree: a later project or a retry ingests a new
+  // tree into the same artifact, so the value must differ from every earlier
+  // run's too, not only from this tree's.
+  let changes = 0;
   return {
     path: dir,
+    change: () => {
+      changes += 1;
+      writeFileSync(lib, libSource(Date.now() * 1000 + changes));
+    },
     remove: () => rmSync(dir, { recursive: true, force: true }),
   };
 }

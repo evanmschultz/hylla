@@ -2,35 +2,26 @@
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { applyMobileTheme } from "@/mobile/mobileTheme";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-// The authority never answers here, so the seed the provider starts from is
-// the only thing on screen — which is exactly the frame a first launch shows.
-vi.mock("@/modules/settings/store", () => ({
-  DEFAULT_THEME_ID: "catppuccin",
-  loadPreferences: vi.fn(() => new Promise(() => {})),
-  onPreferencesChange: vi.fn(() => new Promise(() => {})),
-  setTheme: vi.fn(),
-  setThemeId: vi.fn(),
-}));
-
-vi.mock("./customThemes", async (importOriginal) => {
-  const original = await importOriginal<typeof import("./customThemes")>();
-  return {
-    ...original,
-    loadThemeAuthoritySnapshot: vi.fn(() => new Promise(() => {})),
-    onCustomThemesChange: vi.fn(() => new Promise(() => {})),
-    selectAuthoritativeTheme: vi.fn(),
-  };
-});
-vi.mock("./SurfaceLayer", () => ({ SurfaceLayer: () => null }));
-vi.mock("./applyTheme", () => ({ applyTheme: vi.fn(), clearTheme: vi.fn() }));
-
-import { applyMobileTheme } from "@/mobile/mobileTheme";
-import { applyTheme, clearTheme } from "./applyTheme";
 import { FIRST_RUN_MODE, resolveFastMode } from "./fastPath";
 import { ThemeProvider, useTheme } from "./ThemeProvider";
+import { never, themeDesk } from "./themeDesk.test-support";
+
+/**
+ * The real provider, settings store and theme client. The desktop never
+ * answers the stored settings or the theme authority here, so the seed the
+ * provider starts from is the only thing on screen, which is exactly the
+ * frame a first launch shows.
+ */
+function firstLaunch(): void {
+  themeDesk({
+    hylla_app_store_entries: never,
+    theme_authority_snapshot: never,
+  });
+}
 
 function Probe() {
   const { mode, resolvedMode } = useTheme();
@@ -58,10 +49,15 @@ beforeEach(() => {
     clear: () => map.clear(),
   });
   document.documentElement.className = "";
+  document.documentElement.removeAttribute("style");
+  firstLaunch();
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  // The provider lets go of its listeners as it unmounts, through the desktop.
+  await new Promise((r) => setTimeout(r, 0));
+  clearMocks();
   vi.unstubAllGlobals();
 });
 
@@ -92,22 +88,19 @@ describe("ThemeProvider first run", () => {
   }
 
   // The stylesheet tokens are Terax's; a default that clears to them shows
-  // Terax under the Catppuccin name.
+  // Terax under the Catppuccin name. Read off the document, as it is seen.
   it("paints the default's own palette, never the stylesheet's", () => {
     systemPrefers(true);
-    vi.mocked(applyTheme).mockClear();
-    vi.mocked(clearTheme).mockClear();
     render(
       <ThemeProvider>
         <Probe />
       </ThemeProvider>,
     );
 
-    expect(clearTheme).not.toHaveBeenCalled();
-    const [theme, mode] = vi.mocked(applyTheme).mock.lastCall ?? [];
-    expect(theme?.id).toBe("catppuccin");
-    expect(mode).toBe("dark");
-    expect(theme?.variants.dark?.colors?.background).toBe("#1e1e2e");
+    const painted = document.documentElement.style;
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(painted.getPropertyValue("--background")).toBe("#1e1e2e");
+    expect(painted.getPropertyValue("--foreground")).toBe("#cdd6f4");
   });
 });
 

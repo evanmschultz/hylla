@@ -1,4 +1,7 @@
+// @vitest-environment jsdom
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DesktopIpc } from "../terminalBoundary.test-support";
 import {
   clipboardFailure,
   dismissClipboardFailure,
@@ -7,24 +10,41 @@ import {
   writeTerminalClipboard,
 } from "./terminalClipboard";
 
-// The plugin is Tauri's, across IPC: the true boundary of this module.
-const native = vi.hoisted(() => ({
+// The plugin is Tauri's, across IPC: the true boundary of this module. What
+// the native clipboard answers to a read and a write.
+const native = {
   readText: vi.fn<() => Promise<string>>(),
   writeText: vi.fn<(text: string) => Promise<void>>(),
-}));
-vi.mock("@tauri-apps/plugin-clipboard-manager", () => native);
+};
+const ipc = new DesktopIpc().install();
+const answer = (cmd: string, args: unknown) => {
+  if (cmd === "plugin:clipboard-manager|read_text") return native.readText();
+  if (cmd === "plugin:clipboard-manager|write_text") {
+    return native.writeText((args as { text: string }).text);
+  }
+  throw new Error(`unexpected ${cmd}`);
+};
 
 const web = {
   readText: vi.fn<() => Promise<string>>(),
   writeText: vi.fn<(text: string) => Promise<void>>(),
 };
 
+/** The desktop app's web view: Tauri's IPC is there, as installed above. */
 function desktopApp() {
-  vi.stubGlobal("__TAURI_INTERNALS__", { invoke: () => {} });
+  expect(
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__,
+  ).toBeDefined();
+}
+
+/** A page served to a plain browser: no Tauri IPC at all. */
+function browserPreview() {
+  vi.stubGlobal("__TAURI_INTERNALS__", undefined);
 }
 
 beforeEach(() => {
   vi.resetAllMocks();
+  ipc.reset(answer);
   dismissClipboardFailure();
   vi.stubGlobal("navigator", { clipboard: web });
 });
@@ -95,8 +115,11 @@ describe("the phone and the browser preview", () => {
 
   it("shows the web view's refusal instead of reading it as empty", async () => {
     vi.stubEnv("MODE", "mobile");
+    // WebKit's DOMException is an Error, as WebIDL has it; jsdom's is not.
     web.readText.mockRejectedValue(
-      new DOMException("The request is not allowed", "NotAllowedError"),
+      Object.assign(new Error("The request is not allowed"), {
+        name: "NotAllowedError",
+      }),
     );
     await expect(readTerminalClipboard()).resolves.toBeNull();
     expect(clipboardFailure()).toEqual({
@@ -106,9 +129,11 @@ describe("the phone and the browser preview", () => {
   });
 
   it("a browser preview uses the web clipboard", async () => {
+    browserPreview();
     web.writeText.mockResolvedValue();
     await expect(writeTerminalClipboard("preview")).resolves.toBe(true);
     expect(web.writeText).toHaveBeenCalledWith("preview");
     expect(native.writeText).not.toHaveBeenCalled();
+    expect(ipc.commands()).toEqual([]);
   });
 });

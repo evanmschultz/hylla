@@ -1051,6 +1051,19 @@ pub struct KanbanAttachment {
     /// The folder on the desktop the file is in: where it was saved.
     #[serde(default)]
     pub folder: String,
+    /// The file this one is a marked copy of, shown as "marked copy of …";
+    /// `None` for a file that is not a copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_of: Option<KanbanCopyOf>,
+}
+
+/// The file a marked copy was made from: always a file on the same card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanCopyOf {
+    /// Work-graph node id of the original attachment.
+    pub attachment_id: String,
+    /// The original's name, for "marked copy of …".
+    pub file_name: String,
 }
 
 /// One declared board column.
@@ -1171,10 +1184,13 @@ pub struct CardAnswerRequest {
     pub question_id: String,
     /// The answer; on a run's card it is also the value the waiting gate resumes with.
     pub text: String,
-    /// Who the answer goes to, by name, as the person picked them. Required
-    /// with no default: a client that sends none is refused, never guessed
-    /// for.
-    pub to: Vec<String>,
+    /// Who the answer goes to, by name, as the person picked them; an empty
+    /// pick is refused. Absent, it goes where the reply box sends an answer
+    /// left untouched: whoever asked, then the declared default recipients.
+    /// An app installed before recipients existed sends none, and a desktop
+    /// update must not stop it answering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Vec<String>>,
     /// Absolute paths of files on the desktop to attach to the answer, each
     /// checked before the answer is written.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1280,8 +1296,10 @@ pub struct CardCreateRequest {
     pub body: String,
     /// The declared column it starts in, by id.
     pub column: String,
-    /// Who the card goes to, as [`CardAnswerRequest::to`].
-    pub to: Vec<String>,
+    /// Who the card goes to, as [`CardAnswerRequest::to`]; absent, the
+    /// declared default recipients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Vec<String>>,
     /// Absolute paths of files on the desktop, each checked before the card is
     /// written, attached to the card as it is made.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1298,12 +1316,62 @@ pub struct CardCommentRequest {
     pub key: String,
     /// The comment; never blank.
     pub text: String,
-    /// Who the comment goes to, as [`CardAnswerRequest::to`].
-    pub to: Vec<String>,
+    /// Who the comment goes to, as [`CardAnswerRequest::to`]; absent, the
+    /// declared default recipients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Vec<String>>,
     /// Absolute paths of files on the desktop, each checked before the comment
     /// is written, attached to the comment.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
+    /// Marked copies sent with the comment, each attached to it and linked to
+    /// the file it was made from, in the same write as the comment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markups: Vec<MarkupCopy>,
+}
+
+impl CardCommentRequest {
+    /// Every desktop path the comment would attach: its files, each marked
+    /// copy, and each original not on the card yet. A host that only lets
+    /// files in from open folders checks all of them, not the first list alone.
+    #[must_use]
+    pub fn sent_paths(&self) -> Vec<String> {
+        let mut paths = self.attachments.clone();
+        for markup in &self.markups {
+            paths.push(markup.path.clone());
+            if let MarkupOriginal::File { path } = &markup.original {
+                paths.push(path.clone());
+            }
+        }
+        paths
+    }
+}
+
+/// One marked copy the person sends with a comment (DL-577, DL-585).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarkupCopy {
+    /// Absolute path of the marked copy on the desktop.
+    pub path: String,
+    /// The file it was made from.
+    pub original: MarkupOriginal,
+}
+
+/// The file a marked copy was made from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MarkupOriginal {
+    /// A file already on the card or in its thread, by attachment id.
+    Attachment {
+        /// Work-graph node id of the attachment.
+        attachment_id: String,
+    },
+    /// A file on the desktop that is not on the card yet: it is attached to
+    /// the comment beside its copy (DL-585 item 6).
+    File {
+        /// Absolute path of the original on the desktop.
+        path: String,
+    },
 }
 
 /// What a card or a comment the person wrote became.

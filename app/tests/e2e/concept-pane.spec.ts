@@ -1,4 +1,5 @@
 import { expect, type Locator, test } from "@playwright/test";
+import { pressOn } from "./press-on";
 
 /**
  * The concept pane renders, navigates, and COVERS NOTHING — at every viewport
@@ -122,14 +123,16 @@ test.describe("concept pane (live devserver, seeded concepts)", () => {
     const row = page.getByTestId("concept-row").filter({
       hasText: "Money in minor units",
     });
-    await expect(row).toHaveAttribute("aria-expanded", "false");
-    await row.click();
-    await expect(row).toHaveAttribute("aria-expanded", "true");
+    const press = row.locator("[data-fold-press]");
+    await expect(press).toHaveAttribute("aria-expanded", "false");
+    // Its name opens it, not only its arrow (DL-564).
+    await pressOn(page, row.getByText("Money in minor units"));
+    await expect(press).toHaveAttribute("aria-expanded", "true");
 
     // Scoped through the row's OWN aria-controls, never `getByTestId` across
     // the pane: every group's list is rendered (hidden when collapsed, so the
     // id always resolves), so an unscoped locator collects all 11 members.
-    const listId = await row.getAttribute("aria-controls");
+    const listId = await press.getAttribute("aria-controls");
     expect(listId).not.toBeNull();
     const members = page
       .locator(`[id="${listId}"]`)
@@ -161,8 +164,11 @@ test.describe("concept pane (live devserver, seeded concepts)", () => {
       }
       if (phase === "hud-disclosure-open") {
         const why = page.getByTestId("graph-not-drawn-detail");
-        await why.locator("summary").click();
-        await expect(why).toHaveAttribute("open", "");
+        await pressOn(page, why.getByText("Why not drawn?"));
+        await expect(why.locator("[data-fold-press]")).toHaveAttribute(
+          "aria-expanded",
+          "true",
+        );
       }
       const pane = await boxOf(page.getByTestId("concept-pane"));
       expect(pane, "the concept pane has a box").not.toBeNull();

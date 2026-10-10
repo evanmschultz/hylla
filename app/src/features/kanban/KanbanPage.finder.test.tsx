@@ -2,6 +2,8 @@
 
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import {
+  type BoardSearchAnswer,
+  type BoardSearchRequest,
   createHyllaClient,
   type KanbanBoard,
   type KanbanFreeCard,
@@ -26,16 +28,34 @@ import KanbanPage from "./KanbanPage";
 await vi.hoisted(async () => {
   const mocks = await import("@tauri-apps/api/mocks");
   mocks.mockWindows("main");
-  mocks.mockIPC(() => null);
+  // Until a test's own desktop answers, a command is refused, never null.
+  mocks.mockIPC((cmd) => {
+    throw `the test's desktop has no ${cmd}`;
+  });
 });
 
 let board: KanbanBoard;
+/** Every board search the page asked the desktop, in order. */
+let asked: BoardSearchRequest[];
+/** What the desktop's board search answers, now or when it settles. */
+let answer: (
+  request: BoardSearchRequest,
+) => BoardSearchAnswer | Promise<BoardSearchAnswer>;
 beforeEach(() => {
   stubDraftStorage();
   board = five();
+  asked = [];
+  answer = () => ({
+    at_seq: 1,
+    cards: [],
+    matched: 0,
+    truncated: false,
+    next_cursor: null,
+    modes: ["keyword"],
+  });
   let mark = 0;
   mockWindows("main");
-  mockIPC((cmd) => {
+  mockIPC((cmd, args) => {
     switch (cmd) {
       case "hylla_kanban_board":
         return board;
@@ -44,6 +64,11 @@ beforeEach(() => {
         return { mark: String(mark) };
       case "hylla_workflow_events":
         return { items: [], truncated: false };
+      case "hylla_board_search": {
+        const request = (args as { request: BoardSearchRequest }).request;
+        asked.push(request);
+        return answer(request);
+      }
       default:
         throw `the test's desktop has no ${cmd}`;
     }
@@ -106,6 +131,14 @@ function page() {
 /** The header row's magnifier opens the finder in that row (DL-557). */
 async function openFinder(): Promise<void> {
   fireEvent.click(await screen.findByRole("button", { name: "Search cards" }));
+}
+
+/** The search box, opened from its magnifier where it is still folded. */
+async function searchBox(): Promise<HTMLElement> {
+  const open = screen.queryByRole("searchbox", { name: "Search cards" });
+  if (open !== null) return open;
+  await openFinder();
+  return screen.getByRole("searchbox", { name: "Search cards" });
 }
 
 describe("the board's finder (DL-517, DL-557)", () => {
@@ -198,6 +231,427 @@ describe("the board's finder (DL-517, DL-557)", () => {
         .map((b) => b.textContent),
     ).toEqual(["Waiting on you"]);
     expect(screen.getByTestId("kanban-shown").textContent).toBe("5 of 5 cards");
+  }, 60_000);
+});
+
+describe("the search box asks the one board search (DL-531)", () => {
+  const shownIds = () =>
+    [...document.querySelectorAll("[data-column] [data-board-card-id]")].map(
+      (e) => e.getAttribute("data-board-card-id")?.split("/").pop(),
+    );
+
+  it("sends the words, every word needed, and shows only the cards it found", async () => {
+    answer = (request) => ({
+      at_seq: 1,
+      // A card whose title holds none of the words: the comment it matched
+      // in is the desktop's to know, never this side's.
+      cards:
+        request.query === "heron sighting"
+          ? [
+              {
+                id: "hylla.work@main/card/d",
+                key: "d",
+                score: 1,
+                reasons: [],
+              },
+            ]
+          : [],
+      matched: request.query === "heron sighting" ? 1 : 0,
+      truncated: false,
+      next_cursor: null,
+      modes: ["keyword"],
+    });
+    page();
+    const box = await searchBox();
+    fireEvent.change(box, { target: { value: "heron sighting" } });
+    await waitFor(() => expect(shownIds()).toEqual(["d"]));
+    expect(asked[asked.length - 1]).toEqual({
+      query: "heron sighting",
+      mode: "keyword",
+      every_word: true,
+    });
+    expect(screen.getByTestId("kanban-shown").textContent).toBe("1 of 5 cards");
+    // While searching, the best match comes first and the sort says so.
+    expect(
+      screen
+        .getByTestId("kanban-sort")
+        .textContent?.replace(/\s+/g, " ")
+        .trim(),
+    ).toBe("Sort: Best match");
+    // With embeddings off, the host offers words alone, so no mode is shown.
+    expect(screen.queryByTestId("kanban-search-mode")).toBeNull();
+  }, 60_000);
+
+  it("offers search by meaning only when the host does, and sends the mode chosen", async () => {
+    // jsdom lays out nothing; the select scrolls its chosen option into view.
+    Element.prototype.scrollIntoView ??= () => {};
+    // Meaning ranks every card; the nearest is first in the answer, and a
+    // board shown best match first puts it first in its column.
+    const ranked = ["e", "b", "a"].map((key, i) => ({
+      id: `hylla.work@main/card/${key}`,
+      key,
+      score: 0.9 - i / 10,
+      reasons: [],
+    }));
+    answer = (request) => ({
+      at_seq: 1,
+      cards: request.mode === "vector" ? ranked : [],
+      matched: request.mode === "vector" ? 3 : 0,
+      truncated: false,
+      next_cursor: null,
+      modes: ["keyword", "vector", "mixed"],
+    });
+    page();
+    // Opened from its magnifier in the header row (DL-557 item 1).
+    await searchBox();
+    const mode = await screen.findByTestId("kanban-search-mode");
+    expect(mode.textContent?.replace(/\s+/g, " ").trim()).toBe(
+      "Search by: Words",
+    );
+    expect(screen.getByRole("combobox", { name: "Search by:" })).toBe(mode);
+    fireEvent.click(mode);
+    fireEvent.click(await screen.findByRole("option", { name: "Meaning" }));
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search cards" }), {
+      target: { value: "bird watching" },
+    });
+    // Backlog holds a, b and e (newest first a, b, e); best match puts e first.
+    await waitFor(() => expect(shownIds()).toEqual(["e", "b", "a"]));
+    expect(asked[asked.length - 1]).toEqual({
+      query: "bird watching",
+      mode: "vector",
+      every_word: false,
+    });
+  }, 60_000);
+
+  it("shows the cards holding the words at once, then adds and marks what it found only in a thread (DL-560)", async () => {
+    board.free_cards[0] = { ...board.free_cards[0], title: "Heron count" };
+    const hit = (key: string, field: "title" | "comment") => ({
+      id: `hylla.work@main/card/${key}`,
+      key,
+      score: 1,
+      reasons: [
+        {
+          via: "keyword" as const,
+          field,
+          node: `hylla.work@main/${field}/${key}`,
+          score: 1,
+          terms: ["heron"],
+        },
+      ],
+    });
+    answer = (request) => ({
+      at_seq: 1,
+      cards:
+        request.query === "her" ? [hit("a", "title"), hit("d", "comment")] : [],
+      matched: request.query === "her" ? 2 : 0,
+      truncated: false,
+      next_cursor: null,
+      modes: ["keyword"],
+    });
+    page();
+    const box = await searchBox();
+    await waitFor(() => expect(asked).toHaveLength(1));
+    fireEvent.change(box, { target: { value: "her" } });
+    // At once, before the desktop is asked: the card whose title begins
+    // with the word being typed.
+    expect(shownIds()).toEqual(["a"]);
+    expect(asked).toHaveLength(1);
+    expect(screen.getByTestId("kanban-shown").textContent).toBe(
+      "1 of 5 cards. Searching more…",
+    );
+    // After the pause: the card found only in its comment joins, marked.
+    await waitFor(() => expect(shownIds()).toEqual(["a", "d"]));
+    expect(asked[asked.length - 1]?.query).toBe("her");
+    expect(screen.getByTestId("kanban-shown").textContent).toBe("2 of 5 cards");
+    const d = screen.getByRole("button", {
+      name: "Open Card d, found in a comment, 1 open question, new",
+    });
+    expect(d.querySelector("[data-match-mark='comment']")?.textContent).toBe(
+      "In a comment",
+    );
+    // The card its own title shows wears no mark.
+    const a = screen.getByRole("button", { name: /^Open Heron count/ });
+    expect(a.querySelector("[data-match-mark]")).toBeNull();
+    expect(a.getAttribute("aria-label")).not.toContain("found");
+  }, 60_000);
+
+  /** The desktop's answer finding only `keys`, found in a comment. */
+  const finding = (...keys: string[]): BoardSearchAnswer => ({
+    at_seq: 1,
+    cards: keys.map((key) => ({
+      id: `hylla.work@main/card/${key}`,
+      key,
+      score: 1,
+      reasons: [
+        {
+          via: "keyword" as const,
+          field: "comment",
+          node: `hylla.work@main/comment/${key}`,
+          score: 1,
+          terms: [],
+        },
+      ],
+    })),
+    matched: keys.length,
+    truncated: false,
+    next_cursor: null,
+    modes: ["keyword"],
+  });
+
+  /** An answer, or a failure, the test hands the page when it chooses. */
+  function held() {
+    let settle: (a: BoardSearchAnswer) => void = () => {};
+    let fail: (refusal: unknown) => void = () => {};
+    const later = new Promise<BoardSearchAnswer>((resolve, reject) => {
+      settle = resolve;
+      fail = reject;
+    });
+    return { later, settle, fail };
+  }
+
+  it("drops a late answer to older words when the newer one came first", async () => {
+    // No card's own text holds these words: everything shown is the answer's.
+    const heron = held();
+    answer = (request) => {
+      if (request.query === "heron") return heron.later;
+      if (request.query === "heron sighting") return finding("d");
+      return finding();
+    };
+    page();
+    const box = await searchBox();
+    fireEvent.change(box, { target: { value: "heron" } });
+    await waitFor(() => expect(asked[asked.length - 1]?.query).toBe("heron"));
+    fireEvent.change(box, { target: { value: "heron sighting" } });
+    await waitFor(() => expect(shownIds()).toEqual(["d"]));
+    const shown = screen.getByTestId("kanban-shown");
+    expect(shown.textContent).toBe("1 of 5 cards");
+
+    // The answer to the old words lands last. It is not for the box.
+    heron.settle(finding("a", "b"));
+    await heron.later;
+    // Let the page take whatever it would from it.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(shownIds()).toEqual(["d"]);
+    expect(shown.textContent).toBe("1 of 5 cards");
+  }, 60_000);
+
+  it("drops a late failure for older words when the newer answer came first", async () => {
+    const heron = held();
+    answer = (request) => {
+      if (request.query === "heron") return heron.later;
+      if (request.query === "heron sighting") return finding("d");
+      return finding();
+    };
+    page();
+    const box = await searchBox();
+    fireEvent.change(box, { target: { value: "heron" } });
+    await waitFor(() => expect(asked[asked.length - 1]?.query).toBe("heron"));
+    fireEvent.change(box, { target: { value: "heron sighting" } });
+    await waitFor(() => expect(shownIds()).toEqual(["d"]));
+    const shown = screen.getByTestId("kanban-shown");
+    expect(shown.textContent).toBe("1 of 5 cards");
+
+    // The search for the old words fails last. It is not about the box:
+    // the answer shown stays, and nothing says a search is still coming.
+    heron.fail({
+      error: "settings.db write stayed locked for 8 attempts (SQLite code 5)",
+      refusal: "other",
+    });
+    await heron.later.catch(() => {});
+    await new Promise((r) => setTimeout(r, 50));
+    expect(shownIds()).toEqual(["d"]);
+    expect(shown.textContent).toBe("1 of 5 cards");
+    expect(screen.queryByTestId("kanban-search-error")).toBeNull();
+  }, 60_000);
+
+  /** A desktop whose meaning search is on while `on()` says so, as Settings sets it. */
+  function meaningWhile(on: () => boolean) {
+    // jsdom lays out nothing; the select scrolls its chosen option into view.
+    Element.prototype.scrollIntoView ??= () => {};
+    answer = (request) => {
+      if (request.mode === "vector" && !on())
+        throw {
+          error:
+            "vector board search needs board embeddings, which are off. Turn them on in the `board.search` setting, or search by keyword.",
+          refusal: "embeddings_off",
+        };
+      return {
+        ...finding(...(request.query === undefined ? [] : ["c"])),
+        modes: on() ? ["keyword", "vector", "mixed"] : ["keyword"],
+      };
+    };
+  }
+
+  async function chooseMeaning() {
+    await searchBox();
+    const mode = await screen.findByTestId("kanban-search-mode");
+    fireEvent.click(mode);
+    fireEvent.click(await screen.findByRole("option", { name: "Meaning" }));
+    await waitFor(() =>
+      expect(mode.textContent?.replace(/\s+/g, " ").trim()).toBe(
+        "Search by: Meaning",
+      ),
+    );
+  }
+
+  const OFF_NOW =
+    "Search by meaning is off now, so the board searches by words. Turn it on in Settings › General › Board.";
+
+  it("searches by words, and says why, once meaning is turned off while the board is open", async () => {
+    let on = true;
+    meaningWhile(() => on);
+    page();
+    await chooseMeaning();
+    const notice = screen.getByTestId("kanban-search-notice");
+    expect(notice.getAttribute("role")).toBe("status");
+    expect(notice.textContent).toBe("");
+
+    // Turned off in Settings; the board has not been told.
+    on = false;
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search cards" }), {
+      target: { value: "bird watching" },
+    });
+    // The refusal reads the offer again: meaning is gone from the board, the
+    // same words are searched by words, and the person is told why.
+    await waitFor(() => expect(shownIds()).toEqual(["c"]));
+    expect(asked[asked.length - 1]).toEqual({
+      query: "bird watching",
+      mode: "keyword",
+      every_word: true,
+    });
+    expect(screen.queryByTestId("kanban-search-mode")).toBeNull();
+    expect(notice.textContent).toBe(OFF_NOW);
+    expect(screen.queryByTestId("kanban-search-error")).toBeNull();
+    expect(screen.getByTestId("kanban-shown").textContent).toBe("1 of 5 cards");
+
+    // Never asked by meaning again.
+    const before = asked.length;
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search cards" }), {
+      target: { value: "bird song" },
+    });
+    await waitFor(() =>
+      expect(asked[asked.length - 1]?.query).toBe("bird song"),
+    );
+    expect(
+      asked
+        .slice(before)
+        .filter((r) => r.mode !== undefined && r.mode !== "keyword"),
+    ).toEqual([]);
+  }, 60_000);
+
+  it("reads what is offered again when the window comes back to the front", async () => {
+    let on = true;
+    meaningWhile(() => on);
+    page();
+    await chooseMeaning();
+    const notice = screen.getByTestId("kanban-search-notice");
+
+    // Off in the Settings window, then back to this one: words, said why,
+    // before any search is refused.
+    on = false;
+    fireEvent.focus(window);
+    await waitFor(() =>
+      expect(screen.queryByTestId("kanban-search-mode")).toBeNull(),
+    );
+    expect(notice.textContent).toBe(OFF_NOW);
+    expect(asked.filter((r) => r.query !== undefined)).toEqual([]);
+
+    // On again: offered again, and the notice no longer holds.
+    on = true;
+    fireEvent.focus(window);
+    const mode = await screen.findByTestId("kanban-search-mode");
+    expect(mode.textContent?.replace(/\s+/g, " ").trim()).toBe(
+      "Search by: Words",
+    );
+    expect(notice.textContent).toBe("");
+  }, 60_000);
+
+  it("never lets an old answer bring back a mode turned off since", async () => {
+    let on = true;
+    meaningWhile(() => on);
+    const meaningOn = answer;
+    // The offer read when the window first comes back is held: it was asked
+    // while meaning was on, and answers after it was turned off.
+    const stale = held();
+    let offers = 0;
+    answer = (request) => {
+      if (request.query === undefined && ++offers === 2) return stale.later;
+      return meaningOn(request);
+    };
+    page();
+    await searchBox();
+    await screen.findByTestId("kanban-search-mode");
+
+    fireEvent.focus(window);
+    await waitFor(() => expect(offers).toBe(2));
+    on = false;
+    fireEvent.focus(window);
+    await waitFor(() =>
+      expect(screen.queryByTestId("kanban-search-mode")).toBeNull(),
+    );
+
+    // The older answer lands last, still offering meaning. It is not the
+    // host's word now.
+    stale.settle({ ...finding(), modes: ["keyword", "vector", "mixed"] });
+    await stale.later;
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByTestId("kanban-search-mode")).toBeNull();
+  }, 60_000);
+
+  it("shows no answer for other words: a space after the last word searches again (DL-560)", async () => {
+    const whole = held();
+    answer = (request) => {
+      if (request.query === "pel") return finding("d");
+      if (request.query === "pel ") return whole.later;
+      return finding();
+    };
+    page();
+    const box = await searchBox();
+    fireEvent.change(box, { target: { value: "pel" } });
+    await waitFor(() => expect(shownIds()).toEqual(["d"]));
+    const shown = screen.getByTestId("kanban-shown");
+    expect(shown.textContent).toBe("1 of 5 cards");
+
+    // The same letters, now a whole word: the answer for "pel" is not its
+    // answer, so it shows nothing of it and says the search is coming.
+    fireEvent.change(box, { target: { value: "pel " } });
+    expect(shownIds()).toEqual([]);
+    expect(shown.textContent).toBe("0 of 5 cards. Searching more…");
+    await waitFor(() => expect(asked[asked.length - 1]?.query).toBe("pel "));
+    expect(shownIds()).toEqual([]);
+    expect(shown.textContent).toBe("0 of 5 cards. Searching more…");
+
+    whole.settle(finding("c"));
+    await waitFor(() => expect(shownIds()).toEqual(["c"]));
+    expect(shown.textContent).toBe("1 of 5 cards");
+  }, 60_000);
+
+  it("says a failed search out loud and shows no card as a match", async () => {
+    // A failure of no kind the board knows is said in the desktop's words.
+    const locked = {
+      error: "settings.db write stayed locked for 8 attempts (SQLite code 5)",
+      refusal: "other",
+    };
+    answer = (request) => {
+      if (request.query !== undefined) throw locked;
+      return finding();
+    };
+    page();
+    fireEvent.change(await searchBox(), { target: { value: "anything" } });
+    const alert = await screen.findByTestId("kanban-search-error");
+    expect(alert.getAttribute("role")).toBe("alert");
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(alert.textContent).toBe(
+      "Settings.db write stayed locked for 8 attempts (SQLite code 5)",
+    );
+    expect(shownIds()).toEqual([]);
+    // A card whose own text holds the words still shows: the failure adds
+    // nothing, and takes nothing away.
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search cards" }), {
+      target: { value: "card a" },
+    });
+    await screen.findByTestId("kanban-search-error");
+    expect(shownIds()).toEqual(["a"]);
   }, 60_000);
 });
 

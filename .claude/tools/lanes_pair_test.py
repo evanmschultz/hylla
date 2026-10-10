@@ -41,8 +41,9 @@ PRO_UDID = "BBBBBBBB-1111-2222-3333-444444444444"
 # A developer's own simulators, made up: no list of them is declared, so pair refuses them for
 # their names alone.
 OWN_PHONES = ("Dev Phone", "Dev Phone Small")
-# Where each label sits on the stand-in phone's centre column.
-LABELS = {"More": 24, "No camera? Paste the pairing link": 60, "Pair": 120, "Unlock": 180}
+# Where each label sits on the stand-in phone's centre column. The pair screen's "More" is a fold
+# bar, met at its centre as its one button, named "Show more".
+LABELS = {"Show more": 24, "No camera? Paste the pairing link": 60, "Pair": 120, "Unlock": 180}
 SCREEN = {"width": 200, "height": 240}
 
 failures = []
@@ -364,7 +365,7 @@ PAIR_STEPS = [
     ("desktop", "remote_link_settings_show"),
     ("desktop", "remote_link_settings_save"),
     ("desktop", "remote_pairing_show"),
-    ("tap", "More"),
+    ("tap", "Show more"),
     ("tap", "No camera? Paste the pairing link"),
     ("text", True),
     ("tap", "Pair"),

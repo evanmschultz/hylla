@@ -1,0 +1,305 @@
+/**
+ * "What should change?": the small sheet a marked copy is sent from
+ * (DL-577, DL-585). It shows the copy, says what it is a copy of, and holds
+ * the one composer (DL-540 item 3) with its "To" row and Send. Sent, the copy
+ * goes on a new comment on the card, linked to the file it was made from, in
+ * the same write as the comment.
+ *
+ * Where the copy is and how it reaches the desktop is the caller's: on the
+ * phone it is uploaded at Send; on the Mac it is already there.
+ */
+
+import { Button } from "@/components/ui/button";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import { useFieldDraft } from "@/lib/fieldDraft";
+import type { HyllaClient, MarkupCopySend, SavedAttachment } from "@/lib/hylla";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
+import { useTap } from "@/modules/terminal/lib/useTap";
+import {
+  type MouseEvent,
+  type ReactElement,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { formatSize, LinkMark } from "../Attachments";
+import {
+  COMPOSER_MAX_LINES,
+  Composer,
+  type SendFailure,
+  SendRefused,
+  sendFailure,
+} from "../Composer";
+
+/** One marked copy shown in the sheet. */
+export interface SheetCopy {
+  name: string;
+  size: number;
+  mediaType: string;
+  /**
+   * Its bytes, for the picture; read when the sheet opens. Absent where the
+   * copy is shown in another app, which the sheet then says.
+   */
+  read?: () => Promise<Blob>;
+}
+
+export interface MarkupSheetProps {
+  client: HyllaClient;
+  cardId: string;
+  /** The file the copies were made from. */
+  originalName: string;
+  copies: readonly SheetCopy[];
+  /** Everyone who may be picked, and who it goes to unless changed. */
+  choices: readonly string[];
+  defaultTo: readonly string[];
+  /** Names the kept text and the comment: one markup, one comment. */
+  markupId: string;
+  /** Said above the copies, such as where to save on the Mac. */
+  notice?: ReactNode;
+  /** Whether Send may be pressed for the copies themselves. */
+  ready?: boolean;
+  /** What Send attaches: each copy on the desktop and its original. */
+  upload: () => Promise<MarkupCopySend[]>;
+  onSent: (nodeId: string) => void;
+  onDiscard: () => Promise<void>;
+  /** The sheet closed unsent; the copies stay kept. */
+  onLater: () => void;
+}
+
+/** Where a typed note to go with a marked copy is kept until it is sent. */
+export function markupDraftKey(markupId: string): string {
+  return `board-markup:${markupId}`;
+}
+
+function CopyPicture({ copy }: { copy: SheetCopy }): ReactElement {
+  const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  useEffect(() => {
+    const read = copy.read;
+    if (read === undefined || !copy.mediaType.startsWith("image/")) return;
+    let live = true;
+    let made: string | null = null;
+    read().then(
+      (blob) => {
+        if (!live) return;
+        made = URL.createObjectURL(blob);
+        setUrl(made);
+      },
+      (e: unknown) =>
+        live && setFailed(e instanceof Error ? e.message : String(e)),
+    );
+    return () => {
+      live = false;
+      if (made !== null) URL.revokeObjectURL(made);
+    };
+  }, [copy]);
+  return (
+    <li
+      className="flex min-w-0 items-center gap-2"
+      data-markup-copy={copy.name}
+    >
+      <span className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-md border bg-muted">
+        {url !== null ? (
+          <img
+            src={url}
+            alt={`Marked copy ${copy.name}`}
+            className="h-full w-full object-contain"
+          />
+        ) : (
+          <span className="px-1 text-center text-xs text-muted-foreground">
+            {copy.read === undefined
+              ? "In Preview"
+              : failed !== null
+                ? "Can't show"
+                : copy.mediaType === "application/pdf"
+                  ? "PDF"
+                  : "…"}
+          </span>
+        )}
+      </span>
+      <span className="flex min-w-0 flex-col text-sm">
+        <span className="flex min-w-0 items-center gap-1">
+          <LinkMark size={14} />
+          <span className="truncate">{copy.name}</span>
+        </span>
+        <span className="text-xs text-muted-foreground">
+          {formatSize(copy.size)}
+        </span>
+      </span>
+    </li>
+  );
+}
+
+export function MarkupSheet({
+  client,
+  cardId,
+  originalName,
+  copies,
+  choices,
+  defaultTo,
+  markupId,
+  notice,
+  ready = true,
+  upload,
+  onSent,
+  onDiscard,
+  onLater,
+}: MarkupSheetProps): ReactElement {
+  const [text, setText, draftSent] = useFieldDraft(markupDraftKey(markupId));
+  const [to, setTo] = useState<string[]>(() => [...defaultTo]);
+  const [files, setFiles] = useState<SavedAttachment[]>([]);
+  const [sending, setSending] = useState(false);
+  const [failure, setFailure] = useState<SendFailure | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const inFlight = useRef(false);
+  // Uploaded once per open sheet, so a send tried again sends no second copy.
+  const uploaded = useRef<MarkupCopySend[] | null>(null);
+  const sendable = ready && text.trim() !== "" && !sending;
+  const phone = isPhoneBuild();
+
+  const send = async (): Promise<void> => {
+    if (inFlight.current || !sendable || to.length === 0) return;
+    inFlight.current = true;
+    setSending(true);
+    setFailure(null);
+    try {
+      uploaded.current ??= await upload();
+      const made = await client.kanbanCardComment(
+        cardId,
+        markupId,
+        text,
+        [...to],
+        files.map((f) => f.path),
+        uploaded.current,
+      );
+      draftSent();
+      onSent(made.node_id);
+    } catch (err) {
+      setFailure(sendFailure(err));
+    } finally {
+      inFlight.current = false;
+      setSending(false);
+    }
+  };
+
+  const discard = async (): Promise<void> => {
+    setSending(true);
+    try {
+      await onDiscard();
+      draftSent();
+    } catch (err) {
+      setFailure(sendFailure(err));
+      setSending(false);
+    }
+  };
+  // On a finger's lift, as Send is: a press that took focus off the box put
+  // the keyboard away and moved the button out from under the finger.
+  const askDiscard = useTap(() => setConfirmDiscard(true));
+  const keepIt = useTap(() => setConfirmDiscard(false));
+  const discardNow = useTap(() => void discard());
+  const keepFocus = (e: MouseEvent): void => e.preventDefault();
+
+  return (
+    <Sheet open onOpenChange={(open) => !open && !sending && onLater()}>
+      <SheetContent
+        side="bottom"
+        data-testid="markup-sheet"
+        className="mx-auto max-h-[92dvh] w-full max-w-2xl overflow-y-auto"
+      >
+        <SheetHeader className="pr-16 pb-2">
+          <SheetTitle>What should change?</SheetTitle>
+          <SheetDescription>
+            {copies.length === 1
+              ? "Marked copy"
+              : `${copies.length} marked copies`}{" "}
+            of {originalName}
+          </SheetDescription>
+        </SheetHeader>
+        <div className="flex flex-col gap-3 px-6 pb-6">
+          {notice}
+          <ul aria-label="Marked copies" className="flex flex-col gap-2">
+            {copies.map((c) => (
+              <CopyPicture key={c.name} copy={c} />
+            ))}
+          </ul>
+          <Composer
+            client={client}
+            testId="markup-comment-form"
+            label="Comment"
+            recipients={{ picked: to, choices, onChange: setTo }}
+            text={text}
+            setText={setText}
+            files={files}
+            setFiles={setFiles}
+            filesLabel="Files sent with your comment"
+            filesTestId="markup-comment-files"
+            sending={sending}
+            sendable={sendable}
+            sendLabel={sending ? "Sending…" : "Send"}
+            onSend={() => void send()}
+            previewOf="your comment"
+            previewUnder={3}
+            maxLines={COMPOSER_MAX_LINES}
+            notices={
+              failure !== null && (
+                <SendRefused
+                  what="Comment"
+                  kept="Your drawing and text are kept."
+                  failure={failure}
+                  onDismiss={() => setFailure(null)}
+                />
+              )
+            }
+          />
+          {confirmDiscard ? (
+            <fieldset className="m-0 flex flex-wrap items-center gap-2 border-0 p-0">
+              <legend className="float-left mr-2 text-sm font-medium">
+                Discard the marked copy?
+              </legend>
+              <Button
+                type="button"
+                variant="destructive"
+                size={phone ? "touch" : "sm"}
+                disabled={sending}
+                onMouseDown={keepFocus}
+                {...discardNow}
+              >
+                Discard
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size={phone ? "touch" : "sm"}
+                disabled={sending}
+                onMouseDown={keepFocus}
+                {...keepIt}
+              >
+                Keep it
+              </Button>
+            </fieldset>
+          ) : (
+            <div>
+              <Button
+                type="button"
+                variant="ghost"
+                size={phone ? "touch" : "sm"}
+                disabled={sending}
+                onMouseDown={keepFocus}
+                {...askDiscard}
+              >
+                Discard markup
+              </Button>
+            </div>
+          )}
+        </div>
+      </SheetContent>
+    </Sheet>
+  );
+}

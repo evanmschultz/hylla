@@ -177,14 +177,26 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   // Its `ready` is the board's Ready column, never the graph renderer.
   "board-card-in-place.spec.ts": "not-readiness",
   "board-card-markdown.spec.ts": "not-readiness",
+  // Its `ready` is `document.fonts.ready`, never the graph renderer.
+  "board-finder-narrow.spec.ts": "not-readiness",
+  "board-fold-keys.spec.ts": "not-readiness",
   "board-long-question.spec.ts": "not-readiness",
+  // Its `Ready` is the markup sheet's own words, never the graph renderer.
+  "board-markup.spec.ts": "not-readiness",
   "board-new-attachment.spec.ts": "not-readiness",
   "board-open-card-stays.spec.ts": "not-readiness",
   // Its `Ready` is a comment's own words, never the graph renderer.
   "board-phone-compose.spec.ts": "not-readiness",
   "board-poll.spec.ts": "not-readiness",
+  // Its `unready` names a board-search screenshot, never the graph renderer.
+  "board-search-timing.spec.ts": "not-readiness",
+  "board-send.spec.ts": "not-readiness",
   "board-send-once.spec.ts": "not-readiness",
+  // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
+  "board-send-sidebar.spec.ts": "not-readiness",
   "board-sort-filter.spec.ts": "not-readiness",
+  // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
+  "board-typed-line.spec.ts": "not-readiness",
   "concept-groups.spec.ts": "not-readiness",
   "concept-pane.spec.ts": "not-readiness",
   "console-collectors.ts": "not-readiness",
@@ -200,6 +212,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "fixtures/make-ask-first.py": "not-readiness",
   "fixtures/make-twelve-pages.py": "not-readiness",
   "fixtures/twelve-pages.pdf": "not-readiness",
+  "fold-bars.ts": "not-readiness",
   "fonts.spec.ts": "not-readiness",
   "graph-canvas.spec.ts": "not-readiness",
   "graph-data.spec.ts": claimant(1),
@@ -223,6 +236,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "kanban-reachable.spec.ts": "not-readiness",
   "kanban.spec.ts": "not-readiness",
   "keyring-toast.spec.ts": "not-readiness",
+  "mount/boardFinder.tsx": "not-readiness",
   "mount/compose.tsx": "not-readiness",
   "mount/editorProbe.tsx": "not-readiness",
   "mount/keyboardBar.tsx": "not-readiness",
@@ -230,6 +244,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "mount/phoneFiles.tsx": "not-readiness",
   "mount/phoneNav.tsx": "not-readiness",
   "mount/settingsSheet.tsx": "not-readiness",
+  "mount/statusBar.tsx": "not-readiness",
   "mount/terminalCover.tsx": "not-readiness",
   "mount/terminalEdit.tsx": "not-readiness",
   "mount/terminalEditIpc.ts": "not-readiness",
@@ -242,6 +257,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "phone-files.spec.ts": "not-readiness",
   "phone-keyboard-bar.spec.ts": "not-readiness",
   "phone-keyboard-typing.spec.ts": "not-readiness",
+  "phone-link-refused.spec.ts": "not-readiness",
   "phone-nav.spec.ts": "not-readiness",
   "phone-select-copy.spec.ts": "not-readiness",
   "phone-status-strip.spec.ts": "not-readiness",
@@ -251,7 +267,9 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "phone-terminal-edit.spec.ts": "not-readiness",
   "phone-terminal-keys.spec.ts": "not-readiness",
   "phone-terminal-typing.spec.ts": "not-readiness",
+  "phone-vite.ts": "not-readiness",
   "picture.ts": "not-readiness",
+  "press-on.ts": "not-readiness",
   // The anchored entry is a readiness literal the bound check cannot reach. It is
   // declared, not blessed: the declaration is what a dropped bound-check filter
   // would silently invalidate.
@@ -262,6 +280,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "settings-about.spec.ts": "not-readiness",
   "settings-algo-models.spec.ts": "not-readiness",
   "settings-attachment-limit.spec.ts": "not-readiness",
+  "settings-board-search.spec.ts": "not-readiness",
   "settings-embedding-route.spec.ts": "not-readiness",
   "settings-harness.spec.ts": "not-readiness",
   "settings-models.spec.ts": "not-readiness",
@@ -273,12 +292,15 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "sidebars.spec.ts": "not-readiness",
   "smoke.spec.ts": "not-readiness",
   "standalone-repo.ts": "not-readiness",
+  // Its `ready` is `document.fonts.ready`, never the graph renderer.
+  "status-bar-path.spec.ts": "not-readiness",
   "steady.ts": "not-readiness",
   "tauri-shell-bridge.ts": "not-readiness",
   "tauri-stub.ts": "not-readiness",
   "transport-timeout.spec.ts": "not-readiness",
   "trust-gate.spec.ts": "not-readiness",
   "trust.spec.ts": "not-readiness",
+  "typed-line.ts": "not-readiness",
   "work-writes.ts": "not-readiness",
   "zoom.spec.ts": "not-readiness",
 };

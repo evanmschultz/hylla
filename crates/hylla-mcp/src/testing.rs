@@ -4,13 +4,23 @@
 //! minting its own runtime would make every declared test value a separate
 //! source of truth for what a content-embedding runtime looks like here.
 
+use std::collections::HashMap;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
+use futures::stream::BoxStream;
 use hylla_ingest::embedding::ContentEmbeddingRuntime;
-use hylla_llm::{
-    BatchLimits, BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError,
-    TokenCounter,
+use hylla_llm::{BatchLimits, CL100K_BASE, FallbackPolicy, GuardConfig, TokenCounter};
+use hylla_model::{
+    ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, EdgeQuery, Node, NodeId,
+    NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot,
+};
+use hylla_storage::{
+    AbandonReport, Activation, ArtifactMeta, CasExpectation, ConceptRefineWrite, DoiBinding,
+    ExternalFact, GraphHead, IngestCandidateApply, IngestCandidateOutcome, IngestCheckpoint,
+    IngestFinalize, IngestFinalizeOutcome, PromoteReport, PromoteWorking, ReconcileReport,
+    SnapshotVersion, Storage, StorageError, VectorIndex, WorkingAdvance, WorkingAdvanceReport,
+    WorkingBandState, WorkingSetOp,
 };
 
 /// Declared aggregate budget wide enough that a fixture's inputs ride ONE
@@ -30,11 +40,6 @@ const MODEL: &str = "hylla-mcp-test-embedding-model";
 /// Declared test vector width.
 const DIMENSION: u32 = 8;
 
-/// Value of every component of the fixture vector. One repeated component makes
-/// a persisted row exactly predictable, so a probe can assert identity rather
-/// than proximity.
-const COMPONENT: f32 = 0.125;
-
 /// Declared width in the form the SQLite vector index is configured with. A
 /// store built at any other width rejects on the runtime/storage dimension
 /// match before an embed is ever attempted.
@@ -43,53 +48,22 @@ pub(crate) fn dimension() -> NonZeroU32 {
 }
 
 /// Exact vector [`content_embedding_runtime`] produces, for probes that query
-/// or assert on persisted rows.
+/// or assert on persisted rows: one repeated component makes a persisted row
+/// exactly predictable, so a probe can assert identity rather than proximity.
 pub(crate) fn expected_vector() -> Vec<f32> {
-    vec![COMPONENT; DIMENSION as usize]
-}
-
-/// In-process fixed-vector [`Embedder`].
-///
-/// In-process is what makes "reaches no network" a property of the TYPE rather
-/// than a bet on an address being unroutable — there is no client here to make
-/// a request with.
-struct FixedEmbedder;
-
-#[async_trait::async_trait]
-impl Embedder for FixedEmbedder {
-    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
-        Ok(inputs.iter().map(|_| expected_vector()).collect())
-    }
-
-    fn model_id(&self) -> &str {
-        MODEL
-    }
+    vec![LOOPBACK_COMPONENT; DIMENSION as usize]
 }
 
 /// A resolved [`ContentEmbeddingRuntime`] carrying declared TEST values that
-/// also EMBEDS: an ingest executes the embedder, so a runtime that only
-/// constructs is not a usable fixture.
+/// also EMBEDS, through Hylla's own client against a loopback model: an ingest
+/// executes the embedder, so a runtime that only constructs is not a usable
+/// fixture, and the client is Hylla's code, so it is never stood in for.
 ///
 /// # Panics
 /// On a failure that can only be a defect in this file's own declared values —
 /// an unwired tokenizer, or a model/embedder mismatch.
 pub(crate) fn content_embedding_runtime() -> ContentEmbeddingRuntime {
-    ContentEmbeddingRuntime::new(
-        BoundedEmbedder::from_double_for_tests(
-            Arc::new(FixedEmbedder),
-            std::time::Duration::from_secs(5),
-        ),
-        GuardConfig {
-            max_input_tokens: 8_192,
-            margin: 0,
-            batch: one_request_limits(),
-        },
-        TokenCounter::resolve(CL100K_BASE).expect("wired tokenizer"),
-        MODEL,
-        dimension(),
-        FallbackPolicy::Reject,
-    )
-    .expect("test runtime values are self-consistent")
+    loopback_declared(MODEL, dimension(), 8_192, FallbackPolicy::Reject).0
 }
 
 /// A `split`-policy runtime capped at `max_input_tokens`, for the per-ingest
@@ -103,22 +77,7 @@ pub(crate) fn content_embedding_runtime() -> ContentEmbeddingRuntime {
 pub(crate) fn splitting_content_embedding_runtime(
     max_input_tokens: usize,
 ) -> ContentEmbeddingRuntime {
-    ContentEmbeddingRuntime::new(
-        BoundedEmbedder::from_double_for_tests(
-            Arc::new(FixedEmbedder),
-            std::time::Duration::from_secs(5),
-        ),
-        GuardConfig {
-            max_input_tokens,
-            margin: 0,
-            batch: one_request_limits(),
-        },
-        TokenCounter::resolve(CL100K_BASE).expect("wired tokenizer"),
-        MODEL,
-        dimension(),
-        FallbackPolicy::Split,
-    )
-    .expect("test runtime values are self-consistent")
+    loopback_declared(MODEL, dimension(), max_input_tokens, FallbackPolicy::Split).0
 }
 
 /// A declaration for hand-built fixtures: every node routes to language
@@ -252,6 +211,398 @@ pub(crate) fn storage_trait_methods() -> std::collections::BTreeSet<String> {
     method_names_in_block(STORAGE_TRAIT_SRC, "pub trait Storage")
 }
 
+/// A runtime holding Hylla's own embedding client, aimed at a loopback
+/// OpenAI-compatible model that answers every input with a `width`-wide vector
+/// of [`LOOPBACK_COMPONENT`] and counts every request it is sent.
+///
+/// The model is the boundary: what a fixture asserts about embedding calls is
+/// read where the spend would land, through the client the server really holds.
+pub(crate) fn loopback_runtime(
+    model: &str,
+    width: NonZeroU32,
+) -> (ContentEmbeddingRuntime, Arc<std::sync::atomic::AtomicUsize>) {
+    loopback_declared(model, width, 8_192, FallbackPolicy::Reject)
+}
+
+/// [`loopback_runtime`] with the guard's cap and fallback declared by the
+/// caller.
+fn loopback_declared(
+    model: &str,
+    width: NonZeroU32,
+    max_input_tokens: usize,
+    fallback: FallbackPolicy,
+) -> (ContentEmbeddingRuntime, Arc<std::sync::atomic::AtomicUsize>) {
+    let (base, requests) =
+        hylla_test_support::fixture_server::spawn_counting_echo_embeddings_server(
+            width.get() as usize
+        );
+    let embedder = hylla_llm::OpenAiCompat::bounded(
+        format!("{base}/v1"),
+        model,
+        None,
+        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(5),
+        hylla_llm::DeclaredWidth {
+            width,
+            request: false,
+        },
+    )
+    .expect("a loopback client builds");
+    let runtime = ContentEmbeddingRuntime::new(
+        embedder,
+        GuardConfig {
+            max_input_tokens,
+            margin: 0,
+            batch: one_request_limits(),
+        },
+        TokenCounter::resolve(CL100K_BASE).expect("wired tokenizer"),
+        model,
+        width,
+        fallback,
+    )
+    .expect("loopback runtime values are self-consistent");
+    (runtime, requests)
+}
+
+/// Every component of a [`loopback_runtime`] vector, as the loopback model
+/// answers it.
+pub(crate) const LOOPBACK_COMPONENT: f32 = 0.5;
+
+/// One fault [`Faulty`] injects into a row stream.
+pub(crate) enum RowFault {
+    /// The read refuses as a read-only view refusing `method`, before the
+    /// store is read.
+    Refuse(&'static str),
+    /// Every row the store yields arrives twice: a shape the real adapter
+    /// cannot mint through `apply`.
+    Double,
+}
+
+/// A REAL store with one injected fault. Every [`hylla_storage::Storage`]
+/// method forwards to `inner`; only the call a field names behaves otherwise,
+/// so a guard is proven against the adapter's own answers everywhere else.
+/// Each test using it names the real-path test of the same code.
+pub(crate) struct Faulty {
+    pub(crate) inner: Arc<dyn Storage>,
+    pub(crate) nodes: Option<RowFault>,
+    /// A second writer's batch, landed on `inner` the first time `high_water`
+    /// is read: the gap a real concurrent caller can hit.
+    pub(crate) rival_at_high_water: std::sync::Mutex<Option<ChangeSet>>,
+}
+
+impl Faulty {
+    /// `inner` with no fault armed.
+    pub(crate) fn over(inner: Arc<dyn Storage>) -> Self {
+        Self {
+            inner,
+            nodes: None,
+            rival_at_high_water: std::sync::Mutex::new(None),
+        }
+    }
+}
+
+fn faulted<'a, T: Clone + Send + 'static>(
+    rows: BoxStream<'a, Result<T, StorageError>>,
+    fault: Option<&RowFault>,
+) -> BoxStream<'a, Result<T, StorageError>> {
+    use futures::StreamExt;
+    match fault {
+        None => rows,
+        Some(RowFault::Refuse(method)) => {
+            Box::pin(futures::stream::iter([Err(StorageError::ReadOnlyView {
+                method,
+            })]))
+        }
+        Some(RowFault::Double) => Box::pin(rows.flat_map(|row| {
+            futures::stream::iter(match row {
+                Ok(row) => vec![Ok(row.clone()), Ok(row)],
+                Err(e) => vec![Err(e)],
+            })
+        })),
+    }
+}
+
+#[async_trait::async_trait]
+impl Storage for Faulty {
+    async fn ensure_schema(&self) -> Result<(), StorageError> {
+        self.inner.ensure_schema().await
+    }
+
+    async fn upsert_artifact(&self, r: &ArtifactRef, m: &ArtifactMeta) -> Result<(), StorageError> {
+        self.inner.upsert_artifact(r, m).await
+    }
+
+    async fn get_artifact(&self, r: &ArtifactRef) -> Result<ArtifactMeta, StorageError> {
+        self.inner.get_artifact(r).await
+    }
+
+    async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), StorageError> {
+        self.inner.delete_artifact(r).await
+    }
+
+    async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
+        self.inner.list_artifacts().await
+    }
+
+    async fn ingest_checkpoint(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Option<IngestCheckpoint>, StorageError> {
+        self.inner.ingest_checkpoint(r).await
+    }
+
+    async fn artifact_mutation_epoch(&self, r: &ArtifactRef) -> Result<u64, StorageError> {
+        self.inner.artifact_mutation_epoch(r).await
+    }
+
+    async fn apply_ingest_candidate(
+        &self,
+        request: IngestCandidateApply,
+    ) -> Result<IngestCandidateOutcome, StorageError> {
+        self.inner.apply_ingest_candidate(request).await
+    }
+
+    async fn finalize_ingest_candidate(
+        &self,
+        request: IngestFinalize,
+    ) -> Result<IngestFinalizeOutcome, StorageError> {
+        self.inner.finalize_ingest_candidate(request).await
+    }
+
+    async fn abandon_ingest_candidate(
+        &self,
+        r: &ArtifactRef,
+        candidate: Snapshot,
+    ) -> Result<IngestCheckpoint, StorageError> {
+        self.inner.abandon_ingest_candidate(r, candidate).await
+    }
+
+    async fn advance_artifact_latest_version(
+        &self,
+        r: &ArtifactRef,
+        candidate: Snapshot,
+    ) -> Result<ArtifactMeta, StorageError> {
+        self.inner
+            .advance_artifact_latest_version(r, candidate)
+            .await
+    }
+
+    async fn record_snapshot_version(
+        &self,
+        r: &ArtifactRef,
+        mapping: &SnapshotVersion,
+    ) -> Result<(), StorageError> {
+        self.inner.record_snapshot_version(r, mapping).await
+    }
+
+    async fn snapshot_versions(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Vec<SnapshotVersion>, StorageError> {
+        self.inner.snapshot_versions(r).await
+    }
+
+    async fn record_external_facts(&self, facts: &[ExternalFact]) -> Result<(), StorageError> {
+        self.inner.record_external_facts(facts).await
+    }
+
+    async fn list_external_facts(&self, doi: &str) -> Result<Vec<ExternalFact>, StorageError> {
+        self.inner.list_external_facts(doi).await
+    }
+
+    async fn record_doi_binding(
+        &self,
+        doi: &str,
+        scope: &Scope,
+        node_id: &NodeId,
+    ) -> Result<(), StorageError> {
+        self.inner.record_doi_binding(doi, scope, node_id).await
+    }
+
+    async fn doi_bindings(&self, doi: &str) -> Result<Vec<DoiBinding>, StorageError> {
+        self.inner.doi_bindings(doi).await
+    }
+
+    async fn record_activation(
+        &self,
+        ids: &[NodeId],
+        snapshot: Snapshot,
+    ) -> Result<(), StorageError> {
+        self.inner.record_activation(ids, snapshot).await
+    }
+
+    async fn activations(
+        &self,
+        ids: &[NodeId],
+    ) -> Result<HashMap<NodeId, Activation>, StorageError> {
+        self.inner.activations(ids).await
+    }
+
+    async fn total_retrievals(&self) -> Result<u64, StorageError> {
+        self.inner.total_retrievals().await
+    }
+
+    async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
+        self.inner.apply(cs).await
+    }
+
+    async fn apply_cas(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+    ) -> Result<ApplyReport, StorageError> {
+        self.inner.apply_cas(cs, expect).await
+    }
+
+    async fn apply_enrichment_submit(
+        &self,
+        changes: ChangeSet,
+        expect: CasExpectation,
+        summary_embedding: Vec<f32>,
+    ) -> Result<ApplyReport, StorageError> {
+        self.inner
+            .apply_enrichment_submit(changes, expect, summary_embedding)
+            .await
+    }
+
+    async fn apply_concept_refine(
+        &self,
+        write: ConceptRefineWrite,
+    ) -> Result<ApplyReport, StorageError> {
+        self.inner.apply_concept_refine(write).await
+    }
+
+    async fn apply_cas_forward(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+    ) -> Result<ApplyReport, StorageError> {
+        self.inner.apply_cas_forward(cs, expect).await
+    }
+
+    async fn apply_forward(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
+        self.inner.apply_forward(cs).await
+    }
+
+    async fn apply_forward_at_epoch(
+        &self,
+        cs: ChangeSet,
+        expected_mutation_epoch: u64,
+    ) -> Result<ApplyReport, StorageError> {
+        self.inner
+            .apply_forward_at_epoch(cs, expected_mutation_epoch)
+            .await
+    }
+
+    async fn advance_working(
+        &self,
+        req: WorkingAdvance,
+    ) -> Result<WorkingAdvanceReport, StorageError> {
+        self.inner.advance_working(req).await
+    }
+
+    async fn advance_working_set(
+        &self,
+        ops: Vec<WorkingSetOp>,
+    ) -> Result<Vec<WorkingAdvanceReport>, StorageError> {
+        self.inner.advance_working_set(ops).await
+    }
+
+    async fn max_working_seq_in_band(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        band: i64,
+    ) -> Result<Option<i64>, StorageError> {
+        self.inner.max_working_seq_in_band(scope, id, band).await
+    }
+
+    async fn promote_working(&self, req: PromoteWorking) -> Result<PromoteReport, StorageError> {
+        self.inner.promote_working(req).await
+    }
+
+    async fn reconcile_working_band(
+        &self,
+        r: &ArtifactRef,
+        head_band: i64,
+    ) -> Result<ReconcileReport, StorageError> {
+        self.inner.reconcile_working_band(r, head_band).await
+    }
+
+    async fn abandon_working_band(&self, r: &ArtifactRef) -> Result<AbandonReport, StorageError> {
+        self.inner.abandon_working_band(r).await
+    }
+
+    async fn working_band_state(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Option<WorkingBandState>, StorageError> {
+        self.inner.working_band_state(r).await
+    }
+
+    async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
+        self.inner.get_node(scope, id).await
+    }
+
+    fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
+        faulted(self.inner.nodes(q), self.nodes.as_ref())
+    }
+
+    fn node_ids(&self, q: NodeQuery) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        self.inner.node_ids(q)
+    }
+
+    async fn nodes_page(
+        &self,
+        q: NodeQuery,
+        limit: NonZeroU32,
+        after: Option<Cursor>,
+    ) -> Result<Page<Node>, StorageError> {
+        self.inner.nodes_page(q, limit, after).await
+    }
+
+    fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+        self.inner.edges(q)
+    }
+
+    async fn edges_page(
+        &self,
+        q: EdgeQuery,
+        limit: NonZeroU32,
+        after: Option<Cursor>,
+    ) -> Result<Page<Edge>, StorageError> {
+        self.inner.edges_page(q, limit, after).await
+    }
+
+    async fn dep_drift(&self, r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError> {
+        self.inner.dep_drift(r).await
+    }
+
+    async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError> {
+        self.inner.graph_head(scope).await
+    }
+
+    async fn high_water(&self, scope: &Scope) -> Result<Snapshot, StorageError> {
+        let rival = self
+            .rival_at_high_water
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(rival) = rival {
+            self.inner.apply(rival).await.expect("the rival lands");
+        }
+        self.inner.high_water(scope).await
+    }
+
+    async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
+        self.inner.search(q).await
+    }
+
+    fn vector(&self) -> Option<&dyn VectorIndex> {
+        self.inner.vector()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use hylla_ingest::embedding::ContentFallback;
@@ -259,19 +610,66 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn content_embedding_runtime_embeds_in_process_at_the_declared_width() {
+    async fn content_embedding_runtime_embeds_over_the_wire_at_the_declared_width() {
         let runtime = content_embedding_runtime();
 
         let vectors = runtime
             .embedder()
             .embed(&["alpha", "beta"])
             .await
-            .expect("in-process embedder cannot fail");
+            .expect("the loopback model answers");
 
         assert_eq!(vectors, vec![expected_vector(), expected_vector()]);
         assert_eq!(vectors[0].len(), runtime.dimension().get() as usize);
         assert_eq!(runtime.dimension(), dimension());
         assert_eq!(runtime.guard().effective_cap(), 8_192);
         assert_eq!(runtime.fallback(), ContentFallback::Reject);
+    }
+
+    /// The splitting fixture carries the caller's cap and the split policy, so
+    /// a split-size test is never green on a cap nothing reaches.
+    #[test]
+    fn the_splitting_runtime_holds_the_callers_cap_and_splits() {
+        let runtime = splitting_content_embedding_runtime(37);
+        assert_eq!(
+            (runtime.guard().effective_cap(), runtime.fallback()),
+            (37, ContentFallback::Split)
+        );
+    }
+
+    /// GUARD: [`Faulty`] forwards EVERY [`Storage`] method, so outside the one
+    /// injected call the answers are the real adapter's, never a trait default.
+    #[test]
+    fn the_fault_wrapper_forwards_every_storage_method() {
+        let trait_methods = storage_trait_methods();
+        assert!(
+            !trait_methods.is_empty(),
+            "the trait scan found no methods, so it read the wrong bytes"
+        );
+        let forwarded =
+            method_names_in_block(include_str!("testing.rs"), "impl Storage for Faulty");
+        assert_eq!(
+            trait_methods
+                .symmetric_difference(&forwarded)
+                .collect::<Vec<_>>(),
+            Vec::<&String>::new(),
+            "Faulty and the trait disagree on the method set"
+        );
+    }
+
+    /// The loopback runtime embeds through Hylla's own client: one request per
+    /// call reaches the model, at the declared width.
+    #[tokio::test]
+    async fn the_loopback_runtime_embeds_over_the_wire() {
+        let (runtime, requests) = loopback_runtime("loopback-probe", dimension());
+        let vectors = runtime
+            .embedder()
+            .embed(&["alpha", "beta"])
+            .await
+            .expect("the loopback model answers");
+        assert_eq!(
+            (vectors, requests.load(std::sync::atomic::Ordering::SeqCst)),
+            (vec![vec![LOOPBACK_COMPONENT; DIMENSION as usize]; 2], 1)
+        );
     }
 }

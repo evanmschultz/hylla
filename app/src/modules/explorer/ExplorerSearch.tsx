@@ -15,6 +15,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { FoldBar } from "@/components/ui/fold-bar";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { PressedTick } from "@/components/ui/tick-toggle";
@@ -23,7 +24,6 @@ import { cn } from "@/lib/utils";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { currentWorkspaceEnv } from "@/modules/workspace";
 import {
-  ArrowRight01Icon,
   Cancel01Icon,
   FilterHorizontalIcon,
   Folder01Icon,
@@ -662,52 +662,42 @@ function SkippedProtected({
   useEffect(() => {
     if (open) listRef.current?.scrollIntoView?.({ block: "nearest" });
   }, [open]);
+  const said = `${n} protected folder${n === 1 ? "" : "s"} skipped`;
   return (
     <div>
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls={listId}
-        onClick={() => setOpen((o) => !o)}
+      <FoldBar
+        folded={!open}
+        onToggle={() => setOpen((o) => !o)}
+        what={said}
+        bodyId={listId}
         data-testid="explorer-search-skipped-protected"
-        className={cn(
-          SAYS,
-          "flex w-full items-center gap-1 text-left hover:text-foreground",
-          touch && ["min-h-(--touch-target)", TOUCH_EDGE],
-        )}
+        // A whole row of the list, its words set in by the list's own edge.
+        bleed={false}
+        className={cn(SAYS, "py-0 pr-1", touch && TOUCH_EDGE)}
       >
-        <HugeiconsIcon
-          icon={ArrowRight01Icon}
-          size={13}
-          strokeWidth={2}
-          aria-hidden="true"
-          className={cn("shrink-0 transition-transform", open && "rotate-90")}
-        />
-        {`${n} protected folder${n === 1 ? "" : "s"} skipped`}
-      </button>
-      {open ? (
-        <ul id={listId} ref={listRef} className="pb-1">
-          {folders.map((f) => (
-            <li
-              key={f}
-              title={f}
-              // Under the line's words, past its arrow.
-              className={cn(
-                "flex min-w-0 items-center gap-1.5 px-3 py-1 pl-7 text-[0.8125rem]",
-                touch && "pl-8",
-              )}
-            >
-              {/* The end of a guarded folder's path is what tells it from
-                  the next, and their starts are alike: the path gives way at
-                  its start. Right-to-left puts the cut there; a left-to-right
-                  mark at each end keeps the path's own slashes in place. */}
-              <span dir="rtl" className="min-w-0 flex-1 truncate text-left">
-                {`${LRM}${f}${LRM}`}
-              </span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
+        <span className="min-w-0 flex-1">{said}</span>
+      </FoldBar>
+      <ul id={listId} ref={listRef} hidden={!open} className="pb-1">
+        {folders.map((f) => (
+          <li
+            key={f}
+            title={f}
+            // Set in under the line's words, as what it holds.
+            className={cn(
+              "flex min-w-0 items-center gap-1.5 px-3 py-1 pl-7 text-[0.8125rem]",
+              touch && "pl-8",
+            )}
+          >
+            {/* The end of a guarded folder's path is what tells it from the
+                next, and their starts are alike: the path gives way at its
+                start. Right-to-left puts the cut there; a left-to-right mark
+                at each end keeps the path's own slashes in place. */}
+            <span dir="rtl" className="min-w-0 flex-1 truncate text-left">
+              {`${LRM}${f}${LRM}`}
+            </span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

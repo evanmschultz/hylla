@@ -798,10 +798,12 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
                 idle_timeout_ms,
                 max_idle_sessions,
                 query_parallelism,
+                query_in_flight,
             }) => servers.with_session_pool_policy(hylla_ingest::SessionPoolPolicy {
                 idle_timeout: std::time::Duration::from_millis(idle_timeout_ms),
                 max_idle: max_idle_sessions as usize,
                 query_parallelism,
+                query_in_flight,
             }),
             None => servers,
         })
@@ -851,6 +853,8 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> hylla_ingest::Se
         experimental_capabilities,
         ready_signals,
         ready_failures,
+        private_home,
+        workspace,
     } = declared;
     hylla_ingest::ServerCandidate {
         command: command.clone(),
@@ -877,6 +881,18 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> hylla_ingest::Se
                 mode: hylla_ingest::ReadyMode::Latest,
             })
             .collect(),
+        private_home: *private_home,
+        linked_dirs: workspace
+            .as_ref()
+            .map(|w| w.linked_dirs.clone())
+            .unwrap_or_default(),
+        projects: workspace
+            .as_ref()
+            .and_then(|w| w.projects.as_ref())
+            .map(|p| hylla_ingest::ProjectDiscovery {
+                locate: p.locate.clone(),
+                option: p.option.clone(),
+            }),
     }
 }
 
@@ -4677,8 +4693,7 @@ mod tests {
         );
     }
 
-    /// NOT `HYLLA_`-prefixed: that namespace rejects as an invalid NAME before
-    /// the unset-variable path is reached.
+    /// A name nothing sets, so the unset-variable path is the one reached.
     const ABSENT: &str = "FE_API_TEST_ABSENT_EMBED_KEY";
 
     /// The refusal is produced by the SHARED resolver over a real cascade whose

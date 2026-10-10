@@ -17,8 +17,10 @@ use std::time::Duration;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_fe_api::LanguageServerSource;
-use hylla_ingest::{DetectedServer, LspSessions, ServerCandidate, SessionBounds, SourceTree};
-use hylla_settings::{LspCandidate, LspDeclaration, SettingsDb};
+use hylla_ingest::{
+    DetectedServer, LspSessions, ProjectDirs, ServerCandidate, SessionBounds, SourceTree,
+};
+use hylla_settings::{LspCandidate, LspDeclaration, LspProjects, LspWorkspace, SettingsDb};
 use serde_json::{Value, json};
 
 /// Records the `initialize` params it is sent, answers the handshake, and
@@ -105,6 +107,18 @@ async fn handshake_params(
     send_process_id: bool,
     experimental: Option<Value>,
 ) -> Value {
+    handshake_params_with(options, send_process_id, experimental, None, &[]).await
+}
+
+/// [`handshake_params`] with a declared `workspace` and the root-relative
+/// directories, made in the source, its projects are asked for.
+async fn handshake_params_with(
+    options: Option<Value>,
+    send_process_id: bool,
+    experimental: Option<Value>,
+    workspace: Option<LspWorkspace>,
+    project_dirs: &[&str],
+) -> Value {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let stub = dir.path().join("stub_lsp.py");
     std::fs::write(&stub, STUB).expect("write stub");
@@ -120,6 +134,7 @@ async fn handshake_params(
                 initialization_options: options,
                 send_process_id,
                 experimental_capabilities: experimental,
+                workspace,
                 ..LspCandidate::new(
                     "python3",
                     vec![
@@ -147,6 +162,15 @@ async fn handshake_params(
 
     let source_dir = tempfile::TempDir::new().expect("tempdir");
     let base_dir = tempfile::TempDir::new().expect("tempdir");
+    for dir in project_dirs {
+        std::fs::create_dir_all(source_dir.path().join(dir)).expect("project dir");
+    }
+    let projects: ProjectDirs = [(
+        "rust".to_owned(),
+        project_dirs.iter().map(Utf8PathBuf::from).collect(),
+    )]
+    .into_iter()
+    .collect();
     let source = SourceTree::dir(utf8(source_dir.path()));
     let detected = [DetectedServer {
         language: "rust".to_owned(),
@@ -162,9 +186,15 @@ async fn handshake_params(
             .clone(),
         ..bounds()
     };
-    let mut sessions = LspSessions::start(&source, &utf8(base_dir.path()), &detected, &bounds)
-        .await
-        .expect("start");
+    let mut sessions = LspSessions::start(
+        &source,
+        &utf8(base_dir.path()),
+        &detected,
+        &bounds,
+        &projects,
+    )
+    .await
+    .expect("start");
     sessions.initialize().await.expect("handshake");
     sessions.close().await;
 
@@ -227,5 +257,57 @@ async fn an_undeclared_handshake_sends_only_the_translators_defaults() {
         params.pointer("/capabilities/textDocument/hover/contentFormat"),
         Some(&json!(["markdown", "plaintext"])),
         "the translated bounds stopped declaring the hover formats: {params}"
+    );
+}
+
+/// ACCEPT: a declared project discovery runs its command in each directory
+/// asked, inside the server's workspace copy, and every distinct answer
+/// reaches the server at the declared pointer beside the options declared
+/// with it. CONTROL is the test above: nothing declared, no member sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn declared_projects_reach_the_server_at_their_pointer() {
+    let workspace = LspWorkspace {
+        linked_dirs: Vec::new(),
+        projects: Some(LspProjects {
+            locate: [
+                "sh",
+                "-c",
+                "echo \"$(pwd -P)/Cargo.toml\"; echo ignored second line",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            option: "/linkedProjects".to_owned(),
+        }),
+    };
+    let params = handshake_params_with(
+        Some(json!({"checkOnSave": false})),
+        true,
+        None,
+        Some(workspace),
+        &["", "app/shell"],
+    )
+    .await;
+    assert_eq!(
+        params.pointer("/initializationOptions/checkOnSave"),
+        Some(&json!(false)),
+        "the declared options were dropped: {params}"
+    );
+    let linked: Vec<&str> = params
+        .pointer("/initializationOptions/linkedProjects")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("no project list sent: {params}"))
+        .iter()
+        .map(|v| v.as_str().expect("a path"))
+        .collect();
+    assert_eq!(linked.len(), 2, "{linked:?}");
+    let root = params
+        .get("rootUri")
+        .and_then(Value::as_str)
+        .and_then(|uri| uri.strip_prefix("file://"))
+        .expect("rootUri");
+    assert!(
+        linked.contains(&format!("{root}/Cargo.toml").as_str())
+            && linked.contains(&format!("{root}/app/shell/Cargo.toml").as_str()),
+        "each answer names a directory of the workspace copy at {root}: {linked:?}"
     );
 }

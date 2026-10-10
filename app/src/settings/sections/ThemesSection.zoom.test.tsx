@@ -1,110 +1,74 @@
 // @vitest-environment jsdom
+import { ThemeProvider } from "@/modules/theme";
 import { act, cleanup, render, screen } from "@testing-library/react";
+import { emit } from "@tauri-apps/api/event";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-// A native file drop arrives in window points; at 200% page zoom the point is
-// twice the CSS px the drop zones are laid out in.
-const prefs = vi.hoisted(() => ({
-  editorTheme: "auto",
-  backgroundKind: "none",
-  backgroundImageId: null,
-  backgroundOpacity: 0.5,
-  backgroundBlur: 0,
-}));
-const native = vi.hoisted(() => ({
-  drop: null as
-    | ((e: {
-        payload: {
-          type: string;
-          position: { x: number; y: number };
-          paths: string[];
-        };
-      }) => void)
-    | null,
-}));
-const invoked = vi.hoisted(() => ({ cmds: [] as string[] }));
-
-vi.mock("@/lib/platform", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/platform")>()),
-  IS_WINDOWS: false,
-}));
-vi.mock("@/modules/settings/preferences", () => ({
-  usePreferencesStore: (select: (s: typeof prefs) => unknown) => select(prefs),
-}));
-vi.mock("@/modules/settings/store", () => ({
-  EDITOR_THEME_AUTO: "auto",
-  EDITOR_THEME_LABELS: {},
-  EDITOR_THEME_MODE: {},
-  EDITOR_THEMES: [],
-  setThemeId: vi.fn(),
-  setBackgroundBlur: vi.fn(),
-  setBackgroundImageId: vi.fn(),
-  setBackgroundKind: vi.fn(),
-  setBackgroundOpacity: vi.fn(),
-  setEditorTheme: vi.fn(),
-}));
-vi.mock("@/modules/theme", () => ({
-  useTheme: () => ({
-    themeId: "terax-default",
-    resolvedMode: "dark",
-    customThemes: [],
-    customThemeConflicts: [],
-    setThemeId: vi.fn(async (id: string) => id),
-    refreshThemeAuthority: vi.fn(async () => "terax-default"),
-  }),
-}));
-vi.mock("@/modules/theme/bgImageStore", () => ({
-  deleteBgImage: vi.fn(),
-  importBgImageFromFile: vi.fn(),
-}));
-vi.mock("@/modules/workspace", () => ({ currentWorkspaceEnv: vi.fn() }));
-vi.mock("@tauri-apps/api/core", () => ({
-  convertFileSrc: vi.fn(),
-  invoke: vi.fn(async (cmd: string) => {
-    invoked.cmds.push(cmd);
-    throw new Error("stop after the target is chosen");
-  }),
-}));
-vi.mock("@tauri-apps/api/webview", () => ({
-  getCurrentWebview: () => ({
-    onDragDropEvent: async (handler: typeof native.drop) => {
-      native.drop = handler;
-      return () => {};
-    },
-  }),
-}));
-vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: vi.fn() }));
-
+import {
+  type Call,
+  settingsHost,
+  themeAuthority,
+} from "./settingsHost.test-support";
 import { ThemesSection } from "./ThemesSection";
 
+// A native file drop arrives in window points; at 200% page zoom the point is
+// twice the CSS px the drop zones are laid out in. The section, the theme and
+// Tauri's own webview API run for real; only the native side answers,
+// through Tauri's own IPC mock, and the drop arrives as the desktop sends it.
+// Installed before any module loads: some ask the host as they import.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("settings");
+  mocks.mockIPC(() => null);
+});
+
+// No OS plugin answers in jsdom, so the platform is not Windows: the drop
+// point is in window points, as on macOS, not physical pixels.
+
+const themes = themeAuthority();
+let calls: Call[];
+
 beforeEach(() => {
-  invoked.cmds = [];
-  native.drop = null;
+  ({ calls } = settingsHost({
+    ...themes.answers,
+    // Where the drop lands is decided before the file is read; the read
+    // stops there.
+    fs_stat: () => {
+      throw "stop after the target is chosen";
+    },
+  }));
   document.documentElement.style.setProperty("--app-zoom", "2");
 });
-afterEach(() => {
+afterEach(async () => {
   cleanup();
   document.documentElement.style.removeProperty("--app-zoom");
+  await new Promise((r) => setTimeout(r, 0));
+  clearMocks();
   vi.restoreAllMocks();
 });
 
+/** A file dropped at window point (x, y), as the desktop sends it. */
 async function dropAt(x: number, y: number) {
-  await vi.waitFor(() => expect(native.drop).not.toBeNull());
   await act(async () => {
-    native.drop?.({
-      payload: {
-        type: "drop",
-        position: { x, y },
-        paths: ["/tmp/mine.hylla-theme"],
-      },
+    await emit("tauri://drag-drop", {
+      paths: ["/tmp/mine.hylla-theme"],
+      position: { x, y },
     });
     await new Promise((r) => setTimeout(r, 0));
   });
 }
 
+const stats = () => calls.filter((c) => c.cmd === "fs_stat");
+
 describe("a file dropped on Themes at 200%", () => {
-  beforeEach(() => {
-    render(<ThemesSection />);
+  beforeEach(async () => {
+    await act(async () => {
+      render(
+        <ThemeProvider>
+          <ThemesSection />
+        </ThemeProvider>,
+      );
+    });
     const zone = screen.getByRole("button", {
       name: "Drop a .hylla-theme here or choose a file",
     });
@@ -125,13 +89,13 @@ describe("a file dropped on Themes at 200%", () => {
   it("lands on the zone under the cursor", async () => {
     // Window point (300, 300) is CSS px (150, 150): inside the zone.
     await dropAt(300, 300);
-    expect(invoked.cmds).toContain("fs_stat");
+    expect(stats().map((c) => c.args.path)).toEqual(["/tmp/mine.hylla-theme"]);
   });
 
   it("does not land on a zone the cursor is not over", async () => {
     // Window point (150, 150) is CSS px (75, 75): outside it, though the raw
     // point is inside.
     await dropAt(150, 150);
-    expect(invoked.cmds).not.toContain("fs_stat");
+    expect(stats()).toEqual([]);
   });
 });

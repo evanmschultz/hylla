@@ -7,6 +7,7 @@ import {
   mountPhoneHandling,
   showKeyboard,
 } from "./fake-keyboard";
+import { pressOn } from "./press-on";
 import { workWrite } from "./work-writes";
 
 /**
@@ -343,8 +344,13 @@ test.describe("answering a board question (live devserver)", () => {
       await page.waitForTimeout(200);
       expect((await layout(page)).head).toBe("shown");
 
-      // The arrow folds it again at once, and the keyboard stays.
-      await arrow.click();
+      // The arrow folds it again at once, and the keyboard stays. Pressed
+      // where it is drawn: open, the bar's middle can lie on Card actions,
+      // which is its own control.
+      await pressOn(
+        page,
+        detail.locator("[data-card-head-bar] [data-fold-arrow]"),
+      );
       await expect.poll(async () => (await layout(page)).head).toBe("hidden");
       await expect(box).toBeFocused();
       await page.keyboard.type(" And more.");
@@ -608,21 +614,22 @@ test.describe("answering a board question (live devserver)", () => {
     const { detail } = await open(page, card, false);
 
     // The header holds its own arrow and the one control that changes the
-    // card's state (DL-434 item 2); no lone Delete or Archive. Back is the
+    // card's state (DL-434 item 2); no lone Delete or Archive. The header's
+    // fold button comes first: it is the bar the actions sit on. Back is the
     // board header's plain arrow, above the card (DL-557 item 3).
     const headerKeys = detail
       .locator('[data-slot="card-header"]')
       .getByRole("button");
     await expect(headerKeys).toHaveCount(2);
-    await expect(headerKeys.nth(0)).toHaveAccessibleName("Card actions");
-    await expect(headerKeys.nth(1)).toHaveAccessibleName("Hide header");
+    await expect(headerKeys.nth(0)).toHaveAccessibleName("Hide header");
+    await expect(headerKeys.nth(1)).toHaveAccessibleName("Card actions");
     await expect(
       page.locator("[data-board-header]").getByRole("button", { name: "Back" }),
     ).toBeVisible();
     await expect(
       detail.getByRole("button", { name: /delete|archive/i }),
     ).toHaveCount(0);
-    const actions = headerKeys.nth(0);
+    const actions = headerKeys.nth(1);
     expect(
       (await actions.boundingBox())?.height ?? 0,
       "a 44pt target",

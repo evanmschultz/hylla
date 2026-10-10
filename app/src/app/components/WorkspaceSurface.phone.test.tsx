@@ -9,6 +9,7 @@ import type {
 import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import type { Tab } from "@/modules/tabs";
 import { ThemeProvider } from "@/modules/theme";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -18,7 +19,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { type ReactElement, useState } from "react";
 import {
   afterEach,
@@ -42,15 +42,18 @@ await vi.hoisted(async () => {
   mocks.mockIPC(() => null, { shouldMockEvents: true });
 });
 
+// A kind Apple's viewer is not asked to mark up: a PNG, JPEG, HEIC or PDF on
+// the phone opens there instead (DL-585), which `markup/PhoneMarkup.test.tsx`
+// holds.
 const SHOT: KanbanAttachment = {
   attachment_id: "hylla.work@main/attachment/a1",
-  file_name: "choice-01.png",
+  file_name: "choice-01.gif",
   size: 8,
   sha256: "0".repeat(64),
-  media_type: "image/png",
+  media_type: "image/gif",
   author: "orchestrator",
 };
-const SHOT_PATH = "/Users/dev/project/shots/choice-01.png";
+const SHOT_PATH = "/Users/dev/project/shots/choice-01.gif";
 
 function board(): KanbanBoard {
   return {
@@ -191,7 +194,7 @@ function Phone({
             {
               id: 2,
               kind: "editor",
-              title: "choice-01.png",
+              title: "choice-01.gif",
               path,
               dirty: false,
               preview: false,
@@ -222,7 +225,7 @@ async function openCardFile() {
   fireEvent.click(card);
   const detail = await screen.findByTestId("kanban-card-detail");
   const open = within(detail).getByRole("button", {
-    name: "Open linked file choice-01.png",
+    name: "Open linked file choice-01.gif",
   });
   // The file opens once the desktop answers, outside the click's act. Held
   // inside one act until it lands, every render and effect it sets off has

@@ -36,16 +36,15 @@ function message(e: unknown): string {
  * learn it is waiting. Absent while nothing waits.
  */
 export function PhoneWaiting({
-  client = tauriPhoneWaitingClient,
   onOpen,
 }: {
-  client?: PhoneWaitingClient;
   onOpen: () => void;
 }): JSX.Element | null {
   const [count, setCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    const client = tauriPhoneWaitingClient;
     let live = true;
     /** An event is newer than the first read, whichever lands last. */
     let heard = false;
@@ -73,7 +72,7 @@ export function PhoneWaiting({
         () => {},
       );
     };
-  }, [client]);
+  }, []);
 
   if (error !== null) {
     return (
@@ -89,7 +88,7 @@ export function PhoneWaiting({
           aria-hidden="true"
           className="size-1.5 shrink-0 rounded-full bg-destructive"
         />
-        <span role="alert">Can't check for waiting phones</span>
+        <span role="alert">Can't check for waiting devices</span>
       </button>
     );
   }
@@ -106,7 +105,7 @@ export function PhoneWaiting({
         className="size-1.5 shrink-0 rounded-full bg-amber-500"
       />
       <span role="status">
-        {count === 1 ? "Phone waiting" : `${count} phones waiting`} — open
+        {count === 1 ? "Device waiting" : `${count} devices waiting`} — open
         Pairing
       </span>
     </button>

@@ -289,6 +289,28 @@ fn settings_db_path_arg() -> Result<Option<Utf8PathBuf>, BoxError> {
     Ok(None)
 }
 
+/// `--seed-fixture-dir <dir>`: the tree `--seed-fixture` ingests, relative to the working dir.
+/// Absent = [`seed_fixture_repo`], the fixture beside this crate's source. A devserver built in
+/// one checkout and run for another (a front-end lane on main's prebuilt binary) seeds the
+/// checkout it serves, whose fixture the build checkout may no longer hold.
+fn seed_fixture_dir_arg() -> Result<Option<Utf8PathBuf>, BoxError> {
+    let mut args = std::env::args();
+    while let Some(arg) = args.next() {
+        if arg == "--seed-fixture-dir" {
+            let value = args.next().ok_or(
+                "--seed-fixture-dir requires a path argument, e.g. --seed-fixture-dir \
+                 fixtures/e2e-seed",
+            )?;
+            let path = std::path::absolute(&value)
+                .map_err(|e| format!("--seed-fixture-dir {value}: {e}"))?;
+            return Utf8PathBuf::from_path_buf(path)
+                .map(Some)
+                .map_err(|p| format!("--seed-fixture-dir {}: not UTF-8", p.display()).into());
+        }
+    }
+    Ok(None)
+}
+
 /// `--work-db <path>`: the persistent `work.db` the kanban board reads. Absent =
 /// an in-memory work graph, empty until something writes to it.
 fn work_db_path_arg() -> Result<Option<Utf8PathBuf>, BoxError> {
@@ -592,8 +614,10 @@ async fn dev_cors(State(allowed): State<Arc<Vec<String>>>, req: Request, next: N
 /// Ingests [`seed_fixture_repo`] under [`seed_fixture_artifact`] through the
 /// same [`FeApi::ingest_start`] path a real FE-driven ingest uses, so
 /// `--seed-fixture` proves the exact code path Playwright will exercise.
-async fn seed_fixture(api: &dyn FeApi) -> Result<(), BoxError> {
-    let repo = seed_fixture_repo();
+async fn seed_fixture(api: &dyn FeApi, repo: Utf8PathBuf) -> Result<(), BoxError> {
+    if !repo.is_dir() {
+        return Err(format!("--seed-fixture: {repo} is not a directory to ingest").into());
+    }
     tracing::info!(%repo, "seeding fixture ingest");
     let summary = api
         .ingest_start(IngestRequest {
@@ -635,8 +659,12 @@ async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
     }
     // Insert-if-absent: an attachment read refuses without a declared limit.
     settings.seed_default_attachment_limits().await?;
+    // Insert-if-absent: a marked copy is saved only where its keep is declared.
+    settings.seed_default_unsent_upload_keep().await?;
     // Insert-if-absent: a new attachment refuses without a declared folder.
     settings.seed_default_attachment_folder().await?;
+    // Insert-if-absent: board embeddings ship off; a person's choice survives.
+    settings.seed_default_board_search().await?;
     // Insert-if-absent: what the person writes starts addressed to these.
     settings.seed_default_board_recipients().await?;
     Ok(())
@@ -724,7 +752,16 @@ async fn main() -> Result<(), BoxError> {
         None => api,
     });
 
-    if std::env::args().any(|arg| arg == "--seed-fixture") {
+    let seed_dir = seed_fixture_dir_arg()?;
+    let seeding = std::env::args().any(|arg| arg == "--seed-fixture");
+    if seed_dir.is_some() && !seeding {
+        return Err(
+            "--seed-fixture-dir names what --seed-fixture ingests; pass --seed-fixture \
+                    too, or drop it"
+                .into(),
+        );
+    }
+    if seeding {
         // Refused here rather than deep in ingest: the seed is Rust, ingest is
         // language-server-first, and a server is rooted at a copy under the
         // data dir so it never writes into the checkout it reads. Undeclared,
@@ -737,7 +774,7 @@ async fn main() -> Result<(), BoxError> {
             )
             .into());
         }
-        seed_fixture(api.as_ref()).await?;
+        seed_fixture(api.as_ref(), seed_dir.unwrap_or_else(seed_fixture_repo)).await?;
     }
 
     // After the ingest: a concept is expressed BY nodes, so its members must
@@ -755,7 +792,8 @@ async fn main() -> Result<(), BoxError> {
         .await?
         .with_settings_write_lock(settings_write)
         .with_open_folders(open_folder_args()?)
-        .with_board_person(Author::new(DEVELOPER)?);
+        .with_board_person(Author::new(DEVELOPER)?)
+        .with_board_cascade(cascade.clone());
     // The run bounds are NOT required here: the runner refuses an answer naming whichever is
     // undeclared, so a devserver serving only the board still starts.
     let state = match dirs {

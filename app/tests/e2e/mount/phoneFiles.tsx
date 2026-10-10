@@ -82,6 +82,10 @@ function answerDesktopFiles(): void {
   internals.invoke = async (cmd, args) => {
     const a = (args ?? {}) as Record<string, unknown>;
     if (cmd === "fs_read_file") {
+      // A linked picture is on the desktop's disk too, and reads as binary.
+      if (String(a.path) === `${ROOT}/${LINKED.image.name}`) {
+        return { kind: "binary", size: 0 };
+      }
       const content = FILES[String(a.path)];
       if (content === undefined) throw "No such file or directory (os error 2)";
       return {
@@ -216,20 +220,70 @@ function Editor() {
   );
 }
 
-const PDF = `${ROOT}/twelve-pages.pdf`;
+/** A tracked fixture file, read as a card's link reads it. */
+function fixture(name: string): () => Promise<ArrayBuffer> {
+  return () =>
+    fetch(`/tests/e2e/fixtures/${name}`).then((r) => {
+      if (!r.ok) throw new Error(`fixture: ${r.status}`);
+      return r.arrayBuffer();
+    });
+}
 
 /**
- * A PDF a card links, open in the app's own editor stack, as a tap on it
- * opens one on the phone: its bytes come by the link, here the fixture file.
+ * A PNG the size of a phone's full-page screenshot (1170 x 3174), drawn on
+ * the page at test time: a screenshot is never committed. Numbered bands, so
+ * a picture of a zoom or a pan shows where it landed.
  */
-function Pdf() {
+async function tallPicture(): Promise<ArrayBuffer> {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1170;
+  canvas.height = 3174;
+  const g = canvas.getContext("2d");
+  if (!g) throw new Error("fixture: the page has no 2D canvas");
+  // 23 whole bands, so the picture's last edge is a band's edge.
+  const band = canvas.height / 23;
+  g.font = "56px sans-serif";
+  for (let row = 0; row < 23; row++) {
+    g.fillStyle = row % 2 === 0 ? "#f4f6fa" : "#d9e2f0";
+    g.fillRect(0, row * band, canvas.width, band);
+    g.fillStyle = "#1b2433";
+    g.fillText(`Row ${row + 1}`, 56, row * band + 89);
+    g.fillRect(canvas.width - 176, row * band + 41, 120, 56);
+  }
+  const blob = await new Promise<Blob | null>((done) =>
+    canvas.toBlob(done, "image/png"),
+  );
+  if (!blob) throw new Error("fixture: the canvas made no PNG");
+  return blob.arrayBuffer();
+}
+
+/** Files a card links, by name, and where each one's bytes come from. */
+const LINKED = {
+  pdf: {
+    name: "twelve-pages.pdf",
+    mediaType: "application/pdf",
+    read: fixture("twelve-pages.pdf"),
+  },
+  image: {
+    name: "tall-picture.png",
+    mediaType: "image/png",
+    read: tallPicture,
+  },
+} as const;
+
+/**
+ * A file a card links, open in the app's own editor stack, as a tap on it
+ * opens one on the phone: its bytes come by the link.
+ */
+function Linked({ what }: { what: keyof typeof LINKED }) {
+  const { name } = LINKED[what];
   return (
     <div
-      data-testid="phone-pdf"
+      data-testid={`phone-${what}`}
       style={{ display: "flex", flexDirection: "column", height: "100%" }}
     >
       <header className="flex h-11 shrink-0 items-center px-3 text-sm">
-        twelve-pages.pdf
+        {name}
       </header>
       <div className="min-h-0 flex-1">
         <EditorStack
@@ -238,8 +292,8 @@ function Pdf() {
               id: 1,
               kind: "editor",
               spaceId: "s",
-              title: "twelve-pages.pdf",
-              path: PDF,
+              title: name,
+              path: `${ROOT}/${name}`,
               dirty: false,
               preview: false,
             },
@@ -288,20 +342,18 @@ function Draft() {
   );
 }
 
-/** Mounts the Files drawer, open, the editor, or a linked PDF, over the page. */
+/**
+ * Mounts the Files drawer, open, the editor, or a linked PDF or picture,
+ * over the page.
+ */
 export function mountPhoneFiles(
-  what: "files" | "editor" | "pdf" | "draft",
+  what: "files" | "editor" | "pdf" | "image" | "draft",
 ): void {
   window.__phoneFiles = [];
   answerDesktopFiles();
-  linkFile(PDF, {
-    mediaType: "application/pdf",
-    read: () =>
-      fetch("/tests/e2e/fixtures/twelve-pages.pdf").then((r) => {
-        if (!r.ok) throw new Error(`fixture: ${r.status}`);
-        return r.arrayBuffer();
-      }),
-  });
+  for (const { name, mediaType, read } of Object.values(LINKED)) {
+    linkFile(`${ROOT}/${name}`, { mediaType, read });
+  }
   const host = document.createElement("div");
   Object.assign(host.style, {
     position: "fixed",
@@ -319,7 +371,7 @@ export function mountPhoneFiles(
       ) : what === "draft" ? (
         <Draft />
       ) : (
-        <Pdf />
+        <Linked what={what} />
       )}
     </ThemeProvider>,
   );

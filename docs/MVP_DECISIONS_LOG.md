@@ -18509,3 +18509,198 @@ post-MVP editor work; a phone file cannot be opened full screen with native mark
 
 Broken if: a connected phone shows a Connected strip; the board search hides the "Board" label; a
 second search or bell remains in the desktop top bar; iPhone landscape hides the reply box.
+
+## DL-579 · RUST CLEANUP: NO BUILT-IN FENCE, RETRIES FOLLOW THE DECLARED SETTING, CODEX/OMP CODE REMOVED (dev-ruled 2026-10-07, card 976a274b; supersedes DL-118's "eight executions" and DL-442 item 2)
+
+1. **A declared prompt with no fence of its own fails loudly.** The compiled fallback fence that
+   wraps it is removed.
+2. **Every compiled retry limit follows the declared `storage.write.max_attempts`**, including the
+   setting-row retries DL-118 fixed at eight executions. BUSY/LOCKED still retries, then fails loud.
+3. **The Codex and omp adapter code is removed before MVP**; git keeps it. It returns with the
+   user-built translation work after MVP (DL-417).
+
+Broken if: a prompt without a fence renders; a retry limit is a compiled number; codex or omp
+adapter code compiles in the tree before the translation work.
+
+## DL-580 · FRONT-END CLEANUP: FOUR UNUSED FILES DELETED; COMMAND-LINE INGEST GETS --trust (dev-ruled 2026-10-07, card 12ab031e, "all recs")
+
+1. **Delete** `usePreferredSize.ts`, `resize-handle.tsx`, `fontScale.ts` and `mobile/keys.ts`, with
+   the tests that only exercise them.
+2. **Command-line ingest asks "Do you trust this source?"** like every surface (DL-420, DL-459),
+   and takes a `--trust` flag for scripts, beside `hylla trust add` and the yes / once / no prompt.
+
+Broken if: any of the four files remains; a command-line ingest of an untrusted folder runs
+without asking or `--trust`.
+
+## DL-581 · REAL-THING TESTS RUN NIGHTLY; CI FAILS WHEN FAKES OR COPIES GROW; MUTATION TOOLS AFTER A RESEARCH CHECK (dev-ruled 2026-10-07, card bafeb2e9)
+
+1. **The tests that use real models, pdfium, the real app and the simulator run nightly**, inside
+   the existing daily GitHub check (no second system).
+2. **CI fails when the number of fakes of Hylla's own code, or of copied helpers, goes up.** Each
+   shared helper carries a `REUSE:` tag; real exceptions sit on a list, each with its reason.
+3. **Mutation tools (cargo-mutants for Rust, StrykerJS for TypeScript): approved only if** a
+   research and debate team finds them active and maintained, keeping up with current Rust and
+   TypeScript, and finds no better set. The team's corrections go back to the developer, who
+   approves again on the card. They are development tools, not shipped in what users run.
+
+Broken if: the real-thing tests run on no schedule; a new fake or copy passes CI unlisted; a
+mutation tool is added before the developer's second approval.
+
+## DL-582 · EVERY THREAD ENTRY CARRIES ITS OWN KIND, LABEL AND NOTIFY FLAG; ASKING AGAIN NEVER NEEDS A NEW CARD (dev-ruled 2026-10-07; built in the next board round)
+
+1. **Every entry in a card's thread** (comment, question, answer, note, escalation and the rest)
+   **carries its own metadata**: its kind, a label, and whether it notifies, and whom.
+2. **Labels are the user's**: declared, colour-coded as the user configures, and shown in the
+   notification, so a notice says what it is (a question, an escalation, a note).
+3. **Asking or escalating again happens on the same card**, as a new entry that notifies. History is
+   never overwritten, nothing is rewritten, and an agent never has to sum up and start a new card.
+   The thread keeps the whole history; the notification fires only when one is needed.
+4. **@ mentions work this way**: a mention is an entry that notifies whoever it names (DL-574 item
+   4: an agent escalates by mention or flag; the user may also receive escalations).
+5. Until it is built, the orchestrator keeps one card per topic in Waiting on you and moves the
+   older one out when a follow-up card is posted.
+
+Broken if: a follow-up question needs a new card; an entry's notification does not say what kind
+it is; a label is compiled rather than the user's; re-asking rewrites or hides earlier entries.
+
+## DL-583 · AN OPEN CARD TAKES THE WHOLE BOARD SPACE; ITS HEADER IS "< CARD TITLE" (dev-ruled 2026-10-07, screenshots 22.15.42 and 22.18.37; desktop and phone)
+
+1. **An opened card completely replaces the board in the board's space**: no box inside the board,
+   no "Board" header above it. It is the same underlying component as the board's surface, with
+   the card's background colour.
+2. **The header changes from "Board" to "< card title"**: the back arrow returns to the board; the
+   title is truncated to one line and can be expanded to read in full. Card actions sit in that
+   header (one ⋯), so the separate "Back to board" and "Card actions" row goes.
+3. You know you are in the board because the board's space holds it (split screen or not); inside
+   it, the card is what matters, so the card owns the header.
+4. Applies on iOS and iPadOS and on the desktop.
+
+Broken if: an open card shows inside a bordered box under a "Board" header; a second back row
+remains; the card title in the header cannot be expanded.
+
+## DL-584 · COMMUNICATION CARDS ARE NOT EXECUTION CARDS; THE ORCHESTRATOR ORGANISES THE STREAM, KEEPS HISTORY, AND KEEPS WORK MOVING (dev-ruled 2026-10-07, card f034315b)
+
+1. **A communication card is not an execution card.** An agent fixing a back button must never
+   carry the context of a stream of thought about graph design. Concerns are never mixed in the
+   card an agent executes from.
+2. **The orchestrator organises the developer's stream of thought** into logical cards: new cards,
+   or moved to existing ones, each piece kept with its author and id, history preserved. It then
+   posts a note that notifies him asking whether the split is right. If he does not answer, the
+   logical split stands and work moves on once unblocked.
+3. **Separate concerns get separate cards**; questions about one card's concern may be asked on
+   that card. The card is the container; the thread holds the flow.
+4. **Tenets first**: when a request breaks a tenet (HYLLA.md, architecture, the front-end rules),
+   the orchestrator holds the lane and asks on a new card. When it does not and the orchestrator is
+   uncertain, it asks; when it is reasonably certain, it proceeds and refines later.
+5. **How Hylla offers this to users** (defaults, docs, the tutorial, orchestrator prompts a user
+   allows, workflows that copy and move stream-of-thought into place and ask the user) is planned
+   in the PLANNING.md and prototype sessions.
+
+Broken if: an execution card carries unrelated discussion; a stream-of-thought message is split
+without a confirming note; a tenet-breaking request starts a lane without a question first.
+
+## DL-585 · MARKUP ON A COPY: THE EIGHT CALLS (dev-ruled 2026-10-07, card c14a2aee, "recs"; carries out DL-577)
+
+1. The marked copy links **straight to the original** (the comment reaches it through the copy).
+2. That link is named and shown as **"marked copy of …"** (a `copy_of` edge).
+3. **Mac:** if a probe shows Apple allows no markup inside the app, the copy opens in **Preview**
+   with a plain "Save there, then press Send here" banner; Send attaches the copy only then.
+4. **Code and text files** are marked up as a **PDF** with line numbers and the path on every page.
+5. The copy is named **`<name>-markup`** now; the person's username is added when DL-414 lands;
+   the attachment's author records who made it.
+6. A file **not yet on the card** is attached to the **comment** beside its copy, as a reference.
+7. **New dependency approved (DL-382):** `tauri-plugin` as a direct build dependency for a small
+   local Swift plugin on the phone (the documented Tauri pattern), pinned exactly at the version
+   already in the lockfiles.
+8. Apple's viewer closes with **Done or a swipe**; that satisfies DL-575 item 1.
+
+Probes come first: the pen shows in the iPhone viewer for PNG, JPEG, HEIC and PDF inside the app;
+an agent sees ink on a marked PDF; Mac in-app markup; big files; an entropy run (DL-576).
+
+## DL-586 · WHERE INGEST SPEED IS MEASURED: HYLLA FOR STRUCTURE (UNDER A SECOND WARM), FIXTURES FOR EMBEDDINGS AND ENRICHMENT (dev-ruled 2026-10-07, card 860b267f; amends DL-548 item 2)
+
+1. **Structural ingest is measured on Hylla's own main at a pinned commit**, and with warm
+   language servers it must take **under one second**.
+2. **Embedding and full-enrichment speed are measured on the fixtures only**, together with the
+   proof that nodes are stored, that the closing ends (version, git hash, snapshot) close, that a new
+   copy is made properly, and that full summaries are right.
+3. **The fixtures must include copyright-free books and papers** beside code, so book and paper
+   ingest is proven too.
+4. How summaries are built is optimised on those fixtures.
+
+Broken if: structural speed is quoted on anything but pinned Hylla main; a warm structural ingest
+of Hylla takes a second or more; enrichment speed is quoted off the fixtures; the fixtures hold no
+copyright-free book or paper.
+
+## DL-587 · MUTATION TOOLS APPROVED FOR A TRIAL (dev-ruled 2026-10-07, card 38be0c56; completes DL-581 item 3)
+
+1. **cargo-mutants 27.1.0** (installed as a tool, never in `Cargo.toml`) and **StrykerJS 10.0.0**
+   with its Vitest runner (exact devDependency pins, without its type checker) are approved, after
+   the research confirmed both active and found no better tool.
+2. A trial in one lane comes first: cargo-mutants must read the whole workspace, parallel jobs must
+   not overwrite each other's test binaries, and a known-weak test must show up; StrykerJS's test
+   count must equal plain Vitest's, and a known-weak test must show up.
+3. They run nightly and on demand in a lane, on changed code only, in a CI job holding no secrets,
+   never as a gate. Every finding is a claim an agent verifies.
+
+## DL-588 · DECLARED VARIABLE NAMES MAY START WITH HYLLA_; APPLE PUSH TURNED ON (dev-ruled 2026-10-08, card 3eaaf501)
+
+1. **Hylla never refuses a declared environment variable NAME because it starts with `HYLLA_`.**
+   The developer's own variables (e.g. `HYLLA_APNS_KEY_ID`, `HYLLA_APNS_KEY_PATH`) are declared as
+   they are; no rename is asked of him. Only Hylla's own reserved names (a fixed, listed set), if any
+   must stay unspoofable, may be refused, each by exact name with its reason.
+2. **Apple push is turned on**: `notify.kind = "ntfy,apns"`, topic `io.hylla.mobile`, team id from
+   `APPLE_DEVELOPMENT_TEAM`, key id and key path from `HYLLA_APNS_KEY_ID` and `HYLLA_APNS_KEY_PATH`
+   (names only, never values). ntfy stays until Apple push is proven, then goes.
+3. **The board server reads the declared variables from the login shell when its own environment
+   lacks them**, as the desktop app does.
+
+Broken if: a declaration naming a `HYLLA_`-prefixed variable is refused for its prefix; the board
+server's Apple push fails because Claude Code's environment lacks a variable the login shell has.
+
+## DL-589 · ONE FONT NUMBER CONTROLS EVERY SURFACE, AND THEY MATCH EXACTLY; BOLD WEIGHT IS A SETTING (dev-ruled 2026-10-08, card 2ada9c59)
+
+1. **One main font size controls the whole app, and every surface set to follow it matches it
+   EXACTLY**: the terminal, the editor and the app's own text show the same size side by side.
+   Each surface keeps its own override; following the main size is the default.
+2. **"12" means 12 px**: the terminal and editor show exactly the main size, and the app's text is
+   scaled to match them, not the other way round.
+3. **Bold text has its own "Bold weight" setting**, next to the weight picker. Its default is
+   **the chosen weight + 300** (Light → Semibold), not a fixed 700. Every place text is drawn
+   honours the chosen weights, the block-mode input line included.
+
+Broken if: with every surface following the main size, two surfaces show text at different sizes
+side by side; bold draws at a weight the settings did not produce.
+
+## DL-590 · FIXTURES FINISHED IN ORDER; THREE NEW PUBLIC FIXTURE REPOS APPROVED (dev-ruled 2026-10-08, card 0dccc9df)
+
+1. **Creating `hylla-fixture-book`, `hylla-fixture-papers` and `hylla-fixture-scale` as public
+   repos in hylla-io is approved**, like the nine fixture repos already there.
+2. **Contents:** the book is *Alice's Adventures in Wonderland* from Standard Ebooks (CC0
+   production, public-domain text), as EPUB plus PDF or text pages until EPUB ingest exists. The
+   papers are arXiv papers whose page shows CC0 or CC BY 4.0, plus one US-government PDF (public
+   domain in the US). Each licence is checked on its source page before it is committed.
+3. **Order of work:** an answer-key runner that ingests each fixture repo commit by commit and checks
+   every line of its answer key (red until each behaviour exists, in the foundation ratchet); then
+   the real-model tier (embeddings and enrichment timed on the fixtures, within the DL-493 cap);
+   then one GDD copy → edit → merge on `hylla-fixture-rust`; then the book and paper repos; then
+   `hylla-fixture-scale`.
+
+Broken if: a fixture's answer key is not checked by any test that a gate runs; a file is committed
+to a fixture repo without its licence checked on its source page.
+
+## DL-591 · BUILDS SHARE THE CACHE AND BUILD AND TEST ONLY WHAT IS NEW; THE PUSH GATE RUNS RUST TESTS ONCE; FRONT-END LANES REUSE ONE BACKEND BUILD (dev-ruled 2026-10-08, card 541a3ac7; amends DL-431's proof line for front-end lanes)
+
+1. **No build starts from fresh**: every lane and gate build starts from the shared warm cache and
+   builds and tests ONLY what is new. Old builds are cleaned by the tooling, automatically, never by
+   memory. A fix to this that later stops being used is the defect: it must be enforced by the
+   tooling and held by a test a gate runs.
+2. **The push gate runs the Rust tests once.** Coverage runs nightly (it already does on GitHub)
+   and before a release, not on every push.
+3. **A front-end-only lane builds no Rust**: it proves itself against one shared desktop build per
+   main commit, still in the real app and on a simulator, seen (DL-431's proof stands; only the
+   per-lane Rust build goes).
+
+Broken if: a lane or gate rebuilds a crate whose inputs did not change; a lane's build dir keeps
+stale builds after a merge of main; a front-end-only lane writes a Rust build dir; the push gate
+runs the Rust tests twice.

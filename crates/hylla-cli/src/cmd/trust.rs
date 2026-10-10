@@ -15,11 +15,11 @@
 //!   (`trust_required`) the caller renders + exits nonzero on. `Denied` (or a
 //!   `No` at the prompt) refuses and points at `hylla trust`.
 //!
-//! Why a [`TrustPrompter`] seam: the interactive branch is the one thing tests
-//! cannot drive through a real terminal, so `ensure_trusted` takes an optional
-//! prompter (`None` = non-interactive → typed refusal) and the real
-//! [`StdinPrompter`] is swapped for a fixed-answer spy under test — the persist
-//! vs no-persist behaviors of `yes-always`/`once` are then locked without a TTY.
+//! Why a [`TrustPrompter`] seam: `ensure_trusted` takes an optional prompter
+//! (`None` = non-interactive → typed refusal). The one prompter,
+//! [`TerminalPrompter`], is generic over its streams, so tests type the
+//! person's answer into the real prompt and lock the persist vs no-persist
+//! behaviors of `yes-always`/`once` without a TTY.
 
 use std::io::{BufRead, Write};
 
@@ -157,32 +157,73 @@ pub enum TrustChoice {
     No,
 }
 
-/// The interactive-consent seam (A4/DL-12). Real terminals get
-/// [`StdinPrompter`]; tests inject a fixed-answer spy so the persist vs
-/// no-persist behaviors are lockable without a TTY.
+/// The interactive-consent seam (A4/DL-12): `None` where no person can be
+/// asked, [`TerminalPrompter`] where one can.
 pub trait TrustPrompter {
     /// Asks the human whether they trust `path`. IO failure is a hard error
     /// (never silently coerced to a grant — fail-loud).
     fn prompt(&self, path: &str) -> anyhow::Result<TrustChoice>;
 }
 
-/// The production prompter: writes the question to STDERR (stdout stays clean
-/// for `--json`/protocol streams) and reads one line from STDIN. Empty / any
-/// unrecognized answer = the safe default `No`.
-pub struct StdinPrompter;
+/// The production prompter: writes the question to `output` and reads one
+/// answer line from `input`. Empty / any unrecognized answer = the safe
+/// default `No`. Generic over its streams because the person at the terminal
+/// is the boundary: a test types their answer, and everything on this side of
+/// it is the code a terminal runs.
+pub struct TerminalPrompter<R, W> {
+    input: std::sync::Mutex<R>,
+    output: std::sync::Mutex<W>,
+}
 
-impl TrustPrompter for StdinPrompter {
+/// The prompter over this process's terminal: STDERR for the question (stdout
+/// stays clean for `--json`/protocol streams), STDIN for the answer.
+pub type StdinPrompter = TerminalPrompter<std::io::StdinLock<'static>, std::io::Stderr>;
+
+impl<R, W> TerminalPrompter<R, W> {
+    /// A prompter asking on `output` and reading the answer from `input`.
+    pub fn new(input: R, output: W) -> Self {
+        Self {
+            input: std::sync::Mutex::new(input),
+            output: std::sync::Mutex::new(output),
+        }
+    }
+
+    /// The streams back, for a caller that reads what was asked.
+    pub fn into_parts(self) -> (R, W) {
+        (
+            self.input
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            self.output
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+}
+
+impl StdinPrompter {
+    /// The prompter for this process's own terminal.
+    pub fn stdio() -> Self {
+        Self::new(std::io::stdin().lock(), std::io::stderr())
+    }
+}
+
+impl<R: BufRead, W: Write> TrustPrompter for TerminalPrompter<R, W> {
     fn prompt(&self, path: &str) -> anyhow::Result<TrustChoice> {
-        let mut err = std::io::stderr();
+        let mut out = self
+            .output
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         write!(
-            err,
+            out,
             "Do you trust the authors of {path}? [y]es-always / [o]nce / [N]o: "
         )
         .context("write trust prompt")?;
-        err.flush().context("flush trust prompt")?;
+        out.flush().context("flush trust prompt")?;
         let mut line = String::new();
-        std::io::stdin()
+        self.input
             .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .read_line(&mut line)
             .context("read trust answer")?;
         Ok(parse_choice(&line))
@@ -449,27 +490,32 @@ async fn dispatch(db: &SettingsDb, action: TrustAction) -> anyhow::Result<TrustR
 mod tests {
     use super::*;
 
-    /// Fixed-answer prompter spy: records that it was asked and returns a
-    /// preset choice (observation spy — NOT a behavioral mock).
-    struct SpyPrompter {
-        answer: TrustChoice,
-        asked: std::cell::Cell<bool>,
+    /// The production prompt with `answer` typed at it, as a person would.
+    fn typed(answer: &'static str) -> TerminalPrompter<&'static [u8], Vec<u8>> {
+        TerminalPrompter::new(answer.as_bytes(), Vec::new())
     }
 
-    impl SpyPrompter {
-        fn new(answer: TrustChoice) -> Self {
-            Self {
-                answer,
-                asked: std::cell::Cell::new(false),
-            }
-        }
+    /// What the prompt wrote to the person: empty when it never asked.
+    fn shown(prompter: TerminalPrompter<&'static [u8], Vec<u8>>) -> String {
+        String::from_utf8(prompter.into_parts().1).expect("the prompt is utf-8")
     }
 
-    impl TrustPrompter for SpyPrompter {
-        fn prompt(&self, _path: &str) -> anyhow::Result<TrustChoice> {
-            self.asked.set(true);
-            Ok(self.answer)
+    /// The question names the path it asks about and reads the typed line; a
+    /// line it does not recognise is the safe `No`.
+    #[test]
+    fn the_terminal_prompt_names_the_path_and_reads_the_typed_answer() {
+        let mut seen = Vec::new();
+        for (answer, want) in [
+            ("yes\n", TrustChoice::YesAlways),
+            ("o\n", TrustChoice::Once),
+            ("sure\n", TrustChoice::No),
+            ("", TrustChoice::No),
+        ] {
+            let prompter = typed(answer);
+            let got = prompter.prompt("/repos/acme").expect("prompt");
+            seen.push((got == want, shown(prompter).contains("/repos/acme")));
         }
+        assert_eq!(seen, [(true, true); 4]);
     }
 
     /// A real canonicalized tempdir path — the gate canonicalizes, so fixtures
@@ -520,26 +566,32 @@ mod tests {
         let db = SettingsDb::open_in_memory().await.expect("open");
         let (_g, path) = real_dir();
 
-        let spy = SpyPrompter::new(TrustChoice::YesAlways);
-        let first = ensure_trusted(&db, &path, Some(&spy)).await.expect("gate1");
+        let person = typed("y\n");
+        let first = ensure_trusted(&db, &path, Some(&person))
+            .await
+            .expect("gate1");
         assert!(matches!(
             first,
             TrustGateOutcome::Granted(TrustGrant::Persisted)
         ));
-        assert!(spy.asked.get(), "first run must prompt");
+        assert!(
+            shown(person).contains(path.as_str()),
+            "first run must prompt"
+        );
 
-        // Second run: a fresh spy that would PANIC-mark if asked; the stored row
-        // must satisfy the gate before the prompter is consulted.
-        let spy2 = SpyPrompter::new(TrustChoice::No);
-        let second = ensure_trusted(&db, &path, Some(&spy2))
+        // Second run: a person who would answer no; the stored row must
+        // satisfy the gate before anyone is asked.
+        let person = typed("n\n");
+        let second = ensure_trusted(&db, &path, Some(&person))
             .await
             .expect("gate2");
         assert!(matches!(
             second,
             TrustGateOutcome::Granted(TrustGrant::AlreadyTrusted)
         ));
-        assert!(
-            !spy2.asked.get(),
+        assert_eq!(
+            shown(person),
+            "",
             "second run must NOT prompt (row persisted)"
         );
     }
@@ -551,8 +603,9 @@ mod tests {
         let db = SettingsDb::open_in_memory().await.expect("open");
         let (_g, path) = real_dir();
 
-        let spy = SpyPrompter::new(TrustChoice::Once);
-        let out = ensure_trusted(&db, &path, Some(&spy)).await.expect("gate");
+        let out = ensure_trusted(&db, &path, Some(&typed("once\n")))
+            .await
+            .expect("gate");
         assert!(matches!(out, TrustGateOutcome::Granted(TrustGrant::Once)));
         // Nothing stored → a later headless gate refuses.
         assert!(db.trust_list(None).await.expect("list").items.is_empty());
@@ -569,14 +622,16 @@ mod tests {
             .await
             .expect("deny");
 
-        let spy = SpyPrompter::new(TrustChoice::YesAlways);
-        let out = ensure_trusted(&db, &path, Some(&spy)).await.expect("gate");
+        let person = typed("y\n");
+        let out = ensure_trusted(&db, &path, Some(&person))
+            .await
+            .expect("gate");
         match out {
             TrustGateOutcome::Refused(r) => assert_eq!(r.reason, "trust_denied"),
             other => panic!("expected Refused, got {other:?}"),
         }
         // A Denied row must short-circuit BEFORE the prompt.
-        assert!(!spy.asked.get(), "Denied must not reach the prompter");
+        assert_eq!(shown(person), "", "Denied must not reach the prompter");
     }
 
     /// A `No` at the prompt refuses (trust_denied) and persists nothing.
@@ -584,9 +639,15 @@ mod tests {
     async fn prompt_no_refuses_without_persisting() {
         let db = SettingsDb::open_in_memory().await.expect("open");
         let (_g, path) = real_dir();
-        let spy = SpyPrompter::new(TrustChoice::No);
-        let out = ensure_trusted(&db, &path, Some(&spy)).await.expect("gate");
+        let person = typed("n\n");
+        let out = ensure_trusted(&db, &path, Some(&person))
+            .await
+            .expect("gate");
         assert!(matches!(out, TrustGateOutcome::Refused(_)));
+        assert!(
+            shown(person).contains(path.as_str()),
+            "the person was asked"
+        );
         assert!(db.trust_list(None).await.expect("list").items.is_empty());
     }
 

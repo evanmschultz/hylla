@@ -1,34 +1,27 @@
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
-  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  rmSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { certList, devSubject, identityList, linkStubTool, makeCert, stubKeychain } from "./keychainFixture";
+import { commitAll, copyScripts, fixtureRepo, genRel, git, pbxRel, roots, TEAM } from "./signedRepoFixture";
 
 const scripts = dirname(fileURLToPath(import.meta.url));
 const mobile = dirname(scripts);
 const clear = join(scripts, "ios-clear-sim-output.sh");
 const signed = join(scripts, "ios-build-sim-signed.sh");
-const appleTeam = join(scripts, "apple-team.sh");
 
 const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
 const productOf = (conf: string) => json(join(mobile, "src-tauri", conf)).productName as string;
-
-const roots: string[] = [];
-afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-});
 
 /** A build dir shaped like `gen/apple/build` after a dev AND a prod build. */
 function buildTree(): string {
@@ -114,64 +107,11 @@ describe("ios-build-sim-signed.sh", () => {
   });
 });
 
-/**
- * The script reads the repo it lives in, so a guard is only observable against a
- * repo built for the case. It runs the real bytes: copied into a throwaway repo
- * shaped like this one, it `cd`s to its own parent and resolves that toplevel.
- */
-const TEAM = "ZZ9TESTTEAM";
-const genRel = "mobile/src-tauri/gen/apple";
-
-const pbxRel = `${genRel}/hylla-mobile.xcodeproj/project.pbxproj`;
-
-/** The build script and the team lookup it calls, as the repo lays them out. */
-function copyScripts(root: string) {
-  mkdirSync(join(root, "mobile/scripts"), { recursive: true });
-  copyFileSync(signed, join(root, "mobile/scripts/ios-build-sim-signed.sh"));
-  copyFileSync(appleTeam, join(root, "mobile/scripts/apple-team.sh"));
-}
-
-/**
- * `tauri: true` adds a stand-in for the tauri build, which writes the id where
- * tauri writes it (stub-tools.sh says what else it does on request).
- */
-function fixtureRepo({ tauri = false } = {}): string {
-  const root = mkdtempSync(join(tmpdir(), "ios-signed-"));
-  roots.push(root);
-  const write = (rel: string, body: string) => {
-    mkdirSync(dirname(join(root, rel)), { recursive: true });
-    writeFileSync(join(root, rel), body);
-  };
-  write("other.txt", "a tracked file the team id is not in\n");
-  write(pbxRel, "generated project\n");
-  write(`${genRel}/.gitignore`, "build/\n");
-  copyScripts(root);
-  if (tauri) {
-    write("mobile/scripts/ios-clear-sim-output.sh", "exit 0\n");
-    linkStubTool(join(root, "mobile/node_modules/.bin"), "tauri");
-  }
-  git(root, "init", "-q", "-b", "main", ".");
-  git(root, "add", "-A");
-  git(root, "-c", "user.email=t@t.t", "-c", "user.name=t", "commit", "-qm", "init");
-  return root;
-}
-
-function commitAll(root: string, message: string) {
-  git(root, "add", "-A");
-  git(root, "-c", "user.email=t@t.t", "-c", "user.name=t", "commit", "-qm", message);
-}
-
 /** git grep's own answer, kept out of `git()` because no match exits 1. */
 function grepIn(root: string, ...scope: string[]): string {
   return spawnSync("git", ["-C", root, "grep", "-l", "-F", "-e", TEAM, ...scope, "--", "."], {
     encoding: "utf8",
   }).stdout;
-}
-
-function git(root: string, ...args: string[]) {
-  const run = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
-  if (run.status !== 0) throw new Error(`git ${args.join(" ")}: ${run.stderr}`);
-  return run.stdout;
 }
 
 function runIn(root: string, env: NodeJS.ProcessEnv = {}) {
@@ -346,7 +286,9 @@ describe("ios-build-sim-signed.sh guards, against a real repo", () => {
 describe("ios-build-sim-signed.sh with the team read from the keychain", () => {
   const KEYCHAIN_TEAM = "ZZKEYCHN01";
 
-  function runDerived(...args: string[]) {
+  const runDerived = (...args: string[]) => runDerivedWith({}, ...args);
+
+  function runDerivedWith(extra: NodeJS.ProcessEnv, ...args: string[]) {
     const root = fixtureRepo({ tauri: true });
     // tauri records what it was given here, outside the repo, then stamps the id.
     const seen = mkdtempSync(join(tmpdir(), "ios-signed-seen-"));
@@ -366,6 +308,7 @@ describe("ios-build-sim-signed.sh with the team read from the keychain", () => {
     const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${stub.bin}:${process.env.PATH}`, SEEN: seen };
     delete env.APPLE_DEVELOPMENT_TEAM;
     delete env.CARGO_PROFILE_RELEASE_DEBUG;
+    Object.assign(env, extra);
     const run = spawnSync("bash", [join(root, "mobile/scripts/ios-build-sim-signed.sh"), ...args], {
       encoding: "utf8",
       env,
@@ -378,9 +321,34 @@ describe("ios-build-sim-signed.sh with the team read from the keychain", () => {
       team: read(seen, "team"),
       args: read(seen, "args"),
       releaseDebug: read(seen, "release-debug"),
+      apiEnv: read(seen, "api-env"),
       codesign: read(stub.dir, "codesign-calls"),
     };
   }
+
+  // With an App Store Connect key in the environment, tauri hands it to
+  // xcodebuild and the simulator app fails its signature check.
+  it.each([["Hylla Dev"], ["--device"]])("hands tauri no App Store Connect key on a %s build", (arg) => {
+    const { run, apiEnv } = runDerivedWith(
+      { APPLE_API_KEY: "KEYIDSENTINEL", APPLE_API_ISSUER: "ISSUERSENTINEL", APPLE_API_KEY_PATH: "/nowhere/AuthKey.p8" },
+      arg,
+    );
+    expect(run.status).toBe(0);
+    expect(apiEnv).toBe("unset unset unset");
+  });
+
+  // A simulator build has no device to register and never reaches the portal.
+  it.each([
+    [["Hylla Dev", "--register-devices"]],
+    [["--register-devices"]],
+    [["Hylla Dev", "--config", "src-tauri/tauri.dev.conf.json", "--register-devices"]],
+  ])("refuses --register-devices off the device path: %j", (argv) => {
+    const { run, args } = runDerived(...argv);
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain("--register-devices");
+    expect(run.stdout).not.toContain("clearing");
+    expect(args).toBeNull();
+  });
 
   it("hands a simulator build the keychain's team, and prints it nowhere", () => {
     const { run, team, codesign, releaseDebug } = runDerived("Hylla Dev");
