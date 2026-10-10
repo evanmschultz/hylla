@@ -442,7 +442,7 @@ export function ThemeProvider({
         <div
           role="alert"
           // Below a phone's status bar, which draws over the page.
-          className="fixed inset-x-3 top-[calc(var(--safe-top)+0.75rem)] z-[100] rounded-md border border-destructive/40 bg-background/95 px-3 py-2 text-xs text-destructive shadow-lg backdrop-blur"
+          className="fixed inset-x-3 top-[calc(var(--safe-top)+0.75rem)] z-[100] rounded-md border border-destructive/40 bg-background/95 px-3 py-2 text-body text-destructive shadow-lg backdrop-blur"
         >
           {themeAuthorityError}
         </div>

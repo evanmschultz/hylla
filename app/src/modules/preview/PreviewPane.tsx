@@ -76,7 +76,7 @@ export const PreviewPane = forwardRef<PreviewPaneHandle, Props>(
           onReload={() => setNonce((n) => n + 1)}
         />
         {showXfoHint ? (
-          <div className="flex h-7 shrink-0 items-center gap-1.5 border-b border-border/60 bg-amber-500/8 px-3 text-[0.6875rem] text-amber-600 dark:text-amber-400">
+          <div className="flex h-7 shrink-0 items-center gap-1.5 border-b border-border/60 bg-amber-500/8 px-3 text-small text-amber-600 dark:text-amber-400">
             <HugeiconsIcon
               icon={Alert02Icon}
               size={12}
@@ -137,17 +137,15 @@ function SuspendedState({ onReload }: { onReload: () => void }) {
         <HugeiconsIcon icon={Globe02Icon} size={18} strokeWidth={1.5} />
       </div>
       <div className="space-y-1">
-        <p className="text-[0.78125rem] font-medium text-foreground">
-          Preview suspended
-        </p>
-        <p className="max-w-xs text-[0.6875rem] leading-relaxed text-muted-foreground">
+        <p className="text-section text-foreground">Preview suspended</p>
+        <p className="max-w-xs text-body leading-relaxed text-muted-foreground">
           Released to free memory after sitting in the background.
         </p>
       </div>
       <button
         type="button"
         onClick={onReload}
-        className="rounded-md border border-border/60 bg-card px-3 py-1 text-[0.6875rem] hover:bg-accent/50"
+        className="rounded-md border border-border/60 bg-card px-3 py-1 text-label hover:bg-accent/50"
       >
         Reload
       </button>
@@ -162,12 +160,10 @@ function EmptyState() {
         <HugeiconsIcon icon={Globe02Icon} size={20} strokeWidth={1.5} />
       </div>
       <div className="space-y-1.5">
-        <p className="text-sm font-medium text-foreground">
-          Nothing to preview yet
-        </p>
-        <p className="max-w-sm text-xs leading-relaxed text-muted-foreground">
+        <p className="text-section text-foreground">Nothing to preview yet</p>
+        <p className="max-w-sm text-body leading-relaxed text-muted-foreground">
           Type a URL above, or open the{" "}
-          <span className="rounded-sm bg-muted px-1 py-0.5 font-mono text-[0.65625rem]">
+          <span className="rounded-sm bg-muted px-1 py-0.5 font-mono text-small">
             Ports
           </span>{" "}
           dropdown to jump straight to your running dev server. Public sites

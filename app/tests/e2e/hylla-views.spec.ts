@@ -127,6 +127,32 @@ async function mainOrder(page: Page): Promise<string[]> {
   );
 }
 
+/**
+ * Presses a main-area view's own action: its button, or, in a view too narrow
+ * for the buttons beside its title (a tablet's main area), the same action in
+ * the view's one menu, as a person there finds it.
+ */
+async function viewAction(
+  scope: Locator,
+  view: "board" | "graph",
+  action: "Minimize" | "To sidebar",
+) {
+  const more = scope.getByRole("button", { name: `More for ${view}` });
+  await expect(more).toBeVisible();
+  const button = scope.getByRole("button", {
+    name:
+      action === "Minimize" ? `Minimize ${view}` : `Move ${view} to sidebar`,
+  });
+  if (await button.isVisible()) {
+    await button.click();
+    return;
+  }
+  // A menu still closing from the last action is not this one.
+  await expect(scope.page().getByRole("menu")).toHaveCount(0);
+  await more.click();
+  await scope.page().getByRole("menuitem", { name: action }).click();
+}
+
 async function expectClean(page: Page, errors: string[]) {
   expect(await windowRequests(page)).toEqual([]);
   await expect(page.locator('[role="alert"], [data-tone="error"]')).toHaveCount(
@@ -177,7 +203,7 @@ test.describe("Hylla views: sidebar, main area, and back", () => {
     await expect(page.locator('[data-main-view="terminal"]')).toBeVisible();
     await shot(page, testInfo, "2-board-beside-the-tabs");
 
-    await main.getByRole("button", { name: "Move board to sidebar" }).click();
+    await viewAction(main, "board", "To sidebar");
     await expect(page.locator('[data-main-view="board"]')).toHaveCount(0);
     const back = inSidebar(page, "kanban");
     await expect(back).toBeVisible();
@@ -213,7 +239,7 @@ test.describe("Hylla views: sidebar, main area, and back", () => {
     expect(await mainOrder(page)).toEqual(["terminal", "board"]);
     await expect(tabs).toHaveCount(before);
 
-    await main.getByRole("button", { name: "Move board to sidebar" }).click();
+    await viewAction(main, "board", "To sidebar");
     expect(await mainOrder(page)).toEqual(["terminal"]);
     await expect(tabs).toHaveCount(before);
     await expect(inSidebar(page, "kanban")).toBeFocused();
@@ -287,7 +313,7 @@ test.describe("Hylla views: sidebar, main area, and back", () => {
     await expect(main).toBeFocused();
     await shot(page, testInfo, "6-graph-expanded");
 
-    await main.getByRole("button", { name: "Move graph to sidebar" }).click();
+    await viewAction(main, "graph", "To sidebar");
     await expect(page.locator('[data-main-view="graph"]')).toHaveCount(0);
     await expect(hylla.getByText("The graph needs more room.")).toBeVisible();
     await expect(
@@ -347,7 +373,7 @@ test.describe("Hylla views: sidebar, main area, and back", () => {
     await shot(page, testInfo, "7-three-views");
 
     // Minimize: the view folds to a named edge that takes focus and brings it back.
-    await board.getByRole("button", { name: "Minimize board" }).click();
+    await viewAction(board, "board", "Minimize");
     const edge = page.getByRole("button", { name: "Show board" });
     await expect(edge).toBeFocused();
     await expect(board).toHaveCount(0);
@@ -408,7 +434,7 @@ test.describe("Hylla views: sidebar, main area, and back", () => {
         .locator('[data-main-view="board"]')
         .evaluate((el) => el.getBoundingClientRect().width);
     const before = await boardWidth();
-    await board.getByRole("button", { name: "Minimize board" }).click();
+    await viewAction(board, "board", "Minimize");
     await page.keyboard.press("Control+Alt+Shift+B");
     await expect(board).toBeFocused();
     await expectSameBoard(board);
@@ -463,13 +489,14 @@ test.describe("Hylla views: sidebar, main area, and back", () => {
     await expect(board).toBeVisible();
     expect(await mainOrder(page)).toEqual(["terminal", "graph", "board"]);
 
-    await page
-      .locator('[data-main-view="graph"]')
-      .getByRole("button", { name: "Minimize graph" })
-      .click();
+    await viewAction(
+      page.locator('[data-main-view="graph"]'),
+      "graph",
+      "Minimize",
+    );
     await expectFolded("after minimizing");
 
-    await board.getByRole("button", { name: "Move board to sidebar" }).click();
+    await viewAction(board, "board", "To sidebar");
     await expect(page.locator('[data-main-view="board"]')).toHaveCount(0);
     await expectFolded("after its neighbour went to the sidebar");
     await shot(page, testInfo, "10-edge-after-neighbour-left");
@@ -587,7 +614,7 @@ test.describe("Hylla views: sidebar, main area, and back", () => {
     const board = inMain(page, "board", "kanban");
     await board.getByRole("button", { name: "More for board" }).click();
     await page.getByRole("menuitem", { name: "Move left" }).click();
-    await board.getByRole("button", { name: "Minimize board" }).click();
+    await viewAction(board, "board", "Minimize");
     await expect
       .poll(() => savedLayout(page))
       .toMatchObject({

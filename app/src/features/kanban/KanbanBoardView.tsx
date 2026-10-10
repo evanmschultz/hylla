@@ -10,6 +10,7 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import type { KanbanBoard, KanbanCard, KanbanFreeCard } from "@/lib/hylla";
+import { cn } from "@/lib/utils";
 import type { ReactElement } from "react";
 import { LinkMark } from "./Attachments";
 import { attachmentCount, layoutBoard } from "./board";
@@ -32,7 +33,9 @@ const NEW_WORDS = ", new";
  * The bubble on a card's upper-right corner while it asks something, or holds
  * a comment someone else wrote, that this reader has not opened yet
  * (`seen.ts`). Drawn only: the card's own name says
- * "new", so it is read out once.
+ * "new", so it is read out once. While it shows, the card's words are bold at
+ * their usual size: bold marks attention, never structure, and is never
+ * larger (DL-598 items 3 and 4).
  */
 function UnseenBubble(): ReactElement {
   return (
@@ -87,7 +90,11 @@ function StepCard({
       data-card-id={card.id}
       aria-label={`Open card ${card.step_key}${markWords(mark)}${unseen ? NEW_WORDS : ""}`}
       onClick={(e) => onOpenCard?.(card.id, e.currentTarget)}
-      className="relative flex w-full items-center justify-between gap-2 rounded-md border bg-background px-2 py-1.5 text-left text-xs font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+      data-attention={unseen ? "" : undefined}
+      className={cn(
+        "relative flex w-full items-center justify-between gap-2 rounded-md border bg-background px-2 py-1.5 text-left text-body text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+        unseen && "font-bold",
+      )}
       title={card.step_key}
     >
       {unseen && <UnseenBubble />}
@@ -134,7 +141,11 @@ function BoardCard({
       data-board-card-id={card.id}
       aria-label={`Open ${card.title}${markWords(mark)}${open > 0 ? `, ${open} open question${open === 1 ? "" : "s"}` : ""}${files > 0 ? `, ${filesText}` : ""}${unseen ? NEW_WORDS : ""}`}
       onClick={(e) => onOpenCard?.(card.id, e.currentTarget)}
-      className="relative flex w-full flex-col items-start gap-1 rounded-md border border-primary/40 bg-background px-2 py-1.5 text-left text-sm font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+      data-attention={unseen ? "" : undefined}
+      className={cn(
+        "relative flex w-full flex-col items-start gap-1 rounded-md border border-primary/40 bg-background px-2 py-1.5 text-left text-body text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+        unseen && "font-bold",
+      )}
     >
       {unseen && <UnseenBubble />}
       <span className="break-words">{card.title}</span>
@@ -238,7 +249,7 @@ export function KanbanBoardView({
             className="flex w-[78%] shrink-0 snap-start flex-col gap-2 rounded-lg border bg-card/40 p-2 @min-[28rem]:w-[44%] @min-[40rem]:w-56"
           >
             <div className="flex items-center justify-between px-1">
-              <span data-column-label="" className="text-sm font-medium">
+              <span data-column-label="" className="text-section">
                 {label}
               </span>
               {/* A count: round, one digit a circle (DL-551). */}

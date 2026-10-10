@@ -137,5 +137,5 @@ export function HeaderMore({
 
 function Key({ label }: { label: string }) {
   if (!label) return null;
-  return <span className="text-xs text-muted-foreground">{label}</span>;
+  return <span className="text-small text-muted-foreground">{label}</span>;
 }

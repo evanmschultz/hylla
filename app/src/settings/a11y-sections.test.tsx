@@ -105,6 +105,23 @@ const SECTIONS: readonly Section[] = [
     opens: ["Add custom server"],
   },
   {
+    name: "Terminal",
+    load: async () =>
+      (await import("./sections/TerminalSection")).TerminalSection,
+    min: 5,
+  },
+  {
+    name: "Sidebar",
+    load: async () =>
+      (await import("./sections/SidebarSection")).SidebarSection,
+    min: 4,
+  },
+  {
+    name: "Board",
+    load: async () => (await import("./sections/BoardSection")).BoardSection,
+    min: 3,
+  },
+  {
     name: "Themes",
     load: async () => (await import("./sections/ThemesSection")).ThemesSection,
     min: 5,

@@ -34,7 +34,7 @@ export function More({
       label={summary}
       ofId={ofId}
       testId={testId}
-      labelClassName={summary === undefined ? "text-sm font-medium" : undefined}
+      labelClassName={summary === undefined ? "text-label" : undefined}
       // A path or a long reason has no spaces to break at, and would run out
       // of the box it is in, however narrow: it breaks anywhere it must. Its
       // own line breaks and spaces are kept, and a space at a line's end

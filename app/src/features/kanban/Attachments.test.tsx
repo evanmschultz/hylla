@@ -927,12 +927,14 @@ describe("the answers to the question stay on screen", () => {
     const deny = within(open).getByRole("button", { name: "Don't open" });
     const footer = [...open.children].find((c) => c.contains(deny));
     const window = layout(open);
+    // The height is cut down to a whole pixel: a fractional one leaves the
+    // footer a fraction of a pixel past the edge of what scrolls it.
     expect([
       window.get("display"),
       window.get("flex-direction"),
       window.scrolls,
       window.get("max-height"),
-    ]).toEqual(["flex", "column", false, "92vh"]);
+    ]).toEqual(["flex", "column", false, "round(down, 92vh, 1px)"]);
     expect(body.parentElement).toBe(open);
     expect(layout(body).scrolls).toBe(true);
     expect(footer).toBeDefined();

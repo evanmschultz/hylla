@@ -160,7 +160,7 @@ export function CwdBreadcrumb({
 }: Props) {
   if (!filePath && !cwd) {
     return (
-      <span className="truncate text-xs text-muted-foreground">
+      <span className="truncate text-small text-muted-foreground">
         {fallbackLabel || "no directory"}
       </span>
     );
@@ -202,7 +202,7 @@ function FoldingPath({
       <BreadcrumbList
         ref={list}
         data-fold={fold}
-        className="gap-1 overflow-hidden text-xs sm:gap-1.5"
+        className="gap-1 overflow-hidden text-small sm:gap-1.5"
       >
         {first ? (
           <BreadcrumbSegment
@@ -385,7 +385,7 @@ function MenuNote({ children }: { children: ReactNode }) {
   return (
     <DropdownMenuItem
       disabled
-      className="h-auto max-w-64 px-2 py-1.5 text-xs font-normal data-disabled:opacity-100"
+      className="h-auto max-w-64 px-2 py-1.5 text-body font-normal data-disabled:opacity-100"
     >
       {typeof children === "string" ? (
         <span className="text-muted-foreground">{children}</span>
@@ -438,7 +438,7 @@ function FolderRefused({ reason }: { reason: string }) {
       ) : (
         <>
           <span>Hylla can't open this folder.</span>
-          <span className="text-[0.6875rem]">
+          <span className="text-small">
             {text}
             {code === null ? null : (
               <>

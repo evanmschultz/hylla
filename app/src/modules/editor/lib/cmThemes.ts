@@ -34,7 +34,8 @@ type Palette = {
   invalid: string;
 };
 
-/** Bold code at the Bold weight setting (`useApplyFonts`), not a fixed 700. */
+/** Bold code at the window's bold weight, the weight plus the bold step
+ * (`useApplyFonts`), so it is thicker by the same step as all bold text. */
 export const CODE_BOLD = "var(--code-font-weight-bold, bold)";
 
 function build(p: Palette): Extension {

@@ -86,9 +86,7 @@ function RefusalSections({
           )}
           {s.heading && s.items.length > 0 && (
             // A div: the alert's `p` spacing would part a heading from its items.
-            <div className="font-semibold" data-testid="ingest-error-heading">
-              {withCode(s.heading)}
-            </div>
+            <div data-testid="ingest-error-heading">{withCode(s.heading)}</div>
           )}
           {s.items.length > 0 && (
             <ul className="list-disc pl-4">
@@ -108,7 +106,7 @@ function withCode(text: string): React.ReactNode[] {
   return text.split("`").map((part, i) =>
     i % 2 === 1 ? (
       // biome-ignore lint/suspicious/noArrayIndexKey: the split is positional and never reordered.
-      <code key={i} className="font-mono font-semibold">
+      <code key={i} className="font-mono">
         {part}
       </code>
     ) : (
@@ -371,7 +369,7 @@ export function IngestLauncher({
 
   const refusal = error ? splitRefusal(error) : null;
   const selectClass =
-    "h-8 w-full min-w-0 rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+    "h-8 w-full min-w-0 rounded-md border border-input bg-background px-2 text-label focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
   return (
     <div className="fixed bottom-4 left-4 z-40 flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2 rounded-lg border bg-card p-2 shadow-sm">
@@ -399,8 +397,9 @@ export function IngestLauncher({
         </div>
         <Fold
           title="Do not ingest untrusted code."
-          className="text-xs text-amber-700 dark:text-amber-400"
-          labelClassName="font-medium"
+          className="text-body text-amber-700 dark:text-amber-400"
+          // A warning to heed: bold, at its role's size (DL-598).
+          labelClassName="font-bold"
           testId="ingest-untrusted-warning"
         >
           <p className="mt-1">
@@ -410,7 +409,7 @@ export function IngestLauncher({
         {/* Name above select, and the pair wraps: in a docked pane a name
             beside its select left the select too narrow to show its value. */}
         <div className="flex flex-wrap gap-2">
-          <label className="flex min-w-36 flex-1 flex-col gap-1 text-xs font-medium">
+          <label className="flex min-w-36 flex-1 flex-col gap-1 text-label">
             <span>Type</span>
             <select
               value={type}
@@ -434,7 +433,7 @@ export function IngestLauncher({
               ))}
             </select>
           </label>
-          <label className="flex min-w-36 flex-1 flex-col gap-1 text-xs font-medium">
+          <label className="flex min-w-36 flex-1 flex-col gap-1 text-label">
             <span>Prompt set</span>
             <select
               value={promptSet}
@@ -467,7 +466,7 @@ export function IngestLauncher({
             type="button"
             variant="link"
             size="sm"
-            className="h-auto self-start p-0 text-xs"
+            className="h-auto self-start p-0"
             onClick={() => void saveDefault()}
             data-testid="ingest-save-default"
           >
@@ -478,8 +477,8 @@ export function IngestLauncher({
           title="Leave files out"
           folded={!ignoreOpen}
           onFoldedChange={(folded) => setIgnoreOpen(!folded)}
-          className="text-xs"
-          labelClassName="font-medium"
+          className="text-body"
+          labelClassName="text-label"
         >
           <label htmlFor={ignoreId} className="mt-1 flex flex-col gap-1">
             <span id={ignoreHintId} className="text-muted-foreground">
@@ -493,7 +492,6 @@ export function IngestLauncher({
               aria-label="Patterns to leave out"
               aria-describedby={ignoreHintId}
               data-testid="ingest-ignore"
-              className="text-xs"
               disabled={busy}
             />
           </label>
@@ -501,7 +499,7 @@ export function IngestLauncher({
       </form>
       {busy && choices && (
         <div
-          className="rounded-md bg-muted px-2 py-1 text-xs"
+          className="rounded-md bg-muted px-2 py-1 text-body"
           data-testid="ingest-progress"
         >
           <p role="status">Ingesting…</p>
@@ -546,7 +544,7 @@ export function IngestLauncher({
       )}
       {status && (
         <div
-          className="rounded-md bg-muted px-2 py-1 text-xs"
+          className="rounded-md bg-muted px-2 py-1 text-body"
           role="status"
           data-testid="ingest-status"
         >

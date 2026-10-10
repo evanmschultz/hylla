@@ -116,6 +116,8 @@ type Drawn = {
   pad: number;
   ui: number;
   uiFamily: string;
+  /** The terminal's tab label: the terminal's chrome (DL-599). */
+  tab: number;
   terminal: number;
   terminalFamily: string;
   terminalWeight: string;
@@ -132,11 +134,25 @@ async function drawn(page: Page): Promise<Drawn> {
       if (el === null) throw new Error("font probe: element missing");
       return getComputedStyle(el);
     };
-    // The header's own tab label: interface text drawn by a Tailwind class.
-    const tab = [...document.querySelectorAll("[data-room] *")].find(
-      (el) => el.childElementCount === 0 && el.textContent?.trim() === "shell",
+    const leaves = [...document.querySelectorAll("[data-room] *")].filter(
+      (el) =>
+        el.childElementCount === 0 &&
+        el.getClientRects().length > 0 &&
+        (el.textContent?.trim() ?? "") !== "",
     );
-    const ui = style(tab ?? null);
+    // The header's own text outside any tab: the window's, drawn by a
+    // Tailwind class. A terminal's tab is the terminal's (DL-599).
+    const ui = style(
+      leaves.find(
+        (el) =>
+          el.closest("[data-font-surface]") === null &&
+          el.closest("[data-tab-id]") === null,
+      ) ?? null,
+    );
+    // The terminal's tab label, drawn from the terminal's own size.
+    const tab = style(
+      leaves.find((el) => el.textContent?.trim() === "shell") ?? null,
+    );
     const rows = style(document.querySelector(".xterm-rows"));
     const editor = style(
       document.querySelector('[data-testid="font-probe-editor"] .cm-scroller'),
@@ -148,6 +164,7 @@ async function drawn(page: Page): Promise<Drawn> {
       ),
       ui: Number.parseFloat(ui.fontSize),
       uiFamily: ui.fontFamily,
+      tab: Number.parseFloat(tab.fontSize),
       terminal: Number.parseFloat(rows.fontSize),
       terminalFamily: rows.fontFamily,
       // xterm puts the weight on each run of text, not on its rows.
@@ -252,11 +269,18 @@ test("an area's own font wins only while its override switch is on", async ({
   await set(page, "setEditorFontOverride", true);
   await expect.poll(async () => (await drawn(page)).editor).toBe(20);
 
-  // General still moves the rest of the app, and only the rest.
+  // The tab strip is shared chrome: the terminal's tab keeps the window's
+  // size, not its own.
+  await expect.poll(async () => (await drawn(page)).tab).toBe(16);
+
+  // General still moves the rest of the app, the tabs included, and only
+  // the rest.
   await set(page, "setFontSize", 20);
   await expect
     .poll(async () => (await drawn(page)).ui)
     .toBeCloseTo((base.ui * 20) / 12, 1);
+  // A tab eases its text's size in: read once it has.
+  await expect.poll(async () => (await drawn(page)).tab).toBe(20);
   now = await drawn(page);
   expect(now.terminal).toBe(11);
   expect(now.editor).toBe(20);
@@ -265,6 +289,7 @@ test("an area's own font wins only while its override switch is on", async ({
   await set(page, "setTerminalFontOverride", false);
   await set(page, "setEditorFontOverride", false);
   await expect.poll(async () => (await drawn(page)).terminal).toBe(20);
+  await expect.poll(async () => (await drawn(page)).tab).toBe(20);
   expect((await drawn(page)).editor).toBe(20);
 });
 
@@ -294,7 +319,8 @@ test("the settings window's own switch and controls move the main window's termi
     entries: [["terminalWebglEnabled", false], ...saved],
   });
   await relayEvents(settings);
-  await settings.goto("/settings.html?tab=general", { waitUntil: "load" });
+  // The terminal's own font sits in Terminal; the global ones in General.
+  await settings.goto("/settings.html?tab=terminals", { waitUntil: "load" });
   const own = settings.getByRole("switch", {
     name: "Own font for the terminal",
   });
@@ -307,11 +333,12 @@ test("the settings window's own switch and controls move the main window's termi
     .toMatch(/^"?Menlo"?,/);
   expect((await drawn(page)).terminalChromeFamily).toMatch(/^"Menlo",/);
 
+  await settings.getByRole("tab", { name: "General" }).click();
   await settings.getByTestId("font-size").click();
   await settings.getByRole("option", { name: "18 px" }).click();
   await expect.poll(async () => (await drawn(page)).terminal).toBe(18);
 
-  await settings.getByRole("combobox", { name: "Code font weight" }).click();
+  await settings.getByRole("combobox", { name: "Font weight" }).click();
   await settings.getByRole("option", { name: "Light", exact: true }).click();
   await expect.poll(async () => (await drawn(page)).terminalWeight).toBe("300");
   expect((await drawn(page)).editorWeight).toBe("300");
@@ -367,12 +394,28 @@ test.describe("the Fonts settings", () => {
       "Font size",
       "Interface font",
       "Code font",
-      "Own font for the terminal",
+      "Font weight",
+      "Bold step",
     ]) {
       await expect(page.getByText(name, { exact: true })).toBeVisible();
     }
-    // The terminal's own settings are hidden while they count for nothing.
-    await expect(page.getByTestId("terminal-font-size")).toHaveCount(0);
+    // General holds the global fonts only: the terminal's are in Terminal.
+    await expect(page.getByTestId("terminal-font-override")).toHaveCount(0);
+
+    // The circled i: a hover shows its note, and so does the keyboard.
+    const info_ = page.getByRole("button", { name: "About fonts" });
+    await info_.hover();
+    const note = page.getByRole("dialog");
+    await expect(note).toHaveText(/same font and size/);
+    await page.screenshot({ path: info.outputPath("settings-fonts-info.png") });
+    await page.mouse.move(0, 0);
+    await expect(note).toHaveCount(0);
+    await info_.focus();
+    await page.keyboard.press("Enter");
+    await expect(note).toHaveText(/in its own settings/);
+    await page.keyboard.press("Escape");
+    await expect(note).toHaveCount(0);
+    await expect(info_).toBeFocused();
 
     // The shipped size (DL-592).
     await expect(page.getByTestId("font-size")).toHaveText(/12 px/);
@@ -391,7 +434,9 @@ test.describe("the Fonts settings", () => {
     await page.getByText("Font size", { exact: true }).scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath("settings-fonts-18.png") });
 
-    // The switch is reachable and operable from the keyboard.
+    // The terminal's switch, in its own tab, is reachable and operable from
+    // the keyboard.
+    await page.getByRole("tab", { name: "Terminal" }).click();
     const override = page.getByRole("switch", {
       name: "Own font for the terminal",
     });
@@ -421,7 +466,8 @@ test.describe("the Fonts settings", () => {
           .include('[data-testid="font-size"]')
           .include('[data-testid="ui-font-family"]')
           .include('[data-testid="code-font-family"]')
-          .include('[data-testid="terminal-font-override"]')
+          .include('[data-testid="bold-step"]')
+          .include('[data-slot="info-tip"]')
           .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
           .analyze();
         expect(

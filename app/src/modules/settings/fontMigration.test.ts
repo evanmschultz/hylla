@@ -26,7 +26,8 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 vi.mock("./settingsSheet", () => ({ isPhoneBuild: () => build.phone }));
 
-const { loadPreferences, terminalBaseFontSize } = await import("./store");
+const { loadPreferences, terminalBaseFontSize, terminalFontBoldWeightOf } =
+  await import("./store");
 const { editorFontSize, FONT_SIZE_DEFAULT } = await import("./fontSettings");
 
 beforeEach(() => {
@@ -43,12 +44,13 @@ describe("loading settings saved before the General font", () => {
     expect(prefs.terminalFontOverride).toBe(true);
     expect(terminalBaseFontSize(prefs)).toBe(17);
     expect(db.writes).toEqual([
+      ["boldStep", 100],
       ["terminalFontOverride", true],
       ["editorFontOverride", false],
       ["fontSettingsVersion", 1],
       ["terminalFontNotice", true],
     ]);
-    expect(db.saves).toBe(1);
+    expect(db.saves).toBe(2);
   });
 
   it("a switch the upgrade turned on is flagged for Settings to say so once", async () => {
@@ -112,6 +114,7 @@ describe("loading settings saved before the General font", () => {
   it("runs once: a migrated store is read, never written", async () => {
     db.entries = [
       ["fontSettingsVersion", 1],
+      ["boldStep", 200],
       ["terminalFontSize", 17],
       ["fontSize", 20],
     ];
@@ -119,5 +122,41 @@ describe("loading settings saved before the General font", () => {
     expect(db.writes).toEqual([]);
     expect(prefs.terminalFontOverride).toBe(false);
     expect(terminalBaseFontSize(prefs)).toBe(20);
+    expect(prefs.boldStep).toBe(200);
+  });
+});
+
+// DL-609 item 2: one bold step replaces the two bold pickers.
+describe("loading bold weights saved before the bold step", () => {
+  it("a chosen bold becomes the step that draws it again, and the old key stays", async () => {
+    db.entries = [
+      ["fontSettingsVersion", 1],
+      ["codeFontWeight", "300"],
+      ["codeFontBoldWeight", "500"],
+    ];
+    const prefs = await loadPreferences();
+    expect(prefs.boldStep).toBe(200);
+    expect(terminalFontBoldWeightOf(prefs)).toBe("500");
+    // Written once; the retired key is never deleted.
+    expect(db.writes).toEqual([["boldStep", 200]]);
+  });
+
+  it("Auto, the old +300, takes the shipped thin step", async () => {
+    db.entries = [
+      ["fontSettingsVersion", 1],
+      ["codeFontWeight", "300"],
+      ["codeFontBoldWeight", "auto"],
+    ];
+    const prefs = await loadPreferences();
+    expect(prefs.boldStep).toBe(100);
+    expect(terminalFontBoldWeightOf(prefs)).toBe("400");
+  });
+
+  it("a stored step no picker offers reads as the nearest offered one", async () => {
+    db.entries = [
+      ["fontSettingsVersion", 1],
+      ["boldStep", 1000],
+    ];
+    expect((await loadPreferences()).boldStep).toBe(400);
   });
 });

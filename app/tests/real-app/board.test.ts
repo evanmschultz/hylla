@@ -451,7 +451,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
           `const row = [...document.querySelectorAll('[role="dialog"] button')]
              .find((b) => (b.textContent ?? "").includes(arguments[0]));
            if (!row) return null;
-           const kind = row.querySelector(".font-medium");
+           const kind = row.querySelector("[data-board-kind]");
            const title = row.querySelector(".truncate");
            return {
              words: row.textContent ?? "",

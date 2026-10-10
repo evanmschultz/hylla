@@ -17,7 +17,7 @@ export function HistoryTopNote({
       ref={ref}
       role="status"
       data-testid="history-top-note"
-      className="sticky left-0 border-b border-border/60 bg-background px-3 py-2 text-sm text-foreground"
+      className="sticky left-0 border-b border-border/60 bg-background px-3 py-2 text-body text-foreground"
     >
       Older output is on the computer.
       <br />

@@ -212,7 +212,7 @@ function PdfPage({
       {drawn === "waiting" && (
         <p
           aria-hidden="true"
-          className="absolute inset-0 flex items-center justify-center text-sm text-neutral-500"
+          className="absolute inset-0 flex items-center justify-center text-body text-neutral-500"
         >
           {`Page ${n}`}
         </p>
@@ -221,7 +221,7 @@ function PdfPage({
         <p
           role="alert"
           data-tone="error"
-          className="absolute inset-0 flex items-center justify-center p-4 text-center text-sm text-red-700"
+          className="absolute inset-0 flex items-center justify-center p-4 text-center text-body text-red-700"
         >
           {`Page ${n} could not be shown.`}
         </p>
@@ -335,10 +335,7 @@ function Pages({
   const control = "aria-disabled:opacity-50";
   const toolbar = (
     <>
-      <p
-        data-testid="pdf-page-count"
-        className="text-sm font-medium whitespace-nowrap"
-      >
+      <p data-testid="pdf-page-count" className="text-body whitespace-nowrap">
         {`Page ${current} of ${total}`}
       </p>
       <div className="flex items-center gap-1">
@@ -356,7 +353,7 @@ function Pages({
         </Button>
         <span
           data-testid="pdf-zoom"
-          className="w-12 text-center text-sm tabular-nums"
+          className="w-12 text-center text-label tabular-nums"
         >
           {`${percent}%`}
         </span>

@@ -7,8 +7,8 @@ import type { SpaceMeta } from "./lib/store";
 type Size = "sm" | "md";
 
 const SIZES: Record<Size, string> = {
-  sm: "size-5 rounded-sm text-[0.625rem]",
-  md: "size-7 rounded-md text-[0.75rem]",
+  sm: "size-5 rounded-sm text-small",
+  md: "size-7 rounded-md text-body",
 };
 
 type Props = {
@@ -25,7 +25,7 @@ export function SpaceAvatar({ space, size = "sm", active, className }: Props) {
     <span
       aria-hidden
       className={cn(
-        "flex shrink-0 items-center justify-center font-semibold leading-none ring-1 ring-inset",
+        "flex shrink-0 items-center justify-center leading-none ring-1 ring-inset",
         SIZES[size],
         active ? "ring-transparent" : "ring-border/50 text-muted-foreground",
         className,

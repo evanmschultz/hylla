@@ -544,7 +544,7 @@ export function TerminalKeyBar({ leafId, cwd = null }: Props) {
           />
           {/* On the page before it has anything to say: a live region added
               with its words already in it is not read out. */}
-          <p id={composeNoteId} role="status" className="px-1 text-sm">
+          <p id={composeNoteId} role="status" className="px-1 text-body">
             {composeNote}
           </p>
           <div className="flex justify-end gap-1">

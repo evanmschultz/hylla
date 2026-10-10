@@ -525,7 +525,7 @@ export function EmbeddingRoutePanel() {
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-0.5">
           <Label>Embedding route</Label>
-          <span className="text-xs text-muted-foreground">
+          <span className="text-small text-muted-foreground">
             Ingest will not run until this is declared.
           </span>
         </div>
@@ -563,7 +563,7 @@ export function EmbeddingRoutePanel() {
             ) : (
               <span>Showing the last route that loaded.</span>
             )}
-            <span className="text-xs opacity-90">{loadError}</span>
+            <span className="text-small opacity-90">{loadError}</span>
             <Button
               variant="outline"
               size="sm"
@@ -577,7 +577,7 @@ export function EmbeddingRoutePanel() {
       ) : null}
 
       {declared === null && !loadError ? (
-        <p className="text-xs text-muted-foreground">Loading…</p>
+        <p className="text-body text-muted-foreground">Loading…</p>
       ) : null}
 
       {declared !== null && !complete ? (
@@ -585,8 +585,8 @@ export function EmbeddingRoutePanel() {
           className="rounded-2xl border border-dashed border-border/60 bg-card/40 px-4 py-4"
           data-testid="embed-route-empty"
         >
-          <p className="text-sm">No embedding route declared.</p>
-          <p className="mt-1 text-xs text-muted-foreground">
+          <p className="text-body">No embedding route declared.</p>
+          <p className="mt-1 text-small text-muted-foreground">
             {model && !provider
               ? `The model names “${providerIdOf(model.setting.model)}”, which has no endpoint yet.`
               : "Declare an endpoint and a model to ingest anything."}
@@ -596,7 +596,7 @@ export function EmbeddingRoutePanel() {
 
       {complete ? (
         <dl
-          className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 rounded-2xl border border-border/60 bg-card/40 px-4 py-3 text-xs"
+          className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 rounded-2xl border border-border/60 bg-card/40 px-4 py-3 text-body"
           data-testid="embed-route-summary"
         >
           <dt className="text-muted-foreground">Model</dt>
@@ -718,7 +718,7 @@ export function EmbeddingRoutePanel() {
           <Fold
             title="Limits and timeouts"
             className="rounded-xl border border-border/50 px-3 py-1"
-            labelClassName="text-xs font-medium"
+            labelClassName="text-label"
           >
             <div className="mt-3 mb-2 grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Field
@@ -870,12 +870,10 @@ function Field({
 }) {
   return (
     <div className="flex flex-col gap-1.5">
-      <Label htmlFor={id} className="text-xs">
-        {label}
-      </Label>
+      <Label htmlFor={id}>{label}</Label>
       {children}
       {hint ? (
-        <p id={`${id}-hint`} className="text-[0.6875rem] text-muted-foreground">
+        <p id={`${id}-hint`} className="text-small text-muted-foreground">
           {hint}
         </p>
       ) : null}
@@ -887,7 +885,7 @@ function Field({
         <p
           role="status"
           data-testid={note.testId}
-          className="text-[0.6875rem] text-foreground empty:sr-only"
+          className="text-small text-foreground empty:sr-only"
         >
           {note.text}
         </p>

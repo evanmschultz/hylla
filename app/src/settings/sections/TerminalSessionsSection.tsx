@@ -172,8 +172,9 @@ export function TerminalSessionsSection() {
   return (
     <div className="flex flex-col gap-5" data-testid="terminal-sessions">
       <SectionHeader
+        level={2}
         title="Terminal sessions"
-        description="Every terminal this computer runs. They keep running when Hylla quits."
+        description="They keep running when Hylla quits."
       />
 
       {/* A terminal's name may be one long word: these wrap it anywhere
@@ -197,13 +198,13 @@ export function TerminalSessionsSection() {
       ) : null}
 
       {!loaded ? (
-        <p className="text-sm text-muted-foreground" role="status">
+        <p className="text-body text-muted-foreground" role="status">
           Loading…
         </p>
       ) : null}
 
       <p
-        className="text-sm [overflow-wrap:anywhere] empty:hidden"
+        className="text-body [overflow-wrap:anywhere] empty:hidden"
         role="status"
         data-testid="terminal-sessions-said"
       >
@@ -211,7 +212,7 @@ export function TerminalSessionsSection() {
       </p>
 
       {loaded && !loadError && sessions.length === 0 ? (
-        <p className="text-sm text-muted-foreground">
+        <p className="text-body text-muted-foreground">
           No terminals are running.
         </p>
       ) : null}
@@ -269,16 +270,16 @@ export function TerminalSessionsSection() {
                       the text, so a screen reader reads it all, and on hover. */}
                   <div className="flex min-w-0 flex-1 basis-48 flex-col gap-1">
                     <span
-                      className="truncate font-medium"
+                      className="truncate text-body"
                       title={nameOf(s)}
                       data-testid="terminal-session-name"
                     >
                       {nameOf(s)}
                     </span>
-                    <span className="truncate text-sm" title={runsLine(s)}>
+                    <span className="truncate text-small" title={runsLine(s)}>
                       {runsLine(s)}
                     </span>
-                    <span className="text-xs text-muted-foreground">
+                    <span className="text-small text-muted-foreground">
                       {timesLine(s, now)}
                     </span>
                   </div>

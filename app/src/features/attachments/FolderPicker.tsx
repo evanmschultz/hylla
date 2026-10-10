@@ -109,11 +109,11 @@ export default function FolderPicker({
           {!isTauriRuntime() ? (
             // A page outside the app has no way to list the computer's
             // folders; the folder it opens at can still be chosen.
-            <p className="p-3 text-sm text-muted-foreground">
+            <p className="p-3 text-body text-muted-foreground">
               The file browser opens in the Hylla app.
             </p>
           ) : exists === null ? (
-            <p role="status" className="p-3 text-sm text-muted-foreground">
+            <p role="status" className="p-3 text-body text-muted-foreground">
               Finding the folder…
             </p>
           ) : exists ? (
@@ -125,14 +125,14 @@ export default function FolderPicker({
               onFolderShown={setFolder}
             />
           ) : (
-            <p className="p-3 text-sm text-muted-foreground">
+            <p className="p-3 text-body text-muted-foreground">
               Hylla makes this folder when it saves the first file.
             </p>
           )}
         </div>
         <p
           data-testid="attachment-folder-chosen"
-          className="shrink-0 text-sm break-words"
+          className="shrink-0 text-body break-words"
         >
           Files will go to {folderLabel(folder, project)}
         </p>

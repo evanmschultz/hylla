@@ -145,11 +145,12 @@ export function MirrorNotLive({
       }
     >
       {/* One idea per line: what this is, what typing does, the way out. */}
-      <span className="text-sm font-medium text-foreground">Not live.</span>
-      <span className="text-xs text-muted-foreground">
+      {/* What the reader must notice: bold, at the body size (DL-598). */}
+      <span className="text-body font-bold text-foreground">Not live.</span>
+      <span className="text-small text-muted-foreground">
         This is the last screen from {computer ?? "the computer"}.
       </span>
-      <span className="text-xs text-muted-foreground">{typing}</span>
+      <span className="text-small text-muted-foreground">{typing}</span>
     </TerminalCover>
   );
 }

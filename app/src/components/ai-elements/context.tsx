@@ -111,9 +111,7 @@ export const ContextTrigger = ({ children, ...props }: ContextTriggerProps) => {
     <HoverCardTrigger asChild>
       {children ?? (
         <Button type="button" variant="ghost" {...props}>
-          <span className="font-medium text-muted-foreground">
-            {renderedPercent}
-          </span>
+          <span className="text-muted-foreground">{renderedPercent}</span>
           <ContextIcon />
         </Button>
       )}
@@ -157,7 +155,7 @@ export const ContextContentHeader = ({
     <div className={cn("w-full space-y-2 p-3", className)} {...props}>
       {children ?? (
         <>
-          <div className="flex items-center justify-between gap-3 text-xs">
+          <div className="flex items-center justify-between gap-3 text-body">
             <p>{displayPct}</p>
             <p className="font-mono text-muted-foreground">
               {used} / {total}
@@ -193,7 +191,7 @@ export const ContextContentFooter = ({
 }: ContextContentFooterProps) => (
   <div
     className={cn(
-      "flex w-full items-center justify-between gap-3 bg-secondary p-3 text-xs",
+      "flex w-full items-center justify-between gap-3 bg-secondary p-3 text-body",
       className,
     )}
     {...props}
@@ -214,7 +212,7 @@ const UsageRow = ({
   ...props
 }: ComponentProps<"div"> & { label: string; tokens: number }) => (
   <div
-    className={cn("flex items-center justify-between text-xs", className)}
+    className={cn("flex items-center justify-between text-body", className)}
     {...props}
   >
     <span className="text-muted-foreground">{label}</span>

@@ -637,7 +637,7 @@ export function PhoneDesktop({
           role="alert"
           data-tone="error"
           data-link-band
-          className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 bg-destructive/15 px-4 py-1.5 text-[0.8125rem]"
+          className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 bg-destructive/15 px-4 py-1.5 text-body"
         >
           {/* One line with its way back where there is room; where there is
               not, as at a big text size or beside a second button, the
@@ -676,7 +676,7 @@ export function PhoneDesktop({
         <div
           role="alert"
           data-tone="error"
-          className="flex shrink-0 items-center gap-2 border-destructive/40 border-t bg-destructive/15 px-3 py-1 text-xs"
+          className="flex shrink-0 items-center gap-2 border-destructive/40 border-t bg-destructive/15 px-3 py-1 text-body"
         >
           <div className="min-w-0 flex-1">
             {off.map((line) => (
@@ -696,7 +696,7 @@ export function PhoneDesktop({
         <div
           role="alert"
           data-tone="error"
-          className="flex shrink-0 items-center gap-2 border-destructive/40 border-t bg-destructive/15 px-3 py-1 text-xs"
+          className="flex shrink-0 items-center gap-2 border-destructive/40 border-t bg-destructive/15 px-3 py-1 text-body"
         >
           <div className="min-w-0 flex-1">
             {lost.map((line) => (
@@ -713,7 +713,7 @@ export function PhoneDesktop({
         <div
           role="status"
           aria-label="Notifications"
-          className="flex shrink-0 items-center gap-2 border-t bg-muted px-3 py-1 text-xs"
+          className="flex shrink-0 items-center gap-2 border-t bg-muted px-3 py-1 text-body"
         >
           <p className="min-w-0 flex-1">
             Notifications are off. Turn them on in Settings &gt; Notifications
@@ -729,7 +729,7 @@ export function PhoneDesktop({
           role="alert"
           aria-label="Notifications"
           data-tone="error"
-          className="flex shrink-0 items-center gap-2 border-destructive/40 border-t bg-destructive/15 px-3 py-1 text-xs"
+          className="flex shrink-0 items-center gap-2 border-destructive/40 border-t bg-destructive/15 px-3 py-1 text-body"
         >
           <div className="min-w-0 flex-1">
             <p>
@@ -752,7 +752,7 @@ export function PhoneDesktop({
           </AppCrash>
         </div>
       ) : body === null ? null : (
-        <p className="p-4 text-sm text-muted-foreground">{body}</p>
+        <p className="p-4 text-body text-muted-foreground">{body}</p>
       )}
     </div>
   );

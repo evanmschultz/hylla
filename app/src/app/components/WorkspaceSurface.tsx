@@ -5,6 +5,7 @@ import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import { GitHistoryStack } from "@/modules/git-history";
 import { MarkdownStack } from "@/modules/markdown";
 import { PreviewStack } from "@/modules/preview";
+import { tabFontSurface } from "@/modules/settings/fontSettings";
 import type { FeatureKind, Tab } from "@/modules/tabs";
 import { TerminalStack } from "@/modules/terminal";
 import type { ComponentProps } from "react";
@@ -83,6 +84,8 @@ export function WorkspaceSurface({
   const isGitDiffTab = kind === "git-diff" || kind === "git-commit-file";
   const isGitHistoryTab = kind === "git-history";
 
+  // A terminal's or an editor's own size reaches its whole view, the chrome
+  // around the grid or the code included (DL-599).
   return (
     <div className="relative h-full min-h-0">
       <div
@@ -91,6 +94,7 @@ export function WorkspaceSurface({
           !isTerminalTab && "invisible pointer-events-none",
         )}
         aria-hidden={!isTerminalTab}
+        data-font-surface={tabFontSurface("terminal")}
       >
         <TerminalStack
           tabs={tabs}
@@ -109,6 +113,7 @@ export function WorkspaceSurface({
           !isEditorTab && "invisible pointer-events-none",
         )}
         aria-hidden={!isEditorTab}
+        data-font-surface={tabFontSurface("editor")}
       >
         <EditorStack
           tabs={tabs}
@@ -152,6 +157,7 @@ export function WorkspaceSurface({
           !isAiDiffTab && "invisible pointer-events-none",
         )}
         aria-hidden={!isAiDiffTab}
+        data-font-surface={tabFontSurface("ai-diff")}
       >
         <AiDiffStack
           tabs={tabs}
@@ -166,6 +172,7 @@ export function WorkspaceSurface({
           !isGitDiffTab && "invisible pointer-events-none",
         )}
         aria-hidden={!isGitDiffTab}
+        data-font-surface={tabFontSurface("git-diff")}
       >
         <GitDiffStack tabs={tabs} activeId={activeId} />
       </div>

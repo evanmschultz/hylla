@@ -100,7 +100,7 @@ export function AiMiniWindow({ state }: { state: PresenceState }) {
       data-ai-mini-window
       className={cn(
         "no-scrollbar-deep fixed z-40 flex flex-col overflow-hidden",
-        "rounded-2xl border border-border/60 bg-card text-[0.75rem]",
+        "rounded-2xl border border-border/60 bg-card text-body",
         "shadow-[0_1px_0_0_rgba(255,255,255,0.04)_inset,0_24px_48px_-12px_rgba(0,0,0,0.45),0_8px_16px_-8px_rgba(0,0,0,0.3)]",
         "ring-1 ring-black/5 dark:ring-white/5",
         "duration-200 ease-out",
@@ -202,7 +202,7 @@ function Body({
         {helpers.messages.length === 0 ? (
           <EmptyState onPick={focusInput} />
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col [&_.text-sm]:text-[0.75rem] [&_p]:leading-relaxed">
+          <div className="flex min-h-0 flex-1 flex-col [&_p]:leading-relaxed">
             <AiChatView
               messages={helpers.messages}
               status={helpers.status}
@@ -228,17 +228,15 @@ function PlanModeStrip() {
   return (
     <div className="flex shrink-0 items-center gap-2 border-b border-border/40 bg-muted/40 px-3 py-1.5">
       <span className="size-1.5 shrink-0 rounded-full bg-amber-500" />
-      <span className="text-[0.6875rem] font-medium text-foreground">
-        Plan mode
-      </span>
-      <span className="text-[0.6875rem] text-muted-foreground">
+      <span className="text-small text-foreground">Plan mode</span>
+      <span className="text-small text-muted-foreground">
         {queueLen > 0 ? `· ${queueLen} queued` : "· no edits queued"}
       </span>
       <span className="flex-1" />
       <button
         type="button"
         onClick={() => disable()}
-        className="rounded-sm px-1.5 py-0.5 text-[0.65625rem] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+        className="rounded-sm px-1.5 py-0.5 text-small text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
       >
         Exit
       </button>
@@ -264,7 +262,7 @@ function EmptyShell({
         onExpand={onExpand}
         onHeaderPointerDown={onHeaderPointerDown}
       />
-      <div className="flex flex-1 items-center justify-center text-[0.6875rem] text-muted-foreground">
+      <div className="flex flex-1 items-center justify-center text-small text-muted-foreground">
         Loading sessions…
       </div>
     </>
@@ -301,7 +299,7 @@ function Header({
       </div>
       <div className="flex shrink-0 items-center gap-1">
         {isBusy ? (
-          <span className="flex min-w-0 items-center gap-1 text-[0.625rem] text-muted-foreground">
+          <span className="flex min-w-0 items-center gap-1 text-small text-muted-foreground">
             <Spinner className="size-2.5" />
             <span className="max-w-32 truncate">{step ?? "Thinking…"}</span>
           </span>
@@ -374,8 +372,8 @@ function ContextIndicator({ messages }: { messages: UIMessage[] }) {
 
   return (
     <Context usedTokens={used} maxTokens={max}>
-      <ContextTrigger className="h-6 gap-1 px-0 text-[0.65625rem]" />
-      <ContextContent className="w-64 text-[0.6875rem]">
+      <ContextTrigger className="h-6 gap-1 px-0 text-small" />
+      <ContextContent className="w-64 text-small">
         <ContextContentHeader />
         <ContextContentBody>
           <div className="flex items-center justify-between text-muted-foreground">
@@ -436,7 +434,7 @@ function ContextIndicator({ messages }: { messages: UIMessage[] }) {
           </div>
         </ContextContentBody>
         <ContextContentFooter>
-          <span className="text-[0.625rem] italic text-muted-foreground">
+          <span className="text-small italic text-muted-foreground">
             {lastInput > 0
               ? "Last request reflects current context size; session totals are cumulative."
               : "Token count is approximate (chars / 4)."}
@@ -466,7 +464,7 @@ function SessionPicker() {
           type="button"
           className={cn(
             "flex min-w-0 max-w-48 items-center gap-1 rounded-md px-1.5 py-1",
-            "text-[0.6875rem] text-muted-foreground transition-colors",
+            "text-small text-muted-foreground transition-colors",
             "hover:bg-accent hover:text-foreground",
           )}
           title="Switch session"
@@ -483,7 +481,7 @@ function SessionPicker() {
       <DropdownMenuContent align="start" className="min-w-56">
         <DropdownMenuItem
           onSelect={() => newSession()}
-          className="gap-2 text-xs"
+          className="gap-2 text-label"
         >
           <HugeiconsIcon icon={Add01Icon} size={12} strokeWidth={1.75} />
           New session
@@ -526,7 +524,7 @@ function SessionRow({
         onSelect();
       }}
       className={cn(
-        "group flex items-center justify-between gap-2 text-xs",
+        "group flex items-center justify-between gap-2 text-label",
         active && "bg-accent/40",
       )}
     >
@@ -554,10 +552,8 @@ function EmptyState({ onPick }: { onPick: (text: string) => void }) {
     <div className="flex flex-1 flex-col items-center justify-center gap-6 px-8 py-10 text-center">
       <img src="/logo.png" alt="Hylla" className="size-14 opacity-90" />
       <div className="space-y-1.5">
-        <p className="text-[0.875rem] font-semibold tracking-tight">
-          Ask Hylla anything
-        </p>
-        <p className="max-w-[18rem] text-[0.71875rem] leading-relaxed text-muted-foreground">
+        <p className="text-section tracking-tight">Ask Hylla anything</p>
+        <p className="max-w-[18rem] text-body leading-relaxed text-muted-foreground">
           Hylla sees the active terminal — cwd, recent commands, and output.
         </p>
       </div>
@@ -576,12 +572,8 @@ function EmptyState({ onPick }: { onPick: (text: string) => void }) {
               <HugeiconsIcon icon={s.icon} size={13} strokeWidth={1.75} />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-[0.75rem] font-medium text-foreground">
-                {s.label}
-              </div>
-              <div className="text-[0.65625rem] text-muted-foreground">
-                {s.hint}
-              </div>
+              <div className="text-label text-foreground">{s.label}</div>
+              <div className="text-small text-muted-foreground">{s.hint}</div>
             </div>
           </button>
         ))}

@@ -113,13 +113,13 @@ function TrustDecision({
             </Badge>
             {/* Wrapped, never truncated: the owner decides on the whole path. */}
             <code
-              className="min-w-0 flex-1 break-all rounded-md bg-muted px-2 py-1 font-mono text-xs"
+              className="min-w-0 flex-1 break-all rounded-md bg-muted px-2 py-1 font-mono text-body"
               data-testid="trust-path"
             >
               {head.path}
             </code>
           </div>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-small text-muted-foreground">
             Change it later in Settings &gt; Trusted folders.
           </p>
           {problem && (

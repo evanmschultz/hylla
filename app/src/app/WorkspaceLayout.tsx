@@ -155,7 +155,10 @@ export function WorkspaceLayout({
             collapsedSize={leading.collapsedSize}
             onResize={leading.onResize}
           >
-            {leading.content}
+            {/* The sidebars' own text size, when the person gave them one. */}
+            <div data-font-surface="sidebar" className="contents">
+              {leading.content}
+            </div>
           </ResizablePanel>
         )}
         {compact ? null : <ResizableHandle withHandle />}
@@ -178,7 +181,9 @@ export function WorkspaceLayout({
             collapsedSize={trailing.collapsedSize}
             onResize={trailing.onResize}
           >
-            {trailing.content}
+            <div data-font-surface="sidebar" className="contents">
+              {trailing.content}
+            </div>
           </ResizablePanel>
         )}
       </ResizablePanelGroup>
@@ -191,7 +196,9 @@ export function WorkspaceLayout({
             className="w-[85%] max-w-sm gap-0 pt-[var(--safe-top)] pb-[var(--safe-bottom)] pl-[var(--safe-left)]"
           >
             <SheetTitle className="sr-only">Sidebar</SheetTitle>
-            <div className="min-h-0 flex-1">{drawer}</div>
+            <div data-font-surface="sidebar" className="min-h-0 flex-1">
+              {drawer}
+            </div>
           </SheetContent>
         </Sheet>
       ) : null}
