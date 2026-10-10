@@ -1,5 +1,4 @@
 import { expect, test } from "@playwright/test";
-
 import { installTauriStub } from "./tauri-stub";
 
 /**
@@ -18,7 +17,7 @@ import { installTauriStub } from "./tauri-stub";
  * bridge ({@link installTauriStub}), and with that bridge present the Hylla client takes the TAURI
  * transport — so pressing Run here reaches a stub, not the devserver. Asserting an outcome would be
  * asserting the stub. The real leg is proven by the narrow instrument instead:
- * `crates/hylla-fe-api/tests/workflow_start.rs` drives a real declared workflow under a real minted
+ * `crates/hylla-cli/tests/workflow_start.rs` drives a real declared workflow under a real minted
  * capability against a real settings/audit/work db, to its declared gate and onto the board
  * (HYLLA.md §9: Playwright is for what renders).
  */

@@ -311,7 +311,11 @@ pub struct Activation {
 /// edge target outside the batch must have an open row under the write lock;
 /// one inside it is created by the same write. Any one gate failing writes
 /// nothing, so a reader sees all of the group or none of it. `expect.node_id`
-/// names the node whose drift reports a rival create of the group.
+/// names the node whose drift reports a rival create of the group. A group may
+/// also name existing nodes the create depends on in its `anchors`: each must
+/// still be the open row the caller read, gated as a `VeracityWrite` anchor is,
+/// and its batch row advances it, so a create and a rival write to one of them
+/// cannot both land.
 ///
 /// `ConceptMutation` is the cross-scope concept-coordination substrate. Its
 /// anchors name exact live corpus `concept.Concept` identities and the precise
@@ -350,8 +354,15 @@ pub enum CasIntent {
         expected: InitializeContentExpected,
     },
     /// Atomically create every node of the batch, each physically absent, with
-    /// their own outgoing edges.
-    CreateGroup,
+    /// their own outgoing edges, while every anchored node is still the open
+    /// row the caller read.
+    CreateGroup {
+        /// Existing nodes the create depends on, each with the open row it must
+        /// still be; every one is in the batch and advances past its anchor.
+        /// Never the gated node, which the group creates. Empty for a plain
+        /// group create.
+        anchors: BTreeMap<NodeId, VeracityAnchor>,
+    },
     /// GDD structural re-ingest: graft the open row's `veracity` forward; gate
     /// `expect.node_id` on `expect.expected_version_start` + this
     /// `expected_region_hash` (the pre-edit region anchor the file leg resolved
@@ -2039,8 +2050,10 @@ pub trait Storage: Send + Sync {
     /// - [`CasIntent::CreateGroup`] — the `Missing` create below, for every node
     ///   of the batch at once: each physically absent with no edge sourced at
     ///   it, every edge sourced at a batch node, and every target the batch does
-    ///   not create open when the transaction runs (`TargetAbsent`). All of the
-    ///   group lands or none of it.
+    ///   not create open when the transaction runs (`TargetAbsent`). Each node
+    ///   in its `anchors` must still match its anchor, as a `VeracityWrite`
+    ///   anchor must, and its batch row advances it. All of the group lands or
+    ///   none of it.
     /// - [`CasIntent::InitializeContent`] — atomically initializes exactly one
     ///   target node's first non-blank content. The eviction-free one-node batch
     ///   must carry an open committed payload; under `Missing` it may also carry

@@ -151,16 +151,23 @@ async fn delete_closes_the_card_and_its_whole_thread_and_keeps_its_history() {
     let branch = work
         .id_for(WorkNodeKind::Branch, "work%2Fdoomed")
         .expect("id");
+    let column = |name: &str| {
+        work.id_for(WorkNodeKind::Column, &format!("column-{name}"))
+            .expect("id")
+            .to_string()
+    };
     let mut still_open = vec![
         keep.id.to_string(),
         kept_remark.id.to_string(),
         branch.to_string(),
+        column("todo"),
+        column("doing"),
     ];
     still_open.sort();
     assert_eq!(
         open_ids(&work).await,
         still_open,
-        "only the other card, its thread and the shared branch node stay at HEAD"
+        "only the other card, its thread, the shared branch node and the columns' own nodes stay at HEAD"
     );
     assert_eq!(
         open_edge_count(&work).await,

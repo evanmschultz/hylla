@@ -49,6 +49,10 @@ system's temporary folder (never this checkout, so a project made there is in no
 repository unless the spec makes it one), and exports it as `HYLLA_E2E_OPEN_DIR`. A spec
 that adds files makes its projects there.
 
+Each checkout has its own parent for these folders, `hylla-e2e-open/<checkout>-<hash>`
+in the temporary folder (`tests/e2e-open-root.ts`). A run keeps its checkout's newest
+five and deletes the rest, so it never deletes a folder another lane's run is using.
+
 ## The accessibility scan, and why it carries its own control
 
 `a11y.spec.ts` runs over the app window `/` and the dev-only graph route `/graph.html` at all three

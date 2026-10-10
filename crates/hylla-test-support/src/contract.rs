@@ -626,7 +626,9 @@ fn group_expectation(gated: &str, band: i64) -> CasExpectation {
     CasExpectation {
         node_id: group_id(gated),
         expected_version_start: Snapshot::committed(band).expect("committed"),
-        intent: CasIntent::CreateGroup,
+        intent: CasIntent::CreateGroup {
+            anchors: BTreeMap::new(),
+        },
     }
 }
 

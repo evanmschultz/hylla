@@ -35,15 +35,17 @@ use std::collections::BTreeMap;
 
 use camino::Utf8PathBuf;
 use hylla_config::{AlgoModelSetting, ProviderSetting};
+use hylla_fe_api::board_control;
 use hylla_fe_api::board_search::BoardSearchRefusalWire;
 use hylla_fe_api::work_board::{
     kanban_board, kanban_board_mark, kanban_card, kanban_card_archive, kanban_card_delete,
     kanban_card_move,
 };
 use hylla_fe_api::{
-    Author, CardArchiveRequest, CardChangeOutcome, CardDeleteOutcome, CardDeleteRequest,
-    CardMoveRequest, KanbanBoard, KanbanBoardMark, KanbanCardRead, WorkflowEvent,
-    WorkflowEventPage,
+    ArchivedLaneRequest, Author, BoardColumnRequest, BoardTagRequest, CardArchiveRequest,
+    CardChangeOutcome, CardDeleteOutcome, CardDeleteRequest, CardEditRequest, CardMoveRequest,
+    CardPinRequest, CardStyleRequest, KanbanBoard, KanbanBoardMark, KanbanCardRead,
+    KanbanCardVersion, KanbanColumn, WorkflowEvent, WorkflowEventPage,
 };
 use hylla_settings::{
     model_setting_key, provider_setting_key, strip_model_setting_prefix,
@@ -584,6 +586,7 @@ pub async fn hylla_card_move(
         &request.card_id,
         &request.card_version,
         &request.column,
+        request.position,
         board_person()?,
     )
     .await
@@ -599,12 +602,118 @@ pub async fn hylla_card_archive(
 ) -> Result<CardChangeOutcome, String> {
     kanban_card_archive(
         state.work(),
+        state.settings(),
         &request.card_id,
         &request.card_version,
+        true,
         board_person()?,
     )
     .await
     .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /card_restore`: brings an archived
+/// card back to its column.
+#[tauri::command]
+pub async fn hylla_card_restore(
+    state: State<'_, HyllaState>,
+    request: CardArchiveRequest,
+) -> Result<CardChangeOutcome, String> {
+    kanban_card_archive(
+        state.work(),
+        state.settings(),
+        &request.card_id,
+        &request.card_version,
+        false,
+        board_person()?,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /card_pin`.
+#[tauri::command]
+pub async fn hylla_card_pin(
+    state: State<'_, HyllaState>,
+    request: CardPinRequest,
+) -> Result<CardChangeOutcome, String> {
+    board_control::kanban_card_pin(state.work(), state.settings(), &request, board_person()?)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /card_edit`, sized by this host's
+/// declared work limits.
+#[tauri::command]
+pub async fn hylla_card_edit(
+    state: State<'_, HyllaState>,
+    request: CardEditRequest,
+) -> Result<CardChangeOutcome, String> {
+    let limits = hylla_fe_api::WorkLimits::resolve(state.cascade()).map_err(|e| e.to_string())?;
+    board_control::kanban_card_edit(
+        state.work(),
+        state.settings(),
+        &limits,
+        request,
+        board_person()?,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /card_style`.
+#[tauri::command]
+pub async fn hylla_card_style(
+    state: State<'_, HyllaState>,
+    request: CardStyleRequest,
+) -> Result<CardChangeOutcome, String> {
+    board_control::kanban_card_style(state.work(), state.settings(), request, board_person()?)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `GET /card_history`.
+#[tauri::command]
+pub async fn hylla_card_history(
+    state: State<'_, HyllaState>,
+    card_id: String,
+) -> Result<Vec<KanbanCardVersion>, String> {
+    board_control::kanban_card_history(state.work(), &card_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /board_column`.
+#[tauri::command]
+pub async fn hylla_board_column(
+    state: State<'_, HyllaState>,
+    request: BoardColumnRequest,
+) -> Result<Vec<KanbanColumn>, String> {
+    board_control::board_column_change(state.work(), state.settings(), request, board_person()?)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /board_archived_lane`.
+#[tauri::command]
+pub async fn hylla_board_archived_lane(
+    state: State<'_, HyllaState>,
+    request: ArchivedLaneRequest,
+) -> Result<ArchivedLaneRequest, String> {
+    board_control::board_archived_lane_set(state.settings(), request)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /board_tag`.
+#[tauri::command]
+pub async fn hylla_board_tag(
+    state: State<'_, HyllaState>,
+    request: BoardTagRequest,
+) -> Result<(), String> {
+    board_control::board_tag_change(state.settings(), request)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 // --- model settings ---------------------------------------------------------

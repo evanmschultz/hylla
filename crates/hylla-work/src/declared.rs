@@ -214,6 +214,22 @@ pub async fn search_board_as_declared(
     cascade: Option<&Cascade>,
     req: BoardSearchRequest,
 ) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
+    search_board_withholding(work, settings, cascade, req, BTreeSet::new()).await
+}
+
+/// [`search_board_as_declared`] reading none of the cards in `withheld`'s
+/// columns: what an agent searches, since the person's own columns are not
+/// theirs to see (DL-574 item 3).
+///
+/// # Errors
+/// As [`search_board_as_declared`].
+pub async fn search_board_withholding(
+    work: &WorkGraph,
+    settings: Option<&SettingsDb>,
+    cascade: Option<&Cascade>,
+    req: BoardSearchRequest,
+    withheld: BTreeSet<String>,
+) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
     let setting = board_search_setting(settings).await?;
     let modes = offered_modes(setting.as_ref(), cascade);
     let limit = match req.limit {
@@ -256,6 +272,7 @@ pub async fn search_board_as_declared(
         every_word: req.every_word,
         limit,
         after: req.cursor,
+        withheld,
     };
     let page = work.search_board(&search, vectors.as_ref()).await?;
     Ok(BoardSearchAnswer {

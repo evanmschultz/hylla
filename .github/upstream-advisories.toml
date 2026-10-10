@@ -1,0 +1,68 @@
+# Upstream repositories whose own security advisories we read every week.
+#
+# Read by .claude/tools/upstream_advisories.py, run by
+# .github/workflows/upstream-advisories.yml (`cargo xtask ci-job upstream-advisories`).
+# A repository advisory is not always in OSV, RustSec or GitHub's reviewed
+# database, so osv-scanner, cargo-deny and Dependabot alerts may never see it.
+# GHSA-w28w-mhc8-qvjv (tauri <= 2.11.5) was one.
+#
+# The check fails when an advisory names a version range that covers a version
+# in one of `lockfiles`. It also fails when it cannot read an advisory: an
+# unknown ecosystem, a missing package or range, or a range it cannot parse.
+# Each of those is answered here, by an alias or an override with its WHY,
+# never by skipping it. An alias or override that matches nothing is stale and
+# fails too, so these lists only shrink.
+
+lockfiles = [
+    "Cargo.lock",
+    "app/src-tauri/Cargo.lock",
+    "mobile/src-tauri/Cargo.lock",
+    "app/pnpm-lock.yaml",
+    "mobile/pnpm-lock.yaml",
+]
+
+[[repo]]
+name = "tauri-apps/tauri"
+why = "the desktop and phone shells; GHSA-w28w-mhc8-qvjv was published here only"
+
+[[repo]]
+name = "tauri-apps/wry"
+why = "Tauri's web view layer, in both Tauri lockfiles"
+
+[[repo]]
+name = "rusqlite/rusqlite"
+why = "the storage engine binding (stock SQLite, DL-363)"
+
+[[repo]]
+name = "modelcontextprotocol/rust-sdk"
+why = "rmcp, the MCP server every agent reaches Hylla through"
+
+[[repo]]
+name = "tokio-rs/tokio"
+why = "the async runtime under every crate"
+
+[[repo]]
+name = "hylla-io/bage"
+why = "owned; parsing for every ingest"
+
+[[repo]]
+name = "hylla-io/lagom"
+why = "owned; the agent authority gate"
+
+# tauri's advisories from 2022 and 2023 name the `tauri` crate under an
+# ecosystem `tauri-apps`, which is not one of GitHub's ecosystem values.
+[[alias]]
+ecosystem = "tauri-apps"
+name = "Tauri"
+as_ecosystem = "rust"
+as_name = "tauri"
+why = "the tauri crate, spelled the way tauri's 2022-2023 advisories spell it"
+
+# The range is written with its operator after the version. Read as written it
+# would mean nothing; this is the plain reading. It also over-reports: 1.23.1,
+# 1.20.3 and 1.18.4 are patched backports inside it, which can only refuse more.
+[[range_override]]
+ghsa = "GHSA-7rrj-xr53-82p7"
+written = "1.7.0>=, < 1.24.0"
+read_as = ">= 1.7.0, < 1.24.0"
+why = "tokio wrote `1.7.0>=` for `>= 1.7.0`"

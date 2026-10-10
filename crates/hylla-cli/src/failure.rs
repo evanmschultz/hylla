@@ -13,6 +13,7 @@ use hylla_ingest::{
     UnsupportedLanguage,
 };
 use hylla_settings::SettingsError;
+use hylla_work::{BoardControlError, WorkError};
 use serde::Serialize;
 
 /// A failed run, tagged `kind: "Error"` so it shares the `--json` envelope
@@ -64,6 +65,12 @@ pub enum FailureKind {
         /// The refusal, naming the field where there is one.
         detail: String,
     },
+    /// A card was written into a column a removal marked: one running, or
+    /// one that stopped before it finished. `message` says how to finish it.
+    ColumnBeingRemoved {
+        /// The column.
+        column: String,
+    },
     /// No typed refusal in the chain.
     Other,
 }
@@ -101,7 +108,22 @@ fn kind_of(cause: &(dyn std::error::Error + 'static)) -> Option<FailureKind> {
             detail: detail.clone(),
         })
     } else {
-        None
+        column_going(cause).map(|column| FailureKind::ColumnBeingRemoved { column })
+    }
+}
+
+/// The column of a [`WorkError::ColumnGoing`] `cause` is, bare or inside a
+/// [`BoardControlError`], whose transparent variant is never a chain element
+/// of its own.
+fn column_going(cause: &(dyn std::error::Error + 'static)) -> Option<String> {
+    let work = match cause.downcast_ref::<BoardControlError>() {
+        Some(BoardControlError::Work(work)) => Some(&**work),
+        Some(_) => None,
+        None => cause.downcast_ref::<WorkError>(),
+    };
+    match work {
+        Some(WorkError::ColumnGoing { column }) => Some(column.clone()),
+        _ => None,
     }
 }
 
@@ -251,6 +273,23 @@ mod tests {
         assert_eq!(json["error"]["type"], "invalid_setting");
         assert_eq!(json["error"]["key"], "lsp.session_bounds");
         assert_eq!(json["error"]["detail"], "`call_timeout_ms` is 0");
+    }
+
+    #[test]
+    fn a_column_being_removed_is_typed_with_its_column_bare_or_from_the_board() {
+        let going = || WorkError::ColumnGoing {
+            column: "spare".into(),
+        };
+        for err in [
+            anyhow::Error::new(going()).context("move"),
+            anyhow::Error::new(BoardControlError::Work(Box::new(going()))).context("move"),
+        ] {
+            let json = serde_json::to_value(Failure::from_error(&err)).expect("serialize");
+            assert_eq!(
+                json["error"],
+                serde_json::json!({"type": "column_being_removed", "column": "spare"})
+            );
+        }
     }
 
     #[test]
