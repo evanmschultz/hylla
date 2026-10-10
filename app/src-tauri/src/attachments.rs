@@ -1421,6 +1421,7 @@ mod tests {
                 to: Some(shipped_default()),
                 attachments: vec![s.inside.clone()],
                 markups: Vec::new(),
+                label: None,
             },
         )
         .await
@@ -1464,6 +1465,7 @@ mod tests {
             to: Some(shipped_default()),
             attachments: Vec::new(),
             markups: vec![markup],
+            label: None,
         };
 
         for markup in [

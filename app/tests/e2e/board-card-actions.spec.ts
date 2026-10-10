@@ -23,6 +23,11 @@ interface FreeCard {
   column: string;
 }
 
+/**
+ * This project's seeded card, without its place in the column: every
+ * project's seeded cards share Backlog, so the place moves while this card
+ * does not.
+ */
 async function seeded(
   page: Page,
   key: string,
@@ -30,9 +35,14 @@ async function seeded(
 ): Promise<FreeCard | undefined> {
   const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
   expect(res.ok(), `GET /kanban_board → ${res.status()}`).toBe(true);
-  return ((await res.json()) as { free_cards: FreeCard[] }).free_cards.find(
-    (c) => c.id.endsWith(`/${key}-${project}`),
-  );
+  const card = (
+    (await res.json()) as { free_cards: FreeCard[] }
+  ).free_cards.find((c) => c.id.endsWith(`/${key}-${project}`));
+  if (card === undefined) return undefined;
+  const { position: _place, ...rest } = card as FreeCard & {
+    position?: unknown;
+  };
+  return rest;
 }
 
 async function openCard(page: Page, card: FreeCard): Promise<Locator> {

@@ -1,5 +1,5 @@
-//! The developer starts a DECLARED workflow from the desktop's own surface: the run drives, lands
-//! a card on the board, and reports where it stopped.
+//! The developer starts a DECLARED workflow from the desktop's own surface: the run drives, its
+//! agent reaching the real `hylla serve`, lands a card on the board, and reports where it stopped.
 //!
 //! The capability still comes from `hylla capability mint` (DL-186 keeps minting on the CLI), so
 //! this surface widens no authority — it presents a token exactly as `hylla_workflow_run` does.
@@ -9,7 +9,7 @@ mod card_run;
 
 use card_run::{
     AFTER, ARTIFACT, BRANCH, DEVELOPER, Fixture, GATED, HOOK_SEED, HOUR_MS, SNAPSHOT, WF_ID,
-    cascade, gate,
+    cascade,
 };
 use hylla_config::resolve_data_dirs;
 use hylla_fe_api::WorkflowStartRequest;
@@ -36,7 +36,7 @@ async fn starter(fixture: &Fixture) -> WorkflowStarter {
         resolve_data_dirs(&cascade, None).expect("data dirs resolve"),
         cascade,
         Author::new(DEVELOPER).expect("author"),
-        gate(),
+        fixture.program.clone(),
     )
 }
 

@@ -17,6 +17,7 @@
 //! `cmd::ingest`'s and `cmd::skill`'s own tests) — `anyhow` layers
 //! human-readable context without erasing them.
 
+pub mod board;
 pub mod capability;
 pub mod common;
 pub mod config;
@@ -89,6 +90,9 @@ pub enum Commands {
     Settings(settings::SettingsArgs),
     /// Keyword search over the corpus; omit a pin for open windows only.
     Search(search::SearchArgs),
+    /// The board: columns, card kinds, labels, colours, and card moves, pins,
+    /// archive, restore, edits and looks.
+    Board(board::BoardArgs),
     /// The desktop's terminals: list them, or close one by its number.
     Terminal(terminal::TerminalArgs),
     /// Workflow surface: run a DECLARED workflow definition by id.
@@ -181,6 +185,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
         Commands::Lsp(args) => Ok(Some(Report::Lsp(lsp::run(config_path, args).await?))),
         Commands::Routes(args) => Ok(Some(Report::Routes(routes::run(config_path, args).await?))),
         Commands::Search(args) => Ok(Some(Report::Search(search::run(config_path, args).await?))),
+        Commands::Board(args) => Ok(Some(Report::Board(board::run(config_path, args).await?))),
         Commands::Terminal(args) => Ok(Some(Report::Terminal(
             terminal::run(config_path, args).await?,
         ))),

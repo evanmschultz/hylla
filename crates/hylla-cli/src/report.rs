@@ -10,6 +10,7 @@
 use hylla_workflow::RunStatus;
 use serde::Serialize;
 
+use crate::cmd::board::BoardReport;
 use crate::cmd::config::ConfigReport;
 use crate::cmd::ingest::IngestRunReport;
 use crate::cmd::lsp::LspReport;
@@ -54,6 +55,8 @@ pub enum Report {
     /// it drove. Field contract and secret discipline live on
     /// [`WorkflowRunReport`].
     Workflow(WorkflowRunReport),
+    /// `hylla board`'s result: what the change left in place.
+    Board(BoardReport),
 }
 
 /// How many hits the HUMAN search line lists before it says it is previewing.
@@ -389,6 +392,7 @@ impl Report {
                 ),
             },
             Report::Settings(r) => r.human(),
+            Report::Board(r) => r.line.clone(),
             Report::Terminal(r) => r.human(),
             Report::Routes(r) => match r {
                 RoutesReport::List { entries, truncated } => {
