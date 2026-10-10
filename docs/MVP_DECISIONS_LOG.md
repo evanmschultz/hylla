@@ -18818,3 +18818,14 @@ is stored.
 Broken if: two surfaces draw the same role at different sizes; text draws at a size no role gives;
 bold text is larger than the same role unbolded; a file-tree row is bold; a board card that needs no
 attention is bold.
+
+## DL-599 · ANY SURFACE MAY TAKE ITS OWN SIZE; THE GLOBAL SIZE STOPS MOVING IT (dev-ruled 2026-10-09, card ae8a9cc9; extends DL-598, keeps DL-589's overrides)
+
+1. **The global size controls every surface by default.** Each surface (sidebar and file tree,
+   board, graph, terminal, editor, Settings, phone terminal) may be given its own base in Settings;
+   its roles then scale from that base and the global size no longer moves it. Setting it back to
+   "follows global" rejoins the global size.
+2. Saved overrides carry over unchanged.
+
+Broken if: changing the global size moves a surface that has its own size; a surface with no own
+size does not follow the global size.
