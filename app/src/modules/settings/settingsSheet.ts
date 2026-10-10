@@ -7,6 +7,7 @@ export const ALL_SETTINGS_TABS: readonly SettingsTab[] = [
   "editor",
   "themes",
   "shortcuts",
+  "terminals",
   "models",
   "agents",
   "harness",

@@ -62,19 +62,17 @@ async function openAndType(
   return { detail, box };
 }
 
-/** The card as the orchestrator's own board read returns it. */
+/** The card as the orchestrator's own card read returns it. One card, not the
+ * whole board: other tests delete their cards while this one reads. */
 function readCard(key: string): {
   version: string;
   questions: { node_id: string; answers: { node_id: string }[] }[];
   comments: { node_id: string }[];
   outcomes: { node_id: string }[];
 } {
-  const board = workWrite("hylla_board_get", { include_archived: true }) as {
-    cards: ({ card_id: string } & ReturnType<typeof readCard>)[];
-  };
-  const card = board.cards.find((c) => c.card_id === key);
-  if (card === undefined) throw new Error(`${key} is not on the board`);
-  return card;
+  return workWrite("hylla_card_get", { card_id: key }) as ReturnType<
+    typeof readCard
+  >;
 }
 
 test.describe("an open card stays open (live devserver)", () => {

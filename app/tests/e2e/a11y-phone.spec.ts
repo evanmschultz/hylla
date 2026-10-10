@@ -1,5 +1,11 @@
 import { expect, type Page, test } from "@playwright/test";
-import { answerCommands, BACKEND, SETTINGS_ROUTES, settled } from "./a11y-ipc";
+import {
+  answerCommands,
+  BACKEND,
+  SETTINGS_ROUTES,
+  settled,
+  terminalSessions,
+} from "./a11y-ipc";
 import {
   AxeBuilder,
   colourAlpha,
@@ -215,14 +221,16 @@ const PHONE_SETTINGS_TABS = [
   "Editor",
   "Themes",
   "Shortcuts",
+  "Terminal sessions",
   "Harnesses",
   "Prompts",
   "About & licences",
 ] as const;
 
 /**
- * The paired phone's settings sheet, opened the way a person opens it: More,
- * then Settings. Served by the phone build, so the sheet is the embedded
+ * The paired phone's settings sheet, opened the way a person opens it: the
+ * bar's Sidebar, then Settings at the sidebar's foot (DL-556 item 3: the top
+ * bar's menu moved there). Served by the phone build, so the sheet is the embedded
  * settings with the phone's own classes and phone-only tab list. The page
  * under it is the desktop App the phone carries over its link, loaded here
  * straight rather than over a link; settings rows come from the live
@@ -234,6 +242,8 @@ async function openPhoneSettings(page: Page): Promise<void> {
   await answerCommands(page, {
     pty_list_shells: [],
     wsl_list_distros: [],
+    // The desktop's terminals, as the link carries them to the phone.
+    pty_sessions: terminalSessions(Date.now()),
     // The browser leg's answer: no theme authority serves this page.
     theme_authority_snapshot: null,
     // The phone app's own identity, which About shows.
@@ -257,8 +267,14 @@ async function openPhoneSettings(page: Page): Promise<void> {
   // The phone app's own input sizing, which its entry loads and the desktop's
   // does not.
   await page.addStyleTag({ url: `${origin}/src/mobile/phoneInputs.css` });
-  await page.getByRole("button", { name: "More", exact: true }).click();
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page
+    .getByRole("navigation", { name: "Main" })
+    .getByRole("button", { name: "Sidebar", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: "Sidebar" })
+    .getByRole("button", { name: "Settings", exact: true })
+    .click();
   await expect(page.locator(SHEET).getByRole("tablist")).toBeVisible({
     timeout: 30_000,
   });

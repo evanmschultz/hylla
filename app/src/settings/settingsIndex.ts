@@ -41,7 +41,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
     tab: "general",
     title: "Font size",
     description:
-      "Text in the whole app: terminal, editor, board, graph, settings. The terminal uses this exact size; other text keeps its proportion.",
+      "Text in the whole app. The terminal, the editor and the app's main text all draw at exactly this size; headings and small labels keep their proportion.",
     keywords: ["text size", "bigger", "smaller", "px"],
   },
   {
@@ -70,6 +70,13 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
     title: "Code font weight",
     description: "How thick code letters are, in the editor and the terminal.",
     keywords: ["bold", "thin", "light", "thickness"],
+  },
+  {
+    tab: "general",
+    title: "Code bold weight",
+    description:
+      "How thick bold code is, in the editor and the terminal. Auto is the weight above, plus 300.",
+    keywords: ["bold", "prompt", "starship", "thickness"],
   },
   {
     tab: "general",
@@ -123,7 +130,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
     tab: "general",
     title: "Own font for the terminal",
     description:
-      "On: the terminal uses its own size, font, weight and spacing. Off: it uses Font size, Code font and Code font weight.",
+      "On: the terminal uses its own size, font, weights and spacing. Off: it uses Font size, Code font and the code weights.",
     keywords: ["terminal font", "override"],
   },
   {
@@ -146,6 +153,14 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
     title: "Terminal font weight",
     description: "How thick terminal letters are.",
     keywords: ["bold", "thin", "light"],
+    under: "Own font for the terminal",
+  },
+  {
+    tab: "general",
+    title: "Terminal bold weight",
+    description:
+      "How thick bold terminal text is, like a prompt's bold parts. Auto is the weight above, plus 300.",
+    keywords: ["bold", "prompt", "starship"],
     under: "Own font for the terminal",
   },
   {
@@ -386,6 +401,13 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
     keywords: ["keys", "keyboard", "hotkeys", "bindings"],
   },
   {
+    tab: "terminals",
+    title: "Terminal sessions",
+    description:
+      "Every terminal this computer runs. They keep running when Hylla quits.",
+    keywords: ["terminal", "shell", "session", "close", "kill", "rename"],
+  },
+  {
     tab: "models",
     title: "Models",
     description:
@@ -445,6 +467,7 @@ export const TAB_LABELS: Record<SettingsTab, string> = {
   editor: "Editor",
   themes: "Themes",
   shortcuts: "Shortcuts",
+  terminals: "Terminal sessions",
   models: "Models",
   agents: "Agents",
   harness: "Harnesses",

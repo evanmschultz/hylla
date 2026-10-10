@@ -30,6 +30,7 @@ pub mod search;
 pub mod serve;
 pub mod settings;
 pub mod skill;
+pub mod terminal;
 pub mod trust;
 pub mod workflow;
 
@@ -92,6 +93,8 @@ pub enum Commands {
     /// The board: columns, card kinds, labels, colours, and card moves, pins,
     /// archive, restore, edits and looks.
     Board(board::BoardArgs),
+    /// The desktop's terminals: list them, or close one by its number.
+    Terminal(terminal::TerminalArgs),
     /// Workflow surface: run a DECLARED workflow definition by id.
     Workflow {
         /// Which workflow action to run.
@@ -183,6 +186,9 @@ pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
         Commands::Routes(args) => Ok(Some(Report::Routes(routes::run(config_path, args).await?))),
         Commands::Search(args) => Ok(Some(Report::Search(search::run(config_path, args).await?))),
         Commands::Board(args) => Ok(Some(Report::Board(board::run(config_path, args).await?))),
+        Commands::Terminal(args) => Ok(Some(Report::Terminal(
+            terminal::run(config_path, args).await?,
+        ))),
         Commands::Settings(args) => Ok(Some(Report::Settings(
             settings::run(config_path, args).await?,
         ))),
@@ -604,6 +610,23 @@ mod tests {
         ])
         .expect_err("an empty workflow id must be rejected");
         assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
+    }
+
+    #[test]
+    fn parses_terminal_list_and_a_confirmed_close() {
+        assert!(matches!(
+            Cli::parse_from(["hylla", "terminal", "list"]).command,
+            Commands::Terminal(terminal::TerminalArgs {
+                action: terminal::TerminalAction::List
+            })
+        ));
+        assert!(matches!(
+            Cli::parse_from(["hylla", "terminal", "close", "7", "--yes"]).command,
+            Commands::Terminal(terminal::TerminalArgs {
+                action: terminal::TerminalAction::Close { id: 7, yes: true }
+            })
+        ));
+        assert!(Cli::try_parse_from(["hylla", "terminal", "close", "seven"]).is_err());
     }
 
     #[test]

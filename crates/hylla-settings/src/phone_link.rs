@@ -928,6 +928,10 @@ mod tests {
         let distinct: BTreeSet<&BTreeSet<String>> = sets.iter().collect();
         let mut before_this = shipped.clone();
         let added = [
+            "pty_sessions",
+            "pty_rename",
+            "pty_reset_modes",
+            "pty_end",
             "hylla_card_restore",
             "hylla_card_pin",
             "hylla_card_edit",
@@ -946,7 +950,7 @@ mod tests {
                 added,
                 sets.contains(&before_this),
             ),
-            (13, 13, true, [true; 8], true)
+            (13, 13, true, [true; 12], true)
         );
     }
 

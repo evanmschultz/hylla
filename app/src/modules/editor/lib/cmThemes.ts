@@ -34,6 +34,9 @@ type Palette = {
   invalid: string;
 };
 
+/** Bold code at the Bold weight setting (`useApplyFonts`), not a fixed 700. */
+export const CODE_BOLD = "var(--code-font-weight-bold, bold)";
+
 function build(p: Palette): Extension {
   return createTheme({
     theme: p.mode,
@@ -63,7 +66,7 @@ function build(p: Palette): Extension {
           t.self,
         ],
         color: p.keyword,
-        ...(p.boldKeyword ? { fontWeight: "bold" } : {}),
+        ...(p.boldKeyword ? { fontWeight: CODE_BOLD } : {}),
       },
       {
         tag: [t.string, t.special(t.string), t.regexp, t.character],
@@ -110,10 +113,10 @@ function build(p: Palette): Extension {
       { tag: [t.angleBracket], color: p.tagBracket ?? p.tag },
       { tag: [t.attributeName], color: p.attr },
       { tag: [t.attributeValue], color: p.attrValue ?? p.attr },
-      { tag: [t.heading], color: p.heading, fontWeight: "bold" },
+      { tag: [t.heading], color: p.heading, fontWeight: CODE_BOLD },
       { tag: [t.link, t.url], color: p.link, textDecoration: "underline" },
       { tag: [t.emphasis], fontStyle: "italic" },
-      { tag: [t.strong], fontWeight: "bold" },
+      { tag: [t.strong], fontWeight: CODE_BOLD },
       { tag: [t.invalid], color: p.invalid },
       { tag: [t.meta, t.processingInstruction], color: p.comment },
     ],

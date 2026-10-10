@@ -103,6 +103,12 @@ async function measureOn(
   first: boolean,
 ): Promise<Run> {
   await page.goto(`${base}/kanban.html`);
+  // Folded behind its magnifier in the header row (DL-557) where the page
+  // has one; an older page shows the box at once.
+  const open = page.getByTestId("kanban-search-open");
+  const finder = page.getByTestId("kanban-finder");
+  await expect(open.or(finder).first()).toBeVisible({ timeout: 30_000 });
+  if (await open.isVisible()) await open.click();
   const shown = page.getByTestId("kanban-shown");
   await expect(shown)
     .toHaveText(/^(\d+) of \1 cards$/, { timeout: 30_000 })

@@ -201,6 +201,97 @@ impl RealApp {
     }
 }
 
+/// Where the specs write the screenshots they take, when set. Read them.
+pub const SHOT_DIR_ENV: &str = "HYLLA_REALAPP_SHOT_DIR";
+
+/// Longer than every spec's own timeouts together; a run past it is stuck.
+const SPEC_RUN_LIMIT: Duration = Duration::from_secs(900);
+
+/// Runs the vitest `specs` (relative to `app/`) against one app of their own,
+/// started in the background on a throwaway home and data dir and stopped
+/// after. Every spec must run and every test in it pass: a spec's own SKIP is
+/// a spec that saw no app, and proved nothing.
+///
+/// WHY one app per call and not one for every spec: vitest runs spec files in
+/// parallel, and two specs driving one app's focus, windows and AppKit keys at
+/// once break each other.
+pub async fn run_specs(test: &str, specs: &[&str]) {
+    let bin = wdio_bin(test);
+    let data = tempfile::tempdir().expect("data dir");
+    let app = RealApp::launch(&bin, data.path()).await;
+    let base = app.base().to_owned();
+    // The folder the app opens its file list on, inside its own home.
+    let workspace = app.app.home().join("workspace");
+    // The specs open a session of their own.
+    let mut running = app.end().await;
+
+    let app_dir = manifest_dir()
+        .parent()
+        .expect("app/src-tauri has a parent")
+        .to_path_buf();
+    let vitest = app_dir.join("node_modules/.bin/vitest");
+    assert!(
+        vitest.exists(),
+        "NOT RUN: {} is missing; run `pnpm install --frozen-lockfile` in app/",
+        vitest.display()
+    );
+    let report = data.path().join("vitest.json");
+    let mut command = std::process::Command::new(&vitest);
+    command
+        .current_dir(&app_dir)
+        .arg("run")
+        .args(specs)
+        // A stray `.only` would narrow the run to itself.
+        .arg("--allowOnly=false")
+        .args(["--reporter=default", "--reporter=json"])
+        .arg(format!("--outputFile.json={}", report.display()))
+        .env("HYLLA_REALAPP_WEBDRIVER", &base)
+        .env("HYLLA_REALAPP_HOME", &workspace)
+        .env_remove("HYLLA_REALAPP_SHOTS");
+    if let Ok(shots) = std::env::var(SHOT_DIR_ENV) {
+        command.env("HYLLA_REALAPP_SHOTS", shots);
+    }
+    let mut child = command.spawn().expect("start vitest");
+    let deadline = Instant::now() + SPEC_RUN_LIMIT;
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("vitest status") {
+            break status;
+        }
+        if Instant::now() > deadline {
+            // Best effort: the run has already failed, and the drop of the
+            // app stops what it was driving.
+            let _ = child.kill();
+            panic!("vitest ran past {SPEC_RUN_LIMIT:?}; stopped");
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    running.stop();
+
+    let text = std::fs::read_to_string(&report)
+        .unwrap_or_else(|e| panic!("no vitest report at {}: {e}", report.display()));
+    let summary: serde_json::Value = serde_json::from_str(&text).expect("vitest report json");
+    let count = |key: &str| summary[key].as_u64().unwrap_or(u64::MAX);
+    let (total, passed) = (count("numTotalTests"), count("numPassedTests"));
+    println!(
+        "{test}: {passed} of {total} passed, {} failed, {} skipped",
+        count("numFailedTests"),
+        count("numPendingTests")
+    );
+    assert!(status.success(), "vitest exited {status}");
+    assert!(
+        total > 0 && passed == total,
+        "{passed} of {total} passed; every one must run and pass"
+    );
+    for spec in specs {
+        assert!(
+            summary["testResults"].as_array().is_some_and(|files| files
+                .iter()
+                .any(|f| f["name"].as_str().is_some_and(|n| n.ends_with(spec)))),
+            "{spec} did not run"
+        );
+    }
+}
+
 async fn wait_for_status(client: &reqwest::Client, base: &str, app: &mut Reaped) {
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {

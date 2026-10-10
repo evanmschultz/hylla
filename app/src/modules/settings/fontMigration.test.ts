@@ -27,7 +27,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 vi.mock("./settingsSheet", () => ({ isPhoneBuild: () => build.phone }));
 
 const { loadPreferences, terminalBaseFontSize } = await import("./store");
-const { editorFontSize } = await import("./fontSettings");
+const { editorFontSize, FONT_SIZE_DEFAULT } = await import("./fontSettings");
 
 beforeEach(() => {
   db.entries = [];
@@ -52,13 +52,15 @@ describe("loading settings saved before the General font", () => {
   });
 
   it("a switch the upgrade turned on is flagged for Settings to say so once", async () => {
-    db.entries = [["terminalFontSize", 12]];
+    // The old default, which the General default no longer is.
+    db.entries = [["terminalFontSize", 14]];
     const prefs = await loadPreferences();
     expect(prefs.terminalFontNotice).toBe(true);
+    expect(terminalBaseFontSize(prefs)).toBe(14);
   });
 
   it("nothing to say when the upgrade left the switch off", async () => {
-    db.entries = [["terminalFontSize", 14]];
+    db.entries = [["terminalFontSize", FONT_SIZE_DEFAULT]];
     const prefs = await loadPreferences();
     expect(prefs.terminalFontNotice).toBe(false);
     expect(db.writes).not.toContainEqual(["terminalFontNotice", true]);
@@ -92,9 +94,9 @@ describe("loading settings saved before the General font", () => {
 
   it("the phone keeps its own saved size", async () => {
     build.phone = true;
-    db.entries = [["phoneTerminalFontSize", 12]];
+    db.entries = [["phoneTerminalFontSize", 11]];
     const prefs = await loadPreferences();
-    expect(terminalBaseFontSize(prefs)).toBe(12);
+    expect(terminalBaseFontSize(prefs)).toBe(11);
   });
 
   it("never overwrites a switch the user already set", async () => {

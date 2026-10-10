@@ -1,7 +1,8 @@
 [
   "pty_open", "pty_write", "pty_resize", "pty_close",
   "pty_has_foreground_process", "pty_has_foreground_job", "pty_cwd",
-  "pty_shell_name", "pty_list_shells",
+  "pty_shell_name", "pty_list_shells", "pty_sessions", "pty_rename",
+  "pty_reset_modes", "pty_end",
   "remote_sessions", "remote_pty_attach", "terminal_owner", "terminal_take",
   "list_subdirs", "fs_read_dir", "fs_read_file", "fs_write_file", "fs_stat",
   "fs_canonicalize", "fs_create_file", "fs_create_dir", "fs_rename",

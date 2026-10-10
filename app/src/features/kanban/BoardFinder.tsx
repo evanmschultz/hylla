@@ -38,7 +38,7 @@ import {
   Sorting05Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, useId, useState } from "react";
+import { type ReactElement, type ReactNode, useId, useState } from "react";
 import { columnLabel } from "./board";
 import {
   BOARD_SORTS,
@@ -146,6 +146,8 @@ export function BoardFinder({
   authors,
   shown,
   total,
+  lead,
+  onClose,
   mode = "keyword",
   modes = ["keyword"],
   onMode,
@@ -153,6 +155,16 @@ export function BoardFinder({
   searching = false,
   searchError = null,
 }: {
+  /**
+   * Drawn first in the field's own row: the board's small name, so the search
+   * opened in the board's header row keeps "Board" in view (DL-578 item 1).
+   */
+  lead?: ReactNode;
+  /**
+   * Closes the search. Given, the field's one × closes it and Escape in an
+   * empty field does too; the field takes focus as it opens.
+   */
+  onClose?: () => void;
   /** The order shown; "best" only while a search is on. */
   sort: ShownSort;
   onSort: (sort: ShownSort) => void;
@@ -195,40 +207,67 @@ export function BoardFinder({
       className="@container flex flex-col gap-2"
     >
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-0 max-w-md flex-[1_1_14rem]">
-          <Input
-            type="search"
-            value={filter.text}
-            onChange={(e) => set({ text: e.target.value })}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && filter.text !== "") {
-                e.preventDefault();
-                e.stopPropagation();
-                set({ text: "" });
-              }
-            }}
-            aria-label="Search cards"
-            // One short word, so it fits the narrowest panel; the box's name
-            // says the rest.
-            placeholder="Search"
-            autoCapitalize="off"
-            autoCorrect="off"
-            spellCheck={false}
-            data-testid="kanban-search"
-            // The browser's own clear mark would sit beside ours. Room is
-            // kept for ours only while it shows.
-            className={`${TALL} ${filter.text === "" ? "" : "pr-(--touch-target)"} [&::-webkit-search-cancel-button]:hidden`}
-          />
-          {filter.text !== "" && (
-            <button
-              type="button"
-              onClick={() => set({ text: "" })}
-              aria-label="Clear search"
-              className="absolute top-1/2 right-0 flex size-(--touch-target) -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        {lead}
+        {/* The field and what closes it stay one piece: wrapped apart, the
+            close mark would land under the field, beside the sort. Only in a
+            panel too narrow for both does the mark take the line under the
+            field, at its right: the field keeps room for its own words. */}
+        <div className="flex min-w-0 max-w-md flex-[1_1_14rem] flex-wrap items-center justify-end gap-1">
+          <div className="relative min-w-[5.25rem] flex-[1_1_5.25rem]">
+            <Input
+              type="search"
+              // Opened by a tap on the magnifier, which asked to type.
+              autoFocus={onClose !== undefined}
+              value={filter.text}
+              onChange={(e) => set({ text: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key !== "Escape") return;
+                if (filter.text !== "") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  set({ text: "" });
+                } else if (onClose) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onClose();
+                }
+              }}
+              aria-label="Search cards"
+              // One short word, so it fits the narrowest panel; the box's name
+              // says the rest.
+              placeholder="Search"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              data-testid="kanban-search"
+              // The browser's own clear mark would sit beside ours. Room is
+              // kept for ours only while it shows.
+              className={`${TALL} ${onClose === undefined && filter.text !== "" ? "pr-(--touch-target)" : ""} [&::-webkit-search-cancel-button]:hidden`}
+            />
+            {filter.text !== "" && onClose === undefined && (
+              <button
+                type="button"
+                onClick={() => set({ text: "" })}
+                aria-label="Clear search"
+                className="absolute top-1/2 right-0 flex size-(--touch-target) -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <HugeiconsIcon icon={Cancel01Icon} size={14} strokeWidth={2} />
+              </button>
+            )}
+          </div>
+          {onClose ? (
+            // One × only: closing the search also clears what it held, so a
+            // second mark to clear the text would be the same thing twice.
+            <Button
+              variant="ghost"
+              size="icon-touch"
+              aria-label="Close search"
+              data-testid="kanban-search-close"
+              onClick={onClose}
             >
-              <HugeiconsIcon icon={Cancel01Icon} size={14} strokeWidth={2} />
-            </button>
-          )}
+              <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
+            </Button>
+          ) : null}
         </div>
         {modes.length > 1 && onMode !== undefined && (
           <Select

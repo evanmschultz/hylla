@@ -298,6 +298,9 @@ attribution kept) · Playwright · rquickjs · `hylla-config` = sole env/config 
 - **NO STRONG-COPYLEFT (GPL/AGPL) IN THE SHIPPED BINARY, and no licence violation (DL-254). MPL-2.0
   IS PERMITTED (DL-308)**; minimising it is a preference, never a blocker. Prefer Rust; a non-Rust
   dep needs a written reason. Failing HARDCODES-NOTHING rejects a crate like a licence would.
+  **New deps lean to MIT or Apache-2.0, credited; weak copyleft (MPL, EPL) is permitted and we never
+  modify its files (DL-594); "inspiration" comes only from MIT (maybe Apache-2.0) sources and is
+  credited too; every credit is kept current (DL-593).**
 - **A NEW DEPENDENCY NEEDS THE DEVELOPER'S APPROVAL on a written justification (DL-382)**; moving an
   existing one within these rules does not. Only the orchestrator runs `cargo add`/`update`; a
   lane agent may add a workspace-internal `path` dep (DL-259). Never downgrade silently; record a
@@ -435,7 +438,8 @@ Read `docs/constitution/process.md` §6 before committing or auditing a delegate
 
 - `graphify query`/`path`/`explain` to LOCATE, then read the real bytes; then rust-analyzer and
   `rg`. bage contract = `HYLLA_NODE_CONTRACT.md` at the PINNED tag, never `main`.
-- The orchestrator runs `graphify update .` after every commit AND before every dispatch.
+- Lane hooks rebuild a checkout's graph on every move of HEAD; before every dispatch, and on a
+  stale refusal, run `lanegraph.py wait <checkout>`. Never `graphify hook install`.
 - Graphify is TEMPORARY scaffolding for code, removed once Hylla dogfoods at parity (topological
   communities, DL-173). Records stay out of graphify and the corpus graph (SPEC INV-213, DL-336).
   Detail: `docs/constitution/process.md` §7.

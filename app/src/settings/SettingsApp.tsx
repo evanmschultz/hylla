@@ -15,6 +15,7 @@ import { useApplyFonts } from "@/modules/settings/useApplyFonts";
 import {
   AiScanIcon,
   CommandLineIcon,
+  ComputerTerminal01Icon,
   InformationCircleIcon,
   KeyboardIcon,
   MessageProgrammingIcon,
@@ -51,6 +52,7 @@ import { GeneralSection } from "./sections/GeneralSection";
 import { HarnessSection } from "./sections/HarnessSection";
 import { ModelsSection } from "./sections/ModelsSection";
 import { ShortcutsSection } from "./sections/ShortcutsSection";
+import { TerminalSessionsSection } from "./sections/TerminalSessionsSection";
 import { ThemesSection } from "./sections/ThemesSection";
 import { TrustedFoldersSection } from "./sections/TrustedFoldersSection";
 
@@ -105,6 +107,12 @@ const TABS: {
     label: "Shortcuts",
     icon: KeyboardIcon,
     component: ShortcutsSection,
+  },
+  {
+    id: "terminals",
+    label: "Terminal sessions",
+    icon: ComputerTerminal01Icon,
+    component: TerminalSessionsSection,
   },
   { id: "models", label: "Models", icon: AiScanIcon, component: ModelsSection },
   {

@@ -1318,10 +1318,12 @@ mod tests {
         );
     }
 
-    /// Writing, resizing or closing a desktop PTY from here would skip the
-    /// attach path's lease and sanitizing.
+    /// Writing or resizing a desktop PTY from here would skip the attach
+    /// path's lease and sanitizing, so both are refused. Closing has neither
+    /// to skip, and every terminal is the desktop's to end from any device
+    /// (DL-429): the phone's close ends it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_phone_cannot_write_resize_or_close_a_desktop_owned_pty() {
+    async fn a_phone_writes_and_sizes_a_desktop_pty_only_by_attaching_but_may_close_it() {
         const DESKTOP_PTY: u32 = 9101;
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
@@ -1372,6 +1374,10 @@ mod tests {
         )
         .await;
         let still_listed = crate::modules::pty::remote_attach(DESKTOP_PTY).is_some();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while spawned.alive() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
 
         let refused = |answer: &Answer, id: u32, cmd: &str| {
             err_naming(answer, id, &[cmd, "belongs to the desktop"])
@@ -1380,12 +1386,23 @@ mod tests {
             (
                 refused(&write, 1, "pty_write"),
                 refused(&resize, 2, "pty_resize"),
-                refused(&close, 3, "pty_close"),
+                close,
+                // Kept, ended, until the desktop's own pane closes it: the
+                // page hears the exit as it hears any shell's.
                 still_listed,
                 spawned.alive(),
             ),
-            (true, true, true, true, true),
-            "write {write:?}\nresize {resize:?}\nclose {close:?}"
+            (
+                true,
+                true,
+                Answer::Frame(DesktopFrame::OkJson {
+                    id: 3,
+                    value: serde_json::Value::Null
+                }),
+                true,
+                false
+            ),
+            "write {write:?}\nresize {resize:?}"
         );
     }
 
@@ -1497,6 +1514,231 @@ mod tests {
             ),
             "write {write:?}\nresize {resize:?}\nclose {close:?}\nscreen {:?}",
             String::from_utf8_lossy(&screen),
+        );
+        crate::modules::pty::pty_close(tauri::Manager::state(&app), pty).expect("the owner closes");
+    }
+
+    const SESSION_COMMANDS: &str = "pty_open,pty_write,pty_close,pty_sessions,pty_rename,\
+                                    pty_end,pty_reset_modes,plugin:event|*";
+
+    /// What a phone hears on its link: output on `ON_DATA`, the answers to its
+    /// calls, and the payloads of the desktop events it listens to.
+    #[derive(Default)]
+    struct Heard {
+        output: Vec<u8>,
+        answers: Vec<DesktopFrame>,
+        events: Vec<serde_json::Value>,
+    }
+
+    impl Heard {
+        fn answered(&self, id: u32) -> Option<&DesktopFrame> {
+            self.answers.iter().find(|f| {
+                matches!(f, DesktopFrame::OkJson { id: got, .. } | DesktopFrame::Error { id: got, .. } if *got == id)
+            })
+        }
+
+        /// Terminal `pty` in the list call `id` answered with.
+        fn listed(&self, id: u32, pty: u32) -> Option<serde_json::Value> {
+            match self.answered(id) {
+                Some(DesktopFrame::OkJson { value, .. }) => value
+                    .as_array()?
+                    .iter()
+                    .find(|t| t["id"] == serde_json::json!(pty))
+                    .cloned(),
+                other => panic!("pty_sessions {id} answered {other:?}"),
+            }
+        }
+    }
+
+    async fn hear_until(ws: &mut Ws, heard: &mut Heard, done: impl Fn(&Heard) -> bool) {
+        while !done(heard) {
+            match next(ws).await {
+                Answer::Frame(DesktopFrame::ChRaw {
+                    channel: ON_DATA,
+                    bytes,
+                    ..
+                }) => heard.output.extend_from_slice(&bytes),
+                Answer::Frame(DesktopFrame::Event { payload, .. }) => heard.events.push(payload),
+                Answer::Frame(
+                    answer @ (DesktopFrame::OkJson { .. } | DesktopFrame::Error { .. }),
+                ) => heard.answers.push(answer),
+                // The terminal's exit, on its own channel.
+                Answer::Frame(_) => {}
+                other => panic!("the link ended while waiting: {other:?}"),
+            }
+        }
+    }
+
+    /// The phone's own view of the terminal service (DL-462 item 2), through
+    /// its link and against the real daemon: it lists the terminals, names
+    /// one, hears every rename as it happens, the desktop's included, resets
+    /// one, and ends one. A name past the declared limit is refused naming
+    /// it. Another phone is refused all three changes, by the rule
+    /// `pty_close` keeps.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_phone_lists_names_resets_and_ends_a_terminal_and_hears_every_rename() {
+        use hylla_sessions::modes::PROMPT_RESET;
+        const RENAMED: u32 = 77;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let server = testing::serve(&declaration(Some(SESSION_COMMANDS)), app.handle())
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let mut mine = phone(&server).await;
+        let mut other = phone(&server).await;
+        let pty = open_pty(&mut mine, 1).await;
+        let mut heard = Heard::default();
+        let id_only = serde_json::json!({ "id": pty });
+
+        send(
+            &mut mine,
+            with_args(
+                2,
+                "plugin:event|listen",
+                serde_json::json!({
+                    "event": crate::modules::pty::RENAMED_EVENT,
+                    "target": {"kind": "Any"},
+                    "handler": RENAMED,
+                }),
+            ),
+        )
+        .await;
+        send(
+            &mut mine,
+            with_args(3, "pty_sessions", serde_json::json!({})),
+        )
+        .await;
+        hear_until(&mut mine, &mut heard, |h| h.answered(3).is_some()).await;
+        let first = heard
+            .listed(3, pty)
+            .expect("the phone's terminal is listed");
+        let shell = u32::try_from(first["shellPid"].as_u64().expect("a pid")).expect("a u32");
+        assert_eq!(
+            (
+                heard
+                    .answered(2)
+                    .map(|f| matches!(f, DesktopFrame::OkJson { .. })),
+                first["name"].clone(),
+                first["ended"].clone(),
+            ),
+            (Some(true), serde_json::Value::Null, serde_json::Value::Null),
+            "{first}"
+        );
+
+        // Named on the phone, then on the desktop: each reaches the phone as
+        // it happens, never only on its next read.
+        send(
+            &mut mine,
+            with_args(
+                4,
+                "pty_rename",
+                serde_json::json!({"id": pty, "name": "ON THE PHONE"}),
+            ),
+        )
+        .await;
+        hear_until(&mut mine, &mut heard, |h| {
+            h.answered(4).is_some() && !h.events.is_empty()
+        })
+        .await;
+        let handle = app.handle().clone();
+        tokio::task::spawn_blocking(move || {
+            crate::modules::pty::rename(&handle, pty, Some("FROM THE DESKTOP".into()), None)
+        })
+        .await
+        .expect("the desktop's rename ran")
+        .expect("the desktop renames it");
+        hear_until(&mut mine, &mut heard, |h| h.events.len() >= 2).await;
+        send(
+            &mut mine,
+            with_args(5, "pty_sessions", serde_json::json!({})),
+        )
+        .await;
+        send(
+            &mut mine,
+            with_args(
+                6,
+                "pty_rename",
+                serde_json::json!({"id": pty, "name": "x".repeat(121)}),
+            ),
+        )
+        .await;
+        hear_until(&mut mine, &mut heard, |h| {
+            h.answered(5).is_some() && h.answered(6).is_some()
+        })
+        .await;
+
+        // Another phone changes none of it.
+        for (id, cmd, args) in [
+            (
+                1,
+                "pty_rename",
+                serde_json::json!({"id": pty, "name": "STRANGER"}),
+            ),
+            (2, "pty_reset_modes", id_only.clone()),
+            (3, "pty_end", id_only.clone()),
+        ] {
+            send(&mut other, with_args(id, cmd, args)).await;
+            let answer = answer_to(&mut other, id).await;
+            assert!(
+                refused_with(answer.as_ref(), &[cmd, "another phone"]),
+                "{cmd}: {answer:?}"
+            );
+        }
+
+        let at_reset = heard.output.len();
+        send(&mut mine, with_args(7, "pty_reset_modes", id_only.clone())).await;
+        hear_until(&mut mine, &mut heard, |h| {
+            h.answered(7).is_some()
+                && h.output[at_reset..]
+                    .windows(PROMPT_RESET.len())
+                    .any(|w| w == PROMPT_RESET)
+        })
+        .await;
+        // SAFETY: signal 0 only asks whether the pid exists.
+        let alive = |pid: u32| unsafe { libc::kill(pid as libc::pid_t, 0) == 0 };
+        let alive_before_end = alive(shell);
+        send(&mut mine, with_args(8, "pty_end", id_only.clone())).await;
+        hear_until(&mut mine, &mut heard, |h| h.answered(8).is_some()).await;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while alive(shell) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the shell outlived pty_end"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let null = |id| {
+            Some(DesktopFrame::OkJson {
+                id,
+                value: serde_json::Value::Null,
+            })
+        };
+        assert_eq!(
+            (
+                heard.answered(4).cloned(),
+                heard.events[..2].to_vec(),
+                heard.listed(5, pty).map(|t| t["name"].clone()),
+                refused_with(heard.answered(6), &["at most 120 characters"]),
+                heard.answered(7).cloned(),
+                alive_before_end,
+                heard.answered(8).cloned(),
+            ),
+            (
+                null(4),
+                vec![
+                    serde_json::json!({"id": pty, "name": "ON THE PHONE"}),
+                    serde_json::json!({"id": pty, "name": "FROM THE DESKTOP"}),
+                ],
+                Some(serde_json::json!("FROM THE DESKTOP")),
+                true,
+                null(7),
+                true,
+                null(8),
+            ),
+            "too long: {:?}",
+            heard.answered(6)
         );
         crate::modules::pty::pty_close(tauri::Manager::state(&app), pty).expect("the owner closes");
     }

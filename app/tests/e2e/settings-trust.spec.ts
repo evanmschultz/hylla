@@ -152,6 +152,7 @@ test.describe("Settings > Trusted folders (live devserver, 3 viewports)", () => 
       "Editor",
       "Themes",
       "Shortcuts",
+      "Terminal sessions",
       "Models",
       "Harnesses",
       "Prompts",

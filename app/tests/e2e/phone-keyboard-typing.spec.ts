@@ -352,13 +352,13 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     await page.setViewportSize(zoomed);
     const { detail } = await openOnPhone(page, card);
 
-    // The card's column line clear of Back, the one control in the header.
+    // The card's column line clear of the header's top row: its card actions.
     const under = await detail.evaluate((panel) => {
-      const del = panel.querySelector('[data-testid="kanban-card-back"]');
+      const del = panel.querySelector("[data-card-head-top] button");
       const words = [...panel.querySelectorAll("p")].find((p) =>
         p.textContent?.startsWith("In "),
       );
-      if (!del || !words) return "no Back or no column line";
+      if (!del || !words) return "no card actions or no column line";
       const b = del.getBoundingClientRect();
       const range = document.createRange();
       range.selectNodeContents(words);
@@ -367,7 +367,7 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
           Math.min(r.right, b.right) - Math.max(r.left, b.left) > 1 &&
           Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top) > 1,
       );
-      return hit ? `"${words.textContent}" runs under Back` : "clear";
+      return hit ? `"${words.textContent}" runs under card actions` : "clear";
     });
     expect(under).toBe("clear");
 
@@ -492,12 +492,12 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     await expect(detail.getByRole("button", { name: /delete/i })).toHaveCount(
       0,
     );
+    // The header's fold button first: it is the bar the actions sit on. Back
+    // is the board header's plain arrow, above the card (DL-557 item 3).
     const headerKeys = detail.locator('[data-slot="card-header"] button');
-    // The header's fold button first: it is the bar Back and the actions sit on.
-    await expect(headerKeys).toHaveCount(3);
+    await expect(headerKeys).toHaveCount(2);
     await expect(headerKeys.nth(0)).toHaveAccessibleName("Hide header");
-    await expect(headerKeys.nth(1)).toHaveAccessibleName("Back to board");
-    await expect(headerKeys.nth(2)).toHaveAccessibleName("Card actions");
+    await expect(headerKeys.nth(1)).toHaveAccessibleName("Card actions");
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
@@ -702,19 +702,50 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     const { detail, box } = await openOnPhone(page, card);
     const title = detail.locator('[data-slot="card-title"]');
     const column = detail.locator('[data-slot="card-description"]');
-    await expect(title).toBeVisible();
-    await expect(column).toBeVisible();
     const header = detail.locator('[data-slot="card-header"]');
     const headerHeight = () =>
       header.evaluate((el) => el.getBoundingClientRect().height);
+    const send = detail.getByRole("button", { name: "Send reply" });
+
+    // Sideways the card is too short for its open header, its thread and its
+    // reply box together (DL-578 item 5): the header opens folded to its one
+    // line, the title, and the box and its Send are in view, keyboard down.
+    await expect(detail).toHaveAttribute("data-card-head", "hidden");
+    await page.screenshot({
+      path: testInfo.outputPath(
+        `phone-landscape-card-${testInfo.project.name}.png`,
+      ),
+    });
+    await expect(title).toBeVisible();
     const headerPx = await headerHeight();
+    expect(headerPx, "the header takes one line").toBeLessThanOrEqual(52);
+    await expect(box).toBeInViewport({ ratio: 1 });
+    // Send whole on the glass and on top: inside the screen, inside the
+    // pinned area that holds it, and what a finger there touches.
+    const sendShown = await send.evaluate((el) => {
+      const s = el.getBoundingClientRect();
+      const dock = el.closest("[data-card-dock]")?.getBoundingClientRect();
+      const hit = document.elementFromPoint(
+        s.left + s.width / 2,
+        s.top + s.height / 2,
+      );
+      return {
+        inScreen: s.top >= 0 && s.bottom <= window.innerHeight,
+        inDock:
+          dock !== undefined && s.top >= dock.top && s.bottom <= dock.bottom,
+        onTop: hit !== null && (el.contains(hit) || hit.contains(el)),
+      };
+    });
+    expect(sendShown).toEqual({ inScreen: true, inDock: true, onTop: true });
+    // Its arrow still opens it whole, column and all, and folds it again.
+    await detail.getByRole("button", { name: "Show header" }).click();
+    await expect(column).toBeVisible();
+    await detail.getByRole("button", { name: "Hide header" }).click();
+    await expect(detail).toHaveAttribute("data-card-head", "hidden");
 
     const STRIP = 126;
-    expect(headerPx, "the header alone fills the strip").toBeGreaterThan(
-      STRIP / 2,
-    );
+    await box.focus();
     await showKeyboard(page, viewport.width - STRIP);
-    const send = detail.getByRole("button", { name: "Send reply" });
 
     /** Box and Send both wholly inside the strip, nothing drawn over Send. */
     const inStrip = async (): Promise<string> =>
@@ -763,11 +794,14 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
       ),
     });
 
-    // The keyboard put away: the header is back, whole.
+    // The keyboard put away: the header is back to its one line, and the
+    // box is still in view with what was typed.
     await box.blur();
     await showKeyboard(page, 0);
     await expect.poll(headerHeight).toBe(headerPx);
-    await expect(column).toBeVisible();
+    await expect(title).toBeVisible();
+    // Grown to several lines, it scrolls inside its pinned area, in view.
+    await expect(box).toBeInViewport();
     await expect(box).toHaveValue(LINES.join("\n"));
     expect(errors, errors.join("\n")).toHaveLength(0);
   });

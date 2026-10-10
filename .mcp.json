@@ -13,7 +13,7 @@
       "command": "sh",
       "args": [
         "-c",
-        "exec uv run --with graphifyy --with mcp -m graphify.serve \"${GRAPHIFY_GRAPH_JSON:-$CLAUDE_PROJECT_DIR/graphify-out/graph.json}\""
+        "exec uv run --with graphifyy[mcp]==0.9.79 --with mcp==2.3.0 -m graphify.serve \"${GRAPHIFY_GRAPH_JSON:-$CLAUDE_PROJECT_DIR/graphify-out/graph.json}\""
       ]
     }
   }

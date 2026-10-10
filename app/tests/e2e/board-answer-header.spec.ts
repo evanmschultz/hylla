@@ -82,7 +82,11 @@ async function layout(page: Page) {
     const body = panel?.querySelector('[data-testid="kanban-card-body"]');
     const form = panel?.querySelector('[data-testid="kanban-answer-form"]');
     const headline = body?.querySelector("[data-question-id] h4");
-    const back = panel?.querySelector('[data-testid="kanban-card-back"]');
+    // The header's top row: a board card's actions control. Back is the
+    // board header's arrow, outside the card (DL-557 item 3).
+    const back = panel?.querySelector(
+      '[data-card-head-top] [data-testid="kanban-card-actions"]',
+    );
     if (!panel || !header || !body || !form || !headline || !back)
       throw new Error("the card panel is not laid out");
     const vv = window.visualViewport;
@@ -119,7 +123,8 @@ async function layout(page: Page) {
       headlineBottom: h.bottom,
       headlineOnTop: hit === headline || headline.contains(hit),
       keyboardTop,
-      // Back leaves with the header, clipped to nothing, and is still there.
+      // The top row leaves with the header, clipped to nothing, and is still
+      // there.
       backShown: (() => {
         const h = header.getBoundingClientRect();
         const k = back.getBoundingClientRect();
@@ -315,8 +320,7 @@ test.describe("answering a board question (live devserver)", () => {
       await expect(arrow).toHaveAccessibleName("Hide header");
 
       // Card actions stays while an answer is typed, a finger's size, and
-      // still named in words. Where the keyboard leaves the card tight, it
-      // keeps Back's row, so the open header is no taller for it.
+      // still named in words.
       const actions = detail.getByRole("button", { name: "Card actions" });
       await expect(actions).toBeVisible();
       await expect(actions).toBeInViewport({ ratio: 1 });
@@ -330,16 +334,6 @@ test.describe("answering a board question (live devserver)", () => {
       // lines, the whole header leaves the thread under four lines on both
       // phones, so the case is never skipped.
       expect(tight, "the card is tight with the keyboard up").toBe(true);
-      if (tight) {
-        const backBox = await detail
-          .getByRole("button", { name: "Back to board" })
-          .boundingBox();
-        const middle = (b: typeof backBox) => (b ? b.y + b.height / 2 : NaN);
-        expect(
-          Math.abs(middle(actionsBox) - middle(backBox)),
-          "on Back's row",
-        ).toBeLessThanOrEqual(1);
-      }
       await shot("4c-card-actions-typing");
 
       // Kept open: the next key typed leaves it, and is typed.
@@ -361,12 +355,12 @@ test.describe("answering a board question (live devserver)", () => {
       await expect(box).toBeFocused();
       await page.keyboard.type(" And more.");
 
-      // By keyboard: focus reaching Back brings the header back with it.
-      const toBoard = detail.getByRole("button", { name: "Back to board" });
-      await toBoard.focus();
+      // By keyboard: focus reaching the header's controls brings the header
+      // back with it.
+      await actions.focus();
       await expect.poll(async () => (await layout(page)).head).toBe("shown");
-      await expect(toBoard).toBeVisible();
-      expect((await layout(page)).backShown).toBe(true);
+      await expect(actions).toBeVisible();
+      await expect.poll(async () => (await layout(page)).backShown).toBe(true);
 
       // The keyboard put away: the header is back, whole.
       await box.focus();
@@ -619,20 +613,23 @@ test.describe("answering a board question (live devserver)", () => {
     const card = await longCard(page, testInfo);
     const { detail } = await open(page, card, false);
 
-    // The header holds Back, its own arrow, and the one control that
-    // changes the card's state (DL-434 item 2); no lone Delete or Archive.
+    // The header holds its own arrow and the one control that changes the
+    // card's state (DL-434 item 2); no lone Delete or Archive. The header's
+    // fold button comes first: it is the bar the actions sit on. Back is the
+    // board header's plain arrow, above the card (DL-557 item 3).
     const headerKeys = detail
       .locator('[data-slot="card-header"]')
       .getByRole("button");
-    // The header's fold button first: it is the bar Back and the actions sit on.
-    await expect(headerKeys).toHaveCount(3);
+    await expect(headerKeys).toHaveCount(2);
     await expect(headerKeys.nth(0)).toHaveAccessibleName("Hide header");
-    await expect(headerKeys.nth(1)).toHaveAccessibleName("Back to board");
-    await expect(headerKeys.nth(2)).toHaveAccessibleName("Card actions");
+    await expect(headerKeys.nth(1)).toHaveAccessibleName("Card actions");
+    await expect(
+      page.locator("[data-board-header]").getByRole("button", { name: "Back" }),
+    ).toBeVisible();
     await expect(
       detail.getByRole("button", { name: /delete|archive/i }),
     ).toHaveCount(0);
-    const actions = headerKeys.nth(2);
+    const actions = headerKeys.nth(1);
     expect(
       (await actions.boundingBox())?.height ?? 0,
       "a 44pt target",
@@ -764,10 +761,11 @@ test.describe("answering a board question (live devserver)", () => {
   /**
    * A card entering a column that needs the developer asks him in its own
    * title and text (`card_question_text`). Those show once, in the header and
-   * its Details (DL-521 item 11), so the box says the card is the question.
-   * The card is this case's own and is never answered.
+   * its Details (DL-521 item 11), and the question shows once with one reply
+   * box: nothing points back at it and the box does not restate it (DL-559
+   * item 3). The card is this case's own and is never answered.
    */
-  test("a question asked in the card's own words says the card is the question", async ({
+  test("a question asked in the card's own words shows once, with one reply box", async ({
     page,
   }, testInfo) => {
     const errors = collectBrowserErrors(page);
@@ -797,19 +795,24 @@ test.describe("answering a board question (live devserver)", () => {
     await opener.click();
     const detail = page.getByTestId("kanban-card-detail");
     const question = detail.getByRole("listitem", { name: TITLE });
-    const said = question.getByText("The card above is the question.");
-    await expect(said).toBeVisible();
-    // The pinned box says it replies to the card's question, and is heard as
+    await expect(question).toContainText("Question · Open");
+    await expect(
+      detail.getByText("The card above is the question."),
+    ).toHaveCount(0);
+    // No fold over nothing: its reply box is the one pinned below.
+    await expect(
+      question.getByRole("button", { name: /question by/ }),
+    ).toHaveCount(0);
+    // The one pinned box does not restate the question, and is heard as
     // replying to the card's title.
     const box = detail.getByRole("textbox", {
       name: `Your reply to: ${TITLE}`,
     });
-    await expect(detail.getByTestId("kanban-answer-form")).toContainText(
-      "Reply to: this card's question",
-    );
-    const saidAt = await said.boundingBox();
-    const boxAt = await box.boundingBox();
-    expect(saidAt?.y ?? 1e9, "said above the box").toBeLessThan(boxAt?.y ?? 0);
+    await expect(box).toBeVisible();
+    const form = detail.getByTestId("kanban-answer-form");
+    await expect(form).not.toContainText("Reply to");
+    await expect(form).toContainText("Your reply");
+    await expect(detail.getByRole("textbox")).toHaveCount(1);
     // Nothing copied: one title, one Details.
     await expect(detail.getByText(TITLE, { exact: true })).toHaveCount(1);
     await detail.getByRole("button", { name: "Show details" }).click();

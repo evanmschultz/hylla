@@ -86,7 +86,9 @@
 //! value, then [`LSP_PRIVATE_HOME_STEP`] `lsp_servers.private_home`, whether a
 //! server runs with a home directory of its own, then [`LSP_WORKSPACE_STEP`]
 //! `lsp_servers.workspace`, what a server's workspace copy needs and how it is
-//! told its projects, then [`BOARD_CONTROL_STEP`] the board's colours, card
+//! told its projects, then [`TERMINAL_SESSIONS_STEP`] writes the shipped
+//! `name_max_chars` and `close_grace_ms` into a `terminal.sessions` row that
+//! predates them, then [`BOARD_CONTROL_STEP`] the board's colours, card
 //! kinds and entry labels, each column's hidden, private and colour, the
 //! Drafts column). Each
 //! future change appends a `DDL_V{n}`
@@ -108,7 +110,12 @@ pub const SCHEMA_VERSION: i64 = BOARD_CONTROL_STEP;
 /// The version the step adding the board registries, the column flags, the
 /// Drafts column stamps. ONE constant, so its place
 /// in the sequence moves in one place.
-pub(crate) const BOARD_CONTROL_STEP: i64 = LSP_WORKSPACE_STEP + 1;
+pub(crate) const BOARD_CONTROL_STEP: i64 = TERMINAL_SESSIONS_STEP + 1;
+
+/// The version the step writing the shipped `name_max_chars` and
+/// `close_grace_ms` into a `terminal.sessions` row that predates them stamps.
+/// ONE constant, so its place in the sequence moves in one place.
+pub(crate) const TERMINAL_SESSIONS_STEP: i64 = LSP_WORKSPACE_STEP + 1;
 
 /// The version the step adding `lsp_servers.workspace` stamps. ONE constant,
 /// so its place in the sequence moves in one place.
@@ -1275,6 +1282,20 @@ UPDATE settings
  WHERE key = 'lsp.session_bounds'
    AND json_type(value, ?1) = 'integer'
    AND json_extract(value, ?1) = 30000
+"#;
+
+/// The [`TERMINAL_SESSIONS_STEP`] step, once per field: a `terminal.sessions`
+/// row saved before the field existed takes the shipped value, so an existing
+/// install keeps reading cleanly and can see and edit it; a row that holds the
+/// field keeps its own. `?1` the JSON path, `?2` the value, `?3` the
+/// timestamp. Self-idempotent. FROZEN once shipped.
+const DDL_TERMINAL_SESSIONS_FIELD: &str = r#"
+UPDATE settings
+   SET value = json_set(value, ?1, ?2),
+       updated_at = ?3
+ WHERE key = 'terminal.sessions'
+   AND json_type(value) = 'object'
+   AND json_type(value, ?1) IS NULL
 "#;
 
 /// The [`LSP_PRIVATE_HOME_STEP`] column: `lsp_servers.private_home`, whether
@@ -2606,6 +2627,32 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
             // As on the `LSP_PRIVATE_HOME_STEP` arm.
             if table_exists(tx, "lsp_servers")? && !column_exists(tx, "lsp_servers", "workspace")? {
                 tx.execute_batch(DDL_LSP_WORKSPACE).seal()?;
+            }
+        }
+        from if from == TERMINAL_SESSIONS_STEP - 1 => {
+            // TABLE guard as on the `PHONE_LINK_RECHECK_STEP` arm.
+            if table_exists(tx, "settings")? {
+                let shipped = crate::shipped_terminal_sessions()?;
+                let now = util::now_rfc3339()?;
+                for (path, value) in [
+                    ("$.name_max_chars", shipped.name_max_chars),
+                    ("$.close_grace_ms", shipped.close_grace_ms),
+                ] {
+                    let value = i64::try_from(value.get()).map_err(|e| {
+                        SettingsError::CorruptRow(format!(
+                            "shipped terminal.sessions {path} {value}: {e}"
+                        ))
+                    })?;
+                    tx.execute(
+                        DDL_TERMINAL_SESSIONS_FIELD,
+                        [
+                            Value::Text(path.to_owned()),
+                            Value::Integer(value),
+                            Value::Text(now.clone()),
+                        ],
+                    )
+                    .seal()?;
+                }
             }
         }
         from if from == BOARD_CONTROL_STEP - 1 => {
@@ -6375,11 +6422,13 @@ mod tests {
                 LSP_QUERY_WAIT_STEP,
                 LSP_PRIVATE_HOME_STEP,
                 LSP_WORKSPACE_STEP,
+                TERMINAL_SESSIONS_STEP,
                 BOARD_CONTROL_STEP,
                 SCHEMA_VERSION,
             ],
             [
-                35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 54
+                35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
+                55
             ],
             "a shipped step number never moves; a new step appends"
         );

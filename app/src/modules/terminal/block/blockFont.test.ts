@@ -23,4 +23,22 @@ describe("block terminal chrome", () => {
       );
     }
   });
+
+  it("every rule that draws in the terminal's face draws at the terminal's weight", () => {
+    const css = readFileSync(
+      fileURLToPath(new URL("./block.css", import.meta.url)),
+      "utf8",
+    );
+    const rules = [...css.matchAll(/[^{}]+\{([^}]*)\}/g)]
+      .map((m) => m[1] ?? "")
+      .filter((body) =>
+        /font-family:\s*var\(--terminal-font-family/.test(body),
+      );
+    expect(rules.length).toBeGreaterThan(0);
+    for (const body of rules) {
+      expect(body).toMatch(
+        /font-weight:\s*var\(--terminal-font-weight, var\(--code-font-weight, normal\)\);/,
+      );
+    }
+  });
 });

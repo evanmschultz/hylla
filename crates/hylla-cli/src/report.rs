@@ -19,6 +19,7 @@ use crate::cmd::routes::RoutesReport;
 use crate::cmd::search::SearchCliReport;
 use crate::cmd::settings::SettingsReport;
 use crate::cmd::skill::SkillReport;
+use crate::cmd::terminal::TerminalReport;
 use crate::cmd::trust::TrustReport;
 use crate::cmd::workflow::WorkflowRunReport;
 
@@ -45,6 +46,8 @@ pub enum Report {
     Settings(SettingsReport),
     /// `hylla search`'s result — ranked hits plus the drain/truncation state.
     Search(SearchCliReport),
+    /// `hylla terminal {list,close}`'s result.
+    Terminal(TerminalReport),
     /// `hylla ingest retractions`' result — real veracity-reconcile counts plus
     /// resolved conflicts + unmatched DOIs surfaced verbatim.
     Retraction(RetractionReport),
@@ -390,6 +393,7 @@ impl Report {
             },
             Report::Settings(r) => r.human(),
             Report::Board(r) => r.line.clone(),
+            Report::Terminal(r) => r.human(),
             Report::Routes(r) => match r {
                 RoutesReport::List { entries, truncated } => {
                     let mut out =

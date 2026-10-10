@@ -1,5 +1,4 @@
 import { expect, type Page, test } from "@playwright/test";
-
 import { assertClean, scanWithTargets } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
@@ -74,6 +73,17 @@ async function expectOrder(
   expect(compared, `${label}: cards compared`).toBeGreaterThan(1);
 }
 
+/**
+ * The board's search sits folded behind a magnifier in its header row and
+ * opens in that row (DL-557, DL-578 item 1).
+ */
+async function openFinder(page: Page): Promise<void> {
+  const open = page.getByTestId("kanban-search-open");
+  await expect(open).toBeVisible({ timeout: 30_000 });
+  await open.click();
+  await expect(page.getByTestId("kanban-finder")).toBeVisible();
+}
+
 async function pickSort(page: Page, name: string): Promise<void> {
   await page.getByTestId("kanban-sort").click();
   await page.getByRole("option", { name, exact: true }).click();
@@ -87,8 +97,7 @@ test.describe("board sort and filter (live devserver)", () => {
     const project = testInfo.project.name;
     const errors = collectBrowserErrors(page);
     await page.goto(KANBAN_URL);
-    const finder = page.getByTestId("kanban-finder");
-    await expect(finder).toBeVisible({ timeout: 30_000 });
+    await openFinder(page);
     await expect(page.locator("[data-board-card-id]").first()).toBeVisible();
 
     // Default: newest first, said as what the control does.
@@ -186,9 +195,7 @@ test.describe("board sort and filter (live devserver)", () => {
     const project = testInfo.project.name;
     const errors = collectBrowserErrors(page);
     await page.goto(KANBAN_URL);
-    await expect(page.getByTestId("kanban-finder")).toBeVisible({
-      timeout: 30_000,
-    });
+    await openFinder(page);
     // "Fjord" is in the seeded release cards' questions, never in a title or
     // a card's own text, so only a search that reads the thread finds them.
     // Typed part way: the last word is the start of a word (DL-560).
@@ -264,8 +271,11 @@ test.describe("board sort and filter (live devserver)", () => {
     const width = page.viewportSize()?.width ?? 1280;
     await page.setViewportSize({ width, height: 420 });
     await page.goto(KANBAN_URL);
-    const bar = page.getByTestId("kanban-finder-bar");
-    await expect(bar).toBeVisible({ timeout: 30_000 });
+    await openFinder(page);
+    // The board's one header row holds them, with "Board" kept in view.
+    const bar = page.locator("[data-board-header]");
+    await expect(bar).toBeVisible();
+    await expect(bar.getByRole("heading", { name: "Board" })).toBeVisible();
     const strip = page.locator("[data-column-strip]");
     await expect(strip).toBeVisible();
     // The seed asks questions, yet nothing lists them apart from their
@@ -319,8 +329,11 @@ test.describe("board sort and filter (live devserver)", () => {
     // A 480 x 682 panel at the app's 200% zoom is 240 x 341 CSS px.
     await page.setViewportSize({ width: 240, height: 341 });
     await page.goto(KANBAN_URL);
-    const bar = page.getByTestId("kanban-finder-bar");
-    await expect(bar).toBeVisible({ timeout: 30_000 });
+    // The finder opens in the board's one header row (DL-557), which holds
+    // at the top only while it is no taller than half the view.
+    await openFinder(page);
+    const bar = page.locator("[data-board-header]");
+    await expect(bar).toBeVisible();
     await page.evaluate(() =>
       document.documentElement.style.setProperty("--app-zoom", "2"),
     );
@@ -377,13 +390,15 @@ test.describe("board sort and filter (live devserver)", () => {
       "phone widths only; the desktop layout is judged by the test above",
     );
     await page.goto(KANBAN_URL);
-    const finder = page.getByTestId("kanban-finder");
-    await expect(finder).toBeVisible({ timeout: 30_000 });
+    await openFinder(page);
     const toggle = page.getByRole("button", { name: "Filters", exact: true });
     await toggle.click();
     const width = page.viewportSize()?.width ?? 0;
+    // "Board" stays in view beside the open search (DL-578 item 1).
+    await expect(page.getByRole("heading", { name: "Board" })).toBeInViewport();
     for (const target of [
       page.getByRole("searchbox", { name: "Search cards" }),
+      page.getByRole("button", { name: "Close search" }),
       page.getByTestId("kanban-sort"),
       toggle,
       page.getByTestId("kanban-filter-column"),

@@ -39,6 +39,9 @@ hylla-chat-client = { path = "../hylla-chat-client" }
 hylla-audit = { path = "../hylla-audit" }
 # work.db card surface: hylla_card_* / hylla_board_get.
 hylla-work = { path = "../hylla-work" }
+# hylla_terminal_{list,close}: the desktop's terminals, through the daemon that
+# holds them.
+hylla-sessions = { path = "../hylla-sessions" }
 # GDD commit leg (D5b hylla_gdd_commit): commit_as w/ explicit SignatureRef — never commit()
 gix = { workspace = true, features = ["revision", "status", "sha1", "tree-editor", "index"] }
 rmcp = { workspace = true }

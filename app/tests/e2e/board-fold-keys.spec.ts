@@ -58,7 +58,7 @@ test.describe("a fold bar on the desktop (live devserver)", () => {
 
     // Reached by Tab, as a keyboard reaches it: from the card's header
     // onward, never by a focus() a person cannot make.
-    await detail.getByTestId("kanban-card-back").focus();
+    await detail.getByTestId("kanban-card-head-toggle").focus();
     let reached = false;
     for (let i = 0; i < 12 && !reached; i++) {
       await page.keyboard.press("Tab");
@@ -128,7 +128,7 @@ test.describe("a fold bar on the desktop (live devserver)", () => {
     await picture(page, info, "details-hover-tint");
     // And by the keyboard: the ring is drawn clear of the word.
     await page.mouse.move(0, 0);
-    await detail.getByTestId("kanban-card-back").focus();
+    await detail.getByTestId("kanban-card-head-toggle").focus();
     for (let i = 0; i < 12; i++) {
       await page.keyboard.press("Tab");
       if (await press.evaluate((el) => el === document.activeElement)) break;
@@ -207,7 +207,7 @@ test.describe("a fold bar on the desktop (live devserver)", () => {
     }
   });
 
-  test("the header is a fold bar: the room beside Back folds it, Space opens it", async ({
+  test("the header is a fold bar: the room beside Card actions folds it, Space opens it", async ({
     page,
   }, info) => {
     desktopOnly(info);
@@ -248,12 +248,15 @@ test.describe("a fold bar on the desktop (live devserver)", () => {
     // Folded, its title is the bar: a press on it opens the header.
     await pressOn(page, detail.locator('[data-slot="card-title"]'));
     await expect(detail).toHaveAttribute("data-card-head", "shown");
-    // Back is still Back, never a fold.
-    await expect(detail.getByTestId("kanban-card-back")).toBeVisible();
+    // Card actions is still its own control, never a fold. Back is the
+    // board header's arrow, above the card (DL-557 item 3).
+    const actions = detail.getByTestId("kanban-card-actions");
+    await expect(actions).toBeVisible();
+    await expect(page.getByTestId("kanban-card-back")).toBeVisible();
 
-    // And by the keyboard: the bar's button comes just before Back, as the
-    // bar comes before what sits on it; Space folds it and opens it.
-    await detail.getByTestId("kanban-card-back").focus();
+    // And by the keyboard: the bar's button comes just before Card actions,
+    // as the bar comes before what sits on it; Space folds it and opens it.
+    await actions.focus();
     await page.keyboard.press("Shift+Tab");
     await expect(press).toBeFocused();
     await page.keyboard.press(" ");

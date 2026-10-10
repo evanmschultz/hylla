@@ -99,13 +99,16 @@ const HELD_COVERS = "-mx-1 bg-card px-1";
  * in it, brings the row back, and the header folds for the writing where it
  * must (`useCardHeader`). Only an empty box's: its Send cannot be pressed,
  * so the row never goes from under a press, as WebKit moving focus to the
- * card on a press of Send would make it.
+ * card on a press of Send would make it. A menu opened from the box's area,
+ * as who it goes to opens, takes focus into the menu but keeps the row: gone,
+ * it moved the menu's button and the menu under the press that opened it,
+ * and the release picked a name.
  *
  * Decided by the stylesheet, so `markTightPanel` measures with the row in
  * place and the row comes back in the frame focus moves.
  */
 const SEND_ROW_AWAY_AT_REST =
-  "[[data-card-tight]_[data-card-dock]:not(:focus-within)_[data-composer-empty]_&]:hidden";
+  "[[data-card-tight]_[data-card-dock]:not(:focus-within):not(:has([aria-haspopup=menu][aria-expanded=true]))_[data-composer-empty]_&]:hidden";
 
 /** The bar's Markdown keys over a composer, in the order they show. */
 const MARKDOWN_KEYS: readonly {

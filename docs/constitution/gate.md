@@ -100,7 +100,8 @@ and runs only what it selects.
 GATE_BASE=main`. `lanes.py env <job>` prints that line. `cargo xtask gate-plan --base main` alone
 prints what the lane owes without running it. Its dirs start from the shared warm seed, and a
 merge into the lane swaps a moved dir for the current seed by itself (DL-591; the after-merge
-hooks `lanes.py new` installs, `lanes.py hooks check`).
+hooks `lanes.py new` installs, `lanes.py hooks check`). `lanes.py new <job> --card <key>` refuses
+while any lane holds unmerged commits with no standing lease or keep, and names each way out.
 
 **PUSH, until MVP (DL-436 item 2).** After `GATE_RESULT: PASS`, push with `git push --no-verify` and
 pin CI to that exact SHA. The container run in the pre-push hook is retired (DL-440 item 3). Hosted
@@ -227,7 +228,9 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # THE REAL-APP FILES TIER (DL-435 item 4): the front end's boundary fakes (`FakeDisk`,
 # `FakeAttachments`) checked call for call against the real desktop, and a real AppKit mouse
 # drag. `real_app_files` starts the app IN THE BACKGROUND on a throwaway home and data dir and
-# runs `app/tests/real-app/{explorer,attachments}.test.ts` on it; a skipped spec fails it.
+# runs `app/tests/real-app/{explorer,attachments,markup}.test.ts` on it; a skipped spec fails it.
+# `real_app_terminals` runs `terminals.test.ts` on an app of its own: it takes the app's focus and
+# windows, which broke the file specs when vitest ran them beside it in one app.
 # `real_app_terminal_drop` drops files on a real terminal through AppKit, a staged screenshot
 # the drag removes among them, and reads what the shell was typed and the kept copy's bytes.
 # `real_app_card_drop` drops files on an open board card, one of them while a comment is
@@ -246,7 +249,7 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # `shared` here, else `lane`. The map's xtask builds in the gate's own dir.
 GATE_BACKEND="$(env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-backend --checkout . --base "${GATE_BASE:-origin/main}")" \
   || { echo "GATE_RESULT: FAIL (no backend decision)"; exit 1; }
-GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminal_drop) | binary(real_app_card_drop) | binary(real_app_board_control)'
+GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_terminal_drop) | binary(real_app_card_drop) | binary(real_app_board_control)'
 if runs real-app; then
   step real-app-frontend env -C app pnpm build
   if [ "$GATE_BACKEND" = shared ]; then
@@ -414,7 +417,8 @@ a pipeline INSIDE this script; it does NOT protect `bash gate.sh | tail`, becaus
 setting belongs to the shell that owns the pipeline, and there the outer shell owns it.
 
 **A reported SKIP is not a false pass — but it is not a pass either; name every skipped tier.** Then:
-affected non-Rust gates; orchestrator commits and runs `graphify update .` after every commit;
+affected non-Rust gates; orchestrator commits (the commit's hook rebuilds the graph;
+`lanegraph.py wait <checkout>` confirms it is at HEAD, process.md §7);
 brings the board up to date; then pushes (standing-authorized, §6; `--no-verify` until MVP, DL-436)
 and pins CI to the exact SHA. The
 ORCHESTRATOR may `git add -N` untracked files before diff review — **subagents never stage** (§6).

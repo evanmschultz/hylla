@@ -407,6 +407,13 @@ async fn build_server(
     let work = open_work_graph(config_path, &cascade).await?;
     let work_limits =
         hylla_work::WorkLimits::resolve(&cascade).context("resolve the work.limits declaration")?;
+    // The desktop's terminals: the service on this data root, under the reply
+    // bound the desktop declared for it. Undeclared, the terminal tools refuse
+    // by name.
+    let terminal_bounds = settings
+        .terminal_sessions()
+        .await
+        .context("read the terminal_sessions bounds")?;
     let board_channel = board_channel(&cascade, card_pin.as_ref(), args.board_channel.as_deref())?;
     // Resolved before serving so a broken sink declaration refuses startup
     // rather than surfacing on the first question.
@@ -473,6 +480,16 @@ async fn build_server(
     };
     let server = match commit_identity {
         Some(identity) => server.with_commit_identity(identity),
+        None => server,
+    };
+    let server = match terminal_bounds {
+        Some(bounds) => server.with_terminal_sessions(
+            common::resolve_dirs(config_path)?
+                .terminal_sessions_socket()
+                .path,
+            std::time::Duration::from_millis(bounds.connect_timeout_ms.get()),
+            std::time::Duration::from_millis(bounds.close_grace_ms.get()),
+        ),
         None => server,
     };
     let server = match card_pin {

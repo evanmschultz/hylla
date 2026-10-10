@@ -1,0 +1,132 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+/** What the terminal service answers `pty_sessions` with, per test. */
+const service = vi.hoisted(() => ({ answer: [] as unknown }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(async (cmd: string) => {
+    if (cmd === "pty_sessions") return service.answer;
+    throw new Error(`unexpected ${cmd}`);
+  }),
+}));
+
+import {
+  describedName,
+  folderName,
+  refreshTerminalNames,
+  type TerminalSession,
+  terminalNames,
+  useTerminalNames,
+} from "./terminalNames";
+
+function session(
+  id: number,
+  over: Partial<TerminalSession> = {},
+): TerminalSession {
+  return {
+    id,
+    shellPid: 1000 + id,
+    name: null,
+    command: "zsh",
+    folder: "/Users/me/code/hylla",
+    startedMs: 1,
+    outputMs: 2,
+    ended: null,
+    service: "/data/sessions.sock",
+    ...over,
+  };
+}
+
+describe("terminal names (DL-462)", () => {
+  it("names a terminal by its folder and running command", () => {
+    const names = terminalNames([
+      session(1),
+      session(2, { command: "claude" }),
+      session(3, { folder: "/Users/me/notes", command: "vim" }),
+    ]);
+    expect([...names]).toEqual([
+      [1, "hylla · zsh"],
+      [2, "hylla · claude"],
+      [3, "notes · vim"],
+    ]);
+  });
+
+  it("numbers only the terminals that would otherwise read the same, in id order", () => {
+    const names = terminalNames([
+      session(9, { command: "claude" }),
+      session(4, { command: "claude" }),
+      session(5),
+    ]);
+    expect(names.get(4)).toBe("hylla · claude 1");
+    expect(names.get(9)).toBe("hylla · claude 2");
+    expect(names.get(5)).toBe("hylla · zsh");
+  });
+
+  it("shows a given name as it is, and it takes no number", () => {
+    const names = terminalNames([
+      session(1, { name: "HYLLA - MAIN", command: "claude" }),
+      session(2, { name: "HYLLA - SIG", command: "claude" }),
+      session(3, { command: "claude" }),
+    ]);
+    expect(names.get(1)).toBe("HYLLA - MAIN");
+    expect(names.get(2)).toBe("HYLLA - SIG");
+    expect(names.get(3)).toBe("hylla · claude");
+  });
+
+  it("says what it can when the service knows only part, and the number when it knows nothing", () => {
+    const names = terminalNames([
+      session(1, { folder: null }),
+      session(2, { command: null }),
+      session(3, { folder: null, command: null }),
+      session(4, { folder: null, command: null, ended: 0 }),
+    ]);
+    expect([...names.values()]).toEqual([
+      "zsh",
+      "hylla",
+      "Terminal 3",
+      "Ended terminal 4",
+    ]);
+  });
+
+  it("reads a folder's last part, and the root as itself", () => {
+    expect(folderName("/Users/me/code/hylla/")).toBe("hylla");
+    expect(folderName("C:\\Users\\me")).toBe("me");
+    expect(folderName("/")).toBe("/");
+    expect(describedName(session(1, { folder: "/" }))).toBe("/ · zsh");
+  });
+});
+
+describe("reading the terminals from the service", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useTerminalNames.setState({
+      sessions: [],
+      names: new Map(),
+      error: null,
+      loaded: false,
+    });
+  });
+
+  it("an empty list is no terminals, and no error", async () => {
+    service.answer = [];
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    await refreshTerminalNames();
+    const state = useTerminalNames.getState();
+    expect(state).toMatchObject({ sessions: [], error: null, loaded: true });
+    expect(logged).not.toHaveBeenCalled();
+  });
+
+  it("an answer that is not a list is the service's fault, said in those words", async () => {
+    service.answer = null;
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    await refreshTerminalNames();
+    const { error, loaded } = useTerminalNames.getState();
+    expect(loaded).toBe(true);
+    expect(error).toBe(
+      "Error: pty_sessions answered null, not a list of terminals",
+    );
+    expect(logged).toHaveBeenCalledWith(
+      "[hylla] could not list the terminals:",
+      error,
+    );
+  });
+});

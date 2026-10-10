@@ -1,3 +1,4 @@
+import { CountBubble } from "@/components/ui/count-bubble";
 import { cn } from "@/lib/utils";
 import { givenTitle, sessionName } from "@/modules/tabs/lib/sessionName";
 import { mirrorsShell } from "@/modules/tabs/lib/shellTabs";
@@ -104,11 +105,16 @@ type Props = {
   computer: string | null;
   onPick: (tabId: number) => void;
   onOpen: (session: DesktopSessionInfo) => void;
+  /** What is new in each terminal, by the tab showing it. */
+  counts?: ReadonlyMap<number, number>;
 };
+
+const NO_COUNTS: ReadonlyMap<number, number> = new Map();
 
 /**
  * The rows of the phone's terminal list. Each says which terminal it is, the
- * computer it runs on, whether it is the one on screen, and who is in it.
+ * computer it runs on, whether it is the one on screen, who is in it, and
+ * how much is new in it.
  */
 export function PhoneDrawerSection({
   rows,
@@ -116,13 +122,15 @@ export function PhoneDrawerSection({
   computer,
   onPick,
   onOpen,
+  counts = NO_COUNTS,
 }: Props) {
   return (
     <ul data-testid="terminal-rows">
       {rows.map((row) => {
         const onScreen = row.tabId !== null && row.tabId === activeId;
+        const count = row.tabId === null ? 0 : (counts.get(row.tabId) ?? 0);
         return (
-          <li key={row.key}>
+          <li key={row.key} className="relative">
             <button
               type="button"
               onClick={() => {
@@ -135,6 +143,8 @@ export function PhoneDrawerSection({
                 // reliably. It grows with its lines at a big text size.
                 "flex min-h-11 w-full flex-col items-start gap-0.5 px-4 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset",
                 onScreen ? "bg-foreground/[0.07]" : "",
+                // Room for the count at the row's end, so no word runs under it.
+                count > 0 ? "pr-12" : "",
               )}
             >
               <span
@@ -146,6 +156,9 @@ export function PhoneDrawerSection({
                 )}
               >
                 {row.name}
+                {count > 0 ? (
+                  <span className="sr-only">, {count} new</span>
+                ) : null}
               </span>
               <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-sm text-muted-foreground">
                 <span className="min-w-0 break-words">{runsOn(computer)}</span>
@@ -160,6 +173,10 @@ export function PhoneDrawerSection({
                 <SessionWord pty={row.sessionId} computer={computer} />
               </span>
             </button>
+            <CountBubble
+              count={count}
+              className="absolute top-1/2 right-4 -translate-y-1/2"
+            />
           </li>
         );
       })}

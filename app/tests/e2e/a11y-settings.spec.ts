@@ -13,6 +13,7 @@ import {
   BACKEND,
   SETTINGS_ROUTES,
   settled,
+  terminalSessions,
 } from "./a11y-ipc";
 import {
   assertClean,
@@ -169,6 +170,7 @@ function nativeAnswers(
   return {
     pty_list_shells: [],
     wsl_list_distros: [],
+    pty_sessions: terminalSessions(Date.now()),
     remote_link_settings_show: link,
     remote_link_addresses: [
       { kind: "tailscale", ip: "100.101.102.103", take: true },
@@ -194,6 +196,7 @@ const TABS = [
   ["editor", "Editor"],
   ["themes", "Themes"],
   ["shortcuts", "Shortcuts"],
+  ["terminals", "Terminal sessions"],
   ["models", "Models"],
   ["harness", "Harnesses"],
   ["prompts", "Prompts"],

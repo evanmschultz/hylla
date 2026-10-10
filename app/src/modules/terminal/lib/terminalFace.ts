@@ -1,3 +1,4 @@
+import { weightNumber } from "@/modules/settings/fontSettings";
 import { invoke } from "@tauri-apps/api/core";
 
 /**
@@ -28,8 +29,6 @@ const PAGE_FAMILIES = new Set([
   "system-ui",
 ]);
 
-/** xterm's bold weight: `fontWeightBold` is left at its default. */
-const BOLD = 700;
 /** The lightest weight `fonts.rs` counts as a bold face. */
 const BOLD_FROM = 600;
 
@@ -56,22 +55,18 @@ function aliasFor(family: string): string {
   return `Hylla terminal ${family}`;
 }
 
-/** A setting's weight as the number CSS matches on. */
-function cssWeight(weight: string): number {
-  if (weight === "bold") return BOLD;
-  const n = Number(weight);
-  return Number.isFinite(n) && n > 0 ? n : 400;
-}
-
 /**
- * The weights to register the family's faces at: the terminal's own and bold.
- * A family with no bold face is registered once, below bold, so WebKit draws
- * bold itself: the regular face registered as bold is drawn as it is.
+ * The weights to register the family's faces at: the terminal's own and its
+ * bold, the one xterm draws bold cells at (`fontWeightBold`). The host answers
+ * each with the family's nearest face, so a bold heavier than the family has
+ * draws its heaviest. A family with no bold face is registered once, below
+ * bold, so WebKit draws bold itself: the regular face registered as bold is
+ * drawn as it is.
  */
-function weightsFor(weight: string, found: Installed): number[] {
-  const own = cssWeight(weight);
+function weightsFor(weight: string, bold: string, found: Installed): number[] {
+  const own = weightNumber(weight);
   if (!found.bold) return [own >= BOLD_FROM ? 400 : own];
-  return [...new Set([own, BOLD])];
+  return [...new Set([own, weightNumber(bold)])];
 }
 
 /** The first family of a stack, unquoted, when the page may lack it. */
@@ -171,6 +166,7 @@ function setRefusal(next: TerminalFontRefusal | null): void {
 export async function loadTerminalFace(
   stack: string,
   weight: string,
+  bold: string,
 ): Promise<void> {
   const call = ++latest;
   const head = installedHead(stack);
@@ -182,7 +178,7 @@ export async function loadTerminalFace(
   let reason: string | null = lookup.ok ? null : lookup.reason;
   if (lookup.ok && !lookup.found.system) {
     const failed = await Promise.all(
-      weightsFor(weight, lookup.found).map((w) =>
+      weightsFor(weight, bold, lookup.found).map((w) =>
         loadWeight(lookup.found.family, w),
       ),
     );
@@ -197,11 +193,15 @@ export async function loadTerminalFace(
  * The stack the terminal draws with: the registered face first once every
  * weight it needs has loaded, else the stack as declared.
  */
-export function terminalStack(stack: string, weight: string): string {
+export function terminalStack(
+  stack: string,
+  weight: string,
+  bold: string,
+): string {
   const head = installedHead(stack);
   const found = head ? familyOf.get(head) : undefined;
   if (!found || found.system) return stack;
-  const ready = weightsFor(weight, found).every((w) =>
+  const ready = weightsFor(weight, bold, found).every((w) =>
     loaded.has(`${found.family}\u0000${w}`),
   );
   return ready ? `"${aliasFor(found.family)}", ${stack}` : stack;

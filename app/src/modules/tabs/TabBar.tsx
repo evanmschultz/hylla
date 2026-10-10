@@ -385,6 +385,7 @@ export function TabBar({
           size="icon"
           className="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
           title="New tab"
+          aria-label="New tab"
         >
           <HugeiconsIcon icon={PlusSignIcon} size={14} strokeWidth={2} />
         </Button>
@@ -615,6 +616,9 @@ export function TabBar({
                 <button
                   type="button"
                   data-tab-activation={t.id}
+                  // A long label ends in an ellipsis; the whole of it shows on
+                  // hover, and the text a screen reader reads is never cut.
+                  title={labelFor(t)}
                   aria-pressed={isActive}
                   tabIndex={isActive ? 0 : -1}
                   onClick={(e) => {

@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use crate::proto::{
     self, AttachOnly, Attached, Dismiss, Exited, Handover, HandoverResult, Hello, Identity,
-    InputStalled, Listed, Mismatch, Moving, NoSession, Open, PROTOCOL, ProtoError, Refused, Resize,
-    Tag,
+    InputStalled, Listed, Mismatch, Moving, NoSession, Open, PROTOCOL, ProtoError, Refused, Rename,
+    ResetModes, Resize, Tag,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -534,14 +534,21 @@ pub fn list(socket: &Path, timeout: Duration) -> Result<Vec<Listed>, ClientError
 }
 
 /// Ends `session` without attaching to it, so no client that holds it is
-/// taken over: a running shell is hung up, an ended session is forgotten.
+/// taken over: a running shell is hung up, and whatever is still running in
+/// its session `grace` later is killed; an ended session is forgotten.
 /// False when the daemon holds no such session.
-pub fn dismiss(socket: &Path, session: &str, timeout: Duration) -> Result<bool, ClientError> {
+pub fn dismiss(
+    socket: &Path,
+    session: &str,
+    grace: Duration,
+    timeout: Duration,
+) -> Result<bool, ClientError> {
     let mut conn = Conn::connect(socket, timeout)?;
     conn.write_json(
         Tag::Dismiss,
         &Dismiss {
             session: session.to_owned(),
+            grace_ms: Some(u64::try_from(grace.as_millis()).unwrap_or(u64::MAX)),
         },
     )?;
     match conn.frame()? {
@@ -549,6 +556,53 @@ pub fn dismiss(socket: &Path, session: &str, timeout: Duration) -> Result<bool, 
         (Tag::NoSession, _) => Ok(false),
         (Tag::Refused, body) => Err(refused(&body)),
         (got, _) => Err(unexpected(Tag::Dismissed, got)),
+    }
+}
+
+/// Gives `session` the person's own name, or takes it away with `None`.
+/// False when the daemon holds no such session. A name longer than
+/// `max_chars` characters, and a daemon too old to keep names, answer
+/// [`ClientError::Refused`] saying why.
+pub fn rename(
+    socket: &Path,
+    session: &str,
+    name: Option<&str>,
+    max_chars: u64,
+    timeout: Duration,
+) -> Result<bool, ClientError> {
+    let mut conn = Conn::connect(socket, timeout)?;
+    conn.write_json(
+        Tag::Rename,
+        &Rename {
+            session: session.to_owned(),
+            name: name.map(str::to_owned),
+            max_chars,
+        },
+    )?;
+    done(&mut conn)
+}
+
+/// Writes [`crate::modes::PROMPT_RESET`] into `session`'s output, so every
+/// viewer and every later replay turns the mouse, focus reports and the
+/// alternate screen off, and shows the cursor. False when the daemon holds no
+/// such session.
+pub fn reset_modes(socket: &Path, session: &str, timeout: Duration) -> Result<bool, ClientError> {
+    let mut conn = Conn::connect(socket, timeout)?;
+    conn.write_json(
+        Tag::ResetModes,
+        &ResetModes {
+            session: session.to_owned(),
+        },
+    )?;
+    done(&mut conn)
+}
+
+fn done(conn: &mut Conn) -> Result<bool, ClientError> {
+    match conn.frame()? {
+        (Tag::Done, _) => Ok(true),
+        (Tag::NoSession, _) => Ok(false),
+        (Tag::Refused, body) => Err(refused(&body)),
+        (got, _) => Err(unexpected(Tag::Done, got)),
     }
 }
 
@@ -688,7 +742,7 @@ mod tests {
         let results = [
             Client::open(&socket, &shell(), timeout).map(drop),
             list(&socket, timeout).map(drop),
-            dismiss(&socket, "s", timeout).map(drop),
+            dismiss(&socket, "s", Duration::ZERO, timeout).map(drop),
         ];
         assert_eq!(daemon.join().unwrap(), [PROTOCOL; 3]);
         for got in results {
