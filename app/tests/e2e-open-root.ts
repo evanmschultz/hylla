@@ -1,0 +1,74 @@
+/**
+ * Where an e2e run's open folder lives, and which earlier runs' folders a run
+ * may sweep.
+ *
+ * The folder sits in the system's temporary folder, never the checkout, so a
+ * project a spec makes there is in no git repository unless the spec makes it
+ * one. The temporary folder is SHARED by every checkout on the machine, so each
+ * checkout gets its own parent inside it: a run's sweep then reaches only its
+ * own checkout's runs, never a folder another lane's live run is still using.
+ */
+import { createHash } from "node:crypto";
+import { mkdirSync, readdirSync, rmSync } from "node:fs";
+import path from "node:path";
+
+/**
+ * The shared directory every checkout's parent sits under. Deliberately NOT
+ * `hylla-e2e-open-run-*`, the shape a checkout without this module sweeps out
+ * of the bare temporary folder, so such a checkout cannot delete it either.
+ */
+export const OPEN_ROOTS_DIR = "hylla-e2e-open";
+
+/** Prefix every run-keyed directory carries; the sweep matches only these. */
+export const RUN_PREFIX = "run-";
+
+/**
+ * The checkout's own parent for open folders. Keyed by a hash of the checkout's
+ * real path, so two checkouts with the same directory name still differ; the
+ * name rides along only so a person can tell the folders apart.
+ */
+export function openRootsParentFor(toplevel: string, tmp: string): string {
+  const key = createHash("sha256").update(toplevel).digest("hex").slice(0, 16);
+  const name = path.basename(toplevel).replace(/[^A-Za-z0-9._-]/g, "_");
+  return path.join(tmp, OPEN_ROOTS_DIR, `${name}-${key}`);
+}
+
+/** This run's open folder, inside its checkout's own parent. */
+export function openRootFor(
+  toplevel: string,
+  tmp: string,
+  runId: string,
+): string {
+  return path.join(openRootsParentFor(toplevel, tmp), runId);
+}
+
+/**
+ * Deletes all but the newest `retain` run directories directly under `root`,
+ * by name, which sorts by the ISO stamp in it. Returns what it removed.
+ */
+export function sweepRuns(root: string, retain: number): string[] {
+  const stale = readdirSync(root)
+    .filter((entry) => entry.startsWith(RUN_PREFIX))
+    .sort()
+    .slice(0, -retain);
+  for (const entry of stale) {
+    rmSync(path.join(root, entry), { recursive: true, force: true });
+  }
+  return stale;
+}
+
+/**
+ * Makes this run's open folder and sweeps this checkout's older ones, keeping
+ * `retain` in all. Returns the folder.
+ */
+export function prepareOpenRoot(opts: {
+  toplevel: string;
+  tmp: string;
+  runId: string;
+  retain: number;
+}): string {
+  const openRoot = openRootFor(opts.toplevel, opts.tmp, opts.runId);
+  mkdirSync(openRoot, { recursive: true });
+  sweepRuns(path.dirname(openRoot), opts.retain);
+  return openRoot;
+}
