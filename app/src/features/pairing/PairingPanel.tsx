@@ -577,7 +577,7 @@ export function PairingPanel({
       <div className="flex items-start justify-between gap-3">
         <SectionHeader
           title="Pairing"
-          description="Use this computer's terminals from your iPhone or iPad."
+          description="Terminals on your iPhone or iPad."
         />
         {pairing !== null && (
           <PhoneLinkDot client={client} always pairing={pairing} />

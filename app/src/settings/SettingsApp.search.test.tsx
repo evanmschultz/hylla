@@ -53,7 +53,7 @@ afterEach(async () => {
 
 /** The saved settings are in and the open section has drawn. */
 async function drawn() {
-  await screen.findByRole("switch", { name: "Own font for the terminal" });
+  await screen.findByRole("combobox", { name: "Font weight" });
 }
 
 async function search(text: string) {

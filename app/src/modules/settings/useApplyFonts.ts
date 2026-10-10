@@ -5,6 +5,7 @@ import { useEffect } from "react";
 import {
   boldWeight,
   editorFontSizeCss,
+  PHONE_TEXT_SCALE,
   roleDeclarations,
   rootFontSize,
   surfaceFontCss,
@@ -55,8 +56,8 @@ export function applyFonts(
     uiFontFamily: string;
     codeFontFamily: string;
     codeFontWeight: string;
-    /** As stored: `auto` or a weight. */
-    codeFontBoldWeight: string;
+    /** How much heavier bold is (`BOLD_STEPS`). */
+    boldStep: number;
     /** As typed, after the terminal switch; blank auto-detects. */
     terminalFace: string;
     /** After the terminal switch; the bold one already resolved. */
@@ -68,6 +69,8 @@ export function applyFonts(
     surfaceCss: string;
     /** The system text size over its default; see `rootFontSize`. */
     systemScale?: number;
+    /** Text alone, on top of `systemScale`: `PHONE_TEXT_SCALE` on the phone. */
+    textScale?: number;
     /** Whether a blank face can be resolved yet; until then none is written. */
     monoDetected: boolean;
   },
@@ -77,12 +80,12 @@ export function applyFonts(
   root.style.fontSize = rootFontSize(fonts, systemScale);
   // Every text size is one of the roles, in whole px.
   for (const [name, value] of roleDeclarations(
-    typeScale(fonts.fontSize, systemScale),
+    typeScale(fonts.fontSize, systemScale * (fonts.textScale ?? 1)),
   )) {
     root.style.setProperty(name, value);
   }
   const weight = String(weightNumber(fonts.codeFontWeight));
-  const bold = boldWeight(fonts.codeFontWeight, fonts.codeFontBoldWeight);
+  const bold = boldWeight(fonts.codeFontWeight, fonts.boldStep);
   root.style.setProperty(WEIGHT_VAR, weight);
   root.style.setProperty(BOLD_WEIGHT_VAR, bold);
   root.style.setProperty(UI_FONT_VAR, uiFontStack(fonts.uiFontFamily));
@@ -119,7 +122,7 @@ export function useApplyFonts(): void {
   const uiFontFamily = usePreferencesStore((s) => s.uiFontFamily);
   const codeFontFamily = usePreferencesStore((s) => s.codeFontFamily);
   const codeFontWeight = usePreferencesStore((s) => s.codeFontWeight);
-  const codeFontBoldWeight = usePreferencesStore((s) => s.codeFontBoldWeight);
+  const boldStep = usePreferencesStore((s) => s.boldStep);
   const terminalFace = usePreferencesStore(terminalFontFamilyOf);
   const terminalWeight = usePreferencesStore(terminalFontWeightOf);
   const terminalBoldWeight = usePreferencesStore(terminalFontBoldWeightOf);
@@ -131,9 +134,10 @@ export function useApplyFonts(): void {
   const textSizeMax = usePreferencesStore((s) => s.phoneTextSizeMax);
   const iosScale = useSystemTextScale(phone);
   const systemScale = phone ? textScaleWithin(iosScale, textSizeMax) : 1;
+  const textScale = phone ? PHONE_TEXT_SCALE : 1;
   // A string, so the effect runs again only when a surface's size moved.
   const surfaceCss = usePreferencesStore((s) =>
-    surfaceFontCss(s, phone, systemScale),
+    surfaceFontCss(s, phone, systemScale * textScale),
   );
 
   useEffect(() => {
@@ -142,13 +146,14 @@ export function useApplyFonts(): void {
       uiFontFamily,
       codeFontFamily,
       codeFontWeight,
-      codeFontBoldWeight,
+      boldStep,
       terminalFace,
       terminalWeight,
       terminalBoldWeight,
       editorSize,
       surfaceCss,
       systemScale,
+      textScale,
       monoDetected,
     });
   }, [
@@ -156,13 +161,14 @@ export function useApplyFonts(): void {
     uiFontFamily,
     codeFontFamily,
     codeFontWeight,
-    codeFontBoldWeight,
+    boldStep,
     terminalFace,
     terminalWeight,
     terminalBoldWeight,
     editorSize,
     surfaceCss,
     systemScale,
+    textScale,
     monoDetected,
   ]);
 }

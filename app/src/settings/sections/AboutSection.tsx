@@ -168,8 +168,7 @@ function Credits({ openText }: { openText: OpenText }) {
 
 const HYLLA_LICENCE: LicenceView = {
   title: "Hylla licence",
-  description:
-    "Hylla is under Apache 2.0. Its NOTICE names the work it includes.",
+  description: "Apache 2.0, with its NOTICE.",
   pick: (t) => t.hylla,
 };
 
@@ -199,7 +198,7 @@ export function AboutSection({ loadTexts }: { loadTexts?: LoadTexts } = {}) {
       <div className="flex flex-col gap-6">
         <SectionHeader
           title="About & licences"
-          description="Version, credits and the open-source software Hylla uses."
+          description="Version, credits and licences."
         />
 
         {/* The words move below the logo once a word would not fit beside it. */}

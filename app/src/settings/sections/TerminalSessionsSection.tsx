@@ -172,8 +172,9 @@ export function TerminalSessionsSection() {
   return (
     <div className="flex flex-col gap-5" data-testid="terminal-sessions">
       <SectionHeader
+        level={2}
         title="Terminal sessions"
-        description="Every terminal this computer runs. They keep running when Hylla quits."
+        description="They keep running when Hylla quits."
       />
 
       {/* A terminal's name may be one long word: these wrap it anywhere

@@ -50,40 +50,8 @@ describe("a surface's own size", () => {
 
   it("clamps a size to the range the picker offers", async () => {
     const store = await import("./store");
-    await store.setSurfaceFontSize("graph", 400);
-    expect(saved.map.get("surfaceFontSizes")).toEqual({ graph: 24 });
-  });
-
-  it("the terminal's goes through its own switch and size, unchanged keys", async () => {
-    const store = await import("./store");
-    await store.setSurfaceFontSize("terminal", 14);
-    expect(saved.writes).toEqual([
-      ["terminalFontSize", 14],
-      ["terminalFontOverride", true],
-    ]);
-    saved.writes = [];
-    // Back to General: the switch goes off, the saved size is left as it was.
-    await store.setSurfaceFontSize("terminal", null);
-    expect(saved.writes).toEqual([["terminalFontOverride", false]]);
-  });
-
-  it("on the phone, the terminal's own size is the phone's", async () => {
-    build.phone = true;
-    const store = await import("./store");
-    await store.setSurfaceFontSize("terminal", 18);
-    expect(saved.writes).toEqual([
-      ["phoneTerminalFontSize", 18],
-      ["terminalFontOverride", true],
-    ]);
-  });
-
-  it("the editor's goes through its own switch and size", async () => {
-    const store = await import("./store");
-    await store.setSurfaceFontSize("editor", 16);
-    expect(saved.writes).toEqual([
-      ["editorFontSize", 16],
-      ["editorFontOverride", true],
-    ]);
+    await store.setSurfaceFontSize("board", 400);
+    expect(saved.map.get("surfaceFontSizes")).toEqual({ board: 24 });
   });
 
   // The developer's saved state: a terminal size kept while its switch is
@@ -104,6 +72,7 @@ describe("a surface's own size", () => {
       terminalFontSize: 12,
       surfaceFontSizes: {},
     });
-    expect(saved.writes).toEqual([]);
+    // Only the bold step, once, which this store never had.
+    expect(saved.writes).toEqual([["boldStep", 100]]);
   });
 });

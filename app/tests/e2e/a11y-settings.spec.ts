@@ -194,9 +194,11 @@ function nativeAnswers(
 const TABS = [
   ["general", "General"],
   ["editor", "Editor"],
+  ["terminals", "Terminal"],
+  ["sidebar", "Sidebar"],
+  ["board", "Board"],
   ["themes", "Themes"],
   ["shortcuts", "Shortcuts"],
-  ["terminals", "Terminal sessions"],
   ["models", "Models"],
   ["harness", "Harnesses"],
   ["prompts", "Prompts"],

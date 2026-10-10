@@ -77,10 +77,7 @@ export function ShortcutsSection() {
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <SectionHeader
-          title="Shortcuts"
-          description="View and customize keyboard shortcuts."
-        />
+        <SectionHeader title="Shortcuts" description="Keyboard shortcuts." />
         <Button
           variant="outline"
           size="sm"

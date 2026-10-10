@@ -57,9 +57,10 @@ async function applyFonts(
   page: Page,
   fontSize: number,
   weight: string,
+  boldStep: number,
 ): Promise<void> {
   await page.evaluate(
-    async ([size, w]) => {
+    async ([size, w, step]) => {
       type Mod = Record<string, (...a: unknown[]) => unknown>;
       const fonts = (await import(
         "/src/modules/settings/fontSettings.ts" as string
@@ -74,23 +75,23 @@ async function applyFonts(
         ...store.DEFAULT_PREFERENCES,
         fontSize: size,
         codeFontWeight: w,
-        codeFontBoldWeight: "auto",
+        boldStep: step,
       };
       apply.applyFonts(document.documentElement, {
         fontSize: size,
         uiFontFamily: "",
         codeFontFamily: "",
         codeFontWeight: w,
-        codeFontBoldWeight: "auto",
+        boldStep: step,
         terminalFace: "",
         terminalWeight: w,
-        terminalBoldWeight: fonts.boldWeight(w, "auto"),
+        terminalBoldWeight: fonts.boldWeight(w, step),
         editorSize: fonts.editorFontSizeCss(prefs),
         surfaceCss: fonts.surfaceFontCss(prefs, false, 1),
         monoDetected: false,
       });
     },
-    [fontSize, weight] as const,
+    [fontSize, weight, boldStep] as const,
   );
 }
 
@@ -104,6 +105,12 @@ type Read = {
   weights: number[];
   /** One element drawn at each size and weight, to name an offender. */
   seen: Record<string, string>;
+  /**
+   * Every text drawn heavier than the lightest weight on the board that sits
+   * in nothing that needs attention: an unseen card, an alert, an error, a
+   * count bubble (DL-598 item 4).
+   */
+  boldAtRest: string[];
 };
 
 async function read(page: Page, ids: { quiet: string; asking: string }) {
@@ -132,6 +139,7 @@ async function read(page: Page, ids: { quiet: string; asking: string }) {
     const sizes = new Set<number>();
     const weights = new Set<number>();
     const seen: Record<string, string> = {};
+    const drawn: { el: Element; words: string; weight: number }[] = [];
     for (const el of board.querySelectorAll("*")) {
       const words = [...el.childNodes]
         .filter((n) => n.nodeType === Node.TEXT_NODE)
@@ -141,11 +149,22 @@ async function read(page: Page, ids: { quiet: string; asking: string }) {
       if (!words) continue;
       const cs = getComputedStyle(el);
       const px = Number.parseFloat(cs.fontSize);
+      const weight = Number.parseFloat(cs.fontWeight);
       sizes.add(px);
-      weights.add(Number.parseFloat(cs.fontWeight));
+      weights.add(weight);
+      drawn.push({ el, words, weight });
       seen[`${px}px ${cs.fontWeight}`] ??=
         `${el.tagName.toLowerCase()}.${el.getAttribute("class") ?? ""}: ${words.slice(0, 30)}`;
     }
+    const lightest = Math.min(...weights);
+    const ATTENTION =
+      '[data-attention], [role="alert"], [data-tone="error"], [data-count-bubble]';
+    const boldAtRest = drawn
+      .filter((d) => d.weight > lightest && d.el.closest(ATTENTION) === null)
+      .map(
+        (d) =>
+          `${d.weight} ${d.el.tagName.toLowerCase()}.${d.el.getAttribute("class") ?? ""}: ${d.words.slice(0, 30)}`,
+      );
     return {
       quiet: at(quiet),
       asking: at(asking),
@@ -153,17 +172,19 @@ async function read(page: Page, ids: { quiet: string; asking: string }) {
       sizes: [...sizes].sort((a, b) => a - b),
       weights: [...weights].sort((a, b) => a - b),
       seen,
+      boldAtRest,
     };
   }, ids);
 }
 
-const BASES: ReadonlyArray<readonly [number, string, number, number]> = [
-  // base, weight as stored, normal, bold (auto: +300)
-  [11, "300", 300, 600],
-  [12, "normal", 400, 700],
-  [16, "300", 300, 600],
-  [16, "normal", 400, 700],
-];
+const BASES: ReadonlyArray<readonly [number, string, number, number, number]> =
+  [
+    // base, weight as stored, normal, bold, bold step (DL-609 item 2)
+    [11, "300", 300, 400, 100],
+    [12, "normal", 400, 500, 100],
+    [16, "300", 300, 600, 300],
+    [16, "normal", 400, 600, 200],
+  ];
 
 test("every board text is a role of the base; attention is bold at the same size", async ({
   page,
@@ -181,8 +202,8 @@ test("every board text is a role of the base; attention is bold at the same size
     page.locator(`[data-board-card-id="${ids.asking}"]`),
   ).toHaveAttribute("data-attention", "");
 
-  for (const [base, weight, normal, bold] of BASES) {
-    await applyFonts(page, base, weight);
+  for (const [base, weight, normal, bold, step] of BASES) {
+    await applyFonts(page, base, weight, step);
     const allowed = Object.values(ROLES).map((r) => Math.round(base * r));
     await expect
       .poll(async () => (await read(page, ids)).quiet.px)
@@ -211,6 +232,9 @@ test("every board text is a role of the base; attention is bold at the same size
       now.weights.filter((w) => w !== normal && w !== bold),
       `weights at ${weight}: ${JSON.stringify(now.seen)}`,
     ).toEqual([]);
+    // Nothing on the board is bold unless it needs attention (DL-598 item 4):
+    // column heads, counts, buttons and run cards are all at rest.
+    expect(now.boldAtRest, `bold at rest, base ${base}`).toEqual([]);
     await page
       .locator(`[data-board-card-id="${ids.asking}"]`)
       .scrollIntoViewIfNeeded();
@@ -256,8 +280,8 @@ test("Markdown bold and headings draw bold at their role's size; the board's tit
   await page.goto(KANBAN_URL);
   const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
   await expect(opener).toBeAttached({ timeout: 30_000 });
-  const [base, weight, normal, bold] = BASES[0];
-  await applyFonts(page, base, weight);
+  const [base, weight, normal, bold, step] = BASES[0];
+  await applyFonts(page, base, weight, step);
   const title = page.locator("[data-board-header] [data-panel-title]");
   await expect
     .poll(async () =>
@@ -329,10 +353,10 @@ test("a board with its own size draws its roles from that size, not the base", a
       uiFontFamily: "",
       codeFontFamily: "",
       codeFontWeight: "normal",
-      codeFontBoldWeight: "auto",
+      boldStep: 100,
       terminalFace: "",
       terminalWeight: "normal",
-      terminalBoldWeight: "bold",
+      terminalBoldWeight: "500",
       editorSize: fonts.editorFontSizeCss(prefs),
       surfaceCss: fonts.surfaceFontCss(prefs, false, 1),
       monoDetected: false,

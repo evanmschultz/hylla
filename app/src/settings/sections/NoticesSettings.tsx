@@ -33,20 +33,20 @@ const KINDS: {
   {
     key: "attention",
     title: "A terminal needs you",
-    desktop: "An agent waits for your answer or approval.",
-    phone: "An agent waits for your answer or approval.",
+    desktop: "An agent waits for your answer.",
+    phone: "An agent waits for your answer.",
   },
   {
     key: "long_command",
     title: "A long command ends",
-    desktop: "A command ran at least the time below.",
-    phone: "A command ran at least the time below.",
+    desktop: "It ran at least the time below.",
+    phone: "It ran at least the time below.",
   },
   {
     key: "question",
     title: "A board question or comment",
-    desktop: "A question waits for you, or someone comments on a card.",
-    phone: "Sent by the board when it is written.",
+    desktop: "A question or a card comment.",
+    phone: "Sent as soon as it is written.",
   },
 ];
 
@@ -149,7 +149,7 @@ export function NoticesSettings() {
         ))}
         <SettingRow
           title="Long means at least"
-          description="How long a command runs before it earns a notice."
+          description="Before a command earns a notice."
         >
           <TimeSelect
             label={`${heading}: long means at least`}
@@ -183,7 +183,7 @@ export function NoticesSettings() {
         <>
           <SettingRow
             title="Your device gets notices when you are away"
-            description="Away means the screen is locked, or no typing or mouse for this long. A device connected to Hylla always gets them."
+            description="Screen locked or idle this long."
           >
             <TimeSelect
               label="Away after"
@@ -194,7 +194,7 @@ export function NoticesSettings() {
           </SettingRow>
           <SettingRow
             title="Look for new questions every"
-            description="How often this computer checks the board."
+            description="How often the board is checked."
           >
             <TimeSelect
               label="Look for new questions every"

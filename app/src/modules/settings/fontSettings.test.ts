@@ -3,17 +3,22 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   APP_TEXT_DESIGN_PX,
-  BOLD_WEIGHT_AUTO,
+  BOLD_STEP_DEFAULT,
+  BOLD_STEPS,
   boldWeight,
+  coerceBoldStep,
   coerceSurfaceFontSizes,
   editorFontSize,
   editorFontSizeCss,
   FONT_SIZE_DEFAULT,
   FONT_SIZES,
   FONT_SURFACES,
+  FONT_WEIGHT_DEFAULT,
   type FontPrefs,
   fontScale,
+  migrateBoldStep,
   migrateFontPrefs,
+  OWN_SIZE_SURFACES,
   roleDeclarations,
   rootFontSize,
   surfaceBase,
@@ -32,13 +37,12 @@ const BASE: FontPrefs = {
   uiFontFamily: "",
   codeFontFamily: "",
   codeFontWeight: "normal",
-  codeFontBoldWeight: BOLD_WEIGHT_AUTO,
+  boldStep: 300,
   terminalFontOverride: false,
   terminalFontSize: 14,
   phoneTerminalFontSize: 14,
   terminalFontFamily: "",
   terminalFontWeight: "normal",
-  terminalFontBoldWeight: BOLD_WEIGHT_AUTO,
   terminalLetterSpacing: 0,
   editorFontOverride: false,
   editorFontSize: 13,
@@ -171,13 +175,27 @@ describe("surfaces with their own size", () => {
     expect(
       coerceSurfaceFontSizes({
         board: 400,
-        graph: "big",
+        graph: 15,
+        settings: 15,
         terminal: 14,
         nope: 12,
         sidebar: 13,
       }),
     ).toEqual({ board: 24, sidebar: 13 });
     expect(coerceSurfaceFontSizes(null)).toEqual({});
+  });
+
+  // DL-608 item 1: a size sits with its thing; the graph's waits for the
+  // graph work, and Settings has none of its own.
+  it("only the file sidebar and the board take their own size in the map", () => {
+    expect(OWN_SIZE_SURFACES).toEqual(["sidebar", "board"]);
+    const p = {
+      ...BASE,
+      fontSize: 11,
+      surfaceFontSizes: { graph: 18, settings: 18 } as never,
+    };
+    expect(surfaceBase(p, "graph", false)).toBe(11);
+    expect(surfaceBase(p, "settings", false)).toBe(11);
   });
 
   it("the surfaces stylesheet gives each surface its own roles, and every surface a rule", () => {
@@ -248,60 +266,125 @@ describe("surfaces with their own size", () => {
   });
 });
 
-describe("bold has its own weight: the chosen weight + 300 unless set", () => {
+// DL-609 item 2: bold is the chosen weight + the bold step, a General setting.
+describe("bold is the chosen weight plus the bold step", () => {
+  it("ships thin: normal text 300, a step of 100, so bold is 400", () => {
+    expect(FONT_WEIGHT_DEFAULT).toBe("300");
+    expect(BOLD_STEP_DEFAULT).toBe(100);
+    expect(boldWeight(FONT_WEIGHT_DEFAULT, BOLD_STEP_DEFAULT)).toBe("400");
+  });
+
   it.each([
-    ["100", "400"],
-    ["200", "500"],
-    ["300", "600"],
-    ["normal", "700"],
-    ["500", "800"],
-    ["600", "900"],
+    ["300", 100, "400"],
+    ["300", 200, "500"],
+    ["300", 300, "600"],
+    ["normal", 100, "500"],
+    ["normal", 300, "700"],
+    ["100", 400, "500"],
     // No CSS weight is heavier than 900: the font's heaviest face draws it.
-    ["bold", "900"],
-  ])("auto bold for %s is %s", (weight, bold) => {
-    expect(boldWeight(weight, BOLD_WEIGHT_AUTO)).toBe(bold);
+    ["bold", 300, "900"],
+  ])("%s with a step of %i draws bold at %s", (weight, step, bold) => {
+    expect(boldWeight(weight, step)).toBe(bold);
   });
 
-  it("a chosen bold weight is used as it is, even lighter than the text", () => {
-    expect(boldWeight("300", "300")).toBe("300");
-    expect(boldWeight("normal", "500")).toBe("500");
-    expect(boldWeight("300", "bold")).toBe("700");
-    expect(boldWeight("300", "900")).toBe("900");
+  it("a stored step no picker offers is the nearest offered one, never trusted", () => {
+    expect(BOLD_STEPS).toEqual([100, 200, 300, 400]);
+    expect(coerceBoldStep(250)).toBe(300);
+    expect(coerceBoldStep(0)).toBe(100);
+    expect(coerceBoldStep(-200)).toBe(100);
+    expect(coerceBoldStep(900)).toBe(400);
+    expect(coerceBoldStep("200")).toBe(BOLD_STEP_DEFAULT);
+    expect(coerceBoldStep(Number.NaN)).toBe(BOLD_STEP_DEFAULT);
+    expect(coerceBoldStep(undefined)).toBe(BOLD_STEP_DEFAULT);
   });
 
-  it("Light with auto bold draws bold Semi-Bold in the terminal, not 700", () => {
-    const p = { ...BASE, codeFontWeight: "300" };
+  it("the terminal's bold is the General step on whichever weight it draws", () => {
+    const p = { ...BASE, codeFontWeight: "300", boldStep: 200 };
     expect(terminalFont(p, false)).toMatchObject({
       weight: "300",
-      boldWeight: "600",
-    });
-  });
-
-  it("the General bold reaches the terminal while it follows General", () => {
-    const p = {
-      ...BASE,
-      codeFontWeight: "300",
-      codeFontBoldWeight: "500",
-      terminalFontBoldWeight: "900",
-    };
-    expect(terminalFont(p, false).boldWeight).toBe("500");
-  });
-
-  it("the terminal's own bold applies only while its switch is on", () => {
-    const p = {
-      ...BASE,
-      terminalFontOverride: true,
-      codeFontBoldWeight: "500",
-      terminalFontWeight: "200",
-      terminalFontBoldWeight: BOLD_WEIGHT_AUTO,
-    };
-    expect(terminalFont(p, false)).toMatchObject({
-      weight: "200",
       boldWeight: "500",
     });
+    // Its own weight, while its switch is on, takes the same step.
     expect(
-      terminalFont({ ...p, terminalFontBoldWeight: "800" }, false).boldWeight,
-    ).toBe("800");
+      terminalFont(
+        { ...p, terminalFontOverride: true, terminalFontWeight: "200" },
+        false,
+      ),
+    ).toMatchObject({ weight: "200", boldWeight: "400" });
+  });
+});
+
+// The bold step replaces two bold pickers; what a person chose in them is
+// carried into the step, never dropped (DL-609 item 2).
+describe("migrating saved bold weights to the bold step", () => {
+  const from = (entries: Record<string, unknown>) => (k: string) => entries[k];
+
+  it("a saved step is the person's: nothing to migrate", () => {
+    expect(
+      migrateBoldStep(from({ boldStep: 300, codeFontBoldWeight: "900" })),
+    ).toBeNull();
+  });
+
+  it("nothing saved, or Auto saved, takes the shipped step", () => {
+    expect(migrateBoldStep(from({}))).toBe(BOLD_STEP_DEFAULT);
+    expect(
+      migrateBoldStep(
+        from({ codeFontWeight: "300", codeFontBoldWeight: "auto" }),
+      ),
+    ).toBe(BOLD_STEP_DEFAULT);
+  });
+
+  it("a chosen bold weight becomes the step that draws it again", () => {
+    expect(
+      migrateBoldStep(
+        from({ codeFontWeight: "300", codeFontBoldWeight: "600" }),
+      ),
+    ).toBe(300);
+    // Saved before the weight default moved: an unsaved weight was Normal.
+    expect(migrateBoldStep(from({ codeFontBoldWeight: "bold" }))).toBe(300);
+    expect(
+      migrateBoldStep(
+        from({ codeFontWeight: "200", codeFontBoldWeight: "600" }),
+      ),
+    ).toBe(400);
+  });
+
+  it("a terminal's own bold counts only while its own font was on", () => {
+    const terminal = {
+      terminalFontWeight: "300",
+      terminalFontBoldWeight: "500",
+    };
+    expect(
+      migrateBoldStep(from({ ...terminal, terminalFontOverride: true })),
+    ).toBe(200);
+    expect(
+      migrateBoldStep(from({ ...terminal, terminalFontOverride: false })),
+    ).toBe(BOLD_STEP_DEFAULT);
+    // The General choice is the one every surface draws with, so it wins.
+    expect(
+      migrateBoldStep(
+        from({
+          ...terminal,
+          terminalFontOverride: true,
+          codeFontWeight: "300",
+          codeFontBoldWeight: "bold",
+        }),
+      ),
+    ).toBe(400);
+  });
+
+  it("a bold no heavier than its text keeps the smallest step, still bold", () => {
+    expect(
+      migrateBoldStep(
+        from({ codeFontWeight: "500", codeFontBoldWeight: "300" }),
+      ),
+    ).toBe(100);
+  });
+
+  it("a stored bold weight no picker offered is Auto, never trusted", () => {
+    expect(
+      migrateBoldStep(from({ codeFontWeight: "300", codeFontBoldWeight: "x" })),
+    ).toBe(BOLD_STEP_DEFAULT);
   });
 });
 
@@ -519,7 +602,7 @@ describe("no surface draws from an area's raw font setting", () => {
   it("every reader goes through the override rule", () => {
     const src = fileURLToPath(new URL("../../", import.meta.url));
     const raw =
-      /\.(terminalFontFamily|terminalFontWeight|terminalFontBoldWeight|terminalLetterSpacing|editorFontSize|phoneTerminalFontSize)\b/;
+      /\.(terminalFontFamily|terminalFontWeight|terminalLetterSpacing|editorFontSize|phoneTerminalFontSize)\b/;
     const offenders: string[] = [];
     const walk = (dir: string): void => {
       for (const e of readdirSync(dir, { withFileTypes: true })) {

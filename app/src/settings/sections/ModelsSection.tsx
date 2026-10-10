@@ -111,8 +111,7 @@ const LOCAL_META: Partial<Record<ProviderId, LocalMeta>> = {
   lmstudio: {
     urlPlaceholder: "http://localhost:1234/v1",
     modelPlaceholder: "qwen2.5-coder-7b-instruct",
-    description:
-      "Run GGUF models via LM Studio's HTTP server (Developer tab → enable).",
+    description: "GGUF models via LM Studio's server.",
     modelHint: (
       <>
         The model id loaded in LM Studio — see the server's{" "}
@@ -123,26 +122,25 @@ const LOCAL_META: Partial<Record<ProviderId, LocalMeta>> = {
   mlx: {
     urlPlaceholder: "http://127.0.0.1:8080/v1",
     modelPlaceholder: "mlx-community/Qwen2.5-Coder-7B-Instruct-4bit",
-    description:
-      "Apple-silicon inference via mlx_lm.server (pip install mlx-lm).",
+    description: "Apple-silicon models via mlx_lm.",
     modelHint: <>The Hugging Face repo path you launched mlx_lm.server with.</>,
   },
   ollama: {
     urlPlaceholder: "http://localhost:11434/v1",
     modelPlaceholder: "qwen2.5-coder:7b",
-    description: "Local models via Ollama's built-in OpenAI-compatible API.",
+    description: "Local models via Ollama.",
     modelHint: <>The model name from `ollama list` / `ollama pull`.</>,
   },
   "openai-compatible": {
     urlPlaceholder: "https://api.example.com/v1",
     modelPlaceholder: "gpt-4o, qwen3-max, glm-4.6, …",
-    description: "Any OpenAI-compatible endpoint — vLLM, Z.AI, Fireworks, etc.",
+    description: "Any OpenAI-compatible endpoint.",
     modelHint: null,
   },
   openrouter: {
     urlPlaceholder: "",
     modelPlaceholder: "anthropic/claude-sonnet-5, openai/gpt-5.6, …",
-    description: "Any model on OpenRouter — type its full provider/model id.",
+    description: "Any OpenRouter model, by full id.",
     modelHint: (
       <>
         Browse ids at <span className="font-mono">openrouter.ai/models</span>.
@@ -165,7 +163,7 @@ function HyllaModelsSection() {
     <div className="flex flex-col gap-7">
       <SectionHeader
         title="Models"
-        description="The models Hylla uses for embeddings and its algorithms."
+        description="Models for embeddings and algorithms."
       />
       <EmbeddingRoutePanel />
       <AlgoModelsPanel />
@@ -420,7 +418,7 @@ function ChatModelsSection() {
     <div className="flex flex-col gap-7">
       <SectionHeader
         title="Models"
-        description="Connect the providers you use. Keys live in your OS keychain and are used only by Hylla."
+        description="Keys stay in your OS keychain."
       />
 
       <DefaultsBlock
@@ -511,7 +509,7 @@ function KeysUnreadable({ onRetry }: { onRetry: () => void }) {
     <div className="flex flex-col gap-7">
       <SectionHeader
         title="Models"
-        description="Connect the providers you use. Keys live in your OS keychain and are used only by Hylla."
+        description="Keys stay in your OS keychain."
       />
       <Alert variant="destructive" data-tone="error">
         <AlertTitle>Saved API keys could not be read</AlertTitle>

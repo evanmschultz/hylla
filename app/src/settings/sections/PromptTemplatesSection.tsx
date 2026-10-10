@@ -275,7 +275,7 @@ export function PromptTemplatesSection() {
       <div className="flex items-start justify-between gap-4">
         <SectionHeader
           title="Prompt templates"
-          description="One template per profile × node type × action. Nothing falls back — a key you have not registered fails loud."
+          description="One per profile, node type and action."
         />
         <Button
           variant="outline"

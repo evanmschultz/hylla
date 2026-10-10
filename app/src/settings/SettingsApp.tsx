@@ -16,7 +16,9 @@ import {
   AiScanIcon,
   CommandLineIcon,
   ComputerTerminal01Icon,
+  FolderTreeIcon,
   InformationCircleIcon,
+  KanbanIcon,
   KeyboardIcon,
   MessageProgrammingIcon,
   PaintBoardIcon,
@@ -47,12 +49,14 @@ import {
 import { ShippedDefaultsNotice } from "./components/ShippedDefaultsNotice";
 import { AboutSection } from "./sections/AboutSection";
 import { AgentsSection } from "./sections/AgentsSection";
+import { BoardSection } from "./sections/BoardSection";
 import { EditorSection } from "./sections/EditorSection";
 import { GeneralSection } from "./sections/GeneralSection";
 import { HarnessSection } from "./sections/HarnessSection";
 import { ModelsSection } from "./sections/ModelsSection";
 import { ShortcutsSection } from "./sections/ShortcutsSection";
-import { TerminalSessionsSection } from "./sections/TerminalSessionsSection";
+import { SidebarSection } from "./sections/SidebarSection";
+import { TerminalSection } from "./sections/TerminalSection";
 import { ThemesSection } from "./sections/ThemesSection";
 import { TrustedFoldersSection } from "./sections/TrustedFoldersSection";
 
@@ -97,6 +101,24 @@ const TABS: {
     component: EditorSection,
   },
   {
+    id: "terminals",
+    label: "Terminal",
+    icon: ComputerTerminal01Icon,
+    component: TerminalSection,
+  },
+  {
+    id: "sidebar",
+    label: "Sidebar",
+    icon: FolderTreeIcon,
+    component: SidebarSection,
+  },
+  {
+    id: "board",
+    label: "Board",
+    icon: KanbanIcon,
+    component: BoardSection,
+  },
+  {
     id: "themes",
     label: "Themes",
     icon: PaintBoardIcon,
@@ -107,12 +129,6 @@ const TABS: {
     label: "Shortcuts",
     icon: KeyboardIcon,
     component: ShortcutsSection,
-  },
-  {
-    id: "terminals",
-    label: "Terminal sessions",
-    icon: ComputerTerminal01Icon,
-    component: TerminalSessionsSection,
   },
   { id: "models", label: "Models", icon: AiScanIcon, component: ModelsSection },
   {

@@ -80,10 +80,7 @@ export function AttachmentLimitSetting({ client: injected }: Props = {}) {
 
   return (
     <div data-testid="attachment-limit" className="flex flex-col gap-2">
-      <SettingRow
-        title={TITLE}
-        description="The biggest file a board card can attach or show. Hylla checks a file's size before reading it."
-      >
+      <SettingRow title={TITLE} description="Biggest file a card can attach.">
         <Select
           // "" keeps the select controlled and shows the placeholder.
           value={current === null ? "" : String(current)}

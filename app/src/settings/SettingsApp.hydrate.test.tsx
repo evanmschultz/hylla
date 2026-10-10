@@ -50,7 +50,7 @@ async function mount(entries: Answer) {
   await act(async () => {
     render(
       <ThemeProvider>
-        <SettingsApp initialTab="general" />
+        <SettingsApp initialTab="terminals" />
       </ThemeProvider>,
     );
   });

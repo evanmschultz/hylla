@@ -44,6 +44,7 @@ import { useEffect, useId, useState } from "react";
 import { LspServersGroup } from "../components/LspServersGroup";
 import { SectionHeader } from "../components/SectionHeader";
 import { SettingRow } from "../components/SettingRow";
+import { SizeSelect } from "./fontRows";
 
 const AUTO_SAVE_STEP_SECONDS = 0.1;
 
@@ -69,19 +70,12 @@ export function EditorSection() {
     <div className="flex flex-col gap-6">
       <SectionHeader
         title="Editor"
-        description="Editing behavior, saving, and language servers."
+        description="Editing, saving and language servers."
       />
 
       <div className="flex flex-col gap-2">
         <Label>Appearance</Label>
-        <SettingRow
-          title="Own font size for the editor"
-          description={
-            editorFontOverride
-              ? "On: the editor uses the size below."
-              : "Off: the editor follows Font size in General."
-          }
-        >
+        <SettingRow title="Own font size for the editor">
           <Switch
             aria-label="Own font size for the editor"
             data-testid="editor-font-override"
@@ -90,44 +84,21 @@ export function EditorSection() {
           />
         </SettingRow>
         {editorFontOverride && (
-          <SettingRow
-            title="Editor font size"
-            description="Code editor text only."
-          >
-            <Select
-              value={String(editorFontSize)}
-              onValueChange={(v) => void setEditorFontSize(Number(v))}
-            >
-              <SelectTrigger
-                aria-label="Editor font size"
-                data-testid="editor-font-size"
-                size="sm"
-                className="h-8 w-28 text-label"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {EDITOR_FONT_SIZES.map((size) => (
-                  <SelectItem
-                    key={size}
-                    value={String(size)}
-                    className="text-label"
-                  >
-                    {size} px
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+          <SettingRow title="Editor font size">
+            <SizeSelect
+              label="Editor font size"
+              testId="editor-font-size"
+              value={editorFontSize}
+              sizes={EDITOR_FONT_SIZES}
+              onChange={(v) => void setEditorFontSize(v)}
+            />
           </SettingRow>
         )}
       </div>
 
       <div className="flex flex-col gap-2">
         <Label>Editing</Label>
-        <SettingRow
-          title="Vim mode"
-          description="Enable Vim keybindings in the code editor."
-        >
+        <SettingRow title="Vim mode" description="Vim keys in the editor.">
           <Switch
             aria-label="Vim mode"
             checked={vimMode}
@@ -136,7 +107,7 @@ export function EditorSection() {
         </SettingRow>
         <SettingRow
           title="Word wrap"
-          description="Wrap long lines instead of scrolling horizontally."
+          description="Wrap long lines, no sideways scroll."
         >
           <Switch
             aria-label="Word wrap"
@@ -151,7 +122,7 @@ export function EditorSection() {
         <AutoSaveSettings />
         <SettingRow
           title="Format on save"
-          description="Format the file when it saves. Not when saving after a delay."
+          description="Not for saves after a delay."
         >
           <Switch
             aria-label="Format on save"
@@ -163,7 +134,7 @@ export function EditorSection() {
           <>
             <SettingRow
               title="Formatter"
-              description="Language server formats the buffer before writing; external tools run on the saved file from your PATH."
+              description="Tools run from your PATH."
             >
               <FormatterSelect
                 label="Formatter"
@@ -318,7 +289,7 @@ function CustomFormatCommandInput() {
   return (
     <SettingRow
       title="Custom command"
-      description="Runs on the saved file; {file} is replaced with the quoted path (appended when omitted)."
+      description="{file} is the saved file's path."
     >
       <Input
         aria-label="Custom format command"
@@ -349,7 +320,7 @@ function FormatterOverrides() {
     <>
       <SettingRow
         title="Language overrides"
-        description="Use a different formatter for specific languages (e.g. Ruff for Python)."
+        description="A formatter per language."
       >
         <button
           type="button"
@@ -450,10 +421,7 @@ function AutoSaveDelayInput({
   };
 
   return (
-    <SettingRow
-      title="Wait time"
-      description="How long to wait after you stop typing."
-    >
+    <SettingRow title="Wait time" description="After you stop typing.">
       <div className="flex items-center gap-2">
         <Input
           type="number"

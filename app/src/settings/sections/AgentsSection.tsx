@@ -84,7 +84,7 @@ export function AgentsSection() {
     <div className="flex flex-col gap-7">
       <SectionHeader
         title="Agents"
-        description="Personas and snippets the AI uses. Switch agents from the input bar."
+        description="Personas and snippets for the AI."
       />
 
       <CustomInstructionsBlock value={customInstructions} />

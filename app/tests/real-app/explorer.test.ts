@@ -1063,7 +1063,7 @@ describe.skipIf(!declared)("the real desktop app's files", () => {
     const KEYS = [
       "fontSize",
       "codeFontWeight",
-      "codeFontBoldWeight",
+      "boldStep",
       "surfaceFontSizes",
       "terminalFontOverride",
       "terminalFontSize",
@@ -1081,8 +1081,8 @@ describe.skipIf(!declared)("the real desktop app's files", () => {
     // What a window reads for a key nobody saved (`DEFAULT_PREFERENCES`).
     const SHIPPED: Record<string, unknown> = {
       fontSize: 12,
-      codeFontWeight: "normal",
-      codeFontBoldWeight: "auto",
+      codeFontWeight: "300",
+      boldStep: 100,
       surfaceFontSizes: {},
       terminalFontOverride: false,
       terminalFontSize: 12,
@@ -1157,17 +1157,18 @@ describe.skipIf(!declared)("the real desktop app's files", () => {
       await save("surfaceFontSizes", {});
       await save("terminalFontOverride", false);
       await save("editorFontOverride", false);
-      for (const [base, weight, normal, bold] of [
-        [11, "300", 300, 600],
-        [11, "normal", 400, 700],
-        [12, "300", 300, 600],
-        [12, "normal", 400, 700],
-        [16, "300", 300, 600],
-        [16, "normal", 400, 700],
+      // Bold is the weight plus the bold step (DL-609 item 2).
+      for (const [base, weight, normal, bold, step] of [
+        [11, "300", 300, 400, 100],
+        [11, "normal", 400, 600, 200],
+        [12, "300", 300, 600, 300],
+        [12, "normal", 400, 500, 100],
+        [16, "300", 300, 400, 100],
+        [16, "normal", 400, 700, 300],
       ] as const) {
         await save("fontSize", base);
         await save("codeFontWeight", weight);
-        await save("codeFontBoldWeight", "auto");
+        await save("boldStep", step);
         await wd.until(
           `the window at ${base} px, weight ${weight}`,
           async () =>
@@ -1319,6 +1320,7 @@ describe.skipIf(!declared)("the real desktop app's files", () => {
       await save("surfaceFontSizes", {});
       await save("fontSize", 11);
       await save("codeFontWeight", "300");
+      await save("boldStep", 100);
       await wd.until("the window at 11 px, weight 300", async () =>
         (await wd.run<boolean>(
           `const s = getComputedStyle(document.documentElement);
@@ -1414,15 +1416,17 @@ describe.skipIf(!declared)("the real desktop app's files", () => {
       await settled("markdown");
       await shot("desktop-markdown-bold-11-300");
       expect(md).toEqual([
-        // A document's own headings, at the page and panel roles.
-        { words: "Roles", px: 17, weight: 600 },
-        { words: "Steps", px: 14, weight: 600 },
-        { words: "this", px: 11, weight: 600 },
+        // A document's own headings, at the page and panel roles; bold is
+        // the weight plus the step, 300 + 100.
+        { words: "Roles", px: 17, weight: 400 },
+        { words: "Steps", px: 14, weight: 400 },
+        { words: "this", px: 11, weight: 400 },
       ]);
 
-      // F3: a terminal's and an editor's own size reaches their chrome: the
-      // tab, the find field and the status, as well as the grid and the code.
-      // The rest of the window keeps the base.
+      // F3: a terminal's and an editor's own size reaches their own chrome:
+      // the find field and the status, as well as the grid and the code. The
+      // tab strip is shared chrome and keeps the window's base, as does the
+      // rest of the window.
       await save("terminalFontOverride", true);
       await save("terminalFontSize", 16);
       await save("editorFontOverride", true);
@@ -1481,7 +1485,7 @@ describe.skipIf(!declared)("the real desktop app's files", () => {
       await wd.click(
         await wd.until("a terminal's tab", async () =>
           (await wd.run<boolean>(
-            `const tabs = [...document.querySelectorAll('[data-tab-id][data-font-surface="terminal"]')];
+            `const tabs = [...document.querySelectorAll('[data-tab-id][data-tab-kind="terminal"]')];
              const press = tabs.at(-1)?.querySelector("[data-tab-activation]");
              if (!press) return false;
              press.scrollIntoView({ inline: "center", block: "nearest" });
@@ -1493,7 +1497,7 @@ describe.skipIf(!declared)("the real desktop app's files", () => {
         ),
       );
       await wd.until("the terminal shown", () =>
-        wd.find('[data-tab-active="true"][data-font-surface="terminal"]'),
+        wd.find('[data-tab-active="true"][data-tab-kind="terminal"]'),
       );
       await settled("terminal shown");
       // The tabs first: an open find field takes the whole top row.
@@ -1528,7 +1532,7 @@ describe.skipIf(!declared)("the real desktop app's files", () => {
         ),
       );
       await wd.until("the editor shown", () =>
-        wd.find('[data-tab-active="true"][data-font-surface="editor"]'),
+        wd.find('[data-tab-active="true"][data-tab-kind="editor"]'),
       );
       await wd.until("the code drawn", () =>
         wd.find('[data-font-surface="editor"] .cm-content'),
@@ -1567,13 +1571,13 @@ describe.skipIf(!declared)("the real desktop app's files", () => {
         JSON.stringify({ termBy, editBy }),
       ).toEqual({
         termFind: { px: 16, surface: "terminal" },
-        termTab: 16,
+        termTab: 11,
         termStatus: [14],
         cell: [16],
         termOff: [],
         windowOffWithTerminal: [],
         editFind: { px: 14, surface: "editor" },
-        editTab: 14,
+        editTab: 11,
         editStatus: [13],
         code: 14,
         editOff: [],

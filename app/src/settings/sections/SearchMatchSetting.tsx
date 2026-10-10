@@ -25,7 +25,7 @@ export function SearchMatchSetting() {
   return (
     <SettingRow
       title="Search matching"
-      description="Fuzzy finds the letters in order, with gaps. Side by side finds them together."
+      description="Fuzzy lets letters have gaps."
     >
       <Select
         value={match}

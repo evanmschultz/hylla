@@ -26,7 +26,7 @@ export function ReplayRingSetting() {
     <>
       <SettingRow
         title="Kept for reload"
-        description="Output each terminal keeps, so a reload brings its screen back. New terminals only."
+        description="Output a reload brings back."
       >
         <Select
           value={String(bytes)}

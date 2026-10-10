@@ -177,7 +177,7 @@ export function BoardSearchSetting({ client: injected }: Props = {}) {
     <div data-testid="board-search-setting" className="flex flex-col gap-2">
       <SettingRow
         title={ON}
-        description="Finds cards by what they mean, not only their words. When on, each card's text goes to the meaning model."
+        description="Sends card text to the meaning model."
       >
         <Switch
           aria-label={ON}
@@ -194,8 +194,8 @@ export function BoardSearchSetting({ client: injected }: Props = {}) {
         title={MODEL}
         description={
           loaded.kind === "ready" && models.length === 0
-            ? "No model that reads meaning is set up. Add one under Models, with its embedding size."
-            : "The model that reads each card for its meaning."
+            ? "None yet: add one under Models."
+            : "Reads each card's meaning."
         }
       >
         <Select
@@ -231,10 +231,7 @@ export function BoardSearchSetting({ client: injected }: Props = {}) {
           </SelectContent>
         </Select>
       </SettingRow>
-      <SettingRow
-        title={CLOSENESS}
-        description="How near in meaning a card must be, from -1 to 1. Higher finds fewer cards. Each model scores on its own scale."
-      >
+      <SettingRow title={CLOSENESS} description="-1 to 1; higher finds fewer.">
         <input
           type="text"
           inputMode="decimal"

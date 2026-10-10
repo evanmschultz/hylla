@@ -127,14 +127,14 @@ for (const host of ["window", "sheet"] as const) {
       expect(errors).toEqual([]);
     });
 
-    test("finds by description words, from the keyboard alone", async ({
+    test("finds by other words for it, from the keyboard alone", async ({
       page,
     }, info) => {
       covered(info);
       const root = await open(page, host);
       const box = root.getByRole("searchbox", { name: "Search settings" });
       await box.focus();
-      await page.keyboard.type("how thick code");
+      await page.keyboard.type("thick code");
       await page.keyboard.press("Enter");
       await expect
         .poll(async () => (await hit(page)).title)

@@ -96,7 +96,7 @@ function TrustedFiles({
     <div className="flex flex-col gap-5" data-testid="trusted-files">
       <SectionHeader
         title="Files you were asked about"
-        description="Hylla asks before it opens a file linked to a card."
+        description="Asked before a card's file opens."
       />
 
       {loadError ? (
@@ -226,7 +226,7 @@ export function TrustedFoldersSection({ client: injected }: Props = {}) {
     <div className="flex flex-col gap-5" data-testid="trusted-folders">
       <SectionHeader
         title="Trusted folders"
-        description="Agents can edit files only in folders you trust."
+        description="Agents edit only in these folders."
       />
 
       {loadError ? (

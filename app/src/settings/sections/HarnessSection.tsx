@@ -279,7 +279,7 @@ export function HarnessSection() {
       <div className="flex items-start justify-between gap-4">
         <SectionHeader
           title="Harnesses"
-          description="Launch profiles for the agent harnesses Hylla spawns (SPEC §14.1). Secrets are env-var NAMES only — key values stay in your environment."
+          description="Agent launch profiles, key names only."
         />
         <Button
           variant="outline"

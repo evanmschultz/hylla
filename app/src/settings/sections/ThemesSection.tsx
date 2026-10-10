@@ -1348,10 +1348,7 @@ export function ThemesSection() {
 
   return (
     <div className="flex flex-col gap-6">
-      <SectionHeader
-        title="Themes"
-        description="Theme, background image, and customization."
-      />
+      <SectionHeader title="Themes" description="Colours and background." />
       {nativeDropAvailabilityError ? (
         <div
           role="status"
@@ -1567,7 +1564,7 @@ export function ThemesSection() {
           <div className="flex min-w-0 flex-[1_1_9rem] flex-col">
             <Label>Editor theme</Label>
             <span className="text-small text-muted-foreground">
-              Syntax colors for the code editor. Auto follows the app theme.
+              Auto follows the app theme.
             </span>
           </div>
           <Select

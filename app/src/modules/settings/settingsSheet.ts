@@ -5,9 +5,11 @@ import type { SettingsTab } from "./openSettingsWindow";
 export const ALL_SETTINGS_TABS: readonly SettingsTab[] = [
   "general",
   "editor",
+  "terminals",
+  "sidebar",
+  "board",
   "themes",
   "shortcuts",
-  "terminals",
   "models",
   "agents",
   "harness",

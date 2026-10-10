@@ -4,6 +4,8 @@ import { isPhoneBuild, useSettingsSheet } from "./settingsSheet";
 export type SettingsTab =
   | "general"
   | "editor"
+  | "sidebar"
+  | "board"
   | "themes"
   | "shortcuts"
   | "terminals"

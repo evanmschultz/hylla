@@ -47,6 +47,14 @@ export const TEXT_ROLES = {
 export type TextRole = keyof typeof TEXT_ROLES;
 export const TEXT_ROLE_NAMES = Object.keys(TEXT_ROLES) as TextRole[];
 
+/**
+ * How much larger the phone's text roles draw than the desktop's at the same
+ * General size. Before one scale, the phone drew most text at 14 of a 12
+ * base, measured on main's phone build, and that look is kept (card
+ * 17ff396b). Only text: the room around it and the terminal stay as they were.
+ */
+export const PHONE_TEXT_SCALE = 7 / 6;
+
 /** Each role's size in whole px, as drawn. */
 export type TypeScale = Record<TextRole, number>;
 
@@ -73,9 +81,9 @@ export function typeScale(base: number, systemScale = 1): TypeScale {
 }
 
 /**
- * The surfaces a person may give their own size. Each follows the General
- * size unless its own is set; then the General size no longer moves it, and
- * clearing its own returns it to General.
+ * The surfaces whose text takes its roles from its own rule. Each follows the
+ * General size unless it has its own; then the General size no longer moves
+ * it, and clearing its own returns it to General.
  */
 export const FONT_SURFACES = [
   "sidebar",
@@ -87,28 +95,26 @@ export const FONT_SURFACES = [
 ] as const;
 export type FontSurface = (typeof FONT_SURFACES)[number];
 
-/** The surfaces whose own size lives in `surfaceFontSizes`. */
-export type PlainSurface = Exclude<FontSurface, "terminal" | "editor">;
+/**
+ * The surfaces whose own size lives in `surfaceFontSizes`, each set beside
+ * that surface's other settings (DL-608 item 1). The terminal and the editor
+ * keep their own switches; the graph's size waits for the graph work, and
+ * Settings has none, so both follow General.
+ */
+export const OWN_SIZE_SURFACES = ["sidebar", "board"] as const;
+export type PlainSurface = (typeof OWN_SIZE_SURFACES)[number];
 /** Own sizes by surface; a surface absent here follows General. */
 export type SurfaceFontSizes = Partial<Record<PlainSurface, number>>;
-
-export const SURFACE_NAMES: Record<FontSurface, string> = {
-  sidebar: "Sidebars and file tree",
-  board: "Board",
-  graph: "Graph",
-  settings: "Settings",
-  terminal: "Terminal",
-  editor: "Editor",
-};
 
 /** The attribute a surface's outermost element carries, so its own size reaches it. */
 export const SURFACE_ATTR = "data-font-surface";
 
 /**
  * The surface a tab's view belongs to, so the terminal's or the editor's own
- * size reaches all its chrome (its tab, its find field, its status) and not
- * only the grid or the code (DL-599). Every view that draws code at the
- * editor's size is the editor's; every other view is the window's.
+ * size reaches its own chrome (its find field, its status) and not only the
+ * grid or the code (DL-599). The tab strip is shared and never takes it.
+ * Every view that draws code at the editor's size is the editor's; every
+ * other view is the window's.
  */
 export function tabFontSurface(
   kind: string | undefined,
@@ -133,8 +139,7 @@ export function tabFontSurface(
 export function coerceSurfaceFontSizes(value: unknown): SurfaceFontSizes {
   if (typeof value !== "object" || value === null) return {};
   const out: SurfaceFontSizes = {};
-  for (const surface of FONT_SURFACES) {
-    if (surface === "terminal" || surface === "editor") continue;
+  for (const surface of OWN_SIZE_SURFACES) {
     const v = (value as Record<string, unknown>)[surface];
     if (typeof v === "number" && Number.isFinite(v)) {
       out[surface] = clampFontSize(v);
@@ -167,7 +172,10 @@ export function surfaceOwnSize(
   if (surface === "editor") {
     return p.editorFontOverride ? p.editorFontSize : null;
   }
-  return p.surfaceFontSizes[surface] ?? null;
+  if (surface === "sidebar" || surface === "board") {
+    return p.surfaceFontSizes[surface] ?? null;
+  }
+  return null;
 }
 
 /** The base a surface's roles scale from: its own size, else General. */
@@ -275,24 +283,30 @@ export type FontPrefs = {
   uiFontFamily: string;
   codeFontFamily: string;
   codeFontWeight: string;
-  /** `BOLD_WEIGHT_AUTO`, or a weight from the picker. */
-  codeFontBoldWeight: string;
+  /** How much heavier bold is than the weight it sits on (`BOLD_STEPS`). */
+  boldStep: number;
   terminalFontOverride: boolean;
   terminalFontSize: number;
   phoneTerminalFontSize: number;
   terminalFontFamily: string;
   terminalFontWeight: string;
-  terminalFontBoldWeight: string;
   terminalLetterSpacing: number;
   editorFontOverride: boolean;
   editorFontSize: number;
   surfaceFontSizes: SurfaceFontSizes;
 };
 
-/** Bold follows the text's weight: `BOLD_STEP` heavier, up to CSS's heaviest. */
-export const BOLD_WEIGHT_AUTO = "auto";
-/** Light's bold is Semi-Bold, Normal's is Bold. */
-export const BOLD_STEP = 300;
+/**
+ * The weight text draws at on a fresh install: the developer's own Light,
+ * thin by choice (DL-609 item 2).
+ */
+export const FONT_WEIGHT_DEFAULT = "300";
+
+/** The steps bold may take above the weight it sits on. */
+export const BOLD_STEPS = [100, 200, 300, 400] as const;
+/** The thinnest step that still reads as bold (DL-609 item 2). */
+export const BOLD_STEP_DEFAULT = 100;
+
 /**
  * CSS's heaviest weight. A font without a face this heavy draws its heaviest
  * one: CSS font matching and the host's face lookup both take the nearest.
@@ -307,12 +321,70 @@ export function weightNumber(weight: string): number {
   return Number.isFinite(n) && n > 0 ? n : 400;
 }
 
-/** The weight bold text draws at, as the number CSS and xterm take. */
-export function boldWeight(weight: string, bold: string): string {
-  if (bold === BOLD_WEIGHT_AUTO) {
-    return String(Math.min(weightNumber(weight) + BOLD_STEP, HEAVIEST));
+/** A stored step as the nearest one the picker offers; a non-number is the default. */
+export function coerceBoldStep(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return BOLD_STEP_DEFAULT;
   }
-  return String(weightNumber(bold));
+  let best: number = BOLD_STEPS[0];
+  for (const step of BOLD_STEPS) {
+    // A tie goes to the heavier step: halfway is meant to be bolder.
+    if (Math.abs(step - value) <= Math.abs(best - value)) best = step;
+  }
+  return best;
+}
+
+/** The weight bold text draws at, as the number CSS and xterm take. */
+export function boldWeight(weight: string, step: number): string {
+  return String(
+    Math.min(weightNumber(weight) + coerceBoldStep(step), HEAVIEST),
+  );
+}
+
+/** What the retired bold pickers stored for "follow the weight". */
+const LEGACY_BOLD_AUTO = "auto";
+/** The weights the retired bold pickers offered. */
+const LEGACY_BOLD_WEIGHTS = new Set([
+  "100",
+  "200",
+  "300",
+  "normal",
+  "500",
+  "600",
+  "bold",
+  "800",
+  "900",
+]);
+
+/**
+ * The bold step for settings saved while bold had its own pickers: the step
+ * that draws a chosen bold again, the General one first, since every surface
+ * drew with it; the shipped step for Auto or nothing. Null once a step is
+ * saved, which is the person's own.
+ */
+export function migrateBoldStep(get: (key: string) => unknown): number | null {
+  if (get("boldStep") !== undefined) return null;
+  const chosen = (boldKey: string, weightKey: string): number | null => {
+    const bold = get(boldKey);
+    if (
+      typeof bold !== "string" ||
+      bold === LEGACY_BOLD_AUTO ||
+      !LEGACY_BOLD_WEIGHTS.has(bold)
+    ) {
+      return null;
+    }
+    const weight = get(weightKey);
+    // Saved before the weight had its own default, an unsaved weight was Normal.
+    const base = typeof weight === "string" ? weight : "normal";
+    return weightNumber(bold) - weightNumber(base);
+  };
+  const general = chosen("codeFontBoldWeight", "codeFontWeight");
+  if (general !== null) return coerceBoldStep(general);
+  if (get("terminalFontOverride") === true) {
+    const terminal = chosen("terminalFontBoldWeight", "terminalFontWeight");
+    if (terminal !== null) return coerceBoldStep(terminal);
+  }
+  return BOLD_STEP_DEFAULT;
 }
 
 export function clampFontSize(value: number): number {
@@ -344,7 +416,7 @@ export type TerminalFont = {
   /** As the user typed it; blank means auto-detect (`resolveFontFamily`). */
   family: string;
   weight: string;
-  /** Resolved by `boldWeight`: a number, never `auto`. */
+  /** Resolved by `boldWeight`: a number. */
   boldWeight: string;
   letterSpacing: number;
 };
@@ -361,13 +433,12 @@ export function terminalFont(
     | "fontSize"
     | "codeFontFamily"
     | "codeFontWeight"
-    | "codeFontBoldWeight"
+    | "boldStep"
     | "terminalFontOverride"
     | "terminalFontSize"
     | "phoneTerminalFontSize"
     | "terminalFontFamily"
     | "terminalFontWeight"
-    | "terminalFontBoldWeight"
     | "terminalLetterSpacing"
   >,
   phone: boolean,
@@ -377,15 +448,16 @@ export function terminalFont(
       size: clampFontSize(p.fontSize),
       family: p.codeFontFamily,
       weight: p.codeFontWeight,
-      boldWeight: boldWeight(p.codeFontWeight, p.codeFontBoldWeight),
+      boldWeight: boldWeight(p.codeFontWeight, p.boldStep),
       letterSpacing: 0,
     };
   }
+  // The bold step is General's alone: one way to make bold, everywhere.
   return {
     size: phone ? p.phoneTerminalFontSize : p.terminalFontSize,
     family: p.terminalFontFamily.trim() || p.codeFontFamily,
     weight: p.terminalFontWeight,
-    boldWeight: boldWeight(p.terminalFontWeight, p.terminalFontBoldWeight),
+    boldWeight: boldWeight(p.terminalFontWeight, p.boldStep),
     letterSpacing: p.terminalLetterSpacing,
   };
 }

@@ -23,10 +23,7 @@ export function PhoneTextSizeMaxSetting() {
   const [refused, setRefused] = useState<string | null>(null);
   return (
     <>
-      <SettingRow
-        title={TITLE}
-        description="Text follows iOS Text Size up to this. Above XXXL, some screens do not fit yet."
-      >
+      <SettingRow title={TITLE} description="Follows iOS Text Size up to this.">
         <Select
           value={size}
           onValueChange={(v) => {

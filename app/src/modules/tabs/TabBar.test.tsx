@@ -116,10 +116,10 @@ describe("TabBar unsaved marker", () => {
   });
 });
 
-// DL-599: a terminal's or an editor's own size reaches its tab too, so the
-// tab is drawn from the same base as what it shows.
-describe("TabBar tabs take their view's own text size", () => {
-  it("a terminal tab is the terminal's, an editor's the editor's, and others neither", () => {
+// The tab strip is shared chrome: every label follows the window's base, never
+// the own size of the view it opens, so one strip holds one size.
+describe("TabBar tabs follow the window's text size", () => {
+  it("a terminal's, an editor's and any other tab sit in no view's own size", () => {
     const all = [
       tabs()[0],
       {
@@ -163,8 +163,8 @@ describe("TabBar tabs take their view's own text size", () => {
         ?.closest("[data-font-surface]")
         ?.getAttribute("data-font-surface") ?? null;
     expect([surfaceOf(1), surfaceOf(3), surfaceOf(4)]).toEqual([
-      "terminal",
-      "editor",
+      null,
+      null,
       null,
     ]);
   });

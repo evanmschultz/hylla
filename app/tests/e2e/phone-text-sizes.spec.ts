@@ -1,0 +1,258 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+import { expect, type Page, type TestInfo, test } from "@playwright/test";
+import {
+  answerCommands,
+  BACKEND,
+  SETTINGS_ROUTES,
+  terminalSessions,
+} from "./a11y-ipc";
+import { phoneOrigin, stopPhoneVite } from "./phone-vite";
+import { installTauriShellBridge, KANBAN_ROUTES } from "./tauri-shell-bridge";
+import { installTauriStub } from "./tauri-stub";
+
+/**
+ * THE PHONE KEEPS THE LOOK IT HAD (card 17ff396b, "desktop yes, phone keep"):
+ * the phone's text draws at the sizes it drew before one type scale came in.
+ * Read off the phone build as the browser draws it, at the shipped base and
+ * no iOS Text Size: the phone's own screens and the paired phone's settings
+ * sheet, every text and its line.
+ *
+ * `MAIN` is what the phone build drew on main before the type scale, measured
+ * by this same file run against that tree; `PHONE_SIZES_OUT` saves a run's
+ * whole read for that comparison.
+ */
+
+const DESKTOP = {
+  host: "100.101.102.103:47823",
+  fingerprint: "SHA256:q8V0cM1n4sZr6xYw2kLp9TtUe3HfGjB7aD5oRiNm0Qs",
+};
+
+test.describe.configure({ mode: "serial", timeout: 180_000 });
+
+/**
+ * `PHONE_REF_APP` names another tree's `app` folder whose phone build is read
+ * instead of this one's: how `MAIN` is measured, with this file's harness.
+ */
+const REF_APP = process.env.PHONE_REF_APP;
+let refVite: ChildProcess | null = null;
+let refStarted: Promise<string> | null = null;
+
+async function refOrigin(app: string): Promise<string> {
+  const port = 1400 + Math.floor(Math.random() * 400);
+  const origin = `http://localhost:${port}`;
+  refVite = spawn(
+    path.join(app, "node_modules/.bin/vite"),
+    ["--mode", "mobile", "--port", String(port), "--strictPort"],
+    { cwd: app, detached: true, stdio: "ignore" },
+  );
+  const deadline = Date.now() + 60_000;
+  for (;;) {
+    try {
+      if ((await fetch(`${origin}/mobile.html`)).ok) return origin;
+    } catch {
+      // Not bound yet.
+    }
+    if (Date.now() > deadline) throw new Error(`${app}'s Vite never answered`);
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
+
+function origin(): Promise<string> {
+  if (REF_APP === undefined) return phoneOrigin();
+  refStarted ??= refOrigin(REF_APP);
+  return refStarted;
+}
+
+test.afterAll(() => {
+  stopPhoneVite();
+  if (refVite?.pid !== undefined && refVite.exitCode === null) {
+    process.kill(-refVite.pid, "SIGTERM");
+  }
+});
+
+type Text = { words: string; px: number; line: number; weight: number };
+
+/** Every text drawn on screen: its words, size, line height and weight. */
+async function texts(page: Page, within = "body"): Promise<Text[]> {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
+  return page.evaluate((root) => {
+    const out: Text[] = [];
+    const scope = document.querySelector(root);
+    if (scope === null) throw new Error(`${root} is not drawn`);
+    for (const el of scope.querySelectorAll("*")) {
+      if (el.getClientRects().length === 0) continue;
+      const cs = getComputedStyle(el);
+      if (cs.visibility === "hidden") continue;
+      const words = [...el.childNodes]
+        .filter((n) => n.nodeType === Node.TEXT_NODE)
+        .map((n) => n.textContent?.trim() ?? "")
+        .join(" ")
+        .trim();
+      if (!words) continue;
+      out.push({
+        words: words.slice(0, 40),
+        px: Number.parseFloat(cs.fontSize),
+        line: Number.parseFloat(cs.lineHeight) || 0,
+        weight: Number.parseFloat(cs.fontWeight),
+      });
+    }
+    return out;
+  }, within);
+}
+
+async function openPhone(
+  page: Page,
+  answers: Record<string, unknown>,
+): Promise<void> {
+  const at = await origin();
+  await installTauriStub(page);
+  await answerCommands(page, { question_link_take: null, ...answers });
+  await page.goto(`${at}/mobile.html`, { waitUntil: "load" });
+  await page.waitForLoadState("networkidle");
+}
+
+/** The phone's IPC shim with its link already live, as `a11y-phone.spec.ts`. */
+const UNLINKED = /let remote(?:: Invoker)? = disconnected;/;
+
+async function openPairedSettings(page: Page): Promise<void> {
+  const at = await origin();
+  await installTauriShellBridge(page, BACKEND, {
+    ...SETTINGS_ROUTES,
+    ...KANBAN_ROUTES,
+  });
+  await answerCommands(page, {
+    pty_list_shells: [],
+    wsl_list_distros: [],
+    pty_sessions: terminalSessions(Date.now()),
+    theme_authority_snapshot: null,
+    "plugin:app|name": "Hylla",
+    "plugin:app|version": "0.0.0",
+    "plugin:app|identifier": "app.hylla.fixture",
+    "plugin:store|load": 1,
+    "plugin:store|get": [null, false],
+    "plugin:store|entries": [],
+    "plugin:store|keys": [],
+    "plugin:store|values": [],
+    "plugin:store|length": 0,
+    "plugin:store|has": false,
+  });
+  await page.route(/\/src\/mobile\/ipc\/routes\.ts(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      body: (await response.text()).replace(
+        UNLINKED,
+        "let remote = (cmd, args, options) => window.__TAURI_INTERNALS__.invoke(cmd, args, options);",
+      ),
+    });
+  });
+  await page.goto(`${at}/`, { waitUntil: "load" });
+  await page.waitForLoadState("networkidle");
+  await page.addStyleTag({ url: `${at}/src/mobile/phoneInputs.css` });
+  await page
+    .getByRole("navigation", { name: "Main" })
+    .getByRole("button", { name: "Sidebar", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: "Sidebar" })
+    .getByRole("button", { name: "Settings", exact: true })
+    .click();
+  await expect(
+    page.locator('[data-slot="sheet-content"]').getByRole("tablist"),
+  ).toBeVisible({ timeout: 30_000 });
+}
+
+/**
+ * What main's phone build drew, in px at the shipped base, for the body text a
+ * person reads most: buttons, messages and the board's own controls. It drew
+ * them at Tailwind's `text-sm`, 14 of a 12 base, and the phone keeps that.
+ * Headings, column names and small text follow the one scale from there
+ * (DL-598, DL-609), so they are read and saved but not held to main.
+ */
+const MAIN: Record<string, Record<string, number>> = {
+  locked: { Unlock: 14, "Unlock to reach .": 14 },
+  app: { Keys: 14, Compose: 14, Reconnect: 14, Dismiss: 14 },
+  board: { "New card": 14 },
+};
+
+/**
+ * Where a picture goes: the run's own output, or `PHONE_SHOTS`, each name
+ * labelled with `PHONE_SHOTS_LABEL` (which tree, before or after).
+ */
+function shot(info: TestInfo, name: string): string {
+  const dir = process.env.PHONE_SHOTS;
+  if (!dir) return info.outputPath(`phone-${name}.png`);
+  const label = process.env.PHONE_SHOTS_LABEL ?? "run";
+  return path.join(dir, `phone-${label}-${name}.png`);
+}
+
+test("the phone draws its text at the sizes it had", async ({ page }, info) => {
+  test.skip(
+    info.project.name !== "mobile-375x667",
+    "the phone build, read once at a phone's width",
+  );
+  const read: Record<string, Text[]> = {};
+
+  await openPhone(page, { link_status: null });
+  await expect(
+    page.getByRole("heading", { name: "Pair with your computer" }),
+  ).toBeVisible();
+  read.pair = await texts(page);
+  await page.screenshot({ path: shot(info, "1-pair") });
+
+  await openPhone(page, {
+    link_status: DESKTOP,
+    phone_lock_state: { locked: true, enabled: true },
+  });
+  await expect(
+    page.getByRole("heading", { name: "Hylla is locked" }),
+  ).toBeVisible();
+  read.locked = await texts(page);
+  await page.screenshot({ path: shot(info, "2-locked") });
+
+  await openPairedSettings(page);
+  read.settings = await texts(page, '[data-slot="sheet-content"]');
+  await page.screenshot({ path: shot(info, "3-settings") });
+  await page.keyboard.press("Escape");
+  await expect(page.locator('[data-slot="sheet-content"]')).toHaveCount(0);
+  read.app = await texts(page);
+  await page.screenshot({ path: shot(info, "4-terminal") });
+
+  const nav = page.getByRole("navigation", { name: "Main" });
+  // Its name carries the count of what is new on the board.
+  await nav.getByRole("button", { name: /^Board/ }).click();
+  await expect(page.locator("[data-board-header]").first()).toBeVisible({
+    timeout: 30_000,
+  });
+  read.board = await texts(page);
+  await page.screenshot({ path: shot(info, "5-board") });
+
+  await nav.getByRole("button", { name: "Sidebar", exact: true }).click();
+  const drawer = page.getByRole("dialog", { name: "Sidebar" });
+  await expect(drawer).toBeVisible();
+  read.drawer = await texts(page, '[role="dialog"]');
+  await page.screenshot({ path: shot(info, "6-sidebar") });
+
+  const out = process.env.PHONE_SIZES_OUT;
+  if (out) writeFileSync(out, JSON.stringify(read, null, 2));
+  await info.attach("phone-sizes.json", {
+    body: JSON.stringify(read, null, 2),
+    contentType: "application/json",
+  });
+
+  // Each text main drew is drawn at the size it had.
+  const off: string[] = [];
+  for (const [screen, want] of Object.entries(MAIN)) {
+    for (const [words, px] of Object.entries(want)) {
+      const got = read[screen]?.find((t) => t.words === words);
+      if (got === undefined) off.push(`${screen}: "${words}" not drawn`);
+      else if (got.px !== px)
+        off.push(`${screen}: "${words}" ${got.px}px, main ${px}px`);
+    }
+  }
+  expect(off).toEqual([]);
+});

@@ -80,16 +80,12 @@ describe("the font variables each window writes", () => {
     expect(root("--code-font-weight")).toBe("bold");
   });
 
-  it("bold code is the chosen weight + 300 until a bold weight is set", async () => {
+  it("bold code is the chosen weight plus the bold step, 400 as shipped", async () => {
     const { usePreferencesStore, useApplyFonts } = await load();
     release();
-    usePreferencesStore.setState({
-      codeFontWeight: "300",
-      codeFontBoldWeight: "auto",
-    });
     renderHook(() => useApplyFonts());
-    expect(root("--code-font-weight-bold")).toBe("600");
-    act(() => usePreferencesStore.setState({ codeFontBoldWeight: "500" }));
+    expect(root("--code-font-weight-bold")).toBe("400");
+    act(() => usePreferencesStore.setState({ boldStep: 200 }));
     expect(root("--code-font-weight-bold")).toBe("500");
   });
 
@@ -98,17 +94,16 @@ describe("the font variables each window writes", () => {
     release();
     usePreferencesStore.setState({
       codeFontWeight: "300",
-      codeFontBoldWeight: "auto",
+      boldStep: 300,
       terminalFontOverride: false,
       terminalFontWeight: "500",
-      terminalFontBoldWeight: "900",
     });
     renderHook(() => useApplyFonts());
     expect(root("--terminal-font-weight")).toBe("300");
     expect(root("--terminal-font-weight-bold")).toBe("600");
     act(() => usePreferencesStore.setState({ terminalFontOverride: true }));
     expect(root("--terminal-font-weight")).toBe("500");
-    expect(root("--terminal-font-weight-bold")).toBe("900");
+    expect(root("--terminal-font-weight-bold")).toBe("800");
   });
 
   // DL-598: every role in whole px from the base, and two weights.
@@ -129,16 +124,15 @@ describe("the font variables each window writes", () => {
   it("the interface's two weights are the chosen weight and its bold", async () => {
     const { usePreferencesStore, useApplyFonts } = await load();
     release();
-    usePreferencesStore.setState({
-      codeFontWeight: "300",
-      codeFontBoldWeight: "auto",
-    });
+    usePreferencesStore.setState({ codeFontWeight: "300", boldStep: 100 });
     renderHook(() => useApplyFonts());
     expect([root("--weight-normal"), root("--weight-bold")]).toEqual([
       "300",
-      "600",
+      "400",
     ]);
-    act(() => usePreferencesStore.setState({ codeFontWeight: "normal" }));
+    act(() =>
+      usePreferencesStore.setState({ codeFontWeight: "normal", boldStep: 300 }),
+    );
     expect([root("--weight-normal"), root("--weight-bold")]).toEqual([
       "400",
       "700",
