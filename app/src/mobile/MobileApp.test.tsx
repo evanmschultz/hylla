@@ -436,7 +436,7 @@ describe("mobile entry", () => {
     await screen.findByText(/connecting to desktop/i);
     const lost = "Typing in desktop 7 was not sent.";
     act(() => notices.sayLinkNotice("pty:7", lost));
-    const shownBeforeForget = screen.queryByText(lost) !== null;
+    const shownBeforeForget = (await screen.findByText(lost)) !== null;
 
     fireEvent.click(screen.getByRole("button", { name: /^connecting$/i }));
     fireEvent.click(screen.getByRole("button", { name: /forget desktop/i }));
