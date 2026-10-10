@@ -54,6 +54,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { FoldBar } from "@/components/ui/fold-bar";
@@ -1813,6 +1814,7 @@ function CardActions({
   } | null>(null);
   const [picking, setPicking] = useState(false);
   const moveButton = useRef<HTMLButtonElement | null>(null);
+  const actionsButton = useRef<HTMLButtonElement | null>(null);
   // The button whose question or list is open, for focus to go back to.
   const trigger = useRef<HTMLButtonElement | null>(null);
   const busy = working !== null;
@@ -1870,78 +1872,136 @@ function CardActions({
     trigger.current = from;
     setAsking({ what, card });
   };
+  // The moves, the same rows in the Move menu and in the narrow bar's one
+  // Actions menu. `from` is the button the menu hangs on, for focus to go
+  // back to once the column list closes.
+  const moves = (from: { current: HTMLButtonElement | null }) => (
+    <>
+      <DropdownMenuItem
+        disabled={left === null}
+        onSelect={() => left !== null && move(left.name)}
+      >
+        <HugeiconsIcon icon={MoveLeftIcon} aria-hidden="true" />
+        {left === null ? "Move left" : `Move left to ${label(left)}`}
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        disabled={right === null}
+        onSelect={() => right !== null && move(right.name)}
+      >
+        <HugeiconsIcon icon={MoveRightIcon} aria-hidden="true" />
+        {right === null ? "Move right" : `Move right to ${label(right)}`}
+      </DropdownMenuItem>
+      {/* Every declared column, in a window of its own: listed in the
+          menu or beside it, they run off a phone's screen. */}
+      <DropdownMenuItem
+        disabled={declared.length === 0}
+        onSelect={() => {
+          trigger.current = from.current;
+          setPicking(true);
+        }}
+      >
+        <HugeiconsIcon icon={MoveToIcon} aria-hidden="true" />
+        Move to…
+      </DropdownMenuItem>
+    </>
+  );
   return (
     <>
-      {/* Not modal: the column list it opens takes focus from it cleanly. */}
-      <DropdownMenu modal={false}>
-        <DropdownMenuTrigger asChild>
-          <Button
-            variant="outline"
-            size="touch"
-            disabled={busy}
-            ref={moveButton}
-            data-testid="kanban-card-move"
+      {/* Wide: each action by its name (DL-605 item 2). Hidden, not
+          unmounted, below the bar's 40rem, so a resize never drops focus. */}
+      <div
+        data-card-actions-wide=""
+        className="flex items-center gap-2 @max-[40rem]/cardbar:hidden"
+      >
+        {/* Not modal: the column list it opens takes focus from it cleanly. */}
+        <DropdownMenu modal={false}>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="outline"
+              size="touch"
+              disabled={busy}
+              ref={moveButton}
+              data-testid="kanban-card-move"
+            >
+              <HugeiconsIcon icon={MoveToIcon} aria-hidden="true" />
+              <ActionWords what="move" working={working} />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            align="end"
+            className="w-auto min-w-56"
+            data-testid="kanban-card-actions-menu"
           >
-            <HugeiconsIcon icon={MoveToIcon} aria-hidden="true" />
-            <ActionWords what="move" working={working} />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent
-          align="end"
-          className="w-auto min-w-56"
-          data-testid="kanban-card-actions-menu"
+            {moves(moveButton)}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <Button
+          type="button"
+          variant="outline"
+          size="touch"
+          disabled={busy}
+          data-testid="kanban-card-archive"
+          onClick={(e) => ask("archive", e.currentTarget)}
         >
-          <DropdownMenuItem
-            disabled={left === null}
-            onSelect={() => left !== null && move(left.name)}
-          >
-            <HugeiconsIcon icon={MoveLeftIcon} aria-hidden="true" />
-            {left === null ? "Move left" : `Move left to ${label(left)}`}
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            disabled={right === null}
-            onSelect={() => right !== null && move(right.name)}
-          >
-            <HugeiconsIcon icon={MoveRightIcon} aria-hidden="true" />
-            {right === null ? "Move right" : `Move right to ${label(right)}`}
-          </DropdownMenuItem>
-          {/* Every declared column, in a window of its own: listed in the
-              menu or beside it, they run off a phone's screen. */}
-          <DropdownMenuItem
-            disabled={declared.length === 0}
-            onSelect={() => {
-              trigger.current = moveButton.current;
-              setPicking(true);
-            }}
-          >
-            <HugeiconsIcon icon={MoveToIcon} aria-hidden="true" />
-            Move to…
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-      <Button
-        type="button"
-        variant="outline"
-        size="touch"
-        disabled={busy}
-        data-testid="kanban-card-archive"
-        onClick={(e) => ask("archive", e.currentTarget)}
+          <HugeiconsIcon icon={Archive02Icon} aria-hidden="true" />
+          <ActionWords what="archive" working={working} />
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="touch"
+          disabled={busy}
+          data-testid="kanban-card-delete"
+          className="text-destructive"
+          onClick={(e) => ask("delete", e.currentTarget)}
+        >
+          <HugeiconsIcon icon={Delete02Icon} aria-hidden="true" />
+          <ActionWords what="delete" working={working} />
+        </Button>
+      </div>
+      {/* Narrow, a phone or the board in a sidebar: ONE named button at the
+          bar's right, so the title keeps the rest of its one line. */}
+      <div
+        data-card-actions-narrow=""
+        className="flex items-center @min-[40rem]/cardbar:hidden"
       >
-        <HugeiconsIcon icon={Archive02Icon} aria-hidden="true" />
-        <ActionWords what="archive" working={working} />
-      </Button>
-      <Button
-        type="button"
-        variant="outline"
-        size="touch"
-        disabled={busy}
-        data-testid="kanban-card-delete"
-        className="text-destructive"
-        onClick={(e) => ask("delete", e.currentTarget)}
-      >
-        <HugeiconsIcon icon={Delete02Icon} aria-hidden="true" />
-        <ActionWords what="delete" working={working} />
-      </Button>
+        <DropdownMenu modal={false}>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="outline"
+              size="touch"
+              disabled={busy}
+              ref={actionsButton}
+              data-testid="kanban-card-actions-open"
+            >
+              {/* One word, never "Moving…": the menu hangs on this button,
+                  and a button changing size under it loops its observer. */}
+              Actions
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            align="end"
+            className="w-auto min-w-56"
+            data-testid="kanban-card-actions-narrow-menu"
+          >
+            {moves(actionsButton)}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              onSelect={() => ask("archive", actionsButton.current)}
+            >
+              <HugeiconsIcon icon={Archive02Icon} aria-hidden="true" />
+              {ACTION_LABELS.archive.idle}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              variant="destructive"
+              onSelect={() => ask("delete", actionsButton.current)}
+            >
+              <HugeiconsIcon icon={Delete02Icon} aria-hidden="true" />
+              {ACTION_LABELS.delete.idle}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
       <Dialog open={picking} onOpenChange={setPicking}>
         <DialogContent
           data-testid="kanban-card-move-to"
@@ -2707,16 +2767,24 @@ export function KanbanCardDetail({
   const title = isBoardCard(card) ? card.title : card.step_key;
   // The bar's title: one line cut short until it is pressed, then whole
   // (DL-607 item 1). The press is the title itself; the bar draws no arrow.
+  // Its room: on a narrow bar whatever the controls leave, so the one
+  // Actions button stays on its row; on a wide one at least 12rem, so the
+  // named actions take the line under it before they squeeze the title to a
+  // word; pressed, as wide as its words, at least 12rem or the row beside
+  // back, so a long title takes the row and the controls the line under it,
+  // and a short one keeps them beside it.
   const cardTitle = (
     <h2
       id={titleId}
       data-slot="card-title"
-      className={`min-w-0 flex-1 text-foreground ${
+      className={`text-foreground ${
         head.hidden
-          ? "truncate text-sm font-medium"
-          : isBoardCard(card)
-            ? "text-lg font-medium break-words"
-            : "text-base font-medium"
+          ? "min-w-0 flex-[1_1_0] truncate text-sm font-medium @min-[40rem]/cardbar:flex-[1_1_min(12rem,calc(100%-3.5rem))]"
+          : `max-w-[calc(100%-3.5rem)] min-w-[min(12rem,calc(100%-3.5rem))] flex-[1_1_auto] ${
+              isBoardCard(card)
+                ? "text-lg font-medium break-words"
+                : "text-base font-medium"
+            }`
       }`}
     >
       <button
@@ -2819,8 +2887,8 @@ export function KanbanCardDetail({
         {/* The card's ONE bar, in the board's place (DL-583 item 2, DL-607):
             back, then the title on one line, which opens to show it whole
             with where the card is; the view's own controls, then the card's
-            actions by name at the right. A named container, so below iPad width the
-            actions wait in the opened header rather than squeeze the title. */}
+            actions at the right. A named container, so the bar's own width,
+            not the window's, picks named buttons or one "Actions" button. */}
         <div
           data-slot="card-header"
           className="@container/cardbar flex shrink-0 flex-col border-b px-4"
@@ -2838,40 +2906,40 @@ export function KanbanCardDetail({
               className="ml-0"
             />
             {cardTitle}
-            {/* The view's own controls before the card's: on the title's
-                row however the actions wrap, in reading and in focus order. */}
-            {barEnd !== undefined && barEnd !== null && (
-              <div className="flex min-h-11 shrink-0 items-center gap-1">
-                {barEnd}
-              </div>
-            )}
-            {/* On a board card only: a run's card is its run's projection
+            {/* The bar's end, at its right on the title's row or, where the
+                title needs the row, on the line under it, still at the
+                right: the view's own controls, then the card's, in reading
+                and in focus order. */}
+            <div className="ml-auto flex min-h-11 shrink-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
+              {barEnd !== undefined && barEnd !== null && (
+                <div className="flex min-h-11 shrink-0 items-center gap-1">
+                  {barEnd}
+                </div>
+              )}
+              {/* On a board card only: a run's card is its run's projection
                 and changes nothing here. Each action is named, none behind
-                an ellipsis (DL-605 item 2). Under the title in a narrow bar,
-                from its start, as many to a row as fit. */}
-            {shownCard !== null && isBoardCard(shownCard) && (
-              <div
-                data-testid="kanban-card-actions"
-                data-card-actions=""
-                className={`flex shrink-0 flex-wrap items-center justify-end gap-2 ${
-                  head.hidden
-                    ? "@max-[40rem]/cardbar:hidden"
-                    : "@max-[40rem]/cardbar:basis-full @max-[40rem]/cardbar:justify-start @max-[40rem]/cardbar:pb-2"
-                }`}
-              >
-                <CardActions
-                  key={shownCard.id}
-                  card={shownCard}
-                  columns={columns}
-                  client={client}
-                  onMoved={afterMove}
-                  onArchived={onArchived}
-                  onDeleted={onDeleted}
-                  onTakingOff={setTakingOff}
-                  onFailed={setActionFailure}
-                />
-              </div>
-            )}
+                an ellipsis (DL-605 item 2); in a narrow bar they are one
+                "Actions" button, at the right of the title's row. */}
+              {shownCard !== null && isBoardCard(shownCard) && (
+                <div
+                  data-testid="kanban-card-actions"
+                  data-card-actions=""
+                  className="flex min-h-11 shrink-0 items-center justify-end gap-2"
+                >
+                  <CardActions
+                    key={shownCard.id}
+                    card={shownCard}
+                    columns={columns}
+                    client={client}
+                    onMoved={afterMove}
+                    onArchived={onArchived}
+                    onDeleted={onDeleted}
+                    onTakingOff={setTakingOff}
+                    onFailed={setActionFailure}
+                  />
+                </div>
+              )}
+            </div>
           </div>
           <div
             id={detailsId}

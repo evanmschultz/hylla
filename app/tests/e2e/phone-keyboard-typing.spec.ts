@@ -357,11 +357,13 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     const { detail, box } = await openOnPhone(page, card);
 
     // Opened by a press on its title, the header's column line runs clear of
-    // every one of the card's actions, which it holds this narrow (DL-607).
+    // the card's actions, one "Actions" button this narrow.
     await openCardHeader(detail);
     await box.focus();
     const under = await detail.evaluate((panel) => {
-      const actions = [...panel.querySelectorAll("[data-card-actions] button")];
+      const actions = [
+        ...panel.querySelectorAll("[data-card-actions] button"),
+      ].filter((b) => b.getClientRects().length > 0);
       const words = [...panel.querySelectorAll("p")].find((p) =>
         p.textContent?.startsWith("In "),
       );
@@ -500,8 +502,8 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     });
 
     // Put away, everything the open header held is back: the whole title,
-    // the column and the card's named actions, on the one bar after back
-    // (DL-605 item 2, DL-607).
+    // the column and the card's actions, one "Actions" button this narrow,
+    // on the one bar after back (DL-607).
     await box.blur();
     await showKeyboard(page, 0);
     await expect(detail).toHaveAttribute("data-card-head", "shown");
@@ -517,16 +519,13 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
             : n instanceof Element && n.getAttribute("aria-hidden") === "true"
               ? ""
               : [...n.childNodes].map(said).join("");
-        return keys.map((k) => k.getAttribute("aria-label") ?? said(k).trim());
+        return keys
+          .filter((k) => k.getClientRects().length > 0)
+          .map((k) => k.getAttribute("aria-label") ?? said(k).trim());
       }),
-    ).toEqual([
-      "Back",
-      (await title.textContent()) ?? "",
-      "Move",
-      "Archive…",
-      "Delete…",
-    ]);
-    for (const key of await headerKeys.all()) await expect(key).toBeVisible();
+    ).toEqual(["Back", (await title.textContent()) ?? "", "Actions"]);
+    for (const key of await headerKeys.filter({ visible: true }).all())
+      await expect(key).toBeInViewport();
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });

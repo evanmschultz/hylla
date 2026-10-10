@@ -4,6 +4,7 @@ import { useBoardNews } from "@/features/kanban/boardNews";
 import { PairApproval } from "@/features/pairing/PairApproval";
 import { GddTrustPrompt } from "@/features/trust/GddTrustPrompt";
 import { RunWorkflowDialog } from "@/features/workflow/RunWorkflowDialog";
+import { goBoardHome } from "@/lib/boardHome";
 import { getLaunchDir } from "@/lib/launchDir";
 import { useOpenBoardOnLinkedQuestion } from "@/lib/questionLink";
 import { sayLinkNotice } from "@/lib/remote/linkStatus";
@@ -156,6 +157,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { type BoardPlace, returnSteps } from "./boardReturn";
 import { boardOnScreen } from "./boardShown";
 import { CloseDialogs } from "./components/CloseDialogs";
 import { FeatureSurface } from "./components/FeatureSurface";
@@ -451,6 +453,11 @@ export default function App() {
   const [dockFolded, setDockFolded] = useState<
     Partial<Record<"primary" | "secondary", boolean>>
   >({});
+  // Each sidebar drawn open at least once this session: a fold after that is
+  // one the window forced, given back once there is room (DL-606).
+  const drawnOpen = useRef<Partial<Record<"primary" | "secondary", boolean>>>(
+    {},
+  );
 
   const compact = useCompactLayout();
   const bothSidebarsFit = useBothSidebarsFit();
@@ -713,10 +720,46 @@ export default function App() {
     view: FEATURE_VIEW.kanban,
     inSidebar: LIVE_IN_SIDEBAR.kanban && isViewShowing(FEATURE_VIEW.kanban),
   });
+  // On the desktop the board is a view, so the way back undoes where the
+  // push brought it forward, and focus goes back where the person was.
+  const boardPlace = (): BoardPlace => {
+    const view = FEATURE_VIEW.kanban;
+    const group = [sidebarGroups.primary, sidebarGroups.secondary].find((g) =>
+      g.panels.some((p) => p.id === view),
+    );
+    return {
+      inMain: isOpen(mainViews, view),
+      minimized: mainViews.minimized.includes(view),
+      sidebarShows: group?.activeView ?? null,
+    };
+  };
+  const placeNow = useRef(boardPlace);
+  placeNow.current = boardPlace;
+  const undoBoard = useRef({ updateMain, showSidebarView, foldSidebarView });
+  undoBoard.current = { updateMain, showSidebarView, foldSidebarView };
+  const leaveDesktopForBoard = useCallback(() => {
+    const before = placeNow.current();
+    const was = document.activeElement;
+    const focus =
+      was instanceof HTMLElement && was !== document.body ? was : null;
+    return () => {
+      const view = FEATURE_VIEW.kanban;
+      const act = undoBoard.current;
+      for (const step of returnSteps(before, placeNow.current(), view)) {
+        if (step.kind === "close-main")
+          act.updateMain((m) => closeView(m, view));
+        else if (step.kind === "minimize")
+          act.updateMain((m) => minimizeView(m, view));
+        else if (step.show === null) act.foldSidebarView(view);
+        else act.showSidebarView(step.show);
+      }
+      if (focus?.isConnected) requestAnimationFrame(() => focus.focus());
+    };
+  }, []);
   useOpenBoardOnLinkedQuestion(
     () => showFeature("kanban"),
     boardShown,
-    compact ? () => tabTrail.returnHere() : undefined,
+    compact ? () => tabTrail.returnHere() : leaveDesktopForBoard,
   );
 
   useEditorFileSync({ tabs, tabsRef, editorRefs });
@@ -1739,6 +1782,7 @@ export default function App() {
         const isFolded =
           group.panelRef.current?.isCollapsed() ??
           size.inPixels < SIDEBAR_MIN_WIDTH;
+        if (!isFolded) drawnOpen.current[group.id] = true;
         setDockFolded((prev) =>
           prev[group.id] === isFolded
             ? prev
@@ -1754,6 +1798,13 @@ export default function App() {
         group.persistCollapsed(isFolded);
       },
       wantedPx: () => group.widthRef.current,
+      // Open as the person left it, so a fold the window forced is undone
+      // once there is room (DL-606). A window too narrow for both sidebars
+      // STARTS the second folded, by design; until it has been drawn open,
+      // that start is not a fold to undo.
+      openByPerson: () =>
+        group.activeView !== null &&
+        (!startFolded || drawnOpen.current[group.id] === true),
       content: (
         <SidebarDock
           label={group.label}
@@ -1761,7 +1812,17 @@ export default function App() {
           panels={group.panels}
           ctx={sidebarCtx}
           activeView={group.activeView}
-          onSelectView={group.select}
+          onSelectView={(view) => {
+            // The board's item goes to the board's home, as the phone's does:
+            // a press on the board showing with a card open closes the card
+            // and keeps the sidebar open. On a
+            // board already home it folds the sidebar, as every item does.
+            if (view === FEATURE_VIEW.kanban) {
+              const showing = !folded && group.activeView === view;
+              if (goBoardHome() && showing) return;
+            }
+            group.select(view);
+          }}
           folded={folded}
           onUnfold={group.toggle}
         />

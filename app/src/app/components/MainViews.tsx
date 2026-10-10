@@ -12,6 +12,7 @@ import type {
   LayoutChangedMeta,
   PanelImperativeHandle,
 } from "react-resizable-panels";
+import { useGiveBack } from "../giveBack";
 import { holdFocus } from "./holdFocus";
 
 /** A minimized view's edge: wide enough to read and to hit (WCAG 2.2 target size). */
@@ -22,6 +23,9 @@ const RESTORED_SHARE = 0.35;
 
 /** Below this a view's buttons drop their words (`FrameButton`, 15rem). */
 const USABLE_PX = 320;
+
+/** The least share of the row the tab stack keeps (its `minSize`). */
+const TABS_MIN_SHARE = 0.25;
 
 /**
  * The name a view's width is kept under, with the rest of the layout
@@ -84,42 +88,28 @@ export function MainViewsArea({
   const shells = useRef(new Map<string, PanelImperativeHandle>()).current;
   const minimizedNow = useRef(views.minimized);
   minimizedNow.current = views.minimized;
-  // The row's width and views when the person's widths were last asked back:
-  // once per layout of the row, after the group has laid it out, so a width
-  // that cannot fit is drawn smaller and asked for no more until the row
-  // changes again (DL-606).
-  const askedFor = useRef<{ row: number; set: string } | null>(null);
-  const frame = useRef(0);
-  useEffect(() => () => cancelAnimationFrame(frame.current), []);
+  // A width the window forced is given back once there is room, by fit, so
+  // a fast window shake ends at the person's widths (DL-606, `giveBack.ts`).
+  const giveBack = useGiveBack();
   const onLayoutChanged = (_layout: Layout, meta: LayoutChangedMeta) => {
-    const open = () =>
-      [...shells].filter(
-        ([id, p]) => !minimizedNow.current.includes(id) && !p.isCollapsed(),
-      );
     if (meta.isUserInteraction) {
-      for (const [id, p] of open())
-        saveUiSize(sizeKey(id), p.getSize().inPixels);
+      for (const [id, p] of shells)
+        if (!minimizedNow.current.includes(id) && !p.isCollapsed())
+          saveUiSize(sizeKey(id), p.getSize().inPixels);
       return;
     }
-    // Asked on the next frame, outside the group's own report: a resize
-    // asked inside it is reported again inside it.
-    cancelAnimationFrame(frame.current);
-    frame.current = requestAnimationFrame(() => {
-      const now = open();
-      const sized = now.find(([, p]) => p.getSize().asPercentage > 0)?.[1];
-      if (sized === undefined) return;
-      const { inPixels, asPercentage } = sized.getSize();
-      const row = (inPixels * 100) / asPercentage;
-      const was = askedFor.current;
-      if (was !== null && was.set === panelSet && Math.abs(was.row - row) < 2)
-        return;
-      askedFor.current = { row, set: panelSet };
-      for (const [id, p] of now) {
-        const want = uiSize(sizeKey(id));
-        if (want !== undefined && Math.abs(p.getSize().inPixels - want) > 1)
-          p.resize(`${want}px`);
-      }
-    });
+    giveBack(
+      () =>
+        [...shells].flatMap(([id, panel]) => {
+          const wantPx = uiSize(sizeKey(id));
+          // A view whose width the person never set has none to give back;
+          // a minimized one stays at its edge.
+          return wantPx === undefined || minimizedNow.current.includes(id)
+            ? []
+            : [{ panel, wantPx, open: true }];
+        }),
+      TABS_MIN_SHARE,
+    );
   };
   const panel = (id: string) => (
     <ViewPanel
@@ -144,7 +134,7 @@ export function MainViewsArea({
           <ResizableHandle withHandle />
         </Fragment>
       ))}
-      <ResizablePanel id="main-tabs" minSize="25%">
+      <ResizablePanel id="main-tabs" minSize={`${TABS_MIN_SHARE * 100}%`}>
         <div className="h-full min-h-0" data-main-view={TABS_VIEW}>
           {tabs}
         </div>
@@ -267,9 +257,11 @@ function ViewPanel({
       minSize="20%"
       collapsible={minimized}
       collapsedSize={MINIMIZED_EDGE_PX}
-      // The window growing or shrinking moves the tab stack's edge, never a
-      // view's width (DL-606).
-      groupResizeBehavior="preserve-pixel-size"
+      // Relative, not pixel: a row nested in the workspace's panel that
+      // re-lays itself out inside the browser's size report loops that report
+      // ("ResizeObserver loop completed with undelivered notifications"). The
+      // view's own width comes back once the window settles (`giveBack.ts`).
+      groupResizeBehavior="preserve-relative-size"
     >
       <div
         className="relative h-full min-h-0"

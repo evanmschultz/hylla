@@ -168,6 +168,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "ai-chat-hidden.spec.ts": "not-readiness",
   "artifacts.spec.ts": "not-readiness",
   "backend.ts": "not-readiness",
+  // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
+  "bell-place.spec.ts": "not-readiness",
   "board-answer-header.spec.ts": "not-readiness",
   "board-attachments.spec.ts": "not-readiness",
   "board-card.spec.ts": "not-readiness",
@@ -181,6 +183,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   // Its `ready` is `document.fonts.ready`, never the graph renderer.
   "board-finder-narrow.spec.ts": "not-readiness",
   "board-fold-keys.spec.ts": "not-readiness",
+  // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
+  "board-full-card.spec.ts": "not-readiness",
   "board-long-question.spec.ts": "not-readiness",
   // Its `Ready` is the markup sheet's own words, never the graph renderer.
   "board-markup.spec.ts": "not-readiness",
@@ -198,6 +202,9 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-sort-filter.spec.ts": "not-readiness",
   // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
   "board-typed-line.spec.ts": "not-readiness",
+  // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
+  "board-way-back.spec.ts": "not-readiness",
+  "card-box.ts": "not-readiness",
   "client-routes.spec.ts": "not-readiness",
   "concept-groups.spec.ts": "not-readiness",
   "concept-pane.spec.ts": "not-readiness",
@@ -255,6 +262,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "mount/terminalSelect.tsx": "not-readiness",
   "palette-focus.spec.ts": "not-readiness",
   "palette.ts": "not-readiness",
+  "panel-sizes.spec.ts": "not-readiness",
   "phone-compose.spec.ts": "not-readiness",
   // Its `ready` is `document.fonts.ready`, never the graph renderer.
   "phone-files.spec.ts": "not-readiness",
@@ -279,6 +287,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   // declared, not blessed: the declaration is what a dropped bound-check filter
   // would silently invalidate.
   "readiness-bound-lock.ts": claimant(1, ["renderer:\\s*ready"]),
+  // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
+  "resize-loop.spec.ts": "not-readiness",
   "run-workflow.spec.ts": "not-readiness",
   "search.spec.ts": "not-readiness",
   "select-option.ts": "not-readiness",

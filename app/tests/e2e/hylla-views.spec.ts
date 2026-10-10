@@ -238,12 +238,14 @@ test.describe("Hylla views: sidebar, main area, and back", () => {
     await expect(main).toBeVisible();
     await expectSameBoard(main);
     await expect(inSidebar(page, "kanban")).toHaveCount(0);
-    // Opening it wide folded the sidebar it left; its rail still leads back.
+    // Opening it wide folded the sidebar it left; unfolded, it shows the view
+    // chosen in it, the board's way back.
     await unfoldHylla(page);
-    await hylla
-      .getByRole("toolbar", { name: "Hylla panels" })
-      .getByRole("button", { name: "Board" })
-      .click();
+    await expect(
+      hylla
+        .getByRole("toolbar", { name: "Hylla panels" })
+        .getByRole("button", { name: "Board" }),
+    ).toHaveAttribute("aria-pressed", "true");
     await expect(hylla.getByText("Open in the main area.")).toBeVisible();
     await shot(page, testInfo, "4-board-open-in-main-sidebar-placeholder");
 
@@ -312,7 +314,8 @@ test.describe("Hylla views: sidebar, main area, and back", () => {
     const unfold = hylla.getByRole("button", { name: "Show Hylla" });
     await expect(unfold).toBeVisible();
 
-    await page.setViewportSize({ width: 1400, height: 800 });
+    // Grown, still short of room for both sidebars: it stays as it started.
+    await page.setViewportSize({ width: 1000, height: 800 });
     await unfold.click();
     await expect(
       hylla.getByRole("toolbar", { name: "Hylla panels" }),
@@ -321,6 +324,30 @@ test.describe("Hylla views: sidebar, main area, and back", () => {
       (el) => el.getBoundingClientRect().width,
     );
     expect(width).toBeGreaterThanOrEqual(220);
+  });
+
+  /**
+   * A window too narrow for both sidebars starts the second folded; once
+   * there is room for both, it opens as the layout holds it (DL-606: a size
+   * the window could not fit comes back when room does).
+   */
+  test("a sidebar the window started folded opens once the window has room for both", async ({
+    page,
+  }) => {
+    await installTauriShellBridge(page, BACKEND, KANBAN_ROUTES);
+    await page.setViewportSize({ width: 900, height: 800 });
+    await page.goto(FIRST_SCREEN);
+    const hylla = page.getByRole("complementary", { name: "Hylla" });
+    await expect(
+      hylla.getByRole("button", { name: "Show Hylla" }),
+    ).toBeVisible();
+    await page.setViewportSize({ width: 1400, height: 800 });
+    await expect(
+      hylla.getByRole("toolbar", { name: "Hylla panels" }),
+    ).toBeVisible();
+    expect(
+      await hylla.evaluate((el) => el.getBoundingClientRect().width),
+    ).toBeGreaterThanOrEqual(220);
   });
 
   test("views minimize, move and swap in the main area, by button and by key", async ({

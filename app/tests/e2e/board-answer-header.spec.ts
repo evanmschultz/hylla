@@ -316,9 +316,9 @@ test.describe("answering a board question (live devserver)", () => {
       expect((await layout(page)).backShown).toBe(true);
       await expect(title).toBeVisible();
 
-      // The actions, below iPad width, wait in the opened header: each a
-      // finger's size, named in words.
-      const move = detail.getByRole("button", { name: "Move" });
+      // The card's actions on a phone: one "Actions" button, a finger's
+      // size, named in a word, at the right of the bar.
+      const move = detail.getByRole("button", { name: "Actions" });
       await expect(move).toBeVisible();
       await expect(move).toBeInViewport({ ratio: 1 });
       const moveBox = await move.boundingBox();
@@ -339,7 +339,9 @@ test.describe("answering a board question (live devserver)", () => {
       await expect.poll(async () => (await layout(page)).head).toBe("hidden");
       await expect(box).toBeFocused();
       await page.keyboard.type(" And more.");
-      await expect(move).toBeHidden();
+      // Folded, the bar is one line again, and Actions stays on it.
+      await expect(move).toBeVisible();
+      await expect(detail.getByText(/^In /)).toBeHidden();
 
       // The keyboard put away: the header stays as the person left it.
       await box.blur();
@@ -591,23 +593,22 @@ test.describe("answering a board question (live devserver)", () => {
     const errors = collectBrowserErrors(page);
     const card = await longCard(page, testInfo);
     const { detail } = await open(page, card, false);
-    // Below iPad width the actions wait in the opened header.
-    if ((testInfo.project.use.viewport?.width ?? 0) < 640)
-      await detail.getByTestId("kanban-card-head-toggle").click();
+    // Below a 40rem bar (a phone) the actions are one "Actions" button.
+    const narrow = (testInfo.project.use.viewport?.width ?? 0) < 640;
 
     // The one bar: Back, the title, then each action by name (DL-605 item
-    // 2, DL-607); no ellipsis, no "Card actions".
+    // 2, DL-607), or Actions; no ellipsis, no "Card actions".
     const headerKeys = detail
       .locator('[data-slot="card-header"]')
       .getByRole("button");
-    await expect(headerKeys).toHaveCount(5);
+    const names = narrow ? ["Actions"] : ["Move", "Archive…", "Delete…"];
+    await expect(headerKeys).toHaveCount(2 + names.length);
     await expect(headerKeys.nth(0)).toHaveAccessibleName("Back");
     await expect(headerKeys.nth(1)).toHaveAccessibleName(card.title);
-    await expect(headerKeys.nth(2)).toHaveAccessibleName("Move");
-    await expect(headerKeys.nth(3)).toHaveAccessibleName("Archive…");
-    await expect(headerKeys.nth(4)).toHaveAccessibleName("Delete…");
+    for (const [i, name] of names.entries())
+      await expect(headerKeys.nth(2 + i)).toHaveAccessibleName(name);
     await expect(page.locator("[data-board-header]")).toHaveCount(0);
-    const del = headerKeys.nth(4);
+    const del = headerKeys.nth(1 + names.length);
     expect(
       (await del.boundingBox())?.height ?? 0,
       "a 44pt target",
@@ -616,8 +617,14 @@ test.describe("answering a board question (live devserver)", () => {
       path: testInfo.outputPath(`delete-place-${testInfo.project.name}.png`),
     });
 
-    // One tap asks; it deletes nothing.
+    // One tap asks (on a phone, one on the Actions menu's Delete…); it
+    // deletes nothing.
     await del.click();
+    if (narrow)
+      await page
+        .getByRole("menu")
+        .getByRole("menuitem", { name: "Delete…" })
+        .click();
     const ask = page.getByRole("alertdialog", {
       name: `Delete “${card.title}”?`,
     });

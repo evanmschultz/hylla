@@ -62,6 +62,9 @@ export type HomeTab = TabBase & {
   title: string;
 };
 
+/** The first screen's tab name. */
+export const HOME_TITLE = "Welcome";
+
 /** Graph and kanban, in the one app window on every build. */
 export type FeatureKind = "graph" | "kanban";
 
@@ -308,7 +311,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
         id: 1,
         kind: "home",
         spaceId: DEFAULT_SPACE_ID,
-        title: "Welcome",
+        title: HOME_TITLE,
       },
       terminal,
     ];

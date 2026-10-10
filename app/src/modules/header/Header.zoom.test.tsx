@@ -54,6 +54,9 @@ vi.mock("@/lib/platform", async (original) => ({
 }));
 
 const { Header, NEW_TAB_WIDTH, SPACE_NAME_WIDTH } = await import("./Header");
+const { NotificationBell } = await import(
+  "@/modules/agents/components/NotificationBell"
+);
 
 afterEach(cleanup);
 
@@ -303,7 +306,8 @@ describe("the desktop row without its second search and bell (DL-578 item 4)", (
   }
 
   // DL-604 item 1: the bell is for global things, so it sits at the row's
-  // right end, beside the settings gear, at every width the row has.
+  // right end, beside the settings gear, at every width the row has. The
+  // app's own bell, as the app passes it.
   it.each([
     1200, 400, 300,
   ])("holds the bell beside the settings gear at %ipx", (width) => {
@@ -312,13 +316,11 @@ describe("the desktop row without its second search and bell (DL-578 item 4)", (
       <Header
         {...props()}
         bell={
-          <button type="button" aria-label="Agent notifications">
-            bell
-          </button>
+          <NotificationBell onActivate={vi.fn()} onActivateLocal={vi.fn()} />
         }
       />,
     );
-    const bell = screen.getByRole("button", { name: "Agent notifications" });
+    const bell = screen.getByRole("button", { name: /^Agent notifications/ });
     const gear = screen.getByTitle("Settings");
     expect(bell.nextElementSibling).toBe(gear);
     // The sidebar button carries no count of its own: the bell does.

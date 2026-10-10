@@ -282,6 +282,108 @@ describe("the card actions control", () => {
   });
 });
 
+/**
+ * Below the card bar's 40rem (a phone, the board in a sidebar) the card's
+ * actions are ONE "Actions" button at the right of the title bar; wider, the
+ * three named buttons stand there instead. The bar's own width decides, by a
+ * container query, so both are drawn and the stylesheet shows one.
+ */
+describe("the card's actions on a narrow bar", () => {
+  const actions = () => screen.getByRole("button", { name: "Actions" });
+
+  it("is one Actions button after the title, shown only below 40rem, the named three only above", () => {
+    open();
+    const bar = screen.getByTestId("kanban-card-bar");
+    const title = within(bar).getByRole("heading", { level: 2 });
+    const button = within(bar).getByRole("button", { name: "Actions" });
+    expect(
+      title.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(button.getAttribute("aria-haspopup")).toBe("menu");
+    const narrow = button.closest("[data-card-actions-narrow]");
+    const wide = within(bar)
+      .getByRole("button", { name: "Archive…" })
+      .closest("[data-card-actions-wide]");
+    expect(narrow?.className).toContain("@min-[40rem]/cardbar:hidden");
+    expect(wide?.className).toContain("@max-[40rem]/cardbar:hidden");
+    // Whatever the header shows, the button stays on the title's row: the
+    // actions never wait in the opened header.
+    fireEvent.click(within(bar).getByTestId("kanban-card-head-toggle"));
+    expect(
+      screen
+        .getByTestId("kanban-card-actions")
+        .className.includes("basis-full"),
+    ).toBe(false);
+  });
+
+  it("opens Move left and right, Move to…, Archive… and Delete…", async () => {
+    open();
+    fireEvent.keyDown(actions(), { key: "Enter" });
+    const menu = await screen.findByRole("menu");
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((i) => i.textContent),
+    ).toEqual([
+      "Move left to Backlog",
+      "Move right to Done",
+      "Move to…",
+      "Archive…",
+      "Delete…",
+    ]);
+  });
+
+  it("moves from the menu, and asks before archiving or deleting, focus back on Actions", async () => {
+    desktop.hylla_card_move = () => ({
+      card_id: ID,
+      version: "v2",
+      column: "done",
+      archived: false,
+    });
+    open();
+    fireEvent.keyDown(actions(), { key: "Enter" });
+    fireEvent.click(
+      within(await screen.findByRole("menu")).getByRole("menuitem", {
+        name: "Move right to Done",
+      }),
+    );
+    await waitFor(() => expect(status()).toBe("In Done"));
+
+    for (const [item, name] of [
+      ["Archive…", "Archive “Release name”?"],
+      ["Delete…", "Delete “Release name”?"],
+    ] as const) {
+      fireEvent.keyDown(actions(), { key: "Enter" });
+      fireEvent.click(
+        within(await screen.findByRole("menu")).getByRole("menuitem", {
+          name: item,
+        }),
+      );
+      const ask = await screen.findByRole("alertdialog", { name });
+      fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(actions()));
+    }
+    expect(sent.map((s) => s.cmd)).toEqual(["hylla_card_move"]);
+  });
+
+  it("opens the column list from Move to…, and back to Actions after", async () => {
+    open();
+    fireEvent.keyDown(actions(), { key: "Enter" });
+    fireEvent.click(
+      within(await screen.findByRole("menu")).getByRole("menuitem", {
+        name: "Move to…",
+      }),
+    );
+    const columns = await screen.findByTestId("kanban-card-move-to");
+    fireEvent.keyDown(columns, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByTestId("kanban-card-move-to")).toBeNull(),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(actions()));
+  });
+});
+
 describe("a file the card links", () => {
   const chip = () =>
     screen.getByRole("button", { name: "Open linked file notes.md, 7 B" });

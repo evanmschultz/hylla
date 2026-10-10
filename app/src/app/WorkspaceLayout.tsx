@@ -9,7 +9,6 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
-  useEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -20,6 +19,7 @@ import type {
   PanelImperativeHandle,
   PanelSize,
 } from "react-resizable-panels";
+import { useGiveBack } from "./giveBack";
 
 /** Below 768 CSS px a docked sidebar leaves the workspace too narrow to use. */
 export const COMPACT_QUERY = "(max-width: 767.98px)";
@@ -124,57 +124,49 @@ export type DockedSidebar = {
   onSizedByPerson: (size: PanelSize) => void;
   /** The width the person last set, px, to draw it at whenever it fits. */
   wantedPx: () => number;
+  /** The person left it open: a fold the window forced is undone with room. */
+  openByPerson: () => boolean;
   content: ReactNode;
 };
 
+/** The least share of the row the workspace keeps (its `minSize`). */
+const WORKSPACE_MIN_SHARE = 0.3;
+
 /**
  * Keeps each sidebar at the width the person gave it (DL-606): only their own
- * drag or key is kept as their size, and a width a narrow window forced is
- * given back once there is room, never saved over theirs.
+ * drag or key is kept as their size, and a width or a fold a narrow window
+ * forced is given back once there is room, never saved over theirs.
  */
 function useSizesThePersonSet(
   docked: readonly [DockedSidebar, DockedSidebar],
+  workspaceMinShare: number,
 ): (layout: Layout, meta: LayoutChangedMeta) => void {
   const latest = useRef(docked);
   latest.current = docked;
-  // The row's width when the person's widths were last asked back, and how
-  // often at that width. Asked at most twice per width the row is laid out
-  // at, after the group has laid it out: a window still moving can lay the
-  // row out again over the first ask, and a width that cannot fit is drawn
-  // smaller and asked for no more until the row changes again.
-  const askedAt = useRef<{ row: number; times: number } | null>(null);
-  const frame = useRef(0);
-  useEffect(() => () => cancelAnimationFrame(frame.current), []);
-  return useCallback((_layout: Layout, meta: LayoutChangedMeta) => {
-    const panels = () =>
-      latest.current.flatMap((d) => {
-        const panel = d.panelRef.current;
-        return panel === null ? [] : [{ d, panel, size: panel.getSize() }];
-      });
-    if (meta.isUserInteraction) {
-      for (const { d, size } of panels()) d.onSizedByPerson(size);
-      return;
-    }
-    // Asked on the next frame, outside the group's own report: a resize
-    // asked inside it is reported again inside it.
-    cancelAnimationFrame(frame.current);
-    frame.current = requestAnimationFrame(() => {
-      const now = panels();
-      const sized = now.find((p) => p.size.asPercentage > 0);
-      if (sized === undefined) return;
-      const row = (sized.size.inPixels * 100) / sized.size.asPercentage;
-      const off = now.filter(
-        ({ d, panel, size }) =>
-          !panel.isCollapsed() && Math.abs(size.inPixels - d.wantedPx()) > 1,
+  const giveBack = useGiveBack();
+  return useCallback(
+    (_layout: Layout, meta: LayoutChangedMeta) => {
+      const panels = () =>
+        latest.current.flatMap((d) => {
+          const panel = d.panelRef.current;
+          return panel === null ? [] : [{ d, panel }];
+        });
+      if (meta.isUserInteraction) {
+        for (const { d, panel } of panels()) d.onSizedByPerson(panel.getSize());
+        return;
+      }
+      giveBack(
+        () =>
+          panels().map(({ d, panel }) => ({
+            panel,
+            wantPx: d.wantedPx(),
+            open: d.openByPerson(),
+          })),
+        workspaceMinShare,
       );
-      if (off.length === 0) return;
-      const was = askedAt.current;
-      const sameRow = was !== null && Math.abs(was.row - row) < 2;
-      if (sameRow && was.times >= 2) return;
-      askedAt.current = { row, times: sameRow ? was.times + 1 : 1 };
-      for (const { d, panel } of off) panel.resize(`${d.wantedPx()}px`);
-    });
-  }, []);
+    },
+    [giveBack, workspaceMinShare],
+  );
 }
 
 type Props = {
@@ -203,7 +195,7 @@ export function WorkspaceLayout({
   workspace,
 }: Props) {
   const [leading, trailing] = docked;
-  const onLayoutChanged = useSizesThePersonSet(docked);
+  const onLayoutChanged = useSizesThePersonSet(docked, WORKSPACE_MIN_SHARE);
   return (
     <>
       <ResizablePanelGroup
@@ -232,7 +224,7 @@ export function WorkspaceLayout({
         <ResizablePanel
           id="workspace"
           defaultSize={compact ? "100%" : "60%"}
-          minSize="30%"
+          minSize={`${WORKSPACE_MIN_SHARE * 100}%`}
         >
           {workspace}
         </ResizablePanel>

@@ -84,7 +84,7 @@ const ROUND_BY_NATURE: ReadonlyArray<{
   },
   {
     file: "src/components/ui/count-bubble.tsx",
-    has: "pointer-events-none inline-flex h-[1.125rem] min-w-[1.125rem] items-center justify-center rounded-full bg-primary px-1",
+    has: "pointer-events-none inline-flex h-[1.125rem] min-w-[1.125rem] items-center justify-center rounded-full bg-count-accent px-1",
     why: "the count on an icon: the bell, the phone's bar and its terminal rows",
   },
 ];

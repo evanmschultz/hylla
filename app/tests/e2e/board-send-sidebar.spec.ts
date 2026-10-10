@@ -360,11 +360,13 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
   });
 
   /**
-   * DL-607: the one bar in a sidebar holds back, the title and the view's own
-   * controls on its first row, open or folded; opened, the card's actions
-   * go under the title, from the bar's start, as many to a row as fit.
+   * In the narrow sidebar the one bar holds back, the title cut to one line,
+   * then the view's own controls and ONE "Actions" button at its right, all
+   * on one row. Pressed, a long title takes the
+   * row beside back, whole, and the controls stand on the line under it,
+   * still at the right: the title is never squeezed to a word a line.
    */
-  test("opened in the narrow sidebar, the header keeps the view's controls on the title's row and its actions under it", async ({
+  test("in the narrow sidebar, the bar keeps one Actions button at its right, and an opened title its own row", async ({
     page,
   }, info) => {
     test.setTimeout(120_000);
@@ -375,65 +377,60 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
       detail.evaluate((d) => {
         const bar = d.querySelector("[data-card-head-bar]");
         const title = d.querySelector("[data-card-head-toggle]");
-        if (bar === null || title === null) return null;
+        const back = d.querySelector('[data-testid="kanban-card-back"]');
+        if (bar === null || title === null || back === null) return null;
         const t = title.getBoundingClientRect();
         const b = bar.getBoundingClientRect();
         const mid = (el: Element) => {
           const r = el.getBoundingClientRect();
           return r.top + r.height / 2;
         };
-        const actions = [...bar.querySelectorAll("[data-card-actions] button")]
-          .filter((x) => x.getClientRects().length > 0)
-          .map((x) => x.getBoundingClientRect());
-        const view = [...bar.querySelectorAll("button")].filter(
-          (x) =>
-            x.getClientRects().length > 0 &&
-            x !== title &&
-            !x.closest("[data-card-actions]") &&
-            x.getAttribute("data-testid") !== "kanban-card-back",
+        const controls = [...bar.querySelectorAll("button")].filter(
+          (x) => x.getClientRects().length > 0 && x !== title && x !== back,
         );
-        // A wrap with room left: the next action would have fit on the row.
-        const roomLeft = actions.flatMap((r, i) => {
-          const prev = actions[i - 1];
-          return prev !== undefined &&
-            r.top > prev.top + 1 &&
-            prev.right + 8 + r.width <= b.right + 1
-            ? [
-                `action ${i} wrapped with ${Math.round(b.right - prev.right)}px left`,
-              ]
-            : [];
-        });
+        const actions = controls.find(
+          (x) => x.textContent?.trim() === "Actions",
+        );
+        const range = document.createRange();
+        range.selectNodeContents(title);
+        const lines = new Set(
+          [...range.getClientRects()].map((r) => Math.round(r.top)),
+        ).size;
         return {
-          // Each view control's middle within the title's first line.
-          viewOnTitleRow: view.map(
-            (x) => mid(x) >= t.top && mid(x) <= t.top + 44,
-          ),
-          actionsBelow: actions.every((r) => r.top >= t.bottom - 1),
-          actionsFrom: Math.round(Math.min(...actions.map((r) => r.left))),
-          barLeft: Math.round(b.left),
-          roomLeft,
+          controls: controls.length,
+          onBackRow: controls.map((x) => Math.abs(mid(x) - mid(back)) < 2),
+          actionsAtRight:
+            actions === undefined
+              ? null
+              : Math.round(b.right - actions.getBoundingClientRect().right),
+          inside: controls.every((x) => {
+            const r = x.getBoundingClientRect();
+            return r.left >= b.left - 1 && r.right <= b.right + 1;
+          }),
+          titleWidth: Math.round(t.width),
+          titleLines: lines,
+          titleOnBackRow:
+            Math.abs(t.top - back.getBoundingClientRect().top) < 2,
         };
       });
     const folded = await rows();
-    expect(
-      folded?.viewOnTitleRow.length,
-      "the view's own controls",
-    ).toBeGreaterThan(0);
-    expect(folded?.viewOnTitleRow.every(Boolean), "folded").toBe(true);
+    expect(folded?.controls, "the view's controls and Actions").toBeGreaterThan(
+      1,
+    );
+    expect(folded?.onBackRow.every(Boolean), "folded: one row").toBe(true);
+    expect(folded?.actionsAtRight ?? 99).toBeLessThanOrEqual(1);
+    expect(folded?.titleLines).toBe(1);
+    expect(folded?.inside).toBe(true);
     await detail.getByTestId("kanban-card-head-toggle").click();
     await expect(detail).toHaveAttribute("data-card-head", "shown");
     const open = await rows();
     await shot(page, info, "side-6-header-open");
-    expect(
-      open?.viewOnTitleRow.every(Boolean),
-      "open: the view's controls stay on the title's row",
-    ).toBe(true);
-    expect(open?.actionsBelow, "the actions under the title").toBe(true);
-    expect(open?.roomLeft).toEqual([]);
-    // From the bar's start, not hung off its far end.
-    expect((open?.actionsFrom ?? 0) - (open?.barLeft ?? 0)).toBeLessThanOrEqual(
-      1,
-    );
+    expect(open?.titleOnBackRow, "the title beside back").toBe(true);
+    expect(open?.onBackRow.some(Boolean), "the controls under it").toBe(false);
+    // Whole, a few words to a line: never a word or a letter a line.
+    expect(open?.titleWidth ?? 0).toBeGreaterThan(120);
+    expect(open?.actionsAtRight ?? 99).toBeLessThanOrEqual(1);
+    expect(open?.inside).toBe(true);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 });

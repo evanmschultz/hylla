@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL, backendRoute } from "./backend";
-import { openCardHeader } from "./card-box";
+import { cardActionsTrigger, openCardHeader, pickCardAction } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 
 /**
@@ -53,36 +53,12 @@ async function openCard(page: Page, card: FreeCard): Promise<Locator> {
   await button.click();
   const detail = page.getByTestId("kanban-card-detail");
   await expect(detail).toBeVisible();
-  // Opened, the header says where the card is, and below iPad width it holds
-  // the actions (DL-607).
+  // Opened, the header says where the card is.
   await openCardHeader(detail);
   return detail;
 }
 
-/**
- * Does `row` among the card's named actions: "Archive…" is a button of its
- * own; a move is a row of the Move menu, or a column, in the window "Move
- * to…" opens.
- */
-async function pick(page: Page, detail: Locator, row: string): Promise<void> {
-  if (row === "Archive…") {
-    await detail.getByRole("button", { name: row, exact: true }).click();
-    return;
-  }
-  await detail.getByRole("button", { name: "Move", exact: true }).click();
-  const menu = page.getByRole("menu");
-  await expect(menu).toBeVisible();
-  const item = menu.getByRole("menuitem", { name: row, exact: true });
-  if ((await item.count()) > 0) {
-    await item.click();
-  } else {
-    await menu.getByRole("menuitem", { name: "Move to…", exact: true }).click();
-    const columns = page.getByTestId("kanban-card-move-to");
-    await columns.getByRole("button", { name: row, exact: true }).click();
-    await expect(columns).toBeHidden();
-  }
-  await expect(menu).toHaveCount(0);
-}
+const pick = pickCardAction;
 
 /** What the card's header says its column is. */
 const status = (detail: Locator) =>
@@ -102,10 +78,11 @@ test.describe("board card actions (live devserver)", () => {
     const detail = await openCard(page, card);
     await expect(status(detail)).toHaveText("In Backlog");
 
-    // Move: every column it can go to.
-    const move = detail.getByRole("button", { name: "Move", exact: true });
+    // Move: every column it can go to, from Move on a wide bar and from
+    // Actions on a narrow one.
+    const { trigger: move, narrow } = await cardActionsTrigger(detail);
     await move.click();
-    const menu = page.getByTestId("kanban-card-actions-menu");
+    const menu = page.getByRole("menu");
     await expect(
       menu.getByRole("menuitem", { name: "Move left" }),
     ).toBeDisabled();
@@ -150,8 +127,12 @@ test.describe("board card actions (live devserver)", () => {
     // While a move is on its way Move says so at the size it had: the menu
     // anchored to it is still closing, and a button that resized under it,
     // then back as the move landed, is a "ResizeObserver loop" page error.
-    // The real move is held until the button is measured, then sent on.
-    const control = detail.getByTestId("kanban-card-move");
+    // Actions keeps its one word. The real move is held until the button is
+    // measured, then sent on.
+    const control = move;
+    const [idleName, busyName] = narrow
+      ? ["Actions", "Actions"]
+      : ["Move", "Moving…"];
     const idle = await control.boundingBox();
     let release = () => {};
     const held = new Promise<void>((go) => {
@@ -162,12 +143,13 @@ test.describe("board card actions (live devserver)", () => {
       await route.continue();
     });
     await pick(page, detail, "Move right to Ready");
-    await expect(control).toHaveAccessibleName("Moving…");
+    await expect(control).toHaveAccessibleName(busyName);
+    await expect(control).toBeDisabled();
     const busy = await control.boundingBox();
     release();
     await page.unrouteAll({ behavior: "wait" });
     expect(busy, "the button keeps its size while it works").toEqual(idle);
-    await expect(control).toHaveAccessibleName("Move");
+    await expect(control).toHaveAccessibleName(idleName);
     await expect(status(detail)).toHaveText("In Ready");
     await expect(detail.getByTestId("kanban-answer-status")).toHaveText(
       "Moved to Ready.",

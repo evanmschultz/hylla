@@ -1,0 +1,258 @@
+import {
+  expect,
+  type Locator,
+  type Page,
+  type TestInfo,
+  test,
+} from "@playwright/test";
+import { transitionsDone } from "./a11y-ipc";
+import { collectBrowserErrors } from "./console-collectors";
+import {
+  GRAPH_ROUTES,
+  installTauriShellBridge,
+  KANBAN_ROUTES,
+} from "./tauri-shell-bridge";
+import { workWrite, workWrites } from "./work-writes";
+
+/**
+ * AN OPEN CARD FILLS THE BOARD'S PLACE UNDER ONE BAR (DL-583, DL-605,
+ * DL-607), against the live devserver and Hylla's own backend: the cards are
+ * made by the product's CLI, read through the real board routes, and the
+ * page is the app. The same promises `KanbanPage.fullcard.test.tsx` holds at
+ * Tauri's IPC boundary, here with nothing standing in for Hylla.
+ */
+
+const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
+const FIRST_SCREEN = "/?artifact_id=hylla-fixture/e2e-seed&branch=main";
+const ORCH = "e2e-orchestrator";
+
+test.skip(
+  ({ viewport }) => viewport?.width !== 1280,
+  "the board beside the tabs: the 1280x800 projects run it",
+);
+test.describe.configure({ mode: "serial" });
+
+function stamp(info: TestInfo): string {
+  const raw = `${info.project.name}-${info.testId}-${info.retry}-${Date.now().toString(36)}`;
+  let h = 0;
+  for (const c of raw) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return `${h.toString(36)}${Date.now().toString(36).slice(-4)}`;
+}
+
+/**
+ * Two cards: Alpha with two comments and a question already replied to, and
+ * Beta, only a question asked in its own words.
+ */
+function mint(info: TestInfo) {
+  const s = stamp(info);
+  const alphaKey = `e2e-full-a-${s}`;
+  const betaKey = `e2e-full-b-${s}`;
+  const alphaTitle = `Alpha ${s} with a long title that runs past one line in a narrow place`;
+  const betaTitle = `Beta ${s} asks one thing`;
+  const alpha = workWrite("hylla_card_create", {
+    card_id: alphaKey,
+    author: ORCH,
+    column: "backlog",
+    title: alphaTitle,
+    body: "Alpha's own words.",
+  }) as { node_id: string };
+  const asked = workWrite("hylla_question_ask", {
+    card_id: alphaKey,
+    author: ORCH,
+    title: `Ship ${s}?`,
+    body: `Ship ${s}?`,
+  }) as { node_id: string };
+  workWrite("hylla_question_answer", {
+    question_id: asked.node_id,
+    author: "e2e-developer",
+    body: "Yes.",
+  });
+  for (const [agentId, body] of [
+    [`e2e-builder-${s}`, "First comment."],
+    [`e2e-reviewer-${s}`, "Second comment."],
+  ] as const)
+    workWrites(
+      [["hylla_card_comment", { card_id: alphaKey, agent_id: agentId, body }]],
+      {
+        cardKey: alphaKey,
+        agentId,
+      },
+    );
+  const beta = workWrite("hylla_card_create", {
+    card_id: betaKey,
+    author: ORCH,
+    column: "backlog",
+    title: betaTitle,
+    // Its question in its own words, as an agent often asks one.
+    body: betaTitle,
+  }) as { node_id: string };
+  workWrite("hylla_question_ask", {
+    card_id: betaKey,
+    author: ORCH,
+    title: betaTitle,
+    body: betaTitle,
+  });
+  return {
+    alpha: { id: alpha.node_id, title: alphaTitle },
+    beta: { id: beta.node_id, title: betaTitle },
+  };
+}
+
+async function shot(page: Page, info: TestInfo, name: string) {
+  await transitionsDone(page);
+  const file = info.outputPath(`${name}.png`);
+  await page.screenshot({ path: file });
+  await info.attach(name, { path: file, contentType: "image/png" });
+}
+
+/**
+ * The board beside the tabs, its first screen, in a window wide enough for
+ * a card bar past 40rem: the actions by name.
+ */
+async function boardInMain(page: Page): Promise<Locator> {
+  await page.setViewportSize({ width: 1920, height: 900 });
+  await installTauriShellBridge(page, BACKEND, {
+    ...KANBAN_ROUTES,
+    ...GRAPH_ROUTES,
+  });
+  await page.goto(FIRST_SCREEN);
+  await page.getByRole("button", { name: "Command palette" }).click();
+  await page.getByPlaceholder("Type a command").fill("Open the board");
+  await page
+    .getByRole("option", { name: "Open the board", exact: true })
+    .click();
+  const board = page.locator(
+    '[data-main-view="board"] [data-feature-surface="kanban"]',
+  );
+  await expect(board.getByTestId("kanban-board")).toBeVisible({
+    timeout: 60_000,
+  });
+  return board;
+}
+
+async function open(board: Locator, id: string): Promise<Locator> {
+  const opener = board.locator(`[data-board-card-id="${id}"]`);
+  await expect(opener).toBeAttached({ timeout: 60_000 });
+  await opener.scrollIntoViewIfNeeded();
+  await opener.click();
+  const card = board.getByTestId("kanban-card-detail");
+  await expect(card).toHaveAttribute("data-card-id", id);
+  return card;
+}
+
+const folds = (card: Locator) =>
+  Promise.all(
+    ["kanban-card-head-toggle", "composer-fold"].map((id) =>
+      card.getByTestId(id).getAttribute("aria-expanded"),
+    ),
+  );
+
+test("the open card fills the board's place under one bar, with nothing open", async ({
+  page,
+}, info) => {
+  test.setTimeout(150_000);
+  const errors = collectBrowserErrors(page);
+  const { alpha, beta } = mint(info);
+  const board = await boardInMain(page);
+  const card = await open(board, alpha.id);
+
+  // No box, border or padding round it, and none on the page around it.
+  const frame = await card.evaluate((c) => {
+    const s = getComputedStyle(c);
+    const page = c.closest<HTMLElement>("[data-board-page]");
+    const p = page === null ? null : getComputedStyle(page);
+    return {
+      border: s.borderTopWidth,
+      radius: s.borderTopLeftRadius,
+      pagePadding: p?.paddingTop ?? null,
+      pageGap: p?.rowGap ?? null,
+    };
+  });
+  expect(frame).toEqual({
+    border: "0px",
+    radius: "0px",
+    pagePadding: "0px",
+    pageGap: "normal",
+  });
+  await expect(board.getByText("Back to board")).toHaveCount(0);
+  await expect(board.getByRole("button", { name: /Card actions/ })).toHaveCount(
+    0,
+  );
+  await expect(
+    board.getByRole("heading", { name: "Board", level: 1 }),
+  ).toBeHidden();
+
+  // One bar: back, the title, the view's own controls, then the card's.
+  const bar = card.getByTestId("kanban-card-bar");
+  const order = await bar.evaluate((b) =>
+    [...b.querySelectorAll("button, h2")]
+      .filter((x) => x.getClientRects().length > 0)
+      .map((x) =>
+        x.tagName === "H2"
+          ? "title"
+          : // Its words as drawn: each action lays out its busy words too,
+            // unseen.
+            (x.getAttribute("aria-label") ??
+            (x as HTMLElement).innerText.trim()),
+      ),
+  );
+  expect(order[0]).toBe("Back");
+  expect(order[1]).toBe("title");
+  expect(order.slice(-3)).toEqual(["Move", "Archive…", "Delete…"]);
+  await expect(bar.locator("[data-fold-arrow]")).toHaveCount(0);
+
+  // The title is one line, cut, until pressed.
+  const toggle = card.getByTestId("kanban-card-head-toggle");
+  // One line of text: its words' own boxes all on one line, cut with an
+  // ellipsis; pressed, as many lines as the words take.
+  const lines = () =>
+    toggle.evaluate((t) => {
+      const range = document.createRange();
+      range.selectNodeContents(t);
+      const tops = new Set(
+        [...range.getClientRects()].map((r) => Math.round(r.top)),
+      );
+      return { lines: tops.size, cut: getComputedStyle(t).textOverflow };
+    });
+  expect(await folds(card)).toEqual(["false", "false"]);
+  expect(await lines()).toEqual({ lines: 1, cut: "ellipsis" });
+  await shot(page, info, "full-1-alpha-open");
+  // Narrow enough that the long title takes more than one line once whole.
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect((await lines()).lines).toBeGreaterThan(1);
+  await shot(page, info, "full-2-alpha-title-whole");
+
+  // Comments (n) counts comments alone.
+  await expect(
+    card.getByRole("heading", { name: "Comments (2)" }),
+  ).toBeVisible();
+
+  // Opened again, after another card or straight back, all folded again.
+  await card.getByTestId("composer-fold").click();
+  await card.getByTestId("kanban-card-back").click();
+  let next = await open(board, beta.id);
+  // A card only of a question shows no Comments heading, and its question once.
+  await expect(next.getByRole("heading", { name: /^Comments/ })).toHaveCount(0);
+  await expect(next.locator("[data-question-id]")).toHaveCount(1);
+  expect(await folds(next)).toEqual(["false", "false"]);
+  await shot(page, info, "full-3-beta-question-only");
+  await next.getByTestId("kanban-card-back").click();
+  next = await open(board, alpha.id);
+  expect(await folds(next), "after another card").toEqual(["false", "false"]);
+  await next.getByTestId("composer-fold").click();
+  await next.getByTestId("kanban-card-back").click();
+  next = await open(board, alpha.id);
+  expect(await folds(next), "straight back").toEqual(["false", "false"]);
+
+  // No debug footer.
+  await next.getByTestId("kanban-card-back").click();
+  await expect(board.getByTestId("kanban-footer")).toHaveCount(0);
+  await expect(board.getByText(/events: \d/)).toHaveCount(0);
+  await board
+    .getByRole("button", { name: "Move board to sidebar" })
+    .click()
+    .catch(() => {});
+  expect(errors, errors.join("\n")).toHaveLength(0);
+});

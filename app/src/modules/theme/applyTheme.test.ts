@@ -38,3 +38,43 @@ describe("a theme never sets the corner size", () => {
     expect(carrying).toEqual([]);
   });
 });
+
+describe("a count bubble's fill follows the theme (DL-604 item 2)", () => {
+  const theme = (primary: string, primaryForeground: string): Theme => ({
+    id: "accented",
+    name: "Accented",
+    variants: { light: { colors: { primary, primaryForeground } } },
+  });
+
+  it("is the accent itself where its label already reads at AA", () => {
+    applyTheme(theme("#1d4ed8", "#ffffff"), "light");
+    expect(root().getPropertyValue("--count-accent")).toBe("#1d4ed8");
+  });
+
+  it("is the accent darkened just enough where its label does not", () => {
+    // Everforest light's own pair: a light label on a mid green.
+    applyTheme(theme("#8da101", "#fdf6e3"), "light");
+    const fill = root().getPropertyValue("--count-accent");
+    expect(fill).toMatch(/^#[0-9a-f]{6}$/);
+    expect(fill).not.toBe("#8da101");
+  });
+
+  it("is left to the stylesheet, and said, for an accent spelled some other way", () => {
+    const warned: unknown[] = [];
+    const warn = console.warn;
+    console.warn = (...args: unknown[]) => warned.push(args.join(" "));
+    try {
+      applyTheme(theme("oklch(0.5 0.1 120)", "#ffffff"), "light");
+    } finally {
+      console.warn = warn;
+    }
+    expect(root().getPropertyValue("--count-accent")).toBe("");
+    expect(String(warned[0])).toContain("oklch(0.5 0.1 120)");
+  });
+
+  it("goes with the theme", () => {
+    applyTheme(theme("#8da101", "#fdf6e3"), "light");
+    clearTheme();
+    expect(root().getPropertyValue("--count-accent")).toBe("");
+  });
+});

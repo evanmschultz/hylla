@@ -121,6 +121,7 @@ const unused = {
   onResize: () => {},
   onSizedByPerson: () => {},
   wantedPx: () => 0,
+  openByPerson: () => false,
   content: null,
 };
 

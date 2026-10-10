@@ -6,6 +6,7 @@ import { COUNT_BUBBLE } from "@/components/ui/count-bubble";
 import { tabsTriggerClasses } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 import { describe, expect, it } from "vitest";
+import { readableAccent } from "../readableAccent";
 import type { ThemeColors } from "../types";
 import { listBuiltinThemes } from "./index";
 
@@ -416,56 +417,65 @@ describe("shipped theme contrast", () => {
   });
 
   /**
-   * MEASURED DEBT, pinned rather than hidden: these variants' accent label
-   * (`primaryForeground` on `primary`) is under AA. The same pair draws every
-   * default button, so a count bubble in the accent inherits it. Fixing one
-   * means choosing a new accent pair for that palette, which is a design
-   * call. The list may only SHRINK.
-   */
-  const ACCENT_LABEL_DEBT = new Set([
-    "claude light",
-    "rose-pine light",
-    "everforest light",
-    "nord light",
-    "gruvbox light",
-    "solarized light",
-    "solarized dark",
-  ]);
-
-  /**
    * A count bubble draws the theme's accent and follows the theme, never a
-   * fixed colour (DL-604 item 2), and its number clears AA on that fill, or
-   * the variant is pinned debt.
+   * fixed colour (DL-604 item 2). Where the accent's own label is under AA on
+   * it, the bubble's fill is that accent darkened or lightened JUST enough
+   * for its number to clear AA; elsewhere it is the accent exactly.
    */
+  it("a count bubble fills with the readable accent and writes the accent's label", () => {
+    const classes = COUNT_BUBBLE.split(/\s+/);
+    expect(classes).toContain("bg-count-accent");
+    expect(classes).toContain("text-primary-foreground");
+    expect(classes.filter((c) => c.startsWith("bg-"))).toEqual([
+      "bg-count-accent",
+    ]);
+  });
+
+  /** The variants whose own accent label is under AA: the ones adjusted. */
+  const ADJUSTED = [
+    "claude light",
+    "everforest light",
+    "gruvbox light",
+    "nord light",
+    "rose-pine light",
+    "solarized dark",
+    "solarized light",
+  ];
+
   it.each(
     cases,
-  )("$id: a count bubble draws the theme's accent, its number clearing AA or pinned", ({
-    id,
-    mode,
+  )("$id: a count bubble's number clears AA, on the accent itself or one adjusted just enough", ({
     colors,
   }) => {
-    const { bg, text } = resolveColours(
-      COUNT_BUBBLE.split(/\s+/),
-      new Set(modeVariants(mode)),
-      colors,
+    const { primary, primaryForeground } = colors;
+    expect([primary, primaryForeground]).not.toContain(undefined);
+    const fill = readableAccent(primary ?? "", primaryForeground ?? "");
+    expect(fill, "every shipped accent is readable as written").not.toBeNull();
+    if (fill === null) return;
+    const r = contrast(primaryForeground ?? "", fill);
+    expect(r, `${primaryForeground} on ${fill}`).toBeGreaterThanOrEqual(
+      AA_BODY,
     );
-    expect(bg?.key, "the bubble's fill is a theme colour").toBe("primary");
-    expect(text?.key, "the number is a theme colour").toBe("primaryForeground");
-    if (bg === undefined || text === undefined) return;
-    const r = contrast(paint(text, colors), paint(bg, colors));
-    if (ACCENT_LABEL_DEBT.has(id)) {
-      expect(
-        r,
-        `${id} now clears AA: remove it from ACCENT_LABEL_DEBT`,
-      ).toBeLessThan(AA_BODY);
+    if (contrast(primaryForeground ?? "", primary ?? "") >= AA_BODY) {
+      expect(fill).toBe(primary?.toLowerCase());
     } else {
-      expect(r, `${r.toFixed(2)}:1`).toBeGreaterThanOrEqual(AA_BODY);
+      // Just enough: one channel step less would fall under AA again.
+      expect(r, `${fill} moved past what AA needs`).toBeLessThan(AA_BODY + 0.1);
     }
   });
 
-  it("names only variants that exist in the accent debt list", () => {
-    const ids = new Set(cases.map((c) => c.id));
-    expect([...ACCENT_LABEL_DEBT].filter((id) => !ids.has(id))).toEqual([]);
+  it("adjusts exactly the variants whose accent label is under AA", () => {
+    const adjusted = cases
+      .filter(
+        ({ colors }) =>
+          readableAccent(
+            colors.primary ?? "",
+            colors.primaryForeground ?? "",
+          ) !== colors.primary?.toLowerCase(),
+      )
+      .map((c) => c.id)
+      .sort();
+    expect(adjusted).toEqual(ADJUSTED);
   });
 
   it("names only variants that exist in the debt list", () => {

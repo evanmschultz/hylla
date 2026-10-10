@@ -33,6 +33,7 @@ import {
 } from "@/lib/hylla";
 import { MEANING_SETTING_PLACE } from "@/lib/hylla/boardSearchWords";
 import {
+  forgetLinkedReturn,
   leaveLinkedQuestion,
   settleQuestion,
   useLinkedQuestion,
@@ -74,7 +75,7 @@ import {
   KanbanCardDetail,
   lostThread,
 } from "./KanbanCardDetail";
-import { keepScroll, scrollToTop } from "./keepScroll";
+import { keepScroll, scrolledFromTop, scrollToTop } from "./keepScroll";
 // The extension tells this module from `phoneMarkup.ts` on a case-blind disk.
 import { UnsentMarkup } from "./markup/PhoneMarkup.tsx";
 import { NewCardPanel } from "./NewCard";
@@ -288,8 +289,12 @@ export default function KanbanPage({
   // The board's home was asked for: once the card is gone, the board shows
   // from its top rather than where the reader left it.
   const homeAsked = useRef(false);
+  // The first card of the open run of cards came by a tapped push or a bell
+  // row: once back walks past it, back goes on to the screen that tap took
+  // the reader from, wherever the cards between led.
+  const cameByLink = useRef(false);
   const showCard = useCallback(
-    (cardId: string, from: HTMLButtonElement | null): void => {
+    (cardId: string, from: HTMLButtonElement | null, byLink = false): void => {
       // A card opened from another card keeps the board's place from
       // before the first.
       const root = rootRef.current;
@@ -297,6 +302,7 @@ export default function KanbanPage({
         restoreScroll.current = keepScroll(root, cardOnBoard(root, cardId));
       }
       const was = openNow.current;
+      if (was === null) cameByLink.current = byLink;
       if (was !== null && was !== cardId) trail.current.push(was);
       opener.current = from;
       // A card opened by a tapped push takes the place of a card being made,
@@ -477,7 +483,7 @@ export default function KanbanPage({
     setLinkMissed(false);
     if (!isBoardCard(holder)) setSelectedRunId(holder.run_id);
     setFocusQuestionId(linked.id);
-    showCard(holder.id, null);
+    showCard(holder.id, null, true);
   }, [linked, board, refresh, showCard]);
 
   const runCards =
@@ -497,7 +503,10 @@ export default function KanbanPage({
     setFocusQuestionId(null);
     // A tap brought the reader here from another screen; closing what it
     // opened is going back, as a back swipe says.
-    if (focusQuestionId !== null) leaveLinkedQuestion();
+    if (cameByLink.current) {
+      cameByLink.current = false;
+      leaveLinkedQuestion();
+    }
   };
   // Back, Escape and the back swipe: to the card open before this one, while
   // it is still on the board, else as closing it goes.
@@ -513,25 +522,39 @@ export default function KanbanPage({
     }
     closeCard();
   };
-  // The board icon: the board with nothing open over it, from its top.
+  // Read by the board icon's answer, which runs outside a render.
+  const searchOpenNow = useRef(false);
+  const filterOnNow = useRef(false);
+  filterOnNow.current = filter !== NO_FILTER;
+  // The board icon: the board with nothing open over it, from its top. Says
+  // whether anything had to move, so a second press can do what a press on a
+  // board already home does (the desktop rail folds its sidebar).
   useBoardHome(() => {
     trail.current = [];
+    // Home is not where a tapped push came from: closing a card later never
+    // jumps back to that screen.
+    forgetLinkedReturn();
+    const searched = searchOpenNow.current || filterOnNow.current;
     setSearchOpen(false);
     setFilter(NO_FILTER);
     if (openNow.current === null && !creatingNow.current) {
-      if (rootRef.current !== null) scrollToTop(rootRef.current);
-      return;
+      const root = rootRef.current;
+      const scrolled = root !== null && scrolledFromTop(root);
+      if (root !== null) scrollToTop(root);
+      return searched || scrolled;
     }
     homeAsked.current = true;
     setCreating(false);
     setOpenCardId(null);
     setFocusQuestionId(null);
+    return true;
   });
 
   // The search sits folded behind a magnifier in the header row and opens in
   // that row (DL-557 item 1). Closing it clears what it held: a filter left
   // on with no search in sight would hide cards for no reason anyone sees.
   const [searchOpen, setSearchOpen] = useState(false);
+  searchOpenNow.current = searchOpen;
   const searchButton = useRef<HTMLButtonElement | null>(null);
   const backToSearchButton = useRef(false);
   const canSearch = board !== null && view !== null && view.total > 0 && !away;

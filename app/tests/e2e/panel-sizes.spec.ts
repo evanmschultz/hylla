@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
+import { collectPageErrors } from "./console-collectors";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 
 /**
@@ -15,8 +16,7 @@ const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
 let thrown: string[] = [];
 
 test.beforeEach(({ page }) => {
-  thrown = [];
-  page.on("pageerror", (e) => thrown.push(`${e.name}: ${e.message}`));
+  thrown = collectPageErrors(page);
 });
 test.afterEach(() => {
   expect(thrown, thrown.join("\n")).toEqual([]);
@@ -58,6 +58,9 @@ async function dragTo(page: Page, which: 0 | 1, x: number): Promise<void> {
 }
 
 test.describe("panel sizes are the person's (DL-606)", () => {
+  // One saved layout on the one devserver: each test sets it, so none runs
+  // beside another.
+  test.describe.configure({ mode: "serial" });
   test("a sidebar keeps the width it was dragged to, through a narrow window, a fold, a focus change and a reload", async ({
     page,
   }, testInfo) => {
@@ -198,6 +201,154 @@ test.describe("panel sizes are the person's (DL-606)", () => {
       Workspace: await width(page, "Workspace"),
       Hylla: await width(page, "Hylla"),
     }).toEqual(before);
+  });
+
+  /**
+   * DL-606 below 768 px: a desktop window that narrow stays the desktop
+   * layout, and whatever it squeezes comes back as the person left it once
+   * the window is wide again: no sidebar folded, no width changed. Slow, one
+   * size at a time, and shaken as fast as a hand drags a window edge.
+   */
+  for (const [how, widths, settleEach] of [
+    ["one size at a time", [600, 1280], true],
+    ["shaken fast", [900, 600, 1300, 500, 1100, 700, 1280], false],
+  ] as const) {
+    test(`a window under 768 px, ${how}, leaves every sidebar open at its own width`, async ({
+      page,
+    }, testInfo) => {
+      test.skip(
+        testInfo.project.name !== "desktop-1280x800",
+        "both sidebars open need the wide window",
+      );
+      await openShell(page);
+      for (const name of ["Workspace", "Hylla"])
+        await expect(
+          page.getByRole("complementary", { name }),
+        ).not.toHaveAttribute("data-folded", "true");
+      const before = {
+        Workspace: await width(page, "Workspace"),
+        Hylla: await width(page, "Hylla"),
+      };
+      for (const w of widths) {
+        await page.setViewportSize({ width: w, height: 800 });
+        if (settleEach) {
+          await settle(page);
+          await page.waitForTimeout(300);
+        }
+      }
+      await settle(page);
+      await page.waitForTimeout(600);
+      const folded = await page
+        .locator('aside[data-sidebar-group][data-folded="true"]')
+        .count();
+      const after = {
+        Workspace: await width(page, "Workspace"),
+        Hylla: await width(page, "Hylla"),
+      };
+      await page.screenshot({
+        path: testInfo.outputPath(`under-768-${how.replace(/ /g, "-")}.png`),
+      });
+      expect(folded, "sidebars left folded").toBe(0);
+      expect(after).toEqual(before);
+    });
+  }
+
+  /**
+   * The app's own first window, 800 by 600, starts the Hylla sidebar folded
+   * (two sidebars need 1024). Once the person opens it, a window narrowed
+   * under 768 and widened again gives it back open, at its width.
+   */
+  test("in the app's 800-wide first window, a Hylla sidebar the person opened comes back open after a window under 768", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "desktop-1280x800",
+      "sets its own window size: one project runs it",
+    );
+    await page.setViewportSize({ width: 800, height: 600 });
+    await openShell(page);
+    const hylla = page.getByRole("complementary", { name: "Hylla" });
+    const unfold = hylla.getByRole("button", { name: "Show Hylla" });
+    await expect(async () => {
+      if (await unfold.isVisible()) await unfold.click();
+      await expect(hylla).not.toHaveAttribute("data-folded", "true", {
+        timeout: 1_000,
+      });
+    }).toPass({ timeout: 20_000 });
+    await settle(page);
+    await page.waitForTimeout(300);
+    const before = await width(page, "Hylla");
+    for (const w of [360, 800, 480, 360, 800]) {
+      await page.setViewportSize({ width: w, height: 600 });
+      await settle(page);
+      await page.waitForTimeout(250);
+    }
+    await page.waitForTimeout(600);
+    await page.screenshot({
+      path: testInfo.outputPath("hylla-back-open-800.png"),
+    });
+    await expect(hylla).not.toHaveAttribute("data-folded", "true");
+    expect(await width(page, "Hylla")).toBe(before);
+  });
+
+  test("the board beside the tabs keeps its width through a window under 768 px and a fast shake", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "desktop-1280x800",
+      "a view beside the tabs needs the wide window",
+    );
+    test.setTimeout(120_000);
+    await openShell(page);
+    const hylla = page.getByRole("complementary", { name: "Hylla" });
+    await hylla
+      .getByRole("toolbar", { name: "Hylla panels" })
+      .getByRole("button", { name: "Board" })
+      .click();
+    await page
+      .locator('aside [data-feature-surface="kanban"]')
+      .getByRole("button", { name: "Expand board" })
+      .click();
+    const board = page.locator('[data-main-view="board"]');
+    await expect(board).toBeVisible();
+    await settle(page);
+    await page.waitForTimeout(300);
+    const boardWidth = () =>
+      board.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+    try {
+      // The person's own width, dragged as they would.
+      const handle = board.locator(
+        "xpath=ancestor::*[@data-panel][1]/preceding-sibling::*[@data-slot='resizable-handle'][1]",
+      );
+      const box = await handle.boundingBox();
+      if (!box) throw new Error("the board has no handle");
+      const y = box.y + box.height / 2;
+      await page.mouse.move(box.x + box.width / 2, y);
+      await page.mouse.down();
+      await page.mouse.move(box.x - 70, y, { steps: 6 });
+      await page.mouse.up();
+      await settle(page);
+      await page.waitForTimeout(300);
+      const set = await boardWidth();
+      await page.setViewportSize({ width: 600, height: 800 });
+      await settle(page);
+      await page.waitForTimeout(300);
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await settle(page);
+      await page.waitForTimeout(600);
+      expect(await boardWidth(), "after a window under 768").toBe(set);
+      for (const w of [900, 600, 1300, 500, 1100, 700, 1280])
+        await page.setViewportSize({ width: w, height: 800 });
+      await settle(page);
+      await page.waitForTimeout(600);
+      expect(await boardWidth(), "after a fast shake").toBe(set);
+    } finally {
+      await board
+        .getByRole("button", { name: "Move board to sidebar" })
+        .click()
+        .catch(() => {});
+      await page.waitForTimeout(600);
+    }
   });
 
   test("the board beside the tabs keeps the width it was dragged to, through minimize, a narrow window and a reload", async ({

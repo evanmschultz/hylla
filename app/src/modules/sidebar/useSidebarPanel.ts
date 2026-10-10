@@ -146,8 +146,25 @@ export function useSidebarLayout<Ctx>(
     saveSidebar(next);
   }, []);
 
+  // The view the person last chose in each sidebar, kept while it is folded,
+  // so unfolding it shows that view again, never the first in its rail.
+  const chosen = useRef<Record<SidebarGroupId, SidebarViewId | null>>({
+    ...initial.layout.active,
+  }).current;
+  /** What an unfolding sidebar shows: its last choice, while it still holds it. */
+  const unfoldTo = useCallback(
+    (prev: SidebarLayout, group: SidebarGroupId): SidebarViewId | null => {
+      const last = chosen[group];
+      return last !== null && prev.groups[group].includes(last)
+        ? last
+        : (prev.groups[group][0] ?? null);
+    },
+    [chosen],
+  );
+
   const setActive = useCallback(
     (group: SidebarGroupId, view: SidebarViewId | null) => {
+      if (view !== null) chosen[group] = view;
       setLayoutState((prev) => {
         const next = { ...prev, active: { ...prev.active, [group]: view } };
         saveSidebar(next);
@@ -208,14 +225,14 @@ export function useSidebarLayout<Ctx>(
       if (isCollapsed(group)) {
         expand(group);
         if (layout.active[group] === null) {
-          setActive(group, layout.groups[group][0] ?? null);
+          setActive(group, unfoldTo(layout, group));
         }
         return;
       }
       refs[group].current?.collapse();
       setActive(group, null);
     },
-    [expand, isCollapsed, layout, setActive, refs],
+    [expand, isCollapsed, layout, setActive, refs, unfoldTo],
   );
 
   const persistWidth = useCallback(
@@ -235,14 +252,14 @@ export function useSidebarLayout<Ctx>(
           ...prev,
           active: {
             ...prev.active,
-            [group]: collapsed ? null : (prev.groups[group][0] ?? null),
+            [group]: collapsed ? null : unfoldTo(prev, group),
           },
         };
         saveSidebar(next);
         return next;
       });
     },
-    [],
+    [unfoldTo],
   );
 
   const byId = useMemo(() => new Map(panels.map((p) => [p.id, p])), [panels]);

@@ -26,6 +26,22 @@ function term(over: Partial<Extract<Tab, { kind: "terminal" }>>): Tab {
   } as Tab;
 }
 
+describe("relaunch keeps the Welcome tab (C9)", () => {
+  it("saves it, and brings it back as Welcome, never as a shell", () => {
+    const tabs: Tab[] = [
+      { id: 1, kind: "home", spaceId: "s1", title: "Welcome" },
+      term({ id: 3 }),
+    ];
+    const saved = serializeTabs(tabs);
+    expect(saved[0]).toEqual({ kind: "home" });
+    const back = hydrateTabs(saved, "s1", counter());
+    expect(back.map((t) => [t.kind, t.title])).toEqual([
+      ["home", "Welcome"],
+      ["terminal", "a"],
+    ]);
+  });
+});
+
 describe("relaunch keeps phone tabs", () => {
   it("restore_keeps_graph_and_kanban_tabs", () => {
     const tabs: Tab[] = [

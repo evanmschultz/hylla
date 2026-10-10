@@ -1295,8 +1295,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
         wd.find(`[data-board-card-id="${q.cardId}"]`),
       ),
     );
-    // The header opened, as the person opens it: it says where the card is,
-    // and in a narrow board it holds the actions (DL-607).
+    // The header opened, as the person opens it: it says where the card is.
     await wd.click(
       await wd.until("the title", () =>
         wd.find(
@@ -1304,12 +1303,21 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
         ),
       ),
     );
-    await wd.until("the card's actions", () =>
-      wd.find('[data-testid="kanban-card-move"]'),
+    // The card's actions as the bar shows them: below 40rem (the board in
+    // its side column) one "Actions" button; wider, Move, Archive… and
+    // Delete… by name. Both are drawn; the bar's width shows one.
+    const narrow = await wd.until("the card's actions", () =>
+      wd.run<boolean | null>(
+        `const shown = (id) => {
+           const b = document.querySelector('[data-testid="' + id + '"]');
+           return b !== null && b.getClientRects().length > 0;
+         };
+         return shown("kanban-card-actions-open") ? true : shown("kanban-card-move") ? false : null;`,
+      ),
     );
     const pick = async (words: string) => {
-      // Archive… is a button of its own (DL-605 item 2).
-      if (words === "Archive…") {
+      // Archive… is a button of its own on a wide bar (DL-605 item 2).
+      if (words === "Archive…" && !narrow) {
         await wd.click(
           await wd.until("Archive…", () =>
             wd.find('[data-testid="kanban-card-archive"]'),
@@ -1317,10 +1325,13 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
         );
         return;
       }
-      // Move's menu, opened from the keyboard: the in-app driver's click is
-      // the element's own, which a menu opened on a press never sees.
+      // The menu, opened from the keyboard: the in-app driver's click is the
+      // element's own, which a menu opened on a press never sees.
       await wd.run(
-        `document.querySelector('[data-testid="kanban-card-move"]')?.focus();`,
+        "document.querySelector(arguments[0])?.focus();",
+        narrow
+          ? '[data-testid="kanban-card-actions-open"]'
+          : '[data-testid="kanban-card-move"]',
       );
       await wd.press("");
       await wd.click(

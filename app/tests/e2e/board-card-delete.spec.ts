@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL, backendRoute } from "./backend";
-import { openCardHeader } from "./card-box";
+import { cardActionsTrigger, openCardHeader } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 
 /**
@@ -57,7 +57,6 @@ async function openPanel(page: Page, card: FreeCard) {
   await page.keyboard.press("Enter");
   const detail = page.getByTestId("kanban-card-detail");
   await expect(detail).toBeVisible();
-  // Below iPad width the actions wait in the opened header (DL-607).
   await openCardHeader(detail);
   // Delete only in the card's one bar, named, never in its body.
   await expect(
@@ -69,14 +68,28 @@ async function openPanel(page: Page, card: FreeCard) {
 }
 
 /**
- * Asks to delete from the card's named Delete…, by keyboard, as a person
- * without a pointer would.
+ * Asks to delete by keyboard, as a person without a pointer would: from the
+ * named Delete… on a wide card bar, or from the Actions menu's last row on a
+ * narrow one.
+ *
+ * @returns the control that asked, where focus goes back to
  */
 async function askToDelete(page: Page, detail: Locator) {
-  const actions = detail.getByRole("button", { name: "Delete…" });
-  await actions.focus();
+  const { trigger, narrow } = await cardActionsTrigger(detail);
+  if (!narrow) {
+    const named = detail.getByRole("button", { name: "Delete…" });
+    await named.focus();
+    await page.keyboard.press("Enter");
+    return named;
+  }
+  await trigger.focus();
   await page.keyboard.press("Enter");
-  return actions;
+  const row = page.getByRole("menu").getByRole("menuitem", { name: "Delete…" });
+  await expect(row).toBeVisible();
+  await page.keyboard.press("End");
+  await expect(row).toBeFocused();
+  await page.keyboard.press("Enter");
+  return trigger;
 }
 
 test.describe("board card delete (live devserver)", () => {
@@ -138,7 +151,11 @@ test.describe("board card delete (live devserver)", () => {
       );
     const { detail } = await openPanel(page, card);
 
-    await expect(detail.getByRole("button", { name: "Delete…" })).toBeVisible();
+    const { narrow } = await cardActionsTrigger(detail);
+    if (!narrow)
+      await expect(
+        detail.getByRole("button", { name: "Delete…" }),
+      ).toBeVisible();
     await page.screenshot({
       path: testInfo.outputPath(`board-card-delete-panel-${project}.png`),
     });

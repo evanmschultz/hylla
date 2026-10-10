@@ -55,6 +55,7 @@ function dock(id: string, content: ReactNode): DockedSidebar {
     onResize: () => {},
     onSizedByPerson: () => {},
     wantedPx: () => 240,
+    openByPerson: () => true,
     content,
   };
 }

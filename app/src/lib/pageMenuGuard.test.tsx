@@ -100,6 +100,7 @@ function renderWorkspace() {
     onResize: () => {},
     onSizedByPerson: () => {},
     wantedPx: () => 240,
+    openByPerson: () => true,
     content,
   });
   return render(

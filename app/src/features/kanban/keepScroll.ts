@@ -44,6 +44,14 @@ export function keepScroll(
   };
 }
 
+/** Whether the board, or any box around it, is scrolled down from its top. */
+export function scrolledFromTop(root: HTMLElement): boolean {
+  for (let el: HTMLElement | null = root; el; el = el.parentElement) {
+    if (el.scrollTop !== 0) return true;
+  }
+  return false;
+}
+
 /** The board's top: every box around it, and its own, scrolled to the start. */
 export function scrollToTop(root: HTMLElement): void {
   for (let el: HTMLElement | null = root; el; el = el.parentElement) {

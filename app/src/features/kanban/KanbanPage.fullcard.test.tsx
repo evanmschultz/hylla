@@ -3,7 +3,10 @@
 import { goBoardHome } from "@/lib/boardHome";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
-import { requestQuestion } from "@/lib/questionLink";
+import {
+  requestQuestion,
+  useOpenBoardOnLinkedQuestion,
+} from "@/lib/questionLink";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
@@ -14,6 +17,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { desktop } from "./desktop.test-support";
 import KanbanPage from "./KanbanPage";
@@ -273,6 +277,39 @@ describe("back goes where the reader came from", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(screen.queryByTestId("kanban-card-detail")).toBeNull();
     screen.getByRole("heading", { name: "Board" });
+  });
+
+  it("returns to the screen a push came from, after the cards it opened, even when one push followed another", async () => {
+    const left = vi.fn();
+    function Shell() {
+      const [shown, setShown] = useState(false);
+      useOpenBoardOnLinkedQuestion(
+        () => setShown(true),
+        shown,
+        () => left,
+      );
+      return null;
+    }
+    const d = desktop({ hylla_kanban_board: () => board() });
+    render(
+      <>
+        <Shell />
+        <KanbanPage client={d.client} />
+      </>,
+    );
+    await screen.findByRole("button", { name: /^Open Alpha/ });
+    const shownId = () =>
+      screen.getByTestId("kanban-card-detail").getAttribute("data-card-id");
+    act(() => requestQuestion(QA));
+    await waitFor(() => expect(shownId()).toBe(BETA.id));
+    act(() => requestQuestion("hylla.work@main/question/q0"));
+    await waitFor(() => expect(shownId()).toBe(ALPHA.id));
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(shownId()).toBe(BETA.id);
+    expect(left).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(screen.queryByTestId("kanban-card-detail")).toBeNull();
+    expect(left).toHaveBeenCalledTimes(1);
   });
 
   it("the board icon goes to the board's home: no card, at the top", async () => {

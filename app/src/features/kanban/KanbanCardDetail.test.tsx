@@ -1239,10 +1239,11 @@ describe("deleting a card", () => {
     );
     if (header === null) throw new Error("no card header");
     // By accessible name: each action lays out its busy words too, unseen,
-    // so its text is more than its name.
+    // so its text is more than its name. "Actions" is the narrow bar's one
+    // button for the same three; the bar's width shows one set or the other.
     expect(within(header).getAllByRole("button")).toEqual(
-      ["Back", "Release name", "Move", "Archive…", "Delete…"].map((name) =>
-        within(header).getByRole("button", { name }),
+      ["Back", "Release name", "Move", "Archive…", "Delete…", "Actions"].map(
+        (name) => within(header).getByRole("button", { name }),
       ),
     );
     const body = screen.getByTestId("kanban-card-body");

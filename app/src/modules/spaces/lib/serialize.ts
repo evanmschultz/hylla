@@ -1,14 +1,16 @@
 import { VIEW_NAME } from "@/lib/viewNames";
 import { givenTitle, sessionName } from "@/modules/tabs/lib/sessionName";
 import { tabMirroring } from "@/modules/tabs/lib/shellTabs";
-import type {
-  EditorTab,
-  FeatureKind,
-  FeatureTab,
-  MarkdownTab,
-  PreviewTab,
-  Tab,
-  TerminalTab,
+import {
+  type EditorTab,
+  type FeatureKind,
+  type FeatureTab,
+  HOME_TITLE,
+  type HomeTab,
+  type MarkdownTab,
+  type PreviewTab,
+  type Tab,
+  type TerminalTab,
 } from "@/modules/tabs/lib/useTabs";
 import {
   isLeaf,
@@ -59,6 +61,8 @@ export type SerializedTab =
   | { kind: "preview"; url: string }
   | { kind: "markdown"; path: string }
   | { kind: "feature"; feature: FeatureKind }
+  /** The Welcome screen: a relaunch shows it again where it was, never a shell. */
+  | { kind: "home" }
   /**
    * The session id and the shell behind it: the link it rode is gone after a
    * relaunch, and the desktop reuses ids across its own relaunches.
@@ -125,6 +129,7 @@ export function isSerializableTab(tab: Tab): boolean {
     case "markdown":
     case "graph":
     case "kanban":
+    case "home":
       return true;
     default:
       return false;
@@ -164,6 +169,8 @@ function serializeTab(tab: Tab, ptyOf: PtyOf): SerializedTab | null {
     case "graph":
     case "kanban":
       return { kind: "feature", feature: tab.kind };
+    case "home":
+      return { kind: "home" };
     default:
       return null;
   }
@@ -282,6 +289,14 @@ function hydrateTab(
         cold: true,
         title: FEATURE_TITLE[s.feature],
       } satisfies FeatureTab;
+    case "home":
+      return {
+        id: allocId(),
+        kind: "home",
+        spaceId,
+        cold: true,
+        title: HOME_TITLE,
+      } satisfies HomeTab;
     case "terminal": {
       const { tree, activeLeafId, firstLeafCwd } = hydrateTree(s.tree, allocId);
       const title =
