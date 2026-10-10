@@ -17,11 +17,14 @@ const CLIENT_NAME: &str = "board-ask-test";
 const CARD: &str = "board-ask-card";
 const COLUMN: &str = "backlog";
 const ORCH: &str = "orchestrator";
+/// An agent that replies to the orchestrator's question with one of its own.
+const REVIEWER: &str = "reviewer";
 const PATH_REF: &str = "hylla@main/crates/hylla-work/src/lib.rs/WorkGraph";
 const UUID_REF: &str = "5f0c2a9e-3b1d-4c6e-9a7f-2d8b1e4c6a30";
 const TITLE: &str = "Which column should blocked cards go to?";
 const BODY: &str = "The board has no column for cards waiting on a review. Pick one.";
 
+mod person;
 mod settings_rows;
 
 struct Env {
@@ -189,7 +192,7 @@ fn an_unpinned_orchestrator_posts_asks_follows_up_answers_and_reads_back() {
         "hylla_question_answer",
         json!({
             "question_id": question,
-            "author": "developer",
+            "author": REVIEWER,
             "body": "Is this for run cards too, or only board cards?",
             "follow_up": {"title": "Run cards too?"},
         }),
@@ -197,12 +200,8 @@ fn an_unpinned_orchestrator_posts_asks_follows_up_answers_and_reads_back() {
     assert_eq!(clarifying["kind"], json!("work.question"), "{clarifying}");
     let follow_up = text(&clarifying["node_id"]).to_owned();
 
-    let answered = ok(
-        config,
-        "hylla_question_answer",
-        json!({"question_id": question, "author": "developer", "body": "use blocked"}),
-    );
-    assert_eq!(answered["kind"], json!("work.answer"), "{answered}");
+    // The person answers in the app; no board tool writes as them.
+    person::answer(config, &question, "use blocked");
 
     let again = serve(
         config,
@@ -258,7 +257,7 @@ fn an_unpinned_orchestrator_posts_asks_follows_up_answers_and_reads_back() {
 
     let reply = find(&follow_up);
     assert_eq!(reply["title"], json!("Run cards too?"), "{reply}");
-    assert_eq!(reply["author"], json!("developer"), "{reply}");
+    assert_eq!(reply["author"], json!(REVIEWER), "{reply}");
     assert_eq!(reply["open"], json!(true), "{reply}");
     assert_eq!(reply["caused_by"], json!([question]), "{reply}");
 }
@@ -433,7 +432,7 @@ async fn a_run_card_is_refused_for_asks_and_follow_ups() {
             ),
             (
                 "hylla_question_answer",
-                json!({"question_id": run_question, "author": "developer", "body": "b",
+                json!({"question_id": run_question, "author": REVIEWER, "body": "b",
                        "follow_up": {"title": "q"}}),
             ),
         ],
@@ -539,11 +538,11 @@ fn sizes_over_the_declared_limits_and_empty_bodies_are_refused() {
             ),
             (
                 "hylla_question_answer",
-                json!({"question_id": question, "author": "developer", "body": ""}),
+                json!({"question_id": question, "author": REVIEWER, "body": ""}),
             ),
             (
                 "hylla_question_answer",
-                json!({"question_id": question, "author": "developer", "body": "\n",
+                json!({"question_id": question, "author": REVIEWER, "body": "\n",
                        "follow_up": {"title": "q"}}),
             ),
         ],
@@ -703,7 +702,7 @@ fn ask_and_follow_up(config: &Path, follow: &str) -> (Value, Value, String, Stri
     let followed = ok(
         config,
         "hylla_question_answer",
-        json!({"question_id": question, "author": "developer", "body": "which lane?",
+        json!({"question_id": question, "author": REVIEWER, "body": "which lane?",
                "follow_up": {"title": follow}}),
     );
     let follow_id = text(&followed["node_id"]).to_owned();

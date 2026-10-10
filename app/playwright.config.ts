@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { defineConfig, devices } from "@playwright/test";
@@ -13,6 +13,7 @@ import {
   pinnedBinary,
   pinPrebuilt,
 } from "./tests/e2e-bins";
+import { openRootFor, prepareOpenRoot, sweepRuns } from "./tests/e2e-open-root";
 import {
   assertSlotsDisjoint,
   laneTargetDir,
@@ -208,18 +209,15 @@ process.env.HYLLA_E2E_RUN_ID = runId;
 
 const runDir = path.join(runsRoot, runId);
 
-/** Where each run's open folder is made, beside earlier runs' to sweep. */
-const openRootsParent = tmpdir();
-const OPEN_ROOT_PREFIX = "hylla-e2e-open-";
-
 /**
  * The one folder the devserver treats as open, as the desktop treats a folder
  * the person opened: a new attachment anywhere else is refused (DL-520), so
  * a spec that adds files makes its projects in here. In the system's temporary
- * folder, never this checkout, so a project made here is in no git repository
- * unless the spec makes it one.
+ * folder, under a parent of this checkout's own, so the sweep below never
+ * reaches a folder another checkout's live run is using
+ * (`tests/e2e-open-root.ts`).
  */
-const openRoot = path.join(openRootsParent, `${OPEN_ROOT_PREFIX}${runId}`);
+const openRoot = openRootFor(checkout.toplevel, tmpdir(), runId);
 process.env.HYLLA_E2E_OPEN_DIR = openRoot;
 
 /**
@@ -236,20 +234,17 @@ if (mintedRunId) {
   // Ahead of `webServer`, which writes the settings db below into it.
   mkdirSync(runDir, { recursive: true });
   mkdirSync(pinnedBinsRoot, { recursive: true });
-  mkdirSync(openRoot, { recursive: true });
-  for (const root of [runsRoot, pinnedBinsRoot]) {
-    for (const stale of readdirSync(root)
-      .filter((entry) => entry.startsWith("run-"))
-      .sort()
-      .slice(0, -RETAINED_RUNS)) {
-      rmSync(path.join(root, stale), { recursive: true, force: true });
-    }
-  }
-  for (const stale of readdirSync(openRootsParent)
-    .filter((entry) => entry.startsWith(`${OPEN_ROOT_PREFIX}run-`))
-    .sort()
-    .slice(0, -RETAINED_RUNS)) {
-    rmSync(path.join(openRootsParent, stale), { recursive: true, force: true });
+  for (const root of [runsRoot, pinnedBinsRoot]) sweepRuns(root, RETAINED_RUNS);
+  const prepared = prepareOpenRoot({
+    toplevel: checkout.toplevel,
+    tmp: tmpdir(),
+    runId,
+    retain: RETAINED_RUNS,
+  });
+  if (prepared !== openRoot) {
+    throw new Error(
+      `[hylla-e2e] open folder made at ${prepared}, but the run declares ${openRoot}`,
+    );
   }
   console.log(
     `[hylla-e2e] ports: embeddings ${EMBEDDINGS_PORT}, devserver ${DEVSERVER_PORT}, ` +
@@ -481,7 +476,7 @@ export default defineConfig({
     ].map(([width, height]) => ({
       name: `webkit-${width}x${height}`,
       testMatch:
-        /(board-answer-header|board-card-actions|board-fold-keys|board-card-in-place|board-send-once|board-card-markdown|board-new-attachment|board-sort-filter|board-typed-line|console-errors|board-long-question|phone-compose|phone-files|phone-keyboard-bar|phone-keyboard-typing|phone-nav|phone-select-copy|phone-status-strip|phone-terminal-cover|phone-terminal-drag|phone-terminal-edit|phone-terminal-keys|phone-terminal-typing|settings-search|status-bar-path|zoom)\.spec\.ts$/,
+        /(board-answer-header|board-card-actions|board-fold-keys|board-card-in-place|board-send-once|board-card-markdown|board-new-attachment|board-sort-filter|board-typed-line|console-errors|board-long-question|phone-compose|phone-files|phone-keyboard-bar|phone-keyboard-typing|phone-nav|phone-select-copy|phone-status-strip|phone-terminal-cover|phone-terminal-drag|phone-terminal-edit|phone-terminal-keys|phone-terminal-select|phone-terminal-typing|settings-search|status-bar-path|zoom)\.spec\.ts$/,
       use: {
         ...devices["Desktop Safari"],
         viewport: { width, height },

@@ -199,6 +199,16 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_card_delete("request"),
         settings_cmds::hylla_card_move("request"),
         settings_cmds::hylla_card_archive("request"),
+        // The person's board control reaches the phone as it reaches the
+        // desktop: the phone uses the board fully (DL-570 item 1).
+        settings_cmds::hylla_card_restore("request"),
+        settings_cmds::hylla_card_pin("request"),
+        settings_cmds::hylla_card_edit("request"),
+        settings_cmds::hylla_card_style("request"),
+        settings_cmds::hylla_card_history("cardId"),
+        settings_cmds::hylla_board_column("request"),
+        settings_cmds::hylla_board_archived_lane("request"),
+        settings_cmds::hylla_board_tag("request"),
         settings_cmds::hylla_workflow_upsert("definition"),
         settings_cmds::hylla_workflow_list(),
         settings_cmds::hylla_workflow_get("id"),
@@ -1218,6 +1228,69 @@ mod tests {
             "an unknown card is refused: {r:?}"
         );
         pairs.push(("hylla_card_archive", r, d));
+        // The person's board control answers the phone as it answers the
+        // desktop, refusals included.
+        let r = p
+            .call("hylla_card_restore", json!({"request": unknown}))
+            .await;
+        let d = seen(settings_cmds::hylla_card_restore(st(), from(&unknown)).await);
+        assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
+        pairs.push(("hylla_card_restore", r, d));
+        let pin = json!({
+            "card_id": "hylla.work@main/card/no-such-card", "card_version": "", "pinned": true,
+        });
+        let r = p.call("hylla_card_pin", json!({"request": pin})).await;
+        let d = seen(settings_cmds::hylla_card_pin(st(), from(&pin)).await);
+        assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
+        pairs.push(("hylla_card_pin", r, d));
+        let edit = json!({
+            "card_id": "hylla.work@main/card/no-such-card", "card_version": "", "title": "t",
+        });
+        let r = p.call("hylla_card_edit", json!({"request": edit})).await;
+        let d = seen(settings_cmds::hylla_card_edit(st(), from(&edit)).await);
+        assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
+        pairs.push(("hylla_card_edit", r, d));
+        let style = json!({
+            "card_id": "hylla.work@main/card/no-such-card", "card_version": "", "kind": "note",
+        });
+        let r = p.call("hylla_card_style", json!({"request": style})).await;
+        let d = seen(settings_cmds::hylla_card_style(st(), from(&style)).await);
+        assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
+        pairs.push(("hylla_card_style", r, d));
+        let r = p
+            .call(
+                "hylla_card_history",
+                json!({"cardId": "hylla.work@main/card/no-such-card"}),
+            )
+            .await;
+        let d = seen(
+            settings_cmds::hylla_card_history(st(), "hylla.work@main/card/no-such-card".into())
+                .await,
+        );
+        assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
+        pairs.push(("hylla_card_history", r, d));
+        let column = json!({"op": "rename", "name": "nowhere", "label": "x"});
+        let r = p
+            .call("hylla_board_column", json!({"request": column}))
+            .await;
+        let d = seen(settings_cmds::hylla_board_column(st(), from(&column)).await);
+        assert!(matches!(&r, Err(m) if m.contains("nowhere")), "{r:?}");
+        pairs.push(("hylla_board_column", r, d));
+        let lane = json!({"shown": true});
+        let r = p
+            .call("hylla_board_archived_lane", json!({"request": lane}))
+            .await;
+        let d = seen(settings_cmds::hylla_board_archived_lane(st(), from(&lane)).await);
+        assert_eq!(r, Ok(json!({"shown": true})));
+        pairs.push(("hylla_board_archived_lane", r, d));
+        let tag = json!({"op": "remove_colour", "name": "no-such-colour"});
+        let r = p.call("hylla_board_tag", json!({"request": tag})).await;
+        let d = seen(settings_cmds::hylla_board_tag(st(), from(&tag)).await);
+        assert!(
+            matches!(&r, Err(m) if m.contains("no-such-colour")),
+            "{r:?}"
+        );
+        pairs.push(("hylla_board_tag", r, d));
 
         // A new attachment's place, and its refusals, read the same on both.
         let open = || handle.state::<WorkspaceRegistry>();

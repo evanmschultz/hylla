@@ -669,6 +669,42 @@ pub enum SettingsError {
         reason: &'static str,
     },
 
+    /// A board declaration refused before anything was written: a blank or
+    /// padded name, a colour the board does not offer, a name already taken,
+    /// or a column order that is not every column once.
+    #[error("board {what} {name:?} refused: {reason}")]
+    InvalidBoardDeclaration {
+        /// What was declared: `column`, `colour`, `card kind` or `entry label`.
+        what: &'static str,
+        /// The name as given.
+        name: String,
+        /// Why it cannot be stored.
+        reason: String,
+    },
+
+    /// A board change named a column, colour, kind or label the board does
+    /// not declare. Lists what it does declare, in the user's own words.
+    #[error("the board has no {what} {name:?}; it has: {}", declared.join(", "))]
+    UnknownBoardDeclaration {
+        /// What was named.
+        what: &'static str,
+        /// The name as given.
+        name: String,
+        /// Every name the board declares of that kind.
+        declared: Vec<String>,
+    },
+
+    /// A declaration something still uses, so removing it would strand that.
+    #[error("the board {what} {name:?} is still used by {}; nothing was removed", used_by.join(", "))]
+    BoardDeclarationInUse {
+        /// What removal was asked for.
+        what: &'static str,
+        /// Its name.
+        name: String,
+        /// What still uses it.
+        used_by: Vec<String>,
+    },
+
     /// An underlying storage-driver failure (SQL, IO, or a `CHECK`/constraint
     /// violation — e.g. `json_valid` rejecting a malformed `definition`).
     /// Callers cannot branch on it by variant; the payload is [`BackendError`],
@@ -723,8 +759,11 @@ impl SettingsError {
             | Self::InvalidProfileEnvName { .. }
             | Self::InvalidLagomAsset { .. }
             | Self::UnknownLagomAsset { .. }
-            | Self::InvalidBoardSearch { .. } => true,
+            | Self::InvalidBoardSearch { .. }
+            | Self::InvalidBoardDeclaration { .. } => true,
             Self::LagomAssetInUse { .. }
+            | Self::UnknownBoardDeclaration { .. }
+            | Self::BoardDeclarationInUse { .. }
             | Self::PromptNotFound { .. }
             | Self::UnsupportedSchemaVersion { .. }
             | Self::CorruptRow(_)

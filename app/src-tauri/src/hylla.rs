@@ -420,34 +420,10 @@ fn build_cascade(desktop: &DesktopSettings) -> Cascade {
 }
 
 /// The shipped-definition layers, least specific in every cascade this shell
-/// builds.
-///
-/// `resolve_weights_config` and `resolve_max_batch_tokens` both compile no
-/// fallback, so a stack missing these fails a startup that would otherwise
-/// serve an ingest.
+/// builds: the same list the command line and the devserver load.
 fn push_shipped_defaults(cascade: &mut Cascade) {
-    cascade.push(
-        Layer::defaults(hylla_config::WEIGHTS_DEFAULTS_TOML)
-            .expect("WEIGHTS_DEFAULTS_TOML is a valid defaults layer (hylla-config)"),
-    );
-    cascade.push(
-        Layer::defaults(hylla_config::EMBED_BATCH_DEFAULTS_TOML)
-            .expect("EMBED_BATCH_DEFAULTS_TOML is a valid defaults layer (hylla-config)"),
-    );
-    cascade.push(
-        Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
-            .expect("STORAGE_WRITE_DEFAULTS_TOML is a valid defaults layer (hylla-config)"),
-    );
-    // The run bounds a resumed run is driven under compile no fallback either.
-    cascade.push(
-        Layer::defaults(hylla_config::WORKFLOW_RUN_DEFAULTS_TOML)
-            .expect("WORKFLOW_RUN_DEFAULTS_TOML is a valid defaults layer (hylla-config)"),
-    );
-    // Fallback `split` splits at this size and compiles none of its own.
-    cascade.push(
-        Layer::defaults(hylla_config::SPLIT_DEFAULTS_TOML)
-            .expect("SPLIT_DEFAULTS_TOML is a valid defaults layer (hylla-config)"),
-    );
+    hylla_config::push_shipped_defaults(cascade)
+        .expect("every shipped definition is a valid defaults layer (hylla-config)");
 }
 
 /// Projects every `models.<algo_id>` row of an open `settings.db` onto the exact
@@ -1519,6 +1495,21 @@ mod tests {
                 .expect("production stack resolves"),
             resolve_write_contention(&shipped).expect("definition resolves"),
         );
+    }
+
+    /// Every shipped definition the command line's serve loads, the desktop
+    /// loads too, key for key, so no call here fails on a key the serve has.
+    #[test]
+    fn every_shipped_definition_the_serve_loads_is_loaded_here() {
+        let cascade = build_cascade(&no_file());
+        for toml in hylla_config::SHIPPED_DEFAULTS_TOML {
+            let layer = Layer::defaults(toml).expect("a shipped definition");
+            for key in layer.keys() {
+                cascade
+                    .resolve_raw(key)
+                    .unwrap_or_else(|e| panic!("the desktop lacks {key}: {e}"));
+            }
+        }
     }
 
     /// The corpus the shell writes through latches the DECLARED policy.

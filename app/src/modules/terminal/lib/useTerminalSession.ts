@@ -68,6 +68,7 @@ import {
 } from "./rendererPool";
 import { applySoftKeyboard, subscribeSoftKeyboard } from "./softKeyboard";
 import { ownedByAnother, type Screen, watchOwnership } from "./terminalOwner";
+import { selectedText } from "./textLayer";
 
 type Callbacks = {
   onSearchReady?: (addon: SearchAddon) => void;
@@ -390,7 +391,8 @@ export function clearLeafBlockSelection(leafId: number): boolean {
 }
 
 export function leafGridSelection(leafId: number): string | null {
-  const sel = getSlotForLeaf(leafId)?.term.getSelection() ?? "";
+  const term = getSlotForLeaf(leafId)?.term;
+  const sel = term ? selectedText(term) : "";
   return sel.length > 0 ? sel : null;
 }
 
@@ -1875,11 +1877,10 @@ export function useTerminalSession({
     [leafId],
   );
 
-  const getSelection = useCallback((): string | null => {
-    const slot = getSlotForLeaf(leafId);
-    const sel = slot?.term.getSelection() ?? "";
-    return sel.length > 0 ? sel : null;
-  }, [leafId]);
+  const getSelection = useCallback(
+    (): string | null => leafGridSelection(leafId),
+    [leafId],
+  );
 
   const applyTheme = useCallback(() => {
     applyPoolTheme();

@@ -25,8 +25,13 @@ import reap  # noqa: E402
 
 BOX = tempfile.mkdtemp(dir="/private/tmp", prefix="lanes-test-box-")
 atexit.register(shutil.rmtree, BOX, True)
-# Every `new` builds a real graph; its log stays in the box, never the host's shared log.
+# Every `new` builds a real graph; its log stays in the box, never the host's shared log. The env
+# carries it to the rebuilds the git hooks start.
 lanegraph.LOG = os.path.join(BOX, "graphify-rebuild.log")
+os.environ["LANE_GRAPH_LOG"] = lanegraph.LOG
+# The hooks `new` installs start a detached graph rebuild on every commit; one outliving its case
+# writes into a box being deleted. Only `hooks_lease_and_rebuild_on_commit` lets them run.
+os.environ["GRAPHIFY_SKIP_HOOK"] = "1"
 os.environ[reap.CONFINE_VAR] = BOX
 os.environ.pop(reap.REQUIRE_MOUNT_VAR, None)
 os.environ.pop(reap.SESSION_ROOT_VAR, None)
@@ -105,6 +110,7 @@ def new(*args, **kw):
     """`lanes.new` owned by this process: a suite run outside a Claude session has no `claude`
     ancestor, and the default lookup would refuse every case."""
     kw.setdefault("owner", os.getpid())
+    kw.setdefault("card", "test-card")
     return lanes.new(*args, **kw)
 
 
@@ -172,7 +178,7 @@ def owner_is_never_guessed():
     repo, root = make_case("unowned")
     lanes.refresh(repo, ["workspace"], root)
     _, err = attempt(lambda: lanes.new(repo, "unowned", ["workspace"], root, pnpm=False,
-                                       owner=dead.pid))
+                                       owner=dead.pid, card="test-card"))
     if err is None or os.path.lexists(lanes._lane_path(repo, "unowned")) \
             or os.path.lexists(lanes.lane_target(root, "unowned", "workspace")):
         fail(f"new minted a lane for a dead owner ({err})")
@@ -807,9 +813,12 @@ def foreign_lane_builds_cold_on_its_own_base():
     bage, home, root = make_foreign_case("foreign")
     saved_min = os.environ.get(reap.MIN_FREE_VAR)
     os.environ[reap.MIN_FREE_VAR] = "0"
+    # The home whose unaccounted lanes refuse a foreign mint is the case's, never this machine's.
+    saved_repo, reap.REPO = reap.REPO, home
     try:
         _foreign_lane_case(bage, home, root)
     finally:
+        reap.REPO = saved_repo
         if saved_min is None:
             os.environ.pop(reap.MIN_FREE_VAR, None)
         else:
@@ -828,7 +837,8 @@ def _foreign_lane_case(bage, home, root):
         fail(f"control: a committed tauri lock is not a set: {lanes.available_sets(home, 'withtauri')}")
 
     pid = str(os.getpid())
-    rc, out = cli(["--repo", bage, "new", "speed", "--no-pnpm", "--owner-pid", pid])
+    rc, out = cli(["--repo", bage, "new", "speed", "--no-pnpm", "--owner-pid", pid,
+                   "--card", "test-card"])
     if rc != 0:
         return fail(f"lanes.py --repo <bage> new failed: {rc!r}\n{out}")
     lane = lanes._lane_path(bage, "speed")
@@ -864,14 +874,16 @@ def _foreign_lane_case(bage, home, root):
         fail("a sweep at idle 0 deleted a live foreign lane's build dir")
 
     for argv, what in ((["seed", "refresh"], "a seed refresh"), (["seed", "status"], "seed status"),
-                       (["new", "x", "--set", "tauri", "--no-pnpm", "--owner-pid", pid], "--set"),
+                       (["new", "x", "--set", "tauri", "--no-pnpm", "--owner-pid", pid,
+                         "--card", "test-card"], "--set"),
                        (["cli", "speed"], "cli"), (["release", "speed"], "release")):
         rc, _ = cli(["--repo", bage, *argv])
         if not isinstance(rc, lanes.LaneError):
             fail(f"{what} for another repository was not refused ({rc!r})")
     if os.path.lexists(lanes.seeds_dir(root)):
         fail("a command for another repository wrote the seeds dir")
-    rc, _ = cli(["--repo", bage, "new", "speed", "--no-pnpm", "--owner-pid", pid])
+    rc, _ = cli(["--repo", bage, "new", "speed", "--no-pnpm", "--owner-pid", pid,
+                 "--card", "test-card"])
     if not isinstance(rc, lanes.LaneError):
         fail(f"a second lane of the same name was minted ({rc!r})")
 
@@ -885,7 +897,7 @@ def _foreign_lane_case(bage, home, root):
 
     os.environ[reap.MIN_FREE_VAR] = "10"
     _, err = attempt(lambda: lanes.new_foreign(bage, "short", root, owner=os.getpid(), home=home,
-                                               free=lambda p: 0, sweep=sweep))
+                                               free=lambda p: 0, sweep=sweep, card="test-card"))
     if not isinstance(err, reap.DiskGuardError) or not calls \
             or calls[0].get("repo") != home or calls[0].get("hold_worktrees_lock") is not True:
         fail(f"a short disk did not sweep with the home repository under its lock: {err!r} {calls}")
@@ -1771,25 +1783,198 @@ def a_refused_after_merge_is_finished_by_the_next_lane_command():
 
 
 def hooks_keep_what_others_wrote():
-    """The block goes in at the top of a hook other tools also own, replaces its own older copy,
-    never duplicates, and refuses a hook with no #! line."""
+    """Our blocks go in at the top of a hook other tools also own, replace their own older copies,
+    never duplicate, and refuse a hook with no #! line. graphify's own blocks are the one thing
+    taken out, since ours replace them, and `hooks check` names one left in."""
     repo, _ = make_case("hookshape")
-    path = os.path.join(lanes.hooks_dir(repo), "post-commit")
-    write(path, "#!/bin/sh\n# graphify-hook-start\nexit 0\n# graphify-hook-end\n")
+    hooks = lanes.hooks_dir(repo)
+    path = os.path.join(hooks, "post-commit")
+    other = "# other-tool-start\nexit 0\n# other-tool-end\n"
+    graphify = "# graphify-hook-start\necho graphify rebuild\n# graphify-hook-end\n"
+    write(path, "#!/bin/sh\n" + graphify + other)
+    write(os.path.join(hooks, "post-checkout"),
+          "#!/bin/sh\n# graphify-checkout-hook-start\necho g\n# graphify-checkout-hook-end\n")
     lanes.install_hooks(repo)
     lanes.install_hooks(repo)
     with open(path) as fh:
         text = fh.read()
-    if text.count(f"# {lanes.HOOK_MARK}-start") != 1 or "graphify-hook-start" not in text:
-        fail(f"reinstall duplicated the block or lost another tool's:\n{text}")
-    if text.index(lanes.HOOK_MARK) > text.index("exit 0"):
-        fail("the block sits after another tool's early exit, which would skip it")
+    for mark in (lanes.HOOK_MARK, lanes.LEASE_MARK, lanes.GRAPH_MARK):
+        if text.count(f"# {mark}-start") != 1:
+            fail(f"post-commit holds the {mark} block {text.count(f'# {mark}-start')} times:\n{text}")
+        elif text.index(f"# {mark}-start") > text.index("exit 0"):
+            fail(f"the {mark} block sits after another tool's early exit, which would skip it")
+    if other not in text:
+        fail(f"reinstall lost another tool's block:\n{text}")
+    for name in ("post-commit", "post-checkout"):
+        with open(os.path.join(hooks, name)) as fh:
+            if "graphify-" in fh.read().replace(lanes.GRAPH_MARK, ""):
+                fail(f"install left graphify's own block in {name}")
+    for name in ("post-merge", "post-rewrite", "post-checkout"):
+        with open(os.path.join(hooks, name)) as fh:
+            if f"# {lanes.GRAPH_MARK}-start" not in fh.read():
+                fail(f"{name} has no graph rebuild block")
     if lanes.hooks_problems(repo):
         fail(f"installed hooks still report problems: {lanes.hooks_problems(repo)}")
+    # graphify's block put back, as `graphify hook install` would: check names it.
+    with open(path, "a") as fh:
+        fh.write(graphify)
+    problems = lanes.hooks_problems(repo)
+    if not any("graphify" in p and "post-commit" in p for p in problems):
+        fail(f"hooks check passed with graphify's own block back in post-commit: {problems}")
+    saved, reap.REPO = reap.REPO, repo
+    try:
+        rc, out = cli(["hooks", "check"])
+    finally:
+        reap.REPO = saved
+    if rc != 1 or "graphify" not in out:
+        fail(f"`lanes.py hooks check` did not fail naming graphify's block: {rc!r} {out}")
     write(path, "echo no shebang\n")
     _, err = attempt(lambda: lanes.install_hooks(repo))
     if not isinstance(err, lanes.LaneError):
         fail(f"a hook with no #! line was edited ({err!r})")
+
+
+def new_refuses_over_unaccounted_work():
+    """`new` refuses while a lane holds unmerged commits with no standing lease or keep, naming it
+    and every way out, before any write; a card is required; keep and renew each end it."""
+    import worktrees
+    repo, root = make_case("unlanded")
+    _, err = attempt(lambda: lanes.new(repo, "nocard", [], root, pnpm=False, owner=os.getpid()))
+    if not isinstance(err, lanes.LaneError) or "--card" not in str(err) \
+            or os.path.lexists(lanes._lane_path(repo, "nocard")):
+        fail(f"new minted a lane with no card ({err!r})")
+    first, _ = new(repo, "first", [], root, pnpm=False, card="card-1")
+    git("config", "user.email", "t@t", cwd=first)
+    git("config", "user.name", "t", cwd=first)
+    write(f"{first}/util/src/lib.rs", "pub fn v() -> u32 { 9 }\n")
+    git("commit", "-q", "-am", "feat(x): first's work", cwd=first)
+    second, _ = new(repo, "second", [], root, pnpm=False)
+    if not os.path.isdir(second):
+        fail("control: a lane under a standing lease blocked the next mint")
+    import time as _time
+    worktrees.renew(repo, "first", now=_time.time() - 48 * 3600)
+    _, err = attempt(lambda: new(repo, "third", ["workspace"], root, pnpm=False))
+    text = str(err)
+    if not isinstance(err, lanes.LaneError):
+        return fail(f"new minted over an unaccounted lane ({err!r})")
+    for want in ("work/first", "1 commit(s) not in main", "card card-1", "land.py first -m",
+                 "land.py first --discard", "lanes.py keep first", "lanes.py renew first"):
+        if want not in text:
+            fail(f"the refusal does not say {want!r}:\n{text}")
+    if os.path.lexists(lanes._lane_path(repo, "third")) \
+            or os.path.lexists(lanes.lane_target(root, "third", "workspace")) \
+            or git("branch", "--list", "work/third", cwd=repo).strip():
+        fail("a refused mint left a worktree, branch or build dir")
+    saved, reap.REPO = reap.REPO, repo
+    try:
+        rc, out = cli(["keep", "first", "--card", "card-k", "--ruling", "DL-523 item 2"])
+        if rc != 0 or "kept work/first until" not in out:
+            fail(f"`lanes.py keep` did not keep the lane: {rc!r} {out}")
+        third, _ = new(repo, "third", [], root, pnpm=False)
+        if not os.path.isdir(third):
+            fail("a kept lane still blocked the next mint")
+        worktrees.forget(repo, "first")
+        rc, _ = cli(["renew", "first"])
+        if not isinstance(rc, worktrees.WorktreeError) or "--card" not in str(rc):
+            fail(f"`renew` of a lane with no card did not ask for one ({rc!r})")
+        rc, out = cli(["renew", "first", "--card", "card-r"])
+        if rc != 0 or "leased work/first until" not in out:
+            fail(f"`lanes.py renew --card` did not lease the lane: {rc!r} {out}")
+        if worktrees.unaccounted(repo):
+            fail(f"after keep and renew a lane is still unaccounted: {worktrees.unaccounted(repo)}")
+        # `env` renews the lease of the lane it is asked about.
+        worktrees.renew(repo, "first", now=_time.time() - 48 * 3600)
+        rc, _ = cli(["env", "first"])
+        if rc != 0 or worktrees.unaccounted(repo):
+            fail(f"`env first` did not renew the lane's lease ({rc!r})")
+    finally:
+        reap.REPO = saved
+
+
+def hooks_lease_and_rebuild_on_commit():
+    """The installed hooks, end to end with real git and real graphify: a commit in a lane renews
+    its lease and rebuilds its graph in the background to the new HEAD; GRAPHIFY_SKIP_HOOK=1 (what
+    land.py sets) starts no rebuild; a merge into the lane rebuilds it too."""
+    import time as _time
+    import worktrees
+    repo, root = make_case("hookrun")
+    copy_tools(repo)
+    lane, _ = new(repo, "hookrun", [], root, pnpm=False)
+    git("config", "user.email", "t@t", cwd=lane)
+    git("config", "user.name", "t", cwd=lane)
+
+    def fresh_within(seconds):
+        deadline = _time.monotonic() + seconds
+        while _time.monotonic() < deadline:
+            if lanegraph.freshness(lane)[0] and not lanegraph.busy(lane):
+                return True
+            _time.sleep(0.5)
+        return False
+
+    saved = os.environ.pop("GRAPHIFY_SKIP_HOOK")
+    try:
+        os.environ["GRAPHIFY_SKIP_HOOK"] = "1"
+        write(f"{lane}/util/src/skip.rs", "pub fn skipped() {}\n")
+        git("add", "-A", cwd=lane)
+        git("commit", "-q", "-m", "feat(x): skipped", cwd=lane)
+        if fresh_within(4) or lanegraph.busy(lane):
+            fail("a commit under GRAPHIFY_SKIP_HOOK=1 started a graph rebuild")
+        del os.environ["GRAPHIFY_SKIP_HOOK"]
+        worktrees.renew(repo, "hookrun", now=_time.time() - 48 * 3600)
+        write(f"{lane}/util/src/hooked.rs", "pub fn rebuilt_by_the_hook() -> u32 { 5 }\n")
+        git("add", "-A", cwd=lane)
+        git("commit", "-q", "-m", "feat(x): hooked", cwd=lane)
+        if worktrees.unaccounted(repo):
+            fail("a commit in the lane did not renew its lease")
+        if not fresh_within(240):
+            fail(f"the post-commit hook did not rebuild the lane's graph to HEAD: "
+                 f"{lanegraph.freshness(lane)[1]}")
+        elif not any(s.endswith("util/src/hooked.rs") for s in graph_sources(lane)):
+            fail("the rebuilt graph lacks the committed file")
+        write(f"{repo}/util/src/frommain.rs", "pub fn from_main() {}\n")
+        git("add", "-A", cwd=repo)
+        git("commit", "-q", "-m", "feat(x): main moves", cwd=repo)
+        git("merge", "-q", "--no-ff", "main", "-m", "merge: main", cwd=lane)
+        if not fresh_within(240):
+            fail(f"the post-merge hook did not rebuild the lane's graph to HEAD: "
+                 f"{lanegraph.freshness(lane)[1]}")
+
+        def builds():
+            with open(lanegraph.LOG) as fh:
+                return sum(f"start cwd={os.path.realpath(lane)} " in ln for ln in fh)
+
+        # graphify leaves graph.json untouched when a commit changes no topology; one build must
+        # still bring the graph to HEAD, never BG_ROUNDS of them.
+        for label, rel, text in (("a function body edited in place", "util/src/hooked.rs",
+                                  "pub fn rebuilt_by_the_hook() -> u32 { 6 }\n"),
+                                 ("a file graphify does not index", "notes.txt", "notes\n")):
+            n0 = builds()
+            write(f"{lane}/{rel}", text)
+            git("add", "-A", cwd=lane)
+            git("commit", "-q", "-m", "chore(x): no topology change", cwd=lane)
+            if not fresh_within(240):
+                fail(f"after a commit changing {label} the hook never brought the graph to HEAD: "
+                     f"{lanegraph.freshness(lane)[1]}")
+            elif builds() - n0 != 1:
+                fail(f"a commit changing {label} ran {builds() - n0} graph builds, want 1")
+        # A rebase: post-checkout at its start and post-commit per pick stay out; post-rewrite
+        # rebuilds once at its end, at the rebased HEAD.
+        write(f"{repo}/util/src/frommain2.rs", "pub fn from_main_again() {}\n")
+        git("add", "-A", cwd=repo)
+        git("commit", "-q", "-m", "feat(x): main moves again", cwd=repo)
+        n0 = builds()
+        git("rebase", "-q", "main", cwd=lane)
+        if not fresh_within(240):
+            fail(f"the post-rewrite hook did not rebuild the rebased lane's graph to HEAD: "
+                 f"{lanegraph.freshness(lane)[1]}")
+        elif builds() - n0 != 1:
+            fail(f"a rebase ran {builds() - n0} graph builds, want 1 (post-checkout mid-rebase "
+                 "must start none)")
+        elif not any(s.endswith("util/src/frommain2.rs") for s in graph_sources(lane)):
+            fail("the graph rebuilt after the rebase lacks main's new file")
+    finally:
+        os.environ["GRAPHIFY_SKIP_HOOK"] = saved
+        fresh_within(240)
 
 
 def gate_backend_is_the_gate_maps_answer():
@@ -2152,7 +2337,8 @@ def main():
                  merge_into_a_lane_reseeds_it_by_itself,
                  after_merge_refreshes_a_stale_seed_then_reseeds,
                  a_refused_after_merge_is_finished_by_the_next_lane_command,
-                 hooks_keep_what_others_wrote, gate_backend_is_the_gate_maps_answer,
+                 hooks_keep_what_others_wrote, new_refuses_over_unaccounted_work,
+                 hooks_lease_and_rebuild_on_commit, gate_backend_is_the_gate_maps_answer,
                  app_backend_asks_the_lanes_own_map,
                  front_end_only_reads_the_tree_against_mains_tip,
                  shared_app_builds_once_per_main_commit, fe_lane_app_never_builds_rust,

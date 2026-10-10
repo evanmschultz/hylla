@@ -22,6 +22,7 @@ import {
   writeTerminalClipboard,
 } from "./terminalClipboard";
 import { loadTerminalFace, terminalStack } from "./terminalFace";
+import { TextLayerAddon } from "./textLayer";
 
 export const POOL_MAX_SIZE = 5;
 const FIT_DEBOUNCE_MS = 8;
@@ -277,6 +278,10 @@ function termOptions() {
     scrollback: prefs.terminalScrollback,
     allowProposedApi: true,
     minimumContrastRatio: bgActive(prefs) ? MCR_BG_ACTIVE : MCR_BG_INACTIVE,
+    // A program that asked for the mouse (Claude Code does) gets every drag,
+    // so a drag selects nothing. Elsewhere Shift-drag selects anyway; on a
+    // Mac xterm reads only Option, and only with this on.
+    macOptionClickForcesSelection: true,
   };
 }
 
@@ -306,6 +311,8 @@ function createSlot(): Slot {
   getRecycler().appendChild(host);
   term.open(host);
   installDomCharMeasure(term);
+  // Disposed with the terminal, as every addon is.
+  if (isPhoneBuild()) term.loadAddon(new TextLayerAddon());
 
   const slot: Slot = {
     id: slots.length,
