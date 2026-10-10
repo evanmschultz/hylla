@@ -267,6 +267,106 @@ async fn display_name_is_preserved_through_a_reingest() {
     );
 }
 
+/// DL-595 item 1 on a real ingest: every node version row a real ingest
+/// writes dates itself through its snapshots, with no time of its own. A
+/// second ingest after an edit closes windows at its own snapshot, and the
+/// closed windows read back ending then.
+#[tokio::test]
+async fn every_ingested_node_window_is_dated_through_its_snapshots() {
+    use hylla_model::{NodeQuery, Scope};
+
+    let db_dir = TempDir::new().expect("tempdir");
+    let storage = SqliteStorage::open_local(db_dir.path().join("hylla.db"))
+        .await
+        .expect("open");
+    storage
+        .configure_embedding_dim(testing::dimension())
+        .expect("configure embedding dimension before schema");
+    storage.ensure_schema().await.expect("ensure_schema");
+    let (blobs, _blob_dir) = blob_store();
+    let pipeline = embedding_pipeline(storage.clone(), blobs);
+    let repo = fixture_repo();
+    let root = utf8_root(&repo);
+    let artifact = ArtifactRef::new("github.com/me/dated", "main").unwrap();
+    let scope = Scope::Artifact(artifact.clone());
+    let (c1, c2) = (
+        Snapshot::committed(1).unwrap(),
+        Snapshot::committed(2).unwrap(),
+    );
+
+    pipeline
+        .ingest(&root, artifact.clone(), c1)
+        .await
+        .expect("first ingest");
+    std::fs::write(
+        repo.path().join("lib.rs"),
+        "fn foo() -> i32 {\n    10\n}\n\nfn bar() -> i32 {\n    2\n}\n",
+    )
+    .expect("edit lib.rs");
+    pipeline
+        .ingest(&root, artifact.clone(), c2)
+        .await
+        .expect("second ingest");
+
+    let first = storage
+        .snapshot_time(&scope, c1)
+        .await
+        .expect("read")
+        .expect("the first ingest's snapshot is dated");
+    let second = storage
+        .snapshot_time(&scope, c2)
+        .await
+        .expect("read")
+        .expect("the second ingest's snapshot is dated");
+    assert!(!first.backfilled && !second.backfilled);
+    assert!(first.created_at <= second.created_at);
+
+    let page = storage
+        .nodes_page(
+            NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            },
+            std::num::NonZeroU32::new(10_000).unwrap(),
+            None,
+        )
+        .await
+        .expect("open nodes");
+    assert!(!page.truncated);
+    assert!(!page.items.is_empty(), "the ingest wrote nodes");
+    let mut closed = 0;
+    let mut uuids = std::collections::HashSet::new();
+    for node in &page.items {
+        let windows = storage
+            .node_windows(&scope, &node.core.id)
+            .await
+            .expect("windows");
+        assert!(!windows.is_empty(), "{} has a dated window", node.core.id);
+        for window in &windows {
+            assert!(uuids.insert(window.uuid.clone()), "{} repeats", window.uuid);
+            assert!([c1, c2].contains(&window.start.snapshot));
+            if let Some(end) = &window.end {
+                assert_eq!(end.created_at, second.created_at);
+                closed += 1;
+            }
+            let by_uuid = storage
+                .row_window_times(&window.uuid)
+                .await
+                .expect("read")
+                .expect("found by its uuid");
+            assert_eq!(&by_uuid, window);
+        }
+        assert!(
+            windows.last().is_some_and(|w| w.end.is_none()),
+            "HEAD is open"
+        );
+    }
+    assert!(
+        closed > 0,
+        "the edit closed at least one window at the second ingest"
+    );
+}
+
 /// DL-66 ruling 2 / M-D1b ruling 1 (THE CLASS discriminator): a NON-COMMITTED
 /// (working-band) ingest snapshot is a TYPED [`IngestError::NonCommittedSnapshot`]
 /// reject at the ingest boundary, BEFORE reconcile / walk / apply — the

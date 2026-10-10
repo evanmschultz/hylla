@@ -2058,6 +2058,7 @@ mod tests {
             StorageError::EnrichmentSubmitUnsupported => "enrichment-submit-unsupported",
             StorageError::ConceptRefineUnsupported => "concept-refine-unsupported",
             StorageError::ForwardWriteUnsupported => "forward-write-unsupported",
+            StorageError::SnapshotTimesUnsupported => "snapshot-times-unsupported",
             _ => "some other variant",
         }
     }
@@ -2168,6 +2169,21 @@ mod tests {
             Inherited::Refuses("forward-write-unsupported"),
         ),
         ("node_ids", Inherited::PinnedByProjection),
+        // A row's dated window names the snapshot that CLOSED it, which may lie
+        // above the pin, and a uuid or node lookup is not narrowed to the
+        // pin's artifact: answering would show history the pin excludes.
+        (
+            "snapshot_time",
+            Inherited::Refuses("snapshot-times-unsupported"),
+        ),
+        (
+            "row_window_times",
+            Inherited::Refuses("snapshot-times-unsupported"),
+        ),
+        (
+            "node_windows",
+            Inherited::Refuses("snapshot-times-unsupported"),
+        ),
     ];
 
     /// GUARD: every [`Storage`] method [`CommittedOnlyReads`] does NOT override
@@ -2391,6 +2407,21 @@ mod tests {
                     .await,
                 ),
                 "forward-write-unsupported",
+            ),
+            (
+                door("snapshot_time", view.snapshot_time(&scope, band).await),
+                "snapshot-times-unsupported",
+            ),
+            (
+                door("row_window_times", view.row_window_times("any").await),
+                "snapshot-times-unsupported",
+            ),
+            (
+                door(
+                    "node_windows",
+                    view.node_windows(&scope, &probe.core.id).await,
+                ),
+                "snapshot-times-unsupported",
             ),
         ];
 
