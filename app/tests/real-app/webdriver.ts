@@ -252,6 +252,41 @@ export class WebDriver {
     await call(this.base, "POST", `/session/${this.id}/window`, { handle });
   }
 
+  /**
+   * The path of the page window `handle` shows, that window made current.
+   * Read with Get Current URL, one script answered by the page it ran in.
+   * Execute Script leaves its answer in the page for a second script to
+   * collect, so a page that changes between the two, as a window just built
+   * changes from its blank page, takes the answer with it and the request
+   * waits out the driver's whole script timeout.
+   */
+  async pagePath(handle: string): Promise<string> {
+    await this.switchTo(handle);
+    const url = (await call(
+      this.base,
+      "GET",
+      `/session/${this.id}/url`,
+    )) as string;
+    // The page's own `location.pathname` is "/" at the root; a parsed
+    // `tauri://localhost`, a scheme the URL standard does not know, is "".
+    return new URL(url).pathname || "/";
+  }
+
+  /** The open window whose page path matches `page`, made current. */
+  async windowShowing(page: RegExp): Promise<string> {
+    return this.until(`the window on ${page}`, async () => {
+      for (const h of await this.windowHandles()) {
+        if (page.test(await this.pagePath(h))) return h;
+      }
+      return null;
+    });
+  }
+
+  /** Closes the window this session drives, as W3C Close Window does. */
+  async closeWindow(): Promise<void> {
+    await call(this.base, "DELETE", `/session/${this.id}/window`);
+  }
+
   /** The window as it is drawn, PNG bytes. */
   async screenshot(): Promise<Buffer> {
     const b64 = (await call(

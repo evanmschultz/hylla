@@ -74,17 +74,6 @@ describe.skipIf(WEBDRIVER === undefined)(
 
     const sessions = async () => (await ok("pty_sessions")) as Session[];
 
-    /** The open window whose page path matches `page`, made current. */
-    const windowShowing = (page: RegExp) =>
-      wd.until(`the window on ${page}`, async () => {
-        for (const h of await wd.windowHandles()) {
-          await wd.switchTo(h);
-          if (page.test(await wd.run<string>("return location.pathname;")))
-            return h;
-        }
-        return null;
-      });
-
     /** Runs `command` from the main window's command palette. */
     async function palette(command: string): Promise<void> {
       await wd.switchTo(main);
@@ -224,7 +213,7 @@ describe.skipIf(WEBDRIVER === undefined)(
      */
     async function settings(): Promise<string> {
       await ok("open_settings_window", { tab: "terminals" });
-      const handle = await windowShowing(/settings\.html$/);
+      const handle = await wd.windowShowing(/settings\.html$/);
       await wd.click(
         await wd.until("the terminal list's Refresh", async () =>
           (await wd.run<boolean>(
@@ -346,7 +335,7 @@ describe.skipIf(WEBDRIVER === undefined)(
           ? true
           : null,
       );
-      main = await windowShowing(/^\/(index\.html)?$/);
+      main = await wd.windowShowing(/^\/(index\.html)?$/);
     }, 60_000);
 
     afterAll(async () => {
@@ -356,6 +345,39 @@ describe.skipIf(WEBDRIVER === undefined)(
       }
       await wd?.close();
     });
+
+    // A window is listed from the moment it is built, while its page is still
+    // the blank one it starts on. Its page is read over and over, as finding
+    // it does, straight through the change to Settings: no read may be lost.
+    it("reads a Settings window's page from the moment it opens", async () => {
+      // A read is milliseconds; one lost to the page changing under it waits
+      // out the driver's whole 30 s script timeout.
+      const READ_MS = 10_000;
+      for (let round = 0; round < 10; round++) {
+        if ((await wd.windowHandles()).includes("settings")) {
+          await wd.switchTo("settings");
+          await wd.closeWindow();
+        }
+        await wd.switchTo(main);
+        await ok("open_settings_window", { tab: "terminals" });
+        const seen: string[] = [];
+        for (;;) {
+          const started = Date.now();
+          const page = await wd
+            .pagePath("settings")
+            .catch((e: unknown) => `refused: ${String(e)}`);
+          const took = Date.now() - started;
+          seen.push(`${page} ${took} ms`);
+          expect(took, `round ${round}, reads ${seen.join(", ")}`).toBeLessThan(
+            READ_MS,
+          );
+          if (page.endsWith("settings.html")) break;
+          expect(seen.length, `round ${round}: never Settings`).toBeLessThan(
+            400,
+          );
+        }
+      }
+    }, 240_000);
 
     it("lists, names, resets and closes terminals, and the palette resets one", async () => {
       const first = await newTerminal();
@@ -574,7 +596,7 @@ describe.skipIf(WEBDRIVER === undefined)(
     it("the palette's Terminal sessions lands on the sessions part", async () => {
       // From the top of another tab, so landing is the palette's doing.
       await ok("open_settings_window", { tab: "general" });
-      const settingsWindow = await windowShowing(/settings\.html$/);
+      const settingsWindow = await wd.windowShowing(/settings\.html$/);
       await wd.until("General drawn", () =>
         wd.find('[data-testid="global-fonts"]'),
       );
