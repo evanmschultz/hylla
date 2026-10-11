@@ -825,6 +825,7 @@ describe("KanbanPage linked question", () => {
         () => {},
         false,
         () => back,
+        true,
       );
       return <KanbanPage client={client} />;
     }
@@ -864,6 +865,7 @@ describe("KanbanPage linked question", () => {
         () => {},
         false,
         () => back,
+        true,
       );
       return <KanbanPage client={client} />;
     }

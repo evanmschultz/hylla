@@ -24,6 +24,7 @@ mod macos;
 use std::sync::{Arc, LazyLock};
 
 use hylla_config::{Cascade, EnvThenLoginShell, Layer, NotifyConfig};
+use hylla_fe_api::WorkGraph;
 use hylla_mcp::notify::apns::{ApnsEndpoints, ApnsSender};
 use hylla_mcp::notify::{NotifyHeading, NotifyReceipt, QuestionSummary};
 use hylla_settings::{NoticeKind, Notices, SettingsDb};
@@ -74,6 +75,9 @@ pub struct NoticeRequest {
     /// The terminal is a private tab: its notice carries only fixed words and
     /// never reaches the phone.
     pub private: bool,
+    /// A terminal's wait that is its agent's idle prompt: the turn ended and
+    /// nothing was asked. Only a terminal's wait may be one.
+    pub idle: bool,
 }
 
 /// The words a private tab's notice carries. One file the webview reads too,
@@ -137,6 +141,10 @@ pub enum PhoneRoute {
     Short,
     /// A board question: `hylla serve` pushes it when it is asked.
     ByBoard,
+    /// The terminal sits at its idle prompt with a board question from it
+    /// still open on the board, and that question's push already told the
+    /// person.
+    Covered,
     /// A private tab: nothing about it leaves this computer.
     Private,
     /// The `notify` sink is declared off.
@@ -150,8 +158,14 @@ pub enum PhoneRoute {
 #[serde(rename_all = "camelCase")]
 pub struct NoticeOutcome {
     pub desktop: DesktopRoute,
+    /// The system notice was due and could not be shown; the phone's route is
+    /// decided and attempted all the same.
+    pub desktop_error: Option<String>,
     pub phone: PhoneRoute,
     pub phone_error: Option<String>,
+    /// The phone was due this wait, but whether a board question already
+    /// covered it could not be read, so it was pushed without that check.
+    pub board_unchecked: bool,
 }
 
 /// What the desktop knows about the person at the moment of the event.
@@ -186,6 +200,7 @@ pub enum NoticeRefusal {
     PrivateQuestion,
     PrivateWords(String),
     Missing,
+    StrayIdle,
 }
 
 impl std::fmt::Display for NoticeRefusal {
@@ -205,6 +220,7 @@ impl std::fmt::Display for NoticeRefusal {
                 f,
                 "The Notices setting is missing. Set it again in Settings."
             ),
+            Self::StrayIdle => write!(f, "only a terminal's wait can be its agent's idle prompt"),
         }
     }
 }
@@ -228,6 +244,12 @@ pub fn check(request: &NoticeRequest) -> Result<(), NoticeRefusal> {
     }
     one_line("title", &request.title)?;
     one_line("body", &request.body)?;
+    if request.idle
+        && (request.kind != NoticeKind::Attention
+            || !matches!(request.target, NoticeTarget::Terminal { .. }))
+    {
+        return Err(NoticeRefusal::StrayIdle);
+    }
     if request.private {
         match private_title(request.kind)? {
             None => return Err(NoticeRefusal::PrivateQuestion),
@@ -249,12 +271,16 @@ fn long_enough(kind: NoticeKind, duration_ms: Option<u64>, threshold_ms: u64) ->
 }
 
 /// Where `request` goes under `notices`, given what the desktop knows about
-/// the person. Pure: every rule the module doc names is decided here.
+/// the person. `covered` is the caller's word that a board question from the
+/// request's terminal already reached the phone (see `covered_by_board`);
+/// this function trusts it and only decides what it means. Pure: every rule
+/// the module doc names is decided here.
 #[must_use]
 pub fn decide(
     notices: &Notices,
     request: &NoticeRequest,
     presence: Presence,
+    covered: bool,
 ) -> (DesktopRoute, PhoneRoute) {
     let kind = request.kind;
     let desktop = if !long_enough(
@@ -286,6 +312,9 @@ pub fn decide(
         PhoneRoute::Off
     } else if !(presence.away || presence.phone_live) {
         PhoneRoute::DesktopInUse
+    } else if kind == NoticeKind::Attention && request.idle && covered {
+        // The ask behind this wait went out as the board question's push.
+        PhoneRoute::Covered
     } else {
         PhoneRoute::Sent
     };
@@ -568,20 +597,57 @@ impl Targets {
     }
 }
 
+/// Whether `request` is a terminal's idle prompt that a board question asked
+/// from that terminal already told the person about: unanswered, on a card
+/// still on the board, and pushed to the phone
+/// ([`WorkGraph::questions_covering`]). `terminal_name` names a desktop
+/// session as its shell's environment does.
+///
+/// # Errors
+/// The terminal could not be named or `work.db` could not be read.
+async fn covered_by_board(
+    work: &WorkGraph,
+    request: &NoticeRequest,
+    terminal_name: impl FnOnce(u32) -> Result<String, String>,
+) -> Result<bool, String> {
+    let NoticeTarget::Terminal {
+        session: Some(session),
+        ..
+    } = request.target
+    else {
+        return Ok(false);
+    };
+    if !request.idle {
+        return Ok(false);
+    }
+    let name = terminal_name(session)?;
+    let open = work
+        .questions_covering(&name)
+        .await
+        .map_err(|e| format!("could not tell whether a board question covers this wait: {e}"))?;
+    Ok(!open.is_empty())
+}
+
 /// Decides where `request` goes, shows it on the desktop when that is the
 /// route, and pushes it to the phone when that is. `show` is the desktop's
 /// system notice; `shell_pid` finds the shell a session runs, for the phone's
-/// tap target.
+/// tap target; `work` and `terminal_name` tell whether a board question from
+/// the request's terminal already covers its wait. When that cannot be told,
+/// a wait the phone is due is pushed anyway and the outcome says so. A system
+/// notice that could not be shown never keeps the phone from hearing: each
+/// device is attempted, and the outcome carries each one's failure.
 ///
 /// # Errors
-/// A refused request, a missing or unreadable Notices row, or a system notice
-/// that could not be shown.
+/// A refused request, or a missing or unreadable Notices row.
+#[allow(clippy::too_many_arguments)]
 pub async fn deliver(
     settings: &SettingsDb,
+    work: &WorkGraph,
     request: &NoticeRequest,
     presence: impl FnOnce(&Notices) -> Presence,
     show: impl FnOnce(&NoticeRequest) -> Result<(), String>,
     shell_pid: impl FnOnce(u32) -> Option<u32>,
+    terminal_name: impl FnOnce(u32) -> Result<String, String>,
 ) -> Result<NoticeOutcome, String> {
     check(request).map_err(|e| e.to_string())?;
     let notices = settings
@@ -589,14 +655,35 @@ pub async fn deliver(
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| NoticeRefusal::Missing.to_string())?;
-    let (desktop, phone) = decide(&notices, request, presence(&notices));
-    if desktop == DesktopRoute::System {
-        show(request)?;
-    }
-    let (phone, phone_error) = if phone == PhoneRoute::Sent {
-        push_to_phone(settings, request, shell_pid).await
+    let covered = covered_by_board(work, request, terminal_name).await;
+    let (desktop, phone) = decide(
+        &notices,
+        request,
+        presence(&notices),
+        covered.as_ref().is_ok_and(|c| *c),
+    );
+    let desktop_error = if desktop == DesktopRoute::System {
+        show(request)
+            .err()
+            .inspect(|e| log::error!("desktop notice: {e}"))
     } else {
-        (phone, None)
+        None
+    };
+    let board_unchecked = phone == PhoneRoute::Sent && covered.is_err();
+    let (phone, phone_error) = match (phone, covered) {
+        // Unknown whether the person already heard: telling them twice beats
+        // telling them nothing. The reason is technical, so it goes to the
+        // log; the outcome only says the board went unchecked.
+        (PhoneRoute::Sent, Err(e)) => {
+            log::error!("phone notice: {e}; pushed without checking the board");
+            push_to_phone(settings, request, shell_pid).await
+        }
+        (PhoneRoute::Sent, Ok(_)) => push_to_phone(settings, request, shell_pid).await,
+        (route, Err(e)) => {
+            log::warn!("notices: {e}; the phone was not due a push anyway");
+            (route, None)
+        }
+        (route, Ok(_)) => (route, None),
     };
     // Kinds and routes only: the text can name a command or a path.
     log::info!(
@@ -605,8 +692,10 @@ pub async fn deliver(
     );
     Ok(NoticeOutcome {
         desktop,
+        desktop_error,
         phone,
         phone_error,
+        board_unchecked,
     })
 }
 
@@ -809,10 +898,12 @@ pub async fn hylla_notice_post(
 ) -> Result<NoticeOutcome, String> {
     deliver(
         state.settings(),
+        state.work(),
         &request,
         presence,
         |r| show_on_desktop(&app, r),
         shell_pid_of,
+        crate::modules::pty::ids::identity,
     )
     .await
 }

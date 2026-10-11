@@ -460,6 +460,11 @@ pub struct WorkNode {
     /// is declared by that row. `None` on every other kind and while no
     /// removal is under way.
     pub removing: Option<String>,
+    /// The desktop terminal a question was asked from, as the app named it
+    /// there (`hylla_config::TERMINAL_IDENTITY_VAR`), so the app can tell
+    /// that terminal's wait is already covered by this question's push.
+    /// `None` on every other kind and on a question asked outside one.
+    pub terminal: Option<String>,
 }
 
 impl WorkNode {
@@ -490,6 +495,7 @@ impl WorkNode {
             change: None,
             order: None,
             removing: None,
+            terminal: None,
         }
     }
 }
@@ -662,6 +668,10 @@ pub enum ReceiptStage {
     Delivered,
     /// The recipient said it read it.
     Received,
+    /// A push about it reached the recipient's phone through the declared
+    /// sink. A push that was turned off, refused or never sent writes none,
+    /// so this is the one proof the person was told.
+    Pushed,
 }
 
 impl ReceiptStage {
@@ -671,6 +681,7 @@ impl ReceiptStage {
         match self {
             Self::Delivered => "delivered",
             Self::Received => "received",
+            Self::Pushed => "pushed",
         }
     }
 }
@@ -841,6 +852,8 @@ pub struct NewQuestion {
     /// Who it is for, by name. A follow-up given no one goes to whoever
     /// asked the question it follows up.
     pub to: Vec<String>,
+    /// The desktop terminal the asker runs in, when it runs in one.
+    pub terminal: Option<String>,
 }
 
 /// Declared size limits, in characters, on what a board write carries.
@@ -1455,6 +1468,14 @@ pub enum WorkError {
         /// The refused value.
         tag: String,
     },
+    /// A question's terminal name is one the desktop app never writes.
+    #[error("terminal name {name:?} is refused: {reason}")]
+    BadTerminal {
+        /// The refused name.
+        name: String,
+        /// What is wrong with it.
+        reason: &'static str,
+    },
     /// The clock read as no date RFC 3339 can write.
     #[error("the clock cannot be written as a date: {reason}")]
     Clock {
@@ -1517,6 +1538,8 @@ struct Payload {
     order: Option<Vec<NodeId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     removing: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    terminal: Option<String>,
 }
 
 impl Payload {
@@ -1543,6 +1566,7 @@ impl Payload {
             change: node.change.clone(),
             order: node.order.clone(),
             removing: node.removing.clone(),
+            terminal: node.terminal.clone(),
         }
     }
 }
@@ -1835,6 +1859,17 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
     if kind != WorkNodeKind::Column && payload.removing.is_some() {
         return Err(corrupt(format!("{kind:?} node marks a column removal")));
     }
+    match &payload.terminal {
+        Some(_) if kind != WorkNodeKind::Question => {
+            return Err(corrupt(format!("{kind:?} node names a terminal")));
+        }
+        Some(name) => {
+            if let Some(reason) = hylla_config::terminal_identity_refusal(name) {
+                return Err(corrupt(format!("terminal name {name:?} is {reason}")));
+            }
+        }
+        None => {}
+    }
     Ok(WorkNode {
         id: node.core.id.clone(),
         uuid: payload.uuid,
@@ -1859,6 +1894,7 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         change: payload.change,
         order,
         removing: payload.removing,
+        terminal: payload.terminal,
     })
 }
 
@@ -2322,6 +2358,9 @@ impl WorkGraph {
     /// Keyed by the card version that raised it: one arrival claims one id, so
     /// a retry of the same arrival is refused rather than asked twice.
     ///
+    /// `terminal` names the desktop terminal the mover runs in, when it runs
+    /// in one, as [`NewQuestion::terminal`].
+    ///
     /// # Errors
     /// As [`card_question_text`] and [`ask`](Self::ask).
     pub async fn ask_about_card(
@@ -2329,6 +2368,7 @@ impl WorkGraph {
         card: &WorkNode,
         author: Author,
         limits: &WorkLimits,
+        terminal: Option<String>,
     ) -> Result<WorkNode, WorkError> {
         expect_kind(card, WorkNodeKind::Card)?;
         let (title, body) = card_question_text(card.title.as_deref(), &card.body)?;
@@ -2339,6 +2379,7 @@ impl WorkGraph {
             body,
             refs: Vec::new(),
             to: Vec::new(),
+            terminal,
         };
         let caused_by = vec![(WorkEdgeKind::CausedBy, card.id.clone())];
         self.insert_question(card.id.clone(), caused_by, new, limits, &[])
@@ -2436,6 +2477,14 @@ impl WorkGraph {
         limits.check_title(&new.title)?;
         limits.check_body("body", &new.body)?;
         refuse_duplicate_refs(&new.refs)?;
+        if let Some(name) = &new.terminal
+            && let Some(reason) = hylla_config::terminal_identity_refusal(name)
+        {
+            return Err(WorkError::BadTerminal {
+                name: name.clone(),
+                reason,
+            });
+        }
         let mut links = vec![(WorkEdgeKind::On, card)];
         links.extend(caused_by);
         self.push_related(&mut links, related).await?;
@@ -2448,6 +2497,7 @@ impl WorkGraph {
         fresh.title = Some(new.title);
         fresh.refs = new.refs;
         fresh.to = new.to;
+        fresh.terminal = new.terminal;
         // A question is asked to be answered: it always notifies whoever it
         // reaches.
         fresh.notify = Some(true);
@@ -3938,6 +3988,43 @@ impl WorkGraph {
         }
     }
 
+    /// Every question asked from the desktop terminal `terminal` that already
+    /// told the person about that terminal's wait, lowest id first: one whose
+    /// phone push went out ([`ReceiptStage::Pushed`]), that is unanswered, on
+    /// a card still on the board. Read at one snapshot, in the same few
+    /// statements however many questions the board holds.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn questions_covering(&self, terminal: &str) -> Result<Vec<NodeId>, WorkError> {
+        let head = self.head().await?;
+        let mut covering = Vec::new();
+        for id in head.ids_of(WorkNodeKind::Question) {
+            if head.node(&id)?.terminal.as_deref() != Some(terminal)
+                || !head.sources_into(&id, WorkEdgeKind::Answers).is_empty()
+                || !head
+                    .receipts_of(&id)?
+                    .iter()
+                    .any(|r| r.stage == ReceiptStage::Pushed)
+            {
+                continue;
+            }
+            let card = head
+                .edges_from(&id)?
+                .into_iter()
+                .find(|e| e.kind == WorkEdgeKind::On)
+                .ok_or_else(|| WorkError::Corrupt {
+                    id: id.clone(),
+                    reason: "question hangs on no card".to_owned(),
+                })?;
+            if head.node(&card.to)?.archived {
+                continue;
+            }
+            covering.push(id);
+        }
+        Ok(covering)
+    }
+
     /// Every node of `kind` at HEAD, cursor-drained.
     ///
     /// # Errors
@@ -4673,6 +4760,38 @@ mod tests {
         assert!(read.to.is_empty() && read.sent_at.is_none());
     }
 
+    /// A question keeps the terminal it was asked from; a question stored
+    /// before terminals were kept reads with none; a terminal on any other
+    /// kind, or a name the app never writes, reads as corruption.
+    #[test]
+    fn only_a_question_carries_a_terminal_and_an_old_one_reads_without() {
+        let uuid = Uuid::new_v4();
+        let name = "0b6f2d1e-58c4-4a57-9d3e-7f1c2a9b4e60.7";
+        let asked = serde_json::json!({"uuid": uuid, "author": "a", "body": "b", "title": "t",
+                                       "terminal": name});
+        let read = decode(&row_of(WorkNodeKind::Question, asked)).expect("a question");
+        assert_eq!(read.terminal.as_deref(), Some(name));
+        let old = serde_json::json!({"uuid": uuid, "author": "a", "body": "b", "title": "t"});
+        let read = decode(&row_of(WorkNodeKind::Question, old)).expect("a question from before");
+        assert_eq!(read.terminal, None);
+        for (kind, terminal) in [
+            (WorkNodeKind::Comment, name),
+            (WorkNodeKind::Card, name),
+            (WorkNodeKind::Question, "a b"),
+            (WorkNodeKind::Question, ""),
+        ] {
+            let payload = serde_json::json!({"uuid": uuid, "author": "a", "body": "b",
+                                             "title": "t", "terminal": terminal});
+            assert!(
+                matches!(
+                    decode(&row_of(kind, payload)),
+                    Err(WorkError::Corrupt { .. })
+                ),
+                "{kind:?} {terminal:?}"
+            );
+        }
+    }
+
     #[test]
     fn branch_keys_escape_the_separator_and_stay_distinct() {
         assert_eq!(branch_key("work/ka"), "work%2Fka");
@@ -4880,6 +4999,7 @@ mod tests {
                     body: "b".into(),
                     refs: Vec::new(),
                     to: Vec::new(),
+                    terminal: None,
                 },
                 &limits(),
                 &[],
@@ -4897,7 +5017,7 @@ mod tests {
             .await
             .expect("move");
         let asked = work
-            .ask_about_card(&moved, author(), &limits())
+            .ask_about_card(&moved, author(), &limits(), None)
             .await
             .expect("ask");
         assert_eq!(asked.title.as_deref(), Some("Pick one"));
@@ -4913,7 +5033,7 @@ mod tests {
             Some(asked.id.clone())
         );
         assert!(matches!(
-            work.ask_about_card(&moved, author(), &limits()).await,
+            work.ask_about_card(&moved, author(), &limits(), None).await,
             Err(WorkError::AlreadyExists { .. })
         ));
 

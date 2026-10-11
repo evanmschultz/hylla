@@ -21,14 +21,58 @@ function Shell({
   boardShown,
   openBoard,
   leaving,
+  restored = true,
 }: {
   boardShown: boolean;
   openBoard: () => void;
   leaving: () => () => void;
+  restored?: boolean;
 }) {
-  useOpenBoardOnLinkedQuestion(openBoard, boardShown, leaving);
+  useOpenBoardOnLinkedQuestion(openBoard, boardShown, leaving, restored);
   return null;
 }
+
+describe("a question tapped before the workbench is restored", () => {
+  /**
+   * A cold start from a tapped push: the link is taken before the saved tabs
+   * come back, and putting them back sets the saved front tab. A board opened
+   * before that is replaced under the reader, so it waits.
+   */
+  it("brings the board forward only once the saved tabs are back", () => {
+    const back = vi.fn();
+    const leaving = vi.fn(() => back);
+    const openBoard = vi.fn();
+    const view = render(
+      <Shell
+        boardShown={false}
+        openBoard={openBoard}
+        leaving={leaving}
+        restored={false}
+      />,
+    );
+    act(() => requestQuestion("q1"));
+    const early = {
+      opened: openBoard.mock.calls.length,
+      asked: leaving.mock.calls.length,
+    };
+
+    view.rerender(
+      <Shell boardShown={false} openBoard={openBoard} leaving={leaving} />,
+    );
+
+    expect({
+      early,
+      opened: openBoard.mock.calls.length,
+      asked: leaving.mock.calls.length,
+      pending: pendingQuestion()?.id,
+    }).toEqual({
+      early: { opened: 0, asked: 0 },
+      opened: 1,
+      asked: 1,
+      pending: "q1",
+    });
+  });
+});
 
 describe("leaving a question a tap opened", () => {
   it("goes back to the screen the tap took the reader from, once", () => {

@@ -68,6 +68,7 @@ async fn seed(data_dir: &std::path::Path) {
             body: "Pick 400, 500 or 600.".into(),
             refs: Vec::new(),
             to: Vec::new(),
+            terminal: None,
         },
         &limits,
         &[],

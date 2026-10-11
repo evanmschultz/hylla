@@ -501,6 +501,14 @@ async fn build_server(
         ),
         None => server,
     };
+    // Inherited from the desktop terminal the agent that started this serve
+    // runs in; every question raised here names it.
+    let server = match hylla_config::terminal_identity()
+        .context("read the desktop terminal this serve runs in")?
+    {
+        Some(terminal) => server.with_terminal_identity(terminal),
+        None => server,
+    };
     let server = match card_pin {
         Some(pin) => server.with_card_pin(pin),
         None => server,

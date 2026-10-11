@@ -13,6 +13,8 @@ export type AgentSignal = {
   id: number;
   kind: AgentSignalKind;
   agent: string | null;
+  /** An `attention` that is the agent's idle prompt: nothing was asked. */
+  idle: boolean;
 };
 
 export type AgentSession = {

@@ -109,6 +109,7 @@ async fn ask(
             body: body.to_owned(),
             refs: Vec::new(),
             to: Vec::new(),
+            terminal: None,
         },
         &limits(),
         &[],
