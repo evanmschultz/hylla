@@ -31,8 +31,8 @@ describe('machine parsing', () => {
 
   test('options: defaults, a volume list, and plain errors', () => {
     expect(readSettings({})).toEqual({ intervalMs: 5000, volumes: ['/'], limits: { load: 36, floorGiB: 20 } })
-    expect(readSettings({ volumes: ' /, /Volumes/HyllaBuild ,' })).toMatchObject({
-      volumes: ['/', '/Volumes/HyllaBuild'],
+    expect(readSettings({ volumes: ' /, /Volumes/Scratch ,' })).toMatchObject({
+      volumes: ['/', '/Volumes/Scratch'],
     })
     expect(readSettings({ volumes: ' , ' })).toMatch(/at least one volume/)
     expect(readSettings({ interval_seconds: 0 })).toMatch(/1 second or more/)

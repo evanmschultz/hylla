@@ -365,11 +365,11 @@ describe('tap to open, tap to close', () => {
 
 describe('machine', () => {
   test('the Machine tab shows load and each volume free and total', {
-    options: { volumes: '/,/Volumes/HyllaBuild', free_floor_gib: 250 },
+    options: { volumes: '/,/Volumes/Scratch', free_floor_gib: 250 },
   }, async ($, on) => {
     mock.clock(on, { now: NOW })
     const world = calmWorld()
-    world.missing = ['/Volumes/HyllaBuild']
+    world.missing = ['/Volumes/Scratch']
     engineWorld(on, world)
     await start($)
     for (const surface of SURFACES) {
@@ -379,8 +379,8 @@ describe('machine', () => {
       const root = await ui.find({ type: 'Text', text: /^\/: / })
       expect(root?.text).toBe('/: 235 GiB free of 926 GiB (low, under 250 GiB)')
       expect(root?.props.color).toBe('error')
-      expect((await ui.find({ type: 'Text', text: /^\/Volumes\/HyllaBuild: / }))?.text).toBe(
-        '/Volumes/HyllaBuild: read failed (df exit 1: df: /Volumes/HyllaBuild: No such file or directory)',
+      expect((await ui.find({ type: 'Text', text: /^\/Volumes\/Scratch: / }))?.text).toBe(
+        '/Volumes/Scratch: read failed (df exit 1: df: /Volumes/Scratch: No such file or directory)',
       )
       expect(await ui.find({ type: 'Text', text: /Read every 5 s/ })).toBeDefined()
       await ui.press({ key: 'tab:context' })
@@ -419,7 +419,7 @@ describe('machine', () => {
   })
 
   test('declared limits and volumes: a low listed volume alerts, on the declared interval', {
-    options: { volumes: '/,/Volumes/HyllaBuild', free_floor_gib: 50, load_alert: 100, interval_seconds: 2 },
+    options: { volumes: '/,/Volumes/Scratch', free_floor_gib: 50, load_alert: 100, interval_seconds: 2 },
   }, async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const world = calmWorld()
@@ -429,10 +429,10 @@ describe('machine', () => {
     await start($)
     const line = (await compose($)).find(one => one.id === 'hylla-usage:machine-alert')?.text
     expect(line).toBe(
-      'Machine under strain: / has 30.0 GiB free, under 50 GiB; /Volumes/HyllaBuild has 30.0 GiB free, under 50 GiB.',
+      'Machine under strain: / has 30.0 GiB free, under 50 GiB; /Volumes/Scratch has 30.0 GiB free, under 50 GiB.',
     )
     const ui = await $.ui.mount({ plugin: 'hylla-usage', surface: 'terminal', ...band(140) })
-    expect((await readBand(ui)).line).toContain('load 40.0 · 30G (low) · HyllaBuild 30G (low)')
+    expect((await readBand(ui)).line).toContain('load 40.0 · 30G (low) · Scratch 30G (low)')
     const runs = seen.argvs.length
     await clock.advance(2000)
     expect(seen.argvs.length, 'the declared interval drives the refresh').toBeGreaterThan(runs)
