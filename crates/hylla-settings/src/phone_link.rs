@@ -928,20 +928,10 @@ mod tests {
         let distinct: BTreeSet<&BTreeSet<String>> = sets.iter().collect();
         let mut before_this = shipped.clone();
         let added = [
-            "pty_sessions",
-            "pty_rename",
-            "pty_reset_modes",
-            "pty_end",
-            "hylla_card_restore",
-            "hylla_card_pin",
-            "hylla_card_edit",
-            "hylla_card_style",
-            "hylla_card_history",
-            "hylla_board_column",
-            "hylla_board_archived_lane",
-            "hylla_board_tag",
-            "hylla_open_project",
-            "hylla_open_project_set",
+            "hylla_bell_list",
+            "hylla_bell_add",
+            "hylla_bell_read",
+            "hylla_bell_clear",
         ]
         .map(|c| before_this.remove(c));
         assert_eq!(
@@ -952,7 +942,7 @@ mod tests {
                 added,
                 sets.contains(&before_this),
             ),
-            (13, 13, true, [true; 14], true)
+            (14, 14, true, [true; 4], true)
         );
     }
 

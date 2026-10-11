@@ -1911,6 +1911,86 @@ mod tests {
             .expect("the owner closes");
     }
 
+    /// The phone's bell is the desktop's: it reads the notices the desktop
+    /// keeps, its clear takes one off the desktop's list, and it hears each
+    /// change as it happens, the desktop's and its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_phones_bell_is_the_desktops_and_hears_every_change() {
+        use crate::bell;
+        use tauri::Manager;
+
+        const BELL: u32 = 31;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = crate::hylla::test_state(root.path()).await;
+        app.manage(state);
+        let handle = app.handle().clone();
+        let server = testing::serve(
+            &declaration(Some("hylla_bell_list,hylla_bell_clear,plugin:event|*")),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut ws = phone(&server).await;
+        let mut heard = Heard::default();
+        send(
+            &mut ws,
+            with_args(
+                1,
+                "plugin:event|listen",
+                serde_json::json!({
+                    "event": bell::BELL_CHANGED_EVENT, "target": {"kind": "Any"}, "handler": BELL,
+                }),
+            ),
+        )
+        .await;
+        hear_until(&mut ws, &mut heard, |h| h.answered(1).is_some()).await;
+
+        let work = || handle.state::<crate::hylla::HyllaState>();
+        let id = uuid::Uuid::new_v4().to_string();
+        let notice = serde_json::from_value(serde_json::json!({
+            "id": id, "source": "terminal", "agent": "claude", "kind": "attention",
+            "tabId": 4, "leafId": 9, "session": null, "title": null, "questionId": null,
+            "origin": "desktop-page", "read": false,
+        }))
+        .expect("the webview's shape");
+        bell::add_told(&handle, work().work(), notice)
+            .await
+            .expect("the desktop keeps it");
+        hear_until(&mut ws, &mut heard, |h| h.events.len() == 1).await;
+
+        send(
+            &mut ws,
+            with_args(2, "hylla_bell_list", serde_json::json!({})),
+        )
+        .await;
+        hear_until(&mut ws, &mut heard, |h| h.answered(2).is_some()).await;
+        let Some(DesktopFrame::OkJson { value: listed, .. }) = heard.answered(2) else {
+            panic!("the list answered {:?}", heard.answered(2));
+        };
+        assert_eq!(listed[0]["id"], serde_json::json!(id), "{listed}");
+
+        send(
+            &mut ws,
+            with_args(3, "hylla_bell_clear", serde_json::json!({ "ids": [id] })),
+        )
+        .await;
+        hear_until(&mut ws, &mut heard, |h| {
+            h.answered(3).is_some() && h.events.len() == 2
+        })
+        .await;
+        assert!(
+            matches!(heard.answered(3), Some(DesktopFrame::OkJson { value, .. }) if *value == serde_json::json!(1)),
+            "{:?}",
+            heard.answered(3)
+        );
+        assert!(bell::list(work().work())
+            .await
+            .expect("the desktop reads")
+            .is_empty());
+    }
+
     fn with_args(id: u32, cmd: &str, args: serde_json::Value) -> PhoneFrame {
         let serde_json::Value::Object(args) = args else {
             panic!("args are an object");

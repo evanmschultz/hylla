@@ -515,7 +515,7 @@ pub fn why_no_target(id: &str, launch: &str) -> LostReason {
 /// The shell desktop session `session` runs, when a phone can mirror that
 /// session: the phone's tap names both, so an id handed to another shell since
 /// is refused on the phone rather than opened.
-fn shell_pid_of(session: u32) -> Option<u32> {
+pub(crate) fn shell_pid_of(session: u32) -> Option<u32> {
     crate::modules::pty::desktop_sessions()
         .into_iter()
         .find(|s| s.id == session)

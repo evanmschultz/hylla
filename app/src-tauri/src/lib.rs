@@ -1,5 +1,6 @@
 pub mod app_store;
 pub mod attachments;
+pub mod bell;
 pub mod cli_install;
 pub mod desktop_settings;
 pub mod file_drop;
@@ -2003,6 +2004,10 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         notices::hylla_notices_set,
         notices::hylla_notice_post,
         notices::hylla_system_notice,
+        bell::hylla_bell_list,
+        bell::hylla_bell_add,
+        bell::hylla_bell_read,
+        bell::hylla_bell_clear,
         file_drop::file_drop_kept,
     ]
 }

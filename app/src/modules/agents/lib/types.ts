@@ -67,6 +67,15 @@ export type AgentNotification = {
   title?: string;
   /** The board question, or comment, a `question` or `comment` row opens. */
   questionId?: string;
+  /** The desktop terminal it is about; its number never repeats. */
+  session?: number | null;
+  /** The shell that terminal ran when the notice was kept. */
+  shellPid?: number | null;
+  /**
+   * Kept by another page, whose tab and pane numbers mean nothing here
+   * (`tabId` and `leafId` are 0): its terminal is found by `session`.
+   */
+  elsewhere?: boolean;
 };
 
 /**

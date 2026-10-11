@@ -15,6 +15,14 @@ export function isBoardNotice(n: AgentNotification): boolean {
   return n.kind === "question" || n.kind === "comment";
 }
 
+/**
+ * A terminal's notice this page kept, whose tab number is one of this page's.
+ * Another page's numbers name its own tabs, never these.
+ */
+function inTabHere(n: AgentNotification): boolean {
+  return n.source === "terminal" && !n.elsewhere;
+}
+
 function unread(n: AgentNotification): boolean {
   return !n.read && n.kind !== "attention";
 }
@@ -72,7 +80,7 @@ export function terminalNewsItems(s: Counted): NewsItem[] {
     if (isBoardNotice(n) || !unread(n)) continue;
     out.push({
       key: `notice:${n.id}`,
-      tabId: n.source === "terminal" ? n.tabId : null,
+      tabId: inTabHere(n) ? n.tabId : null,
     });
   }
   return out;
@@ -88,7 +96,7 @@ export function attentionByTab(
     if (a.status === "waiting") add(a.tabId);
   }
   for (const n of s.notifications) {
-    if (n.source === "terminal" && !isBoardNotice(n) && unread(n)) add(n.tabId);
+    if (inTabHere(n) && !isBoardNotice(n) && unread(n)) add(n.tabId);
   }
   return out;
 }

@@ -66,6 +66,9 @@ pub use hylla_work::{
     AttachPolicy, AttachmentFile, DEVELOPER, DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind,
     WorkLimits, WorkNode, WorkNodeKind, plain_size, probe_all,
 };
+/// What a host needs to keep the bell's notices in the `work.db` it holds.
+#[cfg(feature = "work-board")]
+pub use hylla_work::{NewNotice, Notice, NoticeKind as BellKind, NoticeSource as BellSource};
 /// Re-exported so a host opens `work.db` through the seam it already holds,
 /// never a second dep edge that could resolve the path differently.
 #[cfg(feature = "work-board")]
