@@ -521,18 +521,7 @@ describe.skipIf(WEBDRIVER === undefined)(
             tab: "general",
           });
           expect(opened, "Settings opened").toHaveProperty("ok");
-          await wd.until("the settings window", async () => {
-            for (const h of await wd.windowHandles()) {
-              await wd.switchTo(h);
-              if (
-                /settings\.html$/.test(
-                  await wd.run<string>("return location.pathname;"),
-                )
-              )
-                return h;
-            }
-            return null;
-          });
+          await wd.windowShowing(/settings\.html$/);
           await wd.until("General drawn", () =>
             wd.find('[data-testid="global-fonts"]'),
           );
