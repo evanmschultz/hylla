@@ -33,7 +33,7 @@
     "volumes": {
       "type": "string",
       "title": "Volumes to watch",
-      "description": "Paths whose free space is shown, split by commas, such as /,/Volumes/HyllaBuild",
+      "description": "Paths whose free space is shown, split by commas, such as /,/Volumes/Scratch",
       "default": "/"
     },
     "load_alert": {
