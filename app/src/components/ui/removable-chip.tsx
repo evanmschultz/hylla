@@ -46,7 +46,7 @@ export function RemovableChip({
       onClick={onRemove}
       {...rest}
       className={cn(
-        "flex h-(--touch-target) max-w-full items-center gap-1.5 rounded-md border border-primary/60 bg-secondary px-3 text-sm text-secondary-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50",
+        "flex h-(--touch-target) max-w-full items-center gap-1.5 rounded-md border border-primary/60 bg-secondary px-3 text-label text-secondary-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50",
         wrap &&
           "h-auto min-h-(--touch-target) whitespace-normal text-left [overflow-wrap:anywhere]",
         className,

@@ -85,7 +85,7 @@ export function PhoneTabBar({ items, onTap }: Props) {
               // finger hits reliably, and the label may wrap under a big zoom.
               // Each item takes an equal share of the bar, so on an iPad the
               // items spread across it rather than bunch in the middle.
-              "flex min-h-[49px] min-w-11 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 py-1 text-xs leading-tight font-medium outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset",
+              "flex min-h-[49px] min-w-11 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 py-1 text-small leading-tight outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset",
               lit ? "text-primary" : "text-muted-foreground",
             )}
           >

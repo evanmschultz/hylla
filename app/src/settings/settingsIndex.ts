@@ -23,7 +23,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   {
     tab: "general",
     title: "General",
-    description: "Mode, fonts, terminal, and startup.",
+    description: "Look, fonts and startup.",
   },
   {
     tab: "general",
@@ -39,231 +39,103 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   },
   {
     tab: "general",
+    title: "Fonts",
+    keywords: ["font", "global", "default", "same size", "info"],
+  },
+  {
+    tab: "general",
     title: "Font size",
-    description:
-      "Text in the whole app. The terminal, the editor and the app's main text all draw at exactly this size; headings and small labels keep their proportion.",
-    keywords: ["text size", "bigger", "smaller", "px"],
+    keywords: ["text size", "bigger", "smaller", "px", "global"],
   },
   {
     tab: "general",
     title: "Largest text size",
-    description:
-      "Text follows iOS Text Size up to this. Above XXXL, some screens do not fit yet.",
+    description: "Follows iOS Text Size up to this.",
     keywords: ["dynamic type", "accessibility", "ios"],
     only: "phone",
   },
   {
     tab: "general",
     title: "Interface font",
-    description: "Menus, board, graph, settings and dialogs. Blank uses Inter.",
+    description: "Blank uses Inter.",
     keywords: ["typeface", "face", "ui font"],
   },
   {
     tab: "general",
     title: "Code font",
-    description:
-      "Terminal, editor and code. Blank uses an installed Nerd Font, else JetBrains Mono.",
-    keywords: ["monospace", "typeface", "nerd font", "face"],
+    description: "Blank finds a Nerd Font.",
+    keywords: ["monospace", "typeface", "nerd font", "face", "jetbrains mono"],
   },
   {
     tab: "general",
-    title: "Code font weight",
-    description: "How thick code letters are, in the editor and the terminal.",
-    keywords: ["bold", "thin", "light", "thickness"],
+    title: "Font weight",
+    keywords: ["thin", "light", "thickness", "code"],
   },
   {
     tab: "general",
-    title: "Code bold weight",
-    description:
-      "How thick bold code is, in the editor and the terminal. Auto is the weight above, plus 300.",
-    keywords: ["bold", "prompt", "starship", "thickness"],
-  },
-  {
-    tab: "general",
-    title: "Show hidden files",
-    description:
-      "Include dot-prefixed files and folders (.env, .gitignore, .config) in the file explorer and search.",
-    keywords: ["dotfiles", "explorer"],
-  },
-  {
-    tab: "general",
-    title: "Git decorations",
-    description:
-      "Tint changed files and dim gitignored entries in the file explorer.",
-    keywords: ["explorer", "colours", "colors"],
-  },
-  {
-    tab: "general",
-    title: "Search matching",
-    description:
-      "Fuzzy finds the letters in order, with gaps. Side by side finds them together.",
-    keywords: ["file search", "fuzzy", "consecutive", "explorer", "find"],
-  },
-  {
-    tab: "general",
-    title: "Use WebGL renderer",
-    description:
-      "Hardware-accelerated rendering. Turn off if text shows corruption or blank tiles.",
-    keywords: ["terminal", "gpu", "graphics"],
-  },
-  {
-    tab: "general",
-    title: "Cursor blinking",
-    description:
-      "Blink the terminal cursor. Off by default for lower idle CPU, matching VS Code and the macOS terminal.",
-    keywords: ["terminal", "caret"],
-  },
-  {
-    tab: "general",
-    title: "Integrated terminal shell",
-    description: "Shell for new terminal tabs. Existing tabs keep their shell.",
-    keywords: ["zsh", "bash", "fish", "terminal"],
-  },
-  {
-    tab: "general",
-    title: "Workspace environment",
-    description:
-      "Where new spaces run: Windows or a WSL distro. Existing spaces keep theirs; switch any from the status bar.",
-    keywords: ["wsl", "windows"],
-  },
-  {
-    tab: "general",
-    title: "Own font for the terminal",
-    description:
-      "On: the terminal uses its own size, font, weights and spacing. Off: it uses Font size, Code font and the code weights.",
-    keywords: ["terminal font", "override"],
-  },
-  {
-    tab: "general",
-    title: "Terminal font size",
-    description: "Terminal text only.",
-    keywords: ["text size"],
-    under: "Own font for the terminal",
-  },
-  {
-    tab: "general",
-    title: "Terminal font",
-    description:
-      'A font name, such as "CaskaydiaCove Nerd Font Mono". Blank uses the Code font.',
-    keywords: ["typeface", "nerd font"],
-    under: "Own font for the terminal",
-  },
-  {
-    tab: "general",
-    title: "Terminal font weight",
-    description: "How thick terminal letters are.",
-    keywords: ["bold", "thin", "light"],
-    under: "Own font for the terminal",
-  },
-  {
-    tab: "general",
-    title: "Terminal bold weight",
-    description:
-      "How thick bold terminal text is, like a prompt's bold parts. Auto is the weight above, plus 300.",
-    keywords: ["bold", "prompt", "starship"],
-    under: "Own font for the terminal",
-  },
-  {
-    tab: "general",
-    title: "Terminal letter spacing",
-    description:
-      "Extra space between terminal letters, in px. Below 0 tightens Nerd Fonts.",
-    keywords: ["tracking", "kerning"],
-    under: "Own font for the terminal",
-  },
-  {
-    tab: "general",
-    title: "Scrollback",
-    description:
-      "Lines of history kept per terminal. Higher uses more RAM (~3 KB / line).",
-    keywords: ["history", "lines", "terminal"],
-  },
-  {
-    tab: "general",
-    title: "Autocorrect in Compose",
-    description:
-      "Fixes spelling and capitals as you write. Turn off to write commands exactly as typed.",
-    keywords: ["spelling", "keyboard"],
-    only: "phone",
-  },
-  {
-    tab: "general",
-    title: "Kept for reload",
-    description:
-      "Output each terminal keeps, so a reload brings its screen back. New terminals only.",
-    keywords: ["replay", "ring", "buffer", "terminal"],
-    only: "desktop",
-  },
-  {
-    tab: "general",
-    title: "Largest attachment",
-    description:
-      "The biggest file a board card can attach or show. Hylla checks a file's size before reading it.",
-    keywords: ["file size", "board", "card"],
-    only: "desktop",
+    title: "Bold step",
+    description: "Bold is the weight plus this.",
+    keywords: ["bold weight", "prompt", "starship", "thickness"],
   },
   {
     tab: "general",
     title: "A terminal needs you",
-    description: "An agent waits for your answer or approval.",
+    description: "An agent waits for your answer.",
     keywords: ["notices", "notifications", "alert"],
     only: "desktop",
   },
   {
     tab: "general",
     title: "A long command ends",
-    description: "A command ran at least the time below.",
+    description: "It ran at least the time below.",
     keywords: ["notices", "notifications"],
     only: "desktop",
   },
   {
     tab: "general",
     title: "A board question or comment",
-    description: "A question waits for you, or someone comments on a card.",
+    description: "A question or a card comment.",
     keywords: ["notices", "notifications"],
     only: "desktop",
   },
   {
     tab: "general",
     title: "Long means at least",
-    description: "How long a command runs before it earns a notice.",
+    description: "Before a command earns a notice.",
     keywords: ["notices", "duration"],
     only: "desktop",
   },
   {
     tab: "general",
     title: "Your device gets notices when you are away",
-    description:
-      "Away means the screen is locked, or no typing or mouse for this long. A device connected to Hylla always gets them.",
+    description: "Screen locked or idle this long.",
     keywords: ["notices", "idle", "away", "phone", "ipad"],
     only: "desktop",
   },
   {
     tab: "general",
     title: "Look for new questions every",
-    description: "How often this computer checks the board.",
+    description: "How often the board is checked.",
     keywords: ["poll", "board", "notices"],
     only: "desktop",
   },
   {
     tab: "general",
     title: "Coding agent notifications",
-    description:
-      "Alert when Claude Code or Codex running in a terminal needs your input or finishes. Off turns all of them off. Notices chooses where the ones that need you go.",
+    description: "When a terminal agent needs you or ends.",
     keywords: ["claude", "codex", "alerts"],
   },
   {
     tab: "general",
     title: "Launch at login",
-    description: "Open Hylla automatically when you sign in.",
+    description: "Open Hylla when you sign in.",
     keywords: ["startup", "autostart"],
     only: "desktop",
   },
   {
     tab: "general",
     title: "Restore window position & size",
-    description:
-      "Reopen the main window where you left it. Applies on next launch.",
+    description: "From the next launch.",
     keywords: ["startup", "window"],
     only: "desktop",
   },
@@ -292,88 +164,216 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   {
     tab: "editor",
     title: "Editor",
-    description: "Editing behavior, saving, and language servers.",
+    description: "Editing, saving and language servers.",
   },
   {
     tab: "editor",
     title: "Own font size for the editor",
-    description: "On: the editor uses its own size. Off: it uses Font size.",
-    keywords: ["editor font", "text size", "override"],
+    keywords: ["editor font", "text size", "override", "own size"],
   },
   {
     tab: "editor",
     title: "Editor font size",
-    description: "Code editor text only.",
     keywords: ["text size"],
     under: "Own font size for the editor",
   },
   {
     tab: "editor",
     title: "Vim mode",
-    description: "Enable Vim keybindings in the code editor.",
+    description: "Vim keys in the editor.",
     keywords: ["keybindings", "modal"],
   },
   {
     tab: "editor",
     title: "Word wrap",
-    description: "Wrap long lines instead of scrolling horizontally.",
+    description: "Wrap long lines, no sideways scroll.",
     keywords: ["lines"],
   },
   {
     tab: "editor",
     title: "Auto save",
-    description: "Save files by themselves, after a delay or on leaving.",
+    description: "After a delay or on leaving.",
     keywords: ["save"],
   },
   {
     tab: "editor",
     title: "Wait time",
-    description: "How long to wait after you stop typing.",
+    description: "After you stop typing.",
     keywords: ["delay", "auto save"],
     under: "Auto save",
   },
   {
     tab: "editor",
     title: "Format on save",
-    description:
-      "Format the file when it saves. Not when saving after a delay.",
+    description: "Not for saves after a delay.",
     keywords: ["prettier", "biome", "rustfmt", "formatter"],
   },
   {
     tab: "editor",
     title: "Formatter",
-    description:
-      "Language server formats the buffer before writing; external tools run on the saved file from your PATH.",
-    keywords: ["prettier", "biome", "ruff", "rustfmt", "gofmt"],
+    description: "Tools run from your PATH.",
+    keywords: ["prettier", "biome", "ruff", "rustfmt", "gofmt", "lsp"],
     under: "Format on save",
   },
   {
     tab: "editor",
     title: "Custom command",
-    description:
-      "Runs on the saved file; {file} is replaced with the quoted path (appended when omitted).",
+    description: "{file} is the saved file's path.",
     keywords: ["formatter"],
     under: "Format on save",
   },
   {
     tab: "editor",
     title: "Language overrides",
-    description:
-      "Use a different formatter for specific languages (e.g. Ruff for Python).",
-    keywords: ["formatter"],
+    description: "A formatter per language.",
+    keywords: ["formatter", "ruff", "python"],
     under: "Format on save",
   },
   {
     tab: "editor",
     title: "Language servers",
-    description: "Turn language servers on or off, or add your own.",
+    description: "Turn servers on or off, or add one.",
     keywords: ["lsp", "rust-analyzer", "typescript"],
+  },
+  // Terminal
+  {
+    tab: "terminals",
+    title: "Terminal",
+    description: "Font, shell and sessions.",
+  },
+  {
+    tab: "terminals",
+    title: "Own font for the terminal",
+    keywords: ["terminal font", "override", "own size", "text size"],
+  },
+  {
+    tab: "terminals",
+    title: "Terminal font size",
+    keywords: ["text size"],
+    under: "Own font for the terminal",
+  },
+  {
+    tab: "terminals",
+    title: "Terminal font",
+    description: "Blank uses the Code font.",
+    keywords: ["typeface", "nerd font"],
+    under: "Own font for the terminal",
+  },
+  {
+    tab: "terminals",
+    title: "Terminal font weight",
+    keywords: ["thin", "light", "thickness"],
+    under: "Own font for the terminal",
+  },
+  {
+    tab: "terminals",
+    title: "Terminal letter spacing",
+    description: "Extra px between letters.",
+    keywords: ["tracking", "kerning", "nerd font"],
+    under: "Own font for the terminal",
+  },
+  {
+    tab: "terminals",
+    title: "Use WebGL renderer",
+    description: "Turn off if text looks broken.",
+    keywords: ["terminal", "gpu", "graphics", "corruption"],
+  },
+  {
+    tab: "terminals",
+    title: "Cursor blinking",
+    description: "Off saves CPU.",
+    keywords: ["terminal", "caret"],
+  },
+  {
+    tab: "terminals",
+    title: "Integrated terminal shell",
+    description: "For new terminal tabs.",
+    keywords: ["zsh", "bash", "fish", "terminal"],
+  },
+  {
+    tab: "terminals",
+    title: "Workspace environment",
+    description: "Where new spaces run.",
+    keywords: ["wsl", "windows"],
+  },
+  {
+    tab: "terminals",
+    title: "Scrollback",
+    description: "Lines kept per terminal.",
+    keywords: ["history", "lines", "terminal"],
+  },
+  {
+    tab: "terminals",
+    title: "Autocorrect in Compose",
+    description: "Off writes commands as typed.",
+    keywords: ["spelling", "keyboard"],
+    only: "phone",
+  },
+  {
+    tab: "terminals",
+    title: "Kept for reload",
+    description: "Output a reload brings back.",
+    keywords: ["replay", "ring", "buffer", "terminal"],
+    only: "desktop",
+  },
+  {
+    tab: "terminals",
+    title: "Terminal sessions",
+    description: "They keep running when Hylla quits.",
+    keywords: ["terminal", "shell", "session", "close", "kill", "rename"],
+  },
+  // Sidebar
+  {
+    tab: "sidebar",
+    title: "Sidebar",
+    description: "Files and other panels.",
+  },
+  {
+    tab: "sidebar",
+    title: "Sidebar text size",
+    keywords: ["file tree", "files", "explorer", "font size", "own size"],
+  },
+  {
+    tab: "sidebar",
+    title: "Show hidden files",
+    description: "Dotfiles in the tree and search.",
+    keywords: ["dotfiles", "explorer"],
+  },
+  {
+    tab: "sidebar",
+    title: "Git decorations",
+    description: "Tint changes, dim ignored files.",
+    keywords: ["explorer", "colours", "colors"],
+  },
+  {
+    tab: "sidebar",
+    title: "Search matching",
+    description: "Fuzzy lets letters have gaps.",
+    keywords: ["file search", "fuzzy", "consecutive", "explorer", "find"],
+  },
+  // Board
+  {
+    tab: "board",
+    title: "Board",
+    description: "Cards, files and search.",
+  },
+  {
+    tab: "board",
+    title: "Board text size",
+    keywords: ["cards", "font size", "own size"],
+  },
+  {
+    tab: "board",
+    title: "Largest attachment",
+    description: "Biggest file a card can attach.",
+    keywords: ["file size", "card"],
+    only: "desktop",
   },
   // Other tabs
   {
     tab: "themes",
     title: "Themes",
-    description: "Theme, background image, and customization.",
+    description: "Colours and background.",
   },
   {
     tab: "themes",
@@ -384,79 +384,67 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   {
     tab: "themes",
     title: "Editor theme",
-    description:
-      "Syntax colors for the code editor. Auto follows the app theme.",
+    description: "Auto follows the app theme.",
     keywords: ["syntax", "highlighting", "colours", "colors"],
   },
   {
     tab: "themes",
     title: "Background",
-    description: "An image behind the app, with its opacity and blur.",
+    description: "An image behind the app.",
     keywords: ["wallpaper", "image", "blur", "opacity"],
   },
   {
     tab: "shortcuts",
     title: "Shortcuts",
-    description: "View and customize keyboard shortcuts.",
+    description: "Keyboard shortcuts.",
     keywords: ["keys", "keyboard", "hotkeys", "bindings"],
-  },
-  {
-    tab: "terminals",
-    title: "Terminal sessions",
-    description:
-      "Every terminal this computer runs. They keep running when Hylla quits.",
-    keywords: ["terminal", "shell", "session", "close", "kill", "rename"],
   },
   {
     tab: "models",
     title: "Models",
-    description:
-      "Connect the providers you use. Keys live in your OS keychain and are used only by Hylla.",
-    keywords: ["api key", "provider", "embeddings", "openrouter"],
+    description: "Models for embeddings and algorithms.",
+    keywords: ["api key", "provider", "embeddings", "openrouter", "keychain"],
   },
   {
     tab: "agents",
     title: "Agents",
-    description:
-      "Personas and snippets the AI uses. Switch agents from the input bar.",
+    description: "Personas and snippets for the AI.",
     keywords: ["personas", "snippets"],
   },
   {
     tab: "harness",
     title: "Harnesses",
-    description:
-      "Launch profiles for the agent harnesses Hylla spawns (SPEC §14.1). Secrets are env-var NAMES only — key values stay in your environment.",
-    keywords: ["claude code", "profiles", "harness"],
+    description: "Agent launch profiles, key names only.",
+    keywords: ["claude code", "profiles", "harness", "env"],
   },
   {
     tab: "prompts",
     title: "Prompt templates",
-    description:
-      "One template per profile × node type × action. Nothing falls back — a key you have not registered fails loud.",
+    description: "One per profile, node type and action.",
     keywords: ["prompts", "templates"],
   },
   {
     tab: "pairing",
     title: "Pairing",
-    description: "Use this computer's terminals from your iPhone or iPad.",
+    description: "Terminals on your iPhone or iPad.",
     keywords: ["phone", "iphone", "ipad", "device", "pair", "qr"],
   },
   {
     tab: "trust",
     title: "Trusted folders",
-    description: "Agents can edit files only in folders you trust.",
+    description: "Agents edit only in these folders.",
     keywords: ["trust", "security", "folders"],
   },
   {
     tab: "trust",
     title: "Files you were asked about",
-    description: "Hylla asks before it opens a file linked to a card.",
+    description: "Asked before a card's file opens.",
     keywords: ["trust", "attachments"],
   },
   {
     tab: "about",
     title: "About & licences",
-    description: "Version, credits and the open-source software Hylla uses.",
+    description: "Version, credits and licences.",
     keywords: ["version", "licenses", "credits"],
   },
 ];
@@ -465,9 +453,11 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
 export const TAB_LABELS: Record<SettingsTab, string> = {
   general: "General",
   editor: "Editor",
+  terminals: "Terminal",
+  sidebar: "Sidebar",
+  board: "Board",
   themes: "Themes",
   shortcuts: "Shortcuts",
-  terminals: "Terminal sessions",
   models: "Models",
   agents: "Agents",
   harness: "Harnesses",

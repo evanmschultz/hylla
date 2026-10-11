@@ -108,11 +108,7 @@ export function LinkDot({
         onClick={toggle}
         className={`inline-flex max-w-full items-center gap-1.5 rounded-sm px-1.5 text-left hover:bg-muted/60 ${
           strong ? "text-foreground" : "text-muted-foreground"
-        } ${
-          touch
-            ? "min-h-(--touch-target) text-[0.8125rem]"
-            : "py-0.5 text-[0.625rem]"
-        }`}
+        } ${touch ? "min-h-(--touch-target) text-body" : "py-0.5 text-small"}`}
       >
         <span
           data-testid="link-dot"
@@ -134,7 +130,7 @@ export function LinkDot({
           // A phone reads the panel at body size, held further off than a
           // desktop's status bar; a sentence it is owed is not fine print.
           className={`absolute ${align === "start" ? "left-0" : "right-0"} z-50 flex w-56 flex-col gap-1 rounded-md border bg-popover p-2 shadow-md ${
-            touch ? "text-[0.8125rem]" : "text-[0.6875rem]"
+            touch ? "text-body" : "text-small"
           } ${place === "above" ? "bottom-full mb-1" : "top-full mt-1"}`}
         >
           {/* Wraps rather than truncates: a line here is a sentence the user is

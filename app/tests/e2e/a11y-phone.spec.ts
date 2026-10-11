@@ -219,9 +219,11 @@ for (const scheme of ["light", "dark"] as const) {
 const PHONE_SETTINGS_TABS = [
   "General",
   "Editor",
+  "Terminal",
+  "Sidebar",
+  "Board",
   "Themes",
   "Shortcuts",
-  "Terminal sessions",
   "Harnesses",
   "Prompts",
   "About & licences",
@@ -717,7 +719,10 @@ test("phone text holds its design size where iOS Text Size does not exist", asyn
     root: getComputedStyle(document.documentElement).fontSize,
     heading: getComputedStyle(document.querySelector("h1") as Element).fontSize,
   }));
-  expect(sizes).toEqual({ root: "16px", heading: "20px" });
+  // The shipped base, 12: the root stays the browser's own, and the page
+  // title is the page role, 1.5 times the phone's text base, 14 (DL-598,
+  // `PHONE_TEXT_SCALE`).
+  expect(sizes).toEqual({ root: "16px", heading: "21px" });
 });
 
 /**

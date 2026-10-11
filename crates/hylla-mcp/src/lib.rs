@@ -417,6 +417,10 @@ pub struct HyllaServer {
     /// resolves it from its data root, like `lsp_workspace_root`. `None` = such
     /// an ingest refuses by name rather than writing under the working dir.
     blob_root: Option<camino::Utf8PathBuf>,
+    /// The folder the HOST was started in, which names the project an
+    /// agent's attachments are copied into. `None` = the desktop's open
+    /// project is used, and with none, a file outside every project refuses.
+    working_dir: Option<std::path::PathBuf>,
     /// The terminal service the desktop's terminals live in, resolved by the
     /// HOST from its data root, with its declared reply bound. `None` = the
     /// terminal tools refuse by name.
@@ -705,6 +709,7 @@ impl HyllaServer {
             settings: None,
             lsp_workspace_root: None,
             blob_root: None,
+            working_dir: None,
             terminals: None,
             eligibility: None,
             pairing_units: None,
@@ -848,6 +853,20 @@ impl HyllaServer {
     pub fn with_blob_root(mut self, root: impl Into<camino::Utf8PathBuf>) -> Self {
         self.blob_root = Some(root.into());
         self
+    }
+
+    /// Takes the folder the host was started in: an agent's file from outside
+    /// that folder's project is copied into the project, never linked where
+    /// it lies.
+    #[must_use]
+    pub fn with_working_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
+        self.working_dir = Some(dir.into());
+        self
+    }
+
+    /// The folder the host was started in, when it said.
+    pub(crate) fn working_dir(&self) -> Option<&std::path::Path> {
+        self.working_dir.as_deref()
     }
 
     /// Takes the terminal service the host resolved from its data root, its
@@ -1198,7 +1217,7 @@ impl HyllaServer {
             .map_err(|err| {
                 let message = if board_write {
                     format!(
-                        "`{}` is orchestrator-only; an agent cannot move or archive a board card",
+                        "`{}` is orchestrator-only; an agent cannot change a board card's place, pin, archive, text or look, or the board's columns",
                         request.name
                     )
                 } else {
@@ -1561,6 +1580,7 @@ async fn serve_session(server: HyllaServer) -> Result<(), ServeStdioError> {
         (Some(channel), Some(work)) => Some(board_channel::Watcher::start(
             channel.clone(),
             std::sync::Arc::clone(work),
+            server.settings.clone(),
         )),
     };
     let running = server

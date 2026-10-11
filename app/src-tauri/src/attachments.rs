@@ -18,8 +18,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hylla_fe_api::attachment_save::{
-    attachment_place, attachment_place_choose, attachment_save_refusal, card_attach, copy_in,
-    files_inside_open_folders, inside_open_folders, AttachmentPlace, AttachmentSaveError,
+    attachment_place, attachment_place_choose, attachment_save_refusal, card_attach, copy_in_dropped,
+    files_inside_open_folders, inside_open_folders, open_project, open_project_set, AttachmentPlace,
+    AttachmentSaveError, OpenProject,
     AttachmentSaveRefusal, OpenFolderUse, SavedAttachment, UploadPart, UploadStep,
 };
 use hylla_fe_api::card_write::{card_comment, card_create, card_write_refusal, CardWriteError};
@@ -377,7 +378,7 @@ pub(crate) async fn attachment_place_impl(
     dir: &str,
 ) -> Result<AttachmentPlace, AttachmentSaveRefusal> {
     authorized(registry, dir)?;
-    attachment_place(state.settings(), Path::new(dir))
+    attachment_place(state.work(), state.settings(), Path::new(dir))
         .await
         .map_err(|e| refused(&e))
 }
@@ -391,6 +392,73 @@ pub async fn hylla_attachment_place(
     dir: String,
 ) -> Result<AttachmentPlace, AttachmentSaveRefusal> {
     attachment_place_impl(&state, &registry, &dir).await
+}
+
+/// The event every window, the paired phone's included, hears when the
+/// project the desktop has open changes; its payload is [`OpenProject`].
+pub const OPEN_PROJECT_EVENT: &str = "hylla://open-project";
+
+/// Tauri-free core of [`hylla_open_project`].
+pub(crate) async fn open_project_impl(
+    state: &HyllaState,
+) -> Result<OpenProject, AttachmentSaveRefusal> {
+    open_project(state.work(), state.settings())
+        .await
+        .map_err(|e| refused(&e))
+}
+
+/// Tauri-free core of [`hylla_open_project_set`]: opens the project `dir` is
+/// in, inside a folder open in Hylla, and answers it with whether it changed.
+/// A terminal moving to a folder that is no project never takes the open
+/// project away.
+pub(crate) async fn open_project_set_impl(
+    state: &HyllaState,
+    registry: &WorkspaceRegistry,
+    dir: &str,
+) -> Result<(OpenProject, bool), AttachmentSaveRefusal> {
+    authorized(registry, dir)?;
+    open_project_set(state.work(), state.settings(), Path::new(dir))
+        .await
+        .map_err(|e| refused(&e))
+}
+
+/// Tells every window, and the paired phone, which project is open now.
+pub(crate) fn announce_open_project<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    open: &OpenProject,
+) {
+    use tauri::Emitter;
+    if let Err(e) = app.emit(OPEN_PROJECT_EVENT, open) {
+        // The project is saved; a window that missed this reads it when it
+        // next asks, so a lost event costs only how soon it shows.
+        log::warn!("hylla: could not announce the open project: {e}");
+    }
+}
+
+/// The project the desktop has open: where a new file is saved on every
+/// surface. None until one is opened or chosen.
+#[tauri::command]
+pub async fn hylla_open_project(
+    state: State<'_, HyllaState>,
+) -> Result<OpenProject, AttachmentSaveRefusal> {
+    open_project_impl(&state).await
+}
+
+/// Opens the project `dir` is in, on the desktop and the paired phone at
+/// once. The desktop calls it as the person moves between terminals; a
+/// person choosing a project calls it from either.
+#[tauri::command]
+pub async fn hylla_open_project_set(
+    app: tauri::AppHandle,
+    state: State<'_, HyllaState>,
+    registry: State<'_, WorkspaceRegistry>,
+    dir: String,
+) -> Result<OpenProject, AttachmentSaveRefusal> {
+    let (open, changed) = open_project_set_impl(&state, &registry, &dir).await?;
+    if changed {
+        announce_open_project(&app, &open);
+    }
+    Ok(open)
 }
 
 /// Tauri-free core of [`hylla_attachment_place_choose`].
@@ -434,6 +502,7 @@ pub(crate) async fn attachment_save_impl(
         detail: Some(format!("{PART_HEADER}: {e}")),
         choose_folder_for: None,
         open_folder: None,
+        choose_project: false,
     })?;
     authorized(registry, &part.dir)?;
     state
@@ -457,6 +526,7 @@ pub async fn hylla_attachment_save(
         detail: Some(format!("hylla_attachment_save: {what}")),
         choose_folder_for: None,
         open_folder: None,
+        choose_project: false,
     };
     let part = request
         .headers()
@@ -473,11 +543,13 @@ pub async fn hylla_attachment_save(
 pub(crate) async fn attachment_copy_in_impl(
     state: &HyllaState,
     registry: &WorkspaceRegistry,
+    held_in: &Path,
     dir: &str,
     source: &str,
+    send: Option<&str>,
 ) -> Result<SavedAttachment, AttachmentSaveRefusal> {
     authorized(registry, dir)?;
-    copy_in(state.work(), state.settings(), dir, source)
+    copy_in_dropped(state.work(), state.settings(), dir, source, held_in, send)
         .await
         .map_err(|e| refused(&e))
 }
@@ -485,15 +557,26 @@ pub(crate) async fn attachment_copy_in_impl(
 /// A file dragged in from Finder, saved as a NEW attachment: a copy of it
 /// goes into the project's attachments folder, as a pasted file does. Only
 /// this window takes a drop, so only it has this command; the phone sends a
-/// file's bytes instead.
+/// file's bytes instead. `send` names the comment or card the file is saved
+/// for, so one taken out before sending is removed once it lands.
 #[tauri::command]
 pub async fn hylla_attachment_copy_in(
     state: State<'_, HyllaState>,
     registry: State<'_, WorkspaceRegistry>,
+    holding: State<'_, crate::file_drop::Holding>,
     dir: String,
     source: String,
+    send: Option<String>,
 ) -> Result<SavedAttachment, AttachmentSaveRefusal> {
-    attachment_copy_in_impl(&state, &registry, &dir, &source).await
+    attachment_copy_in_impl(
+        &state,
+        &registry,
+        &holding.0,
+        &dir,
+        &source,
+        send.as_deref(),
+    )
+    .await
 }
 
 /// What `hylla_card_attach` asks: files on this computer, onto a card or a
@@ -666,6 +749,7 @@ pub async fn hylla_markup_open_elsewhere(
             detail: None,
             choose_folder_for: None,
             open_folder: None,
+            choose_project: false,
         });
     }
     app.opener()
@@ -675,6 +759,7 @@ pub async fn hylla_markup_open_elsewhere(
             detail: Some(e.to_string()),
             choose_folder_for: None,
             open_folder: None,
+            choose_project: false,
         })
 }
 
@@ -1263,6 +1348,143 @@ mod tests {
         }
     }
 
+    /// A screenshot's floating thumbnail dropped on a composer: macOS removes
+    /// the original once the drag ends, so the drop catcher copied it into
+    /// Hylla's holding folder, inside Hylla's own data folder (on a Mac, under
+    /// `~/Library`), where every attach refuses to read. The person dropped
+    /// it, so it is saved into the project's attachments folder as a new
+    /// file, and the holding copy goes. A file the person names inside the
+    /// data folder that Hylla did not hold, or a link planted in the holding
+    /// folder, is still refused.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dropped_screenshot_thumbnail_is_saved_into_the_project() {
+        let s = attach_scene().await;
+        std::fs::create_dir_all(s.project.join(".git")).expect("a repository");
+        let data = hylla_config::resolve_data_dirs(&crate::hylla::test_cascade(s._root.path()), None)
+            .expect("dirs")
+            .root
+            .path
+            .into_std_path_buf();
+        let held_in = data.join("drops");
+        let held = held_in.join("1-abcd1234").join("Screenshot 2026-10-09 at 10.00.00.png");
+        std::fs::create_dir_all(held.parent().expect("folder")).expect("holding folder");
+        std::fs::write(&held, b"\x89PNG\r\n\x1a\nthumbnail").expect("held copy");
+        let dir = s.project.display().to_string();
+
+        let saved = attachment_copy_in_impl(
+            &s.state,
+            &s.registry,
+            &held_in,
+            &dir,
+            &held.display().to_string(),
+            None,
+        )
+        .await
+        .expect("a dropped thumbnail is saved");
+        let into = s.project.join(".hylla/attachments");
+        assert_eq!(
+            saved.path,
+            into.join("Screenshot 2026-10-09 at 10.00.00.png")
+                .display()
+                .to_string()
+        );
+        assert_eq!(
+            std::fs::read(&saved.path).expect("the saved copy"),
+            b"\x89PNG\r\n\x1a\nthumbnail"
+        );
+        assert!(!held.exists(), "the holding copy goes once saved");
+
+        let named = data.join("work.db");
+        let refused = attachment_copy_in_impl(
+            &s.state,
+            &s.registry,
+            &held_in,
+            &dir,
+            &named.display().to_string(),
+            None,
+        )
+        .await
+        .expect_err("Hylla's own data, named");
+        assert!(refused.error.starts_with("Hylla will not attach this file"), "{refused:?}");
+
+        #[cfg(unix)]
+        {
+            let planted = held_in.join("1-planted").join("key.png");
+            std::fs::create_dir_all(planted.parent().expect("folder")).expect("folder");
+            std::os::unix::fs::symlink(&named, &planted).expect("link");
+            attachment_copy_in_impl(
+                &s.state,
+                &s.registry,
+                &held_in,
+                &dir,
+                &planted.display().to_string(),
+                None,
+            )
+            .await
+            .expect_err("a link in the holding folder is not a held copy");
+        }
+        let in_project: Vec<_> = std::fs::read_dir(&into)
+            .expect("attachments")
+            .map(|e| e.expect("entry").file_name())
+            .collect();
+        assert_eq!(in_project.len(), 1, "{in_project:?}");
+    }
+
+    /// The desktop publishes the project it has open. A folder anywhere in a
+    /// repository opens the repository; a folder Hylla would refuse to save
+    /// in, such as its own data folder, is refused and leaves the open project
+    /// as it was; a project whose folder has gone is no longer open. What is
+    /// open survives a restart, because it is a settings row.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_desktop_publishes_the_project_it_has_open() {
+        let s = attach_scene().await;
+        std::fs::create_dir_all(s.project.join(".git")).expect("a repository");
+        std::fs::create_dir_all(s.project.join("src/deep")).expect("src");
+        assert_eq!(
+            open_project_impl(&s.state).await.expect("read"),
+            OpenProject { project: None }
+        );
+        let project = s.project.display().to_string();
+        let (open, changed) = open_project_set_impl(
+            &s.state,
+            &s.registry,
+            &s.project.join("src/deep").display().to_string(),
+        )
+        .await
+        .expect("open");
+        assert_eq!((open.project.as_deref(), changed), (Some(project.as_str()), true));
+        let (_, again) = open_project_set_impl(&s.state, &s.registry, &project)
+            .await
+            .expect("the same project");
+        assert!(!again, "opening the open project again changes nothing");
+
+        let data = hylla_config::resolve_data_dirs(&crate::hylla::test_cascade(s._root.path()), None)
+            .expect("dirs")
+            .root
+            .path
+            .into_std_path_buf();
+        s.registry.authorize(&data).expect("open the data folder");
+        let refused = open_project_set_impl(&s.state, &s.registry, &data.display().to_string())
+            .await
+            .expect_err("Hylla's data folder is no project");
+        assert!(refused.choose_project, "{refused:?}");
+        assert_eq!(
+            open_project_impl(&s.state).await.expect("read").project.as_deref(),
+            Some(project.as_str()),
+            "a refused folder leaves the open project as it was"
+        );
+        assert_eq!(
+            s.state.settings().open_project().await.expect("row").as_deref(),
+            Some(project.as_str())
+        );
+
+        std::fs::remove_dir_all(&s.project).expect("the project folder goes");
+        assert_eq!(
+            open_project_impl(&s.state).await.expect("read"),
+            OpenProject { project: None }
+        );
+    }
+
     /// The board card as a reader sees it.
     async fn card_read(state: &HyllaState, id: &str) -> hylla_fe_api::KanbanFreeCard {
         hylla_fe_api::work_board::kanban_card(state.work(), id)
@@ -1421,6 +1643,7 @@ mod tests {
                 to: Some(shipped_default()),
                 attachments: vec![s.inside.clone()],
                 markups: Vec::new(),
+                label: None,
             },
         )
         .await
@@ -1464,6 +1687,7 @@ mod tests {
             to: Some(shipped_default()),
             attachments: Vec::new(),
             markups: vec![markup],
+            label: None,
         };
 
         for markup in [

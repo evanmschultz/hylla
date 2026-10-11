@@ -29,6 +29,8 @@ import {
   isTauriRuntime,
   type SavedAttachment,
 } from "@/lib/hylla";
+import { notAProject } from "@/lib/openProject";
+import { useWorkingFolder } from "@/lib/workingFolder";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { useTap } from "@/modules/terminal/lib/useTap";
 import { Add01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
@@ -50,6 +52,9 @@ import {
 import { createPortal } from "react-dom";
 
 const FolderPicker = lazy(() => import("./FolderPicker"));
+const ProjectPicker = lazy(() =>
+  import("./FolderPicker").then((m) => ({ default: m.ProjectPicker })),
+);
 
 /** Space between a bar and a refusal drawn above it. */
 const BAR_GAP_PX = 4;
@@ -83,11 +88,11 @@ export function pastedName(file: File, now: Date = new Date()): string {
 }
 
 /**
- * Why the "+" is held back: a new file is saved in the open folder's project,
- * and with none open there is nowhere to save it. Said before anything is
- * picked, so nothing is picked only to be refused.
+ * Why the "+" asks for a project first: a new file is saved in the open
+ * project, and with none open there is nowhere to save it. Said before
+ * anything is picked, so nothing is picked only to be refused.
  */
-export const NO_FOLDER = "Open a terminal or folder to add files.";
+export const NO_PROJECT = "No project is open. Choose one to add files.";
 
 /**
  * Said of files dropped while what they are added to is being sent: added
@@ -146,7 +151,7 @@ export type PlaceState =
   | { kind: "none" }
   | { kind: "loading" }
   | { kind: "ready"; place: AttachmentPlace }
-  | { kind: "failed"; message: string };
+  | { kind: "failed"; message: string; noProject?: boolean };
 
 /**
  * Where a new file made while working in `dir` is saved, read from the
@@ -168,7 +173,13 @@ export function useAttachmentPlace(
     client.attachmentPlace(dir).then(
       (p) => live && setPlace({ kind: "ready", place: p }),
       (e: unknown) =>
-        live && setPlace({ kind: "failed", message: refusalOf(e).message }),
+        live &&
+        setPlace({
+          kind: "failed",
+          message: refusalOf(e).message,
+          // A folder that has gone, or is no project, asks for a project.
+          noProject: notAProject(e),
+        }),
     );
     return () => {
       live = false;
@@ -271,6 +282,12 @@ export interface AddFilesProps {
   dropRegion?: HTMLElement | null;
   /** What a drop here does, on the sign over the drop region. */
   dropSays?: string;
+  /**
+   * The key of the comment or card the files are added to, when they go
+   * with one: a file taken out before it is sent is then removed from the
+   * project once it lands.
+   */
+  send?: string;
 }
 
 /** Marks each element whose drops one "+" takes. */
@@ -294,10 +311,9 @@ export function AddFiles({
   noteIn = null,
   dropRegion,
   dropSays = "Drop files here to add them",
+  send,
 }: AddFilesProps): ReactElement {
   const off = disabled;
-  // No folder, no project to save into: the "+" is held back, and why is said.
-  const noFolder = dir === null;
   const zone = useRef<HTMLFieldSetElement | null>(null);
   const [zoneEl, setZoneEl] = useState<HTMLFieldSetElement | null>(null);
   const attachZone = useCallback((el: HTMLFieldSetElement | null) => {
@@ -312,11 +328,17 @@ export function AddFiles({
   const statusId = useId();
   const placeId = useId();
   const [place, setPlace] = useAttachmentPlace(client, dir);
+  // No project to save into, or the one open has gone: the "+" asks for one
+  // first, and why is said.
+  const noProject =
+    dir === null || (place.kind === "failed" && place.noProject === true);
   const [status, setStatus] = useState("");
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [busy, setBusy] = useState(false);
-  // The project a folder is being chosen for, and what waits on the choice.
+  // The project a folder is being chosen for, whether a project is being
+  // chosen, and what waits on either choice.
   const [choosing, setChoosing] = useState<string | null>(null);
+  const [choosingProject, setChoosingProject] = useState(false);
   const waiting = useRef<NewFile[]>([]);
   const phone = isPhoneBuild();
   // In a bar, a refusal spans the screen just above the bar, wherever along
@@ -332,6 +354,11 @@ export function AddFiles({
   const changeTap = useTap(() => {
     if (place.kind === "ready") setChoosing(place.place.project);
   });
+  // With no project open, the "+" asks for one before anything is picked.
+  const plusTap = useTap(() => {
+    if (noProject) setChoosingProject(true);
+    else input.current?.click();
+  });
   // Drawn where the caller said, it is brought into view as it lands: in a
   // short box over the phone's keyboard that place can be scrolled away.
   const refusalBox = useRef<HTMLDivElement | null>(null);
@@ -341,57 +368,71 @@ export function AddFiles({
   }, [inBar, alertsIn, refusal]);
 
   // Read in the handlers below without making them change on every render.
-  const latest = useRef({ client, dir, onSaved, off });
-  latest.current = { client, dir, onSaved, off };
+  const latest = useRef({ client, dir, onSaved, off, send });
+  latest.current = { client, dir, onSaved, off, send };
   // Files dropped while held back, as while a comment sends: added then, they
   // would be cleared with what was sent. Added once it is let go.
   const [held, setHeld] = useState<NewFile[]>([]);
 
-  const add = useCallback(async (files: NewFile[]): Promise<void> => {
-    const { client, dir, onSaved } = latest.current;
-    if (files.length === 0) return;
-    setRefusal(null);
-    if (dir === null) {
-      setRefusal({ message: NO_FOLDER });
-      return;
-    }
-    setBusy(true);
-    try {
-      for (const [i, file] of files.entries()) {
-        const name = nameOf(file);
-        setStatus(`Saving ${name}…`);
-        let saved: SavedAttachment;
-        try {
-          saved =
-            file.kind === "bytes"
-              ? await client.attachmentSave(dir, file.blob, file.name)
-              : await client.attachmentCopyIn(dir, file.path);
-        } catch (e) {
-          const project = chooseFor(e);
-          if (project !== null) {
-            // This file and the ones after it wait for the folder.
-            waiting.current = files.slice(i);
+  const add = useCallback(
+    async (files: NewFile[], into?: string): Promise<void> => {
+      const { client, onSaved, send } = latest.current;
+      const dir = into ?? latest.current.dir;
+      if (files.length === 0) return;
+      setRefusal(null);
+      if (dir === null) {
+        // They wait for the project the person is asked for now.
+        waiting.current = files;
+        setChoosingProject(true);
+        return;
+      }
+      setBusy(true);
+      try {
+        for (const [i, file] of files.entries()) {
+          const name = nameOf(file);
+          setStatus(`Saving ${name}…`);
+          let saved: SavedAttachment;
+          try {
+            saved =
+              file.kind === "bytes"
+                ? await client.attachmentSave(dir, file.blob, file.name, send)
+                : await client.attachmentCopyIn(dir, file.path, send);
+          } catch (e) {
+            const project = chooseFor(e);
+            if (project !== null) {
+              // This file and the ones after it wait for the folder.
+              waiting.current = files.slice(i);
+              setStatus("");
+              setChoosing(project);
+              return;
+            }
+            if (notAProject(e)) {
+              // The open project has gone: they wait for the person to choose
+              // another.
+              waiting.current = files.slice(i);
+              setStatus("");
+              setChoosingProject(true);
+              return;
+            }
             setStatus("");
-            setChoosing(project);
+            setRefusal(refusalOf(e));
             return;
           }
-          setStatus("");
-          setRefusal(refusalOf(e));
-          return;
+          try {
+            await onSaved(saved);
+          } catch (e) {
+            setStatus("");
+            setRefusal(refusalOf(e));
+            return;
+          }
+          setStatus(`Added ${saved.file_name}.`);
         }
-        try {
-          await onSaved(saved);
-        } catch (e) {
-          setStatus("");
-          setRefusal(refusalOf(e));
-          return;
-        }
-        setStatus(`Added ${saved.file_name}.`);
+      } finally {
+        setBusy(false);
       }
-    } finally {
-      setBusy(false);
-    }
-  }, []);
+    },
+    [],
+  );
 
   // A drop is never refused for arriving while the "+" is held back: it waits.
   const addDrop = useCallback(
@@ -551,6 +592,24 @@ export function AddFiles({
       });
     }
   };
+  const projectChosen = (project: string): void => {
+    setChoosingProject(false);
+    // Every "+" saves into it from now on, here and on the paired device.
+    useWorkingFolder.getState().set(project);
+    const files = waiting.current;
+    waiting.current = [];
+    void add(files, project);
+  };
+  const cancelChoosingProject = (): void => {
+    const files = waiting.current;
+    waiting.current = [];
+    setChoosingProject(false);
+    if (files.length > 0) {
+      setRefusal({
+        message: `Not added: ${files.map(nameOf).join(", ")}. Hylla saves nothing until you choose a project.`,
+      });
+    }
+  };
 
   const ready = place.kind === "ready" ? place.place : null;
   const where = ready === null ? null : placeLabel(ready);
@@ -636,12 +695,17 @@ export function AddFiles({
                 ? "touch"
                 : "sm"
           }
-          disabled={disabled || busy || noFolder}
+          disabled={disabled || busy}
           aria-label={compact ? (busy ? "Adding…" : label) : undefined}
           title={compact ? label : undefined}
           aria-describedby={`${placeId} ${statusId}`}
           data-testid="add-files-button"
-          onClick={() => input.current?.click()}
+          // Under a box typed in over the phone's keyboard, the press keeps
+          // focus in the box and the lift acts: focus leaving it dropped the
+          // keyboard and moved the "+" from under the finger, so the first
+          // tap did nothing.
+          onMouseDown={(e) => e.preventDefault()}
+          {...plusTap}
         >
           <HugeiconsIcon
             icon={Add01Icon}
@@ -659,7 +723,7 @@ export function AddFiles({
           className="sr-only"
           tabIndex={-1}
           aria-hidden="true"
-          disabled={noFolder}
+          disabled={noProject}
           data-testid="add-files-input"
           onChange={(e) => {
             const files = Array.from(e.currentTarget.files ?? []);
@@ -675,17 +739,17 @@ export function AddFiles({
             data-testid="add-files-place"
             // Marks why the "+" is held back, which a line hidden while the
             // keyboard is up keeps (`phoneInputs.css`).
-            data-add-files-why={noFolder ? "" : undefined}
+            data-add-files-why={noProject ? "" : undefined}
             // A bar of keys has no room for words: there it is heard with the
             // button, and the terminal it types into always has a folder.
             className={
               placeShown
-                ? "min-w-0 text-xs break-words text-muted-foreground"
+                ? "min-w-0 text-small break-words text-muted-foreground"
                 : "sr-only"
             }
           >
-            {noFolder
-              ? NO_FOLDER
+            {noProject
+              ? NO_PROJECT
               : place.kind === "loading"
                 ? "Finding where files go…"
                 : place.kind === "failed"
@@ -702,7 +766,7 @@ export function AddFiles({
         {compact ? change !== false && beside(change) : change}
       </div>
       {!phone && !compact && (
-        <p className="text-xs text-muted-foreground">
+        <p className="text-small text-muted-foreground">
           Or paste or drop files here.
         </p>
       )}
@@ -715,7 +779,7 @@ export function AddFiles({
         aria-live="polite"
         data-testid="add-files-status"
         // Compact: what was added shows in the list of files beside it.
-        className={compact ? "sr-only" : "text-sm"}
+        className={compact ? "sr-only" : "text-body"}
       >
         {heldSays ?? status}
       </p>
@@ -727,7 +791,7 @@ export function AddFiles({
           <p
             data-testid="add-files-held"
             aria-hidden="true"
-            className="min-w-0 text-xs break-words text-muted-foreground"
+            className="min-w-0 text-small break-words text-muted-foreground"
           >
             {heldSays}
           </p>,
@@ -795,6 +859,15 @@ export function AddFiles({
             )}
           </Alert>,
         )}
+      {choosingProject && (
+        <Suspense fallback={null}>
+          <ProjectPicker
+            client={client}
+            onChosen={projectChosen}
+            onCancel={cancelChoosingProject}
+          />
+        </Suspense>
+      )}
       {choosing !== null && (
         <Suspense fallback={null}>
           <FolderPicker

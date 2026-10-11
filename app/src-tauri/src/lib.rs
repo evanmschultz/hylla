@@ -1583,8 +1583,8 @@ pub fn run() {
         Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
     };
     let remote_root = data_dirs.root.path.clone();
-    #[cfg(target_os = "macos")]
     let drops = remote_root.as_std_path().join("drops");
+    let holding = file_drop::Holding(drops.clone());
     pty::ids::install(remote_root.as_std_path());
     pty::shell_init::install(data_dirs.shell_integration().path.as_std_path());
     // Not a refusal: the app runs without it, and each terminal says why it
@@ -1725,6 +1725,7 @@ pub fn run() {
             registry
         })
         .manage(LaunchDir(Mutex::new(cli_dir)))
+        .manage(holding)
         // Hylla graph backend: one real SQLite-backed `FeApi`, built once,
         // alongside the shell's own managed states, which it leaves alone.
         .manage(hylla_state)
@@ -1966,6 +1967,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         attachments::hylla_attachment_limits_set,
         attachments::hylla_attachment_place,
         attachments::hylla_attachment_place_choose,
+        attachments::hylla_open_project,
+        attachments::hylla_open_project_set,
         attachments::hylla_attachment_save,
         attachments::hylla_attachment_copy_in,
         attachments::hylla_card_attach,
@@ -1977,6 +1980,14 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_card_delete,
         settings_cmds::hylla_card_move,
         settings_cmds::hylla_card_archive,
+        settings_cmds::hylla_card_restore,
+        settings_cmds::hylla_card_pin,
+        settings_cmds::hylla_card_edit,
+        settings_cmds::hylla_card_style,
+        settings_cmds::hylla_card_history,
+        settings_cmds::hylla_board_column,
+        settings_cmds::hylla_board_archived_lane,
+        settings_cmds::hylla_board_tag,
         settings_cmds::hylla_workflow_upsert,
         settings_cmds::hylla_workflow_list,
         settings_cmds::hylla_workflow_get,

@@ -1,0 +1,95 @@
+// @vitest-environment jsdom
+
+import { FakeAttachments } from "@/features/attachments/attachmentBoundary.test-support";
+import { emit } from "@tauri-apps/api/event";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { createHyllaClient } from "./hylla";
+import { OPEN_PROJECT_EVENT, useOpenProjectSync } from "./openProject";
+import { setLinkStatus } from "./remote/linkStatus";
+import { useWorkingFolder } from "./workingFolder";
+
+/**
+ * The open project, as the app shell keeps it: the real hook and client, the
+ * desktop's commands answered at the Tauri boundary by `FakeAttachments`,
+ * which the real-app tier holds to the real commands.
+ */
+
+afterEach(() => {
+  cleanup();
+  clearMocks();
+  useWorkingFolder.getState().set(null);
+});
+
+function desktop(fake: FakeAttachments) {
+  mockWindows("main");
+  mockIPC(
+    (cmd, args) => {
+      const answer = fake.handle(cmd, args);
+      if (answer === undefined) throw new Error(`unexpected command ${cmd}`);
+      return answer;
+    },
+    { shouldMockEvents: true },
+  );
+  return createHyllaClient({ transport: { kind: "tauri" } });
+}
+
+function Shell({
+  client,
+  publish,
+}: {
+  client: ReturnType<typeof createHyllaClient>;
+  publish: string | null;
+}) {
+  useOpenProjectSync(client, publish);
+  return null;
+}
+
+describe("useOpenProjectSync", () => {
+  it("the desktop opens the project of the folder it works in, and a terminal moving home keeps it", async () => {
+    const fake = new FakeAttachments("/work/hylla", true);
+    const client = desktop(fake);
+    const { rerender } = render(
+      <Shell client={client} publish="/work/hylla/src" />,
+    );
+    await waitFor(() =>
+      expect(useWorkingFolder.getState().folder).toBe("/work/hylla"),
+    );
+    expect(fake.opened).toBe("/work/hylla");
+    rerender(<Shell client={client} publish="/Users/me" />);
+    // Refused as no project: what is open stays open.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(useWorkingFolder.getState().folder).toBe("/work/hylla");
+    expect(fake.opened).toBe("/work/hylla");
+  });
+
+  it("the phone starts on what the desktop has open and follows it live", async () => {
+    const fake = new FakeAttachments("/work/hylla", true);
+    fake.opened = "/work/hylla";
+    const client = desktop(fake);
+    render(<Shell client={client} publish={null} />);
+    await waitFor(() =>
+      expect(useWorkingFolder.getState().folder).toBe("/work/hylla"),
+    );
+    await act(() => emit(OPEN_PROJECT_EVENT, { project: "/work/other" }));
+    expect(useWorkingFolder.getState().folder).toBe("/work/other");
+    await act(() => emit(OPEN_PROJECT_EVENT, { project: null }));
+    expect(useWorkingFolder.getState().folder).toBeNull();
+  });
+
+  it("the phone reads again when its link comes up, as a read made before the desktop let it ask said nothing", async () => {
+    const fake = new FakeAttachments("/work/hylla", true);
+    const client = desktop(fake);
+    render(<Shell client={client} publish={null} />);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(useWorkingFolder.getState().folder).toBeNull();
+    fake.opened = "/work/hylla";
+    setLinkStatus("lost");
+    act(() => setLinkStatus("live"));
+    await waitFor(() =>
+      expect(useWorkingFolder.getState().folder).toBe("/work/hylla"),
+    );
+    setLinkStatus("connecting");
+  });
+});

@@ -187,6 +187,32 @@ def lanes_are_judged_by_idleness():
         shutil.rmtree(bare, True)
 
 
+def unlanded_lanes_are_counted():
+    """A clean lane whose branch holds commits main lacks, with no standing lease or keep, is
+    neither parked nor to reap, so it gets its own count: `N unlanded`. A leased one is not
+    counted."""
+    import worktrees
+    bare, main = layout()
+    try:
+        for name in ("stranded", "leased"):
+            path = lane(main, name, idle=False)
+            touch(path / f"{name}.rs")
+            git("add", "-A", cwd=path)
+            git("commit", "-q", "-m", f"feat(x): {name}", cwd=path)
+            age(path)
+        worktrees.record_mint(str(main), "leased", "card-l")
+        found = sl.collect(main, bare / "lanes")
+        got = found.get("unlanded", [])
+        if len(got) != 1 or not got[0].startswith(f"{sl.BRANCH_PREFIX}stranded:"):
+            fail(f"unlanded lanes: {got}")
+        if found["parked"] or found["to_reap"]:
+            fail(f"control: a clean committed lane read as parked or to reap: {found}")
+        if "1 unlanded" not in sl.summary(found):
+            fail(f"the line does not say `1 unlanded`: {sl.summary(found)!r}")
+    finally:
+        shutil.rmtree(bare, True)
+
+
 def summary_is_short_and_silent_when_clean():
     if sl.summary({"unpushed": [], "parked": [], "to_reap": [], "junk": []}) != "":
         fail("a clean state must print nothing")
@@ -455,9 +481,26 @@ def a_failing_personal_line_is_named():
         shutil.rmtree(bare, True)
 
 
+def an_old_python3_still_renders_the_line():
+    old = Path("/usr/bin/python3")
+    if not old.is_file():
+        print("SKIP an_old_python3_still_renders_the_line: no /usr/bin/python3")
+        return
+    version = subprocess.run([str(old), "-c", "import sys; print(sys.version_info >= (3, 11))"],
+                             capture_output=True, text=True, check=False).stdout.strip()
+    if version != "False":
+        print("SKIP an_old_python3_still_renders_the_line: /usr/bin/python3 is not older than 3.11")
+        return
+    env = {k: v for k, v in os.environ.items() if k != "STATUSLINE_REEXEC"}
+    run = subprocess.run([str(old), "-B", str(Path(sl.__file__).resolve()), "--help"],
+                         capture_output=True, text=True, env=env, check=False, timeout=30)
+    if "Traceback" in run.stderr:
+        fail(f"an old python3 must re-run under a new one, not crash: {run.stderr[-300:]!r}")
+
+
 def main():
-    for case in (tree_junk, image_inside_a_kept_ignored_dir, test_runner_output_is_not_junk,
-                 bare_root_junk, lanes_are_judged_by_idleness,
+    for case in (an_old_python3_still_renders_the_line,tree_junk, image_inside_a_kept_ignored_dir, test_runner_output_is_not_junk,
+                 bare_root_junk, lanes_are_judged_by_idleness, unlanded_lanes_are_counted,
                  summary_is_short_and_silent_when_clean, main_end_to_end,
                  the_render_never_runs_git, the_detached_refresh_writes_the_cache_once,
                  evidence_is_not_junk, an_old_count_says_how_old, a_lane_copy_counts_for_main,

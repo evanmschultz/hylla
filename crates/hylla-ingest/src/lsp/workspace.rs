@@ -10,8 +10,16 @@
 //! it, so containment has to be the tree itself.
 //!
 //! So servers read a copy, and every byte they write lands under the declared
-//! workspace root and is removed when the ingest ends.
+//! workspace root.
+//!
+//! A copy keyed to one repository and branch stays between ingests, at the
+//! same path, with its build directories beside it: a server that builds the
+//! project to answer (rust-analyzer runs every build script and proc macro)
+//! keys that build to the copy's path and its files' times, so a copy made
+//! fresh each time rebuilds from nothing. Each ingest rewrites only the files
+//! its branch changed. A copy with no key is removed when its session ends.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -34,6 +42,23 @@ pub enum WorkspaceError {
     /// The source tree could not be copied into the workspace.
     #[error(transparent)]
     Fill(#[from] SourceError),
+    /// Another session, in this process or another, holds the keyed copy.
+    #[error(
+        "language-server workspace {path} is held by another ingest of the same repository and \
+         branch; wait for it to finish"
+    )]
+    Held {
+        /// The keyed directory.
+        path: Utf8PathBuf,
+    },
+    /// The record of what an earlier sync wrote could not be read or written.
+    #[error("language-server workspace record {path}: {cause}")]
+    Record {
+        /// The record file.
+        path: Utf8PathBuf,
+        /// The cause, verbatim.
+        cause: String,
+    },
     /// A declared directory could not be linked from the checkout.
     #[error("link {from} into language-server workspace at {to}: {source}")]
     Link {
@@ -86,11 +111,39 @@ fn link_dirs(
     Ok(())
 }
 
+/// The paths an earlier sync of a keyed copy wrote; empty when there was none.
+fn read_record(path: &Utf8Path) -> Result<BTreeSet<Utf8PathBuf>, WorkspaceError> {
+    let failed = |cause: String| WorkspaceError::Record {
+        path: path.to_owned(),
+        cause,
+    };
+    match std::fs::read(path.as_std_path()) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| failed(e.to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+        Err(e) => Err(failed(e.to_string())),
+    }
+}
+
+/// Records the paths a sync wrote, through a sibling file renamed into place
+/// so a killed write never leaves a record that names half the tree.
+fn write_record(path: &Utf8Path, paths: &BTreeSet<Utf8PathBuf>) -> Result<(), WorkspaceError> {
+    let failed = |cause: String| WorkspaceError::Record {
+        path: path.to_owned(),
+        cause,
+    };
+    let bytes = serde_json::to_vec(paths).map_err(|e| failed(e.to_string()))?;
+    let partial = path.with_extension("json.partial");
+    std::fs::write(partial.as_std_path(), bytes).map_err(|e| failed(e.to_string()))?;
+    std::fs::rename(partial.as_std_path(), path.as_std_path()).map_err(|e| failed(e.to_string()))
+}
+
 /// Distinguishes the workspaces of concurrent ingests inside one process; the
 /// process id distinguishes them across processes.
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-/// One ingest's server workspace, removed when it drops.
+/// One ingest's server workspace. A fresh copy is removed when it drops; a
+/// keyed copy stays, so the next ingest of the same key finds it, and only its
+/// home goes.
 ///
 /// Drop rather than an explicit teardown call, because the sessions it backs
 /// are closed on EVERY exit path including a failed handshake, and a cleanup
@@ -99,9 +152,146 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 pub struct LspWorkspace {
     root: Utf8PathBuf,
     home: Utf8PathBuf,
+    /// The keyed directory and the lock held on it; `None` for a fresh copy.
+    keyed: Option<Keyed>,
+}
+
+#[derive(Debug)]
+struct Keyed {
+    dir: Utf8PathBuf,
+    /// Held for the copy's whole life: the OS releases it when the file
+    /// closes, so a killed process never strands it.
+    _lock: std::fs::File,
+    /// What the last sync changed, for a server kept warm to be told.
+    sync: crate::source::SyncReport,
 }
 
 impl LspWorkspace {
+    /// The keyed copy of `source` under `base/key`: the same place every
+    /// time, brought to the declared head by writing only what changed (see
+    /// [`SourceTree::sync_into`]), then the directories in `linked_dirs`
+    /// linked as [`Self::open_linking`] does. Its home is made fresh.
+    ///
+    /// Held by one copy at a time, across processes: a server keeps reading
+    /// the tree for as long as it runs, so a second ingest rewriting it would
+    /// change the bytes under the first one's answers.
+    ///
+    /// A directory source has no head to sync to and gets a fresh copy, as
+    /// [`Self::open_linking`] makes; only its build directories are keyed.
+    ///
+    /// # Errors
+    /// [`WorkspaceError::Held`] while another copy holds the key;
+    /// [`WorkspaceError::Create`], [`WorkspaceError::Record`],
+    /// [`WorkspaceError::Fill`] and [`WorkspaceError::Link`] as named.
+    pub fn open_keyed(
+        base: &Utf8Path,
+        key: &str,
+        source: &SourceTree,
+        linked_dirs: &[String],
+    ) -> Result<Self, WorkspaceError> {
+        let dir = base.join(key);
+        let create_failed = |path: &Utf8Path| {
+            let path = path.to_owned();
+            move |source: std::io::Error| WorkspaceError::Create { path, source }
+        };
+        std::fs::create_dir_all(dir.as_std_path()).map_err(create_failed(&dir))?;
+        let lock_path = dir.join("lock");
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(lock_path.as_std_path())
+            .map_err(create_failed(&lock_path))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(WorkspaceError::Held { path: dir });
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(create_failed(&lock_path)(e)),
+        }
+        let home = dir.join("home");
+        if home.exists() {
+            std::fs::remove_dir_all(home.as_std_path()).map_err(create_failed(&home))?;
+        }
+        std::fs::create_dir_all(home.as_std_path()).map_err(create_failed(&home))?;
+        let record = dir.join("synced.json");
+        let previous = read_record(&record)?;
+        let tree = dir.join("tree");
+        std::fs::create_dir_all(tree.as_std_path()).map_err(create_failed(&tree))?;
+        let Some(synced) = source.sync_into(&tree, &previous) else {
+            // A directory source: a fresh copy, keyed build dirs beside it.
+            let mut fresh = Self::open_linking(&dir, source, linked_dirs)?;
+            fresh.keyed = Some(Keyed {
+                dir,
+                _lock: lock,
+                sync: crate::source::SyncReport::default(),
+            });
+            return Ok(fresh);
+        };
+        let synced = synced?;
+        write_record(&record, &synced.paths)?;
+        let workspace = Self {
+            root: tree,
+            home,
+            keyed: Some(Keyed {
+                dir,
+                _lock: lock,
+                sync: synced,
+            }),
+        };
+        workspace.link(source, linked_dirs)?;
+        Ok(workspace)
+    }
+
+    /// The lasting build directory `name` of this copy's key, beside its tree
+    /// and never inside it; for a fresh copy, beside it in its base. Not
+    /// created here: the server that builds into it does that.
+    #[must_use]
+    pub fn build_dir(&self, name: &str) -> Utf8PathBuf {
+        match &self.keyed {
+            Some(keyed) => keyed.dir.join("build").join(name),
+            None => self
+                .root
+                .parent()
+                .unwrap_or(&self.root)
+                .join(format!("{}.build", self.root.file_name().unwrap_or("copy")))
+                .join(name),
+        }
+    }
+
+    /// Brings a keyed copy, still held, to `source`'s head, as
+    /// [`Self::open_keyed`] does on opening; `None` for a copy that is not a
+    /// keyed committed tree, which cannot follow a head.
+    ///
+    /// # Errors
+    /// [`WorkspaceError::Record`] and [`WorkspaceError::Fill`] as named.
+    pub fn resync(
+        &mut self,
+        source: &SourceTree,
+    ) -> Option<Result<&crate::source::SyncReport, WorkspaceError>> {
+        let keyed = self.keyed.as_mut()?;
+        if self.root != keyed.dir.join("tree") {
+            return None;
+        }
+        let record = keyed.dir.join("synced.json");
+        let synced = (|| -> Result<crate::source::SyncReport, WorkspaceError> {
+            let previous = read_record(&record)?;
+            let Some(synced) = source.sync_into(&self.root, &previous) else {
+                return Err(WorkspaceError::Record {
+                    path: record.clone(),
+                    cause: "a directory source has no head for the copy to follow".to_owned(),
+                });
+            };
+            let synced = synced?;
+            write_record(&record, &synced.paths)?;
+            Ok(synced)
+        })();
+        Some(synced.map(|synced| {
+            keyed.sync = synced;
+            &keyed.sync
+        }))
+    }
+
     /// Claims a fresh directory under `base` and fills it with `source`, and
     /// an empty sibling for the servers that declare a home of their own.
     ///
@@ -140,22 +330,28 @@ impl LspWorkspace {
         linked_dirs: &[String],
     ) -> Result<Self, WorkspaceError> {
         let workspace = Self::open_copy(base, source)?;
-        if source.is_committed_tree() && !linked_dirs.is_empty() {
-            // Absolute, so each link resolves from wherever it sits.
-            let checkout = std::fs::canonicalize(source.root().as_std_path())
-                .and_then(|path| {
-                    Utf8PathBuf::from_path_buf(path).map_err(|path| {
-                        std::io::Error::other(format!("non-UTF-8 checkout {path:?}"))
-                    })
-                })
-                .map_err(|source_error| WorkspaceError::Link {
-                    from: source.root().to_owned(),
-                    to: workspace.root.clone(),
-                    source: source_error,
-                })?;
-            link_dirs(&checkout, &workspace.root, Utf8Path::new(""), linked_dirs)?;
-        }
+        workspace.link(source, linked_dirs)?;
         Ok(workspace)
+    }
+
+    /// For a committed tree, links each of `linked_dirs` from the checkout
+    /// into the copy; see [`Self::open_linking`].
+    fn link(&self, source: &SourceTree, linked_dirs: &[String]) -> Result<(), WorkspaceError> {
+        if !source.is_committed_tree() || linked_dirs.is_empty() {
+            return Ok(());
+        }
+        // Absolute, so each link resolves from wherever it sits.
+        let checkout = std::fs::canonicalize(source.root().as_std_path())
+            .and_then(|path| {
+                Utf8PathBuf::from_path_buf(path)
+                    .map_err(|path| std::io::Error::other(format!("non-UTF-8 checkout {path:?}")))
+            })
+            .map_err(|source_error| WorkspaceError::Link {
+                from: source.root().to_owned(),
+                to: self.root.clone(),
+                source: source_error,
+            })?;
+        link_dirs(&checkout, &self.root, Utf8Path::new(""), linked_dirs)
     }
 
     fn open_copy(base: &Utf8Path, source: &SourceTree) -> Result<Self, WorkspaceError> {
@@ -176,7 +372,11 @@ impl LspWorkspace {
             }
             std::fs::create_dir_all(dir.as_std_path()).map_err(create_failed)?;
         }
-        let workspace = Self { root, home };
+        let workspace = Self {
+            root,
+            home,
+            keyed: None,
+        };
         source.materialize(&workspace.root)?;
         Ok(workspace)
     }
@@ -196,8 +396,18 @@ impl Drop for LspWorkspace {
     fn drop(&mut self) {
         // Scratch whose only reader is the server that just exited: a removal
         // failure leaves recoverable bytes under the declared root and must
-        // not mask the ingest's own outcome.
-        for dir in [&self.root, &self.home] {
+        // not mask the ingest's own outcome. A keyed tree is the next
+        // ingest's starting point and stays; its lock goes with `keyed`.
+        let kept = self
+            .keyed
+            .as_ref()
+            .is_some_and(|keyed| self.root == keyed.dir.join("tree"));
+        let removed = if kept {
+            vec![&self.home]
+        } else {
+            vec![&self.root, &self.home]
+        };
+        for dir in removed {
             if let Err(e) = std::fs::remove_dir_all(dir.as_std_path()) {
                 tracing::warn!(
                     workspace = %dir,
@@ -368,6 +578,154 @@ mod tests {
         assert!(
             !workspace.root().join("target").exists(),
             "an undeclared directory stays out"
+        );
+    }
+
+    /// A repo on `main` holding `files`, committed and checked out.
+    fn committed(files: &[(&str, &str)]) -> (tempfile::TempDir, Utf8PathBuf) {
+        let origin = tempfile::tempdir().expect("tempdir");
+        let root = utf8(&origin);
+        for (path, body) in files {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().expect("parent").as_std_path()).expect("dirs");
+            std::fs::write(path.as_std_path(), body).expect("write");
+        }
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(root.as_std_path())
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "-A"]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "c",
+        ]);
+        (origin, root)
+    }
+
+    fn commit_all(root: &Utf8Path) {
+        for args in [
+            &["add", "-A"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "next",
+            ],
+        ] {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(root.as_std_path())
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        }
+    }
+
+    fn mtime(path: &Utf8Path) -> std::time::SystemTime {
+        std::fs::metadata(path.as_std_path())
+            .expect("meta")
+            .modified()
+            .expect("mtime")
+    }
+
+    /// A keyed copy lives at the same path every time and survives its
+    /// session, so a build keyed to that path stays fresh: a file the branch
+    /// did not change keeps its bytes AND its mtime, a changed one is
+    /// rewritten, a file the branch deleted goes, and what a server wrote
+    /// beside the tracked files is left alone.
+    #[test]
+    fn a_keyed_copy_is_reused_and_only_what_the_branch_changed_is_rewritten() {
+        let (_origin, root) = committed(&[("a.rs", "a\n"), ("b.rs", "b\n"), ("gone.rs", "g\n")]);
+        let base = tempfile::tempdir().expect("tempdir");
+        let first = LspWorkspace::open_keyed(
+            &utf8(&base),
+            "art-main",
+            &SourceTree::open(&root, "main").expect("source"),
+            &[],
+        )
+        .expect("open keyed");
+        let tree = first.root().to_owned();
+        std::fs::write(tree.join("server-wrote.txt").as_std_path(), "x").expect("server write");
+        let a_mtime = mtime(&tree.join("a.rs"));
+        drop(first);
+        assert!(
+            tree.join("a.rs").is_file(),
+            "a keyed copy outlives its session"
+        );
+
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(root.join("b.rs").as_std_path(), "b changed\n").expect("edit");
+        std::fs::remove_file(root.join("gone.rs").as_std_path()).expect("delete");
+        std::fs::write(root.join("new.rs").as_std_path(), "n\n").expect("add");
+        commit_all(&root);
+        let second = LspWorkspace::open_keyed(
+            &utf8(&base),
+            "art-main",
+            &SourceTree::open(&root, "main").expect("source"),
+            &[],
+        )
+        .expect("reopen keyed");
+        assert_eq!(second.root(), tree, "the same key is the same place");
+        assert_eq!(
+            mtime(&tree.join("a.rs")),
+            a_mtime,
+            "an unchanged file was rewritten"
+        );
+        let read = |p: &str| std::fs::read_to_string(tree.join(p).as_std_path()).ok();
+        assert_eq!(read("b.rs").as_deref(), Some("b changed\n"));
+        assert_eq!(read("new.rs").as_deref(), Some("n\n"));
+        assert_eq!(read("gone.rs"), None, "a file the branch deleted stayed");
+        assert_eq!(read("server-wrote.txt").as_deref(), Some("x"));
+    }
+
+    /// One keyed copy serves one session at a time, across processes too: a
+    /// second open while the first is held refuses rather than rewriting the
+    /// tree a running server reads.
+    #[test]
+    fn a_held_keyed_copy_refuses_a_second_open() {
+        let (_origin, root) = committed(&[("a.rs", "a\n")]);
+        let base = tempfile::tempdir().expect("tempdir");
+        let source = SourceTree::open(&root, "main").expect("source");
+        let held = LspWorkspace::open_keyed(&utf8(&base), "k", &source, &[]).expect("first");
+        let err = LspWorkspace::open_keyed(&utf8(&base), "k", &source, &[])
+            .expect_err("held by the first");
+        assert!(matches!(err, WorkspaceError::Held { .. }), "{err:?}");
+        drop(held);
+        LspWorkspace::open_keyed(&utf8(&base), "k", &source, &[]).expect("free again");
+    }
+
+    /// A keyed copy's build directories sit beside the tree, never inside
+    /// it, and outlive the session with it.
+    #[test]
+    fn a_keyed_copy_names_a_lasting_build_dir_outside_its_tree() {
+        let (_origin, root) = committed(&[("a.rs", "a\n")]);
+        let base = tempfile::tempdir().expect("tempdir");
+        let source = SourceTree::open(&root, "main").expect("source");
+        let workspace = LspWorkspace::open_keyed(&utf8(&base), "k", &source, &[]).expect("open");
+        let build = workspace.build_dir("rust-0");
+        assert!(!build.starts_with(workspace.root()), "{build}");
+        assert!(build.starts_with(utf8(&base)), "{build}");
+        assert_eq!(
+            build,
+            LspWorkspace::open_keyed(&utf8(&base), "k2", &source, &[])
+                .expect("other key")
+                .build_dir("rust-0")
+                .as_str()
+                .replace("/k2/", "/k/"),
+            "one build dir per key and name"
         );
     }
 

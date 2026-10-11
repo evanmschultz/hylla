@@ -24,8 +24,9 @@ SETTINGS = REPO / ".claude" / "settings.json"
 RUNNER = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else HERE / "fail_closed.py"
 
 BASH_GUARDS = ["secret_guard.py", "lane_mint_guard.py", "subagent_gate.py",
-               "rg_replace_guard.py", "cargo_target_guard.py"]
+               "rg_replace_guard.py", "cargo_target_guard.py", "graph_query_guard.py"]
 BOARD_GUARDS = ["board_write_guard.py"]
+GRAPH_GUARDS = ["graph_query_guard.py"]
 # The runner's own budget, and how long past it a deny may take to arrive.
 TIMEOUT_S = 10
 SLACK_S = 8
@@ -66,6 +67,10 @@ REFUSED = [
     ("an OpenRouter key in argv", payload("curl -d " + KEY), BASH_GUARDS),
     ("rg -rn", payload("rg -rn x ."), BASH_GUARDS),
     ("a subagent's card comment", board("hylla_card_comment", True), BOARD_GUARDS),
+    ("a graphify query naming no graph", payload('graphify query "who calls x"'), BASH_GUARDS),
+    ("a graphify MCP call naming no checkout",
+     json.dumps({"hook_event_name": "PreToolUse", "tool_name": "mcp__graphify__query_graph",
+                 "tool_input": {"question": "x"}, "cwd": str(REPO)}), GRAPH_GUARDS),
 ]
 
 failures = []
@@ -117,7 +122,10 @@ def settings_wiring():
     check(by_matcher.get("mcp__hylla_board__.*") == [line(BOARD_GUARDS)],
           "the board matcher runs board_write_guard through the runner",
           "got %r" % by_matcher.get("mcp__hylla_board__.*"))
-    for guard in BASH_GUARDS + BOARD_GUARDS:
+    check(by_matcher.get("mcp__graphify__.*") == [line(GRAPH_GUARDS)],
+          "the graphify matcher runs graph_query_guard through the runner",
+          "got %r" % by_matcher.get("mcp__graphify__.*"))
+    for guard in BASH_GUARDS + BOARD_GUARDS + GRAPH_GUARDS:
         check((HERE / guard).is_file(), "guard file exists: %s" % guard)
 
 

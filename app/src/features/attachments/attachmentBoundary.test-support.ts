@@ -42,6 +42,7 @@ export type Refusal = {
   detail?: string;
   choose_folder_for?: string;
   open_folder?: string;
+  choose_project?: boolean;
 };
 
 /** The `x-hylla-part` header of one part, as the client writes it. */
@@ -102,21 +103,49 @@ export class FakeAttachments {
   readonly maxBytes: number;
   /** The folders open in Hylla; every folder when absent. */
   open: string[] | undefined;
+  /** The project the desktop has open, as `hylla_open_project` answers. */
+  opened: string | null = null;
+  /** Where the desktop was started, as `workspace_current_dir` answers. */
+  readonly startedIn: string;
 
   /**
    * @param project the project's root, as the desktop names it (its real path).
    * @param inRepo whether the project is a git repository.
    * @param options a choice already recorded for the project, usable or not,
-   *   the declared size limit, and the folders open in Hylla.
+   *   the declared size limit, the folders open in Hylla, and where the
+   *   desktop was started (the project when absent).
    */
   constructor(
     readonly project: string,
     readonly inRepo: boolean,
-    options: { chosen?: string; maxBytes?: number; open?: string[] } = {},
+    options: {
+      chosen?: string;
+      maxBytes?: number;
+      open?: string[];
+      startedIn?: string;
+    } = {},
   ) {
     this.chosen = options.chosen;
     this.maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
     this.open = options.open;
+    this.startedIn = options.startedIn ?? project;
+  }
+
+  /**
+   * What `hylla_open_project_set` answers: a folder in the project opens it;
+   * any other folder is no project, and the open one stays.
+   */
+  openProjectSet(dir: string): { project: string } {
+    if (dir !== this.project && !dir.startsWith(`${this.project}/`)) {
+      throw {
+        error:
+          "That folder is not a project Hylla saves files in. Choose a project.",
+        detail: `${dir} is not a project Hylla can save attachments in`,
+        choose_project: true,
+      } satisfies Refusal;
+    }
+    this.opened = this.project;
+    return { project: this.project };
   }
 
   /** The project's own `.hylla` folder: only a folder below it is used. */
@@ -310,12 +339,30 @@ export class FakeAttachments {
   ): unknown {
     const a = (args ?? {}) as Record<string, unknown>;
     switch (cmd) {
-      case "hylla_attachment_place":
+      case "hylla_attachment_place": {
+        const dir = String(a.dir);
+        if (dir !== this.project && !dir.startsWith(`${this.project}/`)) {
+          // The fake holds one project: any other folder is one that has
+          // gone, as the desktop answers for a folder not there.
+          throw {
+            error:
+              "That folder is gone, or is not one Hylla can use. Choose a project.",
+            detail: `${dir} is not a folder Hylla can save attachments for: No such file or directory (os error 2)`,
+            choose_project: true,
+          } satisfies Refusal;
+        }
         return this.place();
+      }
       case "hylla_attachment_place_choose":
         return this.choose(String(a.project), (a.folder as string) ?? null);
       case "hylla_attachment_copy_in":
         return this.copyIn(String(a.source));
+      case "hylla_open_project":
+        return { project: this.opened };
+      case "hylla_open_project_set":
+        return this.openProjectSet(String(a.dir));
+      case "workspace_current_dir":
+        return this.startedIn;
       case "hylla_attachment_save": {
         const header = options?.headers?.["x-hylla-part"];
         if (!header) throw new Error("a part with no x-hylla-part header");

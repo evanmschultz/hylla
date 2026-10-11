@@ -863,6 +863,17 @@ export interface KanbanColumn {
   /** The declared words to show for it; absent or `null` when none are declared. */
   label?: string | null;
   position: number;
+  /** The person hid it; Show brings it back. */
+  hidden?: boolean;
+  /** Its cards are the person's alone: no agent reads them. */
+  private?: boolean;
+  /** One of the board's colours; `null` for none. */
+  colour?: string | null;
+  /**
+   * Its cards' ids in "Your order", top first: pinned cards, then new
+   * arrivals newest first, then the cards in the order the person put them.
+   */
+  order?: string[];
 }
 
 /** One run node of the work graph — mirror of `hylla_fe_api::KanbanRun`. */
@@ -905,12 +916,35 @@ export interface KanbanCard {
    * desktop that sends none.
    */
   writers?: string[];
+  /** As {@link KanbanFreeCard.position}. */
+  position?: number | null;
 }
+
+/** What a thread entry is — `hylla_fe_api::KanbanEntry::kind`. */
+export type KanbanEntryKind =
+  | "comment"
+  | "escalation"
+  | "board_change"
+  | "outcome"
+  | "answer"
+  | "question";
 
 /** One comment, outcome or answer — mirror of `hylla_fe_api::KanbanEntry`. */
 export interface KanbanEntry {
   /** Work-graph node id. */
   id: string;
+  /** What it is. Absent from a desktop that sends none. */
+  kind?: KanbanEntryKind;
+  /** Its declared label; `null` for none. */
+  label?: string | null;
+  /** Whether it notifies whoever `to` names; `null` when not recorded. */
+  notify?: boolean | null;
+  /**
+   * The board change a `board_change` line records: `action` (moved,
+   * reordered, pinned, unpinned, archived, restored, edited, styled) and its
+   * details.
+   */
+  change?: ({ action: string } & Record<string, unknown>) | null;
   author: string;
   body: string;
   /** Files attached to it, in the order they were added. */
@@ -1003,6 +1037,14 @@ export interface AttachmentPlace {
 }
 
 /**
+ * The project the desktop has open — mirror of the desktop's `OpenProject`.
+ */
+export interface OpenProject {
+  /** The project's root; absent or `null` when none is open. */
+  project?: string | null;
+}
+
+/**
  * One new file saved on the desktop for attaching — mirror of
  * `hylla_fe_api::attachment_save::SavedAttachment`.
  */
@@ -1063,6 +1105,10 @@ export interface KanbanQuestion {
   /** One-line title; `null` for a question written without one. */
   title: string | null;
   body: string;
+  /** As {@link KanbanEntry.label}. */
+  label?: string | null;
+  /** As {@link KanbanEntry.notify}. */
+  notify?: boolean | null;
   /** Id of the question this one follows up, when it is a follow-up. */
   caused_by: string | null;
   answers: KanbanEntry[];
@@ -1099,6 +1145,14 @@ export interface CardChangeOutcome {
   column: string;
   /** Whether it is off the board. */
   archived: boolean;
+  /** Whether it is pinned. Absent from a desktop that sends none. */
+  pinned?: boolean;
+  /** Its title now. */
+  title?: string | null;
+  /** Its kind now. */
+  kind?: string | null;
+  /** Its colour now. */
+  colour?: string | null;
 }
 
 /** What a card or comment the person wrote became — mirror of `hylla_fe_api::CardWriteOutcome`. */
@@ -1171,6 +1225,16 @@ export interface KanbanBoard {
    * sends none.
    */
   recipients_default?: string[];
+  /** Cards off the board, the most recently archived first: the Archived lane. */
+  archived_cards?: KanbanFreeCard[];
+  /** Whether the person shows the Archived lane; it ships hidden. */
+  archived_lane_shown?: boolean;
+  /** The kinds a card may be, each with its colour. */
+  card_kinds?: KanbanTag[];
+  /** The labels a thread entry may carry, each with its colour. */
+  entry_labels?: KanbanTag[];
+  /** The colours the board offers, by the names the theme draws. */
+  colours?: string[];
 }
 
 /**
@@ -1316,7 +1380,79 @@ export interface KanbanFreeCard {
   sent_at?: string | null;
   /** As {@link KanbanEntry.receipts}. */
   receipts?: KanbanReceipt[];
+  /** Pinned to the top of its column in every sort. */
+  pinned?: boolean;
+  /** Its declared kind; `null` for none. */
+  kind?: string | null;
+  /** One of the board's colours; `null` for none. */
+  colour?: string | null;
+  /** Its place in its column's "Your order", from 0; `null` when archived. */
+  position?: number | null;
+  /** Off the board, in the Archived lane. */
+  archived?: boolean;
 }
+
+/** One declared card kind or entry label — mirror of `hylla_fe_api::KanbanTag`. */
+export interface KanbanTag {
+  /** The id a card or an entry stores. */
+  name: string;
+  /** The words to show; `null` shows the name. */
+  label: string | null;
+  /** One of the board's colours; `null` for none. */
+  colour: string | null;
+}
+
+/** One stored version of a card — mirror of `hylla_fe_api::KanbanCardVersion`. */
+export interface KanbanCardVersion {
+  version: string;
+  author: string;
+  title: string | null;
+  body: string;
+  column: string | null;
+  archived: boolean;
+  pinned: boolean;
+  kind: string | null;
+  colour: string | null;
+  /** The `work.db` write it was made at. */
+  written_seq: number;
+  /** The write that replaced it; `null` for the version now. */
+  replaced_seq: number | null;
+}
+
+/**
+ * One change the person makes to the board's columns — mirror of
+ * `hylla_fe_api::BoardColumnRequest`.
+ */
+export type BoardColumnRequest =
+  | { op: "add"; name: string; label?: string | null }
+  | { op: "rename"; name: string; label?: string | null }
+  | { op: "reorder"; names: string[] }
+  | { op: "hide"; name: string; hidden: boolean }
+  | { op: "private"; name: string; private: boolean }
+  | { op: "colour"; name: string; colour?: string | null }
+  | { op: "remove"; name: string };
+
+/**
+ * One change the person makes to the board's colours, card kinds or entry
+ * labels — mirror of `hylla_fe_api::BoardTagRequest`.
+ */
+export type BoardTagRequest =
+  | { op: "add_colour"; name: string }
+  | { op: "remove_colour"; name: string }
+  | {
+      op: "set_kind";
+      name: string;
+      label?: string | null;
+      colour?: string | null;
+    }
+  | { op: "remove_kind"; name: string }
+  | {
+      op: "set_label";
+      name: string;
+      label?: string | null;
+      colour?: string | null;
+    }
+  | { op: "remove_label"; name: string };
 
 /**
  * How far one item has got with one of its recipients — mirror of

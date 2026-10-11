@@ -40,7 +40,7 @@ export function TabSwitcherHud({
             <div
               key={t.id}
               className={cn(
-                "flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs",
+                "flex items-center gap-2 rounded-md px-2.5 py-1.5 text-label",
                 t.id === selectedId
                   ? "bg-accent text-foreground"
                   : "text-muted-foreground",
@@ -49,7 +49,7 @@ export function TabSwitcherHud({
               <TabIcon tab={t} />
               <span className="min-w-0 flex-1 truncate">{labelFor(t)}</span>
               {subtitle && (
-                <span className="shrink-0 truncate text-[0.625rem] text-muted-foreground/55">
+                <span className="shrink-0 truncate text-small text-muted-foreground/55">
                   {subtitle}
                 </span>
               )}

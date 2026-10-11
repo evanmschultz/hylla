@@ -240,6 +240,33 @@ describe.skipIf(!declared)("the real desktop app's attachment commands", () => {
     );
   });
 
+  it("the open project: a folder in a repository opens it, the home folder is no project", async () => {
+    const project = folder("repo", true);
+    const inner = path.join(project, "src");
+    mkdirSync(inner);
+    const fake = new FakeAttachments(project, true);
+    expect(await wd.invoke("hylla_open_project_set", { dir: inner })).toEqual(
+      fakeSays(() => fake.openProjectSet(inner)),
+    );
+    expect(await wd.invoke("hylla_open_project", {})).toEqual({
+      ok: { project: fake.opened },
+    });
+    const home = realpathSync(HOME as string);
+    const real = await wd.invoke("hylla_open_project_set", { dir: home });
+    const said = fakeSays(() => fake.openProjectSet(home));
+    // The reason behind "More" is the desktop's own; the words and the
+    // branch the client takes are the fake's.
+    const words = (r: unknown) => {
+      const err = (r as { err?: { error?: string; choose_project?: boolean } })
+        .err;
+      return { error: err?.error, choose_project: err?.choose_project };
+    };
+    expect(words(real)).toEqual(words(said));
+    expect(await wd.invoke("hylla_open_project", {})).toEqual({
+      ok: { project },
+    });
+  });
+
   it("a file dropped from this computer is copied in as a save of it would be", async () => {
     const dropped = path.join(folder("finder"), "drop me.png");
     writeFileSync(dropped, PNG);

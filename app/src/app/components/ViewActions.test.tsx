@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 
-import { ViewRowCrowded } from "@/lib/viewRow";
 import {
   act,
   cleanup,
@@ -35,23 +34,21 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function viewOf(width: () => number, crowded = true) {
+function viewOf(width: () => number) {
   const onMinimize = vi.fn();
   const onDock = vi.fn();
   const out = render(
     <section data-feature-surface="kanban">
-      <ViewRowCrowded.Provider value={crowded}>
-        <MainViewActions
-          name="Board"
-          canMoveLeft={false}
-          canMoveRight
-          swapWith={[]}
-          onMinimize={onMinimize}
-          onMove={vi.fn()}
-          onSwap={vi.fn()}
-          onDock={onDock}
-        />
-      </ViewRowCrowded.Provider>
+      <MainViewActions
+        name="Board"
+        canMoveLeft={false}
+        canMoveRight
+        swapWith={[]}
+        onMinimize={onMinimize}
+        onMove={vi.fn()}
+        onSwap={vi.fn()}
+        onDock={onDock}
+      />
     </section>,
   );
   const view = out.container.querySelector("section") as HTMLElement;
@@ -65,9 +62,9 @@ const resize = () =>
     for (const fn of resized) fn();
   });
 
-// The board's search opens in its header row beside these actions (DL-578
-// item 1). In a narrow view Minimize and To sidebar stood on a line of their
-// own under it, apart from the one menu; folded in, the row keeps its menu.
+// In a narrow view Minimize and To sidebar stood on lines of their own under
+// the header row, apart from the one menu; folded in, the row keeps its menu,
+// whether or not the board's search shares that row (DL-578 item 1).
 describe("a narrow view's own actions", () => {
   it("fold Minimize and To sidebar into the one menu, and bring them back when it widens", () => {
     let width = NARROW_VIEW_REM * REM + 1;
@@ -105,12 +102,15 @@ describe("a narrow view's own actions", () => {
     expect(screen.getByRole("button", { name: "Minimize board" })).toBeTruthy();
   });
 
-  it("keeps them on the row in a narrow view whose row is not crowded", () => {
-    viewOf(() => NARROW_VIEW_REM * REM - 1, false);
+  // A board in an 800 px window drew its title row, then Minimize and the
+  // menu, then To sidebar alone: three rows of header with no search open.
+  it("folds them in a narrow view whose search is closed too", () => {
+    viewOf(() => NARROW_VIEW_REM * REM - 1);
     resize();
-    expect(screen.getByRole("button", { name: "Minimize board" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Minimize board" })).toBeNull();
     expect(
-      screen.getByRole("button", { name: "Move board to sidebar" }),
-    ).toBeTruthy();
+      screen.queryByRole("button", { name: "Move board to sidebar" }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "More for board" })).toBeTruthy();
   });
 });

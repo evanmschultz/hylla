@@ -248,6 +248,12 @@ describe("a new file on a card", () => {
         },
       ]),
     );
+    // The file was saved for this comment, so the desktop removes the one
+    // taken out once the comment lands.
+    const sent = d.calls("hylla_card_comment")[0] as {
+      request: { key: string };
+    };
+    expect(d.files.parts.map((p) => p.send)).toEqual([sent.request.key]);
   });
 
   it("keeps the text and files when the comment is refused, and sends again under the same key", async () => {

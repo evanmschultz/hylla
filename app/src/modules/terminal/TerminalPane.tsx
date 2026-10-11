@@ -23,6 +23,7 @@ import {
 } from "./lib/mirrorFit";
 import type { RemoteTarget } from "./lib/remote-bridge";
 import { getLiveSlotForLeaf } from "./lib/rendererPool";
+import { selectionHandleNear } from "./lib/textLayer";
 import { trackTouchScroll } from "./lib/touchScroll";
 import { useHistoryView } from "./lib/useHistoryTop";
 import {
@@ -163,6 +164,7 @@ export const TerminalPane = memo(
         term,
         rowHeight: () => drawnRowHeight(term()),
         onDrag: setDragging,
+        yields: (at) => selectionHandleNear(el, at.x, at.y),
       });
     }, [leafId, visible, touch]);
 
@@ -323,7 +325,7 @@ export const TerminalPane = memo(
             />
           </div>
         ) : (
-          // The phone has no right-click; its long-press selects a word.
+          // The phone has no right-click; its long-press selects as iOS does.
           <TerminalClipboardMenu leafId={leafId}>
             <div ref={containerRef} className="h-full w-full" />
           </TerminalClipboardMenu>

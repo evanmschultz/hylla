@@ -53,13 +53,11 @@ export function SelectionAskAi({
           e.stopPropagation();
           onAsk();
         }}
-        className="flex h-7 w-full items-center justify-between gap-1.5 rounded-md border border-border/60 bg-card/95 px-2 text-xs shadow-lg backdrop-blur-md hover:border-border hover:bg-accent"
+        className="flex h-7 w-full items-center justify-between gap-1.5 rounded-md border border-border/60 bg-card/95 px-2 text-label shadow-lg backdrop-blur-md hover:border-border hover:bg-accent"
       >
         <span>Ask Hylla</span>
         <KbdGroup>
-          <Kbd className="h-4 min-w-4 px-1 text-[0.625rem]">
-            {fmtShortcut(MOD_KEY, "L")}
-          </Kbd>
+          <Kbd className="h-4 min-w-4 px-1">{fmtShortcut(MOD_KEY, "L")}</Kbd>
         </KbdGroup>
       </button>
     </div>

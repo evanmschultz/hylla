@@ -11,8 +11,8 @@
 use hylla_settings::{SettingsDb, SettingsError};
 use hylla_storage::StorageError;
 use hylla_work::{
-    Author, CopyOf, DeclaredColumns, NewAttachment, NewCard, NewWorkNode, WorkError, WorkGraph,
-    WorkNode, WorkNodeKind,
+    Author, CopyOf, EntryMeta, NewAttachment, NewCard, NewWorkNode, WorkError, WorkGraph, WorkNode,
+    WorkNodeKind,
 };
 
 use crate::attachment_save::{
@@ -22,8 +22,7 @@ use crate::dto::{
     CardCommentRequest, CardCreateRequest, CardWriteOutcome, MarkupCopy, MarkupOriginal,
 };
 use crate::work_board::{
-    KanbanBoardError, card_writers_of, declared_columns, default_recipients, file_of,
-    trust_own_file,
+    KanbanBoardError, card_writers_of, default_recipients, file_of, trust_own_file,
 };
 
 /// Why a card or a comment was not written. Every refusal names what it
@@ -36,6 +35,13 @@ pub enum CardWriteError {
     /// The column asked for is not one the board declares.
     #[error("{column:?} is not a column on this board")]
     UndeclaredColumn {
+        /// The column as given.
+        column: String,
+    },
+    /// The column is still declared, but a removal marked it: one running,
+    /// or one that stopped before it finished.
+    #[error("{}", WorkError::ColumnGoing { column: column.clone() })]
+    ColumnGoing {
         /// The column as given.
         column: String,
     },
@@ -121,6 +127,7 @@ pub fn recipient_refusal(e: &RecipientError) -> AttachmentSaveRefusal {
         detail: Some(e.to_string()),
         choose_folder_for: None,
         open_folder: None,
+        choose_project: false,
     }
 }
 
@@ -205,11 +212,18 @@ pub fn card_write_refusal(e: &CardWriteError) -> AttachmentSaveRefusal {
         detail,
         choose_folder_for: None,
         open_folder: None,
+        choose_project: false,
     };
     match e {
         CardWriteError::BlankText => words("Write something first.", None),
         CardWriteError::UndeclaredColumn { .. } => words(
             "That column is not on this board. Pick another.",
+            Some(e.to_string()),
+        ),
+        CardWriteError::ColumnGoing { column } => words(
+            &format!(
+                "The column {column} is being removed, or its removal was interrupted, so nothing was saved. If no removal is running, remove the column again to finish it, or pick another column."
+            ),
             Some(e.to_string()),
         ),
         CardWriteError::NotACard { .. } => words(
@@ -237,6 +251,10 @@ pub fn card_write_refusal(e: &CardWriteError) -> AttachmentSaveRefusal {
             "The marked copy is the original file. Mark up a copy, then send it.",
             Some(e.to_string()),
         ),
+        CardWriteError::Settings(SettingsError::UnknownBoardDeclaration { .. }) => words(
+            "That label is not on this board. Pick another.",
+            Some(e.to_string()),
+        ),
         CardWriteError::Board(_) | CardWriteError::Settings(_) | CardWriteError::Work(_) => {
             words("Hylla could not save this.", Some(e.to_string()))
         }
@@ -258,22 +276,28 @@ pub async fn card_create(
     if request.title.trim().is_empty() {
         return Err(WorkError::EmptyTitle.into());
     }
-    let declared = declared_columns(settings).await?;
-    if !declared.iter().any(|c| c.name == request.column) {
+    let board = hylla_work::board_columns(settings).await?;
+    if board.get(&request.column).is_err() {
         return Err(CardWriteError::UndeclaredColumn {
             column: request.column,
         });
     }
-    let columns = DeclaredColumns::new(declared.into_iter().map(|c| c.name))?;
+    let columns = board.declared()?;
+    // A card in a column that is the person's alone reaches no one until it
+    // leaves it (DL-574 item 3), so nothing fills in recipients there.
+    let private = board.is_private(&request.column);
     let to = match request.to {
         Some(to) => to,
+        None if private => Vec::new(),
         None => unpicked_recipients(settings, author, None).await?,
     };
-    let pickable = pickable_recipients(work, settings, None).await?;
-    check_recipients(&to, author, &pickable)?;
+    if !(private && to.is_empty()) {
+        let pickable = pickable_recipients(work, settings, None).await?;
+        check_recipients(&to, author, &pickable)?;
+    }
     let files = attachment_save::probe(work, settings, request.attachments).await?;
     let key = request.key;
-    let (card, attached) = work
+    let written = work
         .create_card_with_files(
             NewCard {
                 key: key.clone(),
@@ -286,8 +310,14 @@ pub async fn card_create(
             &columns,
             files,
         )
-        .await
-        .map_err(|e| already_saved("card", &key, e))?;
+        .await;
+    // The send under this key is over, whether it landed now or on an
+    // earlier try: a file saved for it that it did not link, one the person
+    // took out before sending, goes now.
+    if matches!(&written, Ok(_) | Err(WorkError::AlreadyExists { .. })) {
+        crate::unsent_upload::settle_logged(work, settings, &key).await;
+    }
+    let (card, attached) = written.map_err(|e| already_saved("card", &key, e))?;
     trust_all(settings, &attached).await?;
     Ok(CardWriteOutcome {
         node_id: card.id.as_str().to_owned(),
@@ -340,12 +370,29 @@ pub(crate) async fn card_comment_at(
         }
         Err(e) => return Err(e.into()),
     };
+    // On a card in a column that is the person's alone, a comment reaches no
+    // one until the card leaves it (DL-574 item 3).
+    let private = match card.column.as_deref() {
+        Some(column) => hylla_work::board_columns(settings)
+            .await?
+            .is_private(column),
+        None => false,
+    };
     let to = match request.to {
         Some(to) => to,
+        None if private => Vec::new(),
         None => unpicked_recipients(settings, author, None).await?,
     };
-    let pickable = pickable_recipients(work, settings, Some(&request.card_id)).await?;
-    check_recipients(&to, author, &pickable)?;
+    if !(private && to.is_empty()) {
+        let pickable = pickable_recipients(work, settings, Some(&request.card_id)).await?;
+        check_recipients(&to, author, &pickable)?;
+    }
+    hylla_work::check_entry_label(settings, request.label.as_deref()).await?;
+    // Sent to someone, so it notifies them (DL-582 item 1).
+    let meta = EntryMeta {
+        label: request.label,
+        notify: Some(!to.is_empty()),
+    };
     let mut files: Vec<NewAttachment> = attachment_save::probe(work, settings, request.attachments)
         .await?
         .into_iter()
@@ -363,7 +410,7 @@ pub(crate) async fn card_comment_at(
     // outlive the refusal, and the skip is what keeps it.
     crate::unsent_upload::sweep_others_logged(work, settings, now, &key).await;
     let written = work
-        .comment_with_files(
+        .entry_with_files(
             NewWorkNode {
                 kind: WorkNodeKind::Comment,
                 key: key.clone(),
@@ -373,6 +420,7 @@ pub(crate) async fn card_comment_at(
             },
             &card.id,
             files,
+            meta,
         )
         .await;
     // The send under this key is over, whether it landed now or on an
@@ -428,6 +476,7 @@ fn already_saved(what: &'static str, key: &str, e: WorkError) -> CardWriteError 
             what,
             key: key.to_owned(),
         },
+        WorkError::ColumnGoing { column } => CardWriteError::ColumnGoing { column },
         other => other.into(),
     }
 }
@@ -449,7 +498,7 @@ mod tests {
 
     use super::*;
     use crate::dto::KanbanCopyOf;
-    use crate::work_board::{attachment_trust, kanban_card};
+    use crate::work_board::{attachment_trust, declared_columns, kanban_card};
 
     async fn work() -> WorkGraph {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
@@ -519,6 +568,7 @@ mod tests {
             to: Some(to(names)),
             attachments: Vec::new(),
             markups: Vec::new(),
+            label: None,
         }
     }
 
@@ -626,6 +676,69 @@ mod tests {
             .find(|c| c.id == said.node_id)
             .expect("the comment");
         assert_eq!(mine.to, to(&[DEFAULT, "builder"]));
+    }
+
+    /// A card the person makes in a column that is theirs alone, and a
+    /// comment on it, name no one when the client names no one: nothing in
+    /// it reaches anyone until it leaves (DL-574 item 3). The same writes in
+    /// an open column go to the defaults.
+    #[tokio::test]
+    async fn a_write_in_a_private_column_goes_to_no_one_unasked() {
+        let (work, settings) = (work().await, settings().await);
+        settings
+            .board_column_add("ideas", Some("Ideas"))
+            .await
+            .expect("add");
+        settings
+            .board_column_set_private("ideas", true)
+            .await
+            .expect("private");
+        let unnamed = |key: &str, column: &str| -> CardCreateRequest {
+            serde_json::from_value(serde_json::json!({
+                "key": key, "title": format!("Card {key}"), "column": column,
+            }))
+            .expect("decodes")
+        };
+        let private = card_create(&work, &settings, &person(), unnamed("k-p", "ideas"))
+            .await
+            .expect("a private card");
+        let said = card_comment(
+            &work,
+            &settings,
+            &person(),
+            serde_json::from_value(serde_json::json!({
+                "card_id": private.card_id, "key": "c-p", "text": "half a thought",
+            }))
+            .expect("decodes"),
+        )
+        .await
+        .expect("a comment on it");
+        let card = kanban_card(&work, &private.card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card");
+        assert!(card.to.is_empty(), "the card names no one: {:?}", card.to);
+        let mine = card
+            .comments
+            .iter()
+            .find(|c| c.id == said.node_id)
+            .expect("the comment");
+        assert!(
+            mine.to.is_empty(),
+            "the comment names no one: {:?}",
+            mine.to
+        );
+
+        let open = card_create(&work, &settings, &person(), unnamed("k-o", "todo"))
+            .await
+            .expect("an open card");
+        let card = kanban_card(&work, &open.card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card");
+        assert_eq!(card.to, to(&[DEFAULT]), "an open column still sends");
     }
 
     /// With no default recipient left once the person is set aside, a write
@@ -810,6 +923,7 @@ mod tests {
                 to: Some(to(&[DEFAULT])),
                 attachments: vec![notes.clone()],
                 markups: Vec::new(),
+                label: None,
             },
         )
         .await
@@ -944,6 +1058,7 @@ mod tests {
             to: Some(to(&[DEFAULT])),
             attachments: files,
             markups: Vec::new(),
+            label: None,
         };
         let e = card_comment(
             &work,

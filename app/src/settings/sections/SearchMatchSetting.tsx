@@ -25,7 +25,7 @@ export function SearchMatchSetting() {
   return (
     <SettingRow
       title="Search matching"
-      description="Fuzzy finds the letters in order, with gaps. Side by side finds them together."
+      description="Fuzzy lets letters have gaps."
     >
       <Select
         value={match}
@@ -36,13 +36,13 @@ export function SearchMatchSetting() {
         <SelectTrigger
           aria-label="Search matching"
           data-testid="explorer-search-match"
-          className="h-8 w-36 text-[0.75rem]"
+          className="h-8 w-36 text-label"
         >
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
           {SEARCH_MATCHES.map((m) => (
-            <SelectItem key={m} value={m} className="text-[0.75rem]">
+            <SelectItem key={m} value={m} className="text-label">
               {LABEL[m]}
             </SelectItem>
           ))}

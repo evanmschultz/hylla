@@ -4139,6 +4139,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.20",
+ "unicode-properties",
 ]
 
 [[package]]
@@ -4180,6 +4181,7 @@ version = "0.0.1"
 dependencies = [
  "rusqlite",
  "thiserror 2.0.20",
+ "time",
  "tokio",
 ]
 

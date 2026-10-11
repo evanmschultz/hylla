@@ -4,12 +4,12 @@ import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { entryHeadClashes } from "./entry-head";
-import { foldBarFaults } from "./fold-bars";
 import {
   fakeKeyboard,
   mountPhoneHandling,
   showKeyboard,
 } from "./fake-keyboard";
+import { foldBarFaults } from "./fold-bars";
 import { pressOn } from "./press-on";
 import { workWrite, workWrites } from "./work-writes";
 
@@ -162,7 +162,7 @@ test.describe("the composer on a phone (live devserver)", () => {
     await picture(page, info, "new-card-keyboard-create");
   });
 
-  test("with no folder open the + is held back and says why, before anything is picked", async ({
+  test("with no project open the + says why and asks for a project before anything is picked", async ({
     page,
   }, info) => {
     phoneOnly(info);
@@ -170,11 +170,15 @@ test.describe("the composer on a phone (live devserver)", () => {
     await page.getByTestId("kanban-new-card-open").click();
     const form = page.getByTestId("kanban-new-card-form");
     const plus = form.getByTestId("add-files-button");
-    await expect(plus).toBeDisabled();
     const why = form.getByTestId("add-files-place");
-    await expect(why).toHaveText("Open a terminal or folder to add files.");
+    await expect(why).toHaveText(
+      "No project is open. Choose one to add files.",
+    );
     await expect(why).toBeVisible();
-    await picture(page, info, "no-folder-plus");
+    await picture(page, info, "no-project-plus");
+    await plus.click();
+    await expect(page.getByTestId("project-picker")).toBeVisible();
+    await picture(page, info, "no-project-picker");
   });
 
   test("a refused file is said above the pinned box, and the + keeps its place", async ({

@@ -45,7 +45,7 @@ export function PhoneDrawerFoot({
       <section
         aria-label="Status"
         data-testid="phone-drawer-status"
-        className="flex flex-wrap items-center gap-2 px-4 py-2 text-[0.8125rem] empty:hidden"
+        className="flex flex-wrap items-center gap-2 px-4 py-2 text-body empty:hidden"
       >
         <WorkspaceEnvSelector onSelect={onWorkspaceChange} />
         <LspStatusPill filePath={filePath} />
@@ -63,7 +63,7 @@ export function PhoneDrawerFoot({
         <Button
           variant="ghost"
           size="touch"
-          className="text-[0.8125rem] text-muted-foreground"
+          className="text-label text-muted-foreground"
           onClick={onOpenCommandPalette}
         >
           <HugeiconsIcon icon={CommandIcon} size={16} strokeWidth={1.75} />
@@ -72,7 +72,7 @@ export function PhoneDrawerFoot({
         <Button
           variant="ghost"
           size="touch"
-          className="text-[0.8125rem] text-muted-foreground"
+          className="text-label text-muted-foreground"
           onClick={onOpenSettings}
         >
           <HugeiconsIcon icon={Settings01Icon} size={16} strokeWidth={1.75} />

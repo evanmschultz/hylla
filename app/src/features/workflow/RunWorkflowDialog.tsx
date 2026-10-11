@@ -160,7 +160,7 @@ export function RunWorkflowDialog({
 
         <form onSubmit={submit} className="flex flex-col gap-5">
           <div className="flex flex-col gap-3">
-            <p className="text-sm font-medium">1. Pick what to run</p>
+            <p className="text-section">1. Pick what to run</p>
 
             <div className="flex flex-col gap-2">
               <Label htmlFor="run-workflow-id">Workflow</Label>
@@ -222,7 +222,7 @@ export function RunWorkflowDialog({
                 />
                 <p
                   id="run-workflow-seed-hint"
-                  className="text-xs text-muted-foreground"
+                  className="text-small text-muted-foreground"
                 >
                   A fresh number each run. Change it only to replay one.
                 </p>
@@ -231,15 +231,15 @@ export function RunWorkflowDialog({
           </div>
 
           <div className="flex flex-col gap-2">
-            <p className="text-sm font-medium">2. Get a token</p>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-section">2. Get a token</p>
+            <p className="text-small text-muted-foreground">
               Tokens are minted in the terminal, never here. Run this:
             </p>
             <div className="flex items-start gap-2">
               <code
                 // `break-words`, never `break-all`: a shell command wraps at its spaces, so a
                 // reader still sees whole flags.
-                className="min-w-0 flex-1 select-all break-words rounded-md bg-muted px-2 py-1 font-mono text-xs"
+                className="min-w-0 flex-1 select-all break-words rounded-md bg-muted px-2 py-1 font-mono text-body"
                 data-testid="run-workflow-mint-command"
               >
                 {mintCommand || "Fill in the four fields above."}
@@ -265,7 +265,7 @@ export function RunWorkflowDialog({
           </div>
 
           <div className="flex flex-col gap-2">
-            <p className="text-sm font-medium">3. Start it</p>
+            <p className="text-section">3. Start it</p>
             <Label htmlFor="run-workflow-capability">Token</Label>
             <Input
               id="run-workflow-capability"
@@ -285,8 +285,8 @@ export function RunWorkflowDialog({
               role="status"
               data-testid="run-workflow-outcome"
             >
-              <p className="text-sm">{said(outcome)}</p>
-              <p className="break-all font-mono text-xs text-muted-foreground">
+              <p className="text-body">{said(outcome)}</p>
+              <p className="break-all font-mono text-small text-muted-foreground">
                 {outcome.run_id}
               </p>
               <Button

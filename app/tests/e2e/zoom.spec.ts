@@ -341,7 +341,16 @@ const PHONE_SETTINGS: [string, number, number, number][] = [
 ];
 
 /** The settings tabs the phone shows that open without a backend of their own. */
-const PHONE_TABS = ["general", "editor", "themes", "shortcuts", "about"];
+const PHONE_TABS = [
+  "general",
+  "editor",
+  "terminals",
+  "sidebar",
+  "board",
+  "themes",
+  "shortcuts",
+  "about",
+];
 
 for (const [phone, width, height, zoom] of PHONE_SETTINGS) {
   test(`Settings on an ${phone} at ${zoom * 100}%: no control covers its words or runs off the edge`, async ({
@@ -468,7 +477,7 @@ for (const [phone, width, height, zoom] of PHONE_SETTINGS) {
       await page.screenshot({
         path: info.outputPath(`settings-${tab}-${width}-${zoom * 100}.png`),
       });
-      if (tab === "general") {
+      if (tab === "terminals") {
         await sheet
           .getByText("Own font for the terminal", { exact: true })
           .scrollIntoViewIfNeeded();

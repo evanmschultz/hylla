@@ -10,9 +10,10 @@
  * ERROR SURFACE (HYLLA.md §9): a rejected poll on either feed renders as a
  * `[role="alert"][data-tone="error"]` banner — never console-only. The pollers
  * keep retrying, so the banner clears itself on the next successful poll.
+ * With a card shown, the card says it in its own scrolling part instead.
  */
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Alert, AlertTitle } from "@/components/ui/alert";
 import { BackArrow } from "@/components/ui/back-arrow";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -38,7 +39,6 @@ import {
 } from "@/lib/questionLink";
 import { linkStatus, onLinkStatus } from "@/lib/remote/linkStatus";
 import { VIEW_NAME } from "@/lib/viewNames";
-import { ViewRowCrowded } from "@/lib/viewRow";
 import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import {
   dropAnsweredQuestions,
@@ -74,6 +74,7 @@ import {
   lostThread,
 } from "./KanbanCardDetail";
 import { keepScroll } from "./keepScroll";
+import { BOARD_DOWN, FEED_DOWN, LoadError } from "./LoadError";
 // The extension tells this module from `phoneMarkup.ts` on a case-blind disk.
 import { UnsentMarkup } from "./markup/PhoneMarkup.tsx";
 import { NewCardPanel } from "./NewCard";
@@ -219,6 +220,8 @@ export default function KanbanPage({
     onLinkStatus,
     () => linkStatus() === "lost",
   );
+  const boardDown = linkDown ? null : boardError;
+  const feedDown = linkDown ? null : feedError;
 
   // By id, so each poll's fresh card replaces the one shown.
   const [openCardId, setOpenCardId] = useState<string | null>(null);
@@ -516,6 +519,8 @@ export default function KanbanPage({
       // On a phone with the keyboard up, the page gives way to a card as the
       // card's own header does (`phoneInputs.css`).
       data-board-page=""
+      // The board's own size, when the person gave it one, reaches here.
+      data-font-surface="board"
       // Clip, not hidden: a hidden overflow makes this box a scroller of its
       // own, which never scrolls, and the finder would stick to it instead
       // of to the view that does. A card shown or being made is exactly as
@@ -571,16 +576,18 @@ export default function KanbanPage({
                 searching={search.searching}
                 searchError={search.error}
                 lead={
-                  <h1 className="shrink-0 text-base font-semibold">
-                    {VIEW_NAME.kanban}
-                  </h1>
+                  // The page title at the section size while the search
+                  // shares its row, kept small beside it (DL-578 item 1):
+                  // the finder needs the room.
+                  <h1 className="shrink-0 text-section">{VIEW_NAME.kanban}</h1>
                 }
                 onClose={closeSearch}
               />
             </div>
           ) : (
             <div className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              <h1 className="text-2xl font-semibold tracking-tight">
+              {/* The panel's title, the size of every panel's (DL-598 item 2). */}
+              <h1 data-panel-title="" className="text-panel tracking-tight">
                 {VIEW_NAME.kanban}
               </h1>
               {newCard}
@@ -603,9 +610,7 @@ export default function KanbanPage({
                 <HugeiconsIcon icon={Search01Icon} aria-hidden="true" />
               </Button>
             ) : null}
-            <ViewRowCrowded.Provider value={searching}>
-              {actions}
-            </ViewRowCrowded.Provider>
+            {actions}
           </div>
         </div>
       </header>
@@ -664,7 +669,7 @@ export default function KanbanPage({
         className={
           notice === null
             ? "sr-only"
-            : "text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring"
+            : "text-body focus-visible:outline-2 focus-visible:outline-ring"
         }
       >
         {notice}
@@ -684,15 +689,11 @@ export default function KanbanPage({
         </p>
       )}
 
-      {boardError !== null && !linkDown && (
-        <Alert
-          variant="destructive"
-          data-tone="error"
-          data-testid="kanban-error"
-        >
-          <AlertTitle>Board unavailable</AlertTitle>
-          <AlertDescription>{boardError} — retrying…</AlertDescription>
-        </Alert>
+      {/* With a card shown it is said inside the card's own scrolling part
+          instead: above the card it takes the room the thread and the reply
+          box need, and on a small phone pushes the box off the screen. */}
+      {!cardShown && (
+        <LoadError testId="kanban-error" title={BOARD_DOWN} error={boardDown} />
       )}
 
       {linkMissed && (
@@ -726,15 +727,12 @@ export default function KanbanPage({
         />
       )}
 
-      {feedError !== null && !linkDown && (
-        <Alert
-          variant="destructive"
-          data-tone="error"
-          data-testid="kanban-feed-error"
-        >
-          <AlertTitle>Workflow feed unavailable</AlertTitle>
-          <AlertDescription>{feedError} — retrying…</AlertDescription>
-        </Alert>
+      {!cardShown && (
+        <LoadError
+          testId="kanban-feed-error"
+          title={FEED_DOWN}
+          error={feedDown}
+        />
       )}
 
       {loading && (
@@ -794,7 +792,7 @@ export default function KanbanPage({
             )}
 
             <footer
-              className="text-xs text-muted-foreground"
+              className="text-small text-muted-foreground"
               data-testid="kanban-footer"
             >
               events: {events.length} · runs: {sortedRuns.length} · cards:{" "}
@@ -851,6 +849,8 @@ export default function KanbanPage({
         reads={reads}
         misses={misses}
         boardError={boardError}
+        loadFailed={boardDown}
+        feedFailed={feedDown}
       />
     </div>
   );

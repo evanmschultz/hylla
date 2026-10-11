@@ -683,8 +683,8 @@ impl SqliteStorage {
             }
         }
 
-        if let CasIntent::CreateGroup = &expect.intent {
-            validate_create_group_batch(&cs, &expect.node_id)?;
+        if let CasIntent::CreateGroup { anchors } = &expect.intent {
+            validate_create_group_batch(&cs, &expect.node_id, anchors)?;
         }
 
         // A VeracityWrite (§14.4) targets a COMMITTED paper root, so — unlike the
@@ -2939,7 +2939,7 @@ fn graft_open_carryforward(
             CasIntent::VeracityWrite { anchors } => anchors.contains_key(&node.core.id),
             // EnrichmentSubmit returned above; listed for exhaustiveness.
             CasIntent::InitializeContent { .. }
-            | CasIntent::CreateGroup
+            | CasIntent::CreateGroup { .. }
             | CasIntent::Structural { .. }
             | CasIntent::ConceptMutation { .. }
             | CasIntent::EnrichmentSubmit { .. }
@@ -3020,12 +3020,17 @@ fn reject_existing_edges_from(
 
 /// Refuses a [`CasIntent::CreateGroup`] batch no create of new nodes makes:
 /// every node open, committed, non-blank and at one `version_start` with every
-/// edge, every edge sourced at a batch node, the gated node among them, and no
-/// eviction.
+/// edge, every edge sourced at a created node, the gated node among them and
+/// not anchored, every anchored node in the batch and advanced past its
+/// anchor, and no eviction.
 ///
 /// # Errors
 /// [`SqliteError::CasDrift`] with [`CasDriftCause::MalformedIntent`].
-fn validate_create_group_batch(cs: &ChangeSet, gated: &NodeId) -> Result<(), SqliteError> {
+fn validate_create_group_batch(
+    cs: &ChangeSet,
+    gated: &NodeId,
+    anchors: &BTreeMap<NodeId, VeracityAnchor>,
+) -> Result<(), SqliteError> {
     let malformed = |detail: String| {
         Err(SqliteError::CasDrift {
             id: gated.clone(),
@@ -3036,6 +3041,10 @@ fn validate_create_group_batch(cs: &ChangeSet, gated: &NodeId) -> Result<(), Sql
     if !cs.evict_file_paths.is_empty() {
         return malformed("CreateGroup batch carries evict_file_paths".to_string());
     }
+    if anchors.contains_key(gated) {
+        return malformed("CreateGroup anchors the node it creates".to_string());
+    }
+    reject_non_advancing_veracity(cs, anchors)?;
     let Some(created_at) = cs
         .nodes
         .iter()
@@ -3070,6 +3079,7 @@ fn validate_create_group_batch(cs: &ChangeSet, gated: &NodeId) -> Result<(), Sql
         edge.version.version_end.is_some()
             || edge.version.version_start != created_at
             || !cs.nodes.iter().any(|n| n.core.id == edge.from)
+            || anchors.contains_key(&edge.from)
     }) {
         return malformed(format!(
             "CreateGroup edge {} -> {} must be an open edge FROM a created node at its version_start",
@@ -3080,9 +3090,10 @@ fn validate_create_group_batch(cs: &ChangeSet, gated: &NodeId) -> Result<(), Sql
     Ok(())
 }
 
-/// The `Missing` gate for every node of a [`CasIntent::CreateGroup`] batch:
-/// no row of any of them, no edge sourced at any of them, and every edge
-/// target the batch does not create open now, under the write lock.
+/// The `Missing` gate for every created node of a [`CasIntent::CreateGroup`]
+/// batch: no row of any of them, no edge sourced at any of them, and every
+/// edge target the batch does not write open now, under the write lock; and
+/// every anchored node still the open row its anchor names.
 ///
 /// # Errors
 /// [`SqliteError::CasDrift`] naming the first node or target that fails.
@@ -3091,11 +3102,23 @@ fn gate_create_group(
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
+    anchors: &BTreeMap<NodeId, VeracityAnchor>,
     batch_nodes: &[Node],
     batch_edges: &[Edge],
 ) -> Result<(), SqliteError> {
+    gate_open_anchors(
+        tx,
+        scope_kind,
+        artifact_id,
+        branch,
+        anchors,
+        "create group anchor",
+    )?;
     for node in batch_nodes {
         let id = &node.core.id;
+        if anchors.contains_key(id) {
+            continue;
+        }
         // No edges: only the row gate, since this node's own links may point
         // at its siblings, which that gate would read as absent targets.
         gate_initialize_content(
@@ -3313,11 +3336,12 @@ fn cas_gate(
             expect.expected_version_start,
             batch_edges,
         ),
-        CasIntent::CreateGroup => gate_create_group(
+        CasIntent::CreateGroup { anchors } => gate_create_group(
             tx,
             scope_kind,
             artifact_id,
             branch,
+            anchors,
             batch_nodes,
             batch_edges,
         ),
@@ -3374,65 +3398,14 @@ fn cas_gate(
             Ok(())
         }
         CasIntent::VeracityWrite { anchors } => {
-            // Check EVERY anchored node in this same transaction (DL-46.1). A
-            // missing open row surfaces as CasDrift from `open_cas_row` — an
-            // evicted anchored sibling can never resurrect via the graft's
-            // else-continue because the gate rejects the whole batch first.
-            for (id, anchor) in anchors {
-                let row = open_cas_row(tx, scope_kind, artifact_id, branch, id)?;
-                // AF7(h) in-txn TOCTOU close: a concurrent `advance_working` may have
-                // moved this paper root into a GDD working band AFTER the wire's
-                // phase-1 `is_working()` check but BEFORE this gate. The wire's
-                // `reject_working_band` scans only the BATCH's rows, and the version
-                // anchor below matches by EQUALITY — so a working open-row start that
-                // happened to equal the anchor would pass, closing a LIVE working row
-                // into the committed band. Reject the working open row LOUD in-txn: a
-                // veracity write MUST target a committed root.
-                reject_working_clobber(
-                    id.as_str(),
-                    row.version_start,
-                    WindowBound::Start,
-                    "veracity write on an anchored root",
-                    ClobberRemedy::Ingest,
-                )?;
-                if row.version_start != anchor.expected_version_start.value() {
-                    return Err(SqliteError::CasDrift {
-                        id: id.clone(),
-                        cause: CasDriftCause::AnchorDrift,
-                        detail: format!(
-                            "version_start expected {} but open row is {} (concurrent write / ABA)",
-                            anchor.expected_version_start.value(),
-                            row.version_start
-                        ),
-                    });
-                }
-                // The paper root is locator-less, so the second anchor is the
-                // open row's `content_fingerprint` — gating on `version_start`
-                // alone let a same-snapshot in-place content re-apply slip a
-                // stale CAS through (DL-43 MAJOR-1).
-                let open_locator = row
-                    .locator_json
-                    .as_deref()
-                    .map(serde_json::from_str::<Locator>)
-                    .transpose()?;
-                let open_hash = hylla_model::content_fingerprint(
-                    &row.kind,
-                    &row.name,
-                    row.content.as_deref(),
-                    open_locator.as_ref(),
-                );
-                if open_hash != anchor.expected_content_hash {
-                    return Err(SqliteError::CasDrift {
-                        id: id.clone(),
-                        cause: CasDriftCause::AnchorDrift,
-                        detail: format!(
-                            "content_hash expected {} but open row is {} (concurrent in-place content re-apply)",
-                            anchor.expected_content_hash.as_str(),
-                            open_hash.as_str()
-                        ),
-                    });
-                }
-            }
+            gate_open_anchors(
+                tx,
+                scope_kind,
+                artifact_id,
+                branch,
+                anchors,
+                "veracity write on an anchored root",
+            )?;
             // AF7(h) CLASS close (F-D1 M3): the anchored loop above rejects a live
             // working open row only for the ids in `anchors`. An UNNAMED batch
             // sibling (a node in the ChangeSet with no anchor entry) still flows
@@ -3665,6 +3638,79 @@ fn cas_gate(
             Ok(())
         }
     }
+}
+
+/// Checks EVERY anchored node in the write's own transaction (DL-46.1): each
+/// must have one committed open row at its anchored `version_start` whose
+/// content still hashes to its anchored fingerprint. A missing open row
+/// surfaces as `CasDrift` from `open_cas_row`, so an evicted anchored node can
+/// never resurrect through a graft: the gate rejects the whole batch first.
+///
+/// # Errors
+/// [`SqliteError::CasDrift`] naming the first anchored node that fails.
+fn gate_open_anchors(
+    tx: &Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    anchors: &BTreeMap<NodeId, VeracityAnchor>,
+    what: &'static str,
+) -> Result<(), SqliteError> {
+    for (id, anchor) in anchors {
+        let row = open_cas_row(tx, scope_kind, artifact_id, branch, id)?;
+        // AF7(h) in-txn TOCTOU close: a concurrent `advance_working` may have
+        // moved this node into a GDD working band AFTER the wire's phase-1
+        // `is_working()` check but BEFORE this gate. The wire's
+        // `reject_working_band` scans only the BATCH's rows, and the version
+        // anchor below matches by EQUALITY — so a working open-row start that
+        // happened to equal the anchor would pass, closing a LIVE working row
+        // into the committed band. Reject the working open row LOUD in-txn: an
+        // anchored write MUST target a committed row.
+        reject_working_clobber(
+            id.as_str(),
+            row.version_start,
+            WindowBound::Start,
+            what,
+            ClobberRemedy::Ingest,
+        )?;
+        if row.version_start != anchor.expected_version_start.value() {
+            return Err(SqliteError::CasDrift {
+                id: id.clone(),
+                cause: CasDriftCause::AnchorDrift,
+                detail: format!(
+                    "version_start expected {} but open row is {} (concurrent write / ABA)",
+                    anchor.expected_version_start.value(),
+                    row.version_start
+                ),
+            });
+        }
+        // A locator-less row's second anchor is its `content_fingerprint`:
+        // gating on `version_start` alone let a same-snapshot in-place
+        // content re-apply slip a stale CAS through (DL-43 MAJOR-1).
+        let open_locator = row
+            .locator_json
+            .as_deref()
+            .map(serde_json::from_str::<Locator>)
+            .transpose()?;
+        let open_hash = hylla_model::content_fingerprint(
+            &row.kind,
+            &row.name,
+            row.content.as_deref(),
+            open_locator.as_ref(),
+        );
+        if open_hash != anchor.expected_content_hash {
+            return Err(SqliteError::CasDrift {
+                id: id.clone(),
+                cause: CasDriftCause::AnchorDrift,
+                detail: format!(
+                    "content_hash expected {} but open row is {} (concurrent in-place content re-apply)",
+                    anchor.expected_content_hash.as_str(),
+                    open_hash.as_str()
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Refuses a [`CasIntent::Retire`] write that would leave an open edge naming
@@ -5314,8 +5360,8 @@ mod tests {
     /// Every row of a batch runs on a statement the connection caches: a fresh
     /// scope's nodes on the full-chunk statement, and on a scope holding rows
     /// each node's open-window read and write, and every edge write. Each node
-    /// written also fires its insert trigger, which SQLite counts as a run of
-    /// the statement that fired it.
+    /// written also fires its two insert triggers, keyword index and snapshot
+    /// time, which SQLite counts as runs of the statement that fired them.
     #[tokio::test]
     async fn every_row_of_a_batch_runs_on_one_cached_statement() {
         const ROWS: usize = 2 * FRESH_NODE_ROWS + 3;
@@ -5330,8 +5376,8 @@ mod tests {
             .expect("fresh scope at v1");
         assert_eq!(
             cached_runs(&storage, &FULL_FRESH_NODE_SQL).await,
-            2 + 2 * chunk,
-            "two full chunks, each row firing its trigger"
+            2 + 4 * chunk,
+            "two full chunks, each row firing its two triggers"
         );
         assert_eq!(
             cached_runs(&storage, NODE_UPSERT_SQL).await,
@@ -5348,8 +5394,10 @@ mod tests {
             2 * ROWS as u64,
             "every v1 window closed"
         );
-        assert_eq!(cached_runs(&storage, NODE_UPSERT_SQL).await, 2 * rows);
-        assert_eq!(cached_runs(&storage, EDGE_UPSERT_SQL).await, 2 * rows);
+        // Each node upsert also fires the keyword-index and snapshot-time
+        // triggers, and each edge upsert the snapshot-time one.
+        assert_eq!(cached_runs(&storage, NODE_UPSERT_SQL).await, 3 * rows);
+        assert_eq!(cached_runs(&storage, EDGE_UPSERT_SQL).await, 4 * rows);
         assert_eq!(
             cached_runs(&storage, OPEN_NODE_WINDOW_SQL).await,
             rows,
@@ -5434,11 +5482,31 @@ mod tests {
         hits
     }
 
-    /// Every stored node row, every column, in the order the rows were written.
+    /// Every stored node row, every column but its uuid, in the order the rows
+    /// were written. A uuid is random per row, so two stores never share one.
     async fn stored_node_rows(storage: &SqliteStorage) -> Vec<Vec<rusqlite::types::Value>> {
+        let mut names = storage
+            .conn
+            .query(
+                "SELECT group_concat(name, ', ') FROM pragma_table_info('nodes') \
+                 WHERE name <> 'uuid'",
+                (),
+            )
+            .await
+            .expect("column names");
+        let columns: String = names
+            .next()
+            .await
+            .expect("names row")
+            .expect("one row")
+            .get(0)
+            .expect("names");
         let mut rows = storage
             .conn
-            .query("SELECT rowid, * FROM nodes ORDER BY rowid", ())
+            .query(
+                &format!("SELECT rowid, {columns} FROM nodes ORDER BY rowid"),
+                (),
+            )
             .await
             .expect("node rows");
         let columns = rows.column_count();

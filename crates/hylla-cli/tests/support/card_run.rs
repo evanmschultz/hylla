@@ -1,6 +1,7 @@
 //! A declared two-step workflow suspended at its gated first step, with a question on that step's
-//! card: the state a developer's answer resumes. Shared by the runner suite and the devserver's
-//! HTTP suite so both answer the same run shape.
+//! card: the state a developer's answer resumes. The agent's upstream is the real `hylla serve`.
+//! Shared by the runner and starter suites here and the devserver's HTTP suite in hylla-fe-api, so
+//! all three answer the same run shape.
 
 // Each test crate that includes this module uses a different subset of it.
 #![allow(dead_code)]
@@ -42,53 +43,35 @@ pub const DEVELOPER: &str = "developer";
 pub const ANSWER: &str = "ship it, the developer says";
 pub const HOUR_MS: u64 = 3_600_000;
 
+/// The `hylla` binary: the gate every run's agent is launched behind, and the `hylla serve` its
+/// route names as the agent's upstream. In hylla-cli it is that crate's own; in hylla-fe-api's
+/// devserver suite it is the one cargo builds beside the devserver. hylla-cli depends on
+/// hylla-fe-api, so a run that tests fe-api tests cli too and builds it from the same tree; a run
+/// that did not build it fails here by name.
+pub fn hylla_bin() -> PathBuf {
+    let devserver = match (
+        option_env!("CARGO_BIN_EXE_hylla"),
+        option_env!("CARGO_BIN_EXE_devserver"),
+    ) {
+        (Some(own), _) => return PathBuf::from(own),
+        (None, Some(devserver)) => PathBuf::from(devserver),
+        (None, None) => {
+            panic!("this fixture runs in hylla-cli or in hylla-fe-api's devserver suite")
+        }
+    };
+    let hylla = devserver.with_file_name(format!("hylla{}", std::env::consts::EXE_SUFFIX));
+    assert!(
+        hylla.is_file(),
+        "no hylla binary beside {}: build it into the same target dir with \
+         `cargo build -p hylla-cli --bin hylla`",
+        devserver.display()
+    );
+    hylla
+}
+
 fn write_script(path: &Path, body: &str) {
     std::fs::write(path, format!("#!/bin/sh\n{body}")).expect("write stub");
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod stub");
-}
-
-/// Answers `initialize` and `tools/list` with the sealed enrichment ceiling's tools.
-fn stub_upstream(dir: &Path) -> PathBuf {
-    let tools: Vec<Value> = [
-        "hylla_enrichment_context",
-        "hylla_submit_summary",
-        "hylla_enrichment_ready",
-        "hylla_search",
-        "hylla_node_full",
-    ]
-    .into_iter()
-    .map(|name| {
-        json!({
-            "name": name,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "artifact_id": {"type": "string"},
-                    "branch": {"type": "string"},
-                    "version_pin": {"type": "string"}
-                },
-                "required": ["artifact_id", "branch", "version_pin"]
-            }
-        })
-    })
-    .collect();
-    let initialize = json!({"jsonrpc": "2.0", "id": 1, "result": {
-        "protocolVersion": "2025-11-25", "capabilities": {},
-        "serverInfo": {"name": "stub", "version": "0.0.0"}}});
-    let listing = json!({"jsonrpc": "2.0", "id": 2, "result": {"tools": tools}});
-    let path = dir.join("upstream.sh");
-    write_script(
-        &path,
-        &format!(
-            "while IFS= read -r line; do\n\
-             case \"$line\" in\n\
-             *'\"method\":\"initialize\"'*) printf '%s\\n' '{initialize}' ;;\n\
-             *'\"method\":\"tools/list\"'*) printf '%s\\n' '{listing}' ;;\n\
-             esac\n\
-             done\n"
-        ),
-    );
-    path
 }
 
 /// Two steps: the first gated, the second consuming the gate's answer.
@@ -148,24 +131,34 @@ pub fn cascade(root: &Path) -> Cascade {
     cascade
 }
 
-/// The gate every seeded MCP entry names. The stub harness never launches it, so no binary need
-/// exist at the path.
-pub fn gate() -> hylla_fe_api::GateProgram {
-    hylla_fe_api::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute")
-}
-
 /// The declared data dir under a fixture root.
 pub fn data_dir(root: &Path) -> PathBuf {
     root.join("data")
 }
 
+/// How the run's route names the agent's upstream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Upstream {
+    /// The host's own binary, through the placeholder, as the shipped routes name it.
+    Host,
+    /// The `hylla` binary by its path: a devserver host serves no MCP itself, so its route
+    /// names a `hylla` that does.
+    Named,
+}
+
 pub struct Fixture {
     pub tmp: TempDir,
     pub dirs: DataDirs,
+    /// The host's own Hylla binary: the gate program, and the upstream the route names.
+    pub program: hylla_fe_api::GateProgram,
 }
 
 impl Fixture {
     pub async fn declare(gate_timeout_ms: u64) -> Self {
+        Self::declare_over(gate_timeout_ms, Upstream::Host).await
+    }
+
+    pub async fn declare_over(gate_timeout_ms: u64, upstream: Upstream) -> Self {
         let tmp = tempfile::tempdir().expect("tempdir");
         let dirs = resolve_data_dirs(&cascade(tmp.path()), None).expect("data dirs resolve");
         assert!(
@@ -212,7 +205,22 @@ impl Fixture {
             .await
             .expect("declare the stub floor");
 
-        let upstream = stub_upstream(tmp.path());
+        // The real serve refuses to start without the embedding route, so one is declared;
+        // nothing here dials it.
+        for (key, row) in hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1") {
+            let row: Value = serde_json::from_str(&row).expect("fixture row json");
+            settings
+                .setting_set(key, &row)
+                .await
+                .expect("declare the embedding route");
+        }
+        let binary = hylla_bin();
+        let program =
+            hylla_fe_api::GateProgram::new(binary.to_str().expect("utf8")).expect("absolute");
+        let upstream_command = match upstream {
+            Upstream::Host => hylla_settings::HYLLA_PLACEHOLDER.to_owned(),
+            Upstream::Named => binary.to_str().expect("utf8").to_owned(),
+        };
         settings
             .seed_default_harness_profiles()
             .await
@@ -244,8 +252,8 @@ impl Fixture {
                 profile_name: profile.name.clone(),
                 model: "declared-card-answer-model".to_owned(),
                 base_policy_ref: "enrichment".to_owned(),
-                upstream_command: upstream.to_str().expect("utf8").to_owned(),
-                upstream_args: Vec::new(),
+                upstream_command,
+                upstream_args: vec!["serve".to_owned()],
                 upstream_env_names: Vec::new(),
                 updated_at: profile.updated_at,
                 deny_set_ref: Some("claude-default-stub".to_owned()),
@@ -253,7 +261,7 @@ impl Fixture {
             })
             .await
             .expect("declare the route");
-        Self { tmp, dirs }
+        Self { tmp, dirs, program }
     }
 
     pub async fn settings(&self) -> SettingsDb {
@@ -285,7 +293,7 @@ impl Fixture {
             resolve_data_dirs(&cascade, None).expect("data dirs resolve"),
             cascade,
             Author::new(DEVELOPER).expect("author"),
-            gate(),
+            self.program.clone(),
         )
         .await
         .expect("the runner opens the host's stores")
@@ -307,7 +315,7 @@ pub async fn suspended_with_question(fixture: &Fixture, run_id: &str) -> (String
         resolve_data_dirs(&cascade, None).expect("data dirs resolve"),
         cascade,
         Author::new("card-answer-runner").expect("author"),
-        gate(),
+        fixture.program.clone(),
     );
     let report = run_declared(
         &host,

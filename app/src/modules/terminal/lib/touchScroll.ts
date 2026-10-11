@@ -96,6 +96,12 @@ export type TouchScrollTarget = {
    * they are being read (DL-526).
    */
   onDrag?: (dragging: boolean) => void;
+  /**
+   * True where a finger belongs to something else: the handle of selected
+   * text, which a drag widens. Asked as the finger lands and again as it
+   * starts to move, since a long-press selects while the finger is down.
+   */
+  yields?: (at: { x: number; y: number }) => boolean;
 };
 
 /**
@@ -156,11 +162,16 @@ export function trackTouchScroll(
       return;
     }
     const t = e.touches[0];
-    start = { x: t.clientX, y: t.clientY };
-    last = { x: t.clientX, y: t.clientY, t: e.timeStamp };
     dragging = false;
     carry = 0;
     speed = 0;
+    if (target.yields?.({ x: t.clientX, y: t.clientY })) {
+      last = null;
+      start = null;
+      return;
+    }
+    start = { x: t.clientX, y: t.clientY };
+    last = { x: t.clientX, y: t.clientY, t: e.timeStamp };
   };
 
   const onMove = (e: TouchEvent) => {
@@ -168,6 +179,11 @@ export function trackTouchScroll(
     const t = e.touches[0];
     if (!dragging) {
       if (Math.hypot(t.clientX - start.x, t.clientY - start.y) < SLOP_PX) {
+        return;
+      }
+      if (target.yields?.({ x: t.clientX, y: t.clientY })) {
+        last = null;
+        start = null;
         return;
       }
       dragging = true;

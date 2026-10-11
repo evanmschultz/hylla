@@ -84,11 +84,25 @@ LSP + `rg`/Read; external semantics via primary pinned-version docs; bage node c
 `HYLLA_NODE_CONTRACT.md` in the bage repo at the PINNED TAG (read it from `Cargo.toml`) — read the
 contract at the tag we build against, never at `main`. Prefer `rg` (add `--no-ignore` for ignored targets).
 
-**Freshness:** orch runs `graphify update .` (a) after EVERY commit, (b) **before dispatching any
-unit — unconditionally, not only when tracked files look newer.** A unit that
-CHANGES code STALES the graph for every sibling that depends on it, and NOTHING refreshes the graph
-for UNCOMMITTED work — the hook runs at commit time, so a lane's edits are invisible to it until
-they land. The graph is file-backed and consumers re-read it after update.
+**Freshness:**
+- **Every move of HEAD rebuilds that checkout's graph in the background**: commit, merge, rebase
+  and branch switch, through the blocks `lanes.py hooks install` writes (`lanegraph.py
+  rebuild-bg`, a full `graphify update .`). `land.py` rebuilds main itself, waited for.
+- **A query is refused until its graph is built at its checkout's HEAD** (`graph_query_guard.py`,
+  the orchestrator included). The CLI names the graph with `--graph <absolute
+  checkout>/graphify-out/graph.json`; MCP calls pass `project_path=<absolute checkout>`. A bare
+  query would get main's graph, wherever the agent works.
+- **"Built at HEAD" is lanegraph's own stamp** (`graphify-out/.hylla-built-at`), never graph.json's
+  `built_at_commit`: graphify leaves that on an older commit when a commit changes no topology. A
+  graph built any other way, `graphify update .` by hand included, reads stale until `wait`
+  rebuilds it.
+- **Before dispatching, and whenever a query is refused as stale**: `python3 -B
+  .claude/tools/lanegraph.py wait <checkout>`. It returns once the graph is at HEAD, rebuilding it
+  when nothing else is.
+- **Uncommitted work is invisible to the graph** until it is committed.
+- **Never run `graphify hook install`.** Its template skips every linked worktree, main included
+  in this layout, so every rebuild would stop silently. The guard refuses it, and `lanes.py hooks
+  check` fails while one of graphify's own blocks is in a hook.
 Hylla = the PRODUCT — never the agents' code-understanding tool.
 
 > **⏳ TEMPORARY — DELETE THIS BLOCK WHEN GRAPHIFY IS REMOVED.**

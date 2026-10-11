@@ -325,6 +325,7 @@ mod tests {
                             attachment_id: self.original_id.clone(),
                         },
                     }],
+                    label: None,
                 },
                 now,
             )
@@ -356,6 +357,64 @@ mod tests {
                 .map(|a| a.file_name.clone())
                 .collect()
         }
+    }
+
+    /// Files the person adds in a composer are saved for its send. One they
+    /// take back out before sending is never linked, so it is removed from
+    /// the disk once the comment or new card lands; the one they keep stays.
+    #[tokio::test]
+    async fn a_file_removed_before_sending_is_removed_once_the_send_lands() {
+        let s = scene().await;
+        let kept = s.upload_for(SEND, "kept.png", "u-kept", INKED).await;
+        let dropped = s
+            .upload_for(SEND, "dropped.png", "u-dropped", ORIGINAL)
+            .await;
+        card_comment_at(
+            &s.work,
+            &s.settings,
+            &developer(),
+            CardCommentRequest {
+                card_id: s.card_id.clone(),
+                key: SEND.to_owned(),
+                text: "Only the one I kept".to_owned(),
+                to: Some(vec![DEFAULT.to_owned()]),
+                attachments: vec![kept.path.clone()],
+                markups: Vec::new(),
+                label: None,
+            },
+            SystemTime::now(),
+        )
+        .await
+        .expect("comment");
+        assert!(Path::new(&kept.path).exists(), "the file sent stays");
+        assert!(
+            !Path::new(&dropped.path).exists(),
+            "the file taken out goes"
+        );
+
+        const CARD: &str = "22222222-3333-4444-8555-666666666666";
+        let on_card = s.upload_for(CARD, "card.png", "u-card", INKED).await;
+        let taken_out = s.upload_for(CARD, "out.png", "u-out", ORIGINAL).await;
+        card_create(
+            &s.work,
+            &s.settings,
+            &developer(),
+            CardCreateRequest {
+                key: CARD.to_owned(),
+                title: "A new card".to_owned(),
+                body: "b".to_owned(),
+                column: "todo".to_owned(),
+                to: Some(vec![DEFAULT.to_owned()]),
+                attachments: vec![on_card.path.clone()],
+            },
+        )
+        .await
+        .expect("card");
+        assert!(Path::new(&on_card.path).exists());
+        assert!(
+            !Path::new(&taken_out.path).exists(),
+            "a new card's file taken out goes too"
+        );
     }
 
     /// The reported drop: the copy is uploaded, the comment never written

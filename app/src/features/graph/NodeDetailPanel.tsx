@@ -50,7 +50,7 @@ function EdgeRow({ edge, self, onSelect }: EdgeRowProps): React.ReactElement {
     <li>
       <button
         type="button"
-        className="w-full truncate rounded-sm px-2 py-1 text-left text-xs hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+        className="w-full truncate rounded-sm px-2 py-1 text-left text-body hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
         onClick={() => onSelect(peer)}
         title={peer}
       >
@@ -141,15 +141,17 @@ export function NodeDetailPanel({
       <section
         aria-label="Node detail"
         data-testid="node-detail-panel"
-        className="fixed inset-y-0 right-0 z-50 flex w-full flex-col gap-3 overflow-y-auto border-l bg-popover p-4 text-sm shadow-xl md:static md:z-auto md:w-80 md:shrink-0 md:shadow-none"
+        className="fixed inset-y-0 right-0 z-50 flex w-full flex-col gap-3 overflow-y-auto border-l bg-popover p-4 text-body shadow-xl md:static md:z-auto md:w-80 md:shrink-0 md:shadow-none"
       >
         <div className="flex items-center justify-between">
-          <h2 className="font-medium">Node detail</h2>
+          <h2 data-panel-title="" className="text-panel">
+            Node detail
+          </h2>
           <button
             type="button"
             onClick={() => select(null)}
             aria-label="Close node detail"
-            className="rounded-sm px-2 py-1 text-xs hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+            className="rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
           >
             Close
           </button>
@@ -160,7 +162,7 @@ export function NodeDetailPanel({
           disabled={!selectedFold.canFold}
           aria-pressed={selectedFold.isFolded}
           aria-label={selectedFoldLabel(selectedFold.isFolded)}
-          className="self-start rounded-sm px-2 py-1 text-xs hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60 md:hidden"
+          className="self-start rounded-sm px-2 py-1 text-label hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60 md:hidden"
           data-testid="node-detail-fold-selected"
         >
           {selectedFoldLabel(selectedFold.isFolded)}
@@ -188,24 +190,24 @@ export function NodeDetailPanel({
         {status === "ready" && detail && (
           <>
             <div>
-              <p className="text-xs text-muted-foreground">id</p>
+              <p className="text-small text-muted-foreground">id</p>
               <p
-                className="break-all font-mono text-xs"
+                className="break-all font-mono text-body"
                 data-testid="node-detail-id"
               >
                 {detail.node.core.id}
               </p>
             </div>
             <div>
-              <p className="text-xs text-muted-foreground">kind</p>
+              <p className="text-small text-muted-foreground">kind</p>
               <p data-testid="node-detail-kind">{detail.node.core.kind}</p>
             </div>
             <div>
-              <p className="text-xs text-muted-foreground">name</p>
+              <p className="text-small text-muted-foreground">name</p>
               <p>{detail.node.core.name}</p>
             </div>
             <div>
-              <p className="text-xs text-muted-foreground">summary</p>
+              <p className="text-small text-muted-foreground">summary</p>
               <p data-testid="node-detail-summary-state">
                 {detail.node.enrichment?.summary
                   ? detail.node.enrichment.summary
@@ -215,7 +217,7 @@ export function NodeDetailPanel({
               </p>
             </div>
             <div>
-              <h3 className="mb-1 text-xs font-medium text-muted-foreground">
+              <h3 className="mb-1 text-section text-muted-foreground">
                 Incoming ({detail.incoming.length})
               </h3>
               <ul data-testid="node-detail-incoming">
@@ -230,7 +232,7 @@ export function NodeDetailPanel({
               </ul>
             </div>
             <div>
-              <h3 className="mb-1 text-xs font-medium text-muted-foreground">
+              <h3 className="mb-1 text-section text-muted-foreground">
                 Outgoing ({detail.outgoing.length})
               </h3>
               <ul data-testid="node-detail-outgoing">

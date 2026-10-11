@@ -125,7 +125,7 @@ export function TerminalOwnerCursor({
       <span
         data-testid="terminal-owner-dot"
         data-held="me"
-        className="pointer-events-none absolute right-2 top-2 z-10 inline-flex items-center gap-1.5 rounded-sm bg-background/80 px-1.5 py-0.5 text-[0.625rem] text-muted-foreground"
+        className="pointer-events-none absolute right-2 top-2 z-10 inline-flex items-center gap-1.5 rounded-sm bg-background/80 px-1.5 py-0.5 text-small text-muted-foreground"
       >
         {dot}
         <span>Yours</span>
@@ -159,16 +159,16 @@ export function TerminalOwnerCursor({
       }}
     >
       {/* One idea per line: who has it, then what to do. */}
-      <span className="text-sm font-medium text-foreground">
+      <span className="text-body text-foreground">
         {whoHasIt(state.device)} has control.
       </span>
-      <span className="text-xs text-muted-foreground">{how}</span>
+      <span className="text-small text-muted-foreground">{how}</span>
       {refused !== null && (
         <span
           data-testid="terminal-owner-refused"
           role="alert"
           data-tone="error"
-          className="text-xs font-medium text-destructive"
+          className="text-body font-bold text-destructive"
         >
           {refused}
         </span>

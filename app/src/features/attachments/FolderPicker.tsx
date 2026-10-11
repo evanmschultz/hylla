@@ -1,10 +1,13 @@
 /**
- * Chooses where one project's new attachments are saved, in Hylla's own file
- * browser. It opens at the project's attachments folder inside its `.hylla`
- * folder and shows nothing above it, so a new file can only go there or in a
- * folder below, never loose in the project. Nothing in it can be moved,
- * renamed or deleted; a folder can be made. The choice is remembered for the
- * project.
+ * Chooses a folder in Hylla's own file browser: where one project's new
+ * attachments are saved, or which project is open.
+ *
+ * For attachments it opens at the project's attachments folder inside its
+ * `.hylla` folder and shows nothing above it, so a new file can only go there
+ * or in a folder below, never loose in the project; the choice is remembered
+ * for the project. For a project it opens where the desktop was started, and
+ * the folder chosen opens as the project on the desktop and the phone alike.
+ * Nothing in either can be moved, renamed or deleted; a folder can be made.
  */
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -24,7 +27,7 @@ import { currentWorkspaceEnv } from "@/modules/workspace";
 import { Folder01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { invoke } from "@tauri-apps/api/core";
-import { type ReactElement, useEffect, useState } from "react";
+import { type ReactElement, type ReactNode, useEffect, useState } from "react";
 import { folderLabel, ownFolderOf } from "./AddFiles";
 
 /**
@@ -32,10 +35,10 @@ import { folderLabel, ownFolderOf } from "./AddFiles";
  * A folder not made yet is made by the first save into it, so it is chosen
  * without being browsed.
  */
-function useExists(folder: string): boolean | null {
+function useExists(folder: string | null): boolean | null {
   const [exists, setExists] = useState<boolean | null>(null);
   useEffect(() => {
-    if (!isTauriRuntime()) return;
+    if (!isTauriRuntime() || folder === null) return;
     let live = true;
     setExists(null);
     invoke("fs_stat", { path: folder, workspace: currentWorkspaceEnv() }).then(
@@ -47,6 +50,167 @@ function useExists(folder: string): boolean | null {
     };
   }, [folder]);
   return exists;
+}
+
+/** A refusal's words, as the desktop put them. */
+function wordsOf(e: unknown): string {
+  return e instanceof HyllaClientError
+    ? (e.body?.error ?? e.message)
+    : String(e);
+}
+
+/**
+ * The dialog both choices share: a folder browser from `start`, the folder
+ * shown named under it, and the button that uses it.
+ */
+function FolderChooser({
+  testId,
+  title,
+  description,
+  start,
+  label,
+  chosenSays,
+  pendingNote,
+  useLabel,
+  onUse,
+  extra,
+  onCancel,
+}: {
+  testId: string;
+  title: string;
+  description: string;
+  /** Where the browser opens; `null` while it is being found. */
+  start: string | null;
+  /** A folder, said short. */
+  label: (folder: string) => string;
+  /** Said before the folder shown, under the browser. */
+  chosenSays: string;
+  /** Said under a folder not made yet. */
+  pendingNote: string;
+  /** The words on the button that uses the folder shown. */
+  useLabel: string;
+  /** Uses `folder`; a refusal it throws is said in the dialog. */
+  onUse: (folder: string) => Promise<void>;
+  /**
+   * A further button: `run` runs its action as the main button's runs, its
+   * refusal said in the same place, and `busy` holds while either runs.
+   */
+  extra?: (run: (act: () => Promise<void>) => void, busy: boolean) => ReactNode;
+  onCancel: () => void;
+}): ReactElement {
+  const [shown, setShown] = useState<string | null>(null);
+  const folder = shown ?? start;
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const exists = useExists(start);
+
+  const run = async (act: () => Promise<void>): Promise<void> => {
+    setSaving(true);
+    setProblem(null);
+    try {
+      await act();
+    } catch (e) {
+      setProblem(wordsOf(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+  const use = (): void => {
+    if (folder !== null) void run(() => onUse(folder));
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onCancel()}>
+      <DialogContent
+        data-testid={testId}
+        className="flex max-h-[85vh] flex-col max-sm:max-w-[calc(100%-1rem)]"
+      >
+        <DialogHeader className="shrink-0">
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
+        </DialogHeader>
+        {/* Sized for a few folders: the attachments folder holds a handful,
+            and a tall empty frame reads as something failed to load. */}
+        <div
+          data-testid="attachment-folder-frame"
+          className={
+            exists
+              ? "flex h-[min(16rem,40vh)] min-h-0 flex-col overflow-hidden rounded-md border"
+              : "rounded-md border"
+          }
+        >
+          {!isTauriRuntime() ? (
+            // A page outside the app has no way to list the computer's
+            // folders; the folder it opens at can still be chosen.
+            <p className="p-3 text-body text-muted-foreground">
+              The file browser opens in the Hylla app.
+            </p>
+          ) : start === null || exists === null ? (
+            <p role="status" className="p-3 text-body text-muted-foreground">
+              Finding the folder…
+            </p>
+          ) : exists ? (
+            <FileExplorer
+              rootPath={start}
+              browseOnly
+              // Choosing a folder opens no file.
+              onOpenFile={() => {}}
+              onFolderShown={setShown}
+            />
+          ) : (
+            // The folder chosen, named in the box itself: a box holding only
+            // a note reads as nothing chosen.
+            <div
+              data-testid="attachment-folder-pending"
+              className="flex flex-col gap-1 p-3"
+            >
+              <p className="flex min-w-0 items-center gap-2 text-body font-bold">
+                <HugeiconsIcon
+                  icon={Folder01Icon}
+                  strokeWidth={2}
+                  className="size-4 shrink-0"
+                  aria-hidden="true"
+                />
+                <span className="min-w-0 break-words">{label(start)}</span>
+              </p>
+              <p className="text-body text-muted-foreground">{pendingNote}</p>
+            </div>
+          )}
+        </div>
+        {folder !== null && (
+          <p
+            data-testid="attachment-folder-chosen"
+            className="shrink-0 text-body break-words"
+          >
+            {chosenSays} {label(folder)}
+          </p>
+        )}
+        {problem !== null && (
+          <Alert variant="destructive" data-tone="error" role="alert">
+            <AlertDescription>{problem}</AlertDescription>
+          </Alert>
+        )}
+        <DialogFooter className="shrink-0 flex-wrap gap-2">
+          {extra?.((act) => void run(act), saving)}
+          <Button
+            type="button"
+            variant="outline"
+            disabled={saving}
+            onClick={onCancel}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            disabled={saving || folder === null}
+            onClick={use}
+          >
+            {saving ? "Saving…" : useLabel}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 export default function FolderPicker({
@@ -64,131 +228,84 @@ export default function FolderPicker({
   onChosen: (place: AttachmentPlace) => void;
   onCancel: () => void;
 }): ReactElement {
-  const start = current?.choose_in ?? ownFolderOf(project);
-  const [folder, setFolder] = useState(start);
-  const [saving, setSaving] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const exists = useExists(start);
-
-  const choose = async (next: string | null): Promise<void> => {
-    setSaving(true);
-    setProblem(null);
-    try {
-      onChosen(await client.attachmentPlaceChoose(project, next));
-    } catch (e) {
-      setProblem(
-        e instanceof HyllaClientError
-          ? (e.body?.error ?? e.message)
-          : String(e),
-      );
-    } finally {
-      setSaving(false);
-    }
-  };
-
   return (
-    <Dialog open onOpenChange={(open) => !open && onCancel()}>
-      <DialogContent
-        data-testid="attachment-folder-picker"
-        className="flex max-h-[85vh] flex-col max-sm:max-w-[calc(100%-1rem)]"
-      >
-        <DialogHeader className="shrink-0">
-          <DialogTitle>Where files go</DialogTitle>
-          <DialogDescription>
-            Choose a folder in this project's .hylla folder. Hylla remembers it.
-          </DialogDescription>
-        </DialogHeader>
-        {/* Sized for a few folders: the attachments folder holds a handful,
-            and a tall empty frame reads as something failed to load. */}
-        <div
-          data-testid="attachment-folder-frame"
-          className={
-            exists
-              ? "flex h-[min(16rem,40vh)] min-h-0 flex-col overflow-hidden rounded-md border"
-              : "rounded-md border"
-          }
-        >
-          {!isTauriRuntime() ? (
-            // A page outside the app has no way to list the computer's
-            // folders; the folder it opens at can still be chosen.
-            <p className="p-3 text-sm text-muted-foreground">
-              The file browser opens in the Hylla app.
-            </p>
-          ) : exists === null ? (
-            <p role="status" className="p-3 text-sm text-muted-foreground">
-              Finding the folder…
-            </p>
-          ) : exists ? (
-            <FileExplorer
-              rootPath={start}
-              browseOnly
-              // Choosing a folder opens no file.
-              onOpenFile={() => {}}
-              onFolderShown={setFolder}
-            />
-          ) : (
-            // The folder files will go to, named in the box itself: a box
-            // holding only a note reads as nothing chosen.
-            <div
-              data-testid="attachment-folder-pending"
-              className="flex flex-col gap-1 p-3"
-            >
-              <p className="flex min-w-0 items-center gap-2 text-sm font-medium">
-                <HugeiconsIcon
-                  icon={Folder01Icon}
-                  strokeWidth={2}
-                  className="size-4 shrink-0"
-                  aria-hidden="true"
-                />
-                <span className="min-w-0 break-words">
-                  {folderLabel(start, project)}
-                </span>
-              </p>
-              <p className="text-sm text-muted-foreground">
-                Hylla makes this folder when it saves the first file.
-              </p>
-            </div>
-          )}
-        </div>
-        <p
-          data-testid="attachment-folder-chosen"
-          className="shrink-0 text-sm break-words"
-        >
-          Files will go to {folderLabel(folder, project)}
-        </p>
-        {problem !== null && (
-          <Alert variant="destructive" data-tone="error" role="alert">
-            <AlertDescription>{problem}</AlertDescription>
-          </Alert>
-        )}
-        <DialogFooter className="shrink-0 flex-wrap gap-2">
-          {current?.in_repo && current.chosen && (
-            <Button
-              type="button"
-              variant="ghost"
-              disabled={saving}
-              onClick={() => void choose(null)}
-            >
-              Use the default
-            </Button>
-          )}
+    <FolderChooser
+      testId="attachment-folder-picker"
+      title="Where files go"
+      description="Choose a folder in this project's .hylla folder. Hylla remembers it."
+      start={current?.choose_in ?? ownFolderOf(project)}
+      label={(folder) => folderLabel(folder, project)}
+      chosenSays="Files will go to"
+      pendingNote="Hylla makes this folder when it saves the first file."
+      useLabel="Use this folder"
+      onUse={async (folder) =>
+        onChosen(await client.attachmentPlaceChoose(project, folder))
+      }
+      extra={(run, busy) =>
+        current?.in_repo &&
+        current.chosen && (
           <Button
             type="button"
-            variant="outline"
-            disabled={saving}
-            onClick={onCancel}
+            variant="ghost"
+            disabled={busy}
+            onClick={() =>
+              run(async () =>
+                onChosen(await client.attachmentPlaceChoose(project, null)),
+              )
+            }
           >
-            Cancel
+            Use the default
           </Button>
-          <Button
-            type="button"
-            disabled={saving}
-            onClick={() => void choose(folder)}
-          >
-            {saving ? "Saving…" : "Use this folder"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        )
+      }
+      onCancel={onCancel}
+    />
+  );
+}
+
+/**
+ * Chooses which project is open, from where the desktop was started. A
+ * folder that is no project Hylla saves files in, such as the home folder, is
+ * refused in the dialog, in the desktop's words.
+ */
+export function ProjectPicker({
+  client,
+  onChosen,
+  onCancel,
+}: {
+  client: HyllaClient;
+  /** The project now open. */
+  onChosen: (project: string) => void;
+  onCancel: () => void;
+}): ReactElement {
+  const [start, setStart] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let live = true;
+    invoke<string>("workspace_current_dir").then(
+      (dir) => live && setStart(dir),
+      (e: unknown) =>
+        console.error("[hylla] the desktop's folder is unknown:", e),
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  return (
+    <FolderChooser
+      testId="project-picker"
+      title="Choose a project"
+      description="Files you add are saved in the project's .hylla folder. Open the project's folder, then choose it."
+      start={start}
+      label={(folder) => folderLabel(folder, null)}
+      chosenSays="Project:"
+      pendingNote="This folder is not there."
+      useLabel="Open this project"
+      onUse={async (folder) => {
+        const project = await client.openProjectSet(folder);
+        if (project !== null) onChosen(project);
+      }}
+      onCancel={onCancel}
+    />
   );
 }

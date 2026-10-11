@@ -30,7 +30,7 @@ use thiserror::Error;
 use crate::embedding::EmbeddingUnits;
 use crate::lsp::documents::Documents;
 use crate::lsp::ready::{PassFailure, ReadyGates};
-use crate::lsp::session::LspSessions;
+use crate::lsp::session::{LspSessions, SessionScope};
 use crate::lsp::symbols::{self, LanguageSymbols, Plan, SymbolError};
 use crate::report::{ImplementsGap, ImplementsGapReason};
 
@@ -177,12 +177,20 @@ pub async fn build(
         let queries = Arc::clone(&queries);
         let ready = Arc::clone(ready);
         sessions
-            .run_each(parallelism, move |language, client| {
+            .run_each(parallelism, move |scope, client| {
+                let language = scope.language();
                 let (Some(plan), Some(declared)) = (queries.get(language), declared.get(language))
                 else {
                     return Ok(Answered::default());
                 };
-                implementors(client, &absolute, language, plan, declared, &ready)
+                implementors(
+                    client,
+                    &absolute,
+                    scope,
+                    &plan.within(scope),
+                    declared,
+                    &ready,
+                )
             })
             .await
     };
@@ -195,7 +203,8 @@ pub async fn build(
             command: answer.command.clone(),
             cause: e.to_string(),
         })?;
-        if answered.unsupported {
+        // One language may answer through several project sessions.
+        if answered.unsupported && !unsupported_languages.contains(&answer.language) {
             unsupported_languages.push(answer.language.clone());
         }
         let Some(declared) = by_language.get(&answer.language) else {
@@ -267,7 +276,7 @@ fn unqueried(served: &HashSet<String>, queries: &BTreeMap<String, Plan>) -> Vec<
 fn implementors(
     client: &mut Client,
     root: &Utf8Path,
-    language: &str,
+    scope: &SessionScope,
     plan: &Plan,
     declared: &LanguageSymbols,
     ready: &ReadyGates,
@@ -275,9 +284,9 @@ fn implementors(
     let Some(first) = plan.queries.first() else {
         return Ok(Answered::default());
     };
-    ready.wait(language, client, root, Some(&first.probe()))?;
+    ready.wait(scope, client, root, Some(&first.probe()))?;
     let mut found = Vec::new();
-    let mut progress = symbols::QueryProgress::new("implements", language, plan.queries.len());
+    let mut progress = symbols::QueryProgress::new("implements", scope.label(), plan.queries.len());
     for query in &plan.queries {
         progress.tick();
         let sites = match client.implementation(

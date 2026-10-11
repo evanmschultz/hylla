@@ -22,7 +22,7 @@ export function DropOverlay({
     <div
       data-drop-overlay=""
       className={cn(
-        "pointer-events-none absolute inset-2 z-20 grid place-items-center rounded-lg border border-primary/45 bg-background/70 p-4 text-center text-sm font-medium text-foreground shadow-lg backdrop-blur-sm",
+        "pointer-events-none absolute inset-2 z-20 grid place-items-center rounded-lg border border-primary/45 bg-background/70 p-4 text-center text-body text-foreground shadow-lg backdrop-blur-sm",
         className,
       )}
     >

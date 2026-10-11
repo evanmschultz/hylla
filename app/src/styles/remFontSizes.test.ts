@@ -3,9 +3,10 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 /**
- * The General font size is the root font size, so a text size follows it only
- * when written in rem. One px size is one surface that stays small while the
- * rest of the app grows. Ranging over the whole tree catches the next one.
+ * A text size follows the General font size only through a text role
+ * (`typeSizes.test.ts`). One px size written in the source is one surface that
+ * stays small while the rest of the app grows. Ranging over the whole tree
+ * catches the next one.
  */
 
 const SRC = fileURLToPath(new URL("../", import.meta.url));
@@ -22,8 +23,6 @@ const NUMERIC_FONT_SIZE = /fontSize:\s*\d/;
 const ALLOWED: ReadonlyArray<readonly [string, RegExp]> = [
   // iOS zooms on a field under 16 computed px; a rem floor would fall under it.
   ["mobile/phoneInputs.css", /font-size: max\(16px, /],
-  // A mark placed inside the rail's px-drawn lanes.
-  ["modules/git-history/GraphRail.tsx", /style=\{\{ fontSize: 8 \}\}/],
 ];
 
 function offenders(): string[] {

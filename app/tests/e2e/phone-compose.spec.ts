@@ -265,7 +265,7 @@ test("the desktop's settings show no Compose setting", async ({
     "the desktop build is judged at the desktop size",
   );
   await installTauriShellBridge(page, BACKEND, SETTINGS_ROUTES);
-  await page.goto("/settings.html?tab=general", { waitUntil: "load" });
+  await page.goto("/settings.html?tab=terminals", { waitUntil: "load" });
   const blink = page.getByRole("switch", { name: "Cursor blinking" });
   await expect(blink).toBeVisible({ timeout: 30_000 });
   // The phone's larger press area is the phone's: a desktop switch keeps the

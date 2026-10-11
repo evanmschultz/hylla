@@ -482,6 +482,15 @@ async fn build_server(
         Some(identity) => server.with_commit_identity(identity),
         None => server,
     };
+    // An agent's harness starts this server in the project it works in, so
+    // that is the project its attachments are copied into.
+    let server = match std::env::current_dir() {
+        Ok(dir) => server.with_working_dir(dir),
+        Err(e) => {
+            tracing::warn!(error = %e, "the working folder is unreadable; attachments go to the desktop's open project");
+            server
+        }
+    };
     let server = match terminal_bounds {
         Some(bounds) => server.with_terminal_sessions(
             common::resolve_dirs(config_path)?
@@ -557,7 +566,7 @@ fn board_channel(
         })?;
     Ok(Some(hylla_mcp::board_channel::BoardChannel::new(
         poll_interval,
-        hylla_work::Author::new(author).context("name the board channel's author")?,
+        hylla_work::Author::named(author).context("name the board channel's author")?,
         card,
     )))
 }
@@ -1043,7 +1052,7 @@ mod tests {
     /// deliberately absent — an unconfigured width creates no vector table — so
     /// it appearing here is a difference [`assert_rowless_whole_schema`]
     /// reports rather than a case it tolerates.
-    const RESIDUE_TABLES: [&str; 10] = [
+    const RESIDUE_TABLES: [&str; 11] = [
         "activation",
         "artifact_mutation_epochs",
         "artifacts",
@@ -1054,6 +1063,7 @@ mod tests {
         "nodes",
         "nodes_fts",
         "snapshot_versions",
+        "snapshots",
     ];
 
     /// The suffixes an FTS5 vtab appends to its own name for private storage,

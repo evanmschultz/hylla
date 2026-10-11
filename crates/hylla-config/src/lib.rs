@@ -35,6 +35,7 @@ pub mod prompts;
 pub mod provenance;
 pub mod providers;
 pub mod sessions_env;
+pub mod shipped;
 pub mod skip_list;
 pub mod split_size;
 pub mod storage_write;
@@ -94,6 +95,7 @@ pub use providers::{
     ResolvedProviderModel, WireModel, resolve_provider, resolve_provider_model,
     resolve_secret_from_env, split_provider_model,
 };
+pub use shipped::{SHIPPED_DEFAULTS_TOML, push_shipped_defaults, shipped_defaults_document};
 pub use skip_list::{
     SKIP_DIRS_FIELD, SKIP_EXTENSIONS_FIELD, SKIP_FILENAMES_FIELD, SKIP_LIST_ROW,
     SKIP_LIST_SHIPPED_JSON, SkipListDeclaration, SkipListRow, resolve_skip_list,

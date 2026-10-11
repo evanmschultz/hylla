@@ -4,7 +4,9 @@ import { useBoardNews } from "@/features/kanban/boardNews";
 import { PairApproval } from "@/features/pairing/PairApproval";
 import { GddTrustPrompt } from "@/features/trust/GddTrustPrompt";
 import { RunWorkflowDialog } from "@/features/workflow/RunWorkflowDialog";
+import { createHyllaClient } from "@/lib/hylla";
 import { getLaunchDir } from "@/lib/launchDir";
+import { useOpenProjectSync } from "@/lib/openProject";
 import { useOpenBoardOnLinkedQuestion } from "@/lib/questionLink";
 import { sayLinkNotice } from "@/lib/remote/linkStatus";
 import { quoteShellArg } from "@/lib/shellQuote";
@@ -13,7 +15,6 @@ import { usePresence } from "@/lib/usePresence";
 import { useZoom } from "@/lib/useZoom";
 import { isMarkdownPath } from "@/lib/utils";
 import { TABS_VIEW_NAME, VIEW_NAME } from "@/lib/viewNames";
-import { useWorkingFolder } from "@/lib/workingFolder";
 import {
   AgentNotificationsBridge,
   NotificationBell,
@@ -736,11 +737,11 @@ export default function App() {
   );
 
   useWindowTitle(activeTab, explorerRoot);
-  // A card's new attachment belongs to the project of the terminal the person
-  // works in, the folder Compose uses too; the explorer follows that terminal.
-  useEffect(() => {
-    useWorkingFolder.getState().set(explorerRoot);
-  }, [explorerRoot]);
+  // A new attachment goes to the project the desktop has open: the desktop
+  // opens the project of the terminal the person works in, and the phone
+  // follows it rather than guessing from a mirrored terminal.
+  const openProjectClient = useMemo(() => createHyllaClient(), []);
+  useOpenProjectSync(openProjectClient, isPhoneBuild() ? null : explorerRoot);
 
   useEffect(() => {
     setActiveSearchAddon(
@@ -1536,7 +1537,8 @@ export default function App() {
             splitPaneDown: () => splitActivePaneInActiveTab("col"),
             resetTerminal: () =>
               resetTabTerminal(tabs.find((t) => t.id === activeId) ?? null),
-            openTerminalSessions: () => void openSettingsWindow("terminals"),
+            openTerminalSessions: () =>
+              void openSettingsWindow("terminal-sessions"),
             focusSearch: () => searchInlineRef.current?.focus(),
             focusExplorerSearch: () => explorerRef.current?.focusSearch(),
             toggleSidebar,

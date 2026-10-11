@@ -148,6 +148,22 @@ pub struct LspWorkspace {
     /// discovery to the server, which finds only what lies near its root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projects: Option<LspProjects>,
+    /// RFC 6901 pointer into `initialization_options` where Hylla writes the
+    /// absolute path of a build directory kept for this server between
+    /// ingests, one per repository, branch and project, under Hylla's own
+    /// data directory. `None` keeps nothing.
+    ///
+    /// A server that builds the project to answer — rust-analyzer runs every
+    /// build script and proc macro before it is ready — otherwise rebuilds
+    /// from nothing on every ingest, because its workspace copy is fresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_dir: Option<String>,
+    /// File names whose change makes a server kept warm between ingests
+    /// restart instead of being told of the change: files that reshape the
+    /// project the server loaded, which an edit to one source file does not.
+    /// Matched against a changed path's last component.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restart_on: Vec<String>,
 }
 
 /// How a server is told every project root the ingested files belong to.
@@ -267,6 +283,28 @@ pub enum InvalidLspDeclaration {
         position: usize,
         problem: &'static str,
     },
+    /// Candidate `position` declares a build directory pointer that is not an
+    /// RFC 6901 pointer to a member, so the path could never be placed.
+    #[error(
+        "lsp declaration for `{language}`: candidate {position} has build_dir {pointer:?}, which \
+         is not an RFC 6901 pointer to a member (it must start with `/`)"
+    )]
+    InvalidBuildDir {
+        language: String,
+        position: usize,
+        pointer: String,
+    },
+    /// Candidate `position` declares a restart file name that is not one plain
+    /// name, which no changed path's last component can be.
+    #[error(
+        "lsp declaration for `{language}`: candidate {position} restarts on {name:?}, which is \
+         not a single file name"
+    )]
+    InvalidRestartOn {
+        language: String,
+        position: usize,
+        name: String,
+    },
     /// Candidate `position` declares a linked directory that is not one plain
     /// name, which could reach outside the directory it sits in.
     #[error(
@@ -341,6 +379,26 @@ impl LspDeclaration {
                 name.is_empty() || *name == "." || *name == ".." || name.contains(['/', '\\'])
             }) {
                 return Err(InvalidLspDeclaration::InvalidLinkedDir {
+                    language,
+                    position,
+                    name: name.clone(),
+                });
+            }
+            if let Some(pointer) = workspace
+                .build_dir
+                .as_ref()
+                .filter(|p| p.len() < 2 || !p.starts_with('/'))
+            {
+                return Err(InvalidLspDeclaration::InvalidBuildDir {
+                    language,
+                    position,
+                    pointer: pointer.clone(),
+                });
+            }
+            if let Some(name) = workspace.restart_on.iter().find(|name| {
+                name.is_empty() || *name == "." || *name == ".." || name.contains(['/', '\\'])
+            }) {
+                return Err(InvalidLspDeclaration::InvalidRestartOn {
                     language,
                     position,
                     name: name.clone(),
@@ -992,7 +1050,18 @@ mod tests {
                     private_home: true,
                     workspace: Some(LspWorkspace {
                         linked_dirs: vec!["node_modules".into()],
-                        projects: None,
+                        restart_on: [
+                            "package.json",
+                            "tsconfig*.json",
+                            "jsconfig*.json",
+                            "pnpm-lock.yaml",
+                            "pnpm-workspace.yaml",
+                            "package-lock.json",
+                            "yarn.lock",
+                        ]
+                        .map(str::to_owned)
+                        .to_vec(),
+                        ..LspWorkspace::default()
                     }),
                     ..LspCandidate::new("tsc", vec!["--lsp".into(), "--stdio".into()])
                 }],
@@ -1161,11 +1230,14 @@ mod tests {
         );
     }
 
-    /// The shipped rust-analyzer row turns off its startup `cargo check`:
-    /// ingest reads no server diagnostics, and that check competes with the
-    /// queries for the whole machine.
+    /// The shipped rust-analyzer row turns off its startup `cargo check` and
+    /// its whole-workspace cache priming: ingest reads no server diagnostics,
+    /// asks only about the units it holds, and both compete with the queries
+    /// for the whole machine. It turns every cargo feature on: one server per
+    /// workspace sees a shared crate only with the features its own workspace
+    /// enables, so code another workspace switches on would carry no edge.
     #[tokio::test]
-    async fn rust_analyzer_runs_no_check_ingest_never_reads() {
+    async fn rust_analyzer_runs_no_check_primes_no_cache_and_sees_every_feature() {
         let db = SettingsDb::open_in_memory().await.expect("open");
         db.seed_default_lsp_servers().await.expect("seed");
         let rust = db.lsp_declaration("rust").await.expect("rust");
@@ -1174,7 +1246,81 @@ mod tests {
         };
         assert_eq!(
             primary.initialization_options,
-            Some(serde_json::json!({"checkOnSave": false}))
+            Some(serde_json::json!({
+                "checkOnSave": false,
+                "cachePriming": {"enable": false},
+                "cargo": {"features": "all"}
+            }))
+        );
+    }
+
+    /// The shipped rust-analyzer row keeps its build-script and proc-macro
+    /// build between ingests, at `cargo.targetDir`, and restarts rather than
+    /// being told of a change to a file that reshapes the cargo workspace. No
+    /// other shipped language declares either.
+    #[tokio::test]
+    async fn rust_analyzer_keeps_its_build_and_restarts_on_workspace_files() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_lsp_servers().await.expect("seed");
+        for decl in db.lsp_declarations(None).await.expect("list").items {
+            for c in decl.candidates() {
+                let workspace = c.workspace.clone().unwrap_or_default();
+                if decl.language() == "rust" {
+                    assert_eq!(workspace.build_dir.as_deref(), Some("/cargo/targetDir"));
+                    for name in [
+                        "Cargo.toml",
+                        "Cargo.lock",
+                        "build.rs",
+                        "rust-toolchain.toml",
+                    ] {
+                        assert!(
+                            workspace.restart_on.iter().any(|n| n == name),
+                            "{name} unnamed: {:?}",
+                            workspace.restart_on
+                        );
+                    }
+                } else {
+                    assert_eq!(workspace.build_dir, None, "{}", decl.language());
+                }
+            }
+        }
+    }
+
+    /// Every shipped server names the files that reshape its project, so it
+    /// can be kept warm across a commit that changes none of them (DL-603
+    /// item 1); one naming none would restart on every commit.
+    #[tokio::test]
+    async fn every_shipped_server_names_what_restarts_it() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_lsp_servers().await.expect("seed");
+        for decl in db.lsp_declarations(None).await.expect("list").items {
+            for c in decl.candidates() {
+                let restart_on = c.workspace.clone().unwrap_or_default().restart_on;
+                assert!(
+                    !restart_on.is_empty(),
+                    "{} `{}` restarts on every commit",
+                    decl.language(),
+                    c.command
+                );
+            }
+        }
+    }
+
+    /// A build directory pointer that cannot name a member is refused, as a
+    /// project pointer is.
+    #[test]
+    fn a_build_dir_that_is_no_pointer_is_refused() {
+        let candidate = LspCandidate {
+            workspace: Some(LspWorkspace {
+                build_dir: Some("cargo/targetDir".into()),
+                ..LspWorkspace::default()
+            }),
+            ..LspCandidate::new("rust-analyzer", vec![])
+        };
+        let err = LspDeclaration::new("rust", vec![candidate], None).expect_err("not a pointer");
+        assert!(
+            matches!(err, InvalidLspDeclaration::InvalidBuildDir { .. }),
+            "{err:?}"
         );
     }
 

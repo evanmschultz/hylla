@@ -5,7 +5,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { ViewRowCrowded } from "@/lib/viewRow";
 import {
   ArrowExpand01Icon,
   ArrowLeft01Icon,
@@ -16,7 +15,7 @@ import {
   MoreHorizontalIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useContext, useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FRAME_BUTTON_CLASS, FrameButton } from "./ViewFrame";
 
 /** Below this a view's own row has no room for its buttons beside it. */
@@ -95,12 +94,20 @@ export function MainViewActions({
 }) {
   const lower = name.toLowerCase();
   const [more, setMore] = useState<HTMLButtonElement | null>(null);
-  // In a narrow view whose row is crowded, as by the board's open search,
-  // the two buttons would stand on a line of their own under the row,
-  // beside nothing; there they go into the one menu instead, which stays on
-  // the row beside the search.
-  const crowded = useContext(ViewRowCrowded);
-  const narrow = useNarrowView(more) && crowded;
+  // In a narrow view the two buttons wrap onto lines of their own under the
+  // row, beside nothing; there they go into the one menu instead, which
+  // stays on the row.
+  const narrow = useNarrowView(more);
+  // Minimize and To sidebar take the view, and this menu's button, away; the
+  // app puts focus where the view went. A modal menu pulls that focus back
+  // into itself while it closes, then hands it to the button that is gone,
+  // which leaves it nowhere: so the menu traps nothing, and after one of
+  // these it gives no focus back.
+  const left = useRef(false);
+  const leave = (action: () => void) => () => {
+    left.current = true;
+    action();
+  };
   return (
     <>
       {narrow ? null : (
@@ -111,7 +118,7 @@ export function MainViewActions({
           onClick={onMinimize}
         />
       )}
-      <DropdownMenu>
+      <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
           <button
             ref={setMore}
@@ -127,15 +134,23 @@ export function MainViewActions({
             />
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-auto min-w-44">
+        <DropdownMenuContent
+          align="end"
+          className="w-auto min-w-44"
+          onCloseAutoFocus={(e) => {
+            if (!left.current) return;
+            left.current = false;
+            e.preventDefault();
+          }}
+        >
           {narrow ? (
             <>
-              <DropdownMenuItem onSelect={onMinimize}>
+              <DropdownMenuItem onSelect={leave(onMinimize)}>
                 <HugeiconsIcon icon={MinusSignIcon} strokeWidth={1.75} />
                 Minimize
               </DropdownMenuItem>
               {onDock ? (
-                <DropdownMenuItem onSelect={onDock}>
+                <DropdownMenuItem onSelect={leave(onDock)}>
                   <HugeiconsIcon icon={ArrowShrink01Icon} strokeWidth={1.75} />
                   To sidebar
                 </DropdownMenuItem>

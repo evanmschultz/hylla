@@ -127,18 +127,18 @@ for (const host of ["window", "sheet"] as const) {
       expect(errors).toEqual([]);
     });
 
-    test("finds by description words, from the keyboard alone", async ({
+    test("finds by other words for it, from the keyboard alone", async ({
       page,
     }, info) => {
       covered(info);
       const root = await open(page, host);
       const box = root.getByRole("searchbox", { name: "Search settings" });
       await box.focus();
-      await page.keyboard.type("how thick code");
+      await page.keyboard.type("thick code");
       await page.keyboard.press("Enter");
       await expect
         .poll(async () => (await hit(page)).title)
-        .toBe("Code font weight");
+        .toBe("Font weight");
       expect((await hit(page)).focused).toBe(true);
       await page.screenshot({ path: info.outputPath(`${host}-weight.png`) });
     });
@@ -159,6 +159,35 @@ for (const host of ["window", "sheet"] as const) {
       await expect(said(root)).toHaveText(
         "Terminal letter spacing shows when Own font for the terminal is on.",
       );
+    });
+
+    // A tab chosen after scrolling down another opens at its top: its title
+    // never sits hidden under the tab bar.
+    test("a tab chosen after scrolling another opens at its top", async ({
+      page,
+    }, info) => {
+      covered(info);
+      const root = await open(page, host);
+      const main = root.locator("main");
+      await main.evaluate((m) => {
+        m.scrollTop = m.scrollHeight;
+      });
+      await expect
+        .poll(() => main.evaluate((m) => m.scrollTop))
+        .toBeGreaterThan(100);
+      const terminal = root.getByRole("tab", { name: /Terminal/ });
+      await terminal.click();
+      await expect(terminal).toHaveAttribute("aria-selected", "true");
+      const title = root.getByRole("tabpanel").locator("h1").first();
+      await expect(title).toBeVisible();
+      await page.screenshot({ path: info.outputPath(`${host}-tab-top.png`) });
+      const [box, area, top] = await Promise.all([
+        title.boundingBox(),
+        main.boundingBox(),
+        main.evaluate((m) => m.scrollTop),
+      ]);
+      expect(top).toBe(0);
+      expect(box?.y ?? -1).toBeGreaterThanOrEqual(area?.y ?? 0);
     });
 
     test("says when nothing matches, and passes axe", async ({

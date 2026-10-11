@@ -18829,3 +18829,160 @@ attention is bold.
 
 Broken if: changing the global size moves a surface that has its own size; a surface with no own
 size does not follow the global size.
+
+## DL-600 · TWO RUST LANES STAY; A GATE CATCHES A LOAD FLAKE BY RE-RUNNING JUST THAT TEST, AND EVERY FLAKE GETS FIXED (dev-ruled 2026-10-09, card 17245788; keeps DL-431)
+
+1. **At most two Rust lanes at once stays** (DL-431). New lanes of any kind start only while the
+   5-minute load is under about three per core.
+2. **The gate catches a load flake:** a test that fails while the machine is loaded is re-run alone,
+   by its exact id, twice; it counts only if both re-runs pass. The first failure's log is kept, and
+   the gate result names every such test ("PASS, 2 flakes re-run").
+3. **Every flake becomes a card at once and gets fixed** (made fast and deterministic), never a raised
+   timeout. A test that fails a re-run is a real failure.
+
+Broken if: a gate passes over a failure without two clean re-runs by id; a re-run flake has no card;
+a timeout is raised instead of the test being fixed.
+
+## DL-601 · BEFORE RELEASE, A MIGRATION RUNS ONCE AND ITS CODE IS DELETED; BACKFILLED TIMES SIT ONE SECOND BEFORE THE UPGRADE (dev-ruled 2026-10-09, card 1d7abbd0)
+
+1. **Until release, the developer is Hylla's only user.** A schema migration is proven on a copy of
+   his data, run once on his data, and then deleted: the schema is created fresh at its current
+   shape, with no upgrade path kept for older files. A file older than the current shape is refused
+   loudly, naming the version.
+2. **A time that was never recorded is backfilled as one second before the upgrade ran**, still
+   marked backfilled.
+
+Broken if: migration code for a step already run on his data remains after release prep; a
+backfilled time equals or follows the upgrade time.
+
+## DL-602 · LANE GATES RUN ONLY THEIR MAPPED BROWSER TESTS; RE-RUN ONLY TIMEOUTS; THE LANE CAP MOVES ONLY ON MEASUREMENT (dev-ruled 2026-10-09, card 17245788; amends DL-440 and DL-600 item 2)
+
+1. **A lane's gate runs only the browser (e2e) specs its change maps to, at desktop width.** The full
+   six-project browser matrix runs once, in the push gate. "Only if we build right and catch
+   mistakes": a change the map cannot place runs everything, as today.
+2. **The load re-run (DL-600 item 2) applies to timeouts only.** A wrong value is a real failure and
+   is never re-run.
+3. **The Rust lane cap stays at two** until a measured ladder (2 to 6 lanes, every tier within 1.3x
+   of its quiet time with zero timeouts) shows more is safe; then the developer rules the new number.
+
+Broken if: a lane gate runs the full browser matrix for a mapped change; a non-timeout failure is
+re-run to a pass; the lane cap is raised without the measured ladder.
+
+## DL-603 · LANGUAGE SERVERS STAY WARM FOR OPEN PROJECTS; ONE SERVER PER WORKSPACE, IN PARALLEL; REVERT IF IT HURTS (dev-ruled 2026-10-09, card 634f3752; supersedes DL-498 item 1's "MVP keeps none warm")
+
+1. **Language servers stay warm between commits for open projects**: a server is reused across
+   ingests, told which files changed, and stopped when its project closes. About 3.8 GB per Rust repo
+   held is accepted.
+2. **One language server per workspace (cargo workspace, package root), running in parallel**, each
+   with its own ready signal, instead of one server for a whole repo.
+3. **If either causes trouble (memory, stale answers, crashes), it is reverted**, and the revert is a
+   new dated ruling naming this one. Card 634f3752 holds the details for that search.
+
+Broken if: an ingest of an open, unchanged project cold-starts its servers; one workspace's
+readiness blocks another's; a revert happens without a ruling.
+
+## DL-604 · THE NOTIFICATION BELL LIVES TOP RIGHT BY THE SETTINGS GEAR, IN THE THEME'S COLOUR (dev-ruled 2026-10-10; amends DL-578's E1 placement)
+
+1. **The bell is for global, unfocused things**, so on the desktop it sits in the top bar's right end,
+   beside the settings gear, not in a sidebar's bar.
+2. **Its count badge uses the theme's accent colour**, and follows the theme; never a fixed red.
+3. One bell component, used once on the desktop; the phone keeps its own placement (DL-556).
+
+Broken if: the desktop bell sits anywhere but beside the settings gear; a count badge draws a colour
+the theme does not define.
+
+## DL-605 · AN OPEN CARD FILLS ITS WHOLE CONTAINER, WITH NOTHING EXPANDED UNTIL THE PERSON ASKS (dev-ruled 2026-10-10; restates and extends DL-583)
+
+1. **An open card takes the whole container** below the "‹ Board" header bar: no inner box, border
+   or padding around it, on desktop and phone.
+2. **Card actions are not an ellipsis button on the left**: the actions sit in the card's header row
+   at the right, named, without a "⋯ Card actions" button.
+3. **On opening, everything is folded**: the card header (details) and the reply/comment box start
+   closed; the person reads the title, opens what they need, and opens the reply box to write.
+
+Broken if: an open card shows a surrounding box or padding; a "⋯ Card actions" button sits on the
+left; the header or the reply box is expanded when a card first opens.
+
+## DL-606 · EVERY PANEL KEEPS THE SIZE THE PERSON GAVE IT, THROUGH EVERYTHING BUT THE PERSON (dev-ruled 2026-10-10)
+
+1. **Sidebars, the right-hand panel (board), terminal splits and every resizable box keep the size
+   the person last set.** Hiding and showing a panel brings it back at that exact size.
+2. **Nothing but the person changes a size**: not an update, a restart, a relaunch, a window losing
+   focus, a narrow window, or another panel opening. A size that cannot fit is drawn smaller for now
+   and returns to the person's size when room comes back; the stored size is never overwritten.
+3. A new install opens panels at sensible defaults, never at maximum.
+
+Broken if: a reopened panel differs from its last set size; any size changes after an update,
+restart, unfocus or resize of another part without the person dragging it.
+
+## DL-607 · ON A PHONE, AN OPEN CARD'S TITLE BAR REPLACES THE "BOARD" BAR (dev-ruled 2026-10-10; extends DL-583 and DL-605; optimized minimalism)
+
+1. **Below iPad width, an open card has ONE top bar**: the back arrow (in the same place as today)
+   and the card's title on one line, cut with an ellipsis; pressing the title expands it. No separate
+   "Board" bar, and no fold arrow on that bar.
+2. **The card fills everything between that bar and the bottom navigation bar**: no gap, box or
+   padding.
+3. iPad and desktop follow the same idea at their size (DL-605): one bar, the card filling the rest.
+
+Broken if: a phone shows a "Board" bar above an open card; the title bar wraps to more than one line
+before it is pressed; empty space sits between the title bar and the card's content.
+
+## DL-608 · A SETTING SITS NEXT TO THE THING IT SETS, AND SETTINGS ARE NEVER WORDY (dev-ruled 2026-10-10; amends DL-599's placement; with DL-598 a bold step)
+
+1. **A setting lives with its thing**: the terminal's size in Terminal settings, the editor's in
+   Editor, the board's with the board's settings, the sidebar's with the sidebar's. No collected
+   "sizes by surface" list. Graph sizes wait for the planned graph work.
+2. **Settings text is a short label**, plus at most a few words of hint where truly needed. Explaining
+   belongs in docs and the tutorial, and even there it is concise. A ruling's wording is how to build
+   it, never the setting's text.
+3. **Bold is the chosen weight + 200** (300 → 500), the orchestrator's recommendation, offered to the
+   developer before landing. Bold is still only for what needs attention (DL-598).
+4. **Type checks measure what a person sees**: besides computed sizes and weights, a screenshot check
+   measures each role's glyph and line height.
+
+Broken if: a surface's size is set anywhere but beside that surface's own settings; a setting carries
+a sentence of explanation; bold text measures more than the chosen weight + 200.
+
+## DL-609 · ONE BASE SIZE, EACH COMPONENT SCALES ITS OWN WAY; THE BOLD STEP IS A SETTING, THIN BY DEFAULT (dev-ruled 2026-10-10; supersedes DL-608 item 3; clarifies DL-598)
+
+1. **Never one size for everything.** While General is the only font setting, every configurable
+   component starts from the SAME base size. Each component then scales from that base to its own
+   needs: a header, an h2 or a button takes the step it needs, and those steps may differ between
+   components. The base and how the UI adapts to it are equal across components; the scale is not.
+2. **The bold step is a General setting**: bold = the chosen weight + the step. The default follows
+   the developer's own settings: normal 300 (his code/terminal weight), step +100, so bold is 400.
+   He picks the shipped default from labelled pictures of 400, 500 and 600.
+3. **General holds only the global font settings** (font, base size, weight, bold step). A component's
+   own size lives in that component's settings (terminal, file navigation, board, …), DL-608.
+4. **General carries a circled "i"**; hover or tap shows a short note: by default every part of the
+   app uses the same font and base size, and a part is changed in its own settings.
+
+Broken if: two components draw their body text at different sizes while General is the only font
+setting; a component's heading is forced to the base size; bold is not the chosen weight plus the
+step; a per-component size appears in General.
+
+## DL-610 · AN OPEN CARD: ONE ⋯ AT THE RIGHT, DETAILS TOUCHING THE HEADER, FOLDING SECTIONS, A STICKY REPLY BOX (dev-ruled 2026-10-10; amends DL-605 item 2 and DL-434 item 2)
+
+1. **Card actions are one "⋯" at the right of the card's header**, on every screen size; it opens the
+   list (Move, Archive…, Delete…). No separate named buttons, no "Actions" text button, nothing on
+   the left.
+2. **Details sit directly under the header, touching it**: no gap.
+3. **Comments come below Details; each section folds and unfolds.**
+4. **The reply box is sticky at the bottom.** On a phone it is closed when a card opens and the person
+   opens it.
+5. **A count badge uses the theme accent, adjusted per theme just enough to meet readable contrast.**
+
+Broken if: card actions show as more than one control or anywhere but the header's right; a gap
+separates Details from the header; a section cannot fold; the reply box scrolls away; a phone opens
+a card with the reply box open; a badge fails AA contrast in a shipped theme.
+
+## DL-611 · INGEST: EVERY CARGO FEATURE ON, NO DIRTY-TREE REFUSAL, THREE CACHED BRANCHES (dev-ruled 2026-10-10; supersedes DL-572 item 3)
+
+1. **The shipped rust-analyzer default turns on every cargo feature**, so one server per workspace
+   still sees feature-gated code. It stays a user-editable default.
+2. **Ingest no longer refuses a dirty tree.** It reads the declared branch's own objects, so local
+   edits cannot reach the graph; `--allow-dirty` is retired.
+3. **The language-server build cache keeps the last 3 branches per repo**; older ones are deleted.
+
+Broken if: an edge behind a cargo feature is missing while another workspace enables it; an ingest
+refuses because of local edits; more than 3 branch caches remain for one repo.

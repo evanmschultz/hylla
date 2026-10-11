@@ -434,9 +434,12 @@ fn tail(text: &str) -> &str {
     &text[at..]
 }
 
-/// Every `tick-N` line the shell printed, in order.
+/// Every complete `tick-N` line the shell printed, in order. Whatever follows
+/// the last line end is dropped: it may be a line still being written.
 fn ticks(text: &str) -> Vec<u64> {
-    text.split(['\r', '\n'])
+    let complete = text.rfind(['\r', '\n']).map_or("", |end| &text[..end]);
+    complete
+        .split(['\r', '\n'])
         .filter_map(|l| l.strip_prefix("tick-")?.parse().ok())
         .collect()
 }
@@ -459,6 +462,44 @@ fn assert_unbroken(text: &str) -> u64 {
 
 fn last_tick(text: &str) -> u64 {
     ticks(text).last().copied().unwrap_or(0)
+}
+
+/// Text read while the shell is still printing can end inside a line, whose
+/// digits so far name another number.
+#[test]
+fn a_half_written_last_line_is_not_a_tick() {
+    let text = "tick-22142\r\ntick-22143\r\ntick-221";
+    let mut whole = String::new();
+    for n in 1..=22143 {
+        whole.push_str(&format!("tick-{n}\r\n"));
+    }
+    whole.push_str("tick-221");
+    assert_eq!(assert_unbroken(&whole), 22143);
+    assert_eq!(last_tick(&whole), 22143);
+    assert_eq!(ticks(text), [22142, 22143]);
+}
+
+#[test]
+fn a_line_ended_by_its_carriage_return_alone_is_complete() {
+    assert_eq!(assert_unbroken("tick-1\r\ntick-2\r"), 2);
+}
+
+#[test]
+#[should_panic(expected = "tick 2 is 3: a gap or a repeat")]
+fn a_gap_still_fails_with_a_half_line_after_it() {
+    assert_unbroken("tick-1\r\ntick-3\r\ntick-4\r\ntick-");
+}
+
+#[test]
+#[should_panic(expected = "tick 3 is 2: a gap or a repeat")]
+fn a_repeat_still_fails() {
+    assert_unbroken("tick-1\r\ntick-2\r\ntick-2\r\n");
+}
+
+#[test]
+#[should_panic(expected = "tick 3 is 4: a gap or a repeat")]
+fn a_gap_in_the_last_complete_line_still_fails() {
+    assert_unbroken("tick-1\r\ntick-2\r\ntick-4\r\ntick-5");
 }
 
 /// A counter printing a numbered line every 5 ms, for as long as the test.

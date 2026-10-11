@@ -121,15 +121,13 @@ export function ConceptPane({
       // line that stops every row being read as "these call each other" — at
       // 375x667 the cap is ~147px, so that line leaves the screen immediately.
       // `min-h-0` is what lets the list actually shrink inside the flex column.
-      className="pointer-events-auto relative z-10 flex max-h-[22dvh] min-h-0 shrink flex-col gap-1 overflow-hidden rounded-md border bg-background/90 px-3 py-2 text-xs shadow-sm backdrop-blur sm:absolute sm:top-28 sm:left-[17.5rem] sm:max-h-[60dvh] sm:w-80"
+      className="pointer-events-auto relative z-10 flex max-h-[22dvh] min-h-0 shrink flex-col gap-1 overflow-hidden rounded-md border bg-background/90 px-3 py-2 text-body shadow-sm backdrop-blur sm:absolute sm:top-28 sm:left-[17.5rem] sm:max-h-[60dvh] sm:w-80"
       aria-label="Concepts"
       data-testid="concept-pane"
     >
       {/* A real heading, so the name a screen reader announces is the word on
           screen. */}
-      <h2 className="shrink-0 font-semibold uppercase text-muted-foreground">
-        Concepts
-      </h2>
+      <h2 className="shrink-0 text-section text-muted-foreground">Concepts</h2>
 
       {groups.length === 0 ? (
         // An empty box cannot be told from a broken one, so the empty case says
@@ -160,7 +158,7 @@ export function ConceptPane({
                   data-testid="concept-row"
                   data-slug={group.slug}
                 >
-                  <span className="min-w-0 flex-1 truncate font-medium">
+                  <span className="min-w-0 flex-1 truncate">
                     {conceptLabel(group.slug)}
                   </span>
                   <span className="shrink-0 text-muted-foreground">
@@ -199,9 +197,7 @@ export function ConceptPane({
                           data-testid="concept-member"
                           data-node-id={member}
                         >
-                          <span className="w-full truncate font-medium">
-                            {leaf}
-                          </span>
+                          <span className="w-full truncate">{leaf}</span>
                           <span className="w-full truncate text-muted-foreground">
                             {where}
                             {!here && " · not in this view"}

@@ -113,7 +113,7 @@ function CopyPicture({ copy }: { copy: SheetCopy }): ReactElement {
             className="h-full w-full object-contain"
           />
         ) : (
-          <span className="px-1 text-center text-xs text-muted-foreground">
+          <span className="px-1 text-center text-small text-muted-foreground">
             {copy.read === undefined
               ? "In Preview"
               : failed !== null
@@ -124,12 +124,12 @@ function CopyPicture({ copy }: { copy: SheetCopy }): ReactElement {
           </span>
         )}
       </span>
-      <span className="flex min-w-0 flex-col text-sm">
+      <span className="flex min-w-0 flex-col text-body">
         <span className="flex min-w-0 items-center gap-1">
           <LinkMark size={14} />
           <span className="truncate">{copy.name}</span>
         </span>
-        <span className="text-xs text-muted-foreground">
+        <span className="text-small text-muted-foreground">
           {formatSize(copy.size)}
         </span>
       </span>
@@ -260,7 +260,7 @@ export function MarkupSheet({
           />
           {confirmDiscard ? (
             <fieldset className="m-0 flex flex-wrap items-center gap-2 border-0 p-0">
-              <legend className="float-left mr-2 text-sm font-medium">
+              <legend className="float-left mr-2 text-label">
                 Discard the marked copy?
               </legend>
               <Button

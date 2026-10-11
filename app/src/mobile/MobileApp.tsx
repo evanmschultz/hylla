@@ -403,7 +403,7 @@ function UnreadablePairing({
         </AlertDescription>
       </Alert>
       {stuck ? (
-        <p role="alert" data-tone="error" className="text-sm">
+        <p role="alert" data-tone="error" className="text-body">
           Forgetting the link didn't work either. Close Hylla and open it again;
           if it still can't, delete Hylla from this device and install it again.
         </p>

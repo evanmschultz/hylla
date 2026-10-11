@@ -438,7 +438,8 @@ Read `docs/constitution/process.md` §6 before committing or auditing a delegate
 
 - `graphify query`/`path`/`explain` to LOCATE, then read the real bytes; then rust-analyzer and
   `rg`. bage contract = `HYLLA_NODE_CONTRACT.md` at the PINNED tag, never `main`.
-- The orchestrator runs `graphify update .` after every commit AND before every dispatch.
+- Lane hooks rebuild a checkout's graph on every move of HEAD; before every dispatch, and on a
+  stale refusal, run `lanegraph.py wait <checkout>`. Never `graphify hook install`.
 - Graphify is TEMPORARY scaffolding for code, removed once Hylla dogfoods at parity (topological
   communities, DL-173). Records stay out of graphify and the corpus graph (SPEC INV-213, DL-336).
   Detail: `docs/constitution/process.md` §7.
@@ -531,3 +532,5 @@ Full text: `docs/constitution/process.md` §12.
 board (running and waiting columns, newest order card) and `docs/DEFERRED.md`; dependency state from
 `Cargo.lock`.
 4. Refresh graphify; run the quiet-tree gate before pushing.
+5. `python3 -B .claude/tools/scheduled_runs.py`: a scheduled run that failed since the last check
+   becomes a card at once; exit 2 means it could not read, never "all clear".

@@ -9,6 +9,7 @@ import {
   settleQuestion,
   useOpenBoardOnLinkedQuestion,
 } from "@/lib/questionLink";
+import { roleOf } from "@/styles/textRole.test-support";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
@@ -174,7 +175,16 @@ describe("KanbanPage answer whose link dropped", () => {
     const dialog = screen.getByTestId("kanban-card-detail");
     expect(dialog.textContent).toContain("Checking");
     expect(dialog.textContent).not.toContain("No response yet");
-    expect(within(dialog).queryByRole("alert")).toBeNull();
+    // The reply raises nothing; the board's own read failing is said once,
+    // in the card's scrolling part.
+    expect(
+      within(screen.getByTestId("kanban-answer-form")).queryByRole("alert"),
+    ).toBeNull();
+    expect(
+      within(screen.getByTestId("kanban-card-body")).getByTestId(
+        "kanban-card-load-error",
+      ),
+    ).toBeTruthy();
   }, 20_000);
 });
 
@@ -213,11 +223,9 @@ describe("KanbanPage answer that timed out with the link up", () => {
     vi.useRealTimers();
 
     const dialog = screen.getByTestId("kanban-card-detail");
-    const alert = await within(dialog).findByRole(
-      "alert",
-      {},
-      { timeout: POLL_INTERVAL_MS * 3 },
-    );
+    const alert = await within(
+      screen.getByTestId("kanban-answer-form"),
+    ).findByRole("alert", {}, { timeout: POLL_INTERVAL_MS * 3 });
     expect(alert.textContent).toContain("No response yet");
     expect(alert.textContent).toContain("store locked");
     expect(dialog.textContent).not.toContain("Checking");
@@ -1081,7 +1089,13 @@ describe("KanbanPage finding cards", () => {
     expect(header.hasAttribute("data-board-header")).toBe(true);
     expect(header.className).toMatch(/\bsticky\b/);
     expect(header.contains(magnifier)).toBe(true);
-    expect(within(header).getByRole("heading", { name: "Board" })).toBeTruthy();
+    const title = within(header).getByRole("heading", { name: "Board" });
+    // The board's panel title, the size the graph's and every other panel's
+    // is (DL-598 item 2).
+    expect([roleOf(title), title.hasAttribute("data-panel-title")]).toEqual([
+      "panel",
+      true,
+    ]);
     expect(
       within(header).getByRole("button", { name: "New card" }),
     ).toBeTruthy();
@@ -1093,8 +1107,9 @@ describe("KanbanPage finding cards", () => {
       name: "Search cards",
     });
     const name = within(header).getByRole("heading", { name: "Board" });
-    // Small, beside the field, in the same row.
-    expect(name.className).toMatch(/\btext-base\b/);
+    // Small, beside the field, in the same row: a section title's size, not
+    // the page title's (DL-578 item 1).
+    expect(name.className).toMatch(/\btext-section\b/);
     expect(
       name.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();

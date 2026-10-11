@@ -54,8 +54,8 @@ export function AgentSwitcher({ isMiniWindow }: { isMiniWindow?: boolean }) {
           variant="outline"
           className={cn(
             !isMiniWindow
-              ? "flex h-6 items-center gap-1 rounded-md border border-border/60 bg-card px-1.5 text-[0.65625rem] text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground"
-              : "text-xs mr-1",
+              ? "flex h-6 items-center gap-1 rounded-md border border-border/60 bg-card px-1.5 text-small text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground"
+              : "text-label mr-1",
           )}
           title={`Agent: ${active.name}`}
         >
@@ -70,7 +70,7 @@ export function AgentSwitcher({ isMiniWindow }: { isMiniWindow?: boolean }) {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="min-w-60">
-        <div className="px-2 pt-1.5 pb-1 text-[0.625rem] font-medium tracking-wide text-muted-foreground uppercase">
+        <div className="px-2 pt-1.5 pb-1 text-small tracking-wide text-muted-foreground uppercase">
           Built-in
         </div>
         {builtIn.map((a) => {
@@ -80,7 +80,7 @@ export function AgentSwitcher({ isMiniWindow }: { isMiniWindow?: boolean }) {
               key={a.id}
               onSelect={() => setActiveId(a.id)}
               className={cn(
-                "flex items-start gap-2 pr-2 text-[0.75rem]",
+                "flex items-start gap-2 pr-2 text-label",
                 a.id === activeId && "bg-accent/40",
               )}
             >
@@ -97,7 +97,7 @@ export function AgentSwitcher({ isMiniWindow }: { isMiniWindow?: boolean }) {
               />
               <span className="flex min-w-0 flex-1 flex-col">
                 <span>{a.name}</span>
-                <span className="line-clamp-1 text-[0.65625rem] text-muted-foreground">
+                <span className="line-clamp-1 text-small text-muted-foreground">
                   {a.description}
                 </span>
               </span>
@@ -115,7 +115,7 @@ export function AgentSwitcher({ isMiniWindow }: { isMiniWindow?: boolean }) {
         {custom.length > 0 ? (
           <>
             <DropdownMenuSeparator />
-            <div className="px-2 pt-1 pb-1 text-[0.625rem] font-medium tracking-wide text-muted-foreground uppercase">
+            <div className="px-2 pt-1 pb-1 text-small tracking-wide text-muted-foreground uppercase">
               Custom
             </div>
             {custom.map((a) => {
@@ -125,7 +125,7 @@ export function AgentSwitcher({ isMiniWindow }: { isMiniWindow?: boolean }) {
                   key={a.id}
                   onSelect={() => setActiveId(a.id)}
                   className={cn(
-                    "flex items-start gap-2 text-[0.75rem]",
+                    "flex items-start gap-2 text-label",
                     a.id === activeId && "bg-accent/40",
                   )}
                 >
@@ -138,7 +138,7 @@ export function AgentSwitcher({ isMiniWindow }: { isMiniWindow?: boolean }) {
                   <span className="flex min-w-0 flex-1 flex-col">
                     <span className="truncate">{a.name}</span>
                     {a.description ? (
-                      <span className="line-clamp-1 text-[0.65625rem] text-muted-foreground">
+                      <span className="line-clamp-1 text-small text-muted-foreground">
                         {a.description}
                       </span>
                     ) : null}
@@ -159,7 +159,7 @@ export function AgentSwitcher({ isMiniWindow }: { isMiniWindow?: boolean }) {
         <DropdownMenuSeparator />
         <DropdownMenuItem
           onSelect={() => void openSettingsWindow("agents")}
-          className="gap-2 text-[0.75rem] text-muted-foreground"
+          className="gap-2 text-label text-muted-foreground"
         >
           <HugeiconsIcon icon={Settings01Icon} size={12} strokeWidth={1.75} />
           Manage agents…

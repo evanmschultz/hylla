@@ -28,6 +28,13 @@ pub struct BoardColumnDecl {
     /// Whether a board card entering this column asks the developer: a phone
     /// push and a question he can answer, as a question to him gets.
     pub needs_human: bool,
+    /// Whether the board hides the column until the person shows it again.
+    pub hidden: bool,
+    /// Whether the column's cards are the person's alone: no agent reads them,
+    /// and nothing in it reaches anyone until the person sends it.
+    pub private: bool,
+    /// One of the board's declared colours; `None` for none.
+    pub colour: Option<String>,
     /// Row identity, minted by the store.
     pub uuid: String,
 }
@@ -234,8 +241,8 @@ impl SettingsDb {
     ) -> Result<Listing<BoardColumnDecl>, SettingsError> {
         util::list_drained(
             self.conn(),
-            "SELECT name, position, needs_human, uuid, label FROM workflow_board_columns \
-             ORDER BY position, name",
+            "SELECT name, position, needs_human, uuid, label, hidden, private, colour \
+             FROM workflow_board_columns ORDER BY position, name",
             limit,
             row_to_column_decl,
         )
@@ -252,13 +259,19 @@ fn row_to_event_decl(row: &Row) -> Result<EventNameDecl, SettingsError> {
     })
 }
 
-fn row_to_column_decl(row: &Row) -> Result<BoardColumnDecl, SettingsError> {
-    let needs_human: i64 = row.get(2).seal()?;
+pub(crate) fn row_to_column_decl(row: &Row) -> Result<BoardColumnDecl, SettingsError> {
+    let flag = |index: usize| -> Result<bool, SettingsError> {
+        let raw: i64 = row.get(index).seal()?;
+        Ok(raw != 0)
+    };
     Ok(BoardColumnDecl {
         name: row.get(0).seal()?,
         label: row.get::<Option<String>>(4).seal()?,
         position: row.get(1).seal()?,
-        needs_human: needs_human != 0,
+        needs_human: flag(2)?,
+        hidden: flag(5)?,
+        private: flag(6)?,
+        colour: row.get::<Option<String>>(7).seal()?,
         uuid: row.get(3).seal()?,
     })
 }
@@ -275,7 +288,7 @@ mod tests {
         let events = db.vocab_event_list(None).await.expect("events").items;
         let columns = db.vocab_column_list(None).await.expect("columns").items;
         assert_eq!(events.len(), 21);
-        assert_eq!(columns.len(), 8);
+        assert_eq!(columns.len(), 9);
         let waiting = db
             .vocab_event_get("human_gate_waiting")
             .await
@@ -295,7 +308,7 @@ mod tests {
         }
         uuids.sort_unstable();
         uuids.dedup();
-        assert_eq!(uuids.len(), 29);
+        assert_eq!(uuids.len(), 30);
     }
 
     /// Only the shipped "needs you" column asks the developer; the choice is the
@@ -406,6 +419,7 @@ mod tests {
             ("failed", "Failed"),
             ("skipped", "Skipped"),
             ("done", "Done"),
+            ("drafts", "Drafts"),
         ]
         .map(|(n, l)| (n.to_owned(), Some(l.to_owned())));
         assert_eq!(seeded, expected);

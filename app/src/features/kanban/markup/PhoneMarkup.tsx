@@ -21,7 +21,7 @@ import { copyMediaType, type PhoneMarkup, readCopy } from "./phoneMarkup";
 
 /** Said where a copy cannot be saved because nothing says where. */
 const NO_FOLDER =
-  "Hylla does not know where to save the marked copy. Open a terminal or folder.";
+  "Hylla does not know where to save the marked copy. Choose a project with the + under a card, then press Send again.";
 
 /**
  * A desktop refusal of a copy, reworded for the phone: the desktop's own
@@ -180,7 +180,7 @@ export function MarkupStatus({
     <p
       role="status"
       data-testid="markup-status"
-      className="text-sm text-muted-foreground"
+      className="text-body text-muted-foreground"
     >
       {step.kind === "reading"
         ? `Opening ${step.fileName}…`
@@ -245,9 +245,7 @@ export function UnsentMarkup({
             <div className="mt-1 flex flex-wrap items-center gap-2">
               {asking === m.id ? (
                 <>
-                  <span className="font-medium text-foreground">
-                    Discard it?
-                  </span>
+                  <span className="text-foreground">Discard it?</span>
                   <Button
                     type="button"
                     variant="destructive"

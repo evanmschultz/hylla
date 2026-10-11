@@ -72,7 +72,7 @@ function Texts({ view, load }: { view: LicenceView; load: LoadTexts }) {
   }
   if (!texts) {
     return (
-      <p className="text-[0.8125rem] text-muted-foreground" role="status">
+      <p className="text-body text-muted-foreground" role="status">
         Loading…
       </p>
     );
@@ -86,34 +86,30 @@ function Texts({ view, load }: { view: LicenceView; load: LoadTexts }) {
       data-testid="licence-text"
     >
       {view.holder ? (
-        <p className="text-[0.8125rem]" data-testid="licence-holder">
+        <p className="text-body" data-testid="licence-holder">
           {view.holder}
         </p>
       ) : null}
       {view.copyright ? (
-        <p className="font-mono text-[0.75rem]">{view.copyright}</p>
+        <p className="font-mono text-body">{view.copyright}</p>
       ) : null}
       {refs.map((r) => (
         <section key={`${r.file}:${r.id}`} className="flex flex-col gap-2">
-          <h3 className="text-[0.8125rem] font-semibold">
+          <h3 className="text-section">
             {r.standard ? `Standard ${r.file} text` : r.file}
           </h3>
           {r.standard && view.standardHolder ? (
-            <p className="text-[0.8125rem]" data-testid="standard-holder">
+            <p className="text-body" data-testid="standard-holder">
               {view.standardHolder}
             </p>
           ) : null}
           {(texts.placeholders[r.id] ?? []).map((blank) => (
-            <p
-              key={blank}
-              className="text-[0.8125rem]"
-              data-testid="kept-blank"
-            >
+            <p key={blank} className="text-body" data-testid="kept-blank">
               This licence, as published, leaves a blank: {blank}. We show it
               unchanged.
             </p>
           ))}
-          <pre className="font-mono text-[0.75rem] leading-relaxed break-words whitespace-pre-wrap select-text">
+          <pre className="font-mono text-body leading-relaxed break-words whitespace-pre-wrap select-text">
             {texts.texts[r.id]}
           </pre>
         </section>

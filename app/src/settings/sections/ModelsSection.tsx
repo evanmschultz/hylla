@@ -111,8 +111,7 @@ const LOCAL_META: Partial<Record<ProviderId, LocalMeta>> = {
   lmstudio: {
     urlPlaceholder: "http://localhost:1234/v1",
     modelPlaceholder: "qwen2.5-coder-7b-instruct",
-    description:
-      "Run GGUF models via LM Studio's HTTP server (Developer tab → enable).",
+    description: "GGUF models via LM Studio's server.",
     modelHint: (
       <>
         The model id loaded in LM Studio — see the server's{" "}
@@ -123,26 +122,25 @@ const LOCAL_META: Partial<Record<ProviderId, LocalMeta>> = {
   mlx: {
     urlPlaceholder: "http://127.0.0.1:8080/v1",
     modelPlaceholder: "mlx-community/Qwen2.5-Coder-7B-Instruct-4bit",
-    description:
-      "Apple-silicon inference via mlx_lm.server (pip install mlx-lm).",
+    description: "Apple-silicon models via mlx_lm.",
     modelHint: <>The Hugging Face repo path you launched mlx_lm.server with.</>,
   },
   ollama: {
     urlPlaceholder: "http://localhost:11434/v1",
     modelPlaceholder: "qwen2.5-coder:7b",
-    description: "Local models via Ollama's built-in OpenAI-compatible API.",
+    description: "Local models via Ollama.",
     modelHint: <>The model name from `ollama list` / `ollama pull`.</>,
   },
   "openai-compatible": {
     urlPlaceholder: "https://api.example.com/v1",
     modelPlaceholder: "gpt-4o, qwen3-max, glm-4.6, …",
-    description: "Any OpenAI-compatible endpoint — vLLM, Z.AI, Fireworks, etc.",
+    description: "Any OpenAI-compatible endpoint.",
     modelHint: null,
   },
   openrouter: {
     urlPlaceholder: "",
     modelPlaceholder: "anthropic/claude-sonnet-5, openai/gpt-5.6, …",
-    description: "Any model on OpenRouter — type its full provider/model id.",
+    description: "Any OpenRouter model, by full id.",
     modelHint: (
       <>
         Browse ids at <span className="font-mono">openrouter.ai/models</span>.
@@ -165,7 +163,7 @@ function HyllaModelsSection() {
     <div className="flex flex-col gap-7">
       <SectionHeader
         title="Models"
-        description="The models Hylla uses for embeddings and its algorithms."
+        description="Models for embeddings and algorithms."
       />
       <EmbeddingRoutePanel />
       <AlgoModelsPanel />
@@ -376,7 +374,7 @@ function ChatModelsSection() {
     return <KeysUnreadable onRetry={retryKeyRead} />;
   }
   if (!keys) {
-    return <div className="text-[0.75rem] text-muted-foreground">Loading…</div>;
+    return <div className="text-body text-muted-foreground">Loading…</div>;
   }
 
   const configuredIds = new Set(
@@ -420,7 +418,7 @@ function ChatModelsSection() {
     <div className="flex flex-col gap-7">
       <SectionHeader
         title="Models"
-        description="Connect the providers you use. Keys live in your OS keychain and are used only by Hylla."
+        description="Keys stay in your OS keychain."
       />
 
       <DefaultsBlock
@@ -444,10 +442,10 @@ function ChatModelsSection() {
 
         {visibleProviders.length === 0 && customEndpoints.length === 0 ? (
           <div className="rounded-lg border border-dashed border-border/60 bg-card/40 px-4 py-8 text-center">
-            <p className="text-[0.75rem] text-muted-foreground">
+            <p className="text-body text-muted-foreground">
               No providers connected yet.
             </p>
-            <p className="mt-0.5 text-[0.65625rem] text-muted-foreground">
+            <p className="mt-0.5 text-small text-muted-foreground">
               Click "Add provider" to connect a cloud or local model source.
             </p>
           </div>
@@ -511,7 +509,7 @@ function KeysUnreadable({ onRetry }: { onRetry: () => void }) {
     <div className="flex flex-col gap-7">
       <SectionHeader
         title="Models"
-        description="Connect the providers you use. Keys live in your OS keychain and are used only by Hylla."
+        description="Keys stay in your OS keychain."
       />
       <Alert variant="destructive" data-tone="error">
         <AlertTitle>Saved API keys could not be read</AlertTitle>
@@ -559,7 +557,7 @@ function AddProviderMenu({
         <Button
           size="sm"
           variant="outline"
-          className="h-7 gap-1.5 px-2.5 text-[0.6875rem]"
+          className="h-7 gap-1.5 px-2.5 text-label"
         >
           <HugeiconsIcon icon={Add01Icon} size={12} strokeWidth={2} />
           Add provider
@@ -568,7 +566,7 @@ function AddProviderMenu({
       <DropdownMenuContent align="end" className="min-w-55 p-1">
         {cloud.length > 0 ? (
           <>
-            <DropdownMenuLabel className="px-2 text-[0.625rem] tracking-wide text-muted-foreground uppercase">
+            <DropdownMenuLabel className="px-2 text-small tracking-wide text-muted-foreground uppercase">
               Cloud
             </DropdownMenuLabel>
             {cloud.map((p) => (
@@ -576,7 +574,7 @@ function AddProviderMenu({
             ))}
           </>
         ) : null}
-        <DropdownMenuLabel className="px-2 text-[0.625rem] tracking-wide text-muted-foreground uppercase">
+        <DropdownMenuLabel className="px-2 text-small tracking-wide text-muted-foreground uppercase">
           Local & custom
         </DropdownMenuLabel>
         {local.map((p) => (
@@ -584,7 +582,7 @@ function AddProviderMenu({
         ))}
         <DropdownMenuItem
           onSelect={() => onAddCompat()}
-          className="flex items-center gap-2 text-[0.75rem]"
+          className="flex items-center gap-2 text-body"
         >
           <ProviderIcon provider="openai-compatible" size={13} />
           <span>OpenAI Compatible</span>
@@ -604,7 +602,7 @@ function ProviderMenuItem({
   return (
     <DropdownMenuItem
       onSelect={() => onAdd(provider.id)}
-      className="flex items-center gap-2 text-[0.75rem]"
+      className="flex items-center gap-2 text-body"
     >
       <ProviderIcon provider={provider.id} size={13} />
       <span>{provider.label}</span>
@@ -659,7 +657,7 @@ function DefaultModelPicker({
         <Button
           variant="outline"
           disabled={!hasAny}
-          className="h-8 flex-1 justify-between gap-2 px-2.5 text-[0.71875rem]"
+          className="h-8 flex-1 justify-between gap-2 px-2.5 text-label"
         >
           <span className="flex items-center gap-2 truncate">
             <ProviderIcon provider={m.provider} size={13} />
@@ -687,7 +685,7 @@ function DefaultModelPicker({
             if (models.length === 0) return null;
             return (
               <div key={p.id} className="px-1 pt-1.5 first:pt-1">
-                <div className="mb-0.5 flex items-center gap-1.5 px-2 text-[0.625rem] font-medium tracking-wide text-muted-foreground uppercase">
+                <div className="mb-0.5 flex items-center gap-1.5 px-2 text-small tracking-wide text-muted-foreground uppercase">
                   <ProviderIcon provider={p.id} size={11} />
                   <span>{p.label}</span>
                 </div>
@@ -696,13 +694,13 @@ function DefaultModelPicker({
                     key={mod.id}
                     onSelect={() => void setDefaultModel(mod.id as ModelId)}
                     className={cn(
-                      "flex items-start gap-2 text-[0.75rem]",
+                      "flex items-start gap-2 text-body",
                       mod.id === defaultModel && "bg-accent/50",
                     )}
                   >
                     <span className="flex flex-1 flex-col">
                       <span>{mod.label}</span>
-                      <span className="text-[0.625rem] text-muted-foreground">
+                      <span className="text-small text-muted-foreground">
                         {mod.description}
                       </span>
                     </span>
@@ -812,7 +810,7 @@ function AutocompleteRow({
               <Button
                 variant="outline"
                 disabled={!enabled}
-                className="h-8 flex-1 justify-between gap-2 px-2.5 text-[0.71875rem]"
+                className="h-8 flex-1 justify-between gap-2 px-2.5 text-label"
               >
                 <span className="flex items-center gap-2 truncate">
                   <ProviderIcon provider={currentModel.provider} size={12} />
@@ -841,11 +839,11 @@ function AutocompleteRow({
                   p.id === "openai-compatible" || configuredIds.has(p.id);
                 return (
                   <div key={p.id} className="px-1 pt-1.5 first:pt-1">
-                    <div className="mb-0.5 flex items-center gap-1.5 px-2 text-[0.625rem] font-medium tracking-wide text-muted-foreground uppercase">
+                    <div className="mb-0.5 flex items-center gap-1.5 px-2 text-small tracking-wide text-muted-foreground uppercase">
                       <ProviderIcon provider={p.id} size={11} />
                       <span>{p.label}</span>
                       {!pConfigured ? (
-                        <span className="ml-auto text-[0.59375rem] normal-case tracking-normal text-muted-foreground/70">
+                        <span className="ml-auto text-small normal-case tracking-normal text-muted-foreground/70">
                           not connected
                         </span>
                       ) : null}
@@ -856,13 +854,13 @@ function AutocompleteRow({
                         disabled={!pConfigured}
                         onSelect={() => pConfigured && setModel(m.id, p.id)}
                         className={cn(
-                          "text-[0.71875rem]",
+                          "text-label",
                           m.id === modelId && "bg-accent/50",
                         )}
                       >
                         <span className="flex flex-col">
                           <span>{m.label}</span>
-                          <span className="text-[0.625rem] text-muted-foreground">
+                          <span className="text-small text-muted-foreground">
                             {m.description}
                           </span>
                         </span>
@@ -884,7 +882,7 @@ function AutocompleteRow({
             }
           >
             <SelectTrigger
-              className="h-8 w-full text-[0.71875rem]"
+              className="h-8 w-full text-label"
               aria-label="Autocomplete trigger"
             >
               <SelectValue />
@@ -899,7 +897,7 @@ function AutocompleteRow({
         </FieldRow>
       ) : null}
       {enabled && !hasKey ? (
-        <p className="pl-19 text-[0.65625rem] text-muted-foreground">
+        <p className="pl-19 text-small text-muted-foreground">
           {getProvider(provider).label} isn't connected — add it below.
         </p>
       ) : null}
@@ -964,11 +962,11 @@ function LocalProviderCard({
     <div className="flex flex-col gap-2 rounded-lg border border-border/60 bg-card/60 px-3 py-2.5">
       <div className="flex items-center gap-2">
         <ProviderIcon provider={provider.id} size={15} />
-        <span className="text-[0.78125rem] font-medium">{provider.label}</span>
+        <span className="text-body">{provider.label}</span>
         {configured ? (
           <Badge
             variant="outline"
-            className="ml-1 h-4 gap-1 border-border/60 bg-muted/40 px-1.5 text-[0.625rem] font-normal text-muted-foreground"
+            className="ml-1 h-4 gap-1 border-border/60 bg-muted/40 px-1.5 text-small font-normal text-muted-foreground"
           >
             <HugeiconsIcon
               icon={CheckmarkCircle02Icon}
@@ -981,7 +979,7 @@ function LocalProviderCard({
         <button
           type="button"
           onClick={() => void openUrl(provider.consoleUrl)}
-          className="ml-auto inline-flex items-center gap-0.5 text-[0.65625rem] text-muted-foreground transition-colors hover:text-foreground"
+          className="ml-auto inline-flex items-center gap-0.5 text-small text-muted-foreground transition-colors hover:text-foreground"
         >
           Docs
           <HugeiconsIcon
@@ -1001,7 +999,7 @@ function LocalProviderCard({
         </Button>
       </div>
 
-      <span className="text-[0.65625rem] leading-relaxed text-muted-foreground">
+      <span className="text-small leading-relaxed text-muted-foreground">
         {meta.description}
       </span>
 
@@ -1018,14 +1016,14 @@ function LocalProviderCard({
                 }}
                 placeholder={meta.urlPlaceholder}
                 spellCheck={false}
-                className="h-8 flex-1 font-mono text-[0.71875rem]"
+                className="h-8 flex-1 font-mono text-label"
               />
               <Button
                 size="sm"
                 variant="outline"
                 onClick={() => void test()}
                 disabled={!urlDraft.trim()}
-                className="h-8 px-3 text-[0.6875rem]"
+                className="h-8 px-3 text-label"
               >
                 Test
               </Button>
@@ -1043,7 +1041,7 @@ function LocalProviderCard({
             }}
             placeholder={meta.modelPlaceholder}
             spellCheck={false}
-            className="h-8 font-mono text-[0.71875rem]"
+            className="h-8 font-mono text-label"
           />
         </FieldRow>
 
@@ -1060,11 +1058,9 @@ function LocalProviderCard({
                 }}
                 placeholder="128000"
                 spellCheck={false}
-                className="h-8 w-28 font-mono text-[0.71875rem]"
+                className="h-8 w-28 font-mono text-label"
               />
-              <span className="text-[0.65625rem] text-muted-foreground">
-                tokens
-              </span>
+              <span className="text-small text-muted-foreground">tokens</span>
             </div>
           </FieldRow>
         ) : null}
@@ -1073,7 +1069,7 @@ function LocalProviderCard({
           <FieldRow label="API key">
             {compatKey ? (
               <div className="flex flex-1 items-center gap-1.5">
-                <code className="flex-1 truncate rounded-sm bg-muted/40 px-2 py-1 font-mono text-[0.6875rem] text-muted-foreground">
+                <code className="flex-1 truncate rounded-sm bg-muted/40 px-2 py-1 font-mono text-small text-muted-foreground">
                   {`${compatKey.slice(0, 4)}${"•".repeat(8)}${compatKey.slice(-4)}`}
                 </code>
                 <Button
@@ -1098,7 +1094,7 @@ function LocalProviderCard({
                   onChange={(e) => setKeyDraft(e.target.value)}
                   placeholder="Optional — leave empty for unauthenticated endpoints"
                   spellCheck={false}
-                  className="h-8 flex-1 font-mono text-[0.71875rem]"
+                  className="h-8 flex-1 font-mono text-label"
                 />
                 <Button
                   size="sm"
@@ -1109,7 +1105,7 @@ function LocalProviderCard({
                     setKeyDraft("");
                   }}
                   disabled={!keyDraft.trim()}
-                  className="h-8 px-3 text-[0.6875rem]"
+                  className="h-8 px-3 text-label"
                 >
                   Save
                 </Button>
@@ -1121,7 +1117,7 @@ function LocalProviderCard({
         <StatusLine status={testStatus} />
 
         {!modelId.trim() && meta.modelHint ? (
-          <p className="text-[0.65625rem] leading-relaxed text-muted-foreground">
+          <p className="text-small leading-relaxed text-muted-foreground">
             {meta.modelHint}
           </p>
         ) : null}
@@ -1194,18 +1190,18 @@ function CustomEndpointCard({
           )}
         />
         <ProviderIcon provider="openai-compatible" size={15} />
-        <span className="text-[0.78125rem] font-medium truncate">
+        <span className="text-body truncate">
           {endpoint.name || "OpenAI Compatible"}
         </span>
         {endpoint.modelId.trim() && (
-          <span className="text-[0.65625rem] text-muted-foreground truncate font-mono">
+          <span className="text-small text-muted-foreground truncate font-mono">
             {endpoint.modelId}
           </span>
         )}
         {configured ? (
           <Badge
             variant="outline"
-            className="ml-1 h-4 gap-1 border-border/60 bg-muted/40 px-1.5 text-[0.625rem] font-normal text-muted-foreground"
+            className="ml-1 h-4 gap-1 border-border/60 bg-muted/40 px-1.5 text-small font-normal text-muted-foreground"
           >
             <HugeiconsIcon
               icon={CheckmarkCircle02Icon}
@@ -1241,7 +1237,7 @@ function CustomEndpointCard({
               }}
               placeholder="My endpoint"
               spellCheck={false}
-              className="h-8 flex-1 text-[0.71875rem]"
+              className="h-8 flex-1 text-label"
             />
           </FieldRow>
 
@@ -1256,14 +1252,14 @@ function CustomEndpointCard({
                 }}
                 placeholder="https://api.example.com/v1"
                 spellCheck={false}
-                className="h-8 flex-1 font-mono text-[0.71875rem]"
+                className="h-8 flex-1 font-mono text-label"
               />
               <Button
                 size="sm"
                 variant="outline"
                 onClick={() => void test()}
                 disabled={!urlDraft.trim()}
-                className="h-8 px-3 text-[0.6875rem]"
+                className="h-8 px-3 text-label"
               >
                 Test
               </Button>
@@ -1280,7 +1276,7 @@ function CustomEndpointCard({
               }}
               placeholder="gpt-4o, qwen3-max, glm-4.6, …"
               spellCheck={false}
-              className="h-8 font-mono text-[0.71875rem]"
+              className="h-8 font-mono text-label"
             />
           </FieldRow>
 
@@ -1297,18 +1293,16 @@ function CustomEndpointCard({
                 }}
                 placeholder="128000"
                 spellCheck={false}
-                className="h-8 w-28 font-mono text-[0.71875rem]"
+                className="h-8 w-28 font-mono text-label"
               />
-              <span className="text-[0.65625rem] text-muted-foreground">
-                tokens
-              </span>
+              <span className="text-small text-muted-foreground">tokens</span>
             </div>
           </FieldRow>
 
           <FieldRow label="API key">
             {endpointKey ? (
               <div className="flex flex-1 items-center gap-1.5">
-                <code className="flex-1 truncate rounded-sm bg-muted/40 px-2 py-1 font-mono text-[0.6875rem] text-muted-foreground">
+                <code className="flex-1 truncate rounded-sm bg-muted/40 px-2 py-1 font-mono text-small text-muted-foreground">
                   {`${endpointKey.slice(0, 4)}${"•".repeat(8)}${endpointKey.slice(-4)}`}
                 </code>
                 <Button
@@ -1333,7 +1327,7 @@ function CustomEndpointCard({
                   onChange={(e) => setKeyDraft(e.target.value)}
                   placeholder="Optional — leave empty for unauthenticated endpoints"
                   spellCheck={false}
-                  className="h-8 flex-1 font-mono text-[0.71875rem]"
+                  className="h-8 flex-1 font-mono text-label"
                 />
                 <Button
                   size="sm"
@@ -1344,7 +1338,7 @@ function CustomEndpointCard({
                     setKeyDraft("");
                   }}
                   disabled={!keyDraft.trim()}
-                  className="h-8 px-3 text-[0.6875rem]"
+                  className="h-8 px-3 text-label"
                 >
                   Save
                 </Button>
@@ -1368,7 +1362,7 @@ function FieldRow({
 }) {
   return (
     <div className="flex items-center gap-3">
-      <span className="w-16 shrink-0 text-[0.6875rem] tracking-tight text-muted-foreground">
+      <span className="w-16 shrink-0 text-small tracking-tight text-muted-foreground">
         {label}
       </span>
       <div className="flex flex-1 items-center">{children}</div>
@@ -1383,20 +1377,18 @@ function StatusLine({
 }) {
   if (status === "idle") return null;
   if (status === "testing") {
-    return (
-      <span className="text-[0.65625rem] text-muted-foreground">Testing…</span>
-    );
+    return <span className="text-small text-muted-foreground">Testing…</span>;
   }
   if (status === "ok") {
     return (
-      <span className="flex items-center gap-1 text-[0.65625rem] text-muted-foreground">
+      <span className="flex items-center gap-1 text-small text-muted-foreground">
         <HugeiconsIcon icon={CheckmarkCircle02Icon} size={11} strokeWidth={2} />
         Reachable — server responded.
       </span>
     );
   }
   return (
-    <span className="text-[0.65625rem] text-destructive/80">
+    <span className="text-small text-destructive/80">
       Could not reach the server.
     </span>
   );
@@ -1416,7 +1408,7 @@ function VoiceBlock() {
     <div className="flex flex-col gap-3 rounded-lg border border-border/60 bg-card/60 px-3 py-2.5">
       <div className="flex items-center gap-2">
         <HugeiconsIcon icon={Mic01Icon} size={15} strokeWidth={1.5} />
-        <span className="text-[0.78125rem] font-medium">Voice input</span>
+        <span className="text-body">Voice input</span>
       </div>
 
       <FieldRow label="Provider">
@@ -1424,7 +1416,7 @@ function VoiceBlock() {
           <DropdownMenuTrigger asChild>
             <Button
               variant="outline"
-              className="h-8 flex-1 justify-between gap-2 px-2.5 text-[0.71875rem]"
+              className="h-8 flex-1 justify-between gap-2 px-2.5 text-label"
             >
               <span>{STT_PROVIDER_LABELS[sttProvider]}</span>
               <HugeiconsIcon
@@ -1441,7 +1433,7 @@ function VoiceBlock() {
                 key={p}
                 onSelect={() => void setSttProvider(p)}
                 className={cn(
-                  "flex items-center gap-2 text-[0.75rem]",
+                  "flex items-center gap-2 text-body",
                   p === sttProvider && "bg-accent/50",
                 )}
               >
@@ -1452,7 +1444,7 @@ function VoiceBlock() {
         </DropdownMenu>
       </FieldRow>
 
-      <p className="text-[0.65625rem] leading-relaxed text-muted-foreground">
+      <p className="text-small leading-relaxed text-muted-foreground">
         {sttProvider === "openai" &&
           "Uses your official OpenAI API key and the Whisper model for transcription."}
         {sttProvider === "groq" &&
@@ -1473,7 +1465,7 @@ function VoiceBlock() {
               }}
               placeholder="whisper-large-v3-turbo"
               spellCheck={false}
-              className="h-8 font-mono text-[0.71875rem]"
+              className="h-8 font-mono text-label"
             />
           </FieldRow>
         </div>
@@ -1491,7 +1483,7 @@ function VoiceBlock() {
               }}
               placeholder={WHISPERCPP_DEFAULT_BASE_URL}
               spellCheck={false}
-              className="h-8 font-mono text-[0.71875rem]"
+              className="h-8 font-mono text-label"
             />
           </FieldRow>
         </div>
@@ -1502,7 +1494,7 @@ function VoiceBlock() {
 
 function Label({ children }: { children: React.ReactNode }) {
   return (
-    <span className="text-[0.6875rem] font-medium tracking-tight text-muted-foreground">
+    <span className="text-section tracking-tight text-muted-foreground">
       {children}
     </span>
   );

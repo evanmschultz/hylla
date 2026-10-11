@@ -333,6 +333,11 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> ServerCandidate 
                 locate: p.locate.clone(),
                 option: p.option.clone(),
             }),
+        build_dir: workspace.as_ref().and_then(|w| w.build_dir.clone()),
+        restart_on: workspace
+            .as_ref()
+            .map(|w| w.restart_on.clone())
+            .unwrap_or_default(),
     }
 }
 
@@ -503,6 +508,12 @@ impl From<IngestToolError> for rmcp::ErrorData {
                         Some(typed_data("unsupported_language", refusal)),
                     );
                 }
+                IngestError::Refused(refusal) => {
+                    return rmcp::ErrorData::invalid_params(
+                        message,
+                        Some(typed_data("refused", refusal.as_ref())),
+                    );
+                }
                 IngestError::TypeDoesNotCover(refusal) => {
                     return rmcp::ErrorData::invalid_params(
                         message,
@@ -667,6 +678,29 @@ impl Storage for StorageAdapter {
         r: &ArtifactRef,
     ) -> Result<Vec<hylla_storage::SnapshotVersion>, StorageError> {
         self.0.snapshot_versions(r).await
+    }
+
+    async fn snapshot_time(
+        &self,
+        scope: &Scope,
+        snapshot: Snapshot,
+    ) -> Result<Option<hylla_storage::SnapshotTime>, StorageError> {
+        self.0.snapshot_time(scope, snapshot).await
+    }
+
+    async fn row_window_times(
+        &self,
+        uuid: &str,
+    ) -> Result<Option<hylla_storage::RowWindowTimes>, StorageError> {
+        self.0.row_window_times(uuid).await
+    }
+
+    async fn node_windows(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+    ) -> Result<Vec<hylla_storage::RowWindowTimes>, StorageError> {
+        self.0.node_windows(scope, id).await
     }
 
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {

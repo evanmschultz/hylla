@@ -95,11 +95,11 @@ export function PathText({ path }: { path: string }): ReactElement {
 function FromTo({ from, to }: { from: string; to: string }): ReactElement {
   return (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 text-left">
-      <dt className="font-medium text-foreground">From</dt>
+      <dt className="text-foreground">From</dt>
       <dd className="overflow-x-auto" data-testid="explorer-move-from">
         <PathText path={from} />
       </dd>
-      <dt className="font-medium text-foreground">To</dt>
+      <dt className="text-foreground">To</dt>
       <dd className="overflow-x-auto" data-testid="explorer-move-to">
         <PathText path={to} />
       </dd>

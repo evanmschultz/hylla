@@ -6,24 +6,25 @@
 //! build fails loudly ([`AuditError::UnsupportedSchemaVersion`]) rather than
 //! being read through stale column assumptions.
 //!
-//! Seven versions today: v1 (all four tables) + v2 (adds the `pct` fraction CHECK
+//! Nine versions today: v1 (all four tables) + v2 (adds the `pct` fraction CHECK
 //! to `contributions`, [`DDL_V2`]) + v3 (adds `workflow_admissions`, the spawn
 //! lineage record, [`DDL_V3`]) + v4 (pins each admission's graph scope,
 //! [`DDL_V4`]) + v5 (records the deny declaration a run applied, [`DDL_V5`]) +
 //! v6 (a `uuid` on every row of every table, [`DDL_V6`]) + v7 (why a failed run
 //! stopped, [`DDL_V7`]) + v8 (each finished workflow run's audit report,
-//! [`DDL_V8`]).
+//! [`DDL_V8`]) + v9 (every time in the one stored form, [`DDL_V9`]).
 //! Each future change appends a `DDL_V{n}` step
 //! keyed on the pre-step version in [`migrate`] and bumps [`SCHEMA_VERSION`];
 //! every shipped `DDL_V*` block is FROZEN once released — later reshapes are new
 //! steps, never edits to an old block.
 
-use rusqlite::{Connection, TransactionBehavior};
+use hylla_sqlite::uuid_v4_default;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 use crate::{AuditError, error::SealDriverError};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 /// The v1 DDL (all four audit tables) applied as one `execute_batch`. [`migrate`]
 /// runs it and its `user_version` stamp in one transaction; every `CREATE` is
@@ -242,19 +243,6 @@ ALTER TABLE runs ADD COLUMN applied_deny_json TEXT;
 const V5_COLUMN_PRESENT: &str =
     "SELECT count(*) FROM pragma_table_info('runs') WHERE name = 'applied_deny_json'";
 
-/// A random RFC 4122 v4 UUID as lowercase hyphenated text, evaluated per row.
-/// SQL-side so every insert path — including a raw writer that never names the
-/// column — gets one without this crate taking a `uuid` dependency. The variant
-/// nibble uses `random() & 3` rather than `abs(random()) % 4`: `abs` raises an
-/// integer-overflow error on `i64::MIN`, which would fail an insert at random.
-macro_rules! uuid_v4_default {
-    () => {
-        "DEFAULT (lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || \
-         substr(lower(hex(randomblob(2))), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || \
-         substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))))"
-    };
-}
-
 /// v6: a `uuid` on every row of every audit table — every Hylla row is
 /// addressable by an opaque id independent of its natural key.
 ///
@@ -462,6 +450,195 @@ const DDL_V8_TABLE: &str = v8_table_ddl!();
 const V8_COLUMN_PRESENT: &str =
     "SELECT count(*) FROM pragma_table_info('runs') WHERE name = 'workflow_run_id'";
 
+/// v9: every time moves from epoch milliseconds to the one stored time form
+/// every Hylla database uses, RFC 3339 UTC with milliseconds
+/// ([`hylla_sqlite::utc`], DL-595 item 2), and each `*_ms` column is renamed
+/// for what it now holds: `runs.started_at`/`ended_at`, `tool_calls.at`,
+/// `gc_log.at`, `workflow_admissions.created_at`, `workflow_audits.created_at`.
+///
+/// The five tables are REBUILT, like [`DDL_V6`], because SQLite can neither
+/// change a column's type nor add a CHECK in place. Every row keeps its uuid
+/// and `gc_id`, and every column keeps its position. A stored millisecond
+/// value no four-digit year can hold has no stored form; [`migrate`] refuses
+/// it by name before this step runs ([`V9_UNSTORABLE`]), so no time is lost
+/// to a NULL.
+///
+/// FROZEN once released, like [`DDL_V1`].
+const DDL_V9: &str = concat!(
+    r#"
+CREATE TABLE runs_v9 (
+    run_id            TEXT PRIMARY KEY NOT NULL,
+    workflow_id       TEXT,
+    agent_id          TEXT NOT NULL,
+    run_kind          TEXT NOT NULL,
+    step_key          TEXT,
+    harness           TEXT NOT NULL,
+    model             TEXT NOT NULL,
+    started_at        TEXT NOT NULL CHECK (length(started_at) = 24),
+    ended_at          TEXT CHECK (ended_at IS NULL OR length(ended_at) = 24),
+    outcome           TEXT NOT NULL,
+    usage_json        TEXT NOT NULL,
+    transcript_xxh64  TEXT NOT NULL,
+    applied_deny_json TEXT,
+    uuid              TEXT NOT NULL UNIQUE "#,
+    uuid_v4_default!(),
+    r#",
+    failure_detail    TEXT,
+    workflow_run_id   TEXT,
+    output_bytes      INTEGER
+);
+INSERT INTO runs_v9 (run_id, workflow_id, agent_id, run_kind, step_key, harness, model,
+                     started_at, ended_at, outcome, usage_json, transcript_xxh64,
+                     applied_deny_json, uuid, failure_detail, workflow_run_id, output_bytes)
+    SELECT run_id, workflow_id, agent_id, run_kind, step_key, harness, model, "#,
+    hylla_sqlite::utc_from_ms_sql!("started_ms"),
+    ", ",
+    hylla_sqlite::utc_from_ms_sql!("ended_ms"),
+    r#",
+           outcome, usage_json, transcript_xxh64, applied_deny_json, uuid, failure_detail,
+           workflow_run_id, output_bytes
+    FROM runs;
+DROP TABLE runs;
+ALTER TABLE runs_v9 RENAME TO runs;
+
+CREATE TABLE tool_calls_v9 (
+    run_id        TEXT NOT NULL,
+    seq           INTEGER NOT NULL,
+    at            TEXT NOT NULL CHECK (length(at) = 24),
+    tool_name     TEXT NOT NULL,
+    args_json     TEXT NOT NULL,
+    result_digest TEXT NOT NULL,
+    result_bytes  INTEGER NOT NULL,
+    is_error      INTEGER NOT NULL CHECK (is_error IN (0, 1)),
+    uuid          TEXT NOT NULL UNIQUE "#,
+    uuid_v4_default!(),
+    r#",
+    PRIMARY KEY (run_id, seq)
+);
+INSERT INTO tool_calls_v9 (run_id, seq, at, tool_name, args_json, result_digest,
+                           result_bytes, is_error, uuid)
+    SELECT run_id, seq, "#,
+    hylla_sqlite::utc_from_ms_sql!("ts_ms"),
+    r#", tool_name, args_json, result_digest, result_bytes,
+           is_error, uuid
+    FROM tool_calls;
+DROP TABLE tool_calls;
+ALTER TABLE tool_calls_v9 RENAME TO tool_calls;
+
+CREATE TABLE gc_log_v9 (
+    gc_id                  INTEGER PRIMARY KEY,
+    at                     TEXT NOT NULL CHECK (length(at) = 24),
+    retention              TEXT NOT NULL,
+    pruned_runs            INTEGER NOT NULL,
+    pruned_calls           INTEGER NOT NULL,
+    uuid                   TEXT NOT NULL UNIQUE "#,
+    uuid_v4_default!(),
+    r#",
+    pruned_workflow_audits INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO gc_log_v9 (gc_id, at, retention, pruned_runs, pruned_calls, uuid,
+                       pruned_workflow_audits)
+    SELECT gc_id, "#,
+    hylla_sqlite::utc_from_ms_sql!("ts_ms"),
+    r#", retention, pruned_runs, pruned_calls, uuid,
+           pruned_workflow_audits
+    FROM gc_log;
+DROP TABLE gc_log;
+ALTER TABLE gc_log_v9 RENAME TO gc_log;
+
+CREATE TABLE workflow_admissions_v9 (
+    workflow_run_id        TEXT PRIMARY KEY NOT NULL,
+    root_workflow_run_id   TEXT NOT NULL,
+    parent_workflow_run_id TEXT,
+    parent_agent_run_id    TEXT,
+    depth                  INTEGER NOT NULL,
+    definition_ancestry    TEXT NOT NULL CHECK (json_valid(definition_ancestry)),
+    capability_hash        TEXT NOT NULL,
+    created_at             TEXT NOT NULL CHECK (length(created_at) = 24),
+    artifact_id            TEXT NOT NULL,
+    branch                 TEXT NOT NULL,
+    snapshot               INTEGER NOT NULL,
+    uuid                   TEXT NOT NULL UNIQUE "#,
+    uuid_v4_default!(),
+    r#"
+);
+INSERT INTO workflow_admissions_v9 (workflow_run_id, root_workflow_run_id,
+                                    parent_workflow_run_id, parent_agent_run_id, depth,
+                                    definition_ancestry, capability_hash, created_at,
+                                    artifact_id, branch, snapshot, uuid)
+    SELECT workflow_run_id, root_workflow_run_id, parent_workflow_run_id,
+           parent_agent_run_id, depth, definition_ancestry, capability_hash, "#,
+    hylla_sqlite::utc_from_ms_sql!("created_ms"),
+    r#",
+           artifact_id, branch, snapshot, uuid
+    FROM workflow_admissions;
+DROP TABLE workflow_admissions;
+ALTER TABLE workflow_admissions_v9 RENAME TO workflow_admissions;
+
+CREATE TABLE workflow_audits_v9 (
+    workflow_run_id TEXT PRIMARY KEY NOT NULL,
+    workflow_id     TEXT NOT NULL,
+    created_at      TEXT NOT NULL CHECK (length(created_at) = 24),
+    report_json     TEXT NOT NULL CHECK (json_valid(report_json)),
+    uuid            TEXT NOT NULL UNIQUE "#,
+    uuid_v4_default!(),
+    r#"
+);
+INSERT INTO workflow_audits_v9 (workflow_run_id, workflow_id, created_at, report_json, uuid)
+    SELECT workflow_run_id, workflow_id, "#,
+    hylla_sqlite::utc_from_ms_sql!("created_ms"),
+    r#", report_json, uuid
+    FROM workflow_audits;
+DROP TABLE workflow_audits;
+ALTER TABLE workflow_audits_v9 RENAME TO workflow_audits;
+"#
+);
+
+/// Every millisecond column [`DDL_V9`] converts, as `(table, column)`.
+const V9_TIME_COLUMNS: [(&str, &str); 6] = [
+    ("runs", "started_ms"),
+    ("runs", "ended_ms"),
+    ("tool_calls", "ts_ms"),
+    ("gc_log", "ts_ms"),
+    ("workflow_admissions", "created_ms"),
+    ("workflow_audits", "created_ms"),
+];
+
+/// The first stored millisecond value in `table`.`column` that has no stored
+/// time form, if any. Read before [`DDL_V9`] so a nullable column cannot
+/// quietly convert a real time to NULL.
+fn v9_unstorable(conn: &Connection, table: &str, column: &str) -> Result<Option<i64>, AuditError> {
+    conn.query_row(
+        &format!(
+            "SELECT {column} FROM {table} WHERE {column} IS NOT NULL AND (\
+             typeof({column}) <> 'integer' OR {column} < {min} OR {column} > {max}) LIMIT 1",
+            min = hylla_sqlite::utc::MIN_MS,
+            max = hylla_sqlite::utc::MAX_MS,
+        ),
+        (),
+        |row| row.get(0),
+    )
+    .optional()
+    .seal()
+}
+
+/// Refuses the v9 step, naming the first stored time it could not carry.
+fn v9_refuse_unstorable(conn: &Connection) -> Result<(), AuditError> {
+    for (table, column) in V9_TIME_COLUMNS {
+        if let Some(value) = v9_unstorable(conn, table, column)? {
+            return Err(AuditError::CorruptRow(format!(
+                "{table}.{column} holds {value}, which no year from 0000 to 9999 can hold; \
+                 the time-form step converts nothing until it is fixed"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Whether [`DDL_V9`] has already landed on this file.
+const V9_COLUMN_PRESENT: &str =
+    "SELECT count(*) FROM pragma_table_info('runs') WHERE name = 'started_at'";
+
 /// The tables [`DDL_V6`] rebuilds, which is every table audit.db had at v6.
 const V6_TABLES: [&str; 5] = [
     "runs",
@@ -563,7 +740,12 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<(), AuditError> {
             6 => DDL_V7,
             7 if column_present(&tx, V8_COLUMN_PRESENT)? => DDL_V8_TABLE,
             7 => DDL_V8,
-            // Unreachable while SCHEMA_VERSION == 8: every gap has a step above.
+            8 if column_present(&tx, V9_COLUMN_PRESENT)? => "",
+            8 => {
+                v9_refuse_unstorable(&tx)?;
+                DDL_V9
+            }
+            // Unreachable while SCHEMA_VERSION == 9: every gap has a step above.
             other => {
                 return Err(AuditError::CorruptRow(format!(
                     "no migration step from schema version {other}"
@@ -691,8 +873,8 @@ mod tests {
             let values: Vec<&str> = kept.iter().map(|(_, v)| *v).collect();
             conn.execute_batch(&format!(
                 "INSERT INTO workflow_admissions (workflow_run_id, root_workflow_run_id, \
-                 depth, definition_ancestry, capability_hash, created_ms, {}) \
-                 VALUES ('w-{omitted}','w-{omitted}',0,'[]','h',1,{})",
+                 depth, definition_ancestry, capability_hash, created_at, {}) \
+                 VALUES ('w-{omitted}','w-{omitted}',0,'[]','h','1970-01-01T00:00:00.001Z',{})",
                 names.join(", "),
                 values.join(", ")
             ))
@@ -850,9 +1032,10 @@ mod tests {
         let mut conn = file_conn(dir.path());
         migrate(&mut conn).expect("migrate");
         conn.execute_batch(
-            "INSERT INTO runs (run_id, agent_id, run_kind, harness, model, started_ms, \
+            "INSERT INTO runs (run_id, agent_id, run_kind, harness, model, started_at, \
              outcome, usage_json, transcript_xxh64, applied_deny_json) \
-             VALUES ('r1','a','agent','claude','opus',1,'ok','{}','xh','[]')",
+             VALUES ('r1','a','agent','claude','opus','1970-01-01T00:00:00.001Z','ok','{}', \
+             'xh','[]')",
         )
         .expect("seed run");
         conn.execute_batch("PRAGMA user_version = 4")
@@ -924,6 +1107,7 @@ mod tests {
             ("DDL_V4", DDL_V4, 0x3884_9298_93f6_d90d),
             ("DDL_V5", DDL_V5, 0xbe4d_8615_ecec_126d),
             ("DDL_V6", DDL_V6, 0x0635_f936_c01d_9ffc),
+            ("DDL_V9", DDL_V9, 0x3c5f_f8e5_8db5_90db),
         ] {
             assert_eq!(
                 ddl_digest(block),
@@ -968,21 +1152,24 @@ mod tests {
         migrate(&mut conn).expect("migrate");
         let columns = "workflow_run_id, root_workflow_run_id, parent_workflow_run_id, \
                        parent_agent_run_id, depth, definition_ancestry, capability_hash, \
-                       created_ms, artifact_id, branch, snapshot";
+                       created_at, artifact_id, branch, snapshot";
+        let at = "'1970-01-01T00:00:00.007Z'";
         conn.execute_batch(&format!(
             "INSERT INTO workflow_admissions ({columns}) \
-             VALUES ('w1','w0',NULL,NULL,4096,'[\"d\"]','h',7,'art','main',1)"
+             VALUES ('w1','w0',NULL,NULL,4096,'[\"d\"]','h',{at},'art','main',1)"
         ))
         .expect("deep lineage is accepted, not capped");
         assert_eq!(
             scalar_i64(&conn, "SELECT depth FROM workflow_admissions"),
             4096
         );
-        conn.execute_batch(&format!(
-            "INSERT INTO workflow_admissions ({columns}) \
-             VALUES ('w2','w0',NULL,NULL,1,'not-json','h',7,'art','main',1)"
-        ))
-        .expect_err("malformed ancestry rejected at the storage layer");
+        let err = conn
+            .execute_batch(&format!(
+                "INSERT INTO workflow_admissions ({columns}) \
+                 VALUES ('w2','w0',NULL,NULL,1,'not-json','h',{at},'art','main',1)"
+            ))
+            .expect_err("malformed ancestry rejected at the storage layer");
+        assert!(err.to_string().contains("CHECK"), "{err}");
     }
 
     /// Seeds a real v5 file (schema + stamp): the last shape shipped without uuids.
@@ -1269,8 +1456,9 @@ mod tests {
         )
         .expect_err("pct CHECK survives the rebuild");
         conn.execute_batch(
-            "INSERT INTO tool_calls (run_id, seq, ts_ms, tool_name, args_json, \
-             result_digest, result_bytes, is_error) VALUES ('old-r1',1,1,'t','{}','d',1,0)",
+            "INSERT INTO tool_calls (run_id, seq, at, tool_name, args_json, \
+             result_digest, result_bytes, is_error) \
+             VALUES ('old-r1',1,'1970-01-01T00:00:00.001Z','t','{}','d',1,0)",
         )
         .expect_err("tool_calls primary key survives the rebuild");
 
@@ -1368,15 +1556,17 @@ mod tests {
             "a pass journaled before v8 removed no report, because none existed"
         );
         conn.execute_batch(
-            "INSERT INTO workflow_audits (workflow_run_id, workflow_id, created_ms, report_json) \
-             VALUES ('wf-run', 'wf', 1, '{}')",
+            "INSERT INTO workflow_audits (workflow_run_id, workflow_id, created_at, report_json) \
+             VALUES ('wf-run', 'wf', '1970-01-01T00:00:00.001Z', '{}')",
         )
         .expect("the new table takes a report");
-        conn.execute_batch(
-            "INSERT INTO workflow_audits (workflow_run_id, workflow_id, created_ms, report_json) \
-             VALUES ('wf-bad', 'wf', 1, 'not json')",
-        )
-        .expect_err("the report column holds JSON only");
+        let err = conn
+            .execute_batch(
+                "INSERT INTO workflow_audits (workflow_run_id, workflow_id, created_at, \
+                 report_json) VALUES ('wf-bad', 'wf', '1970-01-01T00:00:00.001Z', 'not json')",
+            )
+            .expect_err("the report column holds JSON only");
+        assert!(err.to_string().contains("CHECK"), "{err}");
 
         conn.execute_batch("PRAGMA user_version = 7")
             .expect("rewind");
@@ -1386,6 +1576,166 @@ mod tests {
             1,
             "a replayed step keeps the report already written"
         );
+    }
+
+    /// Seeds a real v8 file holding one row in every table, every time in
+    /// epoch millis, the way a v8 build wrote them.
+    fn seed_populated_v8(conn: &Connection) {
+        seed_v5(conn);
+        populate_v5(conn);
+        conn.execute_batch(in_open_tx(DDL_V6).expect("v6 body"))
+            .expect("v6");
+        conn.execute_batch(DDL_V7).expect("v7");
+        conn.execute_batch(DDL_V8).expect("v8");
+        conn.execute_batch(
+            "INSERT INTO workflow_audits (workflow_run_id, workflow_id, created_ms, report_json) \
+             VALUES ('old-wr', 'wf', 1760051560503, '{}'); \
+             PRAGMA user_version = 8;",
+        )
+        .expect("v8 report and stamp");
+    }
+
+    /// A populated v8 file moves every time to the one stored form in place:
+    /// same instants, same uuids, same `gc_id`, same row counts, and the Rust
+    /// API reads the same millis back.
+    #[tokio::test]
+    async fn a_v8_file_moves_every_time_to_the_stored_form_keeping_every_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let before = {
+            let conn = file_conn(dir.path());
+            seed_populated_v8(&conn);
+            every_uuid(&conn)
+        };
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
+        let db = crate::AuditDb::open(&path).await.expect("open upgrades");
+        let conn = file_conn(dir.path());
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), SCHEMA_VERSION);
+        assert_eq!(every_uuid(&conn), before, "every row keeps its uuid");
+
+        let texts = |sql: &str| column::<Option<String>>(&conn, sql);
+        assert_eq!(
+            texts("SELECT started_at FROM runs ORDER BY run_id"),
+            [
+                Some("1970-01-01T00:00:00.001Z".to_owned()),
+                Some("1970-01-01T00:00:00.003Z".to_owned())
+            ]
+        );
+        assert_eq!(
+            texts("SELECT ended_at FROM runs ORDER BY run_id"),
+            [Some("1970-01-01T00:00:00.002Z".to_owned()), None],
+            "an absent end stays absent"
+        );
+        assert_eq!(
+            texts("SELECT at FROM tool_calls ORDER BY seq"),
+            [
+                Some("1970-01-01T00:00:00.001Z".to_owned()),
+                Some("1970-01-01T00:00:00.002Z".to_owned())
+            ]
+        );
+        assert_eq!(
+            texts("SELECT at FROM gc_log WHERE gc_id = 41"),
+            [Some("1970-01-01T00:00:00.005Z".to_owned())]
+        );
+        assert_eq!(
+            texts("SELECT created_at FROM workflow_admissions"),
+            [Some("1970-01-01T00:00:00.009Z".to_owned())]
+        );
+        assert_eq!(
+            texts("SELECT created_at FROM workflow_audits"),
+            [Some("2025-10-09T23:12:40.503Z".to_owned())]
+        );
+        for table in [
+            "runs",
+            "tool_calls",
+            "gc_log",
+            "workflow_admissions",
+            "workflow_audits",
+        ] {
+            assert_eq!(
+                scalar_i64(
+                    &conn,
+                    &format!(
+                        "SELECT count(*) FROM pragma_table_info('{table}') \
+                         WHERE name LIKE '%\\_ms' ESCAPE '\\'"
+                    )
+                ),
+                0,
+                "{table} keeps no millisecond column"
+            );
+        }
+
+        let run = db.run("old-r1").await.expect("read").expect("run");
+        assert_eq!((run.started_ms, run.ended_ms), (1, Some(2)));
+        let calls = db.tool_calls("old-r1", None).await.expect("calls").items;
+        assert_eq!(calls.iter().map(|c| c.ts_ms).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(
+            db.workflow_audit("old-wr")
+                .await
+                .expect("read")
+                .expect("report")
+                .created_ms,
+            1_760_051_560_503
+        );
+    }
+
+    /// A stored millisecond value no four-digit year can hold refuses the v9
+    /// step by name, with the v8 file left exactly as it was.
+    #[test]
+    fn an_unstorable_v8_time_refuses_the_v9_step_untouched() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut conn = file_conn(dir.path());
+        seed_populated_v8(&conn);
+        conn.execute_batch(&format!(
+            "UPDATE runs SET ended_ms = {} WHERE run_id = 'old-r1'",
+            hylla_sqlite::utc::MAX_MS + 1
+        ))
+        .expect("plant an unstorable end");
+
+        let err = migrate(&mut conn).expect_err("refused");
+        assert!(
+            matches!(&err, AuditError::CorruptRow(detail) if detail.contains("runs.ended_ms")),
+            "{err:?}"
+        );
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 8);
+        assert_eq!(
+            scalar_i64(&conn, "SELECT ended_ms FROM runs WHERE run_id = 'old-r1'"),
+            hylla_sqlite::utc::MAX_MS + 1
+        );
+    }
+
+    /// Every time a fresh file stores is the one stored form, written through
+    /// every production insert path.
+    #[tokio::test]
+    async fn every_stored_time_is_the_one_form() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
+        let db = crate::AuditDb::open(&path).await.expect("open");
+        write_through_every_insert_path(&db, "form").await;
+        let conn = file_conn(dir.path());
+        let mut read = 0;
+        for (table, name) in [
+            ("runs", "started_at"),
+            ("runs", "ended_at"),
+            ("tool_calls", "at"),
+            ("gc_log", "at"),
+            ("workflow_admissions", "created_at"),
+            ("workflow_audits", "created_at"),
+        ] {
+            for text in column::<Option<String>>(
+                &conn,
+                &format!("SELECT {name} FROM {table} WHERE {name} IS NOT NULL"),
+            )
+            .into_iter()
+            .flatten()
+            {
+                hylla_sqlite::utc::parse(&text)
+                    .unwrap_or_else(|e| panic!("{table}.{name} {text:?}: {e}"));
+                read += 1;
+            }
+        }
+        assert!(read >= 6, "every time column held a time: {read}");
     }
 
     /// Uniqueness under WRITERS THAT OVERLAP, on the on-disk substrate that is

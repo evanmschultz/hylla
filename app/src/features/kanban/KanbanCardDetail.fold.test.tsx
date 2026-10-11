@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 
-import { NO_FOLDER } from "@/features/attachments/AddFiles";
+import { NO_PROJECT } from "@/features/attachments/AddFiles";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { AttachmentPlace, HyllaClient, KanbanFreeCard } from "@/lib/hylla";
 import { useWorkingFolder } from "@/lib/workingFolder";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   cleanup,
   fireEvent,
@@ -12,7 +13,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   afterEach,
   beforeEach,
@@ -506,15 +506,14 @@ describe("the card's own files", () => {
 });
 
 describe("the pinned box's +", () => {
-  it("with no folder open, is held back and says why before anything is picked", () => {
+  it("with no project open, says why before anything is picked", () => {
     useWorkingFolder.getState().set(null);
     render(
       <KanbanCardDetail card={boardCard()} client={client()} {...props} />,
     );
     const form = screen.getByTestId("kanban-comment-form");
     const plus = within(form).getByTestId("add-files-button");
-    expect(plus.hasAttribute("disabled")).toBe(true);
-    const why = within(form).getByText(NO_FOLDER);
+    const why = within(form).getByText(NO_PROJECT);
     expect(why.className).not.toContain("sr-only");
     // Beside Send, on Send's line.
     expect(plus.closest("[data-composer-send-row]")).not.toBeNull();

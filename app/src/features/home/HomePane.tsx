@@ -32,11 +32,11 @@ export function HomePane({ onOpenGraph, onOpenTerminal }: Props) {
         <div className="flex flex-col gap-2">
           <h1
             id="home-title"
-            className="text-2xl font-semibold tracking-tight text-foreground"
+            className="text-page tracking-tight text-foreground"
           >
             Hylla
           </h1>
-          <p className="text-[0.9375rem] leading-relaxed text-muted-foreground">
+          <p className="text-body leading-relaxed text-muted-foreground">
             Your code and docs, as a graph you can search.
           </p>
         </div>
@@ -71,9 +71,9 @@ export function HomePane({ onOpenGraph, onOpenTerminal }: Props) {
         <Fold
           title="What can I do here?"
           className="w-full"
-          labelClassName="text-sm text-muted-foreground"
+          labelClassName="text-label text-muted-foreground"
         >
-          <ul className="mt-2 flex list-none flex-col gap-2 text-sm leading-relaxed text-muted-foreground">
+          <ul className="mt-2 flex list-none flex-col gap-2 text-body leading-relaxed text-muted-foreground">
             <li>Add a project from the graph, by its folder path.</li>
             <li>Search it by meaning, not only by text.</li>
             <li>Run commands and agents in the terminal.</li>

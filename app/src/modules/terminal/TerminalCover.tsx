@@ -95,7 +95,7 @@ export function TerminalCover({
           data-testid="terminal-cover-words"
           className={
             reading
-              ? "flex min-w-0 flex-1 flex-col [&>*]:text-xs"
+              ? "flex min-w-0 flex-1 flex-col [&>*]:text-small"
               : "flex flex-col items-center gap-1.5"
           }
         >
