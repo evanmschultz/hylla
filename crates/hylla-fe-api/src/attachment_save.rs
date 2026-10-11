@@ -499,17 +499,33 @@ pub async fn open_project(
     work: &WorkGraph,
     settings: &SettingsDb,
 ) -> Result<OpenProject, AttachmentSaveError> {
+    Ok(open_project_checked(work, settings).await?.0)
+}
+
+/// [`open_project`], and whether this read closed a project that had gone:
+/// a host tells its windows and the paired phone, which would otherwise keep
+/// offering a place Hylla refuses until they next asked.
+///
+/// # Errors
+/// Settings failures.
+pub async fn open_project_checked(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+) -> Result<(OpenProject, bool), AttachmentSaveError> {
     let Some(project) = settings.open_project().await? else {
-        return Ok(OpenProject { project: None });
+        return Ok((OpenProject { project: None }, false));
     };
     if project_for(work, Path::new(&project)).is_ok_and(|root| root == project) {
-        return Ok(OpenProject {
-            project: Some(project),
-        });
+        return Ok((
+            OpenProject {
+                project: Some(project),
+            },
+            false,
+        ));
     }
     tracing::warn!(%project, "the open project is gone or refused; none is open now");
     settings.open_project_set(None).await?;
-    Ok(OpenProject { project: None })
+    Ok((OpenProject { project: None }, true))
 }
 
 /// Opens the project `dir` is in, and answers it with whether it changed. A

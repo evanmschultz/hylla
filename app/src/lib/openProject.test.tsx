@@ -48,7 +48,9 @@ function Shell({
 
 describe("useOpenProjectSync", () => {
   it("the desktop opens the project of the folder it works in, and a terminal moving home keeps it", async () => {
-    const fake = new FakeAttachments("/work/hylla", true);
+    const fake = new FakeAttachments("/work/hylla", true, {
+      noProject: ["/Users/me"],
+    });
     const client = desktop(fake);
     const { rerender } = render(
       <Shell client={client} publish="/work/hylla/src" />,
@@ -91,5 +93,21 @@ describe("useOpenProjectSync", () => {
       expect(useWorkingFolder.getState().folder).toBe("/work/hylla"),
     );
     setLinkStatus("connecting");
+  });
+
+  // Deleted in Finder while Hylla was behind it: coming back to the window
+  // is when the person can next add a file, so that is when it is read.
+  it("the desktop reads again when its window comes back, and a project whose folder went is closed", async () => {
+    const fake = new FakeAttachments("/work/hylla", true);
+    const client = desktop(fake);
+    render(<Shell client={client} publish="/work/hylla" />);
+    await waitFor(() =>
+      expect(useWorkingFolder.getState().folder).toBe("/work/hylla"),
+    );
+    fake.gone = true;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(useWorkingFolder.getState().folder).toBeNull());
   });
 });

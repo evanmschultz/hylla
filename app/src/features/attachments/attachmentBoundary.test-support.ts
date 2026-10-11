@@ -107,13 +107,21 @@ export class FakeAttachments {
   opened: string | null = null;
   /** Where the desktop was started, as `workspace_current_dir` answers. */
   readonly startedIn: string;
+  /**
+   * Folders the desktop refuses as no project, as it refuses the home folder
+   * and its own data folder: their `.hylla` folder is one it never saves in.
+   */
+  readonly noProject: readonly string[];
+  /** The project's folder has gone from the disk, moved or deleted. */
+  gone = false;
 
   /**
    * @param project the project's root, as the desktop names it (its real path).
    * @param inRepo whether the project is a git repository.
    * @param options a choice already recorded for the project, usable or not,
-   *   the declared size limit, the folders open in Hylla, and where the
-   *   desktop was started (the project when absent).
+   *   the declared size limit, the folders open in Hylla, where the desktop
+   *   was started (the project when absent), and folders refused as no
+   *   project.
    */
   constructor(
     readonly project: string,
@@ -123,20 +131,25 @@ export class FakeAttachments {
       maxBytes?: number;
       open?: string[];
       startedIn?: string;
+      noProject?: string[];
     } = {},
   ) {
     this.chosen = options.chosen;
     this.maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
     this.open = options.open;
     this.startedIn = options.startedIn ?? project;
+    this.noProject = options.noProject ?? [];
   }
 
   /**
-   * What `hylla_open_project_set` answers: a folder in the project opens it;
-   * any other folder is no project, and the open one stays.
+   * The project `dir` is in, as the desktop finds it, or its refusal: a
+   * folder refused as no project, or the project's folder gone. Any other
+   * folder is one this fake does not hold, and a test that names one has a
+   * mistake in it: the desktop's answer there is not the fake's to guess
+   * (outside a repository it is a project of its own).
    */
-  openProjectSet(dir: string): { project: string } {
-    if (dir !== this.project && !dir.startsWith(`${this.project}/`)) {
+  private projectOf(dir: string): string {
+    if (this.noProject.includes(dir)) {
       throw {
         error:
           "That folder is not a project Hylla saves files in. Choose a project.",
@@ -144,8 +157,37 @@ export class FakeAttachments {
         choose_project: true,
       } satisfies Refusal;
     }
-    this.opened = this.project;
-    return { project: this.project };
+    if (dir !== this.project && !dir.startsWith(`${this.project}/`)) {
+      throw new Error(`the fake holds ${this.project}, not ${dir}`);
+    }
+    if (this.gone) {
+      throw {
+        error:
+          "That folder is gone, or is not one Hylla can use. Choose a project.",
+        detail: `${dir} is not a folder Hylla can save attachments for: No such file or directory (os error 2)`,
+        choose_project: true,
+      } satisfies Refusal;
+    }
+    return this.project;
+  }
+
+  /**
+   * What `hylla_open_project` answers: the open project, which is no longer
+   * open once its folder has gone.
+   */
+  openProject(): { project: string | null } {
+    if (this.gone && this.opened === this.project) this.opened = null;
+    return { project: this.opened };
+  }
+
+  /**
+   * What `hylla_open_project_set` answers: a folder in the project opens it;
+   * a folder refused as no project, or gone, leaves the open one as it was.
+   */
+  openProjectSet(dir: string): { project: string } {
+    const project = this.projectOf(dir);
+    this.opened = project;
+    return { project };
   }
 
   /** The project's own `.hylla` folder: only a folder below it is used. */
@@ -339,26 +381,15 @@ export class FakeAttachments {
   ): unknown {
     const a = (args ?? {}) as Record<string, unknown>;
     switch (cmd) {
-      case "hylla_attachment_place": {
-        const dir = String(a.dir);
-        if (dir !== this.project && !dir.startsWith(`${this.project}/`)) {
-          // The fake holds one project: any other folder is one that has
-          // gone, as the desktop answers for a folder not there.
-          throw {
-            error:
-              "That folder is gone, or is not one Hylla can use. Choose a project.",
-            detail: `${dir} is not a folder Hylla can save attachments for: No such file or directory (os error 2)`,
-            choose_project: true,
-          } satisfies Refusal;
-        }
+      case "hylla_attachment_place":
+        this.projectOf(String(a.dir));
         return this.place();
-      }
       case "hylla_attachment_place_choose":
         return this.choose(String(a.project), (a.folder as string) ?? null);
       case "hylla_attachment_copy_in":
         return this.copyIn(String(a.source));
       case "hylla_open_project":
-        return { project: this.opened };
+        return this.openProject();
       case "hylla_open_project_set":
         return this.openProjectSet(String(a.dir));
       case "workspace_current_dir":

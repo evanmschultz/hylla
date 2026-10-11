@@ -42,10 +42,12 @@ export function useOpenProjectSync(
     heard.current += 1;
     useWorkingFolder.getState().set(project);
   };
-  // Read again, and listened for again, each time the phone's link comes up
-  // and each time the app is brought back: a read made before the desktop
-  // let the phone ask, or while the link was down, said nothing, and a
-  // change made meanwhile sent no event this side could hear.
+  // Read again each time the phone's link comes up and each time the app or
+  // its window is brought back: a read made before the desktop let the phone
+  // ask, or while the link was down, said nothing, and a change made
+  // meanwhile sent no event this side could hear. A project whose folder was
+  // moved or deleted meanwhile is closed by that read, which the desktop then
+  // tells every window and the phone.
   const [asked, setAsked] = useState(0);
   useEffect(() => {
     const again = () => setAsked((n) => n + 1);
@@ -56,13 +58,15 @@ export function useOpenProjectSync(
       if (document.visibilityState === "visible") again();
     };
     document.addEventListener("visibilitychange", onShown);
+    window.addEventListener("focus", again);
     return () => {
       offLink();
       document.removeEventListener("visibilitychange", onShown);
+      window.removeEventListener("focus", again);
     };
   }, []);
-  // Read once, then followed: what the desktop has open, even before this
-  // window says where it works.
+  // Read, then followed: what the desktop has open, even before this window
+  // says where it works.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `take` only writes the store and a ref; `asked` is the trigger.
   useEffect(() => {
     let live = true;
@@ -73,11 +77,17 @@ export function useOpenProjectSync(
       },
       (e: unknown) => console.error("[hylla] open project read failed:", e),
     );
-    if (!isTauriRuntime()) {
-      return () => {
-        live = false;
-      };
-    }
+    return () => {
+      live = false;
+    };
+  }, [client, asked]);
+
+  // Listened for once: the phone's link registers its desktop listeners
+  // again on every new link (`setRemoteInvoker`).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `take` only writes the store and a ref.
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let live = true;
     let unlisten: (() => void) | null = null;
     listen<{ project?: string | null }>(OPEN_PROJECT_EVENT, (e) => {
       if (live) take(e.payload.project ?? null);
@@ -92,7 +102,7 @@ export function useOpenProjectSync(
       live = false;
       unlisten?.();
     };
-  }, [client, asked]);
+  }, [client]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `take` only writes the store and a ref.
   useEffect(() => {

@@ -18,10 +18,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hylla_fe_api::attachment_save::{
-    attachment_place, attachment_place_choose, attachment_save_refusal, card_attach, copy_in_dropped,
-    files_inside_open_folders, inside_open_folders, open_project, open_project_set, AttachmentPlace,
-    AttachmentSaveError, OpenProject,
-    AttachmentSaveRefusal, OpenFolderUse, SavedAttachment, UploadPart, UploadStep,
+    attachment_place, attachment_place_choose, attachment_save_refusal, card_attach,
+    copy_in_dropped, files_inside_open_folders, inside_open_folders, open_project_checked,
+    open_project_set, AttachmentPlace, AttachmentSaveError, AttachmentSaveRefusal, OpenFolderUse,
+    OpenProject, SavedAttachment, UploadPart, UploadStep,
 };
 use hylla_fe_api::card_write::{card_comment, card_create, card_write_refusal, CardWriteError};
 use hylla_fe_api::work_board::{
@@ -398,11 +398,12 @@ pub async fn hylla_attachment_place(
 /// project the desktop has open changes; its payload is [`OpenProject`].
 pub const OPEN_PROJECT_EVENT: &str = "hylla://open-project";
 
-/// Tauri-free core of [`hylla_open_project`].
+/// Tauri-free core of [`hylla_open_project`]: the open project, and whether
+/// this read closed one whose folder had gone, which the caller announces.
 pub(crate) async fn open_project_impl(
     state: &HyllaState,
-) -> Result<OpenProject, AttachmentSaveRefusal> {
-    open_project(state.work(), state.settings())
+) -> Result<(OpenProject, bool), AttachmentSaveRefusal> {
+    open_project_checked(state.work(), state.settings())
         .await
         .map_err(|e| refused(&e))
 }
@@ -436,12 +437,17 @@ pub(crate) fn announce_open_project<R: tauri::Runtime>(
 }
 
 /// The project the desktop has open: where a new file is saved on every
-/// surface. None until one is opened or chosen.
+/// surface. None until one is opened or chosen, or once its folder has gone.
 #[tauri::command]
 pub async fn hylla_open_project(
+    app: tauri::AppHandle,
     state: State<'_, HyllaState>,
 ) -> Result<OpenProject, AttachmentSaveRefusal> {
-    open_project_impl(&state).await
+    let (open, closed) = open_project_impl(&state).await?;
+    if closed {
+        announce_open_project(&app, &open);
+    }
+    Ok(open)
 }
 
 /// Opens the project `dir` is in, on the desktop and the paired phone at
@@ -1360,13 +1366,16 @@ mod tests {
     async fn a_dropped_screenshot_thumbnail_is_saved_into_the_project() {
         let s = attach_scene().await;
         std::fs::create_dir_all(s.project.join(".git")).expect("a repository");
-        let data = hylla_config::resolve_data_dirs(&crate::hylla::test_cascade(s._root.path()), None)
-            .expect("dirs")
-            .root
-            .path
-            .into_std_path_buf();
+        let data =
+            hylla_config::resolve_data_dirs(&crate::hylla::test_cascade(s._root.path()), None)
+                .expect("dirs")
+                .root
+                .path
+                .into_std_path_buf();
         let held_in = data.join("drops");
-        let held = held_in.join("1-abcd1234").join("Screenshot 2026-10-09 at 10.00.00.png");
+        let held = held_in
+            .join("1-abcd1234")
+            .join("Screenshot 2026-10-09 at 10.00.00.png");
         std::fs::create_dir_all(held.parent().expect("folder")).expect("holding folder");
         std::fs::write(&held, b"\x89PNG\r\n\x1a\nthumbnail").expect("held copy");
         let dir = s.project.display().to_string();
@@ -1405,7 +1414,10 @@ mod tests {
         )
         .await
         .expect_err("Hylla's own data, named");
-        assert!(refused.error.starts_with("Hylla will not attach this file"), "{refused:?}");
+        assert!(
+            refused.error.starts_with("Hylla will not attach this file"),
+            "{refused:?}"
+        );
 
         #[cfg(unix)]
         {
@@ -1442,7 +1454,7 @@ mod tests {
         std::fs::create_dir_all(s.project.join("src/deep")).expect("src");
         assert_eq!(
             open_project_impl(&s.state).await.expect("read"),
-            OpenProject { project: None }
+            (OpenProject { project: None }, false)
         );
         let project = s.project.display().to_string();
         let (open, changed) = open_project_set_impl(
@@ -1452,36 +1464,58 @@ mod tests {
         )
         .await
         .expect("open");
-        assert_eq!((open.project.as_deref(), changed), (Some(project.as_str()), true));
+        assert_eq!(
+            (open.project.as_deref(), changed),
+            (Some(project.as_str()), true)
+        );
         let (_, again) = open_project_set_impl(&s.state, &s.registry, &project)
             .await
             .expect("the same project");
         assert!(!again, "opening the open project again changes nothing");
 
-        let data = hylla_config::resolve_data_dirs(&crate::hylla::test_cascade(s._root.path()), None)
-            .expect("dirs")
-            .root
-            .path
-            .into_std_path_buf();
+        let data =
+            hylla_config::resolve_data_dirs(&crate::hylla::test_cascade(s._root.path()), None)
+                .expect("dirs")
+                .root
+                .path
+                .into_std_path_buf();
         s.registry.authorize(&data).expect("open the data folder");
         let refused = open_project_set_impl(&s.state, &s.registry, &data.display().to_string())
             .await
             .expect_err("Hylla's data folder is no project");
         assert!(refused.choose_project, "{refused:?}");
         assert_eq!(
-            open_project_impl(&s.state).await.expect("read").project.as_deref(),
-            Some(project.as_str()),
+            open_project_impl(&s.state).await.expect("read"),
+            (
+                OpenProject {
+                    project: Some(project.clone())
+                },
+                false
+            ),
             "a refused folder leaves the open project as it was"
         );
         assert_eq!(
-            s.state.settings().open_project().await.expect("row").as_deref(),
+            s.state
+                .settings()
+                .open_project()
+                .await
+                .expect("row")
+                .as_deref(),
             Some(project.as_str())
         );
 
+        // The read that finds the folder gone closes the project and says so,
+        // so the command tells every window and the phone: a window still
+        // showing it would offer a place Hylla refuses.
         std::fs::remove_dir_all(&s.project).expect("the project folder goes");
         assert_eq!(
             open_project_impl(&s.state).await.expect("read"),
-            OpenProject { project: None }
+            (OpenProject { project: None }, true)
+        );
+        assert_eq!(
+            open_project_impl(&s.state).await.expect("read"),
+            (OpenProject { project: None }, false),
+            "closed once, so announced once"
         );
     }
 

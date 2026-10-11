@@ -88,7 +88,7 @@ vi.mock("@tanstack/react-virtual", () => ({
   }),
 }));
 
-import FolderPicker from "./FolderPicker";
+import FolderPicker, { ProjectPicker } from "./FolderPicker";
 
 beforeAll(() => {
   globalThis.ResizeObserver ??= class {
@@ -191,5 +191,58 @@ describe("the attachments folder browser", () => {
     fireEvent.click(screen.getByRole("button", { name: "Use this folder" }));
     await waitFor(() => expect(onChosen).toHaveBeenCalledTimes(1));
     expect(place.choices).toEqual([`${PROJECT}/.hylla/attachments`]);
+  });
+});
+
+describe("the project chooser", () => {
+  function choose(onChosen = vi.fn()) {
+    render(
+      <ProjectPicker
+        client={createHyllaClient({ transport: { kind: "tauri" } })}
+        onChosen={onChosen}
+        onCancel={() => {}}
+      />,
+    );
+    return onChosen;
+  }
+
+  // A long path wrapped a few letters a line on the phone; the name is what
+  // a person knows a project by, and the path is there to check.
+  it("names the project shown by its folder's name, with its full path under it", async () => {
+    answerFrom(disk([]));
+    const onChosen = choose();
+    const chosen = await screen.findByTestId("attachment-folder-chosen");
+    await waitFor(() =>
+      expect(screen.getByTestId("project-picker-name").textContent).toBe(
+        "proj",
+      ),
+    );
+    const full = screen.getByTestId("project-picker-path");
+    expect(full.textContent).toBe(PROJECT);
+    expect(full.getAttribute("title")).toBe(PROJECT);
+    expect(full.className).toContain("truncate");
+    expect(chosen.textContent).toBe(`Project: proj${PROJECT}`);
+    fireEvent.click(screen.getByRole("button", { name: "Open this project" }));
+    await waitFor(() => expect(onChosen).toHaveBeenCalledWith(PROJECT));
+  });
+
+  it("says plainly when the desktop cannot say where to start, and never waits forever", async () => {
+    mockWindows("main");
+    mockIPC(() => {
+      throw "No such file or directory (os error 2)";
+    });
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    choose();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(
+      "Hylla could not find a folder to start from. Close this and try again.",
+    );
+    expect(screen.queryByText("Finding the folder…")).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Open this project" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    err.mockRestore();
   });
 });

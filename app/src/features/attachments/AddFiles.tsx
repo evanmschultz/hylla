@@ -155,21 +155,45 @@ export type PlaceState =
 
 /**
  * Where a new file made while working in `dir` is saved, read from the
- * desktop whenever `dir` changes. The setter takes a place the person has
- * just chosen.
+ * desktop whenever `dir` changes, and again whenever the window comes back
+ * or focus comes into `around`: a project folder moved or deleted meanwhile
+ * then asks for a project, never shows a place Hylla would refuse. The
+ * setter takes a place the person has just chosen.
  */
 export function useAttachmentPlace(
   client: HyllaClient,
   dir: string | null,
+  around: HTMLElement | null = null,
 ): [PlaceState, (next: PlaceState) => void] {
   const [place, setPlace] = useState<PlaceState>({ kind: "none" });
+  const [asked, setAsked] = useState(0);
+  useEffect(() => {
+    const again = () => setAsked((n) => n + 1);
+    const onShown = () => {
+      if (document.visibilityState === "visible") again();
+    };
+    window.addEventListener("focus", again);
+    document.addEventListener("visibilitychange", onShown);
+    around?.addEventListener("focusin", again);
+    return () => {
+      window.removeEventListener("focus", again);
+      document.removeEventListener("visibilitychange", onShown);
+      around?.removeEventListener("focusin", again);
+    };
+  }, [around]);
+  // A read again keeps what is said until it answers: "Finding where files
+  // go…" on every return to the window would flicker.
+  const readFor = useRef<string | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `asked` is the trigger.
   useEffect(() => {
     if (dir === null) {
+      readFor.current = null;
       setPlace({ kind: "none" });
       return;
     }
     let live = true;
-    setPlace({ kind: "loading" });
+    if (readFor.current !== dir) setPlace({ kind: "loading" });
+    readFor.current = dir;
     client.attachmentPlace(dir).then(
       (p) => live && setPlace({ kind: "ready", place: p }),
       (e: unknown) =>
@@ -184,7 +208,7 @@ export function useAttachmentPlace(
     return () => {
       live = false;
     };
-  }, [client, dir]);
+  }, [client, dir, asked]);
   return [place, setPlace];
 }
 
@@ -327,7 +351,8 @@ export function AddFiles({
   const input = useRef<HTMLInputElement>(null);
   const statusId = useId();
   const placeId = useId();
-  const [place, setPlace] = useAttachmentPlace(client, dir);
+  // Coming into the box being written is coming back to adding a file.
+  const [place, setPlace] = useAttachmentPlace(client, dir, region ?? zoneEl);
   // No project to save into, or the one open has gone: the "+" asks for one
   // first, and why is said.
   const noProject =

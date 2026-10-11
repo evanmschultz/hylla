@@ -329,7 +329,11 @@ fn register_new_attachments<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         let app = open_app.clone();
         async move {
             let state = managed(&app)?;
-            answer(attachments::open_project_impl(&state).await)
+            let read = attachments::open_project_impl(&state).await;
+            if let Ok((open, true)) = &read {
+                attachments::announce_open_project(&app, open);
+            }
+            answer(read.map(|(open, _)| open))
         }
     });
     let open_set_app = app.clone();
@@ -1362,13 +1366,14 @@ mod tests {
                 .await
                 .map(|(open, _)| open),
         );
-        assert_eq!(
-            r.as_ref().map(|v| v["project"].clone()),
-            Ok(json!(in_git))
-        );
+        assert_eq!(r.as_ref().map(|v| v["project"].clone()), Ok(json!(in_git)));
         pairs.push(("hylla_open_project_set", r, d));
         let r = p.call("hylla_open_project", json!({})).await;
-        let d = seen_typed(attachments::open_project_impl(&st()).await);
+        let d = seen_typed(
+            attachments::open_project_impl(&st())
+                .await
+                .map(|(open, _)| open),
+        );
         pairs.push(("hylla_open_project", r, d));
         let part = json!({"upload": "p-1", "dir": plain, "name": "a.png", "offset": 0, "total": 1});
         let r = p.save_part(&part, b"x").await;

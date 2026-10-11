@@ -354,11 +354,13 @@ describe("AddFiles", () => {
 
   it("with the open project's folder gone, says so and asks for a project", async () => {
     const place = repo();
+    place.gone = true;
     render(
-      <AddFiles client={desktop(place)} dir="/work/gone" onSaved={vi.fn()} />,
+      <AddFiles client={desktop(place)} dir="/work/hylla" onSaved={vi.fn()} />,
     );
     const why = screen.getByTestId("add-files-place");
     await waitFor(() => expect(why.textContent).toBe(NO_PROJECT));
+    place.gone = false;
     fireEvent.click(screen.getByTestId("add-files-button"));
     const picker = await screen.findByTestId("project-picker");
     fireEvent.click(
@@ -367,8 +369,39 @@ describe("AddFiles", () => {
     await waitFor(() => expect(place.opened).toBe("/work/hylla"));
   });
 
+  // Moved or deleted while the box was open: the next time the person comes
+  // back to the window, or into the box, it says so, never a place Hylla
+  // would refuse.
+  it.each([
+    ["the window comes back", () => window.dispatchEvent(new Event("focus"))],
+    [
+      "the box is clicked into",
+      () => screen.getByTestId("add-files-button").focus(),
+    ],
+  ])("re-reads where files go when %s, and asks for a project once the folder has gone", async (_, back) => {
+    const place = repo();
+    render(
+      <AddFiles client={desktop(place)} dir="/work/hylla" onSaved={vi.fn()} />,
+    );
+    const why = screen.getByTestId("add-files-place");
+    await waitFor(() =>
+      expect(why.textContent).toBe("Saves to hylla/.hylla/attachments"),
+    );
+    place.gone = true;
+    act(back);
+    await waitFor(() => expect(why.textContent).toBe(NO_PROJECT));
+    // Put back, it is read as it is again.
+    place.gone = false;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() =>
+      expect(why.textContent).toBe("Saves to hylla/.hylla/attachments"),
+    );
+  });
+
   it("refuses a project Hylla would not save in, in the dialog, and keeps it open", async () => {
-    const place = repo({ startedIn: "/work" });
+    const place = repo({ startedIn: "/work", noProject: ["/work"] });
     render(<AddFiles client={desktop(place)} dir={null} onSaved={vi.fn()} />);
     fireEvent.click(screen.getByTestId("add-files-button"));
     const picker = await screen.findByTestId("project-picker");

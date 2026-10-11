@@ -244,14 +244,17 @@ describe.skipIf(!declared)("the real desktop app's attachment commands", () => {
     const project = folder("repo", true);
     const inner = path.join(project, "src");
     mkdirSync(inner);
-    const fake = new FakeAttachments(project, true);
+    // The app's own home, where `HYLLA_REALAPP_HOME` is made: open in Hylla,
+    // and refused as a project, as a home folder always is. (The folder the
+    // spec works in is no home: outside a repository, it is a project.)
+    const home = realpathSync(path.dirname(HOME as string));
+    const fake = new FakeAttachments(project, true, { noProject: [home] });
     expect(await wd.invoke("hylla_open_project_set", { dir: inner })).toEqual(
       fakeSays(() => fake.openProjectSet(inner)),
     );
     expect(await wd.invoke("hylla_open_project", {})).toEqual({
-      ok: { project: fake.opened },
+      ok: fake.openProject(),
     });
-    const home = realpathSync(HOME as string);
     const real = await wd.invoke("hylla_open_project_set", { dir: home });
     const said = fakeSays(() => fake.openProjectSet(home));
     // The reason behind "More" is the desktop's own; the words and the
@@ -265,6 +268,30 @@ describe.skipIf(!declared)("the real desktop app's attachment commands", () => {
     expect(await wd.invoke("hylla_open_project", {})).toEqual({
       ok: { project },
     });
+  });
+
+  it("the open project's folder gone: no place, no open project, and opening it again refused", async () => {
+    const project = folder("gone", true);
+    const fake = new FakeAttachments(project, true);
+    expect(await wd.invoke("hylla_open_project_set", { dir: project })).toEqual(
+      fakeSays(() => fake.openProjectSet(project)),
+    );
+    rmSync(project, { recursive: true, force: true });
+    fake.gone = true;
+    expect(
+      await wd.invoke("hylla_attachment_place", { dir: project }),
+      "where files go, in a folder that has gone",
+    ).toEqual(
+      fakeSays(() => fake.handle("hylla_attachment_place", { dir: project })),
+    );
+    expect(
+      await wd.invoke("hylla_open_project", {}),
+      "the open project, once its folder has gone",
+    ).toEqual({ ok: fake.openProject() });
+    expect(
+      await wd.invoke("hylla_open_project_set", { dir: project }),
+      "opening a folder that has gone",
+    ).toEqual(fakeSays(() => fake.openProjectSet(project)));
   });
 
   it("a file dropped from this computer is copied in as a save of it would be", async () => {

@@ -62,8 +62,9 @@ function desk(
   }),
 ) {
   const d = desktop({ hylla_card_create: create });
-  answerAttachments(new FakeAttachments("/work/hylla", true));
-  return d;
+  const files = new FakeAttachments("/work/hylla", true);
+  answerAttachments(files);
+  return { ...d, files };
 }
 
 /** Whom the board says a new card goes to unless picked otherwise. */
@@ -137,6 +138,13 @@ describe("a new card", () => {
         "hylla.work@main/card/new",
       ),
     );
+    // The file was saved for this card, under the key it is made with: one
+    // taken out before Create is then removed from the project once the card
+    // lands, and a save sent again is the file already saved.
+    const [{ request }] = d.calls("hylla_card_create") as [
+      { request: { key: string } },
+    ];
+    expect(d.files.parts.map((p) => p.send)).toEqual([request.key]);
   });
 
   it("keeps what was typed when it is refused, and says why", async () => {

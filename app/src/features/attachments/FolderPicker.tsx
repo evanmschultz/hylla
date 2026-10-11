@@ -68,7 +68,9 @@ function FolderChooser({
   title,
   description,
   start,
+  startFailed = null,
   label,
+  shownAs,
   chosenSays,
   pendingNote,
   useLabel,
@@ -81,8 +83,18 @@ function FolderChooser({
   description: string;
   /** Where the browser opens; `null` while it is being found. */
   start: string | null;
+  /**
+   * Why there is nowhere to open, said in place of the browser: a folder
+   * never found must not read as one still being looked for.
+   */
+  startFailed?: string | null;
   /** A folder, said short. */
   label: (folder: string) => string;
+  /**
+   * The folder shown, named short under the browser with its full path
+   * beneath; said by `label` alone when absent.
+   */
+  shownAs?: (folder: string) => string;
   /** Said before the folder shown, under the browser. */
   chosenSays: string;
   /** Said under a folder not made yet. */
@@ -145,6 +157,15 @@ function FolderChooser({
             <p className="p-3 text-body text-muted-foreground">
               The file browser opens in the Hylla app.
             </p>
+          ) : startFailed !== null ? (
+            <Alert
+              variant="destructive"
+              data-tone="error"
+              role="alert"
+              className="border-0"
+            >
+              <AlertDescription>{startFailed}</AlertDescription>
+            </Alert>
           ) : start === null || exists === null ? (
             <p role="status" className="p-3 text-body text-muted-foreground">
               Finding the folder…
@@ -177,14 +198,37 @@ function FolderChooser({
             </div>
           )}
         </div>
-        {folder !== null && (
-          <p
-            data-testid="attachment-folder-chosen"
-            className="shrink-0 text-body break-words"
-          >
-            {chosenSays} {label(folder)}
-          </p>
-        )}
+        {folder !== null &&
+          (shownAs === undefined ? (
+            <p
+              data-testid="attachment-folder-chosen"
+              className="shrink-0 text-body break-words"
+            >
+              {chosenSays} {label(folder)}
+            </p>
+          ) : (
+            // The name a person knows it by, then its full path on one line
+            // of its own, cut short and whole on hover: wrapped, a long path
+            // ran a few letters a line on the phone.
+            <div
+              data-testid="attachment-folder-chosen"
+              className="flex min-w-0 shrink-0 flex-col text-body"
+            >
+              <p className="min-w-0 break-words">
+                {chosenSays}{" "}
+                <span data-testid={`${testId}-name`} className="font-bold">
+                  {shownAs(folder)}
+                </span>
+              </p>
+              <p
+                data-testid={`${testId}-path`}
+                title={folder}
+                className="min-w-0 truncate text-small text-muted-foreground"
+              >
+                {folder}
+              </p>
+            </div>
+          ))}
         {problem !== null && (
           <Alert variant="destructive" data-tone="error" role="alert">
             <AlertDescription>{problem}</AlertDescription>
@@ -279,13 +323,20 @@ export function ProjectPicker({
   onCancel: () => void;
 }): ReactElement {
   const [start, setStart] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let live = true;
     invoke<string>("workspace_current_dir").then(
       (dir) => live && setStart(dir),
-      (e: unknown) =>
-        console.error("[hylla] the desktop's folder is unknown:", e),
+      (e: unknown) => {
+        console.error("[hylla] the desktop's folder is unknown:", e);
+        if (live) {
+          setFailed(
+            "Hylla could not find a folder to start from. Close this and try again.",
+          );
+        }
+      },
     );
     return () => {
       live = false;
@@ -297,7 +348,9 @@ export function ProjectPicker({
       title="Choose a project"
       description="Files you add are saved in the project's .hylla folder. Open the project's folder, then choose it."
       start={start}
+      startFailed={failed}
       label={(folder) => folderLabel(folder, null)}
+      shownAs={(folder) => folder.slice(folder.lastIndexOf("/") + 1) || folder}
       chosenSays="Project:"
       pendingNote="This folder is not there."
       useLabel="Open this project"
