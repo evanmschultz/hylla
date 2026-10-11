@@ -76,7 +76,10 @@ cargo nextest run --manifest-path app/src-tauri/Cargo.toml \
 ```
 
 `pnpm -C app test:real-app` does steps 2-4 for you once
-`HYLLA_REALAPP_DATA_DIR` is set.
+`HYLLA_REALAPP_DATA_DIR` is set, plus two build dirs under the declared scratch
+root (`python3 -B .claude/tools/reap.py root`): `HYLLA_REALAPP_TARGET` for the
+wdio binary and `CARGO_TARGET_DIR` for the tests. It refuses to start without
+either, since cargo's default would build inside the checkout.
 
 Without `HYLLA_REALAPP_BIN` and `HYLLA_REALAPP_DATA_DIR` the test prints a named
 SKIP. It opens a window, so it is opt-in.

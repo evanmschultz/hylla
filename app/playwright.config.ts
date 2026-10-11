@@ -16,7 +16,7 @@ import {
 import { openRootFor, prepareOpenRoot, sweepRuns } from "./tests/e2e-open-root";
 import {
   assertSlotsDisjoint,
-  laneTargetDir,
+  cargoTargetDir,
   type PortSet,
   readCheckout,
   resolvePortOffset,
@@ -64,14 +64,15 @@ const PORT_OFFSET = resolvedOffset.offset;
 process.env.HYLLA_E2E_PORT_OFFSET = String(PORT_OFFSET);
 
 /**
- * A worktree builds into its own dir under the declared scratch root, so two
- * lanes never queue on one target dir's build lock. Exported so every cargo
- * child — webServer, globalSetup, specs — inherits it.
+ * Every cargo build lands under the declared scratch root, never in cargo's
+ * default `<checkout>/target`; a worktree gets its own dir there, so two lanes
+ * never queue on one target dir's build lock. Resolved before any build, so an
+ * undeclared root fails here. Exported so every cargo child — webServer,
+ * globalSetup, specs — inherits it.
  */
-const laneTarget = laneTargetDir(checkout, process.env, () =>
+process.env.CARGO_TARGET_DIR = cargoTargetDir(checkout, process.env, () =>
   scratchRootFromReap(checkout.toplevel),
 );
-if (laneTarget !== undefined) process.env.CARGO_TARGET_DIR = laneTarget;
 
 /** A cold build of the devserver under lock contention; matches its old webServer bound. */
 const PREBUILD_TIMEOUT_MS = 900_000;
@@ -250,7 +251,7 @@ if (mintedRunId) {
     `[hylla-e2e] ports: embeddings ${EMBEDDINGS_PORT}, devserver ${DEVSERVER_PORT}, ` +
       `vite ${VITE_PORT} (offset ${PORT_OFFSET}, ${resolvedOffset.source}` +
       `${resolvedOffset.claim ? `, sentinel ${resolvedOffset.claim.sentinel}` : ""}); ` +
-      `CARGO_TARGET_DIR=${process.env.CARGO_TARGET_DIR ?? "<cargo default>"}`,
+      `CARGO_TARGET_DIR=${process.env.CARGO_TARGET_DIR}`,
   );
   prebuildCargoChildren();
 }

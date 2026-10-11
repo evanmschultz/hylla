@@ -161,11 +161,14 @@ including unset and the `0` that `test:e2e:graph-scale` pins, refuses reuse.
 Just run `pnpm test:e2e`. The first line says which ports and build dir it chose.
 
 - **Main checkout** (`main/`, or any ordinary clone): the pinned ports, offset 0.
-  Build dir unchanged.
+  Cargo builds go to the gate's `GATE_TARGET`, else `<scratch root>/hylla-gate`.
 - **Any other worktree**: claims the first free slot — offset 10, 20, … 500.
 - **Its cargo builds** go to `<scratch root>/hylla-gate-lane-<lane>`
   (`reap.py root`; a `wt-` prefix is dropped from the lane name).
-- **Explicit wins**: a set `HYLLA_E2E_PORT_OFFSET` or `CARGO_TARGET_DIR` is used as is.
+- **Explicit wins**: a set `HYLLA_E2E_PORT_OFFSET` is used as is, and so is a set
+  `CARGO_TARGET_DIR` inside the scratch root.
+- **Never cargo's default `<checkout>/target`.** An undeclared scratch root, or a target
+  dir outside it, fails the run before anything builds.
 
 Why two runs cannot collide:
 
