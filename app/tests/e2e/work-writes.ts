@@ -1,5 +1,8 @@
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
+import { refuseDataDirInCheckout, refuseInCheckout } from "../checkout-own";
 import { HYLLA_CLI, pinnedBinary } from "../e2e-bins";
 import embeddingsDeclarationEnv from "./fixtures/embedding-declaration.json" with {
   type: "json",
@@ -37,32 +40,59 @@ export function cliEnv(): NodeJS.ProcessEnv {
   };
 }
 
-/** The data dir whose `work.db` the devserver serves (`playwright.config.ts`). */
+/**
+ * The data dir whose `work.db` the devserver serves (`playwright.config.ts`);
+ * one in this checkout outside the e2e run folders is refused
+ * (`refuseDataDirInCheckout`).
+ */
 function dataDir(): string {
   const workDb = process.env.HYLLA_WORK_DB;
   if (workDb === undefined || workDb === "")
     throw new Error(
       "HYLLA_WORK_DB is unset: playwright.config.ts exports it; run the suite through it",
     );
-  return path.dirname(workDb);
+  const dir = path.dirname(workDb);
+  refuseDataDirInCheckout(dir, "the data dir the CLI writes");
+  return dir;
+}
+
+let ownFolder: string | undefined;
+
+/**
+ * The folder a `hylla serve` starts in when the test names none: an empty
+ * folder of this process's own, in no repository, so it is no project and
+ * nothing is copied anywhere. It sits in the run's open folder when there is
+ * one (`HYLLA_E2E_OPEN_DIR`), which the run's sweep removes, else in the
+ * system's temporary folder; a process that ends normally removes it.
+ *
+ * WHY not the data dir: the e2e data dir sits in this checkout, and serve
+ * takes the nearest repository above the folder it starts in as its project.
+ */
+export function serveFolder(): string {
+  if (ownFolder === undefined) {
+    const open = process.env.HYLLA_E2E_OPEN_DIR;
+    const base = open !== undefined && open !== "" ? open : tmpdir();
+    const made = mkdtempSync(path.join(realpathSync(base), "hylla-serve-"));
+    process.once("exit", () => rmSync(made, { recursive: true, force: true }));
+    ownFolder = made;
+  }
+  refuseInCheckout(ownFolder, "the folder hylla serve starts in");
+  return ownFolder;
 }
 
 /**
  * Runs `calls` in order in one serve session and returns each structured
- * result. A refused call throws with the server's own message.
- *
- * Serve copies an attached file from outside the project it starts in into
- * that project, so it starts in `cwd`: by default the data dir, which is no
- * project, and never this checkout, whose own attachments folder a copy
- * would land in.
+ * result. A refused call throws with the server's own message, and a `cwd` in
+ * this checkout is refused before serve starts (`refuseInCheckout`).
  */
 export function workWrites(
   calls: readonly WorkCall[],
   /** A card's own agent, for the tools only a card-pinned serve answers. */
   pin?: { cardKey: string; agentId: string },
   /** The folder serve starts in: the project an orchestrator works in. */
-  cwd: string = dataDir(),
+  cwd: string = serveFolder(),
 ): unknown[] {
+  refuseInCheckout(cwd, "the folder hylla serve starts in");
   const lines = [
     {
       jsonrpc: "2.0",

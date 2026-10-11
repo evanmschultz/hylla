@@ -2151,9 +2151,27 @@ def _end_session(wd, port):
               file=sys.stderr)
 
 
-def lane_session(port, ident, refused=DeclareRefused):
+def recorded_app(job, root, pid):
+    """True if `pid` is the app `lanes.py app <job>` launched and recorded, still running as
+    recorded."""
+    return any(rec.get("role") == "app" and rec.get("pid") == pid
+               and lanetest.identity(pid) == (rec.get("start"), rec.get("comm"))
+               for rec in lanetest.records(lanetest.testdir(job, root)))
+
+
+def lane_identities(job, root, pid):
+    """The identifiers the job's desktop on `pid` may answer with. The shared build is compiled
+    under one identity for every lane, so it names the job only through the process: it is taken
+    from the app `lanes.py app <job>` recorded, never from any other process."""
+    ident, _ = app_identity(job)
+    if recorded_app(job, root, pid):
+        return (ident, SHARED_IDENTITY["identifier"])
+    return (ident,)
+
+
+def lane_session(port, accepted, refused=DeclareRefused):
     """An open WebDriver session on the app at `port`, refused (and ended) unless the app says it
-    is `ident`. The caller ends it."""
+    is one of `accepted`, the first being the lane's own identifier. The caller ends it."""
     wd = WebDriver(port)
     try:
         wd.open()
@@ -2163,11 +2181,13 @@ def lane_session(port, ident, refused=DeclareRefused):
         said = wd.invoke("plugin:app|identifier")
     except LaneError:
         said = None
-    if said != ident:
+    if said not in accepted:
         _end_session(wd, port)
         shown = said if isinstance(said, str) and said else "unknown"
+        hint = (" (the shared build is taken only from the app `lanes.py app` launched and "
+                "recorded for this job)" if said == SHARED_IDENTITY["identifier"] else "")
         raise refused(f"the desktop on webdriver port {port} says it is '{shown}', "
-                      f"not the lane test app {ident}")
+                      f"not the lane test app {accepted[0]}{hint}")
     return wd
 
 
@@ -2184,9 +2204,10 @@ def declare(checkout, job, name, port, root=None):
         raise DeclareRefused(str(e)) from None
     seed, want = shipped_list(checkout, name)
     ident, _ = app_identity(job)
-    data = _lane_data(job, reap._root(root))
+    root = reap._root(root)
+    data = _lane_data(job, root)
     pid = lane_listener(port, data)
-    wd = lane_session(port, ident)
+    wd = lane_session(port, lane_identities(job, root, pid))
     try:
         view = wd.invoke("remote_link_settings_show")
         if not isinstance(view, dict) or view.get("fullAppCommands") != want:
@@ -2387,7 +2408,7 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
     data = _lane_data(job, root, PairRefused)
     sim = lane_sim(job, root, udid)
     pid = lane_listener(port, data, PairRefused)
-    wd = lane_session(port, ident, PairRefused)
+    wd = lane_session(port, lane_identities(job, root, pid), PairRefused)
     out(f"ok desktop {ident} (pid {pid}, {data}); simulator {sim['udid']} ({sim['name']})")
     phone = Phone(sim["udid"], sleep=sleep)
     link = None
