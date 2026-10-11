@@ -5,8 +5,17 @@ import { storedPrefs, themeDesk } from "@/modules/theme/themeDesk.test-support";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { Toaster } from "./sonner";
+import { settleToasts } from "./sonner.test-support";
 
 /**
  * The real toaster under the real theme provider; only the desktop answers,
@@ -36,6 +45,7 @@ afterEach(async () => {
   clearMocks();
   vi.unstubAllGlobals();
 });
+afterAll(settleToasts);
 
 describe("Toaster", () => {
   it("draws the toast description in the theme's muted text colour", async () => {

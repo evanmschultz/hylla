@@ -6,6 +6,7 @@
  * the desktop is stood in, across Tauri's IPC.
  */
 
+import { settleToasts } from "@/components/ui/sonner.test-support";
 import type { Tab } from "@/modules/tabs";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
 import {
@@ -15,7 +16,15 @@ import {
 import { act, cleanup, render, screen } from "@testing-library/react";
 import type { RefObject } from "react";
 import { Toaster, toast } from "sonner";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 vi.mock(
   "@xterm/addon-webgl",
@@ -97,6 +106,7 @@ afterEach(() => {
   const left = pendingTerminal();
   if (left !== null) settleTerminal(left);
 });
+afterAll(settleToasts);
 
 type Activate = (tabId: number, leafId: number) => boolean;
 

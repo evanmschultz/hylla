@@ -108,8 +108,11 @@ beforeEach(() => {
   place = new FakeAttachments(PROJECT, true);
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  // The dialog's focus trap hands focus back on a timer it starts as it
+  // unmounts; it must run while this file's document still exists.
+  await new Promise((r) => setTimeout(r, 0));
   clearMocks();
 });
 

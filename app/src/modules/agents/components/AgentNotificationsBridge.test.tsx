@@ -8,6 +8,7 @@
  * injects, and whether the document has focus.
  */
 
+import { settleToasts } from "@/components/ui/sonner.test-support";
 import type { NoticeOutcome } from "@/modules/notices/api";
 import type { Tab } from "@/modules/tabs";
 import {
@@ -19,7 +20,7 @@ import {
 } from "@/modules/terminal/terminalBoundary.test-support";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { Toaster, toast } from "sonner";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock(
   "@xterm/addon-webgl",
@@ -102,6 +103,7 @@ afterEach(async () => {
   held.ptys = [];
   ipc.reset(desktop);
 });
+afterAll(settleToasts);
 
 /** Every notice request the page handed the desktop. */
 function posted(): Record<string, unknown>[] {
