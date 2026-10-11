@@ -2027,6 +2027,267 @@ mod tests {
         );
     }
 
+    /// A terminal the desktop page opens, the way its own `pty_open` does.
+    async fn desktop_terminal(app: &tauri::App<tauri::test::MockRuntime>) -> u32 {
+        use tauri::Manager;
+        let request = crate::modules::pty::OpenRequest {
+            cols: 80,
+            rows: 24,
+            cwd: None,
+            workspace: None,
+            blocks: Some(false),
+            shell: Some("/bin/sh".to_owned()),
+            replay_ring_bytes: Some(65_536),
+            on_data: tauri::ipc::Channel::new(|_| Ok(())),
+            on_exit: tauri::ipc::Channel::new(|_| Ok(())),
+        };
+        crate::modules::pty::open(
+            app.handle().clone(),
+            &app.state::<crate::modules::pty::PtyState>(),
+            &app.state::<crate::modules::workspace::WorkspaceRegistry>(),
+            crate::modules::pty::Owner::Desktop,
+            request,
+        )
+        .await
+        .expect("the desktop opens a terminal")
+    }
+
+    /// The agent signals of terminal `pty` a phone has heard, in order.
+    fn agent_events(heard: &Heard, pty: u32) -> Vec<serde_json::Value> {
+        heard
+            .events
+            .iter()
+            .filter(|e| e["id"] == serde_json::json!(pty))
+            .cloned()
+            .collect()
+    }
+
+    /// Hears `ws` until `done`, or for at most ten seconds: whether `done`.
+    async fn heard_within(ws: &mut Ws, heard: &mut Heard, done: impl Fn(&Heard) -> bool) -> bool {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !done(heard) {
+            let Ok(answer) = tokio::time::timeout_at(deadline, next(ws)).await else {
+                return false;
+            };
+            match answer {
+                Answer::Frame(DesktopFrame::Event { payload, .. }) => heard.events.push(payload),
+                Answer::Frame(
+                    answer @ (DesktopFrame::OkJson { .. } | DesktopFrame::Error { .. }),
+                ) => heard.answers.push(answer),
+                Answer::Frame(_) => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// An agent hook's mark, as the shell prints it into the terminal.
+    fn agent_mark(event: &str) -> Vec<u8> {
+        format!(
+            "printf '\\033]777;{}{event}\\007'\r",
+            crate::modules::agent::MARKER
+        )
+        .into_bytes()
+    }
+
+    /// A desktop agent's waits reach the phone with the desktop's own
+    /// terminal id, as they happen and as they clear. A phone that starts
+    /// listening later, as one does after a relaunch or a dropped link, is
+    /// told at once where that agent stands, and so is one listening while
+    /// no agent runs there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_desktop_agents_waits_reach_a_listening_phone_and_a_late_one_hears_where_it_stands() {
+        const ON_AGENT: u32 = 51;
+        let agent_event = crate::modules::pty::AGENT_EVENT;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let server = testing::serve(&declaration(Some(SESSION_COMMANDS)), app.handle())
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let pty = desktop_terminal(&app).await;
+        let listen = |id| {
+            with_args(
+                id,
+                "plugin:event|listen",
+                serde_json::json!({"event": agent_event, "target": {"kind": "Any"}, "handler": ON_AGENT}),
+            )
+        };
+        let now = |agent: Option<&str>, state: Option<&str>| serde_json::json!({"id": pty, "kind": "now", "agent": agent, "state": state, "idle": false});
+        let signal = |kind: &str, agent: Option<&str>| serde_json::json!({"id": pty, "kind": kind, "agent": agent, "idle": false});
+
+        let mut early = phone(&server).await;
+        let mut early_heard = Heard::default();
+        send(&mut early, listen(1)).await;
+        let early_listening = heard_within(&mut early, &mut early_heard, |h| {
+            h.answered(1).is_some() && !agent_events(h, pty).is_empty()
+        })
+        .await;
+        crate::modules::pty::test_support::desktop_write(pty, &agent_mark("attention"))
+            .expect("the desktop types");
+        let early_waited = heard_within(&mut early, &mut early_heard, |h| {
+            agent_events(h, pty).len() >= 3
+        })
+        .await;
+
+        let mut late = phone(&server).await;
+        let mut late_heard = Heard::default();
+        send(&mut late, listen(1)).await;
+        let late_told = heard_within(&mut late, &mut late_heard, |h| {
+            h.answered(1).is_some() && !agent_events(h, pty).is_empty()
+        })
+        .await;
+
+        crate::modules::pty::test_support::desktop_write(pty, &agent_mark("working"))
+            .expect("the desktop types");
+        let early_cleared = heard_within(&mut early, &mut early_heard, |h| {
+            agent_events(h, pty).len() >= 4
+        })
+        .await;
+        let mut later = phone(&server).await;
+        let mut later_heard = Heard::default();
+        send(&mut later, listen(1)).await;
+        let later_told = heard_within(&mut later, &mut later_heard, |h| {
+            h.answered(1).is_some() && !agent_events(h, pty).is_empty()
+        })
+        .await;
+        crate::modules::pty::pty_close(tauri::Manager::state(&app), pty)
+            .expect("the desktop closes");
+
+        assert_eq!(
+            (
+                (
+                    early_listening,
+                    early_waited,
+                    late_told,
+                    early_cleared,
+                    later_told
+                ),
+                agent_events(&early_heard, pty),
+                agent_events(&late_heard, pty),
+                agent_events(&later_heard, pty),
+            ),
+            (
+                (true, true, true, true, true),
+                vec![
+                    now(None, None),
+                    signal("started", Some("claude")),
+                    signal("attention", None),
+                    signal("working", None),
+                ],
+                vec![now(Some("claude"), Some("attention"))],
+                vec![now(Some("claude"), Some("working"))],
+            ),
+        );
+    }
+
+    /// An agent in a terminal one phone opened is that phone's to hear of,
+    /// as `pty_sessions` keeps the terminal itself: another phone hears none
+    /// of its signals, live or caught up, while both hear the desktop's own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_phones_own_agent_is_heard_by_that_phone_alone() {
+        const ON_AGENT: u32 = 52;
+        let agent_event = crate::modules::pty::AGENT_EVENT;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let server = testing::serve(&declaration(Some(SESSION_COMMANDS)), app.handle())
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let desk = desktop_terminal(&app).await;
+        let mut mine = phone(&server).await;
+        let mut other = phone(&server).await;
+        let own = open_pty(&mut mine, 1).await;
+        let listen = |id| {
+            with_args(
+                id,
+                "plugin:event|listen",
+                serde_json::json!({"event": agent_event, "target": {"kind": "Any"}, "handler": ON_AGENT}),
+            )
+        };
+        let now = |pty: u32, agent: Option<&str>, state: Option<&str>| serde_json::json!({"id": pty, "kind": "now", "agent": agent, "state": state, "idle": false});
+        let signal = |pty: u32, kind: &str, agent: Option<&str>| serde_json::json!({"id": pty, "kind": kind, "agent": agent, "idle": false});
+
+        let (mut mine_heard, mut other_heard) = (Heard::default(), Heard::default());
+        send(&mut mine, listen(2)).await;
+        send(&mut other, listen(1)).await;
+        let mine_listening = heard_within(&mut mine, &mut mine_heard, |h| {
+            h.answered(2).is_some() && !agent_events(h, desk).is_empty()
+        })
+        .await;
+        let other_listening = heard_within(&mut other, &mut other_heard, |h| {
+            h.answered(1).is_some() && !agent_events(h, desk).is_empty()
+        })
+        .await;
+
+        // The phone's own agent waits; the desktop's waits after it, so the
+        // other phone hearing the desktop's wait has had every earlier signal.
+        crate::modules::pty::test_support::desktop_write(own, &agent_mark("attention"))
+            .expect("the phone's terminal is typed into");
+        let mine_waited = heard_within(&mut mine, &mut mine_heard, |h| {
+            agent_events(h, own).len() >= 3
+        })
+        .await;
+        crate::modules::pty::test_support::desktop_write(desk, &agent_mark("attention"))
+            .expect("the desktop types");
+        let other_heard_desk = heard_within(&mut other, &mut other_heard, |h| {
+            agent_events(h, desk).len() >= 3
+        })
+        .await;
+
+        let mut late = phone(&server).await;
+        let mut late_heard = Heard::default();
+        send(&mut late, listen(1)).await;
+        let late_told = heard_within(&mut late, &mut late_heard, |h| {
+            h.answered(1).is_some() && !agent_events(h, desk).is_empty()
+        })
+        .await;
+        send(&mut mine, listen(3)).await;
+        let mine_told = heard_within(&mut mine, &mut mine_heard, |h| {
+            h.answered(3).is_some() && agent_events(h, own).len() >= 4
+        })
+        .await;
+        for pty in [own, desk] {
+            crate::modules::pty::pty_close(tauri::Manager::state(&app), pty)
+                .expect("the terminal closes");
+        }
+
+        assert_eq!(
+            (
+                (
+                    mine_listening,
+                    other_listening,
+                    mine_waited,
+                    other_heard_desk,
+                    late_told,
+                    mine_told
+                ),
+                agent_events(&mine_heard, own),
+                agent_events(&other_heard, own),
+                agent_events(&late_heard, own),
+                agent_events(&other_heard, desk),
+                agent_events(&late_heard, desk),
+            ),
+            (
+                (true, true, true, true, true, true),
+                vec![
+                    now(own, None, None),
+                    signal(own, "started", Some("claude")),
+                    signal(own, "attention", None),
+                    now(own, Some("claude"), Some("attention")),
+                ],
+                vec![],
+                vec![],
+                vec![
+                    now(desk, None, None),
+                    signal(desk, "started", Some("claude")),
+                    signal(desk, "attention", None),
+                ],
+                vec![now(desk, Some("claude"), Some("attention"))],
+            ),
+        );
+    }
+
     const ATTACH_COMMANDS: &str =
         "pty_write,pty_resize,remote_sessions,remote_pty_attach,plugin:event|*";
 

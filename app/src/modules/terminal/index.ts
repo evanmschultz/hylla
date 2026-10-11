@@ -20,6 +20,7 @@ export {
   navigateFocusedBlocks,
   ptyIdForLeaf,
   respawnSession,
+  subscribeAnyPtyId,
   subscribePtyGone,
   whenSessionReady,
   writeToSession,

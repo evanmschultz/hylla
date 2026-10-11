@@ -69,6 +69,59 @@ impl Transition {
     }
 }
 
+/// Where the agent in one terminal stands, as its signals so far leave it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentNow {
+    agent: String,
+    /// `working`, `attention` or `finished`: the last signal's kind.
+    state: &'static str,
+    idle: bool,
+}
+
+impl AgentNow {
+    /// `now` once `signal` has happened: `None` while no agent runs.
+    pub fn after(now: Option<Self>, signal: &AgentSignal) -> Option<Self> {
+        match (signal.kind, &signal.agent) {
+            ("started", Some(agent)) => Some(Self {
+                agent: agent.clone(),
+                state: "working",
+                idle: false,
+            }),
+            ("exited", _) => None,
+            (state, _) => now.map(|now| Self {
+                state,
+                idle: signal.idle,
+                ..now
+            }),
+        }
+    }
+}
+
+/// The whole of where terminal `id`'s agent stands, for a listener that
+/// missed the signals that put it there.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct AgentNowSignal {
+    pub id: u32,
+    /// Always `now`, apart from every live signal's kind.
+    pub kind: &'static str,
+    /// `None` while no agent runs in the terminal.
+    pub agent: Option<String>,
+    pub state: Option<&'static str>,
+    pub idle: bool,
+}
+
+impl AgentNowSignal {
+    pub fn of(id: u32, now: Option<&AgentNow>) -> Self {
+        Self {
+            id,
+            kind: "now",
+            agent: now.map(|n| n.agent.clone()),
+            state: now.map(|n| n.state),
+            idle: now.is_some_and(|n| n.idle),
+        }
+    }
+}
+
 pub struct AgentDetector {
     agents: Vec<String>,
     state: State,
@@ -328,6 +381,47 @@ mod tests {
         Transition::Started {
             agent: agent.into(),
         }
+    }
+
+    /// Where the agent stands after each signal, told as a late listener
+    /// hears it: an idle prompt stays idle, and an exit leaves no agent.
+    #[test]
+    fn where_an_agent_stands_follows_every_signal_and_ends_with_its_exit() {
+        use crate::modules::agent::MARKER;
+        let idle = format!("777;{MARKER}{}", crate::modules::agent::IDLE_EVENT);
+        let finished = format!("777;{MARKER}finished");
+        let marks = ["133;C;claude", idle.as_str(), finished.as_str(), "133;D"];
+        let mut d = AgentDetector::new();
+        let mut now = None;
+        let mut told = Vec::new();
+        for mark in marks {
+            d.process(&osc(mark), |t| {
+                now = AgentNow::after(now.take(), &t.into_signal(7));
+                told.push(AgentNowSignal::of(7, now.as_ref()));
+            });
+        }
+        let at = |state: &'static str, idle| AgentNowSignal {
+            id: 7,
+            kind: "now",
+            agent: Some("claude".into()),
+            state: Some(state),
+            idle,
+        };
+        assert_eq!(
+            (
+                told,
+                AgentNow::after(None, &Transition::Attention.into_signal(7))
+            ),
+            (
+                vec![
+                    at("working", false),
+                    at("attention", true),
+                    at("finished", false),
+                    AgentNowSignal::of(7, None),
+                ],
+                None,
+            )
+        );
     }
 
     #[test]

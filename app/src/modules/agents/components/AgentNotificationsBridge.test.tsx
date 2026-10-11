@@ -20,7 +20,15 @@ import {
 } from "@/modules/terminal/terminalBoundary.test-support";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { Toaster, toast } from "sonner";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 vi.mock(
   "@xterm/addon-webgl",
@@ -76,6 +84,7 @@ const { BOARD_UNCHECKED } = await import("@/modules/notices/send");
 const { usePreferencesStore } = await import("@/modules/settings/preferences");
 const session = await import("@/modules/terminal/lib/useTerminalSession");
 const { useAgentStore } = await import("../store/agentStore");
+const { attentionByTab } = await import("../store/attention");
 const { AgentNotificationsBridge } = await import("./AgentNotificationsBridge");
 
 const SIGNAL = "hylla:agent-signal";
@@ -246,6 +255,155 @@ describe("terminal attention as a notice", () => {
     expect(
       said.closest("[data-sonner-toast]")?.querySelector("[data-description]"),
     ).toBeNull();
+  });
+});
+
+/** The bridge listening, with a real terminal in the agent's pane or not. */
+async function listening(
+  t: Tab[],
+  { pane }: { pane: boolean },
+): Promise<(payload: Record<string, unknown>) => void> {
+  if (pane) await bindPane();
+  const before = ipc.listening(SIGNAL);
+  render(
+    <AgentNotificationsBridge tabs={t} activeId={9} onActivate={vi.fn()} />,
+  );
+  await waitFor(() => expect(ipc.listening(SIGNAL)).toBe(before + 1));
+  return (payload) => act(() => ipc.emit(SIGNAL, payload));
+}
+
+async function bindPane(): Promise<void> {
+  held.ptys.push(PTY);
+  await renderPane({ leafId: LEAF });
+  await waitFor(() => expect(session.ptyIdForLeaf(LEAF)).toBe(PTY));
+}
+
+/** What the phone's Terminals item and its rows count, by tab. */
+function waitingByTab(): [number, number][] {
+  return [...attentionByTab(useAgentStore.getState())];
+}
+
+/** Where the desktop says the agent in `PTY` stands now. */
+function now(agent: string | null, state: string | null, idle = false) {
+  return { id: PTY, kind: "now", agent, state, idle };
+}
+
+describe("a desktop agent's wait on the phone", () => {
+  beforeEach(() => vi.stubEnv("MODE", "mobile"));
+  afterEach(() => vi.unstubAllEnvs());
+
+  // The phone listens after the agent began, as after a relaunch or a link
+  // that dropped: it is told where the agent stands, and the live signals
+  // that follow are no longer dropped for a start it never heard.
+  it("takes up a wait it was away for, follows it as it clears, and sends no notice of its own", async () => {
+    const signal = await listening(tabs(), { pane: true });
+
+    signal(now("claude", "attention"));
+    const waited = waitingByTab();
+    signal({ id: PTY, kind: "working", agent: null, idle: false });
+    const cleared = waitingByTab();
+    signal({ id: PTY, kind: "attention", agent: null, idle: true });
+    const again = waitingByTab();
+    signal(now(null, null));
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect({
+      waited,
+      cleared,
+      again,
+      gone: waitingByTab(),
+      sessions: useAgentStore.getState().sessions,
+      posted: posted(),
+      banners: banners(),
+    }).toEqual({
+      waited: [[2, 1]],
+      cleared: [],
+      again: [[2, 1]],
+      gone: [],
+      sessions: {},
+      posted: [],
+      banners: [],
+    });
+  });
+
+  it("takes up a live wait whose start it never heard", async () => {
+    const signal = await listening(tabs(), { pane: true });
+
+    signal(now("claude", "working"));
+    signal({ id: PTY, kind: "attention", agent: null, idle: false });
+
+    expect(waitingByTab()).toEqual([[2, 1]]);
+  });
+
+  // The agent store is shared: a session let go of there while the desktop's
+  // agent runs on is taken up again by the next live signal, never dropped.
+  it("takes up a live wait for an agent whose session the store let go of", async () => {
+    const signal = await listening(tabs(), { pane: true });
+
+    signal(now("claude", "working"));
+    act(() => useAgentStore.getState().finish(LEAF));
+    const letGo = { ...useAgentStore.getState().sessions };
+    signal({ id: PTY, kind: "attention", agent: null, idle: false });
+
+    expect({
+      letGo,
+      waiting: waitingByTab(),
+      session: useAgentStore.getState().sessions[LEAF],
+    }).toEqual({
+      letGo: {},
+      waiting: [[2, 1]],
+      session: expect.objectContaining({
+        agent: "claude",
+        status: "waiting",
+        tabId: 2,
+      }),
+    });
+  });
+
+  // After a relaunch the phone's tabs come back before any of their panes is
+  // drawn: a tab mirroring the waiting terminal counts at once, and one that
+  // arrives after the desktop spoke counts too.
+  it("counts a wait in a restored tab whose pane is not drawn yet", async () => {
+    const restored = tabs({ remote: { sessionId: PTY } });
+    const signal = await listening(restored, { pane: false });
+    signal(now("claude", "attention"));
+    const shown = waitingByTab();
+    cleanup();
+    useAgentStore.setState({ sessions: {} });
+
+    const before = ipc.listening(SIGNAL);
+    const bridge = (t: Tab[]) => (
+      <AgentNotificationsBridge tabs={t} activeId={9} onActivate={vi.fn()} />
+    );
+    const { rerender } = render(bridge([]));
+    await waitFor(() => expect(ipc.listening(SIGNAL)).toBe(before + 1));
+    act(() => ipc.emit(SIGNAL, now("claude", "attention")));
+    const beforeTabs = waitingByTab();
+    rerender(bridge(restored));
+
+    expect({ shown, beforeTabs, after: waitingByTab() }).toEqual({
+      shown: [[2, 1]],
+      beforeTabs: [],
+      after: [[2, 1]],
+    });
+  });
+
+  // The phone's terminal list opens a desktop terminal after the desktop
+  // said where its agent stands: the pane takes it up once it is bound.
+  it("keeps a wait for a terminal no pane shows yet until one is bound to it", async () => {
+    const signal = await listening(tabs(), { pane: false });
+
+    signal(now("claude", "attention", true));
+    const before = waitingByTab();
+    await bindPane();
+
+    await waitFor(() => expect(waitingByTab()).toEqual([[2, 1]]));
+    expect(before).toEqual([]);
+    expect(useAgentStore.getState().sessions[LEAF]).toMatchObject({
+      agent: "claude",
+      status: "waiting",
+      tabId: 2,
+    });
   });
 });
 

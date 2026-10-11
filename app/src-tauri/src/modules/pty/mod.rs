@@ -19,6 +19,7 @@ use std::thread;
 use tauri::ipc::{Channel, Response};
 
 use crate::modules::workspace::{user_spawn_cwd_or_home, WorkspaceEnv, WorkspaceRegistry};
+pub(crate) use agent_detect::AgentNowSignal;
 use fanout::{Replay, Subscriber};
 use session::Session;
 
@@ -94,6 +95,44 @@ pub(crate) struct OpenRequest {
     pub replay_ring_bytes: Option<usize>,
     pub on_data: Channel<Response>,
     pub on_exit: Channel<i32>,
+}
+
+/// What every window, and every phone that may view the terminal, hears of an
+/// agent in it. `app/src/modules/agents/lib/types.ts` reads its payload.
+pub(crate) const AGENT_EVENT: &str = "hylla:agent-signal";
+
+/// The field of an [`AGENT_EVENT`] payload naming the phone that opened its
+/// terminal, `null` for the desktop's. Only the desktop's windows see it.
+pub(crate) const AGENT_OPENER: &str = "opener";
+
+impl Owner {
+    /// What [`AGENT_OPENER`] says of this owner.
+    pub(crate) fn opener(self) -> Option<[u8; 32]> {
+        match self {
+            Self::Desktop => None,
+            Self::Remote(phone) => Some(phone.0),
+        }
+    }
+}
+
+/// Whether `phone` may hear the agent signal in `payload`, which leaves with
+/// [`AGENT_OPENER`] taken off: no phone learns whose a terminal is. A payload
+/// that does not say whose its terminal is, no phone hears.
+pub(crate) fn agent_heard_by(payload: &mut serde_json::Value, phone: PhoneKey) -> bool {
+    let Some(opener) = payload
+        .as_object_mut()
+        .and_then(|fields| fields.remove(AGENT_OPENER))
+    else {
+        return false;
+    };
+    match serde_json::from_value::<Option<[u8; 32]>>(opener) {
+        Ok(None) => Owner::Desktop.viewable_by(phone),
+        Ok(Some(key)) => Owner::Remote(PhoneKey(key)).viewable_by(phone),
+        Err(e) => {
+            log::warn!("an agent signal names no phone that could open a terminal: {e}");
+            false
+        }
+    }
 }
 
 /// The desktop preference `pty_open`'s `replayRingBytes` carries.
@@ -383,6 +422,21 @@ impl Owner {
 /// and the missing declaration named in the log.
 pub(crate) fn remote_sessions(phone: PhoneKey) -> Vec<RemoteSessionInfo> {
     sessions_where(|owner| owner.viewable_by(phone))
+}
+
+/// Hands `tell` where the agent stands in each terminal `phone` may view,
+/// one terminal at a time and never while that terminal reports a signal.
+pub(crate) fn tell_agents(phone: PhoneKey, mut tell: impl FnMut(AgentNowSignal)) {
+    let viewable: Vec<(u32, Arc<Session>)> = LIVE
+        .read()
+        .unwrap()
+        .iter()
+        .filter(|(_, s)| s.owner.viewable_by(phone))
+        .map(|(&id, s)| (id, s.clone()))
+        .collect();
+    for (id, session) in viewable {
+        session.tell_agent(id, &mut tell);
+    }
 }
 
 /// The desktop's own sessions only: a phone's PTY is already its own to drive.
