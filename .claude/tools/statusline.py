@@ -27,6 +27,17 @@ import tempfile
 import time
 from pathlib import Path
 
+# The tools need 3.11 and `python3` can resolve to macOS's 3.9, which blanks the whole line, the
+# developer's own part included. Re-run under the interpreter the guards use.
+if sys.version_info < (3, 11) and not os.environ.get("STATUSLINE_REEXEC"):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
+    from fail_closed import guard_interpreter  # noqa: E402
+
+    newer = guard_interpreter()
+    if newer:
+        os.environ["STATUSLINE_REEXEC"] = "1"
+        os.execv(newer, [newer, "-B", __file__] + sys.argv[1:])
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # ONE source of truth for lane naming — see the note in land.py.
 from reap import REGISTRY_NAME, WORKTREES_LOCK, ReapError, scratch_root  # noqa: E402

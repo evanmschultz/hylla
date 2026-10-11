@@ -481,8 +481,25 @@ def a_failing_personal_line_is_named():
         shutil.rmtree(bare, True)
 
 
+def an_old_python3_still_renders_the_line():
+    old = Path("/usr/bin/python3")
+    if not old.is_file():
+        print("SKIP an_old_python3_still_renders_the_line: no /usr/bin/python3")
+        return
+    version = subprocess.run([str(old), "-c", "import sys; print(sys.version_info >= (3, 11))"],
+                             capture_output=True, text=True, check=False).stdout.strip()
+    if version != "False":
+        print("SKIP an_old_python3_still_renders_the_line: /usr/bin/python3 is not older than 3.11")
+        return
+    env = {k: v for k, v in os.environ.items() if k != "STATUSLINE_REEXEC"}
+    run = subprocess.run([str(old), "-B", str(Path(sl.__file__).resolve()), "--help"],
+                         capture_output=True, text=True, env=env, check=False, timeout=30)
+    if "Traceback" in run.stderr:
+        fail(f"an old python3 must re-run under a new one, not crash: {run.stderr[-300:]!r}")
+
+
 def main():
-    for case in (tree_junk, image_inside_a_kept_ignored_dir, test_runner_output_is_not_junk,
+    for case in (an_old_python3_still_renders_the_line,tree_junk, image_inside_a_kept_ignored_dir, test_runner_output_is_not_junk,
                  bare_root_junk, lanes_are_judged_by_idleness, unlanded_lanes_are_counted,
                  summary_is_short_and_silent_when_clean, main_end_to_end,
                  the_render_never_runs_git, the_detached_refresh_writes_the_cache_once,
