@@ -44,6 +44,9 @@ export function returnSteps(
   return steps;
 }
 
+/** A list or dialog a control opens, named by that control while open. */
+const LAYER = '[role="dialog"][id], [role="menu"][id], [role="listbox"][id]';
+
 /**
  * Where focus goes back to once the way back is taken, given what held it as
  * the push arrived: that control, or, for a row of a list a control opened
@@ -55,9 +58,7 @@ export function returnSteps(
  */
 export function focusToReturnTo(active: Element | null): HTMLElement | null {
   if (!(active instanceof HTMLElement) || active === document.body) return null;
-  const layer = active.closest<HTMLElement>(
-    '[role="dialog"][id], [role="menu"][id], [role="listbox"][id]',
-  );
+  const layer = active.closest<HTMLElement>(LAYER);
   if (layer === null) return active;
   const opener = document.querySelector<HTMLElement>(
     `[aria-controls="${CSS.escape(layer.id)}"]`,
@@ -71,11 +72,19 @@ export function focusToReturnTo(active: Element | null): HTMLElement | null {
  * page before the push reaches the board. `remembered` is
  * {@link focusToReturnTo} of what last took focus, read as it took it: the
  * list is named by its opener only while it is open.
+ *
+ * Focus can also still be IN the list as it closes: WebKit, the desktop
+ * app's engine, focuses no button on a click, so the list itself holds focus
+ * and stays on the page while it fades, no longer named by its opener. Sent
+ * back there, focus would fall to the page; the remembered opener is used.
  */
 export function focusBeforePush(
   active: Element | null,
   remembered: HTMLElement | null,
 ): HTMLElement | null {
   const onPage = active === null || active === document.body;
-  return onPage ? remembered : focusToReturnTo(active);
+  if (onPage) return remembered;
+  const back = focusToReturnTo(active);
+  const stranded = back !== null && back.closest(LAYER) !== null;
+  return stranded && remembered?.isConnected ? remembered : back;
 }

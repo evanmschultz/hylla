@@ -220,6 +220,46 @@ describe("nothing is open when a card opens (DL-605 item 3)", () => {
     ).toBe("false");
   });
 
+  // DL-610 item 4: on a phone the reply box starts closed ALWAYS, a tapped
+  // push naming a question included; the question is still in view, marked.
+  describe("on the phone build", () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it("opens from the board with the reply box closed", async () => {
+      vi.stubEnv("MODE", "mobile");
+      renderBoard();
+      const card = await open(/^Open Beta/);
+      expect(
+        within(card).getByTestId("composer-fold").getAttribute("aria-expanded"),
+      ).toBe("false");
+    });
+
+    it("opens from a tapped push with the reply box closed, the question focused and marked", async () => {
+      vi.stubEnv("MODE", "mobile");
+      renderBoard();
+      await screen.findByRole("button", { name: /^Open Beta/ });
+      act(() => requestQuestion(QA));
+      const card = await screen.findByTestId("kanban-card-detail");
+      await waitFor(() =>
+        expect(card.getAttribute("data-card-id")).toBe(BETA.id),
+      );
+      const question = card.querySelector<HTMLElement>(
+        `[data-question-id="${QA}"]`,
+      );
+      expect(question).not.toBeNull();
+      await waitFor(() => expect(document.activeElement).toBe(question));
+      expect(question?.hasAttribute("data-question-linked")).toBe(true);
+      expect(
+        within(card).getByTestId("composer-fold").getAttribute("aria-expanded"),
+      ).toBe("false");
+      expect(
+        card.querySelector("[data-composer-body]")?.hasAttribute("hidden"),
+      ).toBe(true);
+    });
+  });
+
   it("opens a card left with its header and box open folded again, after another card or straight back", async () => {
     renderBoard();
     const folds = (card: HTMLElement) =>

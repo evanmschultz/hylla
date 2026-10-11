@@ -231,19 +231,16 @@ test("the rail's Board item closes an open card and shows the board's top; press
   expect(errors, errors.join("\n")).toHaveLength(0);
 });
 
-test("‹ on a card a bell row opened goes back to the view the person was on", async ({
-  page,
-}, info) => {
-  test.setTimeout(120_000);
-  const errors = collectBrowserErrors(page);
-  const { id, questionId, title } = mint(info);
-  const hylla = await openShell(page);
-  const graphItem = rail(hylla).getByRole("button", { name: "Graph" });
-  if ((await graphItem.getAttribute("aria-pressed")) !== "true")
-    await graphItem.click();
-  await expect(graphItem).toHaveAttribute("aria-pressed", "true");
-  // The bell's row, handed to the bell's own store as a notice sends it: the
-  // browser build has no OS notices to carry one (`bell-place.spec.ts`).
+/**
+ * Puts a question's row in the bell, handed to the bell's own store as a
+ * notice sends it: the browser build has no OS notices to carry one
+ * (`bell-place.spec.ts`).
+ */
+async function bellRow(
+  page: Page,
+  questionId: string,
+  title: string,
+): Promise<void> {
   await page.evaluate(
     async ([q, t]) => {
       const { useAgentStore } = (await import(
@@ -265,7 +262,29 @@ test("‹ on a card a bell row opened goes back to the view the person was on", 
     },
     [questionId, title] as const,
   );
-  await page.getByRole("button", { name: /^Agent notifications/ }).click();
+}
+
+const bell = (page: Page) =>
+  page.getByRole("button", { name: /^Agent notifications/ });
+
+async function onGraph(hylla: Locator): Promise<Locator> {
+  const graphItem = rail(hylla).getByRole("button", { name: "Graph" });
+  if ((await graphItem.getAttribute("aria-pressed")) !== "true")
+    await graphItem.click();
+  await expect(graphItem).toHaveAttribute("aria-pressed", "true");
+  return graphItem;
+}
+
+test("‹ on a card a bell row opened goes back to the view the person was on, focus on the bell", async ({
+  page,
+}, info) => {
+  test.setTimeout(120_000);
+  const errors = collectBrowserErrors(page);
+  const { id, questionId, title } = mint(info);
+  const hylla = await openShell(page);
+  const graphItem = await onGraph(hylla);
+  await bellRow(page, questionId, title);
+  await bell(page).click();
   await page
     .getByRole("dialog")
     .getByRole("button", { name: /Way back/ })
@@ -278,7 +297,56 @@ test("‹ on a card a bell row opened goes back to the view the person was on", 
   await detail.getByTestId("kanban-card-back").click();
   await expect(graphItem).toHaveAttribute("aria-pressed", "true");
   await expect(sideBoard(page)).toHaveCount(0);
+  // Focus goes back to what opened the row's list, never the page's body:
+  // in WebKit too, where a click focuses no button and the list itself
+  // holds focus as it closes.
+  await expect(bell(page)).toBeFocused();
   await shot(page, info, "way-back-6-back-to-graph");
+  expect(errors, errors.join("\n")).toHaveLength(0);
+});
+
+test("by keyboard, ‹ on a card a bell row opened puts focus on the bell with its ring shown", async ({
+  page,
+}, info) => {
+  test.setTimeout(120_000);
+  const errors = collectBrowserErrors(page);
+  const { id, questionId, title } = mint(info);
+  const hylla = await openShell(page);
+  await onGraph(hylla);
+  await bellRow(page, questionId, title);
+  await bell(page).focus();
+  await page.keyboard.press("Enter");
+  const row = page
+    .getByRole("dialog")
+    .getByRole("button", { name: /Way back/ });
+  await row.focus();
+  await page.keyboard.press("Enter");
+  const detail = sideBoard(page).getByTestId("kanban-card-detail");
+  await expect(detail).toHaveAttribute("data-card-id", id, {
+    timeout: 60_000,
+  });
+  await detail.getByTestId("kanban-card-back").focus();
+  await page.keyboard.press("Enter");
+  await expect(sideBoard(page)).toHaveCount(0);
+  await expect(bell(page)).toBeFocused();
+  // Rule Zero: focus put back after keys is SEEN, a ring round the bell. It
+  // fades in, so it is read once the bell's transitions are done.
+  await transitionsDone(page);
+  const ring = await bell(page).evaluate((b) => ({
+    visible: b.matches(":focus-visible"),
+    shadow: getComputedStyle(b).boxShadow,
+  }));
+  expect(ring.visible, "the bell matches :focus-visible").toBe(true);
+  // A ring is a shadow layer with no offset and no blur, spread past 0: the
+  // zero-width layers drawn on every button are no ring.
+  const spreads = [
+    ...ring.shadow.matchAll(/0px 0px 0px (\d+(?:\.\d+)?)px/g),
+  ].map((m) => Number(m[1]));
+  expect(
+    Math.max(0, ...spreads),
+    `the bell draws its focus ring (${ring.shadow})`,
+  ).toBeGreaterThanOrEqual(2);
+  await shot(page, info, "way-back-6b-bell-ring-by-keys");
   expect(errors, errors.join("\n")).toHaveLength(0);
 });
 

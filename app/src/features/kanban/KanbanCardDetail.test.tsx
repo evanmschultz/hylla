@@ -1994,6 +1994,24 @@ describe("opening a card on the phone build", () => {
     expect(document.activeElement).not.toBe(screen.getByLabelText(FOLLOW_BOX));
   });
 
+  // DL-610 item 4: on a phone a card opens with the reply box closed, a
+  // tapped push included; the question it names is still shown and marked.
+  it("a tapped push leaves the reply box closed, its question marked", async () => {
+    vi.stubEnv("MODE", "mobile");
+    open(FOLLOW_Q);
+    const item = screen.getByRole("listitem", {
+      name: "Show it in the title bar?",
+    });
+    await waitFor(() => expect(document.activeElement).toBe(item));
+    expect(
+      screen.getByTestId("composer-fold").getAttribute("aria-expanded"),
+    ).toBe("false");
+    expect(
+      document.querySelector("[data-composer-body]")?.hasAttribute("hidden"),
+    ).toBe(true);
+    expect(item.hasAttribute("data-question-linked")).toBe(true);
+  });
+
   it("the box takes focus when the person taps it", async () => {
     vi.stubEnv("MODE", "mobile");
     const panel = open();

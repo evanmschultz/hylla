@@ -48,6 +48,32 @@ describe("where focus goes back after ‹ on a card a push opened (Rule Zero)", 
     expect(focusBeforePush(tab, remembered)).toBe(tab);
   });
 
+  it("is the bell when focus is still on the closing list, no longer named by the bell, as WebKit leaves it after a click", () => {
+    const { bell, row } = bellWithRow();
+    // A click in WebKit focuses no button: the list itself takes focus, and
+    // is read, open, as the bell.
+    const list = row.closest<HTMLElement>('[role="dialog"]');
+    if (list === null) throw new Error("no list");
+    list.tabIndex = -1;
+    const remembered = focusToReturnTo(list);
+    expect(remembered).toBe(bell);
+    // Closed, and still on the page as it fades: the bell no longer names it.
+    bell.removeAttribute("aria-controls");
+    expect(focusBeforePush(list, remembered)).toBe(bell);
+    expect(focusBeforePush(row, remembered)).toBe(bell);
+  });
+
+  it("is a control in an open list no opener names, when nothing better was remembered", () => {
+    const list = document.createElement("div");
+    list.setAttribute("role", "dialog");
+    list.id = "palette";
+    const field = document.createElement("input");
+    list.append(field);
+    document.body.append(list);
+    expect(focusBeforePush(field, focusToReturnTo(field))).toBe(field);
+    expect(focusBeforePush(field, null)).toBe(field);
+  });
+
   it("is nothing to go back to when focus was on the page itself", () => {
     expect(focusToReturnTo(document.body)).toBeNull();
     expect(focusToReturnTo(null)).toBeNull();

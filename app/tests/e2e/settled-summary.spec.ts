@@ -320,6 +320,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "trust-gate.spec.ts": "not-readiness",
   "trust.spec.ts": "not-readiness",
   "typed-line.ts": "not-readiness",
+  // Presses a view's Minimize or To sidebar; it reads no renderer state.
+  "view-dock.ts": "not-readiness",
   "work-writes.ts": "not-readiness",
   "zoom.spec.ts": "not-readiness",
 };

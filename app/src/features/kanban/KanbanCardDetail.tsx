@@ -2463,7 +2463,8 @@ export function KanbanCardDetail({
   const shownOn = useRef<BoxOn | null>(null);
   const [, setRedraw] = useState(0);
   // The pinned box starts folded: nothing on a card is open until the person
-  // opens it (DL-605 item 3). A Reply, a Respond or a tapped push opens it.
+  // opens it (DL-605 item 3). A Reply or a Respond opens it, and on the
+  // desktop a tapped push does too.
   // Held per card and per push, so a card, or a push naming a question,
   // starts from its own default in the very render it arrives in, and focus
   // can land in the box a push opened.
@@ -2479,8 +2480,12 @@ export function KanbanCardDetail({
     setFoldFor(cardId);
     setFoldHeld(null);
   }
+  // On a phone it starts folded always, a push included (DL-610 item 4): an
+  // open box there takes the screen the named question needs to be seen.
   const folded =
-    foldHeld?.key === foldKey ? foldHeld.folded : focusQuestionId === null;
+    foldHeld?.key === foldKey
+      ? foldHeld.folded
+      : focusQuestionId === null || isPhoneBuild();
   const setFolded = (next: boolean): void =>
     setFoldHeld({ key: foldKey, folded: next });
   const replyTo =
