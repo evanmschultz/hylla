@@ -1499,6 +1499,8 @@ export interface WorkbenchLayout {
   };
   /** Showing view per sidebar; null is folded. */
   active: { primary: string | null; secondary: string | null };
+  /** The view last chosen per sidebar, kept while it is folded; null is none. */
+  chosen: { primary: string | null; secondary: string | null };
   /** Main-area views folded to their edge; a subset of `regions.main`. */
   minimized: string[];
   /** Sizes the user chose, in px, by name: sidebar widths by sidebar id, and

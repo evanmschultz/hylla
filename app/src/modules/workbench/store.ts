@@ -4,7 +4,11 @@ import {
   type WorkbenchLayout,
 } from "@/lib/hylla";
 import { LEGACY_LAYOUT_KEYS } from "@/modules/sidebar/layout";
-import type { SidebarGroupId, SidebarLayout } from "@/modules/sidebar/types";
+import type {
+  SidebarGroupId,
+  SidebarLayout,
+  SidebarViewId,
+} from "@/modules/sidebar/types";
 import { toast } from "sonner";
 import { DEFAULT_MAIN, type MainViews } from "./mainViews";
 
@@ -40,11 +44,26 @@ const NOT_BOOTED: Boot = {
 
 let boot: Boot = NOT_BOOTED;
 let client: HyllaClient | null = null;
+type Chosen = Record<SidebarGroupId, SidebarViewId | null>;
+// Frozen: `chosen` is mutated in place, so a slice holding this object itself
+// would carry one session's choice into every later reset.
+const NONE_CHOSEN: Readonly<Chosen> = Object.freeze({
+  primary: null,
+  secondary: null,
+});
+
 const slices: {
   sidebar: SidebarLayout | null;
+  /** The view last chosen per sidebar, kept while that sidebar is folded. */
+  chosen: Chosen;
   sizes: Record<string, number>;
   main: MainViews;
-} = { sidebar: null, sizes: {}, main: DEFAULT_MAIN };
+} = {
+  sidebar: null,
+  chosen: { ...NONE_CHOSEN },
+  sizes: {},
+  main: DEFAULT_MAIN,
+};
 let timer: ReturnType<typeof setTimeout> | null = null;
 let chain: Promise<void> = Promise.resolve();
 
@@ -71,6 +90,7 @@ export async function initWorkbench(opts: {
   client?: HyllaClient;
 }): Promise<void> {
   slices.sidebar = null;
+  slices.chosen = { ...NONE_CHOSEN };
   slices.sizes = {};
   slices.main = DEFAULT_MAIN;
   if (!opts.persist) {
@@ -84,6 +104,7 @@ export async function initWorkbench(opts: {
     // The row is written whole, so a size no component has seeded yet (a
     // panel not opened this session) must survive the next write.
     slices.sizes = row === null ? {} : { ...row.sizes };
+    if (row !== null) slices.chosen = { ...row.chosen };
     boot = {
       row,
       loadError: null,
@@ -112,6 +133,15 @@ export function reportLoadError(): void {
   });
 }
 
+/** A sidebar's choice while it still holds that view; a view moved away is no choice. */
+function heldChoice(
+  sidebar: SidebarLayout,
+  group: SidebarGroupId,
+): SidebarViewId | null {
+  const view = slices.chosen[group];
+  return view !== null && sidebar.groups[group].includes(view) ? view : null;
+}
+
 /** The row as the current slices describe it; null until the sidebars report. */
 export function workbenchDocument(): WorkbenchLayout | null {
   const sidebar = slices.sidebar;
@@ -125,6 +155,10 @@ export function workbenchDocument(): WorkbenchLayout | null {
       main: [...slices.main.order],
     },
     active: { ...sidebar.active },
+    chosen: {
+      primary: heldChoice(sidebar, "primary"),
+      secondary: heldChoice(sidebar, "secondary"),
+    },
     minimized: [...slices.main.minimized],
     sizes: { ...slices.sizes },
   };
@@ -190,6 +224,20 @@ export function uiSize(key: string): number | undefined {
 /** Records a size the user chose; written with the rest of the row. */
 export function saveUiSize(key: string, px: number): void {
   slices.sizes[key] = Math.round(px);
+  schedule();
+}
+
+/** The view last chosen in `group`, or null when none is known. */
+export function chosenView(group: SidebarGroupId): SidebarViewId | null {
+  return slices.chosen[group];
+}
+/** Records a starting choice for a sidebar the row knew nothing of, without writing. */
+export function seedChosen(group: SidebarGroupId, view: SidebarViewId): void {
+  if (slices.chosen[group] === null) slices.chosen[group] = view;
+}
+/** The person chose `view` in `group`; written with the rest of the row. */
+export function chooseView(group: SidebarGroupId, view: SidebarViewId): void {
+  slices.chosen[group] = view;
   schedule();
 }
 
