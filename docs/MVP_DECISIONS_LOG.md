@@ -19029,3 +19029,40 @@ notices are dropped without the person clearing them.
 
 Broken if: a size the person set is lost after a close, relaunch or update; a sidebar first opens
 wider than its minimum.
+
+## DL-616 · BOARD ORDER FOLLOWS ACTIVITY; ELK IS REMOVED; PEOPLE ARE ADDRESSED BY THEIR OWN USERNAME (dev-ruled 2026-10-11, card 81834898; amends DL-574 item 2 and DL-452 item 1; supersedes DL-523 item 9)
+
+1. **The board lists cards by their last update, newest first, not by when they were made.** A
+   comment, message, answer or other change on a card moves it to the top. A new card starts at the
+   top. Pinned cards stay above the rest (DL-574 item 2 keeps that). This replaces "Your order" as
+   the default sort (DL-574 item 2) and DL-452 item 1's "newest first" by creation.
+2. **ELK is removed: not needed and not wanted.** No ELK layout and no ELK comparison (supersedes
+   DL-523 item 9; with DL-594 item 3). The greyed ELK slot and any ELK code or dependency come out.
+3. **People are addressed by the username they chose, never by a fixed word like "developer"**
+   (restates DL-414 items 1–2). At first launch the person sets a username and is told plainly that
+   Hylla Inc never sees it. The username maps to the person's UUID. Agents and, later, linked people
+   (Discord, Jira and the like, after MVP) address them with `@username`. Audits and history link to
+   the UUID.
+4. **Names are human-readable and map to UUIDs, for agents and people alike** (restates DL-438
+   items 4–5). A finished agent's name can be taken by a new agent, which gets a new UUID. Every
+   record stores the UUID and the name it had at that moment.
+
+Open: how a message gets its recipients (picker, typed `@name`, or both; DL-534 item 6 vs DL-554
+item 2), and whether a dragged card keeps its spot when new activity arrives. Both are asked on
+card 81834898.
+
+Broken if: a card with new activity does not rise to the top (a dragged card excepted, if he so
+rules); a new card does not start at the top; any ELK layout, option or dependency remains; a
+person is addressed or recorded as "developer" or any name they did not choose; an audit row links
+a name without its UUID.
+
+## DL-617 · THE PROTOTYPE'S CODE GRAPH SHOWS A FRESH STRUCTURAL INGEST OF HYLLA (dev-ruled 2026-10-11, cards 398c3714 and 6e500426; extends DL-494 item 1)
+
+1. **A new structural ingest of Hylla is run, and the developer can see that code graph in the
+   prototype** ("Make sure a new structural ingest is done and I can see the code graph in
+   prototype").
+2. **The prototype's code graph always shows the most recent structural ingest** ("I want the
+   prototype code graph to have the most recent structural ingest"), not a stale or third-party
+   graph.
+
+Broken if: the prototype's code graph shows anything but the latest structural ingest of Hylla.
