@@ -342,8 +342,15 @@ fn register_new_attachments<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         async move {
             const CMD: &str = "hylla_open_project_set";
             let dir: String = arg(CMD, "dir", &args)?;
+            let chosen: Option<bool> = arg(CMD, "chosen", &args)?;
             let (state, registry) = (managed(&app)?, open_folders(&app)?);
-            let set = attachments::open_project_set_impl(&state, &registry, &dir).await;
+            let set = attachments::open_project_set_impl(
+                &state,
+                &registry,
+                &dir,
+                chosen.unwrap_or(false),
+            )
+            .await;
             if let Ok((open, true)) = &set {
                 attachments::announce_open_project(&app, open);
             }
@@ -1362,7 +1369,7 @@ mod tests {
             .call("hylla_open_project_set", json!({"dir": in_git}))
             .await;
         let d = seen_typed(
-            attachments::open_project_set_impl(&st(), &open(), &in_git)
+            attachments::open_project_set_impl(&st(), &open(), &in_git, false)
                 .await
                 .map(|(open, _)| open),
         );
@@ -1375,6 +1382,45 @@ mod tests {
                 .map(|(open, _)| open),
         );
         pairs.push(("hylla_open_project", r, d));
+        // A loose folder opens from the phone only when the person chose it.
+        let r = p
+            .call("hylla_open_project_set", json!({"dir": plain}))
+            .await;
+        assert!(
+            matches!(&r, Err(m) if m.contains("project picker")),
+            "a loose folder, not chosen: {r:?}"
+        );
+        let r = p
+            .call(
+                "hylla_open_project_set",
+                json!({"dir": plain, "chosen": true}),
+            )
+            .await;
+        assert_eq!(r.as_ref().map(|v| v["project"].clone()), Ok(json!(plain)));
+        // A folder Hylla cannot write in is refused, chosen or not.
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = root.path().join("locked");
+            std::fs::create_dir_all(&locked).expect("locked");
+            let locked = std::fs::canonicalize(locked).expect("real");
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555))
+                .expect("read-only");
+            let r = p
+                .call(
+                    "hylla_open_project_set",
+                    json!({"dir": locked.display().to_string(), "chosen": true}),
+                )
+                .await;
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755))
+                .expect("writable again");
+            assert!(
+                matches!(&r, Err(m) if m.contains("Hylla cannot write in that folder")),
+                "a read-only folder: {r:?}"
+            );
+        }
+        p.call("hylla_open_project_set", json!({"dir": in_git}))
+            .await
+            .expect("back to the repository");
         let part = json!({"upload": "p-1", "dir": plain, "name": "a.png", "offset": 0, "total": 1});
         let r = p.save_part(&part, b"x").await;
         let d = seen_typed(

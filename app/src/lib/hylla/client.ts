@@ -817,10 +817,12 @@ export interface HyllaClient {
   /**
    * Opens the project `dir` is in, on the desktop and the paired phone at
    * once, and resolves to it. A folder in no project Hylla saves files in,
-   * such as the home folder, is refused with `choose_project` in the
-   * refusal's body, and the open project stays as it was.
+   * such as the home folder or one Hylla cannot write in, is refused with
+   * `choose_project` in the refusal's body, and the open project stays as it
+   * was. So is a folder outside any git repository unless `chosen`: the
+   * person picked it in the project picker, not a terminal moving there.
    */
-  openProjectSet(dir: string): Promise<string | null>;
+  openProjectSet(dir: string, chosen?: boolean): Promise<string | null>;
   /**
    * Saves `file` as a new attachment made while working in `dir`, sent in
    * parts so it fits the phone's link; resolves once the desktop holds all
@@ -1693,13 +1695,13 @@ class HyllaTransportClient implements HyllaClient {
     return open.project ?? null;
   }
 
-  async openProjectSet(dir: string): Promise<string | null> {
+  async openProjectSet(dir: string, chosen = false): Promise<string | null> {
     const t = this.transport;
     const open = await refusedInWords(() =>
       t.kind === "tauri"
-        ? tauriInvoke<OpenProject>("hylla_open_project_set", { dir })
+        ? tauriInvoke<OpenProject>("hylla_open_project_set", { dir, chosen })
         : httpRequest<OpenProject>(t.baseUrl, "/open_project", {
-            body: { dir },
+            body: { dir, chosen },
           }),
     );
     return open.project ?? null;

@@ -36,6 +36,9 @@ function plainSize(bytes: number): string {
   return `${(bytes / GIB).toFixed(1)} GB`;
 }
 
+/** `BaseDirectory.Home`, as `homeDir()` names the folder it asks for. */
+export const HOME_DIRECTORY = 21;
+
 /** A refusal as a desktop command rejects with it. */
 export type Refusal = {
   error: string;
@@ -112,6 +115,15 @@ export class FakeAttachments {
    * and its own data folder: their `.hylla` folder is one it never saves in.
    */
   readonly noProject: readonly string[];
+  /**
+   * Folders Hylla cannot write in, such as `/`: refused as a project
+   * whoever names them.
+   */
+  readonly unwritable: readonly string[];
+  /** The person's home folder, as the desktop names it (its real path). */
+  readonly home: string | undefined;
+  /** Every project opened, in order, and whether the person chose it. */
+  readonly opens: { dir: string; chosen: boolean }[] = [];
   /** The project's folder has gone from the disk, moved or deleted. */
   gone = false;
 
@@ -120,8 +132,8 @@ export class FakeAttachments {
    * @param inRepo whether the project is a git repository.
    * @param options a choice already recorded for the project, usable or not,
    *   the declared size limit, the folders open in Hylla, where the desktop
-   *   was started (the project when absent), and folders refused as no
-   *   project.
+   *   was started (the project when absent), folders refused as no project,
+   *   folders Hylla cannot write in, and the home folder.
    */
   constructor(
     readonly project: string,
@@ -132,6 +144,8 @@ export class FakeAttachments {
       open?: string[];
       startedIn?: string;
       noProject?: string[];
+      unwritable?: string[];
+      home?: string;
     } = {},
   ) {
     this.chosen = options.chosen;
@@ -139,14 +153,17 @@ export class FakeAttachments {
     this.open = options.open;
     this.startedIn = options.startedIn ?? project;
     this.noProject = options.noProject ?? [];
+    this.unwritable = options.unwritable ?? [];
+    this.home = options.home;
   }
 
   /**
    * The project `dir` is in, as the desktop finds it, or its refusal: a
-   * folder refused as no project, or the project's folder gone. Any other
-   * folder is one this fake does not hold, and a test that names one has a
-   * mistake in it: the desktop's answer there is not the fake's to guess
-   * (outside a repository it is a project of its own).
+   * folder refused as no project or one Hylla cannot write in, or the
+   * project's folder gone. Any other folder is one this fake does not hold,
+   * and a test that names one has a mistake in it: the desktop's answer
+   * there is not the fake's to guess (outside a repository it is a project
+   * of its own).
    */
   private projectOf(dir: string): string {
     if (this.noProject.includes(dir)) {
@@ -154,6 +171,14 @@ export class FakeAttachments {
         error:
           "That folder is not a project Hylla saves files in. Choose a project.",
         detail: `${dir} is not a project Hylla can save attachments in`,
+        choose_project: true,
+      } satisfies Refusal;
+    }
+    if (this.unwritable.includes(dir)) {
+      throw {
+        error:
+          "Hylla cannot write in that folder, so it cannot be a project. Choose a folder of your own.",
+        detail: `Hylla cannot write in ${dir}`,
         choose_project: true,
       } satisfies Refusal;
     }
@@ -181,11 +206,22 @@ export class FakeAttachments {
   }
 
   /**
-   * What `hylla_open_project_set` answers: a folder in the project opens it;
-   * a folder refused as no project, or gone, leaves the open one as it was.
+   * What `hylla_open_project_set` answers: a folder in the project opens it,
+   * but outside a repository only when the person `chosen` it in the
+   * project picker; a folder refused as no project, or gone, or outside a
+   * repository and not chosen, leaves the open one as it was.
    */
-  openProjectSet(dir: string): { project: string } {
+  openProjectSet(dir: string, chosen = false): { project: string } {
     const project = this.projectOf(dir);
+    if (!this.inRepo && !chosen) {
+      throw {
+        error:
+          "That folder is not in a git repository. To use it as the project, choose it in the project picker.",
+        detail: `${project} is not in a git repository; only a folder chosen in the project picker opens without one`,
+        choose_project: true,
+      } satisfies Refusal;
+    }
+    this.opens.push({ dir, chosen });
     this.opened = project;
     return { project };
   }
@@ -391,9 +427,17 @@ export class FakeAttachments {
       case "hylla_open_project":
         return this.openProject();
       case "hylla_open_project_set":
-        return this.openProjectSet(String(a.dir));
+        return this.openProjectSet(String(a.dir), a.chosen === true);
       case "workspace_current_dir":
         return this.startedIn;
+      // The home folder as `homeDir()` asks for it, then as the desktop
+      // names it once opened.
+      case "plugin:path|resolve_directory":
+        return a.directory === HOME_DIRECTORY ? this.home : undefined;
+      case "workspace_authorize":
+        return this.home !== undefined && a.path === this.home
+          ? this.home
+          : undefined;
       case "hylla_attachment_save": {
         const header = options?.headers?.["x-hylla-part"];
         if (!header) throw new Error("a part with no x-hylla-part header");

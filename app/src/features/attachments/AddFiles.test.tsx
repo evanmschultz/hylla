@@ -87,6 +87,7 @@ const dir = (name: string): FakeEntry => ({ name, kind: "dir" });
  */
 function desktop(place: FakeAttachments): HyllaClient {
   const disk = new FakeDisk({
+    "": [dir("work")],
     "/work": [dir("hylla")],
     [place.project]: [dir(".hylla"), dir("src")],
     [`${place.project}/.hylla`]: [],
@@ -105,8 +106,9 @@ function desktop(place: FakeAttachments): HyllaClient {
   return createHyllaClient({ transport: { kind: "tauri" } });
 }
 
+/** A repository in the home folder `/work`, where the project picker can go up to. */
 const repo = (options?: ConstructorParameters<typeof FakeAttachments>[2]) =>
-  new FakeAttachments("/work/hylla", true, options);
+  new FakeAttachments("/work/hylla", true, { home: "/work", ...options });
 
 /** What the desktop answers for a file saved whole in `folder`. */
 function savedAs(name: string, bytes: string, folder: string) {

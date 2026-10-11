@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -12,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   DEFAULT_MAX_BYTES,
   FakeAttachments,
+  HOME_DIRECTORY,
 } from "../../src/features/attachments/attachmentBoundary.test-support";
 import { WebDriver } from "./webdriver";
 
@@ -267,6 +269,77 @@ describe.skipIf(!declared)("the real desktop app's attachment commands", () => {
     expect(words(real)).toEqual(words(said));
     expect(await wd.invoke("hylla_open_project", {})).toEqual({
       ok: { project },
+    });
+  });
+
+  it("a terminal opens only a repository; a loose folder opens when chosen; a folder Hylla cannot write in never", async () => {
+    const loose = folder("loose");
+    const locked = folder("locked");
+    const home = realpathSync(path.dirname(HOME as string));
+    const fake = new FakeAttachments(loose, false, {
+      unwritable: [locked],
+      home,
+    });
+    const before = await wd.invoke("hylla_open_project", {});
+    expect(
+      await wd.invoke("hylla_open_project_set", { dir: loose }),
+      "a terminal in a folder outside any repository",
+    ).toEqual(fakeSays(() => fake.openProjectSet(loose)));
+    expect(
+      await wd.invoke("hylla_open_project", {}),
+      "the open project, after a terminal passed through a loose folder",
+    ).toEqual(before);
+    expect(
+      await wd.invoke("hylla_open_project_set", { dir: loose, chosen: true }),
+      "the same folder, chosen in the project picker",
+    ).toEqual(fakeSays(() => fake.openProjectSet(loose, true)));
+    expect(await wd.invoke("hylla_open_project", {})).toEqual({
+      ok: fake.openProject(),
+    });
+
+    chmodSync(locked, 0o555);
+    try {
+      // The system's own reason is behind "More"; the words and the branch
+      // the client takes are the fake's.
+      const words = (r: unknown) => {
+        const err = (
+          r as { err?: { error?: string; choose_project?: boolean } }
+        ).err;
+        return { error: err?.error, choose_project: err?.choose_project };
+      };
+      for (const chosen of [false, true]) {
+        const real = await wd.invoke("hylla_open_project_set", {
+          dir: locked,
+          chosen,
+        });
+        expect(
+          words(real),
+          `a folder Hylla cannot write in, chosen ${chosen}`,
+        ).toEqual(words(fakeSays(() => fake.openProjectSet(locked, chosen))));
+        expect((real as { err?: { detail?: string } }).err?.detail).toContain(
+          `Hylla cannot write in ${locked}`,
+        );
+      }
+    } finally {
+      chmodSync(locked, 0o755);
+    }
+    expect(await wd.invoke("hylla_open_project", {})).toEqual({
+      ok: { project: loose },
+    });
+
+    // The home folder the project picker goes up to, as it asks for it.
+    const asked = await wd.invoke("plugin:path|resolve_directory", {
+      directory: HOME_DIRECTORY,
+    });
+    const named = await wd.invoke("workspace_authorize", {
+      path: (asked as { ok: string }).ok,
+    });
+    expect(named).toEqual({
+      ok: fake.handle("workspace_authorize", {
+        path: fake.handle("plugin:path|resolve_directory", {
+          directory: HOME_DIRECTORY,
+        }),
+      }),
     });
   });
 

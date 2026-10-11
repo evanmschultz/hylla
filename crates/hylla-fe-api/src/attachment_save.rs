@@ -76,6 +76,25 @@ pub enum AttachmentSaveError {
         /// Why its own folder is refused.
         reason: String,
     },
+    /// Hylla cannot write in the project's folder, as in `/` or a system
+    /// folder.
+    #[error("Hylla cannot write in {dir}: {reason}")]
+    NotWritable {
+        /// The project's root as found from the folder given.
+        dir: String,
+        /// What the system said.
+        reason: String,
+    },
+    /// A folder outside any git repository, reached without the person
+    /// choosing it, as a terminal moving there: only a repository opens that
+    /// way, so a terminal passing through never changes the project.
+    #[error(
+        "{dir} is not in a git repository; only a folder chosen in the project picker opens without one"
+    )]
+    NotInRepository {
+        /// The folder as found.
+        dir: String,
+    },
     /// The folder named as a project is not a project's root.
     #[error("{dir} is not a project's root folder; its project is {project}")]
     NotAProject {
@@ -183,6 +202,7 @@ impl From<NewFileError> for AttachmentSaveError {
         match e {
             N::NotAFolder { dir, reason } => Self::NotAFolder { dir, reason },
             N::NotAProjectFolder { dir, reason } => Self::NotAProjectFolder { dir, reason },
+            N::NotWritable { dir, reason } => Self::NotWritable { dir, reason },
             N::NoFolder { project } => Self::NoFolder { project },
             N::OutsideOwnFolder { project } => Self::OutsideOwnFolder { project },
             N::DefaultUndeclared => Self::DefaultUndeclared,
@@ -309,6 +329,22 @@ pub fn attachment_save_refusal(e: &AttachmentSaveError) -> AttachmentSaveRefusal
         },
         E::NotAProjectFolder { .. } => AttachmentSaveRefusal {
             error: "That folder is not a project Hylla saves files in. Choose a project."
+                .to_owned(),
+            detail: Some(e.to_string()),
+            choose_folder_for: None,
+            open_folder: None,
+            choose_project: true,
+        },
+        E::NotWritable { .. } => AttachmentSaveRefusal {
+            error: "Hylla cannot write in that folder, so it cannot be a project. Choose a folder of your own."
+                .to_owned(),
+            detail: Some(e.to_string()),
+            choose_folder_for: None,
+            open_folder: None,
+            choose_project: true,
+        },
+        E::NotInRepository { .. } => AttachmentSaveRefusal {
+            error: "That folder is not in a git repository. To use it as the project, choose it in the project picker."
                 .to_owned(),
             detail: Some(e.to_string()),
             choose_folder_for: None,
@@ -529,17 +565,26 @@ pub async fn open_project_checked(
 }
 
 /// Opens the project `dir` is in, and answers it with whether it changed. A
-/// folder in no project Hylla saves files in, such as the home folder, is
-/// refused and leaves the open project as it was.
+/// folder in no project Hylla saves files in, such as the home folder or one
+/// Hylla cannot write in, is refused and leaves the open project as it was.
+///
+/// `chosen` says the person picked `dir` in the project picker. Without that,
+/// as when a terminal moves folders, only a folder in a git repository opens
+/// a project: a terminal passing through a loose folder never changes it.
 ///
 /// # Errors
-/// As [`project_for`]; settings failures.
+/// As [`project_for`]; [`AttachmentSaveError::NotInRepository`] for a folder
+/// outside any repository not `chosen`; settings failures.
 pub async fn open_project_set(
     work: &WorkGraph,
     settings: &SettingsDb,
     dir: &Path,
+    chosen: bool,
 ) -> Result<(OpenProject, bool), AttachmentSaveError> {
     let project = project_for(work, dir)?;
+    if !chosen && new_file::project_root(dir)?.1.is_none() {
+        return Err(AttachmentSaveError::NotInRepository { dir: project });
+    }
     let before = open_project(work, settings).await?;
     let changed = before.project.as_deref() != Some(project.as_str());
     if changed {
@@ -1747,6 +1792,94 @@ mod tests {
         assert_eq!(
             project_for(&work, &repo.join("src/deep")).expect("project"),
             repo.display().to_string()
+        );
+    }
+
+    /// A terminal moving folders opens a project only inside a git
+    /// repository; a folder outside one opens only when the person chooses it
+    /// in the project picker. A refusal leaves the open project as it was.
+    #[tokio::test]
+    async fn only_a_repository_opens_unless_the_person_chooses_the_folder() {
+        let (_root, repo) = repo();
+        let (work, settings) = (work().await, settings().await);
+        let (open, _) = open_project_set(&work, &settings, &repo.join("src/deep"), false)
+            .await
+            .expect("a folder in a repository opens it");
+        assert_eq!(open.project, Some(repo.display().to_string()));
+
+        let loose = tempfile::tempdir().expect("loose");
+        let loose = std::fs::canonicalize(loose.path()).expect("real");
+        let refused = open_project_set(&work, &settings, &loose, false)
+            .await
+            .expect_err("a terminal in a folder outside any repository");
+        assert!(
+            matches!(&refused, AttachmentSaveError::NotInRepository { .. }),
+            "{refused:?}"
+        );
+        let words = attachment_save_refusal(&refused);
+        assert!(words.choose_project, "{words:?}");
+        assert_eq!(
+            open_project(&work, &settings).await.expect("read").project,
+            Some(repo.display().to_string()),
+            "a refusal leaves the open project as it was"
+        );
+
+        let (open, changed) = open_project_set(&work, &settings, &loose, true)
+            .await
+            .expect("chosen in the picker");
+        assert_eq!(
+            (open.project, changed),
+            (Some(loose.display().to_string()), true)
+        );
+    }
+
+    /// A folder Hylla cannot write in is never a project, whoever names it:
+    /// `/`, and a folder made read-only.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_hylla_cannot_write_in_is_never_a_project() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (work, settings) = (work().await, settings().await);
+        for chosen in [false, true] {
+            let refused = open_project_set(&work, &settings, Path::new("/"), chosen)
+                .await
+                .expect_err("/ is no project");
+            assert!(
+                matches!(&refused, AttachmentSaveError::NotWritable { dir, .. } if dir == "/"),
+                "chosen {chosen}: {refused:?}"
+            );
+            assert!(attachment_save_refusal(&refused).choose_project);
+        }
+
+        let (_root, repo) = repo();
+        std::fs::set_permissions(&repo, std::fs::Permissions::from_mode(0o555)).expect("read-only");
+        let refused = open_project_set(&work, &settings, &repo.join("src"), false).await;
+        let place = attachment_place(&work, &settings, &repo).await;
+        std::fs::set_permissions(&repo, std::fs::Permissions::from_mode(0o755))
+            .expect("writable again");
+        assert!(
+            matches!(&refused, Err(AttachmentSaveError::NotWritable { .. })),
+            "{refused:?}"
+        );
+        assert!(
+            matches!(&place, Err(AttachmentSaveError::NotWritable { .. })),
+            "{place:?}"
+        );
+        assert_eq!(
+            open_project(&work, &settings).await.expect("read").project,
+            None
+        );
+        // Writable once its `.hylla` folder is, even below a read-only root:
+        // that folder is where every file goes.
+        std::fs::create_dir_all(repo.join(".hylla")).expect("own folder");
+        std::fs::set_permissions(&repo, std::fs::Permissions::from_mode(0o555)).expect("read-only");
+        let opened = open_project_set(&work, &settings, &repo, false).await;
+        std::fs::set_permissions(&repo, std::fs::Permissions::from_mode(0o755))
+            .expect("writable again");
+        assert_eq!(
+            opened.expect("its .hylla folder is writable").0.project,
+            Some(repo.display().to_string())
         );
     }
 

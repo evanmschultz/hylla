@@ -4,7 +4,7 @@ import { FakeAttachments } from "@/features/attachments/attachmentBoundary.test-
 import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHyllaClient } from "./hylla";
 import { OPEN_PROJECT_EVENT, useOpenProjectSync } from "./openProject";
 import { setLinkStatus } from "./remote/linkStatus";
@@ -64,6 +64,20 @@ describe("useOpenProjectSync", () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(useWorkingFolder.getState().folder).toBe("/work/hylla");
     expect(fake.opened).toBe("/work/hylla");
+  });
+
+  it("a terminal in a folder outside any repository never opens it as the project", async () => {
+    const fake = new FakeAttachments("/work/notes", false);
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const client = desktop(fake);
+    render(<Shell client={client} publish="/work/notes" />);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(useWorkingFolder.getState().folder).toBeNull();
+    expect(fake.opened).toBeNull();
+    // Refused as the desktop refuses it, so said nowhere: a terminal passing
+    // through is no error.
+    expect(err).not.toHaveBeenCalled();
+    err.mockRestore();
   });
 
   it("the phone starts on what the desktop has open and follows it live", async () => {

@@ -410,15 +410,17 @@ pub(crate) async fn open_project_impl(
 
 /// Tauri-free core of [`hylla_open_project_set`]: opens the project `dir` is
 /// in, inside a folder open in Hylla, and answers it with whether it changed.
-/// A terminal moving to a folder that is no project never takes the open
-/// project away.
+/// A terminal moving to a folder that is no project, or that is outside any
+/// git repository, never takes the open project away; `chosen` is the person
+/// picking `dir` in the project picker, which opens a loose folder too.
 pub(crate) async fn open_project_set_impl(
     state: &HyllaState,
     registry: &WorkspaceRegistry,
     dir: &str,
+    chosen: bool,
 ) -> Result<(OpenProject, bool), AttachmentSaveRefusal> {
     authorized(registry, dir)?;
-    open_project_set(state.work(), state.settings(), Path::new(dir))
+    open_project_set(state.work(), state.settings(), Path::new(dir), chosen)
         .await
         .map_err(|e| refused(&e))
 }
@@ -452,15 +454,17 @@ pub async fn hylla_open_project(
 
 /// Opens the project `dir` is in, on the desktop and the paired phone at
 /// once. The desktop calls it as the person moves between terminals; a
-/// person choosing a project calls it from either.
+/// person choosing a project calls it from either, with `chosen` true.
 #[tauri::command]
 pub async fn hylla_open_project_set(
     app: tauri::AppHandle,
     state: State<'_, HyllaState>,
     registry: State<'_, WorkspaceRegistry>,
     dir: String,
+    chosen: Option<bool>,
 ) -> Result<OpenProject, AttachmentSaveRefusal> {
-    let (open, changed) = open_project_set_impl(&state, &registry, &dir).await?;
+    let (open, changed) =
+        open_project_set_impl(&state, &registry, &dir, chosen.unwrap_or(false)).await?;
     if changed {
         announce_open_project(&app, &open);
     }
@@ -1461,6 +1465,7 @@ mod tests {
             &s.state,
             &s.registry,
             &s.project.join("src/deep").display().to_string(),
+            false,
         )
         .await
         .expect("open");
@@ -1468,7 +1473,7 @@ mod tests {
             (open.project.as_deref(), changed),
             (Some(project.as_str()), true)
         );
-        let (_, again) = open_project_set_impl(&s.state, &s.registry, &project)
+        let (_, again) = open_project_set_impl(&s.state, &s.registry, &project, false)
             .await
             .expect("the same project");
         assert!(!again, "opening the open project again changes nothing");
@@ -1480,10 +1485,53 @@ mod tests {
                 .path
                 .into_std_path_buf();
         s.registry.authorize(&data).expect("open the data folder");
-        let refused = open_project_set_impl(&s.state, &s.registry, &data.display().to_string())
-            .await
-            .expect_err("Hylla's data folder is no project");
+        let refused =
+            open_project_set_impl(&s.state, &s.registry, &data.display().to_string(), true)
+                .await
+                .expect_err("Hylla's data folder is no project");
         assert!(refused.choose_project, "{refused:?}");
+
+        // A terminal moving into a folder outside any repository leaves the
+        // project as it was; the same folder chosen in the picker opens.
+        let loose = s._root.path().canonicalize().expect("real").join("notes");
+        std::fs::create_dir_all(&loose).expect("notes");
+        s.registry.authorize(&loose).expect("open the notes folder");
+        let loose = loose.display().to_string();
+        let refused = open_project_set_impl(&s.state, &s.registry, &loose, false)
+            .await
+            .expect_err("a terminal in a loose folder");
+        assert!(refused.choose_project, "{refused:?}");
+        assert!(
+            refused.error.contains("project picker"),
+            "said plainly: {refused:?}"
+        );
+        assert_eq!(
+            open_project_impl(&s.state).await.expect("read").0.project,
+            Some(project.clone())
+        );
+        let (open, changed) = open_project_set_impl(&s.state, &s.registry, &loose, true)
+            .await
+            .expect("chosen in the picker");
+        assert_eq!(
+            (open.project.as_deref(), changed),
+            (Some(loose.as_str()), true)
+        );
+        // `/` is refused whoever names it: Hylla cannot write there.
+        s.registry.authorize("/").expect("open /");
+        for chosen in [false, true] {
+            let refused = open_project_set_impl(&s.state, &s.registry, "/", chosen)
+                .await
+                .expect_err("/ is no project");
+            assert!(
+                refused
+                    .error
+                    .starts_with("Hylla cannot write in that folder"),
+                "{refused:?}"
+            );
+        }
+        open_project_set_impl(&s.state, &s.registry, &project, false)
+            .await
+            .expect("back to the repository");
         assert_eq!(
             open_project_impl(&s.state).await.expect("read"),
             (

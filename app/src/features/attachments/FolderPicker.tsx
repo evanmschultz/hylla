@@ -5,8 +5,9 @@
  * For attachments it opens at the project's attachments folder inside its
  * `.hylla` folder and shows nothing above it, so a new file can only go there
  * or in a folder below, never loose in the project; the choice is remembered
- * for the project. For a project it opens where the desktop was started, and
- * the folder chosen opens as the project on the desktop and the phone alike.
+ * for the project. For a project it opens where the desktop was started and
+ * goes up as far as the home folder, and the folder chosen opens as the
+ * project on the desktop and the phone alike.
  * Nothing in either can be moved, renamed or deleted; a folder can be made.
  */
 
@@ -27,6 +28,7 @@ import { currentWorkspaceEnv } from "@/modules/workspace";
 import { Folder01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { invoke } from "@tauri-apps/api/core";
+import { homeDir } from "@tauri-apps/api/path";
 import { type ReactElement, type ReactNode, useEffect, useState } from "react";
 import { folderLabel, ownFolderOf } from "./AddFiles";
 
@@ -68,6 +70,7 @@ function FolderChooser({
   title,
   description,
   start,
+  openAt,
   startFailed = null,
   label,
   shownAs,
@@ -81,8 +84,13 @@ function FolderChooser({
   testId: string;
   title: string;
   description: string;
-  /** Where the browser opens; `null` while it is being found. */
+  /**
+   * The top of the browser, which it opens at unless `openAt` names a folder
+   * below; `null` while it is being found.
+   */
   start: string | null;
+  /** A folder below `start` the browser opens at, from which it can go up. */
+  openAt?: string;
   /**
    * Why there is nowhere to open, said in place of the browser: a folder
    * never found must not read as one still being looked for.
@@ -111,7 +119,7 @@ function FolderChooser({
   onCancel: () => void;
 }): ReactElement {
   const [shown, setShown] = useState<string | null>(null);
-  const folder = shown ?? start;
+  const folder = shown ?? openAt ?? start;
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const exists = useExists(start);
@@ -173,6 +181,7 @@ function FolderChooser({
           ) : exists ? (
             <FileExplorer
               rootPath={start}
+              openAt={openAt}
               browseOnly
               // Choosing a folder opens no file.
               onOpenFile={() => {}}
@@ -308,9 +317,24 @@ export default function FolderPicker({
 }
 
 /**
- * Chooses which project is open, from where the desktop was started. A
- * folder that is no project Hylla saves files in, such as the home folder, is
- * refused in the dialog, in the desktop's words.
+ * The desktop's home folder by its real path, as its folder browser names
+ * folders. Asked of the desktop, the phone's included: the phone forwards
+ * the path commands to it.
+ */
+async function desktopHome(): Promise<string> {
+  return invoke<string>("workspace_authorize", {
+    path: await homeDir(),
+    workspace: currentWorkspaceEnv(),
+  });
+}
+
+/**
+ * Chooses which project is open. It opens where the desktop was started and
+ * can go up to the home folder from there, wherever that was; a start
+ * outside the home folder opens at home. A folder that is no project Hylla
+ * saves files in, such as the home folder or one it cannot write in, is
+ * refused in the dialog, in the desktop's words. What is chosen here opens
+ * even outside a git repository, because the person chose it.
  */
 export function ProjectPicker({
   client,
@@ -322,15 +346,21 @@ export function ProjectPicker({
   onChosen: (project: string) => void;
   onCancel: () => void;
 }): ReactElement {
-  const [start, setStart] = useState<string | null>(null);
+  const [where, setWhere] = useState<{ home: string; at: string } | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let live = true;
-    invoke<string>("workspace_current_dir").then(
-      (dir) => live && setStart(dir),
+    Promise.all([invoke<string>("workspace_current_dir"), desktopHome()]).then(
+      ([started, home]) => {
+        if (!live) return;
+        setWhere({
+          home,
+          at: started.startsWith(`${home}/`) ? started : home,
+        });
+      },
       (e: unknown) => {
-        console.error("[hylla] the desktop's folder is unknown:", e);
+        console.error("[hylla] the desktop's folders are unknown:", e);
         if (live) {
           setFailed(
             "Hylla could not find a folder to start from. Close this and try again.",
@@ -347,7 +377,8 @@ export function ProjectPicker({
       testId="project-picker"
       title="Choose a project"
       description="Files you add are saved in the project's .hylla folder. Open the project's folder, then choose it."
-      start={start}
+      start={where?.home ?? null}
+      openAt={where?.at}
       startFailed={failed}
       label={(folder) => folderLabel(folder, null)}
       shownAs={(folder) => folder.slice(folder.lastIndexOf("/") + 1) || folder}
@@ -355,7 +386,7 @@ export function ProjectPicker({
       pendingNote="This folder is not there."
       useLabel="Open this project"
       onUse={async (folder) => {
-        const project = await client.openProjectSet(folder);
+        const project = await client.openProjectSet(folder, true);
         if (project !== null) onChosen(project);
       }}
       onCancel={onCancel}

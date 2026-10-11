@@ -195,6 +195,30 @@ describe("the attachments folder browser", () => {
 });
 
 describe("the project chooser", () => {
+  let HOME = "";
+  beforeEach(() => {
+    HOME = `/case${cases}/home`;
+    PROJECT = `${HOME}/proj`;
+    place = new FakeAttachments(PROJECT, true, { home: HOME });
+  });
+
+  /** A home folder holding a repository and a loose folder of notes. */
+  function homeDisk(): FakeDisk {
+    return new FakeDisk(
+      {
+        "": [dir("home")],
+        "/home": [dir("notes"), dir("proj")],
+        "/home/notes": [],
+        "/home/proj": [dir(".git"), dir("src")],
+        "/home/proj/src": [],
+      },
+      (path) => path.replace(/^\/case\d+/, ""),
+    );
+  }
+
+  const rows = () =>
+    screen.getAllByRole("treeitem").map((r) => r.getAttribute("data-fs-path"));
+
   function choose(onChosen = vi.fn()) {
     render(
       <ProjectPicker
@@ -208,8 +232,79 @@ describe("the project chooser", () => {
 
   // A long path wrapped a few letters a line on the phone; the name is what
   // a person knows a project by, and the path is there to check.
+  it("browses up to the home folder from wherever the desktop started, opened at that folder", async () => {
+    place = new FakeAttachments(PROJECT, true, {
+      home: HOME,
+      startedIn: `${PROJECT}/src`,
+    });
+    answerFrom(homeDisk());
+    const onChosen = choose();
+    // Home's own folders are on offer, with the way down to where the
+    // desktop started open and that folder shown.
+    await waitFor(() =>
+      expect(rows()).toEqual([
+        `${HOME}/notes`,
+        `${HOME}/proj`,
+        `${HOME}/proj/.git`,
+        `${HOME}/proj/src`,
+      ]),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("project-picker-path").textContent).toBe(
+        `${PROJECT}/src`,
+      ),
+    );
+    fireEvent.click(
+      document.querySelector(`[data-fs-path="${PROJECT}"]`) as Element,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("project-picker-path").textContent).toBe(
+        PROJECT,
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open this project" }));
+    await waitFor(() => expect(onChosen).toHaveBeenCalledWith(PROJECT));
+  });
+
+  it("opens a folder outside any repository, because the person chose it", async () => {
+    const notes = `${HOME}/notes`;
+    place = new FakeAttachments(notes, false, { home: HOME, startedIn: HOME });
+    answerFrom(homeDisk());
+    const onChosen = choose();
+    await waitFor(() => expect(rows()).toContain(notes));
+    fireEvent.click(
+      document.querySelector(`[data-fs-path="${notes}"]`) as Element,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("project-picker-path").textContent).toBe(notes),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open this project" }));
+    await waitFor(() => expect(onChosen).toHaveBeenCalledWith(notes));
+    expect(place.opens).toEqual([{ dir: notes, chosen: true }]);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("refuses a folder Hylla cannot write in, in plain words", async () => {
+    place = new FakeAttachments(PROJECT, true, {
+      home: HOME,
+      startedIn: HOME,
+      unwritable: [`${HOME}/notes`],
+    });
+    answerFrom(homeDisk());
+    const onChosen = choose();
+    await waitFor(() => expect(rows()).toContain(`${HOME}/notes`));
+    fireEvent.click(
+      document.querySelector(`[data-fs-path="${HOME}/notes"]`) as Element,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open this project" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Hylla cannot write in that folder, so it cannot be a project. Choose a folder of your own.",
+    );
+    expect(onChosen).not.toHaveBeenCalled();
+  });
+
   it("names the project shown by its folder's name, with its full path under it", async () => {
-    answerFrom(disk([]));
+    answerFrom(homeDisk());
     const onChosen = choose();
     const chosen = await screen.findByTestId("attachment-folder-chosen");
     await waitFor(() =>

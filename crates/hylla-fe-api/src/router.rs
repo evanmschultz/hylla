@@ -1076,15 +1076,19 @@ async fn open_project_route(State(state): State<RouterState>) -> Response {
     }
 }
 
-/// `{ "dir" }` for `POST /open_project`.
+/// `{ "dir", "chosen"? }` for `POST /open_project`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OpenProjectRequest {
     dir: String,
+    /// The person chose `dir` in the project picker; absent is false.
+    #[serde(default)]
+    chosen: bool,
 }
 
 /// `POST /open_project`: opens the project `dir` is in and answers it; a
-/// folder in no project Hylla saves files in is refused.
+/// folder in no project Hylla saves files in is refused, and so is one
+/// outside a git repository the person did not choose.
 async fn open_project_set_route(
     State(state): State<RouterState>,
     WireJson(req): WireJson<OpenProjectRequest>,
@@ -1097,6 +1101,7 @@ async fn open_project_set_route(
         &state.work,
         &state.settings,
         std::path::Path::new(&req.dir),
+        req.chosen,
     )
     .await
     {
@@ -1367,7 +1372,9 @@ fn save_refused(e: &crate::attachment_save::AttachmentSaveError) -> Response {
         | E::UnsentKeepUndeclared
         | E::TooLarge { .. }
         | E::FolderRefused { .. }
-        | E::NotAProjectFolder { .. } => StatusCode::CONFLICT,
+        | E::NotAProjectFolder { .. }
+        | E::NotWritable { .. }
+        | E::NotInRepository { .. } => StatusCode::CONFLICT,
     };
     (
         status,

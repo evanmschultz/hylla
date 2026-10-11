@@ -54,6 +54,15 @@ pub enum NewFileError {
         /// Why its own folder is refused.
         reason: String,
     },
+    /// Hylla cannot write in the project's folder, as in `/` or a system
+    /// folder, so nothing it saves for the project could land there.
+    #[error("Hylla cannot write in {dir}: {reason}")]
+    NotWritable {
+        /// The project's root as found from the folder given.
+        dir: String,
+        /// What the system said.
+        reason: String,
+    },
     /// The project is not in a git repository and has no folder of its own.
     #[error("{project} is not in a git repository, and no attachments folder is chosen for it")]
     NoFolder {
@@ -219,13 +228,15 @@ pub fn own_folder_refusal(project: &Path, folder: &Path) -> Option<String> {
 }
 
 /// The root of the project `dir` is in, when it is one Hylla saves files in:
-/// its own `.hylla` folder passes the same check every save makes, so a
-/// project is never offered only to have its files refused.
+/// its own `.hylla` folder passes the same check every save makes, and Hylla
+/// can write there, so a project is never offered only to have its files
+/// refused.
 ///
 /// # Errors
 /// [`NewFileError::NotAFolder`] for a `dir` that is not an existing folder;
 /// [`NewFileError::NotAProjectFolder`] when Hylla would refuse to save in
-/// the root's `.hylla` folder.
+/// the root's `.hylla` folder; [`NewFileError::NotWritable`] when it cannot
+/// write there, as in `/` or a system folder.
 pub fn project_for(work: &WorkGraph, dir: &Path) -> Result<String, NewFileError> {
     let (root, _) = project_root(dir)?;
     // Only where the folder is is checked here, never a size.
@@ -236,7 +247,52 @@ pub fn project_for(work: &WorkGraph, dir: &Path) -> Result<String, NewFileError>
             reason,
         });
     }
+    // Every file the project saves goes below its `.hylla` folder, made on
+    // the first save, so that folder, or the root it would be made in, is
+    // where Hylla must be able to write.
+    let own = root.join(PROJECT_OWN);
+    let writes_in = if own.is_dir() { own } else { root.clone() };
+    if let Err(e) = writable(&writes_in) {
+        return Err(NewFileError::NotWritable {
+            dir: root.display().to_string(),
+            reason: e.to_string(),
+        });
+    }
     utf8(&root)
+}
+
+/// Whether this process may make and write files in `dir`, as the system
+/// judges it for this process, read-only volumes included.
+#[cfg(unix)]
+fn writable(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes())?;
+    // SAFETY: `path` is a NUL-terminated string that lives across the call,
+    // which only reads it.
+    let rc = unsafe {
+        libc::faccessat(
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            libc::W_OK | libc::X_OK,
+            libc::AT_EACCESS,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Whether `dir` is marked read-only, the one judgement this platform gives.
+#[cfg(not(unix))]
+fn writable(dir: &Path) -> std::io::Result<()> {
+    if std::fs::metadata(dir)?.permissions().readonly() {
+        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+    } else {
+        Ok(())
+    }
 }
 
 /// Where a new attachment made while working in `dir` is saved.

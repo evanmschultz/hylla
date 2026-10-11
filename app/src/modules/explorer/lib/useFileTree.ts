@@ -456,7 +456,27 @@ function sameDirListing(a: DirEntry[], b: DirEntry[]): boolean {
 type Options = {
   onPathRenamed?: (from: string, to: string) => void;
   onPathDeleted?: (path: string) => void;
+  /**
+   * A folder below the root to open the tree at: every folder down to it
+   * opens in place of the ones last open under this root, which are neither
+   * recalled nor overwritten, so a browser used once to choose a folder
+   * leaves the explorer's own as it was.
+   */
+  openAt?: string;
 };
+
+/** The folders from just below `root` down to `folder`, top first. */
+function foldersDownTo(root: string, folder: string): string[] {
+  if (!folder.startsWith(`${root}/`)) return [];
+  const out: string[] = [];
+  let at = root;
+  for (const part of folder.slice(root.length + 1).split("/")) {
+    if (part === "") continue;
+    at = `${at}/${part}`;
+    out.push(at);
+  }
+  return out;
+}
 
 export function useFileTree(rootPath: string | null, options?: Options) {
   const showHidden = usePreferencesStore((s) => s.showHidden);
@@ -465,6 +485,9 @@ export function useFileTree(rootPath: string | null, options?: Options) {
   const gitDecorationsRef = useRef(gitDecorations);
   const workspace = useWorkspaceEnvStore((s) => s.env);
   const workspaceRef = useRef(cloneWorkspace(workspace));
+  // Read when the root is set; a later change is a new browser's to make.
+  const openAtRef = useRef(options?.openAt);
+  openAtRef.current = options?.openAt;
   const [nodes, setNodes] = useState<TreeState>({});
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
@@ -896,7 +919,11 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     setPendingCreate(null);
     setRenaming(null);
 
-    const restored = recallExpansion(rootPath);
+    const openAt = openAtRef.current;
+    const restored =
+      openAt === undefined
+        ? recallExpansion(rootPath)
+        : foldersDownTo(rootPath, openAt);
     const restoredSet = new Set(restored);
     expandedRef.current = restoredSet;
     setExpanded(restoredSet);
@@ -937,7 +964,9 @@ export function useFileTree(rootPath: string | null, options?: Options) {
       });
 
     return () => {
-      rememberExpansion(rootPath, expandedRef.current);
+      if (openAt === undefined) {
+        rememberExpansion(rootPath, expandedRef.current);
+      }
     };
   }, [
     rootPath,
