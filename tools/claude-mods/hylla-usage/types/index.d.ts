@@ -32,6 +32,12 @@ export type UsageDetail = {
   error?: string
 }
 
+/** One volume's free and total space, or why it could not be read. */
+export type MachineVolume = { path: string; freeGiB?: number; totalGiB?: number; error?: string }
+
+/** One read of the machine. */
+export type MachineReading = { load?: number; loadError?: string; volumes: MachineVolume[] }
+
 declare module 'claude-code' {
   interface PluginState {
     'hylla-usage': {
@@ -41,6 +47,10 @@ declare module 'claude-code' {
       tab: string
       server: string
       now: number
+      isOpen: boolean
+      reading: MachineReading | null
+      alert: string | null
+      over: string[]
     }
   }
 }

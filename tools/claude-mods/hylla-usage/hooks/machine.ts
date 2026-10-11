@@ -4,10 +4,10 @@ export type Limits = { load: number; floorGiB: number }
 
 export type Settings = { intervalMs: number; volumes: string[]; limits: Limits }
 
-/** What one reading means: the status line, which limits are passed, and the model's line. */
-export type Verdict = { status: string; over: string[]; alert: string | undefined; parts: Record<string, string> }
+/** What one reading means: which limits are passed, the words for each, and the model's line. */
+export type Verdict = { over: string[]; alert: string | undefined; parts: Record<string, string> }
 
-/** Reads the options; a value that cannot be used is a plain error, never a guess. */
+/** Reads the machine options; a value that cannot be used is a plain error, never a guess. */
 export function readSettings(options: Readonly<Record<string, unknown>>): Settings | string {
   const seconds = Number(options.interval_seconds ?? 5)
   const load = Number(options.load_alert ?? 36)
@@ -35,57 +35,46 @@ export function parseLoad(text: string): number | undefined {
 }
 
 /**
- * Free space in GiB from `df -k -P <path>`: the field before the `NN%`
- * capacity field is the free 1024-byte blocks, read from the right so a
- * device name with spaces does not shift it.
+ * Free and total space in GiB from `df -k -P <path>`. The fields are read
+ * leftward from the `NN%` capacity field (available, used, total 1024-byte
+ * blocks), so a device name with spaces does not shift them.
  */
-export function parseFreeGiB(text: string): number | undefined {
+export function parseSpace(text: string): { freeGiB: number; totalGiB: number } | undefined {
   const lines = text.trim().split('\n')
   const last = lines[lines.length - 1]
   if (last === undefined || lines.length < 2) return undefined
   const fields = last.trim().split(/\s+/)
   const capacity = fields.findIndex(field => /^\d+%$/.test(field))
-  if (capacity < 1) return undefined
-  const blocks = Number(fields[capacity - 1])
-  return Number.isFinite(blocks) ? blocks / (1024 * 1024) : undefined
+  if (capacity < 3) return undefined
+  const free = Number(fields[capacity - 1])
+  const total = Number(fields[capacity - 3])
+  if (!Number.isFinite(free) || !Number.isFinite(total)) return undefined
+  return { freeGiB: free / (1024 * 1024), totalGiB: total / (1024 * 1024) }
 }
 
-function gib(value: number): string {
+/** GiB in short words: `235 GiB`, `12.3 GiB`. */
+export function gibText(value: number): string {
   return value >= 100 ? `${Math.round(value)} GiB` : `${value.toFixed(1)} GiB`
 }
 
-/** Judges one reading against the limits. */
+/** Judges one reading against the limits; a failed read is never a passed limit. */
 export function judge(reading: MachineReading, limits: Limits): Verdict {
-  const status: string[] = []
   const over: string[] = []
   const parts: Record<string, string> = {}
-
-  if (reading.load === undefined) {
-    status.push(`Load: ${reading.loadError ?? 'no reading'}`)
-  } else if (reading.load > limits.load) {
-    status.push(`Load ${reading.load.toFixed(1)} (over ${limits.load})`)
+  if (reading.load !== undefined && reading.load > limits.load) {
     over.push('load')
     parts.load = `load ${reading.load.toFixed(1)} is over ${limits.load}`
-  } else {
-    status.push(`Load ${reading.load.toFixed(1)}`)
   }
-
   for (const volume of reading.volumes) {
-    if (volume.freeGiB === undefined) {
-      status.push(`${volume.path}: ${volume.error ?? 'no reading'}`)
-    } else if (volume.freeGiB < limits.floorGiB) {
+    if (volume.freeGiB !== undefined && volume.freeGiB < limits.floorGiB) {
       const key = `volume:${volume.path}`
-      status.push(`${volume.path} ${gib(volume.freeGiB)} free (under ${limits.floorGiB})`)
       over.push(key)
-      parts[key] = `${volume.path} has ${gib(volume.freeGiB)} free, under ${limits.floorGiB} GiB`
-    } else {
-      status.push(`${volume.path} ${gib(volume.freeGiB)} free`)
+      parts[key] = `${volume.path} has ${gibText(volume.freeGiB)} free, under ${limits.floorGiB} GiB`
     }
   }
-
   const alert =
     over.length === 0 ? undefined : `Machine under strain: ${over.map(key => parts[key]).join('; ')}.`
-  return { status: status.join('  ·  '), over, alert, parts }
+  return { over, alert, parts }
 }
 
 /** The limits passed in this reading that were not passed in the last one. */

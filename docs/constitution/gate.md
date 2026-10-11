@@ -118,6 +118,9 @@ REUSED — never `mktemp -d` (DL-167, §11).** Reclaim the coverage dir explicit
 
 **⚠ THE GATE MUST FAIL LOUD. `GATE_RESULT: PASS` with exit 0 is the ONLY pass.** Never end a step
 `|| echo`, and never pipe the gate to `tail` — both swallow the failure and report a false green.
+**Copy the recipe by its code fence, never by line numbers**: a longer `gate.md` in a lane cut the
+verdict off a line-range copy, which then exited 0 with no token. The trap below turns any run that
+ends before its verdict into `GATE_RESULT: FAIL`.
 
 **`cargo xtask` HAS NO `--help` FLAG** — `main()` in `xtask/src/main.rs` is a hand-rolled
 `std::env::args().nth(1)` match with no clap. An unknown word prints the usage string and exits 2.
@@ -125,6 +128,8 @@ The task list is that usage string; what each task does is the header comment of
 
 ```bash
 set -o pipefail
+GATE_DONE=0
+trap '[ "$GATE_DONE" = 1 ] || { echo "GATE_RESULT: FAIL (the recipe ended before its verdict)"; exit 1; }' EXIT
 export PATH="$HOME/.cargo/bin:$PATH"
 # The declared, initialised scratch root (DL-350 item 1); refuses loudly when undeclared.
 GATE_ROOT="$(python3 -B .claude/tools/reap.py root)" || exit 1
@@ -279,6 +284,7 @@ fi
 runs tree-leaks && step tree-leaks env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask tree-leaks
 
 [ -n "$GATE_SKIPS" ] && printf 'GATE_SKIPPED:%b\n' "$GATE_SKIPS"
+GATE_DONE=1
 if [ -n "$GATE_FAILURES" ]; then
   printf 'GATE_RESULT: FAIL%b\n' "$GATE_FAILURES"; false
 else
