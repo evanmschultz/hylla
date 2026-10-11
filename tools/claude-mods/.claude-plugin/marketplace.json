@@ -1,17 +1,12 @@
 {
   "name": "hylla-mods",
-  "description": "Claude Code mods for working on Hylla: a usage band and a machine status line",
+  "description": "Claude Code mods for working on Hylla: one band with usage and machine figures, and a detail pane",
   "owner": { "name": "Evan Schultz" },
   "plugins": [
     {
       "name": "hylla-usage",
       "source": "./hylla-usage",
-      "description": "Context, 5-hour and weekly use above the prompt, with a drill-down pane"
-    },
-    {
-      "name": "hylla-machine",
-      "source": "./hylla-machine",
-      "description": "Load and free disk on the status line; one alert line for the model only past a limit"
+      "description": "Context, 5-hour and weekly use, load and free disk in one band above the prompt; tap it for a detail pane"
     }
   ]
 }

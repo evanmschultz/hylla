@@ -6,11 +6,6 @@ export type Level = 'ok' | 'warn' | 'critical'
 
 export type Levels = { warn: number; critical: number }
 
-/** One piece of the band: its words and how loud it is. */
-export type BandPart = { key: string; text: string; level: Level }
-
-const LIMIT_NAMES: Record<string, string> = { five_hour: '5h', seven_day: 'Week' }
-
 /** Reads the two levels from the plugin's options; a bad pair is an error, never a guess. */
 export function readLevels(options: Readonly<Record<string, unknown>>): Levels | string {
   const warn = Number(options.warn_percent ?? 70)
@@ -40,48 +35,6 @@ export function untilText(resetsAt: string | undefined, now: number): string | u
   const hours = Math.floor(minutes / 60)
   if (hours < 24) return `${hours}h ${minutes % 60}m`
   return `${Math.floor(hours / 24)}d ${hours % 24}h`
-}
-
-function percentText(percent: number): string {
-  return `${Math.round(percent)}%`
-}
-
-function loudWord(level: Level): string {
-  if (level === 'critical') return ' (very high)'
-  if (level === 'warn') return ' (high)'
-  return ''
-}
-
-/** The band's pieces from the figures; colour is never the only sign of a level. */
-export function bandParts(figures: UsageFigures, levels: Levels, now: number): BandPart[] {
-  const parts: BandPart[] = []
-  if (figures.contextPercent === undefined) {
-    parts.push({ key: 'context', text: 'Context: no reading yet', level: 'ok' })
-  } else {
-    const level = levelOf(figures.contextPercent, levels)
-    parts.push({
-      key: 'context',
-      text: `Context ${percentText(figures.contextPercent)}${loudWord(level)}`,
-      level,
-    })
-  }
-  const shown = figures.limits.filter(limit => LIMIT_NAMES[limit.kind] !== undefined)
-  if (shown.length === 0) {
-    parts.push({ key: 'limits', text: 'Limits: none reported', level: 'ok' })
-  }
-  for (const kind of ['five_hour', 'seven_day']) {
-    const limit = shown.find(one => one.kind === kind)
-    if (limit === undefined) continue
-    const level = levelOf(limit.percentUsed, levels)
-    const until = untilText(limit.resetsAt, now)
-    const reset = until === undefined ? '' : `, resets in ${until}`
-    parts.push({
-      key: kind,
-      text: `${LIMIT_NAMES[kind]} ${percentText(limit.percentUsed)}${loudWord(level)}${reset}`,
-      level,
-    })
-  }
-  return parts
 }
 
 /** The band's figures from what `session.measure` or `$.session.usage()` carries. */
