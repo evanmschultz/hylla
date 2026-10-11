@@ -280,7 +280,7 @@ if runs e2e; then
   if [ "$GATE_BACKEND" = shared ]; then
     step e2e env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-tier e2e --checkout . --base "${GATE_BASE:-origin/main}"
   else
-    step e2e env -C app pnpm test:e2e
+    step e2e env -C app CARGO_TARGET_DIR="$GATE_TARGET" pnpm test:e2e
   fi
 fi
 
@@ -426,7 +426,7 @@ in `modules/` or a reasoned `@ts-expect-error`, never by a hand-edit a regenerat
 **THE §2.1 RECIPE RUNS `frontend-static` AND THE VITEST PROJECTS ITSELF**, `frontend-static` by
 `cargo xtask ci-job frontend-static` and each vitest project by its own binary, so tsc, biome, the
 licence lists and vitest reach `GATE_RESULT`. Its
-other FE step is `step e2e env -C app pnpm test:e2e`, which is
+other FE step is `step e2e env -C app CARGO_TARGET_DIR="$GATE_TARGET" pnpm test:e2e`, which is
 `tsc --noEmit -p tsconfig.e2e.json && playwright test`. **Do not read a green `frontend-static` as
 "the frontend lints clean"** — see (1) and (2) above.
 

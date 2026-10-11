@@ -1601,6 +1601,11 @@ mod tests {
                 !compiled.contains("gate-tier"),
                 "the lane `{tier}` branch runs on prebuilt binaries:\n{compiled}"
             );
+            // Unset, the tier's cargo builds in `<checkout>/target`, outside the scratch root.
+            assert!(
+                compiled.contains("CARGO_TARGET_DIR=\"$GATE_"),
+                "the compiling `{tier}` branch does not name a gate build dir:\n{compiled}"
+            );
         }
     }
 
