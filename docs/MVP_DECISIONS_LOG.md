@@ -18986,3 +18986,35 @@ a card with the reply box open; a badge fails AA contrast in a shipped theme.
 
 Broken if: an edge behind a cargo feature is missing while another workspace enables it; an ingest
 refuses because of local edits; more than 3 branch caches remain for one repo.
+
+## DL-612 · THE PHONE NAV SHOWS A DOT, NOT A COUNT, IN THE THEME'S OWN ACCENT (dev-ruled 2026-10-10)
+
+1. **The phone's bottom-nav items show no number:** a dot appears when something is new on that
+   tab and goes away once the person goes to that tab.
+2. **The dot uses the theme's own accent.** No fixed red on any indicator.
+3. **Theme colours are nudged only on themes that fail contrast, and only enough to pass**;
+   Catppuccin keeps its own colours. The dot needs 3:1 against the bar in every shipped theme
+   (non-text contrast) and a spoken name ("Board, new").
+
+Broken if: a nav item shows a number; a dot stays after visiting its tab; a fixed red appears; a
+shipped theme's dot is under 3:1; Catppuccin's colours change.
+
+## DL-613 · AN OPEN CARD SHOWS WHAT IT HOLDS: DETAILS OR THE LAST COMMENT (dev-ruled 2026-10-11; amends DL-605 item 3 and DL-610)
+
+1. **Everything stays folded by default**, except what the card is for:
+   - a card with **comments** opens on its **last comment**;
+   - a card with **only details** opens with **Details open**.
+2. **A card never opens empty**, needing a click before anything shows.
+3. On every size: desktop, iPad, phone.
+
+Broken if: a card with comments opens without its last comment showing; a details-only card opens
+with Details folded; anything else opens unfolded.
+
+## DL-614 · THE BELL'S NOTICES SURVIVE A RESTART, WITH NO HIDDEN LIMIT (dev-ruled 2026-10-11)
+
+1. **Bell notices are kept in `work.db`** beside the board. Each stays until the person clears it
+   or opens what it points to.
+2. **No hidden limit:** every notice is kept until cleared, and the bell offers "Clear all".
+
+Broken if: a restart empties the bell; a notice disappears without being cleared or opened; old
+notices are dropped without the person clearing them.
