@@ -58,6 +58,47 @@ function literalRows(): Row[] {
   return rows;
 }
 
+/** Every `description: "…"` a settings source writes in an object. */
+function objectDescriptions(): Row[] {
+  const rows: Row[] = [];
+  for (const { path, text } of sources()) {
+    for (const m of text.matchAll(/\bdescription:\s*"([^"]*)"/g)) {
+      rows.push({ path, title: "(object)", description: m[1] });
+    }
+  }
+  return rows;
+}
+
+// DL-608 item 2: a setting is a short label, plus at most a few words of
+// hint; explaining belongs in the docs.
+describe("settings text is never wordy", () => {
+  /** A few words: no hint runs past this many characters. */
+  const LONGEST = 40;
+  const wordy = (d: string) =>
+    d.length > LONGEST || /[.;:!?—]\s+\S/.test(d.replace(/\.$/, ""));
+
+  it("every hint is a few words in one phrase", () => {
+    const found = [
+      ...SETTINGS_INDEX.map((e) => ({
+        path: "settingsIndex.ts",
+        title: e.title,
+        description: e.description,
+      })),
+      ...literalRows(),
+      ...objectDescriptions(),
+    ]
+      .filter((r) => r.description !== undefined && wordy(r.description))
+      .map((r) => `${r.path}: ${r.title}: ${r.description}`);
+    expect(found).toEqual([]);
+  });
+
+  it("the check sees a sentence of explanation, and a long phrase", () => {
+    expect(wordy("Blank uses Inter.")).toBe(false);
+    expect(wordy("On: it uses its own. Off: General.")).toBe(true);
+    expect(wordy("a".repeat(LONGEST + 1))).toBe(true);
+  });
+});
+
 describe("the settings search index", () => {
   it("holds every row the settings show by a literal title", () => {
     const indexed = new Set(SETTINGS_INDEX.map((e) => e.title));
@@ -117,15 +158,24 @@ describe("searching", () => {
 
   it("finds by description and by keyword", () => {
     const thick = searchSettings("thick", tabs, false).map((e) => e.title);
-    expect(thick).toEqual([
-      "Code font weight",
-      "Code bold weight",
-      "Terminal font weight",
-      "Terminal bold weight",
-    ]);
+    expect(thick).toEqual(["Font weight", "Bold step", "Terminal font weight"]);
+    // One bold step, in General; no surface has a bold of its own.
     expect(searchSettings("starship", tabs, false).map((e) => e.title)).toEqual(
-      ["Code bold weight", "Terminal bold weight"],
+      ["Bold step"],
     );
+    // Each part's own size is found by the part's name, in its own tab.
+    const board = searchSettings("board size", tabs, false);
+    expect(board[0]).toMatchObject({ title: "Board text size", tab: "board" });
+    const tree = searchSettings("file tree size", tabs, false);
+    expect(tree[0]).toMatchObject({
+      title: "Sidebar text size",
+      tab: "sidebar",
+    });
+    expect(searchSettings("terminal font size", tabs, false)[0]).toMatchObject({
+      title: "Terminal font size",
+      tab: "terminals",
+    });
+    expect(searchSettings("sizes by surface", tabs, false)).toEqual([]);
     expect(searchSettings("dark mode", tabs, false)[0]?.title).toBe(
       "Appearance",
     );

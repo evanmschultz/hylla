@@ -111,5 +111,5 @@ export function PaneTreeView(props: Props) {
 function DropOverlay({ leafId }: { leafId: number }) {
   const active = useTerminalDropStore((s) => s.targetLeafId === leafId);
   if (!active) return null;
-  return <DropSign className="text-xs">Drop file path here</DropSign>;
+  return <DropSign className="text-body">Drop file path here</DropSign>;
 }

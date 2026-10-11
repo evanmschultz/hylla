@@ -26,7 +26,7 @@ use thiserror::Error;
 use crate::embedding::EmbeddingUnits;
 use crate::lsp::documents::{Document, Documents};
 use crate::lsp::ready::{NotReady, ReadyGates};
-use crate::lsp::session::LspSessions;
+use crate::lsp::session::{LspSessions, SessionScope};
 use crate::lsp::symbols::{self, ContainmentDepth, Plan, SymbolError};
 
 /// Provenance of every edge this pass builds.
@@ -46,7 +46,7 @@ pub const LSP_CALLS_PROVENANCE: &str = "lsp.call_hierarchy@0.1.0";
         ", each attempt waiting at most lsp.session_bounds.call_timeout_ms = {} ms",
         each.as_millis()
     )),
-    Meaning(bound)
+    Meaning(bound, *still_loading)
 )]
 pub struct ServerTimedOut {
     /// Parser language name.
@@ -67,17 +67,27 @@ pub struct ServerTimedOut {
     /// than it fails however long the deadline is.
     #[serde(rename = "per_attempt_ms", serialize_with = "optional_millis")]
     pub per_attempt: Option<Duration>,
+    /// Whether the server still said it was loading when the bound ran out:
+    /// its declared ready signal never held. Time can cure that; a probe that
+    /// never left its file, with the signal held, it cannot.
+    pub still_loading: bool,
     /// bage's refusal, verbatim.
     pub cause: String,
 }
 
 /// What one expired bound says about the server, so the message names the
 /// likely cause rather than blaming the machine.
-struct Meaning<'a>(&'a str);
+struct Meaning<'a>(&'a str, bool);
 
 impl std::fmt::Display for Meaning<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.0 {
+            "ready_deadline_ms" if self.1 => f.write_str(
+                "The server was still loading its project when the bound ran out: its own \
+                 ready signal never said it had finished. A first ingest of a branch builds \
+                 the project's build scripts and proc macros, kept for the next ingest of the \
+                 same branch, so a later ingest loads faster.",
+            ),
             "ready_deadline_ms" => f.write_str(
                 "The server never showed that it had loaded a project holding this file: no name \
                  used there was followed out of the file, or its ready signal never held. Most \
@@ -175,6 +185,10 @@ pub struct CallEdges {
     /// Units the server placed no call-hierarchy item at, asked again once it
     /// was ready, sorted: never asked for their calls.
     pub unplaced: Vec<NodeId>,
+    /// How long the slowest server took to load its project. Each server is
+    /// asked for calls as soon as it is ready, so this overlaps the queries
+    /// of the servers that were ready sooner.
+    pub warm_up: Duration,
 }
 
 /// One outgoing call as the server reported it: the caller unit queried, where
@@ -222,7 +236,9 @@ fn root_relative(root: &Utf8Path, text: &str) -> String {
 /// `root` is the absolute directory the servers were opened at, holding the
 /// same bytes `documents` reads. Each server first passes its readiness gate
 /// (`ready`): an empty call list from a server that has not loaded the
-/// project would otherwise read as "calls nothing".
+/// project would otherwise read as "calls nothing". Every server waits on its
+/// own gate at once, and is asked as soon as it passes: this is the servers'
+/// warm-up, and later passes pass the same gates at once.
 ///
 /// # Errors
 /// [`CallEdgeError`] naming the node, file, or server that failed.
@@ -267,18 +283,56 @@ pub async fn build(
 
     let queries = Arc::new(queries);
     let absolute = root.to_owned();
+    let started = std::time::Instant::now();
+    let loading: Arc<std::sync::Mutex<BTreeSet<String>>> = Arc::new(std::sync::Mutex::new(
+        sessions.scopes().map(|s| s.label().to_owned()).collect(),
+    ));
+    let reporter = still_loading(Arc::clone(&loading), sessions.ready_deadline(), started);
     let answers = {
         let queries = Arc::clone(&queries);
+        let waiting = Arc::clone(ready);
         let ready = Arc::clone(ready);
+        let wait_root = absolute.clone();
+        let loading = Arc::clone(&loading);
         sessions
-            .run_each(parallelism, move |language, client| {
-                let Some(plan) = queries.get(language) else {
-                    return Ok((Vec::new(), Vec::new()));
-                };
-                outgoing(client, &absolute, language, plan, &ready, in_flight)
-            })
+            .run_each_ready(
+                parallelism,
+                move |scope, client| {
+                    let outcome = waiting.wait(scope, client, &wait_root, None);
+                    tracing::info!(
+                        server = scope.label(),
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        ready = outcome.is_ok(),
+                        "language server warm-up ended"
+                    );
+                    loading
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(scope.label());
+                    outcome
+                },
+                move |scope, client| {
+                    let Some(plan) = queries.get(scope.language()) else {
+                        return Ok((Vec::new(), Vec::new()));
+                    };
+                    outgoing(
+                        client,
+                        &absolute,
+                        scope,
+                        &plan.within(scope),
+                        &ready,
+                        in_flight,
+                    )
+                },
+            )
             .await
     };
+    reporter.abort();
+    let warm_up = answers
+        .iter()
+        .map(|answer| answer.output.0)
+        .max()
+        .unwrap_or_default();
 
     let mut pairs: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
     let mut external: BTreeMap<NodeId, BTreeSet<ExternalCall>> = BTreeMap::new();
@@ -293,6 +347,7 @@ pub async fn build(
     for answer in answers {
         let (callees, placed_nowhere) = answer
             .output
+            .1
             .map_err(|failed| refusal(&answer.language, &answer.command, failed, call_timeout))?;
         unplaced.extend(placed_nowhere);
         let Some(units) = by_language.get(&answer.language) else {
@@ -348,6 +403,7 @@ pub async fn build(
             .map(|(from, calls)| (from, calls.into_iter().collect()))
             .collect(),
         unnamed_units,
+        warm_up,
     })
 }
 
@@ -365,33 +421,41 @@ fn about(path: &Utf8Path) -> impl Fn(LspError) -> Failed + '_ {
     }
 }
 
-/// Waits until every session passes its readiness gate: the servers' warm-up,
-/// timed apart from the queries that follow it. Every pass gates again, and a
-/// warm server passes at once.
-///
-/// # Errors
-/// [`CallEdgeError::TimedOut`] for a gate that never opened within its
-/// declared bound; [`CallEdgeError::Query`] for any other refusal.
-pub async fn warm_up(
-    sessions: &mut LspSessions,
-    root: &Utf8Path,
-    parallelism: NonZeroUsize,
-    ready: &Arc<ReadyGates>,
-) -> Result<(), CallEdgeError> {
-    let absolute = root.to_owned();
-    let ready = Arc::clone(ready);
-    let waited = sessions
-        .run_each(parallelism, move |language, client| {
-            ready.wait(language, client, &absolute, None)
-        })
-        .await;
-    let call_timeout = sessions.call_timeout();
-    for answer in waited {
-        answer
-            .output
-            .map_err(|failed| refusal(&answer.language, &answer.command, failed, call_timeout))?;
-    }
-    Ok(())
+/// Says, at each twentieth of the declared ready deadline, which servers are
+/// still loading their projects and how much of the deadline has gone, until
+/// none is: a warm-up that runs for minutes otherwise reads as a hang.
+fn still_loading(
+    loading: Arc<std::sync::Mutex<BTreeSet<String>>>,
+    deadline: Duration,
+    started: std::time::Instant,
+) -> tokio::task::JoinHandle<()> {
+    let every = (deadline / 20).max(Duration::from_millis(1));
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(every);
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            let waiting: Vec<String> = loading
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .cloned()
+                .collect();
+            if waiting.is_empty() {
+                break;
+            }
+            tracing::info!(
+                loading = ?waiting,
+                elapsed_s = started.elapsed().as_secs(),
+                ready_deadline_s = deadline.as_secs(),
+                "language servers still loading their projects ({} of {} s of the declared \
+                 lsp.session_bounds.ready_deadline_ms): {}",
+                started.elapsed().as_secs(),
+                deadline.as_secs(),
+                waiting.join(", ")
+            );
+        }
+    })
 }
 
 /// The typed refusal for one server's failure: an expired declared bound is
@@ -400,16 +464,24 @@ fn refusal(language: &str, command: &str, failed: Failed, call_timeout: Duration
     let NotReady { path, source } = failed;
     let cause = source.to_string();
     let expired = match *source {
-        // One declared bound covers both halves of the readiness gate, so a
-        // signal that never held and a probe that never resolved refuse alike;
-        // `cause` carries which half it was.
-        LspError::ReadySignalDeadline { after, .. }
-        | LspError::ReadyProbeDeadline { after, .. }
+        // One declared bound covers both halves of the readiness gate; which
+        // half ran out decides what the refusal says: a signal that never held
+        // is a server still loading, a probe that never resolved one that
+        // loaded something else.
+        LspError::ReadySignalDeadline { after, .. } => Some((
+            "the readiness probe".to_owned(),
+            "ready_deadline_ms",
+            after,
+            None,
+            true,
+        )),
+        LspError::ReadyProbeDeadline { after, .. }
         | LspError::ReadyProbesDeadline { after, .. } => Some((
             "the readiness probe".to_owned(),
             "ready_deadline_ms",
             after,
             None,
+            false,
         )),
         // A single unanswered call is retried by bage and only ever surfaces
         // as this deadline.
@@ -418,11 +490,12 @@ fn refusal(language: &str, command: &str, failed: Failed, call_timeout: Duration
             "query_deadline_ms",
             after,
             Some(call_timeout),
+            false,
         )),
         _ => None,
     };
     match expired {
-        Some((request, bound, after, per_attempt)) => {
+        Some((request, bound, after, per_attempt, still_loading)) => {
             CallEdgeError::TimedOut(Box::new(ServerTimedOut {
                 language: language.to_owned(),
                 command: command.to_owned(),
@@ -431,6 +504,7 @@ fn refusal(language: &str, command: &str, failed: Failed, call_timeout: Duration
                 bound,
                 after,
                 per_attempt,
+                still_loading,
                 cause,
             }))
         }
@@ -503,7 +577,7 @@ fn keep_declared<'q>(
 fn outgoing(
     client: &mut Client,
     root: &Utf8Path,
-    language: &str,
+    scope: &SessionScope,
     plan: &Plan,
     ready: &ReadyGates,
     in_flight: NonZeroUsize,
@@ -511,10 +585,10 @@ fn outgoing(
     let Some(first) = plan.queries.first() else {
         return Ok((Vec::new(), Vec::new()));
     };
-    ready.wait(language, client, root, Some(&first.probe()))?;
+    ready.wait(scope, client, root, Some(&first.probe()))?;
     let mut callees = Vec::new();
     let mut unplaced = Vec::new();
-    let mut progress = symbols::QueryProgress::new("calls", language, plan.queries.len());
+    let mut progress = symbols::QueryProgress::new("calls", scope.label(), plan.queries.len());
     for chunk in plan
         .queries
         .chunks(symbols::chunk_len(plan.queries.len(), in_flight))
@@ -532,7 +606,7 @@ fn outgoing(
             }
         }
         if let Some(gate) = empty.first() {
-            ready.wait(language, client, root, Some(&gate.probe()))?;
+            ready.wait(scope, client, root, Some(&gate.probe()))?;
             for (query, answer) in empty.iter().zip(prepare(client, root, &empty, in_flight)) {
                 let found = answer.map_err(about(&query.path))?;
                 if found.is_empty() {

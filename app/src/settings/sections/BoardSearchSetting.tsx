@@ -177,7 +177,7 @@ export function BoardSearchSetting({ client: injected }: Props = {}) {
     <div data-testid="board-search-setting" className="flex flex-col gap-2">
       <SettingRow
         title={ON}
-        description="Finds cards by what they mean, not only their words. When on, each card's text goes to the meaning model."
+        description="Sends card text to the meaning model."
       >
         <Switch
           aria-label={ON}
@@ -194,8 +194,8 @@ export function BoardSearchSetting({ client: injected }: Props = {}) {
         title={MODEL}
         description={
           loaded.kind === "ready" && models.length === 0
-            ? "No model that reads meaning is set up. Add one under Models, with its embedding size."
-            : "The model that reads each card for its meaning."
+            ? "None yet: add one under Models."
+            : "Reads each card's meaning."
         }
       >
         <Select
@@ -208,7 +208,7 @@ export function BoardSearchSetting({ client: injected }: Props = {}) {
         >
           <SelectTrigger
             size="sm"
-            className="h-8 w-48 text-[0.75rem]"
+            className="h-8 w-48 text-label"
             aria-label={MODEL}
             aria-invalid={refused?.fault === "model" ? true : undefined}
             aria-describedby={problem === null ? undefined : problemId}
@@ -223,7 +223,7 @@ export function BoardSearchSetting({ client: injected }: Props = {}) {
               <SelectItem
                 key={m.algo_id}
                 value={m.algo_id}
-                className="text-[0.75rem]"
+                className="text-label"
               >
                 {m.algo_id}
               </SelectItem>
@@ -231,10 +231,7 @@ export function BoardSearchSetting({ client: injected }: Props = {}) {
           </SelectContent>
         </Select>
       </SettingRow>
-      <SettingRow
-        title={CLOSENESS}
-        description="How near in meaning a card must be, from -1 to 1. Higher finds fewer cards. Each model scores on its own scale."
-      >
+      <SettingRow title={CLOSENESS} description="-1 to 1; higher finds fewer.">
         <input
           type="text"
           inputMode="decimal"
@@ -250,14 +247,14 @@ export function BoardSearchSetting({ client: injected }: Props = {}) {
           onKeyDown={(e) => {
             if (e.key === "Enter") e.currentTarget.blur();
           }}
-          className="h-8 w-24 rounded-md border border-border bg-background px-2.5 text-[0.75rem] outline-none focus:border-foreground/40 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 aria-invalid:border-destructive"
+          className="h-8 w-24 rounded-md border border-border bg-background px-2.5 text-label outline-none focus:border-foreground/40 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 aria-invalid:border-destructive"
         />
       </SettingRow>
       {problem !== null && (
         <div
           role="alert"
           data-tone="error"
-          className="flex flex-col gap-1 text-[0.75rem] text-destructive [overflow-wrap:anywhere]"
+          className="flex flex-col gap-1 text-body text-destructive [overflow-wrap:anywhere]"
         >
           <p id={problemId}>{problem.said}</p>
           {problem.detail !== null && (

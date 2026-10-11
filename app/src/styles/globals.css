@@ -9,11 +9,75 @@
 @custom-variant dark (&:is(.dark *));
 
 /*
- * THE GENERAL FONT SIZE IS THE ROOT FONT SIZE (`useApplyFonts`), and every
- * size here is rem, so text, spacing, widths and corners all grow with it and
+ * THE GENERAL FONT SIZE SCALES THE ROOT (`useApplyFonts`), and every spacing,
+ * width and corner here is rem, so the room around text grows with it and
  * with zoom together (DL-550). A hard pixel is only for what a device pixel is
  * the point of; `hardPx.test.ts` counts them.
+ *
+ * TEXT IS SIZED BY ITS ROLE, NEVER BY THE ROOT (DL-598): `text-small`,
+ * `text-body`, `text-label`, `text-section`, `text-panel`, `text-page`. Each
+ * reads a `--fs-<role>` variable `useApplyFonts` writes in whole px from the
+ * base, on the root and, for a surface with its own size, on that surface
+ * (`[data-font-surface]`). `typeSizes.test.ts` refuses any other size.
  */
+@theme inline {
+    /* A role's line height is whole px too (`LINE_HEIGHTS`); each fallback is
+     * that rule at the shipped base, for a page that writes no variables. */
+    --text-small: var(--fs-small, 0.6875rem);
+    --text-small--line-height: var(--lh-small, 1.0625rem);
+    --text-body: var(--fs-body, 0.75rem);
+    --text-body--line-height: var(--lh-body, 1.125rem);
+    --text-label: var(--fs-label, 0.75rem);
+    --text-label--line-height: var(--lh-label, 1.125rem);
+    --text-section: var(--fs-section, 0.875rem);
+    --text-section--line-height: var(--lh-section, 1.25rem);
+    --text-panel: var(--fs-panel, 1rem);
+    --text-panel--line-height: var(--lh-panel, 1.3125rem);
+    --text-page: var(--fs-page, 1.125rem);
+    --text-page--line-height: var(--lh-page, 1.4375rem);
+    /* Tailwind's own steps, for markup the app does not write (Markdown from
+     * Streamdown): each is a role, so nothing draws at a size no role gives. */
+    --text-xs: var(--fs-small, 0.6875rem);
+    --text-xs--line-height: var(--lh-small, 1.0625rem);
+    --text-sm: var(--fs-body, 0.75rem);
+    --text-sm--line-height: var(--lh-body, 1.125rem);
+    --text-base: var(--fs-body, 0.75rem);
+    --text-base--line-height: var(--lh-body, 1.125rem);
+    --text-lg: var(--fs-section, 0.875rem);
+    --text-lg--line-height: var(--lh-section, 1.25rem);
+    --text-xl: var(--fs-section, 0.875rem);
+    --text-xl--line-height: var(--lh-section, 1.25rem);
+    --text-2xl: var(--fs-panel, 1rem);
+    --text-2xl--line-height: var(--lh-panel, 1.3125rem);
+    --text-3xl: var(--fs-page, 1.125rem);
+    --text-3xl--line-height: var(--lh-page, 1.4375rem);
+    --text-4xl: var(--fs-page, 1.125rem);
+    --text-4xl--line-height: var(--lh-page, 1.4375rem);
+    --text-5xl: var(--fs-page, 1.125rem);
+    --text-5xl--line-height: var(--lh-page, 1.4375rem);
+    --text-6xl: var(--fs-page, 1.125rem);
+    --text-6xl--line-height: var(--lh-page, 1.4375rem);
+    --text-7xl: var(--fs-page, 1.125rem);
+    --text-7xl--line-height: var(--lh-page, 1.4375rem);
+    --text-8xl: var(--fs-page, 1.125rem);
+    --text-8xl--line-height: var(--lh-page, 1.4375rem);
+    --text-9xl: var(--fs-page, 1.125rem);
+    --text-9xl--line-height: var(--lh-page, 1.4375rem);
+    /* TWO WEIGHTS (DL-589, DL-598): the chosen weight, and bold at the bold
+     * weight. Bold is thicker, never larger. Tailwind's other steps, for markup
+     * the app does not write, are one of the two: Streamdown draws Markdown's
+     * bold and headings `font-semibold`, so semibold is bold, or a reader of
+     * Markdown would see no bold at all. */
+    --font-weight-normal: var(--weight-normal, 400);
+    --font-weight-bold: var(--weight-bold, 700);
+    --font-weight-thin: var(--weight-normal, 400);
+    --font-weight-extralight: var(--weight-normal, 400);
+    --font-weight-light: var(--weight-normal, 400);
+    --font-weight-medium: var(--weight-normal, 400);
+    --font-weight-semibold: var(--weight-bold, 700);
+    --font-weight-extrabold: var(--weight-bold, 700);
+    --font-weight-black: var(--weight-bold, 700);
+}
 @theme {
     --spacing: 0.25rem;
     --container-3xs: 16rem;
@@ -185,6 +249,32 @@
     }
   html {
     @apply font-sans;
+    font-weight: var(--weight-normal, 400);
+    }
+  /* Text no class sizes is body text; the root's size is for spacing. A
+   * surface sets it again: an inherited size is the computed px of the
+   * element above, so a surface's own roles would otherwise reach only text
+   * that names a role. */
+  body,
+  [data-font-surface] {
+    font-size: var(--fs-body, 0.75rem);
+    line-height: var(--lh-body, 1.125rem);
+    }
+  /* The browser's own sizes and weights are no role: `small` is the small
+   * role, and bold is the bold weight, never `bolder`, which from a light
+   * weight is barely heavier. */
+  small,
+  sub,
+  sup {
+    font-size: var(--fs-small, 0.6875rem);
+    line-height: var(--lh-small, 1.0625rem);
+    }
+  b,
+  strong {
+    font-weight: var(--weight-bold, 700);
+    }
+  th {
+    font-weight: inherit;
     }
   /* The setting a Settings search opened: one mark, drawn the same on any row. */
   [data-setting-found] {
@@ -222,9 +312,9 @@
   /* Mirrors the page zoom; `useZoom` sets it. Only what must keep a physical
    * size reads it. */
   --app-zoom: 1;
-  /* Rem, so it follows the General font size until `useApplyFonts` writes the
-   * editor's resolved size. */
-  --editor-font-size: 0.75rem;
+  /* The body role, so it follows the General font size until `useApplyFonts`
+   * writes the editor's resolved size. */
+  --editor-font-size: var(--fs-body, 0.75rem);
   /* The notch and home-bar insets. iOS reports them unscaled under the phone's
    * zoom, so read raw they would grow with it and eat the screen. */
   --safe-top: calc(env(safe-area-inset-top) / var(--app-zoom));

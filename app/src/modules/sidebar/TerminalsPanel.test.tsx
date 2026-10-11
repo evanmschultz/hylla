@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
+
+import type { Tab } from "@/modules/tabs/lib/useTabs";
+import { roleOf } from "@/styles/textRole.test-support";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Tab } from "@/modules/tabs/lib/useTabs";
 
 // Leaf id to the shell it runs; a leaf absent here has no shell yet.
 const shells = new Map<number, number>();
@@ -103,7 +105,12 @@ describe("the desktop's list of terminals", () => {
         shells={reads}
       />,
     );
-    expect(screen.getByRole("heading", { name: "Terminals" })).toBeTruthy();
+    const title = screen.getByRole("heading", { name: "Terminals" });
+    // A panel's title, the same size as every other panel's (DL-598 item 2).
+    expect([roleOf(title), title.hasAttribute("data-panel-title")]).toEqual([
+      "panel",
+      true,
+    ]);
     const rows = [
       ...screen.getByTestId("sidebar-terminals").querySelectorAll("li button"),
     ];

@@ -445,7 +445,7 @@ function ToRow({
       <span
         ref={label}
         id={toId}
-        className="flex h-(--touch-target) shrink-0 items-center text-sm font-medium"
+        className="flex h-(--touch-target) shrink-0 items-center text-label"
       >
         To
       </span>
@@ -509,7 +509,7 @@ function ToRow({
             </Button>,
           )}
           {picked.length === 0 && (
-            <p data-testid="composer-to-none" className="text-sm font-medium">
+            <p data-testid="composer-to-none" className="text-body">
               {PICK_RECIPIENT}
             </p>
           )}
@@ -874,7 +874,7 @@ export function Composer({
     // every name is the box's description, so a screen reader hears them.
     <span
       data-composer-to-summary=""
-      className="hidden max-w-[55%] min-w-0 shrink text-sm text-muted-foreground"
+      className="hidden max-w-[55%] min-w-0 shrink text-small text-muted-foreground"
     >
       <span id={`${boxId}-recipients`} className="sr-only">
         {toWords(recipients.picked)}
@@ -1045,11 +1045,11 @@ export function Composer({
             {files.map((f) => (
               <li
                 key={f.path}
-                className="flex min-h-11 max-w-full items-center gap-2 rounded-md border pl-3 text-sm"
+                className="flex min-h-11 max-w-full items-center gap-2 rounded-md border pl-3 text-body"
               >
                 <LinkMark size={16} />
                 <span className="truncate">{f.file_name}</span>
-                <span className="shrink-0 text-xs text-muted-foreground">
+                <span className="shrink-0 text-small text-muted-foreground">
                   {formatSize(f.size)}
                 </span>
                 <Button
@@ -1100,7 +1100,7 @@ export function Composer({
               <p
                 id={`${boxId}-hint`}
                 data-composer-hint=""
-                className="min-w-0 flex-[1_1_10rem] text-xs text-muted-foreground"
+                className="min-w-0 flex-[1_1_10rem] text-small text-muted-foreground"
               >
                 Ctrl+Enter or ⌘+Enter sends.
               </p>

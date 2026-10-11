@@ -44,11 +44,6 @@ const ALLOWED: ReadonlyArray<
     "the frame Hylla draws for its window matches the OS window corner",
   ],
   [
-    "modules/git-history/GraphRail.tsx",
-    /fontSize: 8/,
-    "a mark placed inside the rail's px-drawn lanes",
-  ],
-  [
     "modules/terminal/lib/rendererPool.ts",
     /-99999px|1024px|768px/,
     "an offscreen host for the renderer's canvas, never seen",

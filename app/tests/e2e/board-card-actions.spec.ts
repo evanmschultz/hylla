@@ -78,9 +78,8 @@ test.describe("board card actions (live devserver)", () => {
     const detail = await openCard(page, card);
     await expect(status(detail)).toHaveText("In Backlog");
 
-    // Move: every column it can go to, from Move on a wide bar and from
-    // Actions on a narrow one.
-    const { trigger: move, narrow } = await cardActionsTrigger(detail);
+    // Move: every column it can go to, from the one ⋯ on every size.
+    const move = await cardActionsTrigger(detail);
     await move.click();
     const menu = page.getByRole("menu");
     await expect(
@@ -124,15 +123,11 @@ test.describe("board card actions (live devserver)", () => {
     await expect(move).toBeFocused();
     await expect(status(detail)).toHaveText("In Backlog");
 
-    // While a move is on its way Move says so at the size it had: the menu
-    // anchored to it is still closing, and a button that resized under it,
-    // then back as the move landed, is a "ResizeObserver loop" page error.
-    // Actions keeps its one word. The real move is held until the button is
-    // measured, then sent on.
+    // While a move is on its way the card's status line says so and the ⋯
+    // keeps its size: the menu anchored to it is still closing, and a button
+    // that resized under it is a "ResizeObserver loop" page error. The real
+    // move is held until the button is measured, then sent on.
     const control = move;
-    const [idleName, busyName] = narrow
-      ? ["Actions", "Actions"]
-      : ["Move", "Moving…"];
     const idle = await control.boundingBox();
     let release = () => {};
     const held = new Promise<void>((go) => {
@@ -143,13 +138,15 @@ test.describe("board card actions (live devserver)", () => {
       await route.continue();
     });
     await pick(page, detail, "Move right to Ready");
-    await expect(control).toHaveAccessibleName(busyName);
+    await expect(detail.getByTestId("kanban-answer-status")).toHaveText(
+      "Moving…",
+    );
     await expect(control).toBeDisabled();
     const busy = await control.boundingBox();
     release();
     await page.unrouteAll({ behavior: "wait" });
     expect(busy, "the button keeps its size while it works").toEqual(idle);
-    await expect(control).toHaveAccessibleName(idleName);
+    await expect(control).toHaveAccessibleName("Card actions");
     await expect(status(detail)).toHaveText("In Ready");
     await expect(detail.getByTestId("kanban-answer-status")).toHaveText(
       "Moved to Ready.",

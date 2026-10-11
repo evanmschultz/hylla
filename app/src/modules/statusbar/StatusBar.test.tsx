@@ -127,6 +127,17 @@ describe("compact status bar", () => {
     expect(path.textContent).toContain("hv-note.txt");
   });
 
+  // The status bar is shared chrome, like the tab strip: it keeps the
+  // window's base whichever view is open, on the desktop and the phone.
+  it("is shared chrome: nothing in it takes a terminal's or an editor's own size", () => {
+    desktop();
+    const view = render(<StatusBar {...base} />);
+    expect(document.querySelector("[data-font-surface]")).toBeNull();
+    view.unmount();
+    render(<StatusBar {...base} compact />);
+    expect(document.querySelector("[data-font-surface]")).toBeNull();
+  });
+
   it("desktop layout never renders the phone Save button", async () => {
     desktop();
     await act(async () => {

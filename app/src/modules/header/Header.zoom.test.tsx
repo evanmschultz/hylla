@@ -27,6 +27,11 @@ vi.hoisted(() => {
   (globalThis as Record<string, unknown>).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
     unregisterListener: () => {},
   };
+  // The OS plugin's own boundary: Hylla's `platform.ts` reads it for real and
+  // finds a Mac.
+  (globalThis as Record<string, unknown>).__TAURI_OS_PLUGIN_INTERNALS__ = {
+    platform: "macos",
+  };
   // Reports the width the test sets, so the header's narrow layouts can be
   // reached; jsdom lays nothing out.
   (globalThis as Record<string, unknown>).__headerWidth = 1200;
@@ -48,11 +53,6 @@ vi.hoisted(() => {
 const setHeaderWidth = (w: number) => {
   (globalThis as Record<string, unknown>).__headerWidth = w;
 };
-vi.mock("@/lib/platform", async (original) => ({
-  ...(await original<typeof import("@/lib/platform")>()),
-  IS_MAC: true,
-}));
-
 const { Header, NEW_TAB_WIDTH, SPACE_NAME_WIDTH } = await import("./Header");
 const { NotificationBell } = await import(
   "@/modules/agents/components/NotificationBell"

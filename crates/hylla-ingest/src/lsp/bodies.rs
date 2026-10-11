@@ -28,7 +28,7 @@ use thiserror::Error;
 use crate::embedding::EmbeddingUnits;
 use crate::lsp::documents::Documents;
 use crate::lsp::ready::{PassFailure, ReadyGates};
-use crate::lsp::session::LspSessions;
+use crate::lsp::session::{LspSessions, SessionScope};
 use crate::lsp::symbols::{self, ByLanguage, ContainmentDepth, Plan, SymbolError};
 use crate::report::{DeclaredBodyGap, DeclaredBodyGapReason};
 
@@ -158,11 +158,11 @@ pub async fn build(
         let queries = Arc::clone(&queries);
         let ready = Arc::clone(ready);
         sessions
-            .run_each(parallelism, move |language, client| {
-                let Some(plan) = queries.get(language) else {
+            .run_each(parallelism, move |scope, client| {
+                let Some(plan) = queries.get(scope.language()) else {
                     return Ok(Vec::new());
                 };
-                definitions(client, &absolute, language, plan, &ready)
+                definitions(client, &absolute, scope, &plan.within(scope), &ready)
             })
             .await
     };
@@ -261,16 +261,17 @@ fn ask_only_the_bodyless(by_language: &mut ByLanguage, edges: &[Edge]) {
 fn definitions(
     client: &mut Client,
     root: &Utf8Path,
-    language: &str,
+    scope: &SessionScope,
     plan: &Plan,
     ready: &ReadyGates,
 ) -> Result<Vec<Answer>, PassFailure> {
     let Some(first) = plan.queries.first() else {
         return Ok(Vec::new());
     };
-    ready.wait(language, client, root, Some(&first.probe()))?;
+    ready.wait(scope, client, root, Some(&first.probe()))?;
     let mut found = Vec::new();
-    let mut progress = symbols::QueryProgress::new("declared bodies", language, plan.queries.len());
+    let mut progress =
+        symbols::QueryProgress::new("declared bodies", scope.label(), plan.queries.len());
     for query in &plan.queries {
         progress.tick();
         for at in client.definition(

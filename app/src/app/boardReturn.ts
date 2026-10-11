@@ -43,3 +43,39 @@ export function returnSteps(
     steps.push({ kind: "sidebar", show: before.sidebarShows });
   return steps;
 }
+
+/**
+ * Where focus goes back to once the way back is taken, given what held it as
+ * the push arrived: that control, or, for a row of a list a control opened
+ * (the bell's), the control itself. The list closes as its row is pressed,
+ * and focus sent back to the row would land on the page's body, where a
+ * keyboard or screen reader user is lost.
+ *
+ * @returns `null` when focus was on the page itself: nothing to go back to
+ */
+export function focusToReturnTo(active: Element | null): HTMLElement | null {
+  if (!(active instanceof HTMLElement) || active === document.body) return null;
+  const layer = active.closest<HTMLElement>(
+    '[role="dialog"][id], [role="menu"][id], [role="listbox"][id]',
+  );
+  if (layer === null) return active;
+  const opener = document.querySelector<HTMLElement>(
+    `[aria-controls="${CSS.escape(layer.id)}"]`,
+  );
+  return opener ?? active;
+}
+
+/**
+ * {@link focusToReturnTo} for a push read after the control that made it
+ * went: a bell row closes its list as it is pressed, and focus falls to the
+ * page before the push reaches the board. `remembered` is
+ * {@link focusToReturnTo} of what last took focus, read as it took it: the
+ * list is named by its opener only while it is open.
+ */
+export function focusBeforePush(
+  active: Element | null,
+  remembered: HTMLElement | null,
+): HTMLElement | null {
+  const onPage = active === null || active === document.body;
+  return onPage ? remembered : focusToReturnTo(active);
+}

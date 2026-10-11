@@ -1,3 +1,4 @@
+import { questionRequestedThisLaunch } from "@/lib/questionLink";
 import { onLinkStatus } from "@/lib/remote/linkStatus";
 import { pendingTerminal } from "@/lib/terminalLink";
 import { activateTerminal } from "@/modules/notices/open";
@@ -42,7 +43,8 @@ export function useActivateTerminalTarget(
  * The phone opens on the desktop's newest terminal once `enabled` first
  * holds; its own shell is a navigation away, never what launch hands it. A
  * tab already mirroring a live desktop terminal, or a tapped push waiting to
- * open its own, leaves launch alone.
+ * open its own, leaves launch alone. So does a question tapped this launch,
+ * even one the board already opened: the person came to read that card.
  *
  * Each time the link comes back the desktop may have restarted, so tabs for
  * terminals it no longer has go to `drop` rather than being reattached to
@@ -71,7 +73,8 @@ export function usePhoneLaunchMirror(
       syncDesktopTabs({
         list: listDesktopSessions,
         tabs: () => desktopTabsOf(tabsRef.current),
-        mayMirrorNewest: () => pendingTerminal() === null,
+        mayMirrorNewest: () =>
+          pendingTerminal() === null && !questionRequestedThisLaunch(),
         attach: (s) =>
           attachRef.current({
             ...desktopSession(thisDevice()),

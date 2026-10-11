@@ -178,6 +178,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-card-delete.spec.ts": "not-readiness",
   // Its `ready` is the board's Ready column, never the graph renderer.
   "board-card-in-place.spec.ts": "not-readiness",
+  "board-card-load-error.spec.ts": "not-readiness",
   "board-card-markdown.spec.ts": "not-readiness",
   "board-control-client.spec.ts": "not-readiness",
   // Its `ready` is `document.fonts.ready`, never the graph renderer.
@@ -280,6 +281,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   // Its `ready` is `document.fonts.ready`, never the graph renderer.
   "phone-terminal-select.spec.ts": "not-readiness",
   "phone-terminal-typing.spec.ts": "not-readiness",
+  // Its `ready` is `document.fonts.ready`, never the graph renderer.
+  "phone-text-sizes.spec.ts": "not-readiness",
   "phone-vite.ts": "not-readiness",
   "picture.ts": "not-readiness",
   "press-on.ts": "not-readiness",
@@ -312,6 +315,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "steady.ts": "not-readiness",
   "tauri-shell-bridge.ts": "not-readiness",
   "tauri-stub.ts": "not-readiness",
+  "text-roles.spec.ts": "not-readiness",
   "transport-timeout.spec.ts": "not-readiness",
   "trust-gate.spec.ts": "not-readiness",
   "trust.spec.ts": "not-readiness",

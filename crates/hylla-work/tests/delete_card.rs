@@ -62,6 +62,7 @@ fn question(key: &str) -> NewQuestion {
         body: "why?".to_owned(),
         refs: Vec::new(),
         to: Vec::new(),
+        terminal: None,
     }
 }
 

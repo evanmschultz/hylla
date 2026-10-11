@@ -239,6 +239,19 @@ async function openCardFile() {
   return onOpenFile;
 }
 
+// DL-599: a terminal's or an editor's own size reaches all of its view, not
+// only the grid or the code: every view that draws code at the editor's size
+// is the editor's, and no other view is either.
+describe("the views a terminal's or an editor's own size reaches", () => {
+  it("the terminal's view and the three views drawing code are marked; no other", () => {
+    render(<Phone onOpenFile={() => {}} />);
+    const marked = [...document.querySelectorAll("[data-font-surface]")]
+      .map((el) => el.getAttribute("data-font-surface"))
+      .filter((s) => s === "terminal" || s === "editor");
+    expect(marked).toEqual(["terminal", "editor", "editor", "editor"]);
+  });
+});
+
 describe("a card's file on the phone (DL-456)", () => {
   it("reaches the app's open from the board, with a read by its attachment id", async () => {
     const onOpenFile = await openCardFile();

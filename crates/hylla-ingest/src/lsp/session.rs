@@ -13,7 +13,7 @@
 //! bage's client is synchronous, so every handshake and close runs on the
 //! blocking pool, one task per session.
 
-use std::fmt;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
@@ -58,21 +58,24 @@ pub enum LanguageServerSessionError {
     #[error("ingest refused: {0}")]
     Workspace(String),
     /// The declared command that names a directory's project did not, so the
-    /// server cannot be told to load the files there.
+    /// server cannot be told to load the files there. Every such directory is
+    /// named, so one run shows all there is to fix.
     #[error(
-        "ingest refused: `{language}` files under {dir} belong to no project the server can be \
-         told to load: the declared `{command}` (lsp_servers workspace.projects.locate) {cause}. \
-         Fix that project, or leave its files out with `--ignore {dir}/`"
+        "ingest refused: `{language}` files under {} director{} belong to no project the server \
+         can be told to load by the declared `{command}` (lsp_servers workspace.projects.locate):{}\
+         \nFix those projects, or leave their files out. Ready to paste: {}",
+        dirs.len(),
+        if dirs.len() == 1 { "y" } else { "ies" },
+        dirs.iter().map(|d| format!("\n- {}: {}", d.dir, d.cause)).collect::<String>(),
+        crate::unparseable::paste_ignores(dirs.iter().map(|d| format!("{}/", d.dir)))
     )]
     ProjectNotLocated {
         /// Parser language name.
         language: String,
-        /// Root-relative directory the command ran in.
-        dir: Utf8PathBuf,
         /// The command as declared, joined for reading.
         command: String,
-        /// What went wrong, with the command's own output.
-        cause: String,
+        /// Every directory the command named no project for, in path order.
+        dirs: Vec<UnlocatedDir>,
     },
     /// The declared root could not be resolved to the absolute path a server
     /// is rooted at.
@@ -108,31 +111,11 @@ pub enum LanguageServerSessionError {
         /// The source root the session was keyed by.
         root: Utf8PathBuf,
     },
-    /// A file of a served language lies under none of that language's declared
-    /// root markers, so its server could never load it into a project and every
-    /// answer about it would be empty.
-    #[error(
-        "ingest refused: `{language}` file {path} is under no project root its server can load: \
-         none of the declared root markers {root_markers:?} is in its directory or any directory \
-         above it up to the ingest root ({unserved_files} such file(s)); add the project file or \
-         declare the markers (settings `lsp_servers.root_markers`){}",
-        CommittedOnly(*committed_tree_only)
-    )]
-    LayoutUnserved {
-        /// Parser language name.
-        language: String,
-        /// The first such file in path order, root-relative.
-        path: Utf8PathBuf,
-        /// The markers declared for the language.
-        root_markers: Vec<String>,
-        /// How many files of the language are unserved, `path` included.
-        unserved_files: usize,
-        /// Whether the source is a committed tree, whose UNTRACKED files the
-        /// server never sees. Load-bearing for C and C++: `compile_commands.json`
-        /// is generated into an ignored build directory by convention, so a
-        /// checkout that looks served is not, and only the message can say so.
-        committed_tree_only: bool,
-    },
+    /// Files of a served language lie under none of that language's declared
+    /// root markers, so its server could never load them into a project and
+    /// every answer about them would be empty. Every such file is named.
+    #[error("ingest refused: {0}")]
+    LayoutUnserved(crate::unparseable::UnservedLayout),
     /// One or more servers did not start, or did not complete `initialize`
     /// within the declared bound. Every such server is named, so one run shows
     /// the user everything to fix.
@@ -148,25 +131,46 @@ pub enum LanguageServerSessionError {
     },
 }
 
-/// The clause a committed-tree source adds to [`LanguageServerSessionError::LayoutUnserved`].
-///
-/// A git ingest reads the declared branch, so a marker present in the working
-/// copy but not committed is invisible to both the check and the server. Naming
-/// that is the difference between a refusal a user can act on and one that looks
-/// wrong to anyone who can see the file on disk.
-struct CommittedOnly(bool);
+/// What [`LspSessions::follow`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Followed {
+    /// Every server was told the changed files of its language, `files` of
+    /// them, and keeps running.
+    Told { files: usize },
+    /// The servers must restart, and why.
+    Restart { because: String },
+}
 
-impl fmt::Display for CommittedOnly {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if !self.0 {
-            return Ok(());
+/// Whether file `name` matches `pattern`, where each `*` stands for any run
+/// of characters and everything else is literal.
+fn name_matches(pattern: &str, name: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let Some(first) = parts.next() else {
+        return pattern == name;
+    };
+    let Some(mut rest) = name.strip_prefix(first) else {
+        return false;
+    };
+    let pieces: Vec<&str> = parts.collect();
+    let Some((last, middle)) = pieces.split_last() else {
+        return rest.is_empty();
+    };
+    for piece in middle {
+        match rest.find(piece) {
+            Some(at) => rest = &rest[at + piece.len()..],
+            None => return false,
         }
-        f.write_str(
-            ". This ingest reads the declared branch, so an UNCOMMITTED or ignored marker does \
-             not count — a generated `compile_commands.json` under an ignored build directory is \
-             the common case. Commit a marker, or ingest the directory instead of the branch",
-        )
     }
+    rest.len() >= last.len() && rest.ends_with(last)
+}
+
+/// One directory whose project could not be named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnlocatedDir {
+    /// Root-relative directory the command ran in.
+    pub dir: Utf8PathBuf,
+    /// What went wrong, with the command's own output.
+    pub cause: String,
 }
 
 /// One server that was not ready.
@@ -211,19 +215,103 @@ pub(crate) struct SessionOutput<T> {
     pub(crate) output: T,
 }
 
-struct Session {
+/// Which files one session answers for: every file of its language, or — for
+/// a server told the projects it loads — the files of the one project it was
+/// given.
+///
+/// One server per project, each with its own ready signal, so a project that
+/// loads slowly never holds back the answers about another (DL-603 item 2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionScope {
     language: String,
+    project: Option<ProjectScope>,
+    label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProjectScope {
+    /// The project as located, relative to the copy's root.
+    name: String,
+    /// The root-relative directories, each holding a file's nearest root
+    /// marker, that belong to this project.
+    dirs: BTreeSet<Utf8PathBuf>,
+    /// Every such directory of the language, whichever project it belongs to:
+    /// what a file's nearest marker is looked up in.
+    marked: Arc<BTreeSet<Utf8PathBuf>>,
+}
+
+impl SessionScope {
+    /// A session answering for every file of `language`.
+    #[must_use]
+    pub fn language_wide(language: impl Into<String>) -> Self {
+        let language = language.into();
+        Self {
+            label: language.clone(),
+            language,
+            project: None,
+        }
+    }
+
+    fn of_project(language: &str, project: ProjectScope) -> Self {
+        Self {
+            label: format!("{language} ({})", project.name),
+            language: language.to_owned(),
+            project: Some(project),
+        }
+    }
+
+    /// The parser language this session serves.
+    #[must_use]
+    pub fn language(&self) -> &str {
+        &self.language
+    }
+
+    /// The project this session loads, relative to the copy's root; `None`
+    /// for a language-wide session.
+    #[must_use]
+    pub fn project(&self) -> Option<&str> {
+        self.project.as_ref().map(|p| p.name.as_str())
+    }
+
+    /// The language, and the project when the session has one: how a
+    /// message names the server.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// Whether a file of this session's language at root-relative `path` is
+    /// one this session answers for: its nearest marked directory belongs to
+    /// the session's project.
+    #[must_use]
+    pub fn serves(&self, path: &Utf8Path) -> bool {
+        let Some(project) = &self.project else {
+            return true;
+        };
+        path.parent()
+            .unwrap_or(Utf8Path::new(""))
+            .ancestors()
+            .find(|dir| project.marked.contains(*dir))
+            .is_some_and(|dir| project.dirs.contains(dir))
+    }
+}
+
+struct Session {
+    scope: SessionScope,
     server: ServerCandidate,
     client: Client,
 }
 
-/// The open sessions of one ingest, one per detected language, all rooted at
-/// the same workspace copy — which outlives them and is removed with them.
+/// The open sessions of one ingest — one per detected language, or one per
+/// project for a server told its projects — all rooted at the same workspace
+/// copy, which outlives them.
 pub struct LspSessions {
     root: Utf8PathBuf,
     sessions: Vec<Session>,
     /// The declared per-request wait every session was configured with.
     call_timeout: Duration,
+    /// The declared wait for a server to load its project.
+    ready_deadline: Duration,
     /// Dropped after [`Self::close`] has awaited every shutdown, so no server
     /// is still writing when its tree is removed.
     _workspace: LspWorkspace,
@@ -244,6 +332,7 @@ impl LspSessions {
     pub async fn start(
         source: &SourceTree,
         workspace_root: &Utf8Path,
+        key: &str,
         detected: &[DetectedServer],
         bounds: &SessionBounds,
         projects: &ProjectDirs,
@@ -254,7 +343,7 @@ impl LspSessions {
             .collect();
         linked.sort();
         linked.dedup();
-        let workspace = LspWorkspace::open_linking(workspace_root, source, &linked)
+        let workspace = LspWorkspace::open_keyed(workspace_root, key, source, &linked)
             .map_err(|e: WorkspaceError| LanguageServerSessionError::Workspace(e.to_string()))?;
         let absolute = std::fs::canonicalize(workspace.root())
             .map_err(|e| e.to_string())
@@ -271,39 +360,63 @@ impl LspSessions {
         })?;
         // Before any server spawns, so a project that cannot be named refuses
         // the ingest having started nothing.
-        let mut handshakes = Vec::with_capacity(detected.len());
-        for DetectedServer { language, server } in detected {
-            let mut handshake = server.handshake(bounds);
-            if let Some(discovery) = &server.projects {
-                let dirs = projects.get(language).cloned().unwrap_or_default();
-                let root = absolute.clone();
-                let asked = discovery.clone();
-                let language_owned = language.clone();
-                let within = bounds.initialize_timeout;
-                let located = tokio::task::spawn_blocking(move || {
-                    locate_projects(&root, &language_owned, &asked, &dirs, within)
-                })
-                .await
-                .expect("a project locate task panicked")?;
-                // An empty list would switch the server's own discovery off and
-                // name nothing in its place.
-                if !located.is_empty() {
-                    handshake.initialization_options = Some(with_projects(
-                        handshake.initialization_options.take(),
-                        &discovery.option,
-                        located,
-                    ));
+        let mut planned: Vec<(&DetectedServer, SessionScope, SessionBounds)> = Vec::new();
+        for detected_server in detected {
+            let DetectedServer { language, server } = detected_server;
+            let handshake = server.handshake(bounds);
+            let located = match &server.projects {
+                None => BTreeMap::new(),
+                Some(discovery) => {
+                    let dirs = projects.get(language).cloned().unwrap_or_default();
+                    let root = absolute.clone();
+                    let asked = discovery.clone();
+                    let language_owned = language.clone();
+                    let within = bounds.initialize_timeout;
+                    tokio::task::spawn_blocking(move || {
+                        locate_projects(&root, &language_owned, &asked, &dirs, within)
+                    })
+                    .await
+                    .expect("a project locate task panicked")?
                 }
+            };
+            // No project located leaves discovery to the server: an empty
+            // list would switch its own discovery off and name nothing.
+            let (Some(discovery), false) = (&server.projects, located.is_empty()) else {
+                let scope = SessionScope::language_wide(language.clone());
+                let handshake = with_build_dir(handshake, server, &workspace, &scope);
+                planned.push((detected_server, scope, handshake));
+                continue;
+            };
+            let marked = Arc::new(projects.get(language).cloned().unwrap_or_default());
+            for (project, dirs) in located {
+                let name = Utf8Path::new(&project)
+                    .strip_prefix(&absolute)
+                    .map_or_else(|_| project.clone(), |rel| rel.as_str().to_owned());
+                let scope = SessionScope::of_project(
+                    language,
+                    ProjectScope {
+                        name,
+                        dirs,
+                        marked: Arc::clone(&marked),
+                    },
+                );
+                let mut handshake = with_build_dir(handshake.clone(), server, &workspace, &scope);
+                handshake.initialization_options = Some(with_member(
+                    handshake.initialization_options.take(),
+                    &discovery.option,
+                    serde_json::Value::from(vec![project]),
+                ));
+                planned.push((detected_server, scope, handshake));
             }
-            handshakes.push(handshake);
         }
         let mut started = Self {
             root: absolute,
-            sessions: Vec::with_capacity(detected.len()),
+            sessions: Vec::with_capacity(planned.len()),
             call_timeout: bounds.call_timeout,
+            ready_deadline: bounds.ready_deadline,
             _workspace: workspace,
         };
-        for (DetectedServer { language, server }, handshake) in detected.iter().zip(handshakes) {
+        for (DetectedServer { language, server }, scope, handshake) in planned {
             let argv: Vec<String> = std::iter::once(server.command.clone())
                 .chain(server.args.iter().cloned())
                 .collect();
@@ -329,7 +442,7 @@ impl LspSessions {
                     // of one language each get the options declared for it.
                     client.configure(handshake);
                     started.sessions.push(Session {
-                        language: language.clone(),
+                        scope,
                         server: server.clone(),
                         client,
                     });
@@ -358,9 +471,111 @@ impl LspSessions {
         self.call_timeout
     }
 
-    /// The parser language of every session, in language order.
+    /// The declared wait for a server to load its project.
+    pub(crate) fn ready_deadline(&self) -> Duration {
+        self.ready_deadline
+    }
+
+    /// The parser language of every session, in language order; a language
+    /// served per project appears once per project.
     pub fn languages(&self) -> impl Iterator<Item = &str> {
-        self.sessions.iter().map(|s| s.language.as_str())
+        self.sessions.iter().map(|s| s.scope.language())
+    }
+
+    /// What every session answers for, in language order.
+    pub fn scopes(&self) -> impl Iterator<Item = &SessionScope> {
+        self.sessions.iter().map(|s| &s.scope)
+    }
+
+    /// Brings running servers to `source`'s head without restarting them
+    /// (DL-603 item 1): the copy is synced, then every server is sent the new
+    /// text of each changed file of its language it answers for, so no answer
+    /// reads a file's old bytes. A change a server cannot be told of — a
+    /// removed file, a file its declaration says reshapes the project, or any
+    /// change to a server that declares no such files — is reported as a
+    /// restart instead; the copy is already synced for it.
+    ///
+    /// # Errors
+    /// [`LanguageServerSessionError::Workspace`] when the copy cannot be
+    /// synced.
+    pub(crate) async fn follow(
+        &mut self,
+        source: &SourceTree,
+    ) -> Result<Followed, LanguageServerSessionError> {
+        let synced = match self._workspace.resync(source) {
+            None => {
+                return Ok(Followed::Restart {
+                    because: "the workspace copy cannot follow a head".to_owned(),
+                });
+            }
+            Some(Err(e)) => return Err(LanguageServerSessionError::Workspace(e.to_string())),
+            Some(Ok(synced)) => synced.clone(),
+        };
+        if let Some(path) = synced.removed.first() {
+            return Ok(Followed::Restart {
+                because: format!("{path} was removed, which no server can be told"),
+            });
+        }
+        for path in &synced.written {
+            let name = path.file_name().unwrap_or_default();
+            for session in &self.sessions {
+                let restart_on = &session.server.restart_on;
+                if restart_on.is_empty() {
+                    return Ok(Followed::Restart {
+                        because: format!(
+                            "{path} changed and `{}` declares no restart_on, so any change \
+                             restarts it",
+                            session.server.command
+                        ),
+                    });
+                }
+                if restart_on.iter().any(|pattern| name_matches(pattern, name)) {
+                    return Ok(Followed::Restart {
+                        because: format!(
+                            "{path} changed, which reshapes what {} loaded",
+                            session.scope.label()
+                        ),
+                    });
+                }
+            }
+        }
+        let mut told: Vec<(Utf8PathBuf, &'static str, String)> = Vec::new();
+        for path in &synced.written {
+            let Some(crate::router::Route::Bage(lang)) = crate::router::route(path) else {
+                continue;
+            };
+            let Ok(text) = source.read(path).map(String::from_utf8) else {
+                return Ok(Followed::Restart {
+                    because: format!("{path} could not be read to tell the servers"),
+                });
+            };
+            let Ok(text) = text else {
+                continue;
+            };
+            told.push((path.clone(), lang.name(), text));
+        }
+        let files = told.len();
+        let told = Arc::new(told);
+        let root = self.root.clone();
+        let every = NonZeroUsize::new(self.sessions.len()).unwrap_or(NonZeroUsize::MIN);
+        let outputs = self
+            .run_each(every, move |scope, client| {
+                for (path, language, text) in told.iter() {
+                    if *language == scope.language() && scope.serves(path) {
+                        client.ensure_open(root.join(path).as_str(), text)?;
+                    }
+                }
+                Ok::<(), LspError>(())
+            })
+            .await;
+        for output in outputs {
+            if let Err(e) = output.output {
+                return Ok(Followed::Restart {
+                    because: format!("`{}` could not be told of a change: {e}", output.command),
+                });
+            }
+        }
+        Ok(Followed::Told { files })
     }
 
     /// OS process ids of the running servers, in language order.
@@ -398,7 +613,7 @@ impl LspSessions {
                 .expect("a language server handshake task panicked");
             if let Err(e) = outcome {
                 servers.push(not_ready(
-                    &session.language,
+                    session.scope.label(),
                     &session.server,
                     &session.client.config(),
                     &e,
@@ -418,9 +633,10 @@ impl LspSessions {
 
     /// Runs `work` once per session on the blocking pool, at most
     /// `parallelism` sessions at once: bage's client is synchronous, so a
-    /// session is the unit of concurrency. Results come back in language
-    /// order, each with its language and server command, and every session
-    /// stays owned by `self`.
+    /// session is the unit of concurrency. `work` is told what the session
+    /// answers for, and asks it only about those files. Results come back in
+    /// language order, each with its language and server command, and every
+    /// session stays owned by `self`.
     pub(crate) async fn run_each<T, F>(
         &mut self,
         parallelism: NonZeroUsize,
@@ -428,7 +644,7 @@ impl LspSessions {
     ) -> Vec<SessionOutput<T>>
     where
         T: Send + 'static,
-        F: Fn(&str, &mut Client) -> T + Send + Sync + 'static,
+        F: Fn(&SessionScope, &mut Client) -> T + Send + Sync + 'static,
     {
         let work = Arc::new(work);
         let sessions = std::mem::take(&mut self.sessions);
@@ -442,7 +658,7 @@ impl LspSessions {
                 };
                 let work = Arc::clone(&work);
                 running.spawn_blocking(move || {
-                    let output = work(&session.language, &mut session.client);
+                    let output = work(&session.scope, &mut session.client);
                     (index, session, output)
                 });
             }
@@ -455,9 +671,77 @@ impl LspSessions {
         let mut outputs = Vec::with_capacity(finished.len());
         for (session, output) in finished.into_iter().flatten() {
             outputs.push(SessionOutput {
-                language: session.language.clone(),
+                language: session.scope.language().to_owned(),
                 command: session.server.command.clone(),
                 output,
+            });
+            self.sessions.push(session);
+        }
+        outputs
+    }
+
+    /// [`Self::run_each`] with every session first waiting, all at once, on
+    /// `wait` — its readiness — and only then taking one of `parallelism`
+    /// slots to run `work`. A server that loads slowly holds no slot, so it
+    /// never keeps a loaded one from being asked (DL-603 item 2). Each output
+    /// carries how long its session waited; a failed wait skips `work`.
+    pub(crate) async fn run_each_ready<T, E, W, F>(
+        &mut self,
+        parallelism: NonZeroUsize,
+        wait: W,
+        work: F,
+    ) -> Vec<SessionOutput<(Duration, Result<T, E>)>>
+    where
+        T: Send + 'static,
+        E: Send + 'static,
+        W: Fn(&SessionScope, &mut Client) -> Result<(), E> + Send + Sync + 'static,
+        F: Fn(&SessionScope, &mut Client) -> Result<T, E> + Send + Sync + 'static,
+    {
+        let (wait, work) = (Arc::new(wait), Arc::new(work));
+        let slots = Arc::new(tokio::sync::Semaphore::new(parallelism.get()));
+        let sessions = std::mem::take(&mut self.sessions);
+        /// One session back from its wait and its work.
+        type Done<T, E> = (Session, Duration, Result<T, E>);
+        let mut finished: Vec<Option<Done<T, E>>> = sessions.iter().map(|_| None).collect();
+        let mut running = tokio::task::JoinSet::new();
+        for (index, mut session) in sessions.into_iter().enumerate() {
+            let (wait, work, slots) = (Arc::clone(&wait), Arc::clone(&work), Arc::clone(&slots));
+            running.spawn(async move {
+                let started = std::time::Instant::now();
+                let (mut session, waited) = tokio::task::spawn_blocking(move || {
+                    let waited = wait(&session.scope, &mut session.client);
+                    (session, waited)
+                })
+                .await
+                .expect("a language server readiness task panicked");
+                let ready_after = started.elapsed();
+                if let Err(e) = waited {
+                    return (index, session, ready_after, Err(e));
+                }
+                let _slot = slots
+                    .acquire_owned()
+                    .await
+                    .expect("the slot semaphore is never closed");
+                let (session, output) = tokio::task::spawn_blocking(move || {
+                    let output = work(&session.scope, &mut session.client);
+                    (session, output)
+                })
+                .await
+                .expect("a language server query task panicked");
+                (index, session, ready_after, output)
+            });
+        }
+        while let Some(joined) = running.join_next().await {
+            let (index, session, ready_after, output) =
+                joined.expect("a language server session task panicked");
+            finished[index] = Some((session, ready_after, output));
+        }
+        let mut outputs = Vec::with_capacity(finished.len());
+        for (session, ready_after, output) in finished.into_iter().flatten() {
+            outputs.push(SessionOutput {
+                language: session.scope.language().to_owned(),
+                command: session.server.command.clone(),
+                output: (ready_after, output),
             });
             self.sessions.push(session);
         }
@@ -475,7 +759,11 @@ impl LspSessions {
             .map(|mut session| {
                 tokio::task::spawn_blocking(move || {
                     let outcome = session.client.close();
-                    (session.language, session.server.command, outcome)
+                    (
+                        session.scope.label().to_owned(),
+                        session.server.command,
+                        outcome,
+                    )
                 })
             })
             .collect();
@@ -500,20 +788,20 @@ impl LspSessions {
 }
 
 /// Every distinct project `discovery.locate` names, run in each of `dirs`
-/// under `root`, as absolute paths in sorted order. Each run is bounded by
-/// `within`.
+/// under `root`, as absolute paths in sorted order, each with the directories
+/// that named it. Each run is bounded by `within`.
 ///
 /// # Errors
-/// [`LanguageServerSessionError::ProjectNotLocated`] for the first directory,
+/// [`LanguageServerSessionError::ProjectNotLocated`] naming EVERY directory,
 /// in path order, whose command could not run, failed, printed nothing, or
-/// outran `within`.
+/// outran `within`, so one run shows all there is to fix.
 fn locate_projects(
     root: &Utf8Path,
     language: &str,
     discovery: &ProjectDiscovery,
-    dirs: &std::collections::BTreeSet<Utf8PathBuf>,
+    dirs: &BTreeSet<Utf8PathBuf>,
     within: Duration,
-) -> Result<Vec<String>, LanguageServerSessionError> {
+) -> Result<BTreeMap<String, BTreeSet<Utf8PathBuf>>, LanguageServerSessionError> {
     let dirs: Vec<&Utf8PathBuf> = dirs.iter().collect();
     let width = std::thread::available_parallelism().map_or(4, NonZeroUsize::get);
     let mut answers: Vec<Result<String, String>> = Vec::with_capacity(dirs.len());
@@ -533,23 +821,60 @@ fn locate_projects(
         });
         answers.extend(ran);
     }
-    let mut projects = std::collections::BTreeSet::new();
+    let mut projects: BTreeMap<String, BTreeSet<Utf8PathBuf>> = BTreeMap::new();
+    let mut unlocated = Vec::new();
     for (dir, answer) in dirs.iter().zip(answers) {
         match answer {
             Ok(project) => {
-                projects.insert(project);
+                projects.entry(project).or_default().insert((*dir).clone());
             }
-            Err(cause) => {
-                return Err(LanguageServerSessionError::ProjectNotLocated {
-                    language: language.to_owned(),
-                    dir: (*dir).clone(),
-                    command: discovery.locate.join(" "),
-                    cause,
-                });
-            }
+            Err(cause) => unlocated.push(UnlocatedDir {
+                dir: (*dir).clone(),
+                cause,
+            }),
         }
     }
-    Ok(projects.into_iter().collect())
+    if !unlocated.is_empty() {
+        return Err(LanguageServerSessionError::ProjectNotLocated {
+            language: language.to_owned(),
+            command: discovery.locate.join(" "),
+            dirs: unlocated,
+        });
+    }
+    Ok(projects)
+}
+
+/// `handshake` with this session's lasting build directory written at the
+/// pointer `server` declares for one; unchanged when it declares none.
+fn with_build_dir(
+    mut handshake: SessionBounds,
+    server: &ServerCandidate,
+    workspace: &LspWorkspace,
+    scope: &SessionScope,
+) -> SessionBounds {
+    let Some(pointer) = &server.build_dir else {
+        return handshake;
+    };
+    // One directory per project: two servers building into one directory
+    // wait on each other's build lock.
+    let name: String = scope
+        .label()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let dir = workspace.build_dir(&name);
+    handshake.initialization_options = Some(with_member(
+        handshake.initialization_options.take(),
+        pointer,
+        serde_json::Value::from(dir.into_string()),
+    ));
+    handshake
 }
 
 /// One run of a declared locate command in `dir`: its first non-empty output
@@ -690,12 +1015,12 @@ fn kill_group(group: u32) -> Result<(), String> {
     }
 }
 
-/// `options` with the list of `projects` written at RFC 6901 `pointer`,
-/// making every object on the way.
-fn with_projects(
+/// `options` with `value` written at RFC 6901 `pointer`, making every object
+/// on the way and keeping every other member.
+fn with_member(
     options: Option<serde_json::Value>,
     pointer: &str,
-    projects: Vec<String>,
+    value: serde_json::Value,
 ) -> serde_json::Value {
     let mut root = options.unwrap_or_else(|| serde_json::json!({}));
     let tokens: Vec<String> = pointer
@@ -714,7 +1039,7 @@ fn with_projects(
             .entry(token.clone())
             .or_insert(serde_json::Value::Null);
     }
-    *at = serde_json::Value::from(projects);
+    *at = value;
     root
 }
 
@@ -819,6 +1144,7 @@ mod tests {
         let mut sessions = LspSessions::start(
             &source,
             &base,
+            "k",
             &[detected("rust", "sleep", &["3600"])],
             &short_bounds(Duration::from_millis(40)),
             &ProjectDirs::new(),
@@ -861,6 +1187,7 @@ mod tests {
         let mut sessions = LspSessions::start(
             &source,
             &base,
+            "k",
             &[
                 detected("go", "sleep", &["3600"]),
                 detected("rust", "sleep", &["3601"]),
@@ -904,6 +1231,7 @@ mod tests {
             let mut sessions = LspSessions::start(
                 &source,
                 &base,
+                "k",
                 &detected,
                 &short_bounds(Duration::MAX),
                 &ProjectDirs::new(),
@@ -914,12 +1242,12 @@ mod tests {
             let peak = Arc::new(AtomicUsize::new(0));
             let (a, p) = (Arc::clone(&active), Arc::clone(&peak));
             let outputs = sessions
-                .run_each(NonZeroUsize::new(declared).unwrap(), move |language, _| {
+                .run_each(NonZeroUsize::new(declared).unwrap(), move |scope, _| {
                     let now = a.fetch_add(1, Ordering::SeqCst) + 1;
                     p.fetch_max(now, Ordering::SeqCst);
                     std::thread::sleep(Duration::from_millis(150));
                     a.fetch_sub(1, Ordering::SeqCst);
-                    language.to_owned()
+                    scope.language().to_owned()
                 })
                 .await;
             let order: Vec<&str> = outputs.iter().map(|o| o.output.as_str()).collect();
@@ -934,6 +1262,56 @@ mod tests {
         }
     }
 
+    /// A server still loading holds no query slot: with one slot, the server
+    /// that is ready is asked while the other is still waiting, so one
+    /// project's load never blocks another's answers (DL-603 item 2). The
+    /// slow one's wait is first in order, so a slot-first schedule fails this.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_loading_server_never_holds_the_slot_a_ready_one_needs() {
+        let (_source_dir, _base_dir, source, base) = world();
+        let mut sessions = LspSessions::start(
+            &source,
+            &base,
+            "k",
+            &[
+                detected("go", "sleep", &["3600"]),
+                detected("rust", "sleep", &["3601"]),
+            ],
+            &short_bounds(Duration::MAX),
+            &ProjectDirs::new(),
+        )
+        .await
+        .expect("sleep spawns");
+        let started = std::time::Instant::now();
+        let outputs = sessions
+            .run_each_ready(
+                NonZeroUsize::MIN,
+                |scope, _| {
+                    if scope.language() == "go" {
+                        std::thread::sleep(Duration::from_millis(1500));
+                    }
+                    Ok::<(), ()>(())
+                },
+                move |_, _| Ok::<Duration, ()>(started.elapsed()),
+            )
+            .await;
+        sessions.close().await;
+        let asked: BTreeMap<&str, Duration> = outputs
+            .iter()
+            .map(|o| (o.language.as_str(), *o.output.1.as_ref().expect("asked")))
+            .collect();
+        assert!(
+            asked["rust"] < Duration::from_millis(1000),
+            "the ready server waited for the loading one's slot: {asked:?}"
+        );
+        assert!(asked["go"] >= Duration::from_millis(1500), "{asked:?}");
+        let waited: BTreeMap<&str, Duration> = outputs
+            .iter()
+            .map(|o| (o.language.as_str(), o.output.0))
+            .collect();
+        assert!(waited["go"] >= Duration::from_millis(1500), "{waited:?}");
+    }
+
     /// Each server runs in the workspace copy, not in the caller's directory:
     /// a toolchain proxy picks its toolchain from there.
     #[tokio::test(flavor = "multi_thread")]
@@ -945,6 +1323,7 @@ mod tests {
         let sessions = LspSessions::start(
             &source,
             &base,
+            "k",
             &[detected(
                 "rust",
                 "sh",
@@ -993,6 +1372,7 @@ mod tests {
         let sessions = LspSessions::start(
             &source,
             &base,
+            "k",
             &[
                 DetectedServer {
                     language: "go".into(),
@@ -1064,22 +1444,88 @@ mod tests {
     #[test]
     fn the_project_list_lands_at_the_declared_pointer_and_keeps_the_rest() {
         let declared = serde_json::json!({"checkOnSave": false});
-        let merged = with_projects(
+        let merged = with_member(
             Some(declared),
             "/linkedProjects",
-            vec!["/w/Cargo.toml".into(), "/w/app/Cargo.toml".into()],
+            serde_json::json!(["/w/Cargo.toml"]),
         );
         assert_eq!(
             merged,
             serde_json::json!({
                 "checkOnSave": false,
-                "linkedProjects": ["/w/Cargo.toml", "/w/app/Cargo.toml"],
+                "linkedProjects": ["/w/Cargo.toml"],
             })
         );
         assert_eq!(
-            with_projects(None, "/a/b~1c", vec!["p".into()]),
+            with_member(None, "/a/b~1c", serde_json::json!(["p"])),
             serde_json::json!({"a": {"b/c": ["p"]}})
         );
+        assert_eq!(
+            with_member(
+                Some(serde_json::json!({"cargo": {"features": "all"}})),
+                "/cargo/targetDir",
+                serde_json::json!("/keep/build")
+            ),
+            serde_json::json!({"cargo": {"features": "all", "targetDir": "/keep/build"}}),
+            "a member beside a declared one keeps it"
+        );
+    }
+
+    #[test]
+    fn a_restart_name_matches_literally_or_by_star() {
+        for (pattern, name, matches) in [
+            ("Cargo.toml", "Cargo.toml", true),
+            ("Cargo.toml", "Cargo.lock", false),
+            ("Cargo.toml", "xCargo.toml", false),
+            ("tsconfig*.json", "tsconfig.json", true),
+            ("tsconfig*.json", "tsconfig.node.json", true),
+            ("tsconfig*.json", "tsconfig.json.bak", false),
+            ("requirements*.txt", "requirements-dev.txt", true),
+            ("*", "anything", true),
+            ("a*b*c", "aXbYc", true),
+            ("a*b*c", "aXcYb", false),
+        ] {
+            assert_eq!(name_matches(pattern, name), matches, "{pattern} vs {name}");
+        }
+    }
+
+    /// A file belongs to the project of its NEAREST marked directory: a crate
+    /// nested in a directory of the root workspace, but in a workspace of
+    /// its own, is served by its own session and never the root's.
+    #[test]
+    fn a_project_session_serves_the_files_of_its_nearest_marked_directory() {
+        let marked: Arc<BTreeSet<Utf8PathBuf>> = Arc::new(
+            ["", "crates/a", "app/tauri"]
+                .into_iter()
+                .map(Utf8PathBuf::from)
+                .collect(),
+        );
+        let scope = |name: &str, dirs: &[&str]| {
+            SessionScope::of_project(
+                "rust",
+                ProjectScope {
+                    name: name.into(),
+                    dirs: dirs.iter().map(Utf8PathBuf::from).collect(),
+                    marked: Arc::clone(&marked),
+                },
+            )
+        };
+        let root = scope("Cargo.toml", &["", "crates/a"]);
+        let app = scope("app/tauri/Cargo.toml", &["app/tauri"]);
+        for (path, by_root) in [
+            ("build.rs", true),
+            ("crates/a/src/lib.rs", true),
+            ("crates/a/src/deep/x.rs", true),
+            ("app/tauri/src/main.rs", false),
+            ("app/tauri/build.rs", false),
+            ("app/src/ui.rs", true),
+        ] {
+            let path = Utf8Path::new(path);
+            assert_eq!(root.serves(path), by_root, "{path}");
+            assert_eq!(app.serves(path), !by_root, "{path}");
+        }
+        assert!(SessionScope::language_wide("rust").serves(Utf8Path::new("any/where.rs")));
+        assert_eq!(app.label(), "rust (app/tauri/Cargo.toml)");
     }
 
     /// The shipped locate command, `cargo locate-project --workspace`, run
@@ -1133,33 +1579,51 @@ mod tests {
             Duration::from_secs(60),
         )
         .expect("both workspaces located");
+        let set = |list: &[&str]| -> BTreeSet<Utf8PathBuf> {
+            list.iter().map(Utf8PathBuf::from).collect()
+        };
         assert_eq!(
             found,
-            [
-                root.join("Cargo.toml").into_string(),
-                root.join("app/tauri/Cargo.toml").into_string(),
-            ]
-            .into_iter()
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>()
+            BTreeMap::from([
+                (
+                    root.join("Cargo.toml").into_string(),
+                    set(&["", "crates/a"])
+                ),
+                (
+                    root.join("app/tauri/Cargo.toml").into_string(),
+                    set(&["app/tauri"])
+                ),
+            ])
         );
 
         let err = locate_projects(
             &root,
             "rust",
             &discovery,
-            &dirs(&["crates/a", "fixtures/stray"]),
+            &dirs(&["crates/a", "fixtures/stray", "fixtures/stray/src"]),
             Duration::from_secs(60),
         )
         .expect_err("cargo refuses a crate in no workspace");
-        let LanguageServerSessionError::ProjectNotLocated { dir, cause, .. } = &err else {
+        let LanguageServerSessionError::ProjectNotLocated {
+            dirs: unlocated, ..
+        } = &err
+        else {
             panic!("expected ProjectNotLocated, got {err:?}");
         };
-        assert_eq!(dir, "fixtures/stray");
-        assert!(cause.contains("workspace"), "cargo's own words: {cause}");
+        let named: Vec<&str> = unlocated.iter().map(|d| d.dir.as_str()).collect();
+        assert_eq!(
+            named,
+            ["fixtures/stray", "fixtures/stray/src"],
+            "every directory is named, not the first"
+        );
         assert!(
-            err.to_string().contains("--ignore fixtures/stray/"),
+            unlocated[0].cause.contains("workspace"),
+            "cargo's own words: {}",
+            unlocated[0].cause
+        );
+        assert!(
+            err.to_string()
+                .contains("--ignore 'fixtures/stray/' --ignore 'fixtures/stray/src/'"),
             "{err}"
         );
     }
@@ -1259,6 +1723,7 @@ mod tests {
         let err = LspSessions::start(
             &source,
             &base,
+            "k",
             &[
                 detected("go", "sleep", &["3600"]),
                 detected("rust", "hylla-ingest-session-absent-server", &[]),

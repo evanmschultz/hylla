@@ -162,9 +162,7 @@ type ThemeAuthorityFeedOps = {
 };
 
 const themeAuthorityFeedOps: ThemeAuthorityFeedOps = {
-  // Outside the desktop shell there is no IPC to carry a theme authority, so
-  // asking for one raises a bridge error the user can do nothing about.
-  load: async () => (isTauriRuntime() ? loadThemeAuthoritySnapshot() : null),
+  load: loadThemeAuthoritySnapshot,
   subscribe: onCustomThemesChange,
 };
 
@@ -192,7 +190,7 @@ export class ThemeAuthorityFeed {
       try {
         const snapshot = await this.ops.load();
         if (!current(sequence)) return;
-        // Absent authority (browser leg) is a supported state, not a failure:
+        // An absent authority is a supported state, not a failure:
         // built-in themes stand and no error surfaces.
         if (snapshot !== null) publish(projectThemeAuthoritySnapshot(snapshot));
       } catch (error) {
@@ -308,6 +306,10 @@ export function ThemeProvider({
   }, []);
 
   useEffect(() => {
+    // Outside the desktop shell there is no IPC to carry a theme authority:
+    // asking for one raises a bridge error the user can do nothing about, and
+    // its banner covers the page. Built-in themes stand instead.
+    if (!isTauriRuntime()) return;
     return authorityFeedRef.current?.start(
       adoptThemeAuthorityView,
       (message) => {
@@ -440,7 +442,7 @@ export function ThemeProvider({
         <div
           role="alert"
           // Below a phone's status bar, which draws over the page.
-          className="fixed inset-x-3 top-[calc(var(--safe-top)+0.75rem)] z-[100] rounded-md border border-destructive/40 bg-background/95 px-3 py-2 text-xs text-destructive shadow-lg backdrop-blur"
+          className="fixed inset-x-3 top-[calc(var(--safe-top)+0.75rem)] z-[100] rounded-md border border-destructive/40 bg-background/95 px-3 py-2 text-body text-destructive shadow-lg backdrop-blur"
         >
           {themeAuthorityError}
         </div>

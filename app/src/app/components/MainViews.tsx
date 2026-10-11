@@ -275,7 +275,7 @@ function ViewPanel({
             aria-label={`Show ${name.toLowerCase()}`}
             title={`Show ${name.toLowerCase()}`}
             onClick={onRestore}
-            className="flex h-full w-full cursor-pointer items-center justify-center border-border/60 bg-card text-[0.625rem] font-medium text-muted-foreground outline-none hover:bg-foreground/[0.045] hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary/40"
+            className="flex h-full w-full cursor-pointer items-center justify-center border-border/60 bg-card text-small text-muted-foreground outline-none hover:bg-foreground/[0.045] hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary/40"
           >
             <span style={{ writingMode: "vertical-rl" }}>{name}</span>
           </button>

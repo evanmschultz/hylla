@@ -14,15 +14,15 @@ import {
   type SeededStore,
   seededStoreWrites,
 } from "./tauri-shell-bridge";
+import { moveViewToSidebar } from "./view-dock";
 import { workWrite } from "./work-writes";
 
 /**
  * AN OPEN CARD ON THE DESKTOP, against the live devserver and cards the
  * product's own CLI makes:
  *
- * - on a narrow card bar (the board in its sidebar) the card's actions are
- *   ONE "Actions" button at the right of the title's row; on a wide one,
- *   Move, Archive… and Delete… by name;
+ * - on every card bar, narrow or wide, the card's actions are ONE "⋯" at
+ *   the right of the title's row (DL-610 item 1);
  * - the sidebar rail's Board item goes to the board's home, closing an open
  *   card, as the phone's Board icon does;
  * - ‹ goes back to wherever the person came from, a view a bell row took
@@ -132,7 +132,7 @@ async function openCard(scope: Locator, id: string): Promise<Locator> {
   return detail;
 }
 
-test("a narrow card bar holds one Actions button at the right; a wide one, the three by name", async ({
+test("a card bar holds one ⋯ at the right, narrow or wide (DL-610 item 1)", async ({
   page,
 }, info) => {
   test.setTimeout(120_000);
@@ -142,20 +142,18 @@ test("a narrow card bar holds one Actions button at the right; a wide one, the t
   const side = await boardInSidebar(page, hylla);
   const detail = await openCard(side, id);
   const bar = detail.getByTestId("kanban-card-bar");
-  const actions = bar.getByRole("button", { name: "Actions" });
+  const actions = bar.getByRole("button", { name: "Card actions" });
   await expect(actions).toBeVisible();
-  for (const name of ["Move", "Archive…", "Delete…"])
+  for (const name of ["Move", "Archive…", "Delete…", "Actions"])
     await expect(
       bar.getByRole("button", { name, exact: true }),
-      `${name} waits behind Actions`,
-    ).toBeHidden();
+      `${name} waits behind the ⋯`,
+    ).toHaveCount(0);
   // At the right of the title's row: its right edge at the bar's, its middle
   // on the back arrow's line.
   const placed = await bar.evaluate((b) => {
     const r = b.getBoundingClientRect();
-    const a = [...b.querySelectorAll("button")].find(
-      (x) => x.textContent?.trim() === "Actions",
-    );
+    const a = b.querySelector('[aria-label="Card actions"]');
     const back = b.querySelector('[data-testid="kanban-card-back"]');
     if (!a || !back) return null;
     const ar = a.getBoundingClientRect();
@@ -167,7 +165,7 @@ test("a narrow card bar holds one Actions button at the right; a wide one, the t
   });
   expect(placed?.sameRow, "on the title's row").toBe(true);
   expect(placed?.gapRight ?? 99).toBeLessThanOrEqual(20);
-  await shot(page, info, "way-back-1-narrow-actions");
+  await shot(page, info, "way-back-1-narrow-one-more");
 
   await actions.click();
   const menu = page.getByRole("menu");
@@ -190,21 +188,21 @@ test("a narrow card bar holds one Actions button at the right; a wide one, the t
   await expect(ask).toBeHidden();
   await expect(actions).toBeFocused();
 
-  // Beside the tabs in a wide window the bar is wide (past 40rem): the three
-  // by name, and no Actions.
+  // Beside the tabs in a wide window: the same one ⋯, and nothing named.
   await page.setViewportSize({ width: 1920, height: 900 });
   await side.getByRole("button", { name: "Expand board" }).click();
   const main = page.locator('[data-main-view="board"]');
   const wide = main.getByTestId("kanban-card-bar");
   await expect(wide).toBeVisible();
-  for (const name of ["Move", "Archive…", "Delete…"])
-    await expect(wide.getByRole("button", { name, exact: true })).toBeVisible();
-  await expect(wide.getByRole("button", { name: "Actions" })).toBeHidden();
-  await shot(page, info, "way-back-3-wide-named");
-  await main
-    .getByRole("button", { name: "Move board to sidebar" })
-    .click()
-    .catch(() => {});
+  await expect(
+    wide.getByRole("button", { name: "Card actions" }),
+  ).toBeVisible();
+  for (const name of ["Move", "Archive…", "Delete…", "Actions"])
+    await expect(wide.getByRole("button", { name, exact: true })).toHaveCount(
+      0,
+    );
+  await shot(page, info, "way-back-3-wide-one-more");
+  await moveViewToSidebar(page, main, "board");
   expect(errors, errors.join("\n")).toHaveLength(0);
 });
 

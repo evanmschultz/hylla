@@ -142,16 +142,20 @@ describe("an open card fills the board's place (DL-583, DL-605 item 1)", () => {
     expect(page?.className).not.toMatch(/(^|\s)(p|gap)-\d/);
   });
 
-  it("shows no 'Back to board' and no 'Card actions' anywhere", async () => {
+  it("shows no 'Back to board' and no words for the card's actions", async () => {
     renderBoard();
     await open(/^Open Alpha/);
     expect(document.body.textContent).not.toContain("Back to board");
-    expect(screen.queryByRole("button", { name: /Card actions/ })).toBeNull();
+    // The one ⋯ is named for a screen reader, and shows no word (DL-610).
+    expect(document.body.textContent).not.toContain("Card actions");
+    expect(
+      screen.getAllByRole("button", { name: "Card actions" }),
+    ).toHaveLength(1);
   });
 });
 
 describe("one bar over an open card (DL-607)", () => {
-  it("is back, then the title on one line, then the card's actions by name", async () => {
+  it("is back, then the title on one line, then the card's one ⋯", async () => {
     renderBoard(<button type="button">Expand</button>);
     const card = await open(/^Open Alpha/);
     // No "Board" bar above the card.
@@ -163,20 +167,17 @@ describe("one bar over an open card (DL-607)", () => {
     expect(
       back.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    // Named, at the right, after the title: no ellipsis button.
-    const named = ["Move", "Archive…", "Delete…"].map((n) =>
-      within(bar).getByRole("button", { name: n }),
-    );
-    for (const b of named)
-      expect(
-        title.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-    // The view's own actions are on the same bar, ahead of the card's: they
-    // stay on the title's row however the card's wrap.
+    // One ⋯ at the right, the bar's last control (DL-610 item 1).
+    const more = within(bar).getByRole("button", { name: "Card actions" });
+    expect(
+      title.compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    const controls = within(bar).getAllByRole("button");
+    expect(controls[controls.length - 1]).toBe(more);
+    // The view's own actions are on the same bar, ahead of the card's.
     const expand = within(bar).getByRole("button", { name: "Expand" });
     expect(
-      expand.compareDocumentPosition(named[0]) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
+      expand.compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     // No fold arrow on the bar.
     expect(bar.querySelector("[data-fold-arrow]")).toBeNull();
@@ -260,6 +261,29 @@ describe("Comments (n) counts comments alone", () => {
   });
 });
 
+describe("focus after ‹ (Rule Zero: never left on the page's body)", () => {
+  it("lands on the card back returns to, then on the card's tile on the board", async () => {
+    renderBoard();
+    await open(/^Open Alpha/);
+    act(() => requestQuestion(QA));
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("kanban-card-detail").getAttribute("data-card-id"),
+      ).toBe(BETA.id),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    const alpha = screen.getByTestId("kanban-card-detail");
+    expect(alpha.getAttribute("data-card-id")).toBe(ALPHA.id);
+    await waitFor(() => expect(document.activeElement).toBe(alpha));
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: /^Open Alpha/ }),
+      ),
+    );
+  });
+});
+
 describe("back goes where the reader came from", () => {
   it("returns to the card open before a tapped push opened another", async () => {
     renderBoard();
@@ -287,6 +311,7 @@ describe("back goes where the reader came from", () => {
         () => setShown(true),
         shown,
         () => left,
+        true,
       );
       return null;
     }

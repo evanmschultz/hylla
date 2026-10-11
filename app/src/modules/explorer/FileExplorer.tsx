@@ -203,7 +203,7 @@ function PathLine({
       aria-label="Folders above"
       data-testid="explorer-path"
       // Each part's own padding brings its first mark to the rows' inset.
-      className="flex shrink-0 items-center border-b border-border/60 pr-1.5 pl-3 text-[0.8125rem]"
+      className="flex shrink-0 items-center border-b border-border/60 pr-1.5 pl-3 text-body"
     >
       {near.map((folder, i) => (
         <Fragment key={folder}>
@@ -214,7 +214,7 @@ function PathLine({
             // Text, not a row of buttons: the parts read as one line. The
             // chevron's own edge is the rows' edge.
             className={cn(
-              "min-w-(--touch-target) max-w-[45%] shrink gap-0.5 rounded-md px-1 text-[0.8125rem] font-normal",
+              "min-w-(--touch-target) max-w-[45%] shrink gap-0.5 rounded-md px-1 text-body font-normal",
               // A short name sits in the middle of its touch-size box, so the
               // dots either side of it stay even.
               i === 0
@@ -969,7 +969,7 @@ export const FileExplorer = memo(
             strokeWidth={1.5}
             className="text-muted-foreground"
           />
-          <div className="text-xs text-muted-foreground">
+          <div className="text-body text-muted-foreground">
             No current directory
           </div>
         </div>
@@ -1167,22 +1167,27 @@ export const FileExplorer = memo(
         >
           {drill ? (
             // The screen's title: the folder the list is in, at the size a
-            // phone titles a screen. Read whole, never cut: where it and the
+            // phone titles a screen, at the normal weight: bold marks what
+            // needs the person, never structure. Read whole, never cut: where it and the
             // four touch-size tools do not fit on one line, as in a small
             // phone's drawer, the tools drop to a line under it. The list
             // changes whole on the phone; this says where it went.
             <h2
-              className="min-w-0 flex-[1_1_auto] break-words py-2 font-semibold text-[1.0625rem] leading-tight text-foreground"
+              className="min-w-0 flex-[1_1_auto] break-words py-2 text-panel leading-tight text-foreground"
               aria-live="polite"
+              data-panel-title=""
               data-testid="explorer-folder-name"
             >
               {basename(shownPath)}
             </h2>
           ) : (
+            // The panel's title bar names the folder: a panel title, the size
+            // of every panel's.
             <span
-              className="flex flex-1 items-center truncate text-xs font-medium text-foreground/80"
+              className="flex flex-1 items-center truncate text-panel text-foreground/80"
               // A pointer hovers for the full path.
               title={shownPath}
+              data-panel-title=""
               data-testid="explorer-folder-name"
             >
               <img
@@ -1356,7 +1361,7 @@ export const FileExplorer = memo(
                   <div
                     role="none"
                     className={cn(
-                      "flex w-full min-w-0 items-center gap-2 px-1.5 text-[0.8125rem]",
+                      "flex w-full min-w-0 items-center gap-2 px-1.5 text-body",
                       drill ? "py-1" : "h-6",
                     )}
                     style={{ paddingLeft: drill ? DRILL_ROW_INSET : 6 }}
@@ -1388,7 +1393,7 @@ export const FileExplorer = memo(
                   (inFolder && shown === undefined)) && (
                   <div
                     role="status"
-                    className="px-3 py-2 text-[0.6875rem] text-muted-foreground"
+                    className="px-3 py-2 text-small text-muted-foreground"
                   >
                     Loading…
                   </div>
@@ -1396,7 +1401,7 @@ export const FileExplorer = memo(
                 {shown?.status === "error" && (
                   <div
                     role="alert"
-                    className="px-3 py-2 text-[0.6875rem] text-destructive"
+                    className="px-3 py-2 text-small text-destructive"
                   >
                     {shown.message}
                   </div>
@@ -1408,7 +1413,7 @@ export const FileExplorer = memo(
                   <div
                     role="status"
                     data-testid="explorer-empty"
-                    className="px-3 py-2 text-xs text-muted-foreground"
+                    className="px-3 py-2 text-body text-muted-foreground"
                   >
                     {/* A blank box in a folder browser reads as broken; it
                         says what the person can do instead. */}
@@ -1627,7 +1632,7 @@ export const FileExplorer = memo(
           <div
             ref={dnd.ghostRef}
             data-testid="explorer-drag-ghost"
-            className="pointer-events-none fixed left-0 top-0 z-50 flex items-center gap-1.5 rounded-sm border border-border/70 bg-card/95 px-2 py-1 text-[0.75rem] text-foreground shadow-md"
+            className="pointer-events-none fixed left-0 top-0 z-50 flex items-center gap-1.5 rounded-sm border border-border/70 bg-card/95 px-2 py-1 text-body text-foreground shadow-md"
           >
             {dnd.dragLabel}
           </div>

@@ -48,7 +48,7 @@ function CommandSnippet({ name }: { name: string }) {
   const meta = SLASH_COMMANDS[name];
   if (!meta) {
     return (
-      <div className="inline-flex items-center gap-1.5 rounded-md border border-border/50 bg-muted/40 px-2 py-1 font-mono text-[0.6875rem]">
+      <div className="inline-flex items-center gap-1.5 rounded-md border border-border/50 bg-muted/40 px-2 py-1 font-mono text-small">
         /{name}
       </div>
     );
@@ -61,10 +61,10 @@ function CommandSnippet({ name }: { name: string }) {
         strokeWidth={1.75}
         className="shrink-0 text-foreground"
       />
-      <span className="font-mono text-[0.6875rem] text-foreground">
+      <span className="font-mono text-small text-foreground">
         {meta.invocation}
       </span>
-      <span className="truncate text-[0.6875rem] text-muted-foreground">
+      <span className="truncate text-small text-muted-foreground">
         {meta.label}
       </span>
     </div>
@@ -83,10 +83,10 @@ const ContextChips = memo(function ContextChips({
       {chips.map((c) => (
         <span
           key={c.key}
-          className="inline-flex items-center gap-1 rounded-md border border-border/50 bg-card/60 px-1.5 py-0.5 text-[0.65625rem] text-muted-foreground"
+          className="inline-flex items-center gap-1 rounded-md border border-border/50 bg-card/60 px-1.5 py-0.5 text-small text-muted-foreground"
         >
           {chipIcon(c)}
-          <span className="font-medium text-foreground">{chipLabel(c)}</span>
+          <span className="text-foreground">{chipLabel(c)}</span>
           {"lines" in c && c.lines > 0 ? (
             <span className="opacity-70">· {c.lines}L</span>
           ) : null}
@@ -194,7 +194,7 @@ export function AiChatView({
           />
         )}
         {showSpinner && (
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <div className="flex items-center gap-2 text-body text-muted-foreground">
             <Spinner />
             <span className="truncate">{step ?? "Thinking…"}</span>
           </div>
@@ -210,8 +210,8 @@ export function AiChatView({
           />
         )}
         {error && (
-          <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-            <div className="font-medium">Request failed.</div>
+          <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-body text-destructive">
+            <div className="font-bold">Request failed.</div>
             <div className="mt-0.5 leading-relaxed opacity-90">
               {error.message}
             </div>
@@ -238,7 +238,7 @@ const CompactionNotice = memo(function CompactionNotice({
   onDismiss: () => void;
 }) {
   return (
-    <div className="flex items-center gap-2 rounded-md border border-border/40 bg-muted/30 px-2.5 py-1.5 text-[0.6875rem] text-muted-foreground">
+    <div className="flex items-center gap-2 rounded-md border border-border/40 bg-muted/30 px-2.5 py-1.5 text-small text-muted-foreground">
       <span className="size-1.5 shrink-0 rounded-full bg-amber-500/80" />
       <span className="flex-1 truncate">
         Context compacted — {droppedCount} older tool result
@@ -247,7 +247,7 @@ const CompactionNotice = memo(function CompactionNotice({
       <button
         type="button"
         onClick={onDismiss}
-        className="text-[0.65625rem] underline opacity-70 hover:opacity-100"
+        className="text-small underline opacity-70 hover:opacity-100"
       >
         Dismiss
       </button>
@@ -261,14 +261,14 @@ const ContinueRow = memo(function ContinueRow({
   onContinue: () => void;
 }) {
   return (
-    <div className="flex items-center gap-2 rounded-md border border-border/50 bg-card/60 px-2.5 py-1.5 text-[0.6875rem]">
+    <div className="flex items-center gap-2 rounded-md border border-border/50 bg-card/60 px-2.5 py-1.5 text-small">
       <span className="flex-1 text-muted-foreground">
         Hit the step limit. Continue to keep going.
       </span>
       <button
         type="button"
         onClick={onContinue}
-        className="rounded-md border border-border/60 bg-background px-2 py-0.5 text-[0.6875rem] font-medium text-foreground transition-colors hover:bg-accent"
+        className="rounded-md border border-border/60 bg-background px-2 py-0.5 text-label text-foreground transition-colors hover:bg-accent"
       >
         Continue
       </button>
@@ -473,7 +473,7 @@ const ReadGroup = memo(function ReadGroup({ parts }: { parts: AnyPart[] }) {
     <Collapsible className="group/read overflow-hidden rounded-md border border-border/50 bg-card/50">
       <CollapsibleTrigger
         className={cn(
-          "flex w-full items-center gap-2 px-2 py-1.5 text-left text-[0.75rem]",
+          "flex w-full items-center gap-2 px-2 py-1.5 text-left text-body",
           "transition-colors hover:bg-muted/50",
           "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
         )}
@@ -493,12 +493,12 @@ const ReadGroup = memo(function ReadGroup({ parts }: { parts: AnyPart[] }) {
           strokeWidth={1.75}
           className="shrink-0 text-muted-foreground"
         />
-        <span className="shrink-0 font-medium text-foreground">Read</span>
-        <span className="shrink-0 text-[0.6875rem] text-muted-foreground">
+        <span className="shrink-0 text-foreground">Read</span>
+        <span className="shrink-0 text-small text-muted-foreground">
           {count} file{count === 1 ? "" : "s"}
         </span>
         {paths.length > 0 ? (
-          <span className="min-w-0 flex-1 truncate font-mono text-[0.6875rem] text-muted-foreground/80 group-data-[state=open]/read:invisible">
+          <span className="min-w-0 flex-1 truncate font-mono text-small text-muted-foreground/80 group-data-[state=open]/read:invisible">
             · {preview}
           </span>
         ) : null}
@@ -508,7 +508,7 @@ const ReadGroup = memo(function ReadGroup({ parts }: { parts: AnyPart[] }) {
           {paths.map((path) => (
             <li
               key={path}
-              className="flex items-center gap-1.5 font-mono text-[0.6875rem] text-muted-foreground"
+              className="flex items-center gap-1.5 font-mono text-small text-muted-foreground"
             >
               <HugeiconsIcon
                 icon={File01Icon}
@@ -543,7 +543,7 @@ const ReadRow = memo(function ReadRow({ part }: { part: AnyPart }) {
   const state = (part as { state?: string }).state ?? "";
   const isError = state === "output-error";
   return (
-    <div className="flex items-center gap-2 rounded-md px-2 py-1.5 text-[0.75rem]">
+    <div className="flex items-center gap-2 rounded-md px-2 py-1.5 text-body">
       <span
         className={cn(
           "size-1.5 shrink-0 rounded-full",
@@ -558,8 +558,8 @@ const ReadRow = memo(function ReadRow({ part }: { part: AnyPart }) {
         strokeWidth={1.75}
         className="shrink-0 text-muted-foreground"
       />
-      <span className="shrink-0 font-medium text-foreground">Read</span>
-      <span className="min-w-0 flex-1 truncate font-mono text-[0.6875rem] text-muted-foreground">
+      <span className="shrink-0 text-foreground">Read</span>
+      <span className="min-w-0 flex-1 truncate font-mono text-small text-muted-foreground">
         {path ?? ""}
       </span>
     </div>

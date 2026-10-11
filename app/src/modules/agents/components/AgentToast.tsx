@@ -20,7 +20,7 @@ export function showAgentToast({
     description: hint ? (
       <span className="flex items-center gap-1.5">
         {body ? <span className="min-w-0 truncate">{body}</span> : null}
-        <kbd className="ml-auto shrink-0 rounded-sm border border-border/60 bg-muted/60 px-1 py-px text-[0.625rem] font-medium text-muted-foreground">
+        <kbd className="ml-auto shrink-0 rounded-sm border border-border/60 bg-muted/60 px-1 py-px text-small text-muted-foreground">
           {hint}
         </kbd>
       </span>

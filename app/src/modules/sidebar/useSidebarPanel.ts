@@ -171,7 +171,7 @@ export function useSidebarLayout<Ctx>(
         return next;
       });
     },
-    [],
+    [chosen],
   );
 
   const groupOf = useCallback(

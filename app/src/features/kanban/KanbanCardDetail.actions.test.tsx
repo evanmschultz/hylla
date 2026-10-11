@@ -193,7 +193,7 @@ describe("the card actions control", () => {
     open();
     await pick("Backlog");
     await waitFor(() => expect(status()).toBe("In Backlog"));
-    fireEvent.keyDown(screen.getByRole("button", { name: "Move" }), {
+    fireEvent.keyDown(screen.getByRole("button", { name: "Card actions" }), {
       key: "Enter",
     });
     const menu = await screen.findByRole("menu");
@@ -283,29 +283,36 @@ describe("the card actions control", () => {
 });
 
 /**
- * Below the card bar's 40rem (a phone, the board in a sidebar) the card's
- * actions are ONE "Actions" button at the right of the title bar; wider, the
- * three named buttons stand there instead. The bar's own width decides, by a
- * container query, so both are drawn and the stylesheet shows one.
+ * The card's actions are ONE "⋯" at the right of its bar, on every size
+ * (DL-610 item 1): no named buttons, no "Actions" word, nothing on the left.
+ * Nothing is hidden by a width rule, so no size can show another control.
  */
-describe("the card's actions on a narrow bar", () => {
-  const actions = () => screen.getByRole("button", { name: "Actions" });
+describe("the card's one actions control", () => {
+  const actions = () => screen.getByRole("button", { name: "Card actions" });
 
-  it("is one Actions button after the title, shown only below 40rem, the named three only above", () => {
+  it("is one ⋯ button, the bar's last control, and the only action control at any width", () => {
     open();
     const bar = screen.getByTestId("kanban-card-bar");
     const title = within(bar).getByRole("heading", { level: 2 });
-    const button = within(bar).getByRole("button", { name: "Actions" });
+    const button = within(bar).getByRole("button", { name: "Card actions" });
     expect(
       title.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(button.getAttribute("aria-haspopup")).toBe("menu");
-    const narrow = button.closest("[data-card-actions-narrow]");
-    const wide = within(bar)
-      .getByRole("button", { name: "Archive…" })
-      .closest("[data-card-actions-wide]");
-    expect(narrow?.className).toContain("@min-[40rem]/cardbar:hidden");
-    expect(wide?.className).toContain("@max-[40rem]/cardbar:hidden");
+    // Drawn as the ellipsis alone: no word beside it.
+    expect(button.textContent?.trim()).toBe("");
+    expect(button.querySelector("svg")).not.toBeNull();
+    const controls = within(bar).getAllByRole("button");
+    expect(controls[controls.length - 1]).toBe(button);
+    for (const name of ["Move", "Archive…", "Delete…", "Actions"])
+      expect(within(bar).queryByRole("button", { name })).toBeNull();
+    // No width rule hides or swaps it.
+    for (
+      let el: Element | null = button;
+      el !== null && el !== bar;
+      el = el.parentElement
+    )
+      expect(el.className).not.toMatch(/cardbar:hidden/);
     // Whatever the header shows, the button stays on the title's row: the
     // actions never wait in the opened header.
     fireEvent.click(within(bar).getByTestId("kanban-card-head-toggle"));
@@ -333,7 +340,7 @@ describe("the card's actions on a narrow bar", () => {
     ]);
   });
 
-  it("moves from the menu, and asks before archiving or deleting, focus back on Actions", async () => {
+  it("moves from the menu, and asks before archiving or deleting, focus back on the ⋯", async () => {
     desktop.hylla_card_move = () => ({
       card_id: ID,
       version: "v2",
@@ -367,7 +374,7 @@ describe("the card's actions on a narrow bar", () => {
     expect(sent.map((s) => s.cmd)).toEqual(["hylla_card_move"]);
   });
 
-  it("opens the column list from Move to…, and back to Actions after", async () => {
+  it("opens the column list from Move to…, and back to the ⋯ after", async () => {
     open();
     fireEvent.keyDown(actions(), { key: "Enter" });
     fireEvent.click(

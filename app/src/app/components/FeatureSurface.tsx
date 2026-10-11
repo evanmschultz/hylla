@@ -134,6 +134,8 @@ export function FeatureSurface({
       tabIndex={-1}
       aria-label={title}
       data-feature-surface={kind}
+      // The view's own text size, when the person gave it one.
+      data-font-surface={kind === "kanban" ? "board" : "graph"}
       className="@container absolute inset-0 overflow-auto bg-background outline-none [transform:translateZ(0)] [&_.h-dvh]:h-full [&_.min-h-dvh]:min-h-full"
     >
       {framed ? (

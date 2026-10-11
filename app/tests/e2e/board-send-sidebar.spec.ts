@@ -361,12 +361,12 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
 
   /**
    * In the narrow sidebar the one bar holds back, the title cut to one line,
-   * then the view's own controls and ONE "Actions" button at its right, all
-   * on one row. Pressed, a long title takes the
-   * row beside back, whole, and the controls stand on the line under it,
-   * still at the right: the title is never squeezed to a word a line.
+   * then the view's own controls and the card's ONE "⋯" at its right, all on
+   * one row. Pressed, a long title takes the row beside back, whole, and the
+   * controls stand on the line under it, still at the right: the title is
+   * never squeezed to a word a line.
    */
-  test("in the narrow sidebar, the bar keeps one Actions button at its right, and an opened title its own row", async ({
+  test("in the narrow sidebar, the bar keeps one ⋯ at its right, and an opened title its own row", async ({
     page,
   }, info) => {
     test.setTimeout(120_000);
@@ -389,7 +389,7 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
           (x) => x.getClientRects().length > 0 && x !== title && x !== back,
         );
         const actions = controls.find(
-          (x) => x.textContent?.trim() === "Actions",
+          (x) => x.getAttribute("aria-label") === "Card actions",
         );
         const range = document.createRange();
         range.selectNodeContents(title);
@@ -414,7 +414,7 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
         };
       });
     const folded = await rows();
-    expect(folded?.controls, "the view's controls and Actions").toBeGreaterThan(
+    expect(folded?.controls, "the view's controls and the ⋯").toBeGreaterThan(
       1,
     );
     expect(folded?.onBackRow.every(Boolean), "folded: one row").toBe(true);

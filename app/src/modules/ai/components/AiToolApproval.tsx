@@ -46,10 +46,9 @@ function AiToolApprovalImpl({ part, toolName, onRespond }: Props) {
           strokeWidth={1.75}
           className="shrink-0 text-muted-foreground"
         />
-        <span className="text-[0.75rem] font-medium text-foreground">
-          {label}
-        </span>
-        <span className="ml-auto text-[0.625rem] text-muted-foreground">
+        {/* Waits on the person's answer: bold, at the body size. */}
+        <span className="text-body font-bold text-foreground">{label}</span>
+        <span className="ml-auto text-small text-muted-foreground">
           needs approval
         </span>
       </div>
@@ -63,7 +62,7 @@ function AiToolApprovalImpl({ part, toolName, onRespond }: Props) {
           size="sm"
           variant="ghost"
           onClick={() => onRespond(false)}
-          className="h-7 gap-1.5 text-[0.6875rem]"
+          className="h-7 gap-1.5 text-label"
         >
           <HugeiconsIcon icon={Cancel01Icon} size={12} strokeWidth={2} />
           Deny
@@ -72,7 +71,7 @@ function AiToolApprovalImpl({ part, toolName, onRespond }: Props) {
           size="sm"
           variant="default"
           onClick={() => onRespond(true)}
-          className="h-7 gap-1.5 text-[0.6875rem]"
+          className="h-7 gap-1.5 text-label"
         >
           <HugeiconsIcon icon={Tick02Icon} size={12} strokeWidth={2} />
           Approve
@@ -105,13 +104,13 @@ function PreviewBlock({
     return (
       <div className="space-y-1.5">
         {cwd && (
-          <div className="font-mono text-[0.65625rem] text-muted-foreground">
+          <div className="font-mono text-small text-muted-foreground">
             {cwd}
           </div>
         )}
         <pre
           className={cn(
-            "max-h-40 overflow-auto rounded-md bg-muted/60 p-2 font-mono text-[0.6875rem] leading-relaxed",
+            "max-h-40 overflow-auto rounded-md bg-muted/60 p-2 font-mono text-small leading-relaxed",
           )}
         >
           {String(input.command ?? "")}
@@ -127,9 +126,9 @@ function PreviewBlock({
     const content = typeof input.content === "string" ? input.content : "";
     const lines = content ? content.split("\n").length : 0;
     return (
-      <div className="space-y-0.5 font-mono text-[0.6875rem]">
+      <div className="space-y-0.5 font-mono text-small">
         <div className="text-muted-foreground">{String(input.path ?? "")}</div>
-        <div className="text-[0.65625rem] text-muted-foreground/80">
+        <div className="text-small text-muted-foreground/80">
           {lines} line{lines === 1 ? "" : "s"} · review in the diff tab
         </div>
       </div>
@@ -141,12 +140,12 @@ function PreviewBlock({
     const removed = oldStr ? oldStr.split("\n").length : 0;
     const added = newStr ? newStr.split("\n").length : 0;
     return (
-      <div className="space-y-0.5 font-mono text-[0.6875rem]">
+      <div className="space-y-0.5 font-mono text-small">
         <div className="text-muted-foreground">
           {String(input.path ?? "")}
           {input.replace_all ? " · replace all" : ""}
         </div>
-        <div className="text-[0.65625rem] text-muted-foreground/80">
+        <div className="text-small text-muted-foreground/80">
           −{removed} / +{added} line{added === 1 && removed === 1 ? "" : "s"} ·
           review in the diff tab
         </div>
@@ -158,9 +157,9 @@ function PreviewBlock({
       ? (input.edits as Array<{ old_string?: string; new_string?: string }>)
       : [];
     return (
-      <div className="space-y-0.5 font-mono text-[0.6875rem]">
+      <div className="space-y-0.5 font-mono text-small">
         <div className="text-muted-foreground">{String(input.path ?? "")}</div>
-        <div className="text-[0.65625rem] text-muted-foreground/80">
+        <div className="text-small text-muted-foreground/80">
           {edits.length} edit{edits.length === 1 ? "" : "s"} · review in the
           diff tab
         </div>
@@ -169,13 +168,13 @@ function PreviewBlock({
   }
   if (toolName === "create_directory") {
     return (
-      <div className="font-mono text-[0.6875rem] text-muted-foreground">
+      <div className="font-mono text-small text-muted-foreground">
         {String(input.path ?? "")}
       </div>
     );
   }
   return (
-    <pre className="overflow-auto rounded-md bg-muted/60 p-2 font-mono text-[0.6875rem] leading-relaxed">
+    <pre className="overflow-auto rounded-md bg-muted/60 p-2 font-mono text-small leading-relaxed">
       {JSON.stringify(input, null, 2)}
     </pre>
   );

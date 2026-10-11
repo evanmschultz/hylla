@@ -506,7 +506,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
           `const row = [...document.querySelectorAll('[role="dialog"] button')]
              .find((b) => (b.textContent ?? "").includes(arguments[0]));
            if (!row) return null;
-           const kind = row.querySelector(".font-medium");
+           const kind = row.querySelector("[data-board-kind]");
            const title = row.querySelector(".truncate");
            return {
              words: row.textContent ?? "",
@@ -1303,35 +1303,20 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
         ),
       ),
     );
-    // The card's actions as the bar shows them: below 40rem (the board in
-    // its side column) one "Actions" button; wider, Move, Archive… and
-    // Delete… by name. Both are drawn; the bar's width shows one.
-    const narrow = await wd.until("the card's actions", () =>
+    // The card's actions: ONE "⋯" at the right of its bar, on every size
+    // (DL-610 item 1), opening the moves, Archive… and Delete….
+    await wd.until("the card's ⋯", () =>
       wd.run<boolean | null>(
-        `const shown = (id) => {
-           const b = document.querySelector('[data-testid="' + id + '"]');
-           return b !== null && b.getClientRects().length > 0;
-         };
-         return shown("kanban-card-actions-open") ? true : shown("kanban-card-move") ? false : null;`,
+        `const b = document.querySelector('[data-testid="kanban-card-detail"] [aria-label="Card actions"]');
+         return b !== null && b.getClientRects().length > 0 ? true : null;`,
       ),
     );
     const pick = async (words: string) => {
-      // Archive… is a button of its own on a wide bar (DL-605 item 2).
-      if (words === "Archive…" && !narrow) {
-        await wd.click(
-          await wd.until("Archive…", () =>
-            wd.find('[data-testid="kanban-card-archive"]'),
-          ),
-        );
-        return;
-      }
-      // The menu, opened from the keyboard: the in-app driver's click is the
+      // The list, opened from the keyboard: the in-app driver's click is the
       // element's own, which a menu opened on a press never sees.
       await wd.run(
         "document.querySelector(arguments[0])?.focus();",
-        narrow
-          ? '[data-testid="kanban-card-actions-open"]'
-          : '[data-testid="kanban-card-move"]',
+        '[data-testid="kanban-card-detail"] [aria-label="Card actions"]',
       );
       await wd.press("");
       await wd.click(

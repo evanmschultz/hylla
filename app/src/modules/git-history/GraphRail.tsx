@@ -144,12 +144,11 @@ export const GraphRail = memo(function GraphRail({
       {overflow ? (
         <text
           x={width - 4}
-          y={midY + 3}
+          y={midY}
           textAnchor="end"
-          className="fill-muted-foreground"
-          // Px on purpose: a mark inside the rail's px-drawn lanes, placed by
-          // `y` for this size. Scaled with the text it would leave the rail.
-          style={{ fontSize: 8 }}
+          // Centred on the row at any size, so the small role places it.
+          dominantBaseline="central"
+          className="fill-muted-foreground text-small"
         >
           +{row.laneCount - visible}
         </text>

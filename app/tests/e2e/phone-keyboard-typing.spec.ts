@@ -357,7 +357,7 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     const { detail, box } = await openOnPhone(page, card);
 
     // Opened by a press on its title, the header's column line runs clear of
-    // the card's actions, one "Actions" button this narrow.
+    // the card's one ⋯ (DL-610 item 1).
     await openCardHeader(detail);
     await box.focus();
     const under = await detail.evaluate((panel) => {
@@ -502,8 +502,8 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     });
 
     // Put away, everything the open header held is back: the whole title,
-    // the column and the card's actions, one "Actions" button this narrow,
-    // on the one bar after back (DL-607).
+    // the column and the card's one ⋯, on the one bar after back (DL-607,
+    // DL-610 item 1).
     await box.blur();
     await showKeyboard(page, 0);
     await expect(detail).toHaveAttribute("data-card-head", "shown");
@@ -523,7 +523,7 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
           .filter((k) => k.getClientRects().length > 0)
           .map((k) => k.getAttribute("aria-label") ?? said(k).trim());
       }),
-    ).toEqual(["Back", (await title.textContent()) ?? "", "Actions"]);
+    ).toEqual(["Back", (await title.textContent()) ?? "", "Card actions"]);
     for (const key of await headerKeys.filter({ visible: true }).all())
       await expect(key).toBeInViewport();
     await expect(page.locator('[role="alert"]')).toHaveCount(0);

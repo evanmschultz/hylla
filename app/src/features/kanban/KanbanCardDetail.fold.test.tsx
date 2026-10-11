@@ -23,6 +23,7 @@ import {
   vi,
 } from "vitest";
 import { LINK_NOTE } from "./Attachments";
+import { pickCardAction } from "./cardActions.test-support";
 import { type Answer, desktop, type TestDesktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
 import { openPinnedBox } from "./pinnedBox.test-support";
@@ -388,7 +389,7 @@ describe("the card's one bar draws no fold arrow (DL-607 item 1)", () => {
     fireEvent.click(press);
     expect(head()).toBe("shown");
     // The actions keep their press: none folds the header or closes the card.
-    fireEvent.click(within(bar).getByRole("button", { name: "Archive…" }));
+    await pickCardAction("Archive…", bar);
     expect(head()).toBe("shown");
     expect(onClose).not.toHaveBeenCalled();
     const ask = await screen.findByRole("alertdialog");
@@ -396,6 +397,68 @@ describe("the card's one bar draws no fold arrow (DL-607 item 1)", () => {
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     fireEvent.click(within(bar).getByRole("button", { name: "Back" }));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("an open card's sections (DL-610 items 2 and 3)", () => {
+  const withEverything = () =>
+    boardCard({
+      attachments: [
+        {
+          attachment_id: "hylla.work@main/attachment/notes",
+          file_name: "notes.md",
+          size: 7,
+          sha256: "0".repeat(64),
+          media_type: "text/markdown",
+          author: "orchestrator",
+        },
+      ],
+      outcomes: [{ id: "o-1", author: "builder", body: "Shipped." }],
+    });
+
+  it("draws Details first, touching the header, with no room above it", () => {
+    render(
+      <KanbanCardDetail card={withEverything()} client={client()} {...props} />,
+    );
+    const body = screen.getByTestId("kanban-card-body");
+    const details = within(body)
+      .getByRole("button", { name: "Show details" })
+      .closest("[data-fold]");
+    expect(body.firstElementChild).toBe(details);
+    // No top padding and no margin on Details: it starts at the header's edge.
+    expect(body.className).not.toMatch(/(^|\s)(pt|py|p)-\S+/);
+    expect(details?.className ?? "").not.toMatch(/(^|\s)(mt|my|m)-\S+/);
+  });
+
+  it("puts Comments below Details, and every section folds and unfolds", () => {
+    render(
+      <KanbanCardDetail card={withEverything()} client={client()} {...props} />,
+    );
+    const body = screen.getByTestId("kanban-card-body");
+    const details = within(body).getByRole("button", { name: "Show details" });
+    const comments = within(body).getByRole("heading", {
+      name: "Comments (2)",
+    });
+    expect(
+      details.compareDocumentPosition(comments) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    for (const [what, inside] of [
+      ["comments", "Plain words only."],
+      ["linked files", "notes.md"],
+      ["outcome", "Shipped."],
+    ] as const) {
+      const hide = within(body).getByRole("button", { name: `Hide ${what}` });
+      const shown = within(body).getAllByText(inside, { exact: false })[0];
+      expect(shown.closest("[hidden]")).toBeNull();
+      fireEvent.click(hide);
+      expect(hide.getAttribute("aria-expanded")).toBe("false");
+      expect(hide.getAttribute("aria-label")).toBe(`Show ${what}`);
+      expect(shown.closest("[hidden]")).not.toBeNull();
+      // Folded, the section still says what it is.
+      fireEvent.click(hide);
+      expect(shown.closest("[hidden]")).toBeNull();
+    }
   });
 });
 

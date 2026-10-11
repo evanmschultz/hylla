@@ -1024,7 +1024,8 @@ describe("KanbanCardDetail on a board card", () => {
       level: Number(h.tagName[1]),
       words: h.textContent ?? "",
       markdown: h.hasAttribute("data-markdown-heading"),
-      small: h.className.includes("text-sm"),
+      // Under the title's panel size: a section title (DL-598).
+      small: h.className.split(/\s+/).includes("text-section"),
     }));
     // The title leads, and nothing after it ranks with or above it.
     expect(headings[0]).toMatchObject({ level: 2, words: "Release name" });
@@ -1089,7 +1090,8 @@ describe("KanbanCardDetail on a board card", () => {
       level: Number(h.tagName[1]),
       words: h.textContent ?? "",
       markdown: h.hasAttribute("data-markdown-heading"),
-      small: h.className.includes("text-sm"),
+      // Under the title's panel size: a section title (DL-598).
+      small: h.className.split(/\s+/).includes("text-section"),
     }));
     expect(headings[0]).toMatchObject({ level: 2, words: "Release name" });
     headings.slice(1).forEach((h, i) => {
@@ -1212,12 +1214,10 @@ describe("deleting a card", () => {
 
   it("is offered on a board card and never on a run's card", () => {
     renderPanel(vi.fn());
-    for (const name of ["Move", "Archive…", "Delete…"])
-      expect(screen.queryByRole("button", { name })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Card actions" })).toBeNull();
     cleanup();
     renderPanel(vi.fn(), boardCard());
-    for (const name of ["Move", "Archive…", "Delete…"])
-      expect(screen.getByRole("button", { name })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Card actions" })).toBeTruthy();
   });
 
   it("never takes focus when the panel opens", async () => {
@@ -1229,21 +1229,18 @@ describe("deleting a card", () => {
     await waitFor(() => expect(document.activeElement).toBe(panel));
   });
 
-  // DL-605 item 2: each action by its name at the right of the card's one
-  // bar, none behind an ellipsis, and nowhere else on the card.
-  it("sits at the right of the card's one bar, each named, and nowhere else", async () => {
+  // DL-610 item 1: one "⋯" at the right of the card's one bar, and nothing
+  // that changes the card anywhere else on it.
+  it("sits at the right of the card's one bar, one ⋯, and nowhere else", async () => {
     renderPanel(vi.fn(), boardCard());
     const panel = screen.getByRole("region", { name: "Release name" });
     const header = panel.querySelector<HTMLElement>(
       '[data-slot="card-header"]',
     );
     if (header === null) throw new Error("no card header");
-    // By accessible name: each action lays out its busy words too, unseen,
-    // so its text is more than its name. "Actions" is the narrow bar's one
-    // button for the same three; the bar's width shows one set or the other.
     expect(within(header).getAllByRole("button")).toEqual(
-      ["Back", "Release name", "Move", "Archive…", "Delete…", "Actions"].map(
-        (name) => within(header).getByRole("button", { name }),
+      ["Back", "Release name", "Card actions"].map((name) =>
+        within(header).getByRole("button", { name }),
       ),
     );
     const body = screen.getByTestId("kanban-card-body");
@@ -1252,7 +1249,7 @@ describe("deleting a card", () => {
         .map((b) => b.getAttribute("aria-label") ?? b.textContent ?? "")
         .filter((name) => /delete|archive|card actions/i.test(name)),
     ).toEqual([]);
-    fireEvent.keyDown(screen.getByRole("button", { name: "Move" }), {
+    fireEvent.keyDown(screen.getByRole("button", { name: "Card actions" }), {
       key: "Enter",
     });
     const menu = await screen.findByRole("menu");
@@ -1260,7 +1257,7 @@ describe("deleting a card", () => {
       [...menu.querySelectorAll('[role^="menuitem"]')].map(
         (row) => row.textContent,
       ),
-    ).toEqual(["Move left", "Move right", "Move to…"]);
+    ).toEqual(["Move left", "Move right", "Move to…", "Archive…", "Delete…"]);
   });
 
   it("one press deletes nothing: it asks, and Escape cancels", async () => {
@@ -1293,13 +1290,16 @@ describe("deleting a card", () => {
       "On it now: 3 questions (2 still open) and 1 reply.",
     );
     // Cancel is the last button, nearest the thumb when they stack, and the
-    // heavier one; the gap keeps a short thumb off Delete.
+    // heavier one, at the same size; the gap keeps a short thumb off Delete.
     const buttons = within(ask).getAllByRole("button");
     expect(buttons.map((b) => b.textContent)).toEqual(["Cancel", DELETE]);
     const footer = ask.querySelector('[data-slot="alert-dialog-footer"]');
     expect(footer?.className).toMatch(/\bflex-col-reverse\b/);
     expect(footer?.className).toMatch(/(^| )gap-4( |$)/);
-    expect(buttons[0].className).toMatch(/\bfont-semibold\b/);
+    expect(buttons.map((b) => /\bfont-bold\b/.test(b.className))).toEqual([
+      true,
+      false,
+    ]);
     // The filled button is the safe one. Delete, which stacks above it on a
     // phone, is outlined: the eye's first landing is never the destroyer.
     expect(

@@ -157,7 +157,12 @@ import {
   useRef,
   useState,
 } from "react";
-import { type BoardPlace, returnSteps } from "./boardReturn";
+import {
+  type BoardPlace,
+  focusBeforePush,
+  focusToReturnTo,
+  returnSteps,
+} from "./boardReturn";
 import { boardOnScreen } from "./boardShown";
 import { CloseDialogs } from "./components/CloseDialogs";
 import { FeatureSurface } from "./components/FeatureSurface";
@@ -229,6 +234,7 @@ export default function App() {
     reorderTabByGap,
     newTabInSpace,
     removeTabsForSpace,
+    booted,
     markBooted,
     setActiveSpaceForNewTabs,
     newTab,
@@ -737,11 +743,21 @@ export default function App() {
   placeNow.current = boardPlace;
   const undoBoard = useRef({ updateMain, showSidebarView, foldSidebarView });
   undoBoard.current = { updateMain, showSidebarView, foldSidebarView };
+  // Where focus would go back to from what last took it, read as it took it:
+  // a bell row's list is gone, and focus with it, by the time its push is
+  // read (`focusBeforePush`).
+  const lastFocused = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const note = (e: FocusEvent) => {
+      if (e.target instanceof Element)
+        lastFocused.current = focusToReturnTo(e.target);
+    };
+    document.addEventListener("focusin", note, true);
+    return () => document.removeEventListener("focusin", note, true);
+  }, []);
   const leaveDesktopForBoard = useCallback(() => {
     const before = placeNow.current();
-    const was = document.activeElement;
-    const focus =
-      was instanceof HTMLElement && was !== document.body ? was : null;
+    const focus = focusBeforePush(document.activeElement, lastFocused.current);
     return () => {
       const view = FEATURE_VIEW.kanban;
       const act = undoBoard.current;
@@ -756,10 +772,13 @@ export default function App() {
       if (focus?.isConnected) requestAnimationFrame(() => focus.focus());
     };
   }, []);
+  // Not before the saved tabs are back: restoring them sets the saved front
+  // tab, which would replace a board a cold start's tap opened first.
   useOpenBoardOnLinkedQuestion(
     () => showFeature("kanban"),
     boardShown,
     compact ? () => tabTrail.returnHere() : leaveDesktopForBoard,
+    booted,
   );
 
   useEditorFileSync({ tabs, tabsRef, editorRefs });
@@ -1575,7 +1594,8 @@ export default function App() {
             splitPaneDown: () => splitActivePaneInActiveTab("col"),
             resetTerminal: () =>
               resetTabTerminal(tabs.find((t) => t.id === activeId) ?? null),
-            openTerminalSessions: () => void openSettingsWindow("terminals"),
+            openTerminalSessions: () =>
+              void openSettingsWindow("terminal-sessions"),
             focusSearch: () => searchInlineRef.current?.focus(),
             focusExplorerSearch: () => explorerRef.current?.focusSearch(),
             toggleSidebar,

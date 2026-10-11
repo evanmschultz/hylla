@@ -12,6 +12,7 @@ import {
   installTauriShellBridge,
   KANBAN_ROUTES,
 } from "./tauri-shell-bridge";
+import { moveViewToSidebar } from "./view-dock";
 import { workWrite, workWrites } from "./work-writes";
 
 /**
@@ -105,10 +106,7 @@ async function shot(page: Page, info: TestInfo, name: string) {
   await info.attach(name, { path: file, contentType: "image/png" });
 }
 
-/**
- * The board beside the tabs, its first screen, in a window wide enough for
- * a card bar past 40rem: the actions by name.
- */
+/** The board beside the tabs, its first screen, in a wide window. */
 async function boardInMain(page: Page): Promise<Locator> {
   await page.setViewportSize({ width: 1920, height: 900 });
   await installTauriShellBridge(page, BACKEND, {
@@ -175,9 +173,11 @@ test("the open card fills the board's place under one bar, with nothing open", a
     pageGap: "normal",
   });
   await expect(board.getByText("Back to board")).toHaveCount(0);
-  await expect(board.getByRole("button", { name: /Card actions/ })).toHaveCount(
-    0,
-  );
+  // One ⋯ for the card's actions, named for a screen reader only (DL-610).
+  await expect(
+    board.getByRole("button", { name: "Card actions", exact: true }),
+  ).toHaveCount(1);
+  await expect(board.getByText("Card actions")).toHaveCount(0);
   await expect(
     board.getByRole("heading", { name: "Board", level: 1 }),
   ).toBeHidden();
@@ -198,8 +198,60 @@ test("the open card fills the board's place under one bar, with nothing open", a
   );
   expect(order[0]).toBe("Back");
   expect(order[1]).toBe("title");
-  expect(order.slice(-3)).toEqual(["Move", "Archive…", "Delete…"]);
+  expect(order.at(-1)).toBe("Card actions");
+  for (const named of ["Move", "Archive…", "Delete…", "Actions"])
+    expect(order).not.toContain(named);
   await expect(bar.locator("[data-fold-arrow]")).toHaveCount(0);
+  // The ⋯ at the bar's right edge, on the title's row.
+  const placed = await bar.evaluate((b) => {
+    const r = b.getBoundingClientRect();
+    const more = b.querySelector('[aria-label="Card actions"]');
+    const back = b.querySelector('[data-testid="kanban-card-back"]');
+    if (more === null || back === null) return null;
+    const m = more.getBoundingClientRect();
+    const k = back.getBoundingClientRect();
+    return {
+      gapRight: Math.round(r.right - m.right),
+      sameRow: Math.abs(m.top + m.height / 2 - (k.top + k.height / 2)) < 2,
+    };
+  });
+  expect(placed?.sameRow, "the ⋯ on the title's row").toBe(true);
+  expect(placed?.gapRight ?? 99).toBeLessThanOrEqual(1);
+
+  // Details touch the header (DL-610 item 2); Comments come below them, and
+  // every section folds (item 3); the reply box sits at the card's foot.
+  const laid = await card.evaluate((c) => {
+    const head = c.querySelector('[data-slot="card-header"]');
+    const details = c.querySelector('[data-testid="kanban-card-details"]');
+    const comments = [...c.querySelectorAll("h3")].find((h) =>
+      h.textContent?.startsWith("Comments"),
+    );
+    const dock = c.querySelector("[data-card-dock]");
+    if (!head || !details || !comments || !dock) return null;
+    return {
+      gap: Math.round(
+        details.getBoundingClientRect().top -
+          head.getBoundingClientRect().bottom,
+      ),
+      commentsBelow:
+        comments.getBoundingClientRect().top >
+        details.getBoundingClientRect().bottom,
+      dockAtFoot: Math.round(
+        c.getBoundingClientRect().bottom - dock.getBoundingClientRect().bottom,
+      ),
+    };
+  });
+  expect(laid).toEqual({ gap: 0, commentsBelow: true, dockAtFoot: 0 });
+  const hideComments = card.getByRole("button", {
+    name: "Hide comments",
+    exact: true,
+  });
+  await hideComments.click();
+  await expect(card.getByText("First comment.")).toBeHidden();
+  await card
+    .getByRole("button", { name: "Show comments", exact: true })
+    .click();
+  await expect(card.getByText("First comment.")).toBeVisible();
 
   // The title is one line, cut, until pressed.
   const toggle = card.getByTestId("kanban-card-head-toggle");
@@ -250,9 +302,10 @@ test("the open card fills the board's place under one bar, with nothing open", a
   await next.getByTestId("kanban-card-back").click();
   await expect(board.getByTestId("kanban-footer")).toHaveCount(0);
   await expect(board.getByText(/events: \d/)).toHaveCount(0);
-  await board
-    .getByRole("button", { name: "Move board to sidebar" })
-    .click()
-    .catch(() => {});
+  await moveViewToSidebar(
+    page,
+    page.locator('[data-main-view="board"]'),
+    "board",
+  );
   expect(errors, errors.join("\n")).toHaveLength(0);
 });

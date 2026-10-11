@@ -139,18 +139,14 @@ export function CliCommandCard() {
       className="flex flex-col gap-3"
       data-testid="about-cli"
     >
-      <h2 id="about-cli-heading" className="text-sm font-semibold">
+      <h2 id="about-cli-heading" className="text-section">
         The hylla command
       </h2>
-      <p className="text-[0.8125rem] text-muted-foreground">
+      <p className="text-body text-muted-foreground">
         Use Hylla from a terminal. It comes with the app.
       </p>
 
-      <p
-        className="text-[0.8125rem]"
-        role="status"
-        data-testid="about-cli-status"
-      >
+      <p className="text-body" role="status" data-testid="about-cli-status">
         {status ? (
           <StatusLine status={status} />
         ) : error ? (
@@ -169,10 +165,10 @@ export function CliCommandCard() {
 
       {installed && status.pathChecked && !status.onPath ? (
         <div
-          className="flex flex-col gap-2 rounded-xl border border-border/60 bg-card/60 p-3 text-[0.8125rem]"
+          className="flex flex-col gap-2 rounded-xl border border-border/60 bg-card/60 p-3 text-body"
           data-testid="about-cli-path-hint"
         >
-          <p className="font-medium">Your terminal can't find it yet.</p>
+          <p className="font-bold">Your terminal can't find it yet.</p>
           <p className="text-muted-foreground">
             Add this line to{" "}
             <code className="font-mono break-words">{status.profile}</code>,
@@ -181,7 +177,7 @@ export function CliCommandCard() {
           <div className="flex items-center gap-2">
             {/* Wraps rather than scrolls: a line cut off at the edge hides
                 the part that would be copied wrong. */}
-            <code className="min-w-0 flex-1 rounded-md bg-muted px-2 py-1.5 font-mono text-[0.75rem] break-words whitespace-pre-wrap select-text">
+            <code className="min-w-0 flex-1 rounded-md bg-muted px-2 py-1.5 font-mono text-body break-words whitespace-pre-wrap select-text">
               {status.pathLine}
             </code>
             <Button
@@ -210,7 +206,7 @@ export function CliCommandCard() {
       ) : null}
 
       {installed && !status.pathChecked ? (
-        <p className="text-[0.8125rem] text-muted-foreground">
+        <p className="text-body text-muted-foreground">
           Could not check your terminal's PATH. If{" "}
           <code className="font-mono">hylla</code> is not found, add{" "}
           <code className="font-mono break-words">{status.linkDir}</code> to it.
@@ -218,7 +214,7 @@ export function CliCommandCard() {
       ) : null}
 
       {installed && status.onPath && status.shadowedBy ? (
-        <p className="text-[0.8125rem]" data-testid="about-cli-shadowed">
+        <p className="text-body" data-testid="about-cli-shadowed">
           Another <code className="font-mono">hylla</code> runs first:{" "}
           <code className="font-mono break-words">{status.shadowedBy}</code>.
           Remove it to use this one.
@@ -226,7 +222,7 @@ export function CliCommandCard() {
       ) : null}
 
       {installed && status.onPath && !status.shadowedBy ? (
-        <p className="text-[0.8125rem] text-muted-foreground">
+        <p className="text-body text-muted-foreground">
           Try it in a new terminal:{" "}
           <code className="font-mono text-foreground">hylla --help</code>
         </p>

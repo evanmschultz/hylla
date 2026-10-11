@@ -18960,3 +18960,29 @@ a sentence of explanation; bold text measures more than the chosen weight + 200.
 Broken if: two components draw their body text at different sizes while General is the only font
 setting; a component's heading is forced to the base size; bold is not the chosen weight plus the
 step; a per-component size appears in General.
+
+## DL-610 · AN OPEN CARD: ONE ⋯ AT THE RIGHT, DETAILS TOUCHING THE HEADER, FOLDING SECTIONS, A STICKY REPLY BOX (dev-ruled 2026-10-10; amends DL-605 item 2 and DL-434 item 2)
+
+1. **Card actions are one "⋯" at the right of the card's header**, on every screen size; it opens the
+   list (Move, Archive…, Delete…). No separate named buttons, no "Actions" text button, nothing on
+   the left.
+2. **Details sit directly under the header, touching it**: no gap.
+3. **Comments come below Details; each section folds and unfolds.**
+4. **The reply box is sticky at the bottom.** On a phone it is closed when a card opens and the person
+   opens it.
+5. **A count badge uses the theme accent, adjusted per theme just enough to meet readable contrast.**
+
+Broken if: card actions show as more than one control or anywhere but the header's right; a gap
+separates Details from the header; a section cannot fold; the reply box scrolls away; a phone opens
+a card with the reply box open; a badge fails AA contrast in a shipped theme.
+
+## DL-611 · INGEST: EVERY CARGO FEATURE ON, NO DIRTY-TREE REFUSAL, THREE CACHED BRANCHES (dev-ruled 2026-10-10; supersedes DL-572 item 3)
+
+1. **The shipped rust-analyzer default turns on every cargo feature**, so one server per workspace
+   still sees feature-gated code. It stays a user-editable default.
+2. **Ingest no longer refuses a dirty tree.** It reads the declared branch's own objects, so local
+   edits cannot reach the graph; `--allow-dirty` is retired.
+3. **The language-server build cache keeps the last 3 branches per repo**; older ones are deleted.
+
+Broken if: an edge behind a cargo feature is missing while another workspace enables it; an ingest
+refuses because of local edits; more than 3 branch caches remain for one repo.

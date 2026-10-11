@@ -350,6 +350,16 @@ pub fn checked_out_branch(repo_root: &Utf8Path) -> Result<CheckedOut, GitError> 
 /// [`GitError::NotAGitRepo`] on a non-git root; [`GitError::Command`] if the
 /// status computation itself fails.
 pub fn is_dirty(repo_root: &Utf8Path) -> Result<bool, GitError> {
+    Ok(!dirty_paths(repo_root)?.is_empty())
+}
+
+/// Every path [`is_dirty`] counts as dirty, root-relative and in path order:
+/// changed, staged, deleted and untracked alike. A refusal that names them
+/// lets the user see which file the status disagrees on.
+///
+/// # Errors
+/// As [`is_dirty`].
+pub fn dirty_paths(repo_root: &Utf8Path) -> Result<Vec<String>, GitError> {
     let repo = open_worktree(repo_root)?;
     let platform = repo
         .status(gix::progress::Discard)
@@ -360,15 +370,47 @@ pub fn is_dirty(repo_root: &Utf8Path) -> Result<bool, GitError> {
     let iter = platform
         .into_iter(Vec::<gix::bstr::BString>::new())
         .map_err(|e| op_failed("status", e))?;
-
-    // The status iterator emits an entry ONLY for a change (staged, unstaged, or
-    // untracked); the first entry present means the tree is dirty. Later entries
-    // are irrelevant to the boolean, so we inspect only the first.
-    match iter.into_iter().next() {
-        None => Ok(false),
-        Some(Ok(_)) => Ok(true),
-        Some(Err(e)) => Err(op_failed("status", e)),
+    let mut paths = Vec::new();
+    for item in iter {
+        let item = item.map_err(|e| op_failed("status", e))?;
+        let path = item.location().to_string();
+        // gix collapses a tree of empty directories into one untracked entry;
+        // git tracks no directory, so `git status` calls that tree clean.
+        if holds_no_file(&repo_root.join(&path)) {
+            continue;
+        }
+        paths.push(path);
     }
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
+/// Whether `path` is a directory with no file or symlink anywhere below it.
+/// Links are never followed. A directory that cannot be listed is not known
+/// to be empty, so it counts as holding something.
+fn holds_no_file(path: &Utf8Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path.as_std_path()) else {
+        return false;
+    };
+    if !meta.is_dir() {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(path.as_std_path()) else {
+        return false;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        let Ok(name) = Utf8PathBuf::from_path_buf(entry.path()) else {
+            return false;
+        };
+        if !holds_no_file(&name) {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -660,6 +702,45 @@ mod tests {
         assert!(!is_dirty(&root2).unwrap(), "clean tree must be not-dirty");
         write(&root2, "untracked.txt", "x");
         assert!(is_dirty(&root2).unwrap(), "untracked file must be dirty");
+    }
+
+    /// Every dirty path is named, in path order: a refusal that only says
+    /// "dirty" leaves the user to guess which file `git status` disagrees on.
+    #[test]
+    fn dirty_paths_names_every_modified_and_untracked_file() {
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let tree = blob_tree(&repo, "a.txt", "clean");
+        commit_head(&repo, "c1", tree, &[]);
+        write(&root, "a.txt", "clean");
+        write_index_from_tree(&repo, tree);
+        assert_eq!(dirty_paths(&root).unwrap(), Vec::<String>::new());
+
+        write(&root, "a.txt", "modified content");
+        write(&root, "z_untracked.txt", "x");
+        assert_eq!(
+            dirty_paths(&root).unwrap(),
+            vec!["a.txt".to_owned(), "z_untracked.txt".to_owned()]
+        );
+    }
+
+    /// git tracks files, never directories, so a tree of empty directories is
+    /// clean to `git status`; Xcode leaves exactly that behind
+    /// (`xcshareddata/swiftpm/configuration`). The control: a file inside one
+    /// makes it dirty.
+    #[test]
+    fn directories_holding_no_file_are_not_dirty() {
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let tree = blob_tree(&repo, "a.txt", "clean");
+        commit_head(&repo, "c1", tree, &[]);
+        write(&root, "a.txt", "clean");
+        write_index_from_tree(&repo, tree);
+        std::fs::create_dir_all(root.join("x/swiftpm/configuration")).unwrap();
+        assert_eq!(dirty_paths(&root).unwrap(), Vec::<String>::new());
+
+        write(&root, "x/swiftpm/configuration/file", "x");
+        assert_eq!(dirty_paths(&root).unwrap(), vec!["x".to_owned()]);
     }
 
     /// EXEC PROBE 1: a hostile repo-local `core.fsmonitor=<marker script>` must

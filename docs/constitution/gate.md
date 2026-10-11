@@ -231,6 +231,8 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # runs `app/tests/real-app/{explorer,attachments,markup}.test.ts` on it; a skipped spec fails it.
 # `real_app_terminals` runs `terminals.test.ts` on an app of its own: it takes the app's focus and
 # windows, which broke the file specs when vitest ran them beside it in one app.
+# `real_app_type_look` runs `type-look.test.ts` on an app of its own, its board seeded first: it
+# measures each text role's glyphs off screenshots and changes the window's base size as it goes.
 # `real_app_terminal_drop` drops files on a real terminal through AppKit, a staged screenshot
 # the drag removes among them, and reads what the shell was typed and the kept copy's bytes.
 # `real_app_card_drop` drops files on an open board card, one of them while a comment is
@@ -254,7 +256,7 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # `shared` here, else `lane`. The map's xtask builds in the gate's own dir.
 GATE_BACKEND="$(env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-backend --checkout . --base "${GATE_BASE:-origin/main}")" \
   || { echo "GATE_RESULT: FAIL (no backend decision)"; exit 1; }
-GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_terminal_drop) | binary(real_app_card_drop) | binary(real_app_board_control) | binary(real_app_board_specs)'
+GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_card_drop) | binary(real_app_board_control) | binary(real_app_board_specs)'
 if runs real-app; then
   step real-app-frontend env -C app pnpm build
   if [ "$GATE_BACKEND" = shared ]; then
@@ -344,13 +346,22 @@ and why startup REFUSES without `models.embed_content`. Hylla ships no default e
 rule), so the devserver cannot start undeclared and no compiled fallback may be added to make it.
 
 **⚠ HOSTED CI AND THIS GATE OVERLAP BUT NEITHER CONTAINS THE OTHER, SO A GREEN CI CONFIRMS ONLY WHAT IT RUNS.** Re-derived
-from `.github/workflows/{ci,coverage,security,dependency-guard}.yml` and `xtask/src/ci_job.rs`. **Every hosted job but `dependency-guard` keeps only
+from `.github/workflows/{ci,coverage,security,dependency-guard,upstream-advisories,scheduled-failure}.yml` and `xtask/src/ci_job.rs`. **Every hosted job but `dependency-guard` and `scheduled-failure` keeps only
 runner setup plus ONE call to `cargo xtask ci-job <job>`**; the checks live in that entry point, and
 `ci-job lint` fails on drift between the YAML and the entry points (`xtask/src/workflow_drift.rs`).
 `ci.yml` runs `changes` (the PR path-filter selector, `ci-job select`; filters live in `ci_job.rs`
 only), `lint`, `test`, `frontend-static` and `frontend-unit` (Linux) and `tauri-suites` (macOS).
 `security.yml` runs `deps-security` on every PR, on push to `main`, and daily. `coverage.yml` runs
-`coverage` nightly and on dispatch, blocking where it runs.
+`coverage` nightly and on dispatch, blocking where it runs. `upstream-advisories.yml` runs
+`upstream-advisories` weekly and on dispatch: the repositories in `.github/upstream-advisories.toml`
+against our lockfiles, for advisories no database holds.
+- **A failed scheduled run reaches the maintainer through `scheduled-failure.yml`**: it opens or
+  comments on a `scheduled-failure` issue assigned to him. It runs no repository code, so it owes no
+  entry point, and its token may write issues and nothing else (`WRITE_WORKFLOWS` in
+  `xtask/src/action_pins.rs`). The session-side twin is `python3 -B .claude/tools/scheduled_runs.py`.
+- `.github/dependabot.yml` is a weekly staleness signal, never a merge path; why is in its header.
+  `python3 -B .claude/tools/freshness.py` reports every exact pin against the newest stable release
+  older than 72 hours.
 **What each job runs is `steps()` in `xtask/src/ci_job.rs` — read it there, never from a list here.**
 What the code cannot say for itself:
 - `lint` runs cargo-shear and cargo-deny bans over all three Cargo graphs: an unused or a

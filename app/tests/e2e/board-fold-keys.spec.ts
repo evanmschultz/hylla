@@ -227,8 +227,11 @@ test.describe("a fold bar on the desktop (live devserver)", () => {
     // A press on the title opens the header; the actions keep their own.
     await pressOn(page, press);
     await expect(detail).toHaveAttribute("data-card-head", "shown");
-    const archive = bar.getByRole("button", { name: "Archive…" });
-    await archive.click();
+    await bar.getByRole("button", { name: "Card actions" }).click();
+    await page
+      .getByRole("menu")
+      .getByRole("menuitem", { name: "Archive…" })
+      .click();
     const ask = page.getByRole("alertdialog");
     await expect(ask).toBeVisible();
     await ask.getByRole("button", { name: "Cancel" }).click();

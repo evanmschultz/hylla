@@ -4,6 +4,7 @@ import {
   installTauriShellBridge,
   KANBAN_ROUTES,
 } from "./tauri-shell-bridge";
+import { moveViewToSidebar, pressViewAction } from "./view-dock";
 
 /**
  * NO "ResizeObserver loop completed with undelivered notifications". The
@@ -196,13 +197,13 @@ test("moving views, resizing the window and opening a card never loop a size wat
   });
   const main = page.locator('[data-main-view="board"]');
   await step("minimize it", async () => {
-    await main.getByRole("button", { name: "Minimize board" }).click();
+    await pressViewAction(page, main, "board", "Minimize");
   });
   await step("show it again", async () => {
     await page.getByRole("button", { name: "Show board" }).click();
   });
   await step("move it back to the sidebar", async () => {
-    await main.getByRole("button", { name: "Move board to sidebar" }).click();
+    await moveViewToSidebar(page, main, "board");
     await expect(side.getByTestId("kanban-board")).toBeVisible();
   });
   // The window narrowed and widened, one size at a time and fast.

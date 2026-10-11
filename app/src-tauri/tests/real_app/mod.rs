@@ -234,9 +234,25 @@ pub enum Writer {
 /// [`run_specs`], with `writer` given what it needs: for an orchestrator,
 /// `HYLLA_REALAPP_DATA_DIR` (the app's data dir) and `HYLLA_REALAPP_CLI`.
 pub async fn run_specs_as(test: &str, specs: &[&str], writer: Writer) {
-    let bin = wdio_bin(test);
     let data = tempfile::tempdir().expect("data dir");
-    let app = RealApp::launch(&bin, data.path()).await;
+    run_specs_in(test, specs, data.path(), &[], writer).await;
+}
+
+/// [`run_specs`] on `data`, a data dir the caller has already seeded, with
+/// `env` set for the specs as well.
+pub async fn run_specs_on(test: &str, specs: &[&str], data: &Path, env: &[(&str, &Path)]) {
+    run_specs_in(test, specs, data, env, Writer::None).await;
+}
+
+async fn run_specs_in(
+    test: &str,
+    specs: &[&str],
+    data: &Path,
+    env: &[(&str, &Path)],
+    writer: Writer,
+) {
+    let bin = wdio_bin(test);
+    let app = RealApp::launch(&bin, data).await;
     let base = app.base().to_owned();
     // The folder the app opens its file list on, inside its own home.
     let workspace = app.app.home().join("workspace");
@@ -263,7 +279,7 @@ pub async fn run_specs_as(test: &str, specs: &[&str], writer: Writer) {
         "NOT RUN: {} is missing; run `pnpm install --frozen-lockfile` in app/",
         vitest.display()
     );
-    let report = data.path().join("vitest.json");
+    let report = data.join("vitest.json");
     let mut command = std::process::Command::new(&vitest);
     command
         .current_dir(&app_dir)
@@ -277,14 +293,18 @@ pub async fn run_specs_as(test: &str, specs: &[&str], writer: Writer) {
         .env("HYLLA_REALAPP_HOME", &workspace)
         .env_remove("HYLLA_REALAPP_DATA_DIR")
         .env_remove("HYLLA_REALAPP_CLI")
-        .env_remove("HYLLA_REALAPP_SHOTS");
+        .env_remove("HYLLA_REALAPP_SHOTS")
+        .env_remove("HYLLA_REALAPP_PICTURES");
     if writer == Writer::Orchestrator {
         command
-            .env("HYLLA_REALAPP_DATA_DIR", data.path())
+            .env("HYLLA_REALAPP_DATA_DIR", data)
             .env("HYLLA_REALAPP_CLI", &cli);
     }
     if let Ok(shots) = std::env::var(SHOT_DIR_ENV) {
         command.env("HYLLA_REALAPP_SHOTS", shots);
+    }
+    for (name, value) in env {
+        command.env(name, value);
     }
     let mut child = command.spawn().expect("start vitest");
     let deadline = Instant::now() + SPEC_RUN_LIMIT;

@@ -69,19 +69,12 @@ async function openPanel(page: Page, card: FreeCard) {
 
 /**
  * Asks to delete by keyboard, as a person without a pointer would: from the
- * named Delete… on a wide card bar, or from the Actions menu's last row on a
- * narrow one.
+ * last row of the list the card's one ⋯ opens (DL-610 item 1).
  *
  * @returns the control that asked, where focus goes back to
  */
 async function askToDelete(page: Page, detail: Locator) {
-  const { trigger, narrow } = await cardActionsTrigger(detail);
-  if (!narrow) {
-    const named = detail.getByRole("button", { name: "Delete…" });
-    await named.focus();
-    await page.keyboard.press("Enter");
-    return named;
-  }
+  const trigger = await cardActionsTrigger(detail);
   await trigger.focus();
   await page.keyboard.press("Enter");
   const row = page.getByRole("menu").getByRole("menuitem", { name: "Delete…" });
@@ -151,11 +144,7 @@ test.describe("board card delete (live devserver)", () => {
       );
     const { detail } = await openPanel(page, card);
 
-    const { narrow } = await cardActionsTrigger(detail);
-    if (!narrow)
-      await expect(
-        detail.getByRole("button", { name: "Delete…" }),
-      ).toBeVisible();
+    await cardActionsTrigger(detail);
     await page.screenshot({
       path: testInfo.outputPath(`board-card-delete-panel-${project}.png`),
     });

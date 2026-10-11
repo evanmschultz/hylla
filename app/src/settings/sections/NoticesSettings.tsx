@@ -33,20 +33,20 @@ const KINDS: {
   {
     key: "attention",
     title: "A terminal needs you",
-    desktop: "An agent waits for your answer or approval.",
-    phone: "An agent waits for your answer or approval.",
+    desktop: "An agent waits for your answer.",
+    phone: "An agent waits for your answer.",
   },
   {
     key: "long_command",
     title: "A long command ends",
-    desktop: "A command ran at least the time below.",
-    phone: "A command ran at least the time below.",
+    desktop: "It ran at least the time below.",
+    phone: "It ran at least the time below.",
   },
   {
     key: "question",
     title: "A board question or comment",
-    desktop: "A question waits for you, or someone comments on a card.",
-    phone: "Sent by the board when it is written.",
+    desktop: "A question or a card comment.",
+    phone: "Sent as soon as it is written.",
   },
 ];
 
@@ -72,14 +72,14 @@ function TimeSelect({
     <Select value={String(value)} onValueChange={(v) => onPick(Number(v))}>
       <SelectTrigger
         size="sm"
-        className="h-8 w-28 text-[0.75rem]"
+        className="h-8 w-28 text-label"
         aria-label={label}
       >
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
         {withCurrent(choices, value).map((ms) => (
-          <SelectItem key={ms} value={String(ms)} className="text-[0.75rem]">
+          <SelectItem key={ms} value={String(ms)} className="text-label">
             {formatDuration(ms)}
           </SelectItem>
         ))}
@@ -137,9 +137,7 @@ export function NoticesSettings() {
   const group = (device: Device, heading: string) =>
     notices && (
       <div className="flex flex-col gap-2">
-        <span className="text-[0.6875rem] font-medium text-muted-foreground">
-          {heading}
-        </span>
+        <span className="text-small text-muted-foreground">{heading}</span>
         {KINDS.map((k) => (
           <SettingRow key={k.key} title={k.title} description={k[device]}>
             <Switch
@@ -151,7 +149,7 @@ export function NoticesSettings() {
         ))}
         <SettingRow
           title="Long means at least"
-          description="How long a command runs before it earns a notice."
+          description="Before a command earns a notice."
         >
           <TimeSelect
             label={`${heading}: long means at least`}
@@ -169,13 +167,13 @@ export function NoticesSettings() {
         <p
           role="alert"
           data-tone="error"
-          className="text-[0.75rem] text-destructive"
+          className="text-body text-destructive"
         >
           {fault}
         </p>
       )}
       {missing && (
-        <p role="status" className="text-[0.75rem] text-muted-foreground">
+        <p role="status" className="text-body text-muted-foreground">
           Notices were not set. These are the defaults. Change one to save them.
         </p>
       )}
@@ -185,7 +183,7 @@ export function NoticesSettings() {
         <>
           <SettingRow
             title="Your device gets notices when you are away"
-            description="Away means the screen is locked, or no typing or mouse for this long. A device connected to Hylla always gets them."
+            description="Screen locked or idle this long."
           >
             <TimeSelect
               label="Away after"
@@ -196,7 +194,7 @@ export function NoticesSettings() {
           </SettingRow>
           <SettingRow
             title="Look for new questions every"
-            description="How often this computer checks the board."
+            description="How often the board is checked."
           >
             <TimeSelect
               label="Look for new questions every"

@@ -316,9 +316,9 @@ test.describe("answering a board question (live devserver)", () => {
       expect((await layout(page)).backShown).toBe(true);
       await expect(title).toBeVisible();
 
-      // The card's actions on a phone: one "Actions" button, a finger's
-      // size, named in a word, at the right of the bar.
-      const move = detail.getByRole("button", { name: "Actions" });
+      // The card's actions on a phone: one ⋯, a finger's size, at the right
+      // of the bar (DL-610 item 1).
+      const move = detail.getByRole("button", { name: "Card actions" });
       await expect(move).toBeVisible();
       await expect(move).toBeInViewport({ ratio: 1 });
       const moveBox = await move.boundingBox();
@@ -540,9 +540,13 @@ test.describe("answering a board question (live devserver)", () => {
           `header-scroll-${step}-${testInfo.project.name}.png`,
         ),
       });
+    // Room to read on by the whole wheel below: the seeded question is
+    // long enough on every project, and Details touching the header
+    // (DL-610 item 2) leaves no padding above it to count.
+    const READ = 250;
     await expect
       .poll(async () => (await layout(page)).scrollable)
-      .toBeGreaterThan(300);
+      .toBeGreaterThan(READ);
     // Opened as the card opened: folded (DL-605 item 3).
     expect((await layout(page)).head).toBe("hidden");
     await shot("1-top");
@@ -558,13 +562,13 @@ test.describe("answering a board question (live devserver)", () => {
     // Reading on down and back up moves the text by what was scrolled, and
     // leaves the header as the person left it.
     const before = await markTop();
-    await wheel(page, 300);
+    await wheel(page, READ);
     await expect
-      .poll(async () => Math.abs(before - (await markTop()) - 300))
+      .poll(async () => Math.abs(before - (await markTop()) - READ))
       .toBeLessThanOrEqual(2);
     await wheel(page, -80);
     await expect
-      .poll(async () => Math.abs(before - (await markTop()) - 220))
+      .poll(async () => Math.abs(before - (await markTop()) - (READ - 80)))
       .toBeLessThanOrEqual(2);
     expect((await layout(page)).head).toBe("hidden");
     await shot("2-scrolled");
@@ -587,21 +591,18 @@ test.describe("answering a board question (live devserver)", () => {
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 
-  test("Delete is named at the right of the one bar, after Back and the title, and one tap deletes nothing", async ({
+  test("Delete is in the one ⋯ at the right of the bar, after Back and the title, and one tap deletes nothing", async ({
     page,
   }, testInfo) => {
     const errors = collectBrowserErrors(page);
     const card = await longCard(page, testInfo);
     const { detail } = await open(page, card, false);
-    // Below a 40rem bar (a phone) the actions are one "Actions" button.
-    const narrow = (testInfo.project.use.viewport?.width ?? 0) < 640;
-
-    // The one bar: Back, the title, then each action by name (DL-605 item
-    // 2, DL-607), or Actions; no ellipsis, no "Card actions".
+    // The one bar: Back, the title, then the card's one ⋯ at the right, on
+    // every size (DL-607, DL-610 item 1).
     const headerKeys = detail
       .locator('[data-slot="card-header"]')
       .getByRole("button");
-    const names = narrow ? ["Actions"] : ["Move", "Archive…", "Delete…"];
+    const names = ["Card actions"];
     await expect(headerKeys).toHaveCount(2 + names.length);
     await expect(headerKeys.nth(0)).toHaveAccessibleName("Back");
     await expect(headerKeys.nth(1)).toHaveAccessibleName(card.title);
@@ -620,11 +621,10 @@ test.describe("answering a board question (live devserver)", () => {
     // One tap asks (on a phone, one on the Actions menu's Delete…); it
     // deletes nothing.
     await del.click();
-    if (narrow)
-      await page
-        .getByRole("menu")
-        .getByRole("menuitem", { name: "Delete…" })
-        .click();
+    await page
+      .getByRole("menu")
+      .getByRole("menuitem", { name: "Delete…" })
+      .click();
     const ask = page.getByRole("alertdialog", {
       name: `Delete “${card.title}”?`,
     });

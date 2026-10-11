@@ -180,7 +180,7 @@ export function MarkupStatus({
     <p
       role="status"
       data-testid="markup-status"
-      className="text-sm text-muted-foreground"
+      className="text-body text-muted-foreground"
     >
       {step.kind === "reading"
         ? `Opening ${step.fileName}…`
@@ -245,9 +245,7 @@ export function UnsentMarkup({
             <div className="mt-1 flex flex-wrap items-center gap-2">
               {asking === m.id ? (
                 <>
-                  <span className="font-medium text-foreground">
-                    Discard it?
-                  </span>
+                  <span className="text-foreground">Discard it?</span>
                   <Button
                     type="button"
                     variant="destructive"

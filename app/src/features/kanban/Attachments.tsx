@@ -283,7 +283,7 @@ function Thumbnail({ a }: { a: KanbanAttachment }): ReactElement {
         {src.kind === "ready" ? (
           <img src={src.value} alt="" className="h-full w-full object-cover" />
         ) : (
-          <span className="px-1 text-center text-xs text-muted-foreground">
+          <span className="px-1 text-center text-small text-muted-foreground">
             {src.kind === "loading"
               ? "Loading…"
               : src.refusal.trust === undefined
@@ -292,7 +292,7 @@ function Thumbnail({ a }: { a: KanbanAttachment }): ReactElement {
           </span>
         )}
       </span>
-      <span className="flex min-w-0 items-center gap-1 text-xs">
+      <span className="flex min-w-0 items-center gap-1 text-label">
         <LinkMark size={12} />
         <span className="truncate underline underline-offset-2">
           {a.file_name}
@@ -310,7 +310,7 @@ function Chip({ a }: { a: KanbanAttachment }): ReactElement {
       data-attachment-id={a.attachment_id}
       aria-label={`Open linked file ${a.file_name}, ${formatSize(a.size)}`}
       onClick={(e) => host?.open(a, e.currentTarget)}
-      className="flex min-h-11 max-w-full items-center gap-2 rounded-md border px-2 py-1 text-left text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+      className="flex min-h-11 max-w-full items-center gap-2 rounded-md border px-2 py-1 text-left text-label hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
     >
       <LinkMark size={16} />
       <span className="truncate underline underline-offset-2">
@@ -363,16 +363,13 @@ function FileFacts({ a }: { a: KanbanAttachment }): ReactElement {
   return (
     <div
       data-testid="attachment-facts"
-      className="flex min-w-0 flex-col text-xs text-muted-foreground [overflow-wrap:anywhere]"
+      className="flex min-w-0 flex-col text-small text-muted-foreground [overflow-wrap:anywhere]"
     >
       <span>
         {typeLabel(a.media_type)} · {formatSize(a.size)}
       </span>
       {a.copy_of != null && (
-        <span
-          data-testid="attachment-copy-of"
-          className="font-medium text-foreground"
-        >
+        <span data-testid="attachment-copy-of" className="text-foreground">
           Marked copy of {a.copy_of.file_name}
         </span>
       )}
@@ -616,8 +613,11 @@ function OpenOneFile({
         data-testid="card-file-open"
         data-attachment-id={attachment.attachment_id}
         data-step={step.kind}
-        // The question is long on a phone: only its middle scrolls.
-        className="flex max-h-[92vh] flex-col overflow-hidden max-sm:max-w-[calc(100%-1rem)] max-sm:px-3"
+        // The question is long on a phone: only its middle scrolls. Its
+        // height is whole px: a fraction of one leaves the last line of the
+        // part that scrolls a fraction of a pixel past its edge, however far
+        // it is scrolled.
+        className="flex max-h-[round(down,92vh,1px)] flex-col overflow-hidden max-sm:max-w-[calc(100%-1rem)] max-sm:px-3"
         // Every other step ends on a Close in words, so one close is drawn.
         showCloseButton={step.kind === "ask"}
         onCloseAutoFocus={(e) => {

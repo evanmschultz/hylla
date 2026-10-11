@@ -192,19 +192,22 @@ test.describe("the phone's Files panel", () => {
     );
 
     // The folder's name is the panel's title: a heading, larger than a row's
-    // name, in the text colour, heavy.
+    // name, in the text colour, at the normal weight. Bold marks what needs
+    // the person, never structure (DL-598 item 4).
     const title = page.getByRole("heading", { name: "deep" });
     await expect(title).toHaveAttribute("data-testid", "explorer-folder-name");
     const looks = await title.evaluate((el) => {
       const cs = getComputedStyle(el);
       const probe = document.createElement("span");
-      probe.className = "text-foreground";
+      probe.className = "text-foreground font-normal";
       document.body.append(probe);
       const fg = getComputedStyle(probe).color;
+      const normal = Number(getComputedStyle(probe).fontWeight);
       probe.remove();
       return {
         size: Number.parseFloat(cs.fontSize),
         weight: Number(cs.fontWeight),
+        normal,
         foreground: cs.color === fg,
       };
     });
@@ -212,7 +215,7 @@ test.describe("the phone's Files panel", () => {
       Number.parseFloat(getComputedStyle(el).fontSize),
     );
     expect(looks.size, "title vs a row's name").toBeGreaterThan(rowSize * 1.2);
-    expect(looks.weight).toBeGreaterThanOrEqual(600);
+    expect(looks.weight, "the normal weight").toBe(looks.normal);
     expect(looks.foreground, "the text colour, not a muted grey").toBe(true);
 
     // One edge, at the phone's margin: the title, the path line's chevron and

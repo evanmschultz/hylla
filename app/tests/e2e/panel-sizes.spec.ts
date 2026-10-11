@@ -2,6 +2,7 @@ import { writeFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
 import { collectPageErrors } from "./console-collectors";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
+import { moveViewToSidebar } from "./view-dock";
 
 /**
  * EVERY PANEL KEEPS THE SIZE THE PERSON GAVE IT (DL-606). A sidebar dragged
@@ -343,10 +344,7 @@ test.describe("panel sizes are the person's (DL-606)", () => {
       await page.waitForTimeout(600);
       expect(await boardWidth(), "after a fast shake").toBe(set);
     } finally {
-      await board
-        .getByRole("button", { name: "Move board to sidebar" })
-        .click()
-        .catch(() => {});
+      await moveViewToSidebar(page, board, "board");
       await page.waitForTimeout(600);
     }
   });
@@ -420,10 +418,7 @@ test.describe("panel sizes are the person's (DL-606)", () => {
         testInfo.outputPath("panel-sizes-board.json"),
         JSON.stringify(seen, null, 2),
       );
-      await board
-        .getByRole("button", { name: "Move board to sidebar" })
-        .click()
-        .catch(() => {});
+      await moveViewToSidebar(page, board, "board");
       await page.waitForTimeout(600);
     }
   });

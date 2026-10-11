@@ -27,6 +27,10 @@ export type InApp = {
   showToast?: () => void;
 };
 
+/** What the person reads when a wait was pushed without checking the board. */
+export const BOARD_UNCHECKED =
+  "Couldn't check the board, so your device was told anyway.";
+
 const BELL_KIND: Record<NoticeRequest["kind"], NotificationKind> = {
   attention: "attention",
   long_command: "command",
@@ -76,10 +80,18 @@ export async function sendNotice(
       duration: 6000,
     });
   }
+  if (outcome.desktopError) {
+    toast.error("This computer's notice did not show.", {
+      description: outcome.desktopError,
+    });
+  }
   if (outcome.phone === "failed") {
     toast.error("Your device was not told.", {
       description: outcome.phoneError ?? undefined,
     });
+  } else if (outcome.phone === "sent" && outcome.boardUnchecked) {
+    // The reason is technical and already in the desktop's log.
+    toast(BOARD_UNCHECKED);
   }
   return outcome;
 }
