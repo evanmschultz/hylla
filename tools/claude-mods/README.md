@@ -14,7 +14,7 @@ The mod API is early access and can change between releases.
 - `ctx` — how full the context window is.
 - `5h` and `wk` — the 5-hour and weekly limits, with reset times when there is room.
 - `load` — the 1-minute load average.
-- `235G` — free space on `/`. Other listed volumes show their last path part, such as `HyllaBuild 120G`.
+- `235G` — free space on `/`. Other listed volumes show their last path part, such as `Scratch 120G`.
 
 **On a narrow band** it shortens, one step at a time, and never cuts a word:
 
@@ -65,7 +65,7 @@ a `⚠` and the warning colour, whatever its text, so a calm reading looked like
 | `warn_percent` | 70 | Warning colour and `(high)` at or above this percent |
 | `critical_percent` | 90 | Error colour and `(very high)` at or above this percent; must be above warn |
 | `interval_seconds` | 5 | How often load and free space are read |
-| `volumes` | `/` | Volumes to show, split by commas, such as `/,/Volumes/HyllaBuild` |
+| `volumes` | `/` | Volumes to show, split by commas, such as `/,/Volumes/Scratch` |
 | `load_alert` | 36 | Mark load and alert the model above this load |
 | `free_floor_gib` | 20 | Mark a volume and alert the model below this many GiB free |
 
@@ -77,15 +77,15 @@ a marketplace added from a folder is read from that folder, so a reaped lane wou
 In a Claude Code session:
 
 ```
-/plugin marketplace add /Users/evanschultz/Developer/hylla/hylla/main/tools/claude-mods
+/plugin marketplace add <this checkout>/tools/claude-mods
 /plugin install hylla-usage@hylla-mods
 ```
 
 Or from a shell:
 
 ```
-claude plugin marketplace add /Users/evanschultz/Developer/hylla/hylla/main/tools/claude-mods
-claude plugin install hylla-usage@hylla-mods --config volumes=/,/Volumes/HyllaBuild
+claude plugin marketplace add <this checkout>/tools/claude-mods
+claude plugin install hylla-usage@hylla-mods --config volumes=/,/Volumes/Scratch
 ```
 
 **Coming from the two-mod version?** `hylla-machine` is now part of `hylla-usage`. Remove it:
