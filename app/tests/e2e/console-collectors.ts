@@ -1,4 +1,4 @@
-import type { ConsoleMessage, Page } from "@playwright/test";
+import type { ConsoleMessage, Page, Request } from "@playwright/test";
 
 /**
  * Console-error and page-error listeners for the e2e suite. Sole registration
@@ -17,7 +17,9 @@ import type { ConsoleMessage, Page } from "@playwright/test";
  * NO about this module: the first two cover the DEFAULT option set, the
  * remaining three cover the `withSource` branch below — its url-truthy arm and
  * both measured origins of its `<console>` fallback. Only the first two fire
- * the page-error channel; those three fire console alone.
+ * the page-error channel; those three fire console alone. The two WebKit
+ * controls there range the navigation-refused-load exclusion in both
+ * directions.
  *
  * Listeners attach on call, so collect BEFORE navigation.
  */
@@ -46,6 +48,58 @@ export interface ConsoleCollectorOptions {
    * here bounds either there.
    */
   readonly withSource?: boolean;
+  /**
+   * Receives every page error left out as a load the page's own navigation
+   * refused (see `isNavigationRefusedLoad`). For the controls in
+   * `console-errors.spec.ts`, which must see that the error FIRED and was
+   * excused, not merely that the sink stayed empty.
+   */
+  readonly excused?: string[];
+}
+
+/**
+ * WebKit's report of a fetch or XHR it refused, as Playwright splits it into a
+ * page error at the first colon: name `Fetch API cannot load http`, message
+ * `/127.0.0.1:4952/kanban_board due to access control checks.`.
+ */
+const WEBKIT_REFUSED_NAME = /^(?:Fetch API|XMLHttpRequest) cannot load https?$/;
+const WEBKIT_REFUSED_MESSAGE = / due to access control checks\.$/;
+
+/**
+ * Tracks whether the main frame is between starting a navigation and
+ * committing it — the old document's teardown, where `pagehide`/`unload`
+ * handlers and stray timers still run. WebKit refuses a cross-origin load
+ * started there and reports it in the SAME words as a real CORS refusal, so
+ * text alone cannot tell them apart; the window can. Measured on WebKit, a
+ * refused teardown load arrives after the main-frame navigation request and
+ * before `framenavigated`, on reload and on `goto` alike, with no request or
+ * console event of its own. A real refusal outside that window is still
+ * counted, and inside it still leaves its console line
+ * (`Origin … is not allowed by Access-Control-Allow-Origin`) counted.
+ */
+function trackMainFrameNavigation(page: Page): () => boolean {
+  let pending: Request | null = null;
+  page.on("request", (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+      pending = request;
+    }
+  });
+  page.on("requestfailed", (request) => {
+    if (request === pending) pending = null;
+  });
+  page.on("framenavigated", (frame) => {
+    if (frame === page.mainFrame()) pending = null;
+  });
+  return () => pending !== null;
+}
+
+/** A WebKit load refusal raised while the main frame is mid-navigation. */
+function isNavigationRefusedLoad(error: Error, navigating: boolean): boolean {
+  return (
+    navigating &&
+    WEBKIT_REFUSED_NAME.test(error.name) &&
+    WEBKIT_REFUSED_MESSAGE.test(error.message)
+  );
 }
 
 /**
@@ -71,8 +125,19 @@ function attachConsole(
   });
 }
 
-function attachPageError(page: Page, sink: string[]): void {
-  page.on("pageerror", (error) => sink.push(error.message));
+function attachPageError(
+  page: Page,
+  sink: string[],
+  { excused }: ConsoleCollectorOptions,
+): void {
+  const navigating = trackMainFrameNavigation(page);
+  page.on("pageerror", (error) => {
+    if (isNavigationRefusedLoad(error, navigating())) {
+      excused?.push(error.message);
+      return;
+    }
+    sink.push(error.message);
+  });
 }
 
 /** Console messages of type `error`, by text. */
@@ -99,9 +164,12 @@ export function collectConsoleWarnings(page: Page): string[] {
 }
 
 /** Uncaught page exceptions, by message. */
-export function collectPageErrors(page: Page): string[] {
+export function collectPageErrors(
+  page: Page,
+  options: ConsoleCollectorOptions = {},
+): string[] {
   const errors: string[] = [];
-  attachPageError(page, errors);
+  attachPageError(page, errors, options);
   return errors;
 }
 
@@ -117,6 +185,6 @@ export function collectBrowserErrors(
 ): string[] {
   const errors: string[] = [];
   attachConsole(page, errors, options);
-  attachPageError(page, errors);
+  attachPageError(page, errors, options);
   return errors;
 }

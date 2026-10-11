@@ -1,6 +1,7 @@
 # lagom projection: "orchestrator" — a hand-launched session that reads the kanban
-# board and the corpus on ONE artifact+branch, and moves, archives, unarchives, deletes and
-# attaches files to board cards. It writes nothing to the corpus.
+# board and the corpus on ONE artifact+branch, and moves, pins, edits, styles, archives,
+# unarchives, deletes and attaches files to board cards, and changes a board column with
+# the person's yes to that change. It writes nothing to the corpus.
 #
 # Never wire this file directly: mint it with `hylla policy mint --serve unbound`, which
 # pins artifact_id + branch + version_pin on every kept read below. A kept tool that takes
@@ -31,9 +32,37 @@ default-presence = "drop"
 presence = "keep"
 description = "Every kanban card with its comments, questions (and answers) and outcomes. Archived cards only with include_archived."
 
+[tools.hylla_board_search]
+presence = "keep"
+description = "Searches the board in one call: by column, state, keyword, and by meaning while board embeddings are on."
+
+[tools.hylla_board_columns]
+presence = "keep"
+description = "The board's columns, card kinds, entry labels and colours, all the person's to change."
+
+[tools.hylla_board_column_change]
+presence = "keep"
+description = "Changes one of the person's board columns, only with their yes to that exact change."
+
 [tools.hylla_card_move]
 presence = "keep"
-description = "Moves a board card to a declared column."
+description = "Moves a board card to a declared column, or to a place in its column's order."
+
+[tools.hylla_card_pin]
+presence = "keep"
+description = "Pins a board card to the top of its column, or unpins it."
+
+[tools.hylla_card_edit]
+presence = "keep"
+description = "Changes a board card's title or text; the earlier text stays in its history."
+
+[tools.hylla_card_style]
+presence = "keep"
+description = "Sets a board card's declared kind or colour."
+
+[tools.hylla_card_history]
+presence = "keep"
+description = "Every stored version of a board card, oldest first."
 
 [tools.hylla_card_archive]
 presence = "keep"
@@ -50,6 +79,12 @@ description = "Attaches files on this machine to a board card or to something on
 [tools.hylla_card_delete]
 presence = "keep"
 description = "Deletes a board card with its thread: gone from every board read, history kept at earlier snapshots."
+
+# Names its card `card_key`, so it needs no card pin; the serve holds it to items
+# addressed to its own `--board-channel` author.
+[tools.hylla_card_ack]
+presence = "keep"
+description = "Records that you read one board item a channel event brought you: pass the event's card_id as card_key and its item_id."
 
 # --- search / navigation ----------------------------------------------------
 

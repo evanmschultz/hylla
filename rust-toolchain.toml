@@ -1,7 +1,9 @@
 # WHY an exact version, not `stable`: a floating channel lets rustup move the compiler under us, so
-# CI and each developer machine build with whatever was newest that day. 1.98.1 = newest stable
-# older than 72h (released 2026-09-03). The workflows install this same version by name, and
+# CI and each developer machine build with whatever was newest that day. 1.99.0 = newest stable
+# older than 72h (2026-09-28, rustc's own date). The workflows install this same version by name, and
 # `cargo xtask ci-job lint` (action pins) fails when they differ.
+# WHY rust-analyzer and rust-src: the language server ingest and editors run is this toolchain's own,
+# so it can never drift from the compiler.
 [toolchain]
-channel = "1.98.1"
-components = ["rustfmt", "clippy", "llvm-tools-preview"]
+channel = "1.99.0"
+components = ["rustfmt", "clippy", "llvm-tools-preview", "rust-analyzer", "rust-src"]

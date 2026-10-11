@@ -17,10 +17,15 @@
 //! Board questions themselves are pushed by `hylla serve`, which writes them, so
 //! the desktop never pushes one a second time.
 
+mod apns_vars;
 #[cfg(target_os = "macos")]
 mod macos;
 
-use hylla_config::{Cascade, Layer, NotifyConfig};
+use std::sync::{Arc, LazyLock};
+
+use hylla_config::{Cascade, EnvThenLoginShell, Layer, NotifyConfig};
+use hylla_fe_api::WorkGraph;
+use hylla_mcp::notify::apns::{ApnsEndpoints, ApnsSender};
 use hylla_mcp::notify::{NotifyHeading, NotifyReceipt, QuestionSummary};
 use hylla_settings::{NoticeKind, Notices, SettingsDb};
 use serde::{Deserialize, Serialize};
@@ -70,6 +75,9 @@ pub struct NoticeRequest {
     /// The terminal is a private tab: its notice carries only fixed words and
     /// never reaches the phone.
     pub private: bool,
+    /// A terminal's wait that is its agent's idle prompt: the turn ended and
+    /// nothing was asked. Only a terminal's wait may be one.
+    pub idle: bool,
 }
 
 /// The words a private tab's notice carries. One file the webview reads too,
@@ -133,6 +141,10 @@ pub enum PhoneRoute {
     Short,
     /// A board question: `hylla serve` pushes it when it is asked.
     ByBoard,
+    /// The terminal sits at its idle prompt with a board question from it
+    /// still open on the board, and that question's push already told the
+    /// person.
+    Covered,
     /// A private tab: nothing about it leaves this computer.
     Private,
     /// The `notify` sink is declared off.
@@ -146,8 +158,14 @@ pub enum PhoneRoute {
 #[serde(rename_all = "camelCase")]
 pub struct NoticeOutcome {
     pub desktop: DesktopRoute,
+    /// The system notice was due and could not be shown; the phone's route is
+    /// decided and attempted all the same.
+    pub desktop_error: Option<String>,
     pub phone: PhoneRoute,
     pub phone_error: Option<String>,
+    /// The phone was due this wait, but whether a board question already
+    /// covered it could not be read, so it was pushed without that check.
+    pub board_unchecked: bool,
 }
 
 /// What the desktop knows about the person at the moment of the event.
@@ -182,6 +200,7 @@ pub enum NoticeRefusal {
     PrivateQuestion,
     PrivateWords(String),
     Missing,
+    StrayIdle,
 }
 
 impl std::fmt::Display for NoticeRefusal {
@@ -201,6 +220,7 @@ impl std::fmt::Display for NoticeRefusal {
                 f,
                 "The Notices setting is missing. Set it again in Settings."
             ),
+            Self::StrayIdle => write!(f, "only a terminal's wait can be its agent's idle prompt"),
         }
     }
 }
@@ -224,6 +244,12 @@ pub fn check(request: &NoticeRequest) -> Result<(), NoticeRefusal> {
     }
     one_line("title", &request.title)?;
     one_line("body", &request.body)?;
+    if request.idle
+        && (request.kind != NoticeKind::Attention
+            || !matches!(request.target, NoticeTarget::Terminal { .. }))
+    {
+        return Err(NoticeRefusal::StrayIdle);
+    }
     if request.private {
         match private_title(request.kind)? {
             None => return Err(NoticeRefusal::PrivateQuestion),
@@ -245,12 +271,16 @@ fn long_enough(kind: NoticeKind, duration_ms: Option<u64>, threshold_ms: u64) ->
 }
 
 /// Where `request` goes under `notices`, given what the desktop knows about
-/// the person. Pure: every rule the module doc names is decided here.
+/// the person. `covered` is the caller's word that a board question from the
+/// request's terminal already reached the phone (see `covered_by_board`);
+/// this function trusts it and only decides what it means. Pure: every rule
+/// the module doc names is decided here.
 #[must_use]
 pub fn decide(
     notices: &Notices,
     request: &NoticeRequest,
     presence: Presence,
+    covered: bool,
 ) -> (DesktopRoute, PhoneRoute) {
     let kind = request.kind;
     let desktop = if !long_enough(
@@ -282,6 +312,9 @@ pub fn decide(
         PhoneRoute::Off
     } else if !(presence.away || presence.phone_live) {
         PhoneRoute::DesktopInUse
+    } else if kind == NoticeKind::Attention && request.idle && covered {
+        // The ask behind this wait went out as the board question's push.
+        PhoneRoute::Covered
     } else {
         PhoneRoute::Sent
     };
@@ -307,12 +340,54 @@ async fn notify_config(settings: &SettingsDb) -> Result<NotifyConfig, String> {
     hylla_config::resolve_notify_config(&cascade).map_err(|e| e.to_string())
 }
 
+/// Logs once, at launch, that the declared ntfy sink is deprecated, so nobody
+/// sets it up anew. A sink that does not resolve is left to the first notice,
+/// which reports it where the person sees it.
+pub async fn warn_if_ntfy_declared(settings: SettingsDb) {
+    if notify_config(&settings)
+        .await
+        .is_ok_and(|config| config.declares_ntfy())
+    {
+        log::warn!("notices: {}", hylla_config::NTFY_DEPRECATED_WARNING);
+    }
+}
+
+/// The app's one sender to Apple's hosts, so every notice reuses its provider
+/// token. It reads the declared variables from this app's environment, else a
+/// new terminal's: opened from Finder or the Dock, the app has none of them.
+static APPLE: LazyLock<Arc<ApnsSender>> = LazyLock::new(|| {
+    Arc::new(desktop_sender(
+        ApnsEndpoints::apple(),
+        apns_vars::app_then_terminal(),
+    ))
+});
+
+/// A sender to `endpoints` that reads the declared variables from this app's environment, else
+/// from `vars`'s terminal. The app's sender and the tests build theirs here, so the tests prove the
+/// lookup the app sends with.
+#[must_use]
+pub(crate) fn desktop_sender(endpoints: ApnsEndpoints, vars: EnvThenLoginShell) -> ApnsSender {
+    ApnsSender::new(endpoints).with_vars(Arc::new(vars))
+}
+
 /// Sends one push to the phone and says what happened. The text is the
 /// request's title and body on one line; the tap opens the terminal on the
 /// phone when this root declares a phone app and `shell_pid` still finds the
 /// shell the session runs. Without it the push goes with no tap target: the
 /// phone could not open that terminal anyway.
 pub async fn push_to_phone(
+    settings: &SettingsDb,
+    request: &NoticeRequest,
+    shell_pid: impl FnOnce(u32) -> Option<u32>,
+) -> (PhoneRoute, Option<String>) {
+    push_to_phone_via(&APPLE, settings, request, shell_pid).await
+}
+
+/// [`push_to_phone`] with Apple push sent through `apns`, so a test can point
+/// it at a stand-in for Apple's host. `settings` is also where Apple push
+/// reads the phones' tokens.
+pub async fn push_to_phone_via(
+    apns: &ApnsSender,
     settings: &SettingsDb,
     request: &NoticeRequest,
     shell_pid: impl FnOnce(u32) -> Option<u32>,
@@ -364,7 +439,7 @@ pub async fn push_to_phone(
         Ok(push) => push,
         Err(e) => return failed(e.to_string()),
     };
-    match hylla_mcp::notify::notify_push(&config, heading, &push).await {
+    match hylla_mcp::notify::notify_push_via(apns, &config, Some(settings), heading, &push).await {
         Ok(NotifyReceipt::Sent { .. }) => (PhoneRoute::Sent, None),
         Ok(NotifyReceipt::Disabled) => (PhoneRoute::SinkOff, None),
         Err(e) => failed(e.to_string()),
@@ -440,7 +515,7 @@ pub fn why_no_target(id: &str, launch: &str) -> LostReason {
 /// The shell desktop session `session` runs, when a phone can mirror that
 /// session: the phone's tap names both, so an id handed to another shell since
 /// is refused on the phone rather than opened.
-fn shell_pid_of(session: u32) -> Option<u32> {
+pub(crate) fn shell_pid_of(session: u32) -> Option<u32> {
     crate::modules::pty::desktop_sessions()
         .into_iter()
         .find(|s| s.id == session)
@@ -522,20 +597,57 @@ impl Targets {
     }
 }
 
+/// Whether `request` is a terminal's idle prompt that a board question asked
+/// from that terminal already told the person about: unanswered, on a card
+/// still on the board, and pushed to the phone
+/// ([`WorkGraph::questions_covering`]). `terminal_name` names a desktop
+/// session as its shell's environment does.
+///
+/// # Errors
+/// The terminal could not be named or `work.db` could not be read.
+async fn covered_by_board(
+    work: &WorkGraph,
+    request: &NoticeRequest,
+    terminal_name: impl FnOnce(u32) -> Result<String, String>,
+) -> Result<bool, String> {
+    let NoticeTarget::Terminal {
+        session: Some(session),
+        ..
+    } = request.target
+    else {
+        return Ok(false);
+    };
+    if !request.idle {
+        return Ok(false);
+    }
+    let name = terminal_name(session)?;
+    let open = work
+        .questions_covering(&name)
+        .await
+        .map_err(|e| format!("could not tell whether a board question covers this wait: {e}"))?;
+    Ok(!open.is_empty())
+}
+
 /// Decides where `request` goes, shows it on the desktop when that is the
 /// route, and pushes it to the phone when that is. `show` is the desktop's
 /// system notice; `shell_pid` finds the shell a session runs, for the phone's
-/// tap target.
+/// tap target; `work` and `terminal_name` tell whether a board question from
+/// the request's terminal already covers its wait. When that cannot be told,
+/// a wait the phone is due is pushed anyway and the outcome says so. A system
+/// notice that could not be shown never keeps the phone from hearing: each
+/// device is attempted, and the outcome carries each one's failure.
 ///
 /// # Errors
-/// A refused request, a missing or unreadable Notices row, or a system notice
-/// that could not be shown.
+/// A refused request, or a missing or unreadable Notices row.
+#[allow(clippy::too_many_arguments)]
 pub async fn deliver(
     settings: &SettingsDb,
+    work: &WorkGraph,
     request: &NoticeRequest,
     presence: impl FnOnce(&Notices) -> Presence,
     show: impl FnOnce(&NoticeRequest) -> Result<(), String>,
     shell_pid: impl FnOnce(u32) -> Option<u32>,
+    terminal_name: impl FnOnce(u32) -> Result<String, String>,
 ) -> Result<NoticeOutcome, String> {
     check(request).map_err(|e| e.to_string())?;
     let notices = settings
@@ -543,14 +655,35 @@ pub async fn deliver(
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| NoticeRefusal::Missing.to_string())?;
-    let (desktop, phone) = decide(&notices, request, presence(&notices));
-    if desktop == DesktopRoute::System {
-        show(request)?;
-    }
-    let (phone, phone_error) = if phone == PhoneRoute::Sent {
-        push_to_phone(settings, request, shell_pid).await
+    let covered = covered_by_board(work, request, terminal_name).await;
+    let (desktop, phone) = decide(
+        &notices,
+        request,
+        presence(&notices),
+        covered.as_ref().is_ok_and(|c| *c),
+    );
+    let desktop_error = if desktop == DesktopRoute::System {
+        show(request)
+            .err()
+            .inspect(|e| log::error!("desktop notice: {e}"))
     } else {
-        (phone, None)
+        None
+    };
+    let board_unchecked = phone == PhoneRoute::Sent && covered.is_err();
+    let (phone, phone_error) = match (phone, covered) {
+        // Unknown whether the person already heard: telling them twice beats
+        // telling them nothing. The reason is technical, so it goes to the
+        // log; the outcome only says the board went unchecked.
+        (PhoneRoute::Sent, Err(e)) => {
+            log::error!("phone notice: {e}; pushed without checking the board");
+            push_to_phone(settings, request, shell_pid).await
+        }
+        (PhoneRoute::Sent, Ok(_)) => push_to_phone(settings, request, shell_pid).await,
+        (route, Err(e)) => {
+            log::warn!("notices: {e}; the phone was not due a push anyway");
+            (route, None)
+        }
+        (route, Ok(_)) => (route, None),
     };
     // Kinds and routes only: the text can name a command or a path.
     log::info!(
@@ -559,8 +692,10 @@ pub async fn deliver(
     );
     Ok(NoticeOutcome {
         desktop,
+        desktop_error,
         phone,
         phone_error,
+        board_unchecked,
     })
 }
 
@@ -573,14 +708,95 @@ fn show_on_desktop(app: &tauri::AppHandle, request: &NoticeRequest) -> Result<()
     )
 }
 
+/// The bundle identifiers `lanes.py app <job>` gives the builds an agent
+/// drives (`app.hylla.test.<job>`).
+const TEST_BUILD_PREFIX: &str = "app.hylla.test.";
+
+/// Whether `identifier` names a lane's test build.
+#[must_use]
+pub fn is_test_build(identifier: &str) -> bool {
+    identifier.starts_with(TEST_BUILD_PREFIX)
+}
+
+/// Whether this build runs unseen, behind the developer's own work: a lane's
+/// test build, or any build carrying the in-app WebDriver. Such a build puts
+/// nothing in front of them. Its system notice would read exactly as the real
+/// app's, and a click on it would bring the test window over their work.
+#[must_use]
+pub fn runs_unseen(identifier: &str) -> bool {
+    cfg!(feature = "wdio") || is_test_build(identifier)
+}
+
 /// One system notice; a click opens `target`, or only brings the app forward.
-///
+/// A build that [`runs_unseen`] shows none: the webview still lists the
+/// notice in-app.
+fn system_notice(
+    app: &tauri::AppHandle,
+    title: &str,
+    body: &str,
+    target: Option<NoticeTarget>,
+) -> Result<(), String> {
+    post_unless_unseen(&app.config().identifier, || {
+        post_system_notice(app, title, body, target)
+    })
+}
+
+/// Runs `post` unless the build named `identifier` [`runs_unseen`]. Apart
+/// from [`system_notice`] so a test can watch whether `post` runs: a test
+/// process has no notification center to read back.
+fn post_unless_unseen(
+    identifier: &str,
+    post: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if runs_unseen(identifier) {
+        log::info!("notices: a build that runs unseen shows no system notice");
+        return Ok(());
+    }
+    post()
+}
+
+/// What a click on a system notice does: brings the main window forward with
+/// `raise`, unless the build named `identifier` [`runs_unseen`], then tells
+/// the webview what to open with `tell`. A notice an earlier test run left in
+/// Notification Center reads as the real app's, so a click on it must not put
+/// the test window over the developer's work.
+#[cfg(any(target_os = "macos", test))]
+fn answer_click(
+    identifier: &str,
+    raise: impl FnOnce() -> Result<(), String>,
+    tell: impl FnOnce() -> Result<(), String>,
+) {
+    if runs_unseen(identifier) {
+        log::info!("notices: a build that runs unseen stays behind on a click");
+    } else if let Err(e) = raise() {
+        log::error!("notices: could not bring the window forward: {e}");
+    }
+    if let Err(e) = tell() {
+        log::error!("notices: the window was not told what the click was for: {e}");
+    }
+}
+
+/// Clears with `clear` every notice an earlier build left, when the build
+/// named `identifier` [`runs_unseen`]. A click on a notice makes macOS itself
+/// bring the app that posted it to the front, before any code here runs. A
+/// test build posts none, so any it finds are an earlier build's, and none is
+/// left that reads as the real app's. Returns whether it cleared.
+#[cfg(any(target_os = "macos", test))]
+fn clear_earlier_if_unseen(identifier: &str, clear: impl FnOnce()) -> bool {
+    if !runs_unseen(identifier) {
+        return false;
+    }
+    clear();
+    log::info!("notices: a build that runs unseen cleared its earlier notices");
+    true
+}
+
 /// On macOS every system notice the app shows goes through here, never the
 /// notification plugin: both post to one `NSUserNotificationCenter`, which
 /// holds one delegate, and the plugin's own would take the clicks meant for
 /// ours.
 #[cfg(target_os = "macos")]
-fn system_notice(
+fn post_system_notice(
     app: &tauri::AppHandle,
     title: &str,
     body: &str,
@@ -602,7 +818,7 @@ pub fn install(app: &tauri::AppHandle) {
 pub fn install(_app: &tauri::AppHandle) {}
 
 #[cfg(not(target_os = "macos"))]
-fn system_notice(
+fn post_system_notice(
     app: &tauri::AppHandle,
     title: &str,
     body: &str,
@@ -682,10 +898,12 @@ pub async fn hylla_notice_post(
 ) -> Result<NoticeOutcome, String> {
     deliver(
         state.settings(),
+        state.work(),
         &request,
         presence,
         |r| show_on_desktop(&app, r),
         shell_pid_of,
+        crate::modules::pty::ids::identity,
     )
     .await
 }

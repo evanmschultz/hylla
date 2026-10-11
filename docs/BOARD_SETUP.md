@@ -4,6 +4,7 @@ Claude asks a question on the board.
 Your phone gets a push.
 You answer on the phone or the desktop.
 Claude wakes up with your answer.
+Your own cards and comments reach Claude the same way.
 
 No config file. Every setting is a `hylla settings set` command.
 
@@ -13,6 +14,10 @@ No config file. Every setting is a `hylla settings set` command.
 
 The CLI and Hylla share one `work.db`.
 An older build refuses a newer database.
+
+**The app and `hylla serve` must run the same build.**
+An older build cannot read a receipt, and it drops who an item is for when it
+edits a card.
 
 ```sh
 cd ~/Developer/hylla/hylla/main
@@ -51,6 +56,12 @@ Only the variable NAME is saved. The key stays in `OPENROUTER_API_KEY`.
 
 ## 4. Save the phone push
 
+**ntfy is deprecated.** Apple push (`apns`) replaces it. Keep ntfy on beside Apple push until
+Apple push is proven on your phone; then it is switched off and removed. Declare both with
+`"kind":"ntfy,apns"` — see "Phone alerts for questions" in the README for the `apns` keys.
+
+The ntfy setup, while it lasts:
+
 Push goes to **your own ntfy server on your Mac, reached over Tailscale** — never the public
 `ntfy.sh` (DL-391).
 
@@ -80,6 +91,16 @@ hylla settings set board.channel '{"poll_interval_ms":2000}'
 A wrong value is refused and nothing is saved.
 See everything: `hylla settings list`.
 
+Who your writes go to when you pick no one else is already set, to
+`orchestrator`. Check or change it:
+
+```sh
+hylla settings get board.recipients
+hylla settings set board.recipients '{"default":["orchestrator"]}'
+```
+
+An empty list, or a blank, padded or repeated name, is refused.
+
 ## 6. Connect Claude Code to the board
 
 Remove the old registration first. `add` fails on a name that exists.
@@ -89,7 +110,9 @@ claude mcp remove hylla_board
 claude mcp add --scope local hylla_board -e HYLLA_DATA_DIR="$HOME/Library/Application Support/io.hylla.app" -- hylla serve --board-channel orchestrator
 ```
 
-- `--board-channel orchestrator` wakes this session when an `orchestrator` question is answered.
+- `--board-channel orchestrator` wakes this session with every card, comment and answer
+  addressed to `orchestrator`.
+- Claude calls `hylla_card_ack` after reading each one, so you see "Received" on the card.
 - The old `--config .hylla/board.toml` form is gone.
   A file or `HYLLA_BOARD__CHANNEL__*` variable that declares `enabled` or `author` is refused.
 
@@ -100,9 +123,14 @@ claude --dangerously-load-development-channels server:hylla_board
 ```
 
 - Confirm the flag once when Claude starts.
-- `OPENROUTER_API_KEY` (and `NTFY_TOKEN`, if used) must be set in that shell.
+- `OPENROUTER_API_KEY` (and `NTFY_TOKEN`, deprecated, if used) must be set in that shell.
+- For Apple push, the three variables `notify.apns_*_env_var` name must be set there too.
 - Without the flag, answers still land on the board. Claude is just not woken.
-- **After any restart, tell Claude to read the board** (`hylla_board_get`).
+- After a restart, anything Claude never acknowledged is sent again, marked
+  `(sent again: not yet acknowledged)`.
+- To catch up on the rest, tell Claude to read the board (`hylla_board_get`).
+  - A short read: `include_threads: false`, or `columns`, `card_ids`, `changed_since`.
+  - One card: `hylla_card_get`.
 
 ## 7. Test it (2 minutes)
 
@@ -111,6 +139,8 @@ claude --dangerously-load-development-channels server:hylla_board
 2. Your phone buzzes: **Hylla has a question**.
 3. Answer it on the desktop: command palette → **Open the board** → the card → type → **Answer**.
 4. Claude shows a `<channel … kind="answer">` line with your answer.
+5. Comment on any card, sent to `orchestrator`. Claude shows a
+   `<channel … kind="comment">` line and acknowledges it.
 
 ---
 
@@ -124,6 +154,7 @@ claude --dangerously-load-development-channels server:hylla_board
 | `notify: failed` in the tool result | Run the `curl` check in step 4. |
 | `--board-channel needs the board.channel row` | Run step 5. |
 | Phone buzzes, Claude never wakes | Start Claude with the flag in step 6. |
-| You answered while Claude was restarting | Tell Claude to read the board. |
+| You answered while Claude was restarting | Nothing: it is sent when Claude's serve starts again. |
+| `Pick who gets this.` | Pick at least one recipient, or set `board.recipients`. |
 
 More detail: [`BOARD_CHANNEL.md`](BOARD_CHANNEL.md) · README "Phone alerts for questions".

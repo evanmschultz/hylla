@@ -1,28 +1,19 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DesktopIpc } from "../terminalBoundary.test-support";
 
+/** The desktop's answer to each command, across IPC. */
 const invoke = vi.fn(async (_cmd: string, _args?: unknown) => null as unknown);
-type Handler = (event: { payload: unknown }) => void;
-let emit: Handler = () => {};
-let unlistened = 0;
-let phoneBuild = false;
+const ipc = new DesktopIpc().install();
+ipc.answer = (cmd, args) => invoke(cmd, args);
 
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: (cmd: string, args?: unknown) => invoke(cmd, args),
-  transformCallback: () => 1,
-}));
-vi.mock("@tauri-apps/api/event", () => ({
-  listen: async (_event: string, fn: Handler) => {
-    emit = fn;
-    return () => {
-      unlistened += 1;
-    };
-  },
-}));
-vi.mock("@/modules/settings/settingsSheet", () => ({
-  isPhoneBuild: () => phoneBuild,
-}));
+const OWNER_EVENT = "hylla:terminal-owner";
+/** The desktop's word on who owns a terminal, as it emits it. */
+const emit = (event: { payload: unknown }) =>
+  ipc.emit(OWNER_EVENT, event.payload);
+/** The app's build: the phone's is the one that mirrors a desktop. */
+const phoneBuild = () => vi.stubEnv("MODE", "mobile");
 
 const PTY = 9;
 const HOLD = 400;
@@ -62,17 +53,16 @@ beforeEach(() => {
   vi.resetModules();
   invoke.mockReset();
   invoke.mockImplementation(async () => null);
-  unlistened = 0;
-  phoneBuild = false;
 });
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
 });
 
 describe("a terminal at a glance, as a list row reads it", () => {
   it("says mine, theirs, typing, or nobody's, and typing outranks control", async () => {
-    phoneBuild = true;
+    phoneBuild();
     const owner = await import("./terminalOwner");
     owner.rememberMyConnection(7);
     const mac = { device: "this Mac", connection: 0 };
@@ -117,7 +107,7 @@ describe("a terminal at a glance, as a list row reads it", () => {
    */
   it("stops saying typing when the hold runs out, with no word from the computer", async () => {
     vi.useFakeTimers();
-    phoneBuild = true;
+    phoneBuild();
     const owner = await import("./terminalOwner");
     owner.rememberMyConnection(7);
     const seen: unknown[] = [];
@@ -158,7 +148,7 @@ describe("the ownership cursor", () => {
   });
 
   it("draws this device's own control as its own, never as the other end's", async () => {
-    phoneBuild = true;
+    phoneBuild();
     const { owner } = await watching();
     owner.rememberMyConnection(7);
     const seen: unknown[] = [];
@@ -187,7 +177,7 @@ describe("the ownership cursor", () => {
 
   /** Until a phone takes it, a desktop terminal is the desktop's. */
   it("shows a phone the desktop has control of a terminal nobody took", async () => {
-    phoneBuild = true;
+    phoneBuild();
     const { owner } = await watching();
     owner.rememberMyConnection(7);
     const seen: unknown[] = [];
@@ -207,7 +197,7 @@ describe("the ownership cursor", () => {
   });
 
   it("names the desktop as the desktop when it takes back from a phone", async () => {
-    phoneBuild = true;
+    phoneBuild();
     const { owner } = await watching();
     owner.rememberMyConnection(7);
     const seen: unknown[] = [];
@@ -224,7 +214,7 @@ describe("the ownership cursor", () => {
    * after the first word; the view must redraw then, not wait for the next.
    */
   it("redraws when a phone learns which connection is its own", async () => {
-    phoneBuild = true;
+    phoneBuild();
     const { seen, stop, owner } = await watching();
     emit({ payload: word(7) });
     const before = drawn(seen);
@@ -263,10 +253,14 @@ describe("the ownership cursor", () => {
     const { seen, stop, owner } = await watching();
     emit({ payload: word(3) });
     const had = seen.length;
+    const listening = ipc.listening(OWNER_EVENT);
 
     stop();
     owner.rememberMyConnection(3);
-    await vi.waitFor(() => expect(unlistened).toBe(1));
+    await vi.waitFor(() =>
+      expect(ipc.listening(OWNER_EVENT)).toBe(listening - 1),
+    );
+    emit({ payload: word(5) });
 
     expect(seen).toHaveLength(had);
   });
@@ -299,6 +293,29 @@ describe("the ownership cursor", () => {
     ).toEqual([true, false, false]);
   });
 
+  /**
+   * Measured on a simulator: the phone's own terminals stayed three rows short
+   * once the font notice went. A phone learns its own connection only from a
+   * mirror's attach, so a terminal nobody had used read as the computer's,
+   * and the phone stopped sizing its own grid from the first word.
+   */
+  it("leaves a terminal nobody has used to the phone that opened it", async () => {
+    phoneBuild();
+    const owner = await import("./terminalOwner");
+    const nobody = { ...word(null), size: null };
+    const before = [owner.ownedByAnother(null), owner.ownedByAnother(nobody)];
+
+    owner.rememberMyConnection(7);
+
+    expect([
+      ...before,
+      owner.ownedByAnother(nobody),
+      owner.ownedByAnother({ ...word(0, "this Mac"), size: null }),
+      owner.ownedByAnother({ ...word(9, "iPad"), size: null }),
+      owner.ownedByAnother({ ...word(7), size: null }),
+    ]).toEqual([false, false, false, true, true, false]);
+  });
+
   it("takes the terminal by the desktop's own command, never by a guess", async () => {
     const { owner } = await watching();
     await owner.takeTerminal(PTY);
@@ -310,7 +327,7 @@ describe("the ownership cursor", () => {
 
   /** An owner event lost to a dropped link must not leave the blur up. */
   it("draws the take's own answer, with no owner event", async () => {
-    phoneBuild = true;
+    phoneBuild();
     const { seen, stop, owner } = await watching();
     owner.rememberMyConnection(7);
     emit({ payload: word(null) });
@@ -325,7 +342,7 @@ describe("the ownership cursor", () => {
   });
 
   it("reads the owner again when the link comes back", async () => {
-    phoneBuild = true;
+    phoneBuild();
     const { seen, stop, owner } = await watching();
     const link = await import("@/lib/remote/linkStatus");
     owner.rememberMyConnection(7);

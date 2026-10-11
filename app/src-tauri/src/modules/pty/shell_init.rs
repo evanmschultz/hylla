@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use portable_pty::CommandBuilder;
 
@@ -24,8 +25,43 @@ const FISH_REINSTALL_PROMPT: &str =
 const BLOCKS_ENV: &str = "HYLLA_BLOCKS";
 /// The user's own ZDOTDIR, kept while ours stands in for it.
 const USER_ZDOTDIR_ENV: &str = "HYLLA_USER_ZDOTDIR";
-/// Shell integration scripts live under `~/.cache/<this>/shell-integration`.
+/// Inside a WSL distro, whose home this app's data root cannot reach, the
+/// scripts live under `~/.cache/<this>/shell-integration`.
+#[cfg(any(windows, test))]
 const CACHE_DIR: &str = "hylla";
+/// The first line of the injected `.zshenv`. A ZDOTDIR whose `.zshenv` opens
+/// with it is some Hylla's integration dir, never the user's own.
+#[cfg(unix)]
+const ZSHENV_HEADER: &str = "# hylla-shell-integration (zshenv)\n";
+
+/// This app's integration dir, beneath the data root it holds.
+static INTEGRATION_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Called once at startup with `DataDirs::shell_integration`, so an app on a
+/// fixture or lane root never writes, or runs, another app's init files.
+pub(crate) fn install(dir: &Path) {
+    if INTEGRATION_DIR.set(dir.to_path_buf()).is_err() {
+        log::error!("shell integration: installed twice; the first is kept");
+    }
+}
+
+/// The installed dir, created. Never a home-dir fallback: that is the
+/// installed app's dir, and a test app would overwrite it.
+fn integration_root() -> Result<PathBuf, String> {
+    let dir = INTEGRATION_DIR
+        .get()
+        .ok_or("the data directory's shell-integration dir was never installed")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    Ok(dir.clone())
+}
+
+/// True when `dir` is a Hylla integration dir, this app's or any other's.
+/// Recorded as the user's ZDOTDIR, its `.zshenv` would source itself until
+/// the shell runs out of file descriptors.
+#[cfg(unix)]
+fn is_integration_dir(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join(".zshenv")).is_ok_and(|s| s.starts_with(ZSHENV_HEADER))
+}
 /// Written into fish's conf.d, which every fish session sources.
 const FISH_CONF_FILE: &str = "hylla.fish";
 /// Legacy: the conf.d file an older build installed, and the first line that
@@ -349,22 +385,27 @@ mod unix {
         let (shell, shell_path) = Shell::resolve(shell_override);
         let mut cmd = CommandBuilder::new(&shell_path);
         super::apply_common(&mut cmd, cwd, blocks);
-        apply_shell_init(&mut cmd, &shell, &shell_path);
+        let root = super::integration_root();
+        apply_shell_init(
+            &mut cmd,
+            &shell,
+            &shell_path,
+            root.as_deref().map_err(String::as_str),
+        );
         Ok(cmd)
     }
 
-    fn apply_shell_init(cmd: &mut CommandBuilder, shell: &Shell, shell_path: &str) {
+    fn apply_shell_init(
+        cmd: &mut CommandBuilder,
+        shell: &Shell,
+        shell_path: &str,
+        root: Result<&Path, &str>,
+    ) {
         match shell {
             Shell::Zsh => {
-                match prepare_zdotdir() {
+                match root.map_err(str::to_owned).and_then(prepare_zdotdir) {
                     Ok(zdotdir) => {
-                        // A shell nested inside one of ours already has our
-                        // ZDOTDIR; keeping it as the user's would loop.
-                        if let Ok(user_zd) = std::env::var("ZDOTDIR") {
-                            if Path::new(&user_zd) != zdotdir.as_path() {
-                                cmd.env(super::USER_ZDOTDIR_ENV, user_zd);
-                            }
-                        }
+                        keep_user_zdotdir(cmd, &zdotdir);
                         cmd.env("ZDOTDIR", &zdotdir);
                     }
                     Err(e) => {
@@ -376,7 +417,7 @@ mod unix {
                 cmd.arg("-l");
             }
             Shell::Bash => {
-                match prepare_bash_rcfile() {
+                match root.map_err(str::to_owned).and_then(prepare_bash_rcfile) {
                     Ok(rc) => {
                         cmd.arg("--rcfile");
                         cmd.arg(rc);
@@ -390,7 +431,9 @@ mod unix {
                 cmd.arg("-i");
             }
             Shell::Fish => {
-                if let Err(e) = prepare_fish_conf_d() {
+                // The shell's own HOME: the conf.d this fish will read.
+                let home = cmd.get_env("HOME").map(PathBuf::from);
+                if let Err(e) = prepare_fish_conf_d(home.or_else(dirs::home_dir)) {
                     log::warn!("fish shell integration disabled: {e}");
                 }
                 // fish 4.0+ writes its own OSC 133 A/B; ours would double it.
@@ -411,18 +454,27 @@ mod unix {
         }
     }
 
-    fn integration_root() -> Result<PathBuf, String> {
-        let home = dirs::home_dir().ok_or_else(|| "could not resolve home dir".to_string())?;
-        let root = home
-            .join(".cache")
-            .join(super::CACHE_DIR)
-            .join("shell-integration");
-        fs::create_dir_all(&root).map_err(|e| format!("create {}: {e}", root.display()))?;
-        Ok(root)
+    /// Records an inherited ZDOTDIR as the user's, for our scripts to source.
+    /// A shell started inside any Hylla terminal (this app's, or the installed
+    /// app's when this is a test build on its own root) inherits that Hylla's
+    /// integration dir, which is never the user's: the user's own, if any, is
+    /// the one that Hylla already recorded.
+    fn keep_user_zdotdir(cmd: &mut CommandBuilder, ours: &Path) {
+        if let Some(user_zd) = cmd.get_env("ZDOTDIR").map(PathBuf::from) {
+            if user_zd != ours && !super::is_integration_dir(&user_zd) {
+                cmd.env(super::USER_ZDOTDIR_ENV, user_zd);
+            }
+        }
+        if cmd
+            .get_env(super::USER_ZDOTDIR_ENV)
+            .is_some_and(|d| super::is_integration_dir(Path::new(d)))
+        {
+            cmd.env_remove(super::USER_ZDOTDIR_ENV);
+        }
     }
 
-    fn prepare_zdotdir() -> Result<PathBuf, String> {
-        let dir = integration_root()?.join("zsh");
+    fn prepare_zdotdir(root: &Path) -> Result<PathBuf, String> {
+        let dir = root.join("zsh");
         fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         write_if_changed(&dir.join(".zshenv"), ZSHENV)?;
         write_if_changed(&dir.join(".zprofile"), ZPROFILE)?;
@@ -431,16 +483,16 @@ mod unix {
         Ok(dir)
     }
 
-    fn prepare_bash_rcfile() -> Result<PathBuf, String> {
-        let dir = integration_root()?.join("bash");
+    fn prepare_bash_rcfile(root: &Path) -> Result<PathBuf, String> {
+        let dir = root.join("bash");
         fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         let rc = dir.join("bashrc");
         write_if_changed(&rc, BASHRC)?;
         Ok(rc)
     }
 
-    fn prepare_fish_conf_d() -> Result<(), String> {
-        let home = dirs::home_dir().ok_or_else(|| "could not resolve home dir".to_string())?;
+    fn prepare_fish_conf_d(home: Option<PathBuf>) -> Result<(), String> {
+        let home = home.ok_or_else(|| "could not resolve home dir".to_string())?;
         let dir = home.join(".config").join("fish").join("conf.d");
         fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         write_if_changed(&dir.join(super::FISH_CONF_FILE), FISH_INIT)?;
@@ -506,10 +558,477 @@ mod unix {
             assert_eq!(fallback, detected);
         }
 
+        /// A fixture data root and a fixture HOME: every injected file lands
+        /// under the root, and nothing names the home directory.
+        #[test]
+        fn integration_lives_under_the_installed_dir_never_home() {
+            let root = tempfile::tempdir().unwrap();
+            let home = tempfile::tempdir().unwrap();
+            let real_home = dirs::home_dir();
+
+            let mut zsh = CommandBuilder::new("/bin/zsh");
+            zsh.env("HOME", home.path());
+            zsh.env_remove("ZDOTDIR");
+            apply_shell_init(&mut zsh, &Shell::Zsh, "/bin/zsh", Ok(root.path()));
+            let zdotdir = PathBuf::from(zsh.get_env("ZDOTDIR").expect("a ZDOTDIR"));
+            assert_eq!(zdotdir, root.path().join("zsh"));
+            assert!(zdotdir.join(".zshenv").is_file());
+
+            let mut bash = CommandBuilder::new("/bin/bash");
+            apply_shell_init(&mut bash, &Shell::Bash, "/bin/bash", Ok(root.path()));
+            let argv: Vec<PathBuf> = bash.get_argv().iter().map(PathBuf::from).collect();
+            let rc = &argv[argv
+                .iter()
+                .position(|a| a == Path::new("--rcfile"))
+                .unwrap()
+                + 1];
+            assert_eq!(rc, &root.path().join("bash").join("bashrc"));
+
+            for path in [&zdotdir, rc] {
+                if let Some(real) = &real_home {
+                    assert!(!path.starts_with(real), "{}", path.display());
+                }
+            }
+        }
+
+        /// No installed dir: the shell starts bare, never on a home-dir guess.
+        #[test]
+        fn no_installed_dir_starts_zsh_bare() {
+            let mut zsh = CommandBuilder::new("/bin/zsh");
+            zsh.env("ZDOTDIR", "/the/users/own");
+            apply_shell_init(&mut zsh, &Shell::Zsh, "/bin/zsh", Err("not installed"));
+            assert_eq!(
+                zsh.get_env("ZDOTDIR").map(PathBuf::from),
+                Some(PathBuf::from("/the/users/own"))
+            );
+            assert_eq!(zsh.get_env(super::super::USER_ZDOTDIR_ENV), None);
+        }
+
+        /// A lane app started from a terminal of the installed app inherits
+        /// that app's ZDOTDIR. It is a Hylla integration dir, not the user's.
+        #[test]
+        fn another_hyllas_integration_dir_is_never_the_users() {
+            let ours = tempfile::tempdir().unwrap();
+            let theirs = tempfile::tempdir().unwrap();
+            let theirs = prepare_zdotdir(theirs.path()).unwrap();
+            let user = tempfile::tempdir().unwrap();
+            std::fs::write(user.path().join(".zshenv"), "export FROM_USER=1\n").unwrap();
+            let user_var = super::super::USER_ZDOTDIR_ENV;
+            let run = |zdotdir: &Path, user_zdotdir: Option<&Path>| {
+                let mut cmd = CommandBuilder::new("/bin/zsh");
+                cmd.env("ZDOTDIR", zdotdir);
+                match user_zdotdir {
+                    Some(dir) => cmd.env(user_var, dir),
+                    None => cmd.env_remove(user_var),
+                }
+                apply_shell_init(&mut cmd, &Shell::Zsh, "/bin/zsh", Ok(ours.path()));
+                cmd.get_env(user_var).map(PathBuf::from)
+            };
+
+            assert_eq!(run(&theirs, None), None);
+            assert_eq!(run(&theirs, Some(user.path())), Some(user.path().into()));
+            assert_eq!(run(&theirs, Some(&theirs)), None);
+            // Control: the user's own ZDOTDIR is still kept.
+            assert_eq!(run(user.path(), None), Some(user.path().into()));
+        }
+
+        /// A real login zsh, started as a lane app starts it from inside the
+        /// installed app's terminal: it sources the user's `.zshenv` once and
+        /// never recurses into another Hylla's init files.
+        #[test]
+        fn a_zsh_under_another_hyllas_terminal_sources_the_users_files_once() {
+            use portable_pty::{native_pty_system, PtySize};
+            use std::io::Read;
+            use std::time::{Duration, Instant};
+
+            let Some(zsh) = ["/bin/zsh", "/usr/bin/zsh"]
+                .into_iter()
+                .find(|p| Path::new(p).is_file())
+            else {
+                eprintln!(
+                    "SKIP a_zsh_under_another_hyllas_terminal_sources_the_users_files_once: no zsh"
+                );
+                return;
+            };
+            let root = tempfile::tempdir().unwrap();
+            let theirs = tempfile::tempdir().unwrap();
+            let theirs = prepare_zdotdir(theirs.path()).unwrap();
+            let home = tempfile::tempdir().unwrap();
+            let log = home.path().join("sourced");
+            std::fs::write(
+                home.path().join(".zshenv"),
+                format!("print -r -- zshenv >> '{}'\n", log.display()),
+            )
+            .unwrap();
+
+            let mut cmd = CommandBuilder::new(zsh);
+            cmd.env("HOME", home.path());
+            cmd.env("ZDOTDIR", &theirs);
+            cmd.env_remove(super::super::USER_ZDOTDIR_ENV);
+            cmd.cwd(home.path());
+            apply_shell_init(&mut cmd, &Shell::Zsh, zsh, Ok(root.path()));
+            cmd.arg("-c");
+            cmd.arg("exit 0");
+
+            let pair = native_pty_system()
+                .openpty(PtySize {
+                    rows: 24,
+                    cols: 200,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .unwrap();
+            let mut reader = pair.master.try_clone_reader().unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            // Drained while the shell runs, so a flood of errors cannot block it.
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = reader.read(&mut buf) {
+                    if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            });
+            let mut child = pair.slave.spawn_command(cmd).unwrap();
+            drop(pair.slave);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while child.try_wait().unwrap().is_none() {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    panic!("zsh never finished");
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let mut out = Vec::new();
+            while let Ok(chunk) = rx.recv_timeout(Duration::from_millis(500)) {
+                out.extend(chunk);
+            }
+            let out = String::from_utf8_lossy(&out);
+
+            assert!(!out.contains("too many open files"), "{out}");
+            assert!(!out.contains("recursion"), "{out}");
+            assert_eq!(
+                std::fs::read_to_string(&log).unwrap_or_default(),
+                "zshenv\n",
+                "{out}"
+            );
+        }
+
+        /// Starts `cmd` on a PTY as a pane does, with no `-c`, types `exit`,
+        /// and returns what the user's files wrote to `log`.
+        fn run_on_a_pty(cmd: CommandBuilder, log: &Path) -> String {
+            use portable_pty::{native_pty_system, PtySize};
+            use std::io::{Read, Write};
+            use std::time::{Duration, Instant};
+
+            let pair = native_pty_system()
+                .openpty(PtySize {
+                    rows: 24,
+                    cols: 120,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .unwrap();
+            let mut reader = pair.master.try_clone_reader().unwrap();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while matches!(reader.read(&mut buf), Ok(n) if n > 0) {}
+            });
+            let mut writer = pair.master.take_writer().unwrap();
+            let mut child = pair.slave.spawn_command(cmd).unwrap();
+            drop(pair.slave);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            // The last file a login shell reads is .zlogin: typed before it
+            // has run, `exit` would land in a shell still starting.
+            while !std::fs::read_to_string(log)
+                .unwrap_or_default()
+                .contains("zlogin")
+            {
+                assert!(Instant::now() < deadline, "zsh never finished starting");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            writer.write_all(b"exit\r").unwrap();
+            while child.try_wait().unwrap().is_none() {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    panic!("zsh never exited");
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            std::fs::read_to_string(log).unwrap()
+        }
+
+        /// A pane's shell reads the user's startup files as a login terminal
+        /// does: the same files, in the same order, as a login interactive
+        /// shell. Terminal.app starts `zsh` as a login shell on a tty.
+        #[test]
+        fn a_panes_zsh_reads_the_users_files_as_a_login_terminal_does() {
+            let Some(zsh) = ["/bin/zsh", "/usr/bin/zsh"]
+                .into_iter()
+                .find(|p| Path::new(p).is_file())
+            else {
+                eprintln!(
+                    "SKIP a_panes_zsh_reads_the_users_files_as_a_login_terminal_does: no zsh"
+                );
+                return;
+            };
+            let start = |hylla: bool| {
+                let home = tempfile::tempdir().unwrap();
+                let root = tempfile::tempdir().unwrap();
+                let log = home.path().join("sourced");
+                for file in ["zshenv", "zprofile", "zshrc", "zlogin"] {
+                    std::fs::write(
+                        home.path().join(format!(".{file}")),
+                        format!(
+                            "print -r -- \"{file} login=${{options[login]}} interactive=${{options[interactive]}}\" >> '{}'\n",
+                            log.display()
+                        ),
+                    )
+                    .unwrap();
+                }
+                let mut cmd = CommandBuilder::new(zsh);
+                cmd.env("HOME", home.path());
+                cmd.env_remove("ZDOTDIR");
+                cmd.env_remove(super::super::USER_ZDOTDIR_ENV);
+                cmd.cwd(home.path());
+                if hylla {
+                    apply_shell_init(&mut cmd, &Shell::Zsh, zsh, Ok(root.path()));
+                } else {
+                    cmd.arg("-l");
+                }
+                run_on_a_pty(cmd, &log)
+            };
+
+            let terminal = start(false);
+            let pane = start(true);
+            let expected = [
+                "zshenv login=on interactive=on",
+                "zprofile login=on interactive=on",
+                "zshrc login=on interactive=on",
+                "zlogin login=on interactive=on",
+            ]
+            .map(|l| format!("{l}\n"))
+            .concat();
+            assert_eq!(terminal, expected, "control: a plain login zsh");
+            assert_eq!(pane, terminal);
+        }
+
+        /// The prompt-start marker every integration script writes.
+        const PROMPT_START: &[u8] = b"\x1b]133;A\x1b\\";
+
+        /// What a full-screen program switches on as it starts, as Claude Code
+        /// does, written by a program that is then killed with SIGKILL: it
+        /// never gets to switch any of it off.
+        const KILLED_MOUSE_PROGRAM: &str = "sh -c 'printf \"\\033[?1049h\\033[?1000h\\033[?1002h\\033[?1006h\\033[?1004h\\033[?25l\"; printf \"MOUSE-%s\" ON; kill -9 $$'\r";
+
+        fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+            haystack
+                .get(from..)?
+                .windows(needle.len())
+                .position(|w| w == needle)
+                .map(|at| at + from)
+        }
+
+        fn modes_after(bytes: &[u8]) -> hylla_sessions::modes::Modes {
+            let mut modes = hylla_sessions::modes::Modes::default();
+            modes.feed(bytes);
+            modes
+        }
+
+        /// Starts `cmd` on a PTY as a pane does, runs [`KILLED_MOUSE_PROGRAM`]
+        /// at its first prompt, and returns the terminal's modes as a viewer
+        /// replaying the output would hold them: at the prompt the program
+        /// was typed at, as the program died, and at the next prompt.
+        fn modes_around_a_killed_mouse_program(cmd: CommandBuilder) -> [String; 3] {
+            use portable_pty::{native_pty_system, PtySize};
+            use std::io::{Read, Write};
+            use std::sync::{Arc, Mutex};
+            use std::time::{Duration, Instant};
+
+            let pair = native_pty_system()
+                .openpty(PtySize {
+                    rows: 24,
+                    cols: 200,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .unwrap();
+            let mut reader = pair.master.try_clone_reader().unwrap();
+            let out = Arc::new(Mutex::new(Vec::new()));
+            let into = out.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = reader.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    into.lock().unwrap().extend_from_slice(&buf[..n]);
+                }
+            });
+            let mut writer = pair.master.take_writer().unwrap();
+            let mut child = pair.slave.spawn_command(cmd).unwrap();
+            drop(pair.slave);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let wait_for = |what: &str, done: &dyn Fn(&[u8]) -> bool| {
+                while !done(&out.lock().unwrap()) {
+                    if Instant::now() >= deadline {
+                        let seen = String::from_utf8_lossy(&out.lock().unwrap()).into_owned();
+                        panic!("{what} never came; the shell wrote {seen:?}");
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            };
+            wait_for("the first prompt", &|o| find(o, PROMPT_START, 0).is_some());
+            // A prompt may be drawn after its marker; typed early, the
+            // command would still reach the line editor.
+            std::thread::sleep(Duration::from_millis(300));
+            writer.write_all(KILLED_MOUSE_PROGRAM.as_bytes()).unwrap();
+            wait_for("the prompt after the killed program", &|o| {
+                find(o, b"MOUSE-ON", 0).is_some_and(|m| find(o, PROMPT_START, m).is_some())
+            });
+            // The next prompt's own drawing is read too, not just its marker.
+            std::thread::sleep(Duration::from_millis(300));
+            let _ = writer.write_all(b"exit\r");
+            let _ = child.kill();
+            let out = out.lock().unwrap().clone();
+            let died = find(&out, b"MOUSE-ON", 0).unwrap() + b"MOUSE-ON".len();
+            let typed_at = out[..died]
+                .windows(PROMPT_START.len())
+                .rposition(|w| w == PROMPT_START)
+                .expect("a prompt before the program")
+                + PROMPT_START.len();
+            let next = find(&out, PROMPT_START, died).unwrap() + PROMPT_START.len();
+            let header =
+                |end: usize| String::from_utf8(modes_after(&out[..end]).header()).expect("ASCII");
+            [header(typed_at), header(died), header(next)]
+        }
+
+        /// The modes a viewer holds after `before` and then the bytes the
+        /// killed program wrote.
+        fn switched_on_by_the_program(before: &str) -> String {
+            let mut modes = modes_after(before.as_bytes());
+            modes.feed(b"\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?1004h\x1b[?25l");
+            String::from_utf8(modes.header()).expect("ASCII")
+        }
+
+        /// A clean HOME and the terminal a pane declares, so nothing from the
+        /// machine running the test decides what the shell prints.
+        fn bare_shell(path: &str, home: &Path) -> CommandBuilder {
+            let mut cmd = CommandBuilder::new(path);
+            cmd.env("HOME", home);
+            cmd.env("TERM", "xterm-256color");
+            cmd.env_remove("ZDOTDIR");
+            cmd.env_remove(super::super::USER_ZDOTDIR_ENV);
+            cmd.env_remove(super::super::BLOCKS_ENV);
+            cmd.env_remove("__HYLLA_HOOKS_LOADED");
+            cmd.env_remove("PROMPT_COMMAND");
+            cmd.cwd(home);
+            cmd
+        }
+
+        /// A program that turned mouse reporting on and was killed with
+        /// SIGKILL leaves it on; the next prompt turns it off, so a scroll is
+        /// never typed into the shell. Real zsh and bash, each version found.
+        #[test]
+        fn the_prompt_after_a_killed_mouse_program_has_the_mouse_off() {
+            let shells: [(&str, Shell); 4] = [
+                ("/bin/zsh", Shell::Zsh),
+                ("/usr/bin/zsh", Shell::Zsh),
+                ("/bin/bash", Shell::Bash),
+                ("/opt/homebrew/bin/bash", Shell::Bash),
+            ];
+            let mut ran = 0;
+            for (path, shell) in shells {
+                if !Path::new(path).is_file() {
+                    eprintln!("SKIP {path}: not on this machine");
+                    continue;
+                }
+                let home = tempfile::tempdir().unwrap();
+                let root = tempfile::tempdir().unwrap();
+                let mut cmd = bare_shell(path, home.path());
+                apply_shell_init(&mut cmd, &shell, path, Ok(root.path()));
+                let [typed_at, died, next] = modes_around_a_killed_mouse_program(cmd);
+                // Positive control: the program's switches reached the
+                // terminal, so the check below can see them stay or go.
+                assert_eq!(died, switched_on_by_the_program(&typed_at), "{path}");
+                assert_eq!(next, typed_at, "{path}: the next prompt kept {next:?}");
+                ran += 1;
+            }
+            assert!(ran > 0, "no zsh or bash on this machine");
+        }
+
+        /// fish and PowerShell are not on every machine; where one is, it is
+        /// held to the same check.
+        #[test]
+        fn the_prompt_after_a_killed_mouse_program_has_the_mouse_off_in_fish() {
+            let Some(fish) = [
+                "/opt/homebrew/bin/fish",
+                "/usr/local/bin/fish",
+                "/usr/bin/fish",
+            ]
+            .into_iter()
+            .find(|p| Path::new(p).is_file()) else {
+                eprintln!(
+                    "SKIP the_prompt_after_a_killed_mouse_program_has_the_mouse_off_in_fish: no fish"
+                );
+                return;
+            };
+            let home = tempfile::tempdir().unwrap();
+            let mut cmd = bare_shell(fish, home.path());
+            cmd.env(crate::modules::agent::TERMINAL_ENV, "1");
+            apply_shell_init(&mut cmd, &Shell::Fish, fish, Err("unused"));
+            let [typed_at, died, next] = modes_around_a_killed_mouse_program(cmd);
+            assert_eq!(died, switched_on_by_the_program(&typed_at));
+            assert_eq!(next, typed_at);
+        }
+
+        /// Every script writes [`hylla_sessions::modes::PROMPT_RESET`]'s
+        /// bytes, spelled as its own `printf` or string reads them.
+        #[test]
+        fn every_script_writes_the_prompt_reset() {
+            let spelled: String = hylla_sessions::modes::PROMPT_RESET
+                .iter()
+                .map(|&b| match b {
+                    0x1b => "\\e".to_owned(),
+                    b => char::from(b).to_string(),
+                })
+                .collect();
+            for (name, script) in [
+                ("zshrc", ZSHRC),
+                ("bashrc", BASHRC),
+                ("init.fish", FISH_INIT),
+            ] {
+                assert_eq!(
+                    script.matches(&spelled).count(),
+                    1,
+                    "{name} must write {spelled} once"
+                );
+            }
+            let powershell = include_str!("scripts/profile.ps1");
+            let ps_spelled = spelled.replace("\\e", "$esc");
+            assert_eq!(
+                powershell.matches(&ps_spelled).count(),
+                1,
+                "profile.ps1 must write {ps_spelled} once"
+            );
+        }
+
+        #[test]
+        fn the_injected_zshenv_carries_the_header_the_check_reads() {
+            assert!(ZSHENV.starts_with(super::super::ZSHENV_HEADER));
+        }
+
         #[test]
         fn builds_unix_fish_launch_with_post_config_rewrap() {
+            let home = tempfile::tempdir().unwrap();
             let mut cmd = CommandBuilder::new("/usr/bin/fish");
-            apply_shell_init(&mut cmd, &Shell::Fish, "/usr/bin/fish");
+            cmd.env("HOME", home.path());
+            apply_shell_init(&mut cmd, &Shell::Fish, "/usr/bin/fish", Err("unused"));
+            assert!(home
+                .path()
+                .join(".config/fish/conf.d")
+                .join(super::super::FISH_CONF_FILE)
+                .is_file());
             let argv: Vec<_> = cmd
                 .get_argv()
                 .iter()
@@ -838,18 +1357,8 @@ mod windows {
         Ok(())
     }
 
-    fn integration_root() -> Result<PathBuf, String> {
-        let home = dirs::home_dir().ok_or_else(|| "could not resolve home dir".to_string())?;
-        let root = home
-            .join(".cache")
-            .join(super::CACHE_DIR)
-            .join("shell-integration");
-        fs::create_dir_all(&root).map_err(|e| format!("create {}: {e}", root.display()))?;
-        Ok(root)
-    }
-
     fn prepare_ps_profile() -> Result<PathBuf, String> {
-        let dir = integration_root()?.join("powershell");
+        let dir = super::integration_root()?.join("powershell");
         fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         let file = dir.join("profile.ps1");
         write_if_changed(&file, PROFILE_PS1)?;
@@ -857,7 +1366,7 @@ mod windows {
     }
 
     fn prepare_bash_rcfile() -> Result<PathBuf, String> {
-        let dir = integration_root()?.join("bash");
+        let dir = super::integration_root()?.join("bash");
         fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         let rc = dir.join("bashrc");
         write_if_changed(&rc, &normalize_script(super::bashrc_script()))?;

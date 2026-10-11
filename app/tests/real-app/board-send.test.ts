@@ -1,0 +1,803 @@
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { cliEnv, serveFolder, workWrite, workWrites } from "../e2e/work-writes";
+import { WebDriver } from "./webdriver";
+
+/**
+ * WHAT THE PERSON WRITES ON THE REAL DESKTOP APP REACHES WHOM THEY PICK
+ * (DL-554), and the card says how far it got (DL-439 item 7). The screen is
+ * the real WKWebView over real IPC; the session it reaches is the product's
+ * own `hylla serve --board-channel`, started here as a long-running child on
+ * the app's own data dir, as the orchestrator's session runs it.
+ *
+ * Opt-in, as every test that opens a window is: it needs a desktop built with
+ * the `wdio` feature, running in the background on a data dir of its own
+ * (`lanes.py app <job> --wdio`). Without that it reports SKIP. Run it between
+ * `lanes.py focus-check <job>` calls.
+ *
+ *   HYLLA_REALAPP_WEBDRIVER  the app's WebDriver, http://127.0.0.1:<port>
+ *   HYLLA_REALAPP_DATA_DIR   the app's HYLLA_DATA_DIR
+ *   HYLLA_REALAPP_CLI        the `hylla` binary built from the same tree
+ *   HYLLA_REALAPP_SHOTS      where screenshots go (optional; read them)
+ *
+ * The in-app driver sends keys as synthetic DOM events, which never move
+ * focus, so Tab order is read from the page here and pressed for real in the
+ * Playwright tier (`tests/e2e/board-send.spec.ts`).
+ */
+
+const WEBDRIVER = process.env.HYLLA_REALAPP_WEBDRIVER;
+const DATA = process.env.HYLLA_REALAPP_DATA_DIR;
+const CLI = process.env.HYLLA_REALAPP_CLI;
+const SHOTS = process.env.HYLLA_REALAPP_SHOTS;
+const declared =
+  WEBDRIVER !== undefined && DATA !== undefined && CLI !== undefined;
+
+const ORCH = "realapp-orchestrator";
+const BUILDER = "realapp-builder";
+const CHANNEL_METHOD = "notifications/claude/channel";
+const POLL_MS = 200;
+const WCAG = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
+
+interface ChannelEvent {
+  at: number;
+  content: string;
+  meta: Record<string, string>;
+}
+
+/** The orchestrator's session: the product's serve, watching the board. */
+class Channel {
+  readonly events: ChannelEvent[] = [];
+  private readonly replies = new Map<number, Record<string, unknown>>();
+  private nextId = 1;
+  private constructor(private readonly child: ChildProcess) {
+    let buffered = "";
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      buffered += chunk;
+      for (
+        let nl = buffered.indexOf("\n");
+        nl >= 0;
+        nl = buffered.indexOf("\n")
+      ) {
+        const line = buffered.slice(0, nl);
+        buffered = buffered.slice(nl + 1);
+        if (!line.startsWith("{")) continue;
+        const msg = JSON.parse(line) as {
+          id?: number;
+          method?: string;
+          params?: { content: string; meta: Record<string, string> };
+        };
+        if (msg.method === CHANNEL_METHOD && msg.params)
+          this.events.push({ at: Date.now(), ...msg.params });
+        else if (typeof msg.id === "number") this.replies.set(msg.id, msg);
+      }
+    });
+  }
+
+  static async start(): Promise<Channel> {
+    const child = spawn(CLI as string, ["serve", "--board-channel", ORCH], {
+      env: cliEnv(),
+      cwd: serveFolder(),
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    const channel = new Channel(child);
+    await channel.call("initialize", {
+      protocolVersion: "2025-11-25",
+      capabilities: {},
+      clientInfo: { name: "realapp-board-send", version: "0.1.0" },
+    });
+    channel.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+    return channel;
+  }
+
+  private send(msg: unknown): void {
+    this.child.stdin?.write(`${JSON.stringify(msg)}\n`);
+  }
+
+  /** One request; its reply, or a throw with the server's own error. */
+  async call(method: string, params: unknown): Promise<unknown> {
+    const id = this.nextId++;
+    this.send({ jsonrpc: "2.0", id, method, params });
+    const deadline = Date.now() + 60_000;
+    while (!this.replies.has(id)) {
+      if (Date.now() > deadline) throw new Error(`${method}: no reply in 60s`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const reply = this.replies.get(id) as { error?: unknown; result?: unknown };
+    if (reply.error !== undefined)
+      throw new Error(`${method} refused: ${JSON.stringify(reply.error)}`);
+    return reply.result;
+  }
+
+  /** The events about one card. */
+  about(cardKey: string): ChannelEvent[] {
+    return this.events.filter((e) => e.meta.card_id === cardKey);
+  }
+
+  stop(): void {
+    this.child.stdin?.end();
+    this.child.kill();
+  }
+}
+
+/** Polls `check` until it is not null, or throws naming `what`. */
+async function until<T>(
+  what: string,
+  check: () => T | null,
+  ms = 30_000,
+): Promise<T> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const got = check();
+    if (got !== null) return got;
+    if (Date.now() > deadline) throw new Error(`${what}: not within ${ms} ms`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+function settingsSet(key: string, value: unknown): void {
+  const set = spawnSync(
+    CLI as string,
+    ["settings", "set", key, JSON.stringify(value)],
+    { env: cliEnv(), cwd: serveFolder(), encoding: "utf8", timeout: 60_000 },
+  );
+  if (set.status !== 0)
+    throw new Error(`settings set ${key}: ${set.stderr ?? ""}`);
+}
+
+describe.skipIf(!declared)(
+  "sending from the board on the real desktop app",
+  () => {
+    let wd: WebDriver;
+    let channel: Channel;
+    const stamp = Date.now().toString(36);
+    /** Send to event, per kind, in ms: shown, never gated (DL-546 item 4). */
+    const timings: Record<string, number> = {};
+
+    async function shot(name: string): Promise<void> {
+      if (!SHOTS) return;
+      mkdirSync(SHOTS, { recursive: true });
+      writeFileSync(path.join(SHOTS, `${name}.png`), await wd.screenshot());
+    }
+
+    async function axe(selector: string): Promise<unknown[]> {
+      const require = createRequire(import.meta.url);
+      const source = readFileSync(
+        require.resolve("axe-core/axe.min.js"),
+        "utf8",
+      );
+      await wd.run(`${source}; return true;`);
+      return wd.runAsync<unknown[]>(
+        `const done = arguments[arguments.length - 1];
+       window.axe.run(document.querySelector(arguments[0]), { runOnly: { type: "tag", values: arguments[1] } })
+         .then((r) => done(r.violations.map((v) => ({ id: v.id, nodes: v.nodes.map((n) => n.html) }))))
+         .catch((e) => done([{ id: "axe failed", nodes: [String(e)] }]));`,
+        selector,
+        WCAG,
+      );
+    }
+
+    /** Marks the first element `script` finds with `attr` and returns it. */
+    async function mark(
+      what: string,
+      script: string,
+      ...args: unknown[]
+    ): Promise<string> {
+      const attr = `data-realapp-${what.replace(/[^a-z]/gi, "-").toLowerCase()}`;
+      return wd.until(what, () =>
+        wd
+          .run<boolean>(
+            `document.querySelector("[${attr}]")?.removeAttribute("${attr}");
+           const el = (() => { ${script} })();
+           el?.setAttribute("${attr}", "");
+           return el != null;`,
+            ...args,
+          )
+          .then((found) => (found ? wd.find(`[${attr}]`) : null)),
+      );
+    }
+
+    /**
+     * Whom a form's "To" row addresses, in order: its chips, or, where a
+     * narrow window folds the row to one button, the names it carries. Null
+     * where shown chips disagree with the row.
+     */
+    const chips = (form: string) =>
+      wd.run<string[] | null>(
+        `const to = document.querySelector(arguments[0] + " [data-composer-to]");
+         if (!to) return [];
+         const names = JSON.parse(to.getAttribute("data-recipients") ?? "[]");
+         const shown = [...to.querySelectorAll("[data-recipient]")].map((c) => c.getAttribute("data-recipient"));
+         const folded = to.hasAttribute("data-composer-to-folded");
+         return JSON.stringify(folded ? [] : names) === JSON.stringify(shown) ? names : null;`,
+        `[data-testid="${form}"]`,
+      );
+
+    /** One entry's delivery lines, by its words. */
+    const delivery = (words: string) =>
+      wd.run<string[] | null>(
+        `const e = [...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]')]
+         .find((x) => (x.textContent ?? "").includes(arguments[0]));
+       return e ? [...e.querySelectorAll("[data-delivery-state]")].map((l) => l.textContent.trim()) : null;`,
+        words,
+      );
+
+    /** Everyone one entry's delivery lines are about, whatever their state. */
+    const deliveredNames = (words: string) =>
+      wd.run<string[]>(
+        `const e = [...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]')]
+         .find((x) => (x.textContent ?? "").includes(arguments[0]));
+       return e ? [...e.querySelectorAll("[data-delivery-state]")].flatMap((l) => JSON.parse(l.getAttribute("data-delivery-names") ?? "[]")) : [];`,
+        words,
+      );
+
+    /** Polls until one entry's delivery lines name both the orchestrator and the builder. */
+    const bothNamed = (words: string) =>
+      wd.until("both named", async () => {
+        const names = await deliveredNames(words);
+        return names.includes(ORCH) && names.includes(BUILDER) ? true : null;
+      });
+
+    /**
+     * The board itself, as a person reaches it: a card left open is gone back
+     * from, card by card (‹ is history back, DL-607), and a search left open
+     * is closed, so the header's row is whole.
+     */
+    async function showBoard(): Promise<void> {
+      const shownCard = () =>
+        wd.run<string | null>(
+          `return document.querySelector('[data-testid="kanban-card-detail"]')?.dataset.cardId ?? null;`,
+        );
+      for (let id = await shownCard(); id !== null; id = await shownCard()) {
+        await wd.click(
+          await wd.until("Back", () =>
+            wd.find('[data-testid="kanban-card-back"]'),
+          ),
+        );
+        const was = id;
+        await wd.until("that card gone back from", async () =>
+          (await shownCard()) !== was ? true : null,
+        );
+      }
+      const search = await wd.find('[data-testid="kanban-search-close"]');
+      if (search) await wd.click(search);
+      if (await wd.find("[data-board-page]")) return;
+      const tab = await wd.hyllaTab("Board");
+      if (!(await wd.find("[data-board-page]"))) await wd.click(tab);
+      await wd.until("the board in the page", () =>
+        wd.find("[data-board-page]"),
+      );
+    }
+
+    async function openCard(id: string): Promise<void> {
+      await showBoard();
+      const opener = await wd.until(
+        "the card on the board",
+        () => wd.find(`[data-board-card-id="${id}"]`),
+        30_000,
+      );
+      await wd.run(
+        `document.querySelector('[data-board-card-id="${id}"]')?.scrollIntoView({ block: "center" });`,
+      );
+      await wd.click(opener);
+      await wd.until("the card open", () =>
+        wd.find('[data-testid="kanban-card-detail"]'),
+      );
+      // Its box opens folded (DL-605 item 3): opened, as the person opens it
+      // to write.
+      const fold = await wd.until("the box's fold", () =>
+        wd.find(
+          '[data-testid="kanban-card-detail"] [data-testid="composer-fold"]',
+        ),
+      );
+      if (
+        (await wd.run<string | null>(
+          `return document.querySelector('[data-testid="kanban-card-detail"] [data-testid="composer-fold"]')?.getAttribute("aria-expanded") ?? null;`,
+        )) === "false"
+      )
+        await wd.click(fold);
+      await wd.until("the box open", async () =>
+        (await wd.run<string | null>(
+          `return document.querySelector('[data-testid="kanban-card-detail"] [data-testid="composer-fold"]')?.getAttribute("aria-expanded") ?? null;`,
+        )) === "true"
+          ? true
+          : null,
+      );
+    }
+
+    /** Types into a form's box and presses its Send; returns when it was pressed. */
+    async function send(form: string, text: string): Promise<number> {
+      const box = await wd.until(`the ${form} box`, () =>
+        wd.find(`[data-testid="${form}"] textarea`),
+      );
+      await wd.type(box, text);
+      await wd.until("the typed text", async () =>
+        (await wd.run<string | null>(
+          `return document.querySelector(arguments[0])?.value ?? null;`,
+          `[data-testid="${form}"] textarea`,
+        )) === text
+          ? true
+          : null,
+      );
+      const button = await wd.until("Send", () =>
+        wd.find(`[data-testid="${form}"] button[type="submit"]`),
+      );
+      const pressed = Date.now();
+      await wd.click(button);
+      return pressed;
+    }
+
+    /** A card the orchestrator made, which the builder then commented on. */
+    function mint(what: string): { key: string; id: string } {
+      const key = `realapp-send-${what}-${stamp}`;
+      const card = workWrite("hylla_card_create", {
+        card_id: key,
+        author: ORCH,
+        column: "backlog",
+        title: `Real app send ${what}`,
+        body: "Minted by board-send.test.ts.",
+      }) as { node_id: string };
+      workWrites(
+        [
+          [
+            "hylla_card_comment",
+            { card_id: key, agent_id: BUILDER, body: "Built it." },
+          ],
+        ],
+        { cardKey: key, agentId: BUILDER },
+      );
+      return { key, id: card.node_id };
+    }
+
+    beforeAll(async () => {
+      process.env.HYLLA_WORK_DB = path.join(DATA as string, "work.db");
+      process.env.HYLLA_E2E_HYLLA_BIN = CLI;
+      settingsSet("board.recipients", { default: [ORCH] });
+      settingsSet("board.channel", { poll_interval_ms: POLL_MS });
+      channel = await Channel.start();
+      wd = await WebDriver.open(WEBDRIVER as string);
+      await wd.until("the IPC bridge in the page", async () =>
+        (await wd.run<boolean>(
+          "return typeof window.__TAURI_INTERNALS__?.invoke === 'function'",
+        ))
+          ? true
+          : null,
+      );
+    }, 120_000);
+
+    afterAll(async () => {
+      channel?.stop();
+      await wd?.close();
+      // Shown, never gated.
+      console.log(`send-to-event ms: ${JSON.stringify(timings)}`);
+    });
+
+    it("starts the comment box at the default recipient, and the card says Delivered, then Received once acknowledged", async () => {
+      const card = mint("comment");
+      await openCard(card.id);
+      expect(await chips("kanban-comment-form")).toEqual([ORCH]);
+      await shot("send-1-to-chip");
+
+      const TEXT = `Does this reach you? ${stamp}`;
+      const pressed = await send("kanban-comment-form", TEXT);
+      const event = await until(
+        "the comment's channel event",
+        () =>
+          channel.about(card.key).find((e) => e.content.includes(TEXT)) ?? null,
+      );
+      timings.comment = event.at - pressed;
+      expect(event.meta).toMatchObject({
+        kind: "comment",
+        card_id: card.key,
+        to: ORCH,
+      });
+      expect(event.meta.item_id).toBeTruthy();
+
+      await wd.until("Delivered", async () =>
+        JSON.stringify(await delivery(TEXT)) ===
+        JSON.stringify([`Delivered to ${ORCH}`])
+          ? true
+          : null,
+      );
+      await shot("send-2-delivered");
+
+      await channel.call("tools/call", {
+        name: "hylla_card_ack",
+        arguments: { card_key: card.key, item_id: event.meta.item_id },
+      });
+      await wd.until("Received", async () =>
+        JSON.stringify(await delivery(TEXT)) ===
+        JSON.stringify([`Received by ${ORCH}`])
+          ? true
+          : null,
+      );
+      await shot("send-3-received");
+      // The times, on request.
+      await wd.click(
+        await mark(
+          "the delivery times arrow",
+          `const e = [...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]')]
+           .find((x) => (x.textContent ?? "").includes(arguments[0]));
+         return e?.querySelector('[data-testid="delivery"] button');`,
+          TEXT,
+        ),
+      );
+      await wd.until("the times", async () =>
+        (await wd.run<number>(
+          `const e = [...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]')]
+           .find((x) => (x.textContent ?? "").includes(arguments[0]));
+         return e?.querySelectorAll('[data-testid="delivery"] time').length ?? 0;`,
+          TEXT,
+        )) === 3
+          ? true
+          : null,
+      );
+      await shot("send-3b-received-times");
+      expect(await axe('[data-testid="kanban-card-detail"]')).toEqual([]);
+      // One comment, one event: nothing else on this card was addressed here.
+      expect(channel.about(card.key)).toHaveLength(1);
+    }, 180_000);
+
+    it("Respond addresses one, Respond all the others who wrote, and the Tab order runs entry, Respond, then each chip's ×, Add and the box", async () => {
+      const card = mint("respond");
+      await openCard(card.id);
+      const built = `[...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]')].find((x) => (x.textContent ?? "").includes("Built it."))`;
+
+      await mark(
+        "Respond",
+        `return ${built}?.querySelector('button[aria-label="Respond to ${BUILDER}"]');`,
+      );
+      // Pressed in the page, not with the driver's Element Click: that focuses
+      // the element it clicked AFTER the click (tauri-plugin-wdio-webdriver
+      // 1.4.0, `click_element`), which would undo the app's own move of focus
+      // into the box.
+      await wd.run(
+        `document.querySelector("[data-realapp-respond]").click(); return true;`,
+      );
+      await wd.until("one chip", async () =>
+        JSON.stringify(await chips("kanban-comment-form")) ===
+        JSON.stringify([BUILDER])
+          ? true
+          : null,
+      );
+      // Focus moved into the box by the app, not left on the button pressed.
+      // Named when it is elsewhere, so a red says where it went.
+      expect(
+        await wd.run<string>(
+          `const a = document.activeElement;
+           if (a === document.querySelector('[data-testid="kanban-comment-form"] textarea')) return "the box";
+           return a ? a.tagName + " " + (a.getAttribute("aria-label") ?? a.getAttribute("data-testid") ?? (a.textContent ?? "").trim().slice(0, 40)) : "nothing";`,
+        ),
+      ).toBe("the box");
+      await shot("send-4-respond-one");
+
+      /**
+       * The sequential focus order of the card, as a browser builds it with no
+       * positive tabindex: what Tab visits, by role and name.
+       */
+      const order = await wd.run<string[]>(
+        `const detail = document.querySelector('[data-testid="kanban-card-detail"]');
+       const dock = document.querySelector('[data-testid="kanban-comment-form"]');
+       const focusable = 'a[href], button, input, textarea, select, [tabindex]';
+       const shown = (el) => el.getClientRects().length > 0 && !el.closest('[hidden], [inert], [aria-hidden="true"]');
+       const name = (el) => el.getAttribute("aria-label") ?? (el.textContent ?? "").trim().slice(0, 30);
+       const entry = ${built};
+       const seq = [...document.querySelectorAll(focusable)]
+         .filter((el) => (detail.contains(el) || dock?.contains(el)) && el.tabIndex >= 0 && !el.disabled && shown(el));
+       const from = seq.findIndex((el) => entry.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING || entry.contains(el));
+       const inDock = seq.filter((el) => dock.contains(el));
+       return [name(seq[from]), name(seq[from + 1]), "|", ...inDock.slice(0, 4).map((el) => el.tagName === "TEXTAREA" ? "the box" : name(el))];`,
+      );
+      // The entry's own bar first, its fold arrow, as on every fold bar; then
+      // what sits on the bar.
+      expect(order.slice(0, 2)).toEqual([
+        `Hide comment by ${BUILDER}`,
+        `Respond to ${BUILDER}`,
+      ]);
+      // The pinned box's own line first, its fold arrow; then who it goes to,
+      // then the box: the order they are drawn in. In a pane too narrow for
+      // the chip and Add on one line, the row is one button naming everyone.
+      const folded = await wd.run<boolean>(
+        `return document.querySelector('[data-testid="kanban-comment-form"] [data-composer-to]').hasAttribute("data-composer-to-folded");`,
+      );
+      expect(order.slice(2, folded ? 6 : 7)).toEqual([
+        "|",
+        "Hide comment box",
+        ...(folded
+          ? [`To ${BUILDER}. Change who gets this`]
+          : [`Remove ${BUILDER}`, "Add recipient"]),
+        "the box",
+      ]);
+
+      // Respond all: everyone who wrote on the card but the person.
+      await wd.click(
+        await mark(
+          "Respond all",
+          `return ${built}?.querySelector('button[aria-label^="Respond all"]');`,
+        ),
+      );
+      await wd.until("two chips", async () => {
+        const names = await chips("kanban-comment-form");
+        return names !== null &&
+          names.length === 2 &&
+          names.includes(ORCH) &&
+          names.includes(BUILDER)
+          ? true
+          : null;
+      });
+      // The "To" and every name on it are in sight in the pinned area, on one
+      // line, and drawn on top: none scrolled away under the thread. Polled:
+      // a window kept in the background draws, and so lays out, late.
+      const lost = () =>
+        wd.run<string[]>(
+          `const row = document.querySelector('[data-testid="kanban-comment-form"] [data-composer-to]');
+           const area = row.closest("[data-card-dock]").getBoundingClientRect();
+           const parts = [row.querySelector("span"), ...row.querySelectorAll("button")];
+           const top = parts[0].getBoundingClientRect();
+           return parts.flatMap((p) => {
+             const r = p.getBoundingClientRect();
+             const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+             const ok = r.top >= area.top - 1 && r.bottom <= Math.min(area.bottom, innerHeight) + 1
+               && r.top < top.bottom && hit !== null && p.contains(hit);
+             const hitWhat = hit === null ? "nothing" : hit.outerHTML.slice(0, 60);
+             return ok ? [] : [(p.getAttribute("aria-label") ?? p.textContent).trim() + " at " + Math.round(r.top) + "-" + Math.round(r.bottom) + " in " + Math.round(area.top) + "-" + Math.round(area.bottom) + ", on top: " + hitWhat];
+           });`,
+        );
+      const inSight = async (): Promise<string[]> => {
+        let missing: string[] = [];
+        await wd
+          .until(
+            "the To row in sight",
+            async () => {
+              missing = await lost();
+              return missing.length === 0 ? true : null;
+            },
+            10_000,
+          )
+          .catch(() => undefined);
+        return missing;
+      };
+      const pinnedHeight = () =>
+        wd.run<number>(
+          `return document.querySelector('[data-testid="kanban-comment-form"]').closest("[data-card-dock]").clientHeight;`,
+        );
+      // In the app's first window, 800 by 600, shown and not gated: the card's
+      // header leaves the pinned area too little height for the "To" row and
+      // the box together, which is the header's to settle, not the row's.
+      console.log(
+        `800x600: pinned area ${await pinnedHeight()} px; To row out of sight: ${JSON.stringify(await inSight())}`,
+      );
+      await shot("send-5a-respond-all-800x600");
+      // A window a laptop gives it: the "To" row is held in sight.
+      const was = await wd.size();
+      await wd.setSize(1280, 900);
+      try {
+        await wd.until("the taller window", async () =>
+          (await wd.run<number>("return innerHeight;")) > 700 ? true : null,
+        );
+        expect(await chips("kanban-comment-form")).toEqual(
+          expect.arrayContaining([ORCH, BUILDER]),
+        );
+        expect(await inSight()).toEqual([]);
+        console.log(`1280x900: pinned area ${await pinnedHeight()} px`);
+        await shot("send-5-respond-all");
+      } finally {
+        await wd.setSize(was.width, was.height);
+      }
+      expect(await axe('[data-testid="kanban-card-detail"]')).toEqual([]);
+
+      // Sent to both: one event reaches the orchestrator.
+      const TEXT = `To you both ${stamp}`;
+      const pressed = await send("kanban-comment-form", TEXT);
+      const event = await until(
+        "the reply-all's channel event",
+        () =>
+          channel.about(card.key).find((e) => e.content.includes(TEXT)) ?? null,
+      );
+      timings.respond_all = event.at - pressed;
+      expect(event.meta.kind).toBe("comment");
+      // The delivery lines name both, and the builder has no session here.
+      await bothNamed(TEXT);
+      await shot("send-6-respond-all-sent");
+    }, 180_000);
+
+    it("Respond all, then Expand: the board moves to the main area with who it goes to and the text kept", async () => {
+      const card = mint("expand");
+      await openCard(card.id);
+      const built = `[...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]')].find((x) => (x.textContent ?? "").includes("Built it."))`;
+      await mark(
+        "Respond all",
+        `return ${built}?.querySelector('button[aria-label^="Respond all"]');`,
+      );
+      await wd.run(
+        `document.querySelector("[data-realapp-respond-all]").click(); return true;`,
+      );
+      const all = await wd.until("Respond all's names", async () => {
+        const names = await chips("kanban-comment-form");
+        return names !== null && names.length === 2 ? names : null;
+      });
+      expect(all).toEqual(expect.arrayContaining([ORCH, BUILDER]));
+      const TEXT = `Kept through the move ${stamp}`;
+      await wd.type(
+        await wd.until("the comment box", () =>
+          wd.find('[data-testid="kanban-comment-form"] textarea'),
+        ),
+        TEXT,
+      );
+      // Writing in a short window: the header folds so the box and its "To"
+      // row both show, each inside the pinned area and drawn on top.
+      await wd.until("the header folded for writing", async () =>
+        (await wd.run<string | null>(
+          `return document.querySelector('[data-testid="kanban-card-detail"]')?.getAttribute("data-card-head") ?? null;`,
+        )) === "hidden"
+          ? true
+          : null,
+      );
+      const hidden = () =>
+        wd.run<string[]>(
+          `const f = document.querySelector('[data-testid="kanban-comment-form"]');
+           const area = f.closest("[data-card-dock]").getBoundingClientRect();
+           const row = f.querySelector("[data-composer-to]");
+           const parts = [["To", row.querySelector("span")], ...[...row.querySelectorAll("button")].map((b) => [b.getAttribute("aria-label"), b]), ["the box", f.querySelector("textarea")], ["Send", f.querySelector('button[type="submit"]')]];
+           return parts.flatMap(([name, el]) => {
+             const r = el.getBoundingClientRect();
+             const hit = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(r.height / 2, 10));
+             const ok = r.height > 0 && r.top >= area.top - 1 && r.bottom <= Math.min(area.bottom, innerHeight) + 1 && hit !== null && el.contains(hit);
+             return ok ? [] : [name + " at " + Math.round(r.top) + "-" + Math.round(r.bottom) + " in " + Math.round(area.top) + "-" + Math.round(area.bottom)];
+           });`,
+        );
+      let missing: string[] = [];
+      await wd
+        .until(
+          "the To row and the box in sight",
+          async () => {
+            missing = await hidden();
+            return missing.length === 0 ? true : null;
+          },
+          10_000,
+        )
+        .catch(() => undefined);
+      await shot("send-5e-writing-800x600");
+      expect(missing).toEqual([]);
+
+      await wd.click(
+        await wd.until("Expand board", () =>
+          wd.find('aside button[aria-label="Expand board"]'),
+        ),
+      );
+      await wd.until("the board in the main area", () =>
+        wd.find('[data-main-view="board"] [data-testid="kanban-comment-form"]'),
+      );
+      expect(
+        await wd.run<string | null>(
+          `return document.querySelector('[data-testid="kanban-comment-form"] textarea')?.value ?? null;`,
+        ),
+      ).toBe(TEXT);
+      expect(await chips("kanban-comment-form")).toEqual(all);
+      await shot("send-5f-expanded");
+
+      // Sent from the main area, to both.
+      const button = await wd.until("Send", () =>
+        wd.find('[data-testid="kanban-comment-form"] button[type="submit"]'),
+      );
+      const pressed = Date.now();
+      await wd.click(button);
+      const event = await until(
+        "the moved comment's channel event",
+        () =>
+          channel.about(card.key).find((e) => e.content.includes(TEXT)) ?? null,
+      );
+      timings.after_expand = event.at - pressed;
+      await bothNamed(TEXT);
+
+      // Back to the sidebar, where the other cases start: by its button, or,
+      // in a main area too narrow for the button, from the view's one menu.
+      await wd.until("the board's menu", () =>
+        wd.find('button[aria-label="More for board"]'),
+      );
+      const direct = await wd.find(
+        'button[aria-label="Move board to sidebar"]',
+      );
+      if (direct !== null) await wd.click(direct);
+      else {
+        // The menu, opened from the keyboard: the in-app driver's click is
+        // the element's own, which a menu opened on a press never sees.
+        await wd.run(
+          "document.querySelector(arguments[0])?.focus();",
+          'button[aria-label="More for board"]',
+        );
+        await wd.press("");
+        await wd.click(
+          await wd.until("To sidebar in the menu", async () =>
+            (await wd.run<boolean>(
+              `const i = [...document.querySelectorAll('[role="menuitem"]')]
+                 .find((i) => i.textContent.trim() === "To sidebar");
+               i?.setAttribute("data-realapp-to-sidebar", "");
+               return i !== undefined;`,
+            ))
+              ? wd.find("[data-realapp-to-sidebar]")
+              : null,
+          ),
+        );
+      }
+      await wd.until("the board back in the sidebar", () =>
+        wd.find('aside [data-feature-surface="kanban"]'),
+      );
+    }, 180_000);
+
+    it("a new card and a reply each reach the session as their own event", async () => {
+      await showBoard();
+      await wd.click(
+        await wd.until("New card", () =>
+          wd.find('[data-testid="kanban-new-card-open"]'),
+        ),
+      );
+      await wd.until("the new card's To", async () =>
+        JSON.stringify(await chips("kanban-new-card-form")) ===
+        JSON.stringify([ORCH])
+          ? true
+          : null,
+      );
+      const TITLE = `Made on the desktop ${stamp}`;
+      const title = await mark(
+        "the Title box",
+        `const label = [...document.querySelectorAll('[data-testid="kanban-new-card"] label')].find((l) => l.textContent === "Title");
+       return label ? document.getElementById(label.htmlFor) : null;`,
+      );
+      await wd.type(title, TITLE);
+      await shot("send-7-new-card");
+      const made = Date.now();
+      await wd.click(
+        await wd.until("Create card", () =>
+          wd.find('[data-testid="kanban-new-card-form"] button[type="submit"]'),
+        ),
+      );
+      const cardEvent = await until(
+        "the card's channel event",
+        () =>
+          channel.events.find(
+            (e) => e.meta.kind === "card" && e.content.includes(TITLE),
+          ) ?? null,
+      );
+      timings.card = cardEvent.at - made;
+      expect(cardEvent.meta.item_id).toBeTruthy();
+
+      // A question the builder asked: the reply goes to the builder, then the default.
+      const key = `realapp-send-ask-${stamp}`;
+      const asked = workWrite("hylla_card_create", {
+        card_id: key,
+        author: ORCH,
+        column: "backlog",
+        title: "Real app send ask",
+        body: "Minted by board-send.test.ts.",
+      }) as { node_id: string };
+      workWrite("hylla_question_ask", {
+        card_id: key,
+        author: BUILDER,
+        title: "Ship it?",
+        body: "Say yes or no.",
+      });
+      await openCard(asked.node_id);
+      await wd.until("the reply's To", async () =>
+        JSON.stringify(await chips("kanban-answer-form")) ===
+        JSON.stringify([BUILDER, ORCH])
+          ? true
+          : null,
+      );
+      await shot("send-8-reply-to");
+      const REPLY = `Yes, ship it ${stamp}.`;
+      const replied = await send("kanban-answer-form", REPLY);
+      const answerEvent = await until(
+        "the reply's channel event",
+        () => channel.about(key).find((e) => e.content.includes(REPLY)) ?? null,
+      );
+      timings.answer = answerEvent.at - replied;
+      expect(answerEvent.meta.kind).toBe("answer");
+      expect(answerEvent.meta.item_id).toBeTruthy();
+      await shot("send-9-reply-sent");
+    }, 180_000);
+  },
+);

@@ -29,6 +29,7 @@ function entry(
     path,
     name: path.slice(path.lastIndexOf("/") + 1),
     isDir: options.isDir ?? false,
+    isLink: false,
     isExpanded: options.isExpanded ?? false,
     depth,
     gitignored: false,
@@ -127,6 +128,7 @@ describe("Explorer drag authority", () => {
       root: "/root",
       workspaceKey: "local",
       source: "/root/a/file.txt",
+      held: true,
       active: false,
       target: null,
     };
@@ -215,12 +217,63 @@ describe("Explorer drag authority", () => {
     });
   });
 
+  it("lets a finger's slide end the gesture, and only a held finger drag", () => {
+    const byHand: ExplorerDragSession = {
+      pointerId: 7,
+      root: "/root",
+      workspaceKey: "local",
+      source: "/root/lanes",
+      held: false,
+      active: false,
+      target: null,
+    };
+    // A slide before the hold is a scroll: the gesture ends, moving nothing.
+    expect(
+      transitionExplorerDrag(byHand, {
+        type: "move",
+        pointerId: 7,
+        distance: 20,
+        target: "/root/info",
+      }),
+    ).toEqual({
+      session: null,
+      cleanup: true,
+      suppressClick: false,
+      move: null,
+    });
+    // A lift for another pointer is not this finger's.
+    expect(
+      transitionExplorerDrag(byHand, { type: "lift", pointerId: 8 }).session,
+    ).toBe(byHand);
+    const lifted = transitionExplorerDrag(byHand, {
+      type: "lift",
+      pointerId: 7,
+    }).session;
+    expect(lifted).toMatchObject({ held: true, active: true });
+    const over = transitionExplorerDrag(lifted, {
+      type: "move",
+      pointerId: 7,
+      distance: 20,
+      target: "/root/info",
+    }).session;
+    expect(
+      transitionExplorerDrag(over, {
+        type: "finish",
+        pointerId: 7,
+        commit: true,
+        currentRoot: "/root",
+        currentWorkspaceKey: "local",
+      }).move,
+    ).toEqual({ from: "/root/lanes", toDir: "/root/info" });
+  });
+
   it("cannot commit a stale drag into a replacement workspace", () => {
     const active: ExplorerDragSession = {
       pointerId: 7,
       root: "/workspace",
       workspaceKey: "local",
       source: "/workspace/source.txt",
+      held: true,
       active: true,
       target: "/workspace/target",
     };
@@ -421,6 +474,7 @@ describe("Explorer virtual tree semantics", () => {
           depth={0}
           actions={{
             toggle: vi.fn(),
+            openLink: vi.fn(),
             beginRename: vi.fn(),
             commitRename: vi.fn(),
             cancelRename: vi.fn(),

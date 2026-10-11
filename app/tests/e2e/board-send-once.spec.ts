@@ -1,0 +1,240 @@
+import { expect, type Locator, type Page, test } from "@playwright/test";
+import { BACKEND_URL } from "./backend";
+import { openPinnedBox } from "./card-box";
+import { collectBrowserErrors } from "./console-collectors";
+import {
+  fakeKeyboard,
+  mountPhoneHandling,
+  showKeyboard,
+} from "./fake-keyboard";
+import { workWrite } from "./work-writes";
+
+/**
+ * ONE PRESS OF SEND SENDS THE REPLY, ONCE, against the LIVE devserver
+ * (HYLLA.md §9). The developer had to press Send twice on a card, and a long
+ * reply looked sent when it was not.
+ *
+ * A mouse press is the engine's own: down, focus leaving the box, up, click.
+ * A finger's tap is the press and the lift with no click after them, which is
+ * how iOS WebKit delivered taps on the terminal's keys: no desktop browser
+ * raises a phone's keyboard or holds a click back, so the tap is dispatched
+ * as WebKit delivers it there. The keyboard is a stand-in
+ * (`fake-keyboard.ts` says what it cannot show).
+ *
+ * Every case mints its OWN card, keyed by project and case.
+ */
+
+const KANBAN_URL = "/kanban.html";
+const ORCH = "e2e-orchestrator";
+const ASKED = "Ship the board today?";
+const SENT = "Sent. Your reply is on the board.";
+
+interface Minted {
+  nodeId: string;
+  questionId: string;
+}
+
+/** A card with one open question, made by the orchestrator. */
+function mint(project: string, what: string): Minted {
+  const key = `e2e-send-once-${what}-${project}-${Date.now().toString(36)}`;
+  const card = workWrite("hylla_card_create", {
+    card_id: key,
+    author: ORCH,
+    column: "backlog",
+    title: `Send once: ${what}`,
+    body: "Minted by board-send-once.spec.ts.",
+  }) as { node_id: string };
+  const question = workWrite("hylla_question_ask", {
+    card_id: key,
+    author: ORCH,
+    title: ASKED,
+    body: "Say whether the board ships today.",
+  }) as { node_id: string };
+  return { nodeId: card.node_id, questionId: question.node_id };
+}
+
+/** The answers the board holds for `card`'s question, by their words. */
+async function answersOnBoard(page: Page, card: Minted): Promise<string[]> {
+  const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
+  expect(res.ok(), `GET /kanban_board → ${res.status()}`).toBe(true);
+  const board = (await res.json()) as {
+    free_cards: {
+      id: string;
+      questions: { id: string; answers: { body: string }[] }[];
+    }[];
+  };
+  const q = board.free_cards
+    .find((c) => c.id === card.nodeId)
+    ?.questions.find((x) => x.id === card.questionId);
+  if (q === undefined) throw new Error(`${card.nodeId} is not on the board`);
+  return q.answers.map((a) => a.body);
+}
+
+/** Every answer POST the page makes. */
+function countSends(page: Page): () => number {
+  let sends = 0;
+  page.on("request", (r) => {
+    if (r.method() === "POST" && r.url().endsWith("/card_answer")) sends += 1;
+  });
+  return () => sends;
+}
+
+async function openCard(
+  page: Page,
+  card: Minted,
+  phone: boolean,
+): Promise<{ detail: Locator; box: Locator }> {
+  if (phone) await page.addInitScript(fakeKeyboard);
+  await page.goto(KANBAN_URL);
+  const opener = page.locator(`[data-board-card-id="${card.nodeId}"]`);
+  await expect(opener).toBeVisible({ timeout: 30_000 });
+  await opener.click();
+  const detail = page.getByTestId("kanban-card-detail");
+  const box = detail.getByRole("textbox", { name: `Your reply to: ${ASKED}` });
+  // The box starts folded (DL-605 item 3); the person opens it and moves in.
+  await openPinnedBox(detail);
+  await box.click();
+  await expect(box).toBeFocused();
+  if (phone) {
+    await mountPhoneHandling(page);
+    await page.addScriptTag({
+      type: "module",
+      content:
+        'import { mountKeyboardBar } from "/tests/e2e/mount/keyboardBar.tsx"; mountKeyboardBar();',
+    });
+    await expect(page.getByTestId("keyboard-bar-host")).toBeAttached();
+    // The reader taps the box, and the keyboard comes up under it.
+    await box.blur();
+    await box.click();
+    const size = page.viewportSize();
+    if (!size) throw new Error("no viewport");
+    await showKeyboard(page, Math.round(size.height * 0.4));
+  }
+  return { detail, box };
+}
+
+/** A finger's press and lift on `el`, with no click after them. */
+async function tapNoClick(el: Locator): Promise<void> {
+  await el.evaluate((node) => {
+    const r = node.getBoundingClientRect();
+    const at = {
+      clientX: r.left + r.width / 2,
+      clientY: r.top + r.height / 2,
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      pointerId: 11,
+      pointerType: "touch",
+      isPrimary: true,
+    };
+    node.dispatchEvent(new PointerEvent("pointerdown", at));
+    node.dispatchEvent(new PointerEvent("pointerup", at));
+    node.dispatchEvent(
+      new Event("touchend", { bubbles: true, cancelable: true }),
+    );
+  });
+}
+
+/** A long reply, as the one that looked sent and was not. */
+const LONG = Array.from(
+  { length: 14 },
+  (_, i) => `Point ${i + 1}: the board ships once this line is read.`,
+).join("\n");
+
+async function sentOnce(
+  page: Page,
+  detail: Locator,
+  card: Minted,
+  sends: () => number,
+  text: string,
+): Promise<void> {
+  const item = detail.locator(`[data-question-id="${card.questionId}"]`);
+  await expect(item.getByTestId("kanban-answer-sent")).toHaveText(SENT, {
+    timeout: 15_000,
+  });
+  // Wholly in what shows: inside the card's scrolling body, above any
+  // keyboard, not cut by the header that comes back over it.
+  await expect
+    .poll(() =>
+      item.getByTestId("kanban-answer-sent").evaluate((line) => {
+        const body = line.closest('[data-testid="kanban-card-body"]');
+        if (body === null) return "outside the card's body";
+        const l = line.getBoundingClientRect();
+        const b = body.getBoundingClientRect();
+        const vv = window.visualViewport;
+        const keyboardTop = vv ? vv.offsetTop + vv.height : innerHeight;
+        const bottom = Math.min(b.bottom, keyboardTop);
+        return l.top >= b.top - 0.5 && l.bottom <= bottom + 0.5
+          ? "shown"
+          : JSON.stringify({ line: [l.top, l.bottom], shown: [b.top, bottom] });
+      }),
+    )
+    .toBe("shown");
+  // The pinned box no longer replies to it: with no other question open, it
+  // is the card's comment box.
+  await expect(
+    detail.getByRole("textbox", { name: `Your reply to: ${ASKED}` }),
+  ).toHaveCount(0);
+  await expect(detail.getByRole("textbox", { name: "Comment" })).toBeVisible();
+  await expect.poll(() => answersOnBoard(page, card)).toEqual([text]);
+  // Long enough for a second send that was coming to have come.
+  await page.waitForTimeout(500);
+  expect(sends()).toBe(1);
+}
+
+test.describe("one press of Send sends, once (live devserver)", () => {
+  test("a mouse press on Send reply sends a long reply once", async ({
+    page,
+  }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    const sends = countSends(page);
+    const card = mint(testInfo.project.name, "mouse");
+    const { detail, box } = await openCard(page, card, false);
+    await box.fill(LONG);
+    const send = detail.getByRole("button", { name: "Send reply" });
+    await send.scrollIntoViewIfNeeded();
+    const r = await send.boundingBox();
+    if (r === null) throw new Error("Send reply is not laid out");
+    // A person's press: down, a moment held, up.
+    await page.mouse.move(r.x + r.width / 2, r.y + r.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(120);
+    await page.mouse.up();
+    await sentOnce(page, detail, card, sends, LONG);
+    await page.screenshot({
+      path: testInfo.outputPath(`send-once-mouse-${testInfo.project.name}.png`),
+    });
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  // The card's own Send is its only one (DL-497): the bar above the keyboard
+  // carries none.
+  test("a finger's tap on Send reply, keyboard up, sends once though no click follows", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      /1280x800/.test(testInfo.project.name),
+      "a phone's keyboard is judged at the phone and tablet sizes",
+    );
+    const errors = collectBrowserErrors(page);
+    const sends = countSends(page);
+    const card = mint(testInfo.project.name, "tap-form");
+    const { detail } = await openCard(page, card, true);
+    await page.keyboard.type("Yes. Ship it today.");
+    await expect(
+      page.getByRole("toolbar", { name: "Keyboard keys" }).getByRole("button", {
+        name: /send/i,
+      }),
+    ).toHaveCount(0);
+    const send = detail.getByRole("button", { name: "Send reply" });
+    await expect(send).toBeEnabled();
+    await tapNoClick(send);
+    await sentOnce(page, detail, card, sends, "Yes. Ship it today.");
+    await page.screenshot({
+      path: testInfo.outputPath(
+        `send-once-tap-form-${testInfo.project.name}.png`,
+      ),
+    });
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+});

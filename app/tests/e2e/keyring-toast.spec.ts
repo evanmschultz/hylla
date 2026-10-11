@@ -154,9 +154,7 @@ test.describe("the keychain speaks only when it fails", () => {
       page.getByRole("heading", { name: "Models", exact: true }),
     ).toBeVisible({ timeout: 30_000 });
     await expect(
-      page.getByText(
-        "The models Hylla uses for embeddings and its algorithms.",
-      ),
+      page.getByText("Models for embeddings and algorithms."),
     ).toBeVisible();
     await expect(page.getByText("Providers", { exact: true })).toHaveCount(0);
     await expect(page.getByText(/saved api key/i)).toHaveCount(0);

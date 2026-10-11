@@ -1,9 +1,11 @@
 import { HomePane } from "@/features/home/HomePane";
 import { cn } from "@/lib/utils";
 import { AiDiffStack, EditorStack, GitDiffStack } from "@/modules/editor";
+import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import { GitHistoryStack } from "@/modules/git-history";
 import { MarkdownStack } from "@/modules/markdown";
 import { PreviewStack } from "@/modules/preview";
+import { tabFontSurface } from "@/modules/settings/fontSettings";
 import type { FeatureKind, Tab } from "@/modules/tabs";
 import { TerminalStack } from "@/modules/terminal";
 import type { ComponentProps } from "react";
@@ -27,6 +29,7 @@ type Props = {
   onCwd: TerminalStackProps["onCwd"];
   onExit: TerminalStackProps["onExit"];
   onFocusLeaf: TerminalStackProps["onFocusLeaf"];
+  onSplitSized: TerminalStackProps["onSplitSized"];
   registerEditorHandle: EditorStackProps["registerHandle"];
   onEditorDirtyChange: EditorStackProps["onDirtyChange"];
   onEditorCloseTab: EditorStackProps["onCloseTab"];
@@ -39,6 +42,8 @@ type Props = {
   onSetMarkdownView: EditorStackProps["onSetMarkdownView"];
   onOpenGraph: () => void;
   onOpenTerminal: () => void;
+  /** Opens a file where every file opens; the board's card files go there. */
+  onOpenFile: (path: string, linked: LinkedFile) => void;
 };
 
 /**
@@ -55,6 +60,7 @@ export function WorkspaceSurface({
   onCwd,
   onExit,
   onFocusLeaf,
+  onSplitSized,
   registerEditorHandle,
   onEditorDirtyChange,
   onEditorCloseTab,
@@ -67,6 +73,7 @@ export function WorkspaceSurface({
   onSetMarkdownView,
   onOpenGraph,
   onOpenTerminal,
+  onOpenFile,
 }: Props) {
   const compact = useCompactLayout();
   const kind = activeTab?.kind;
@@ -79,6 +86,8 @@ export function WorkspaceSurface({
   const isGitDiffTab = kind === "git-diff" || kind === "git-commit-file";
   const isGitHistoryTab = kind === "git-history";
 
+  // A terminal's or an editor's own size reaches its whole view, the chrome
+  // around the grid or the code included (DL-599).
   return (
     <div className="relative h-full min-h-0">
       <div
@@ -87,6 +96,7 @@ export function WorkspaceSurface({
           !isTerminalTab && "invisible pointer-events-none",
         )}
         aria-hidden={!isTerminalTab}
+        data-font-surface={tabFontSurface("terminal")}
       >
         <TerminalStack
           tabs={tabs}
@@ -96,6 +106,7 @@ export function WorkspaceSurface({
           onCwd={onCwd}
           onExit={onExit}
           onFocusLeaf={onFocusLeaf}
+          onSplitSized={onSplitSized}
           compact={compact}
         />
       </div>
@@ -105,6 +116,7 @@ export function WorkspaceSurface({
           !isEditorTab && "invisible pointer-events-none",
         )}
         aria-hidden={!isEditorTab}
+        data-font-surface={tabFontSurface("editor")}
       >
         <EditorStack
           tabs={tabs}
@@ -148,6 +160,7 @@ export function WorkspaceSurface({
           !isAiDiffTab && "invisible pointer-events-none",
         )}
         aria-hidden={!isAiDiffTab}
+        data-font-surface={tabFontSurface("ai-diff")}
       >
         <AiDiffStack
           tabs={tabs}
@@ -162,6 +175,7 @@ export function WorkspaceSurface({
           !isGitDiffTab && "invisible pointer-events-none",
         )}
         aria-hidden={!isGitDiffTab}
+        data-font-surface={tabFontSurface("git-diff")}
       >
         <GitDiffStack tabs={tabs} activeId={activeId} />
       </div>
@@ -204,7 +218,12 @@ export function WorkspaceSurface({
             )}
             aria-hidden={!shown}
           >
-            <FeatureSurface kind={feature} focusKey={shown ? 1 : null} />
+            <FeatureSurface
+              kind={feature}
+              focusKey={shown ? 1 : null}
+              onOpenFile={onOpenFile}
+              shown={shown}
+            />
           </div>
         );
       })}

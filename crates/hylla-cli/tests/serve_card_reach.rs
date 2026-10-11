@@ -35,6 +35,8 @@ struct Sandbox {
 impl Sandbox {
     async fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
+        // The project serve works in, so a file here is linked where it lies.
+        std::fs::create_dir_all(dir.path().join(".git")).expect("a repository");
         let data_dir = dir.path().join("state");
         std::fs::create_dir_all(&data_dir).expect("data dir");
         std::fs::write(
@@ -60,6 +62,7 @@ impl Sandbox {
                     key: key.to_owned(),
                     author: Author::new(ORCH).expect("author"),
                     body: format!("card {key}"),
+                    to: Vec::new(),
                 },
                 &[],
             )
@@ -115,6 +118,7 @@ fn serve(config: &Path, pin: &[&str], calls: &[(&str, Value)]) -> Vec<Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
         .args(["--config", config.to_str().expect("utf8 config"), "serve"])
         .args(pin)
+        .current_dir(config.parent().expect("the sandbox holds the config"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -20,6 +20,14 @@ type Options = {
 
 const THRESHOLD = 5;
 
+/**
+ * How long a finger rests on a row before it lifts the row to move. A finger
+ * that slides first is scrolling, and a list too short to scroll gets no
+ * cancel from the browser to say so, so only a held finger is a drag. Short
+ * of the 700 ms after which the row's menu opens instead.
+ */
+export const LONG_PRESS_MS = 500;
+
 function parentDir(path: string): string {
   const i = path.lastIndexOf("/");
   if (i > 0) return path.slice(0, i);
@@ -88,6 +96,11 @@ export type ExplorerDragSession = {
   root: string;
   workspaceKey: string;
   source: string;
+  /**
+   * Whether the gesture may become a drag: at once for a mouse, only after a
+   * long press for a finger or pen.
+   */
+  held: boolean;
   active: boolean;
   target: string | null;
 };
@@ -99,6 +112,7 @@ type ExplorerDragEvent =
       distance: number;
       target: string | null;
     }
+  | { type: "lift"; pointerId: number }
   | {
       type: "finish";
       pointerId: number;
@@ -148,11 +162,30 @@ export function transitionExplorerDrag(
     };
   }
 
+  if (event.type === "lift") {
+    return {
+      session: { ...session, held: true, active: true },
+      cleanup: false,
+      suppressClick: false,
+      move: null,
+    };
+  }
+
   if (event.type === "move") {
     if (!session.active && event.distance < THRESHOLD) {
       return {
         session,
         cleanup: false,
+        suppressClick: false,
+        move: null,
+      };
+    }
+    // A finger that slides before the row lifts is scrolling: the gesture
+    // ends here and can never move anything.
+    if (!session.held) {
+      return {
+        session: null,
+        cleanup: true,
         suppressClick: false,
         move: null,
       };
@@ -245,14 +278,38 @@ export function useExplorerDnd({ rootPath, isDir, onMove }: Options) {
       const name = source.slice(source.lastIndexOf("/") + 1);
       const sx = e.clientX;
       const sy = e.clientY;
+      // A mouse means what it does; a finger or pen first has to hold still.
+      const byHand = e.pointerType !== "mouse";
       let session: ExplorerDragSession | null = {
         pointerId: e.pointerId,
         root: dragRoot,
         workspaceKey: optsRef.current.workspaceKey,
         source,
+        held: !byHand,
         active: false,
         target: null,
       };
+
+      // Once a finger has lifted a row the page must not scroll under it,
+      // or the browser takes the gesture back mid-drag. A pointer event
+      // cannot stop a scroll; only a touch event that is not passive can.
+      const holdPage = (ev: TouchEvent) => ev.preventDefault();
+      const lift = () => {
+        holdTimer = null;
+        if (session === null) return;
+        session = transitionExplorerDrag(session, {
+          type: "lift",
+          pointerId: session.pointerId,
+        }).session;
+        // The row the finger holds comes up under it, so the reader sees
+        // what they are about to move before anything moves.
+        lastPosRef.current = { x: sx, y: sy };
+        setDragLabel(name);
+        window.addEventListener("touchmove", holdPage, { passive: false });
+      };
+      let holdTimer: ReturnType<typeof setTimeout> | null = byHand
+        ? setTimeout(lift, LONG_PRESS_MS)
+        : null;
 
       const move = (ev: PointerEvent) => {
         if (
@@ -266,6 +323,18 @@ export function useExplorerDnd({ rootPath, isDir, onMove }: Options) {
         const wasActive = session.active;
         const distance = Math.hypot(ev.clientX - sx, ev.clientY - sy);
         if (!wasActive && distance < THRESHOLD) return;
+        if (!session.held) {
+          // A slide before the hold: a scroll, which ends the gesture.
+          settle(
+            transitionExplorerDrag(session, {
+              type: "move",
+              pointerId: ev.pointerId,
+              distance,
+              target: null,
+            }),
+          );
+          return;
+        }
         if (!wasActive) {
           lastPosRef.current = { x: ev.clientX, y: ev.clientY };
           setDragLabel(name);
@@ -300,24 +369,30 @@ export function useExplorerDnd({ rootPath, isDir, onMove }: Options) {
         }
       };
       const detach = () => {
+        if (holdTimer !== null) clearTimeout(holdTimer);
+        holdTimer = null;
         window.removeEventListener("pointermove", move);
         window.removeEventListener("pointerup", up);
         window.removeEventListener("pointercancel", cancel);
+        window.removeEventListener("touchmove", holdPage);
         cleanupRef.current = null;
       };
-      const end = (commit: boolean, pointerId?: number) => {
-        const transition = transitionExplorerDrag(
-          session,
-          pointerId === undefined
-            ? { type: "root-change" }
-            : {
-                type: "finish",
-                pointerId,
-                commit,
-                currentRoot: optsRef.current.rootPath,
-                currentWorkspaceKey: currentWorkspaceScopeKey(),
-              },
+      const end = (commit: boolean, pointerId?: number) =>
+        settle(
+          transitionExplorerDrag(
+            session,
+            pointerId === undefined
+              ? { type: "root-change" }
+              : {
+                  type: "finish",
+                  pointerId,
+                  commit,
+                  currentRoot: optsRef.current.rootPath,
+                  currentWorkspaceKey: currentWorkspaceScopeKey(),
+                },
+          ),
         );
+      const settle = (transition: ExplorerDragTransition) => {
         session = transition.session;
         if (!transition.cleanup) return;
         detach();
@@ -354,5 +429,15 @@ export function useExplorerDnd({ rootPath, isDir, onMove }: Options) {
 
   useEffect(() => () => cleanupRef.current?.(), []);
 
-  return { ghostRef, dragLabel, dropTargetDir, onPointerDown, onClickCapture };
+  /** Drops a gesture in progress, moving nothing: another control took it. */
+  const cancel = useCallback(() => cleanupRef.current?.(), []);
+
+  return {
+    ghostRef,
+    dragLabel,
+    dropTargetDir,
+    onPointerDown,
+    onClickCapture,
+    cancel,
+  };
 }

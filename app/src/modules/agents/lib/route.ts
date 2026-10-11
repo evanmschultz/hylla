@@ -22,6 +22,8 @@ type RouteArgs = {
   leafId?: number;
   /** The terminal is a private tab. */
   private?: boolean;
+  /** A terminal's wait that is its agent's idle prompt: nothing was asked. */
+  idle?: boolean;
   onActivate: () => void;
 };
 
@@ -37,6 +39,7 @@ export function routeAgentNotification({
   tabId = 0,
   leafId = 0,
   private: isPrivate = false,
+  idle = false,
   onActivate,
 }: RouteArgs): void {
   // The switch someone may have turned off before Notices existed stays an
@@ -69,6 +72,7 @@ export function routeAgentNotification({
         windowFocused: focused,
         looking: visible,
         private: isPrivate,
+        idle,
       },
       {
         agent,
@@ -81,9 +85,14 @@ export function routeAgentNotification({
 
   if (focused && visible) return;
 
-  useAgentStore
-    .getState()
-    .pushNotification({ source, agent, kind, tabId, leafId });
+  useAgentStore.getState().pushNotification({
+    source,
+    agent,
+    kind,
+    tabId,
+    leafId,
+    session: terminal?.session ?? null,
+  });
 
   if (!focused) {
     // A system banner can show on a locked or shared screen: a private tab's

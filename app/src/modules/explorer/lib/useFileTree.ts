@@ -16,6 +16,7 @@ import { isUnderRoot, listenFsChanged, WatchLeaseSession } from "./watch";
 
 export type DirEntry = {
   name: string;
+  /** A link is never followed by the listing, so what it leads to is unknown. */
   kind: "file" | "dir" | "symlink";
   size: number;
   mtime: number;
@@ -36,6 +37,11 @@ export type PendingCreate = {
   parentPath: string;
   kind: "file" | "dir";
 };
+
+/** What one move did: where the item went, or why it stayed. */
+export type MoveOutcome =
+  | { moved: true; from: string; to: string }
+  | { moved: false; reason: string };
 
 export function joinPath(parent: string, name: string): string {
   if (parent.endsWith("/")) return `${parent}${name}`;
@@ -450,7 +456,27 @@ function sameDirListing(a: DirEntry[], b: DirEntry[]): boolean {
 type Options = {
   onPathRenamed?: (from: string, to: string) => void;
   onPathDeleted?: (path: string) => void;
+  /**
+   * A folder below the root to open the tree at: every folder down to it
+   * opens in place of the ones last open under this root, which are neither
+   * recalled nor overwritten, so a browser used once to choose a folder
+   * leaves the explorer's own as it was.
+   */
+  openAt?: string;
 };
+
+/** The folders from just below `root` down to `folder`, top first. */
+function foldersDownTo(root: string, folder: string): string[] {
+  if (!folder.startsWith(`${root}/`)) return [];
+  const out: string[] = [];
+  let at = root;
+  for (const part of folder.slice(root.length + 1).split("/")) {
+    if (part === "") continue;
+    at = `${at}/${part}`;
+    out.push(at);
+  }
+  return out;
+}
 
 export function useFileTree(rootPath: string | null, options?: Options) {
   const showHidden = usePreferencesStore((s) => s.showHidden);
@@ -459,6 +485,9 @@ export function useFileTree(rootPath: string | null, options?: Options) {
   const gitDecorationsRef = useRef(gitDecorations);
   const workspace = useWorkspaceEnvStore((s) => s.env);
   const workspaceRef = useRef(cloneWorkspace(workspace));
+  // Read when the root is set; a later change is a new browser's to make.
+  const openAtRef = useRef(options?.openAt);
+  openAtRef.current = options?.openAt;
   const [nodes, setNodes] = useState<TreeState>({});
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
@@ -501,6 +530,8 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     (failure: unknown, root: string | null, epoch: number) => void
   >(() => undefined);
   const skipExpansionWatchRef = useRef(false);
+  /** The open folders the last expansion pass saw, to tell which just opened. */
+  const openSeenRef = useRef<Set<string>>(expanded);
   const rootPathRef = useRef(rootPath);
   const rootEpochRef = useRef(0);
   const requestGenerationsRef = useRef<Map<string, number>>(new Map());
@@ -596,9 +627,10 @@ export function useFileTree(rootPath: string | null, options?: Options) {
         return;
       }
 
+      // A link may be a folder the person opened, so its open state is kept.
       const liveDirs = new Set(
         entries
-          .filter((e) => e.kind === "dir")
+          .filter((e) => e.kind === "dir" || e.kind === "symlink")
           .map((e) => joinPath(path, e.name)),
       );
       const removedRoots: string[] = [];
@@ -887,7 +919,11 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     setPendingCreate(null);
     setRenaming(null);
 
-    const restored = recallExpansion(rootPath);
+    const openAt = openAtRef.current;
+    const restored =
+      openAt === undefined
+        ? recallExpansion(rootPath)
+        : foldersDownTo(rootPath, openAt);
     const restoredSet = new Set(restored);
     expandedRef.current = restoredSet;
     setExpanded(restoredSet);
@@ -928,7 +964,9 @@ export function useFileTree(rootPath: string | null, options?: Options) {
       });
 
     return () => {
-      rememberExpansion(rootPath, expandedRef.current);
+      if (openAt === undefined) {
+        rememberExpansion(rootPath, expandedRef.current);
+      }
     };
   }, [
     rootPath,
@@ -943,6 +981,11 @@ export function useFileTree(rootPath: string | null, options?: Options) {
   // new scope is skipped because the root lifecycle already reconciled the
   // restored expansion snapshot.
   useEffect(() => {
+    // A folded folder holds no watch lease, so what changed in it while folded
+    // was never heard: a folder that just opened is read again, cached or not.
+    const seen = openSeenRef.current;
+    const opened = new Set([...expanded].filter((p) => !seen.has(p)));
+    openSeenRef.current = expanded;
     if (skipExpansionWatchRef.current) {
       skipExpansionWatchRef.current = false;
       return;
@@ -981,7 +1024,7 @@ export function useFileTree(rootPath: string | null, options?: Options) {
         for (const path of expanded) {
           if (
             isUnder(path, rootPath) &&
-            !nodesRef.current[path] &&
+            (!nodesRef.current[path] || opened.has(path)) &&
             !inFlightGenerationsRef.current.has(path)
           ) {
             void fetchChildren(path);
@@ -1046,12 +1089,32 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     });
   }, []);
 
+  /** Closes a folder and every folder open inside it. */
+  const collapse = useCallback((path: string) => {
+    setExpanded((curr) => {
+      const next = new Set<string>();
+      for (const open of curr) if (!isUnder(open, path)) next.add(open);
+      return next.size === curr.size ? curr : next;
+    });
+  }, []);
+
+  /** Settles once the read has published, so a caller can act on its result. */
   const refresh = useCallback(
-    (path: string) => {
-      void fetchChildren(path);
-    },
+    (path: string): Promise<void> => fetchChildren(path),
     [fetchChildren],
   );
+
+  /**
+   * Whether the latest listing of the folder above still holds this folder.
+   * Read from the listing as it is published, not from the last render, so it
+   * answers right after a `refresh` of that folder settles.
+   */
+  const isListedDir = useCallback((path: string): boolean => {
+    const parent = nodesRef.current[dirname(path)];
+    if (parent?.status !== "loaded") return false;
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    return parent.entries.some((e) => e.kind === "dir" && e.name === name);
+  }, []);
 
   // --- mutations ---
 
@@ -1172,8 +1235,13 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     [fetchChildren, options],
   );
 
+  /**
+   * Moves `from` into `toDir`, keeping its name. Says what happened, so the
+   * caller can tell the person a move that did not happen and offer to undo
+   * one that did.
+   */
   const movePath = useCallback(
-    async (from: string, toDir: string) => {
+    async (from: string, toDir: string): Promise<MoveOutcome> => {
       const mutationRoot = rootPathRef.current;
       const mutationEpoch = rootEpochRef.current;
       const mutationWorkspace = cloneWorkspace(workspaceRef.current);
@@ -1182,14 +1250,18 @@ export function useFileTree(rootPath: string | null, options?: Options) {
         rootEpochRef.current === mutationEpoch;
       const name = from.slice(from.lastIndexOf("/") + 1);
       const to = joinPath(toDir, name);
-      if (to === from) return;
+      if (to === from) {
+        return { moved: false, reason: `${name} is already in ${toDir}.` };
+      }
       const target = nodesRef.current[toDir];
       if (
         target?.status === "loaded" &&
         target.entries.some((e) => e.name === name)
       ) {
-        console.warn(`move skipped: "${name}" already exists in ${toDir}`);
-        return;
+        return {
+          moved: false,
+          reason: `${toDir} already has something called ${name}.`,
+        };
       }
       try {
         await invoke("fs_rename", {
@@ -1197,15 +1269,30 @@ export function useFileTree(rootPath: string | null, options?: Options) {
           to,
           workspace: mutationWorkspace,
         });
-        if (!isCurrentMutation()) return;
+      } catch (e) {
+        console.error("fs_rename (move) failed:", e);
+        return { moved: false, reason: String(e) };
+      }
+      if (isCurrentMutation()) {
         options?.onPathRenamed?.(from, to);
         await Promise.all([fetchChildren(dirname(from)), fetchChildren(toDir)]);
-      } catch (e) {
-        if (isCurrentMutation()) console.error("fs_rename (move) failed:", e);
       }
+      return { moved: true, from, to };
     },
     [fetchChildren, options],
   );
+
+  /**
+   * Whether the link at `path` leads to a folder. A listing never follows a
+   * link, so this is asked only when the person opens one.
+   */
+  const linkIsDir = useCallback(async (path: string) => {
+    const stat = await invoke<{ is_dir: boolean }>("fs_stat", {
+      path,
+      workspace: cloneWorkspace(workspaceRef.current),
+    });
+    return stat.is_dir;
+  }, []);
 
   return {
     nodes,
@@ -1214,8 +1301,11 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     pendingCreate,
     renaming,
     toggle,
+    linkIsDir,
     expand,
+    collapse,
     refresh,
+    isListedDir,
     beginCreate,
     cancelCreate,
     commitCreate,

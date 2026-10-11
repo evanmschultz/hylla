@@ -1,82 +1,139 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// @vitest-environment jsdom
 
-const native = vi.hoisted(() => ({
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DesktopIpc } from "../terminalBoundary.test-support";
+import {
+  clipboardFailure,
+  dismissClipboardFailure,
+  NO_TEXT_ON_CLIPBOARD,
+  readTerminalClipboard,
+  writeTerminalClipboard,
+} from "./terminalClipboard";
+
+// The plugin is Tauri's, across IPC: the true boundary of this module. What
+// the native clipboard answers to a read and a write.
+const native = {
   readText: vi.fn<() => Promise<string>>(),
-  writeText: vi.fn<(t: string) => Promise<void>>(),
-}));
-vi.mock("@tauri-apps/plugin-clipboard-manager", () => native);
+  writeText: vi.fn<(text: string) => Promise<void>>(),
+};
+const ipc = new DesktopIpc().install();
+const answer = (cmd: string, args: unknown) => {
+  if (cmd === "plugin:clipboard-manager|read_text") return native.readText();
+  if (cmd === "plugin:clipboard-manager|write_text") {
+    return native.writeText((args as { text: string }).text);
+  }
+  throw new Error(`unexpected ${cmd}`);
+};
 
 const web = {
   readText: vi.fn<() => Promise<string>>(),
-  writeText: vi.fn<(t: string) => Promise<void>>(),
+  writeText: vi.fn<(text: string) => Promise<void>>(),
 };
 
-const original = globalThis.navigator;
-const LINUX = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15";
-const MAC =
-  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15";
-
-function platform(userAgent: string) {
-  Object.defineProperty(globalThis, "navigator", {
-    configurable: true,
-    value: { userAgent, clipboard: web },
-  });
+/** The desktop app's web view: Tauri's IPC is there, as installed above. */
+function desktopApp() {
+  expect(
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__,
+  ).toBeDefined();
 }
 
-async function load() {
-  vi.resetModules();
-  return import("./terminalClipboard");
+/** A page served to a plain browser: no Tauri IPC at all. */
+function browserPreview() {
+  vi.stubGlobal("__TAURI_INTERNALS__", undefined);
 }
 
-describe("terminalClipboard", () => {
-  beforeEach(() => {
-    native.readText.mockReset();
-    native.writeText.mockReset();
-    web.readText.mockReset();
-    web.writeText.mockReset();
+beforeEach(() => {
+  vi.resetAllMocks();
+  ipc.reset(answer);
+  dismissClipboardFailure();
+  vi.stubGlobal("navigator", { clipboard: web });
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+describe("the desktop app's terminal clipboard", () => {
+  it("reads and writes the native clipboard, never the web one", async () => {
+    desktopApp();
+    native.readText.mockResolvedValue("external copy");
+    native.writeText.mockResolvedValue();
+    await expect(readTerminalClipboard()).resolves.toBe("external copy");
+    await expect(writeTerminalClipboard("selection")).resolves.toBe(true);
+    expect(native.writeText).toHaveBeenCalledWith("selection");
+    expect(web.readText).not.toHaveBeenCalled();
+    expect(web.writeText).not.toHaveBeenCalled();
+    expect(clipboardFailure()).toBeNull();
   });
 
-  afterEach(() => {
-    Object.defineProperty(globalThis, "navigator", {
-      configurable: true,
-      value: original,
+  it("reads a clipboard holding only an image as empty, and says nothing", async () => {
+    desktopApp();
+    native.readText.mockRejectedValue(NO_TEXT_ON_CLIPBOARD);
+    await expect(readTerminalClipboard()).resolves.toBe("");
+    expect(clipboardFailure()).toBeNull();
+  });
+
+  it("shows a failed read and pastes nothing", async () => {
+    desktopApp();
+    native.readText.mockRejectedValue("clipboard busy");
+    await expect(readTerminalClipboard()).resolves.toBeNull();
+    expect(clipboardFailure()).toEqual({
+      action: "paste",
+      reason: "clipboard busy",
     });
-  });
-
-  it("reads the native clipboard first on Linux", async () => {
-    platform(LINUX);
-    native.readText.mockResolvedValue("native");
-    web.readText.mockResolvedValue("web");
-    const { readTerminalClipboard } = await load();
-    await expect(readTerminalClipboard()).resolves.toBe("native");
     expect(web.readText).not.toHaveBeenCalled();
   });
 
-  it("falls back to the web clipboard when the native read fails", async () => {
-    platform(LINUX);
-    native.readText.mockRejectedValue(new Error("no ipc"));
-    web.readText.mockResolvedValue("web");
-    const { readTerminalClipboard } = await load();
-    await expect(readTerminalClipboard()).resolves.toBe("web");
+  it("clears a shown read failure once a read works", async () => {
+    desktopApp();
+    native.readText.mockRejectedValueOnce("clipboard busy");
+    await readTerminalClipboard();
+    native.readText.mockResolvedValue("retry");
+    await expect(readTerminalClipboard()).resolves.toBe("retry");
+    expect(clipboardFailure()).toBeNull();
   });
 
-  it("never touches the native clipboard off Linux", async () => {
-    platform(MAC);
+  it("shows a failed write", async () => {
+    desktopApp();
+    native.writeText.mockRejectedValue("clipboard busy");
+    await expect(writeTerminalClipboard("text")).resolves.toBe(false);
+    expect(clipboardFailure()).toEqual({
+      action: "copy",
+      reason: "clipboard busy",
+    });
+  });
+});
+
+describe("the phone and the browser preview", () => {
+  it("the phone build reads the web clipboard: its shell has no plugin", async () => {
+    desktopApp();
+    vi.stubEnv("MODE", "mobile");
     web.readText.mockResolvedValue("web");
-    const { readTerminalClipboard, writeTerminalClipboard } = await load();
     await expect(readTerminalClipboard()).resolves.toBe("web");
-    await writeTerminalClipboard("x");
     expect(native.readText).not.toHaveBeenCalled();
-    expect(native.writeText).not.toHaveBeenCalled();
-    expect(web.writeText).toHaveBeenCalledWith("x");
   });
 
-  it("writes the native clipboard first on Linux", async () => {
-    platform(LINUX);
-    native.writeText.mockResolvedValue();
-    const { writeTerminalClipboard } = await load();
-    await writeTerminalClipboard("copied");
-    expect(native.writeText).toHaveBeenCalledWith("copied");
-    expect(web.writeText).not.toHaveBeenCalled();
+  it("shows the web view's refusal instead of reading it as empty", async () => {
+    vi.stubEnv("MODE", "mobile");
+    // WebKit's DOMException is an Error, as WebIDL has it; jsdom's is not.
+    web.readText.mockRejectedValue(
+      Object.assign(new Error("The request is not allowed"), {
+        name: "NotAllowedError",
+      }),
+    );
+    await expect(readTerminalClipboard()).resolves.toBeNull();
+    expect(clipboardFailure()).toEqual({
+      action: "paste",
+      reason: "The request is not allowed",
+    });
+  });
+
+  it("a browser preview uses the web clipboard", async () => {
+    browserPreview();
+    web.writeText.mockResolvedValue();
+    await expect(writeTerminalClipboard("preview")).resolves.toBe(true);
+    expect(web.writeText).toHaveBeenCalledWith("preview");
+    expect(native.writeText).not.toHaveBeenCalled();
+    expect(ipc.commands()).toEqual([]);
   });
 });

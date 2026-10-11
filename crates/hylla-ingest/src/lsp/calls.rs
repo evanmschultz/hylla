@@ -9,38 +9,44 @@
 //! It is recorded on the calling unit instead, so the edge can be made once
 //! the callee is ingested.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bage::lsp::{Client, LspError, SymbolLocation, byte_offset};
+use bage::lsp::{CallTarget, Client, LspError, PositionQuery, SymbolLocation};
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, ExternalCall, Node, NodeId, Scope, Snapshot,
     SnapshotWindow,
 };
+use serde::Serialize;
 use thiserror::Error;
 
 use crate::embedding::EmbeddingUnits;
-use crate::lsp::session::LspSessions;
+use crate::lsp::documents::{Document, Documents};
+use crate::lsp::ready::{NotReady, ReadyGates};
+use crate::lsp::session::{LspSessions, SessionScope};
 use crate::lsp::symbols::{self, ContainmentDepth, Plan, SymbolError};
-use crate::source::SourceTree;
-
-pub use crate::lsp::symbols::first_import_uses;
 
 /// Provenance of every edge this pass builds.
 pub const LSP_CALLS_PROVENANCE: &str = "lsp.call_hierarchy@0.1.0";
 
 /// What [`CallEdgeError::TimedOut`] says: which server, about which file, and
-/// which declared bound expired.
-#[derive(Debug, Error)]
+/// which declared bound expired; what that bound expiring means; and the
+/// command that declares a longer one.
+#[derive(Debug, Clone, PartialEq, Eq, Error, Serialize)]
 #[error(
     "`{language}` server `{command}` did not answer {request} for {path} within the declared \
-     {bound} = {} ms. This is a time limit on this system, not a defect in the ingested code, \
-     and nothing was published: retry when the machine is less loaded, or declare a longer \
-     {bound}. Last seen: {cause}",
-    after.as_millis()
+     lsp.session_bounds.{bound} = {} ms{}. Nothing was published. {} If it is still loading, \
+     declare a longer bound: `hylla settings set lsp.session_bounds '{{\"{bound}\": <ms>}}'`. \
+     Last seen: {cause}",
+    after.as_millis(),
+    per_attempt.map_or_else(String::new, |each| format!(
+        ", each attempt waiting at most lsp.session_bounds.call_timeout_ms = {} ms",
+        each.as_millis()
+    )),
+    Meaning(bound, *still_loading)
 )]
 pub struct ServerTimedOut {
     /// Parser language name.
@@ -54,9 +60,63 @@ pub struct ServerTimedOut {
     /// The declared session bound that expired, by its settings name.
     pub bound: &'static str,
     /// The declared value of `bound`.
+    #[serde(rename = "after_ms", serialize_with = "millis")]
     pub after: Duration,
+    /// For a query deadline, the declared `call_timeout_ms`: an attempt
+    /// unanswered that long is abandoned and asked again, so a server slower
+    /// than it fails however long the deadline is.
+    #[serde(rename = "per_attempt_ms", serialize_with = "optional_millis")]
+    pub per_attempt: Option<Duration>,
+    /// Whether the server still said it was loading when the bound ran out:
+    /// its declared ready signal never held. Time can cure that; a probe that
+    /// never left its file, with the signal held, it cannot.
+    pub still_loading: bool,
     /// bage's refusal, verbatim.
     pub cause: String,
+}
+
+/// What one expired bound says about the server, so the message names the
+/// likely cause rather than blaming the machine.
+struct Meaning<'a>(&'a str, bool);
+
+impl std::fmt::Display for Meaning<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            "ready_deadline_ms" if self.1 => f.write_str(
+                "The server was still loading its project when the bound ran out: its own \
+                 ready signal never said it had finished. A first ingest of a branch builds \
+                 the project's build scripts and proc macros, kept for the next ingest of the \
+                 same branch, so a later ingest loads faster.",
+            ),
+            "ready_deadline_ms" => f.write_str(
+                "The server never showed that it had loaded a project holding this file: no name \
+                 used there was followed out of the file, or its ready signal never held. Most \
+                 often the file belongs to a project the server was not told to load, such as a \
+                 workspace nested below the ingest root that is not among the server's linked \
+                 projects (`hylla lsp list` shows the declaration); waiting longer does not cure \
+                 that.",
+            ),
+            _ => f.write_str(
+                "The server is running but did not answer this request. It may still be \
+                 indexing a large project, or be unable to answer for this file.",
+            ),
+        }
+    }
+}
+
+/// A bound as the milliseconds it is declared in.
+fn millis<S: serde::Serializer>(after: &Duration, to: S) -> Result<S::Ok, S::Error> {
+    to.serialize_u128(after.as_millis())
+}
+
+fn optional_millis<S: serde::Serializer>(
+    after: &Option<Duration>,
+    to: S,
+) -> Result<S::Ok, S::Error> {
+    match after {
+        Some(after) => millis(after, to),
+        None => to.serialize_none(),
+    }
 }
 
 /// The call pass could not build its edges.
@@ -122,6 +182,13 @@ pub struct CallEdges {
     /// Units whose name does not occur in their own span, so no position
     /// names them to a server.
     pub unnamed_units: Vec<NodeId>,
+    /// Units the server placed no call-hierarchy item at, asked again once it
+    /// was ready, sorted: never asked for their calls.
+    pub unplaced: Vec<NodeId>,
+    /// How long the slowest server took to load its project. Each server is
+    /// asked for calls as soon as it is ready, so this overlaps the queries
+    /// of the servers that were ready sooner.
+    pub warm_up: Duration,
 }
 
 /// One outgoing call as the server reported it: the caller unit queried, where
@@ -142,29 +209,36 @@ struct Callee {
 }
 
 impl Callee {
-    /// The callee as data on its caller; `path` root-relative when the server
-    /// placed it inside `root`.
+    /// The callee as data on its caller, every path inside `root` written
+    /// relative to it. `root` is the workspace this run's server was opened at,
+    /// which differs per run and per machine, and a server can name a callee by
+    /// its file (a dynamically imported module), not only place it there.
     fn external(&self, root: &Utf8Path) -> ExternalCall {
         ExternalCall {
-            name: self.name.clone(),
-            detail: self.detail.clone(),
-            path: Utf8Path::new(&self.path)
-                .strip_prefix(root)
-                .map_or_else(|_| self.path.clone(), |rel| rel.to_string()),
+            name: root_relative(root, &self.name),
+            detail: root_relative(root, &self.detail),
+            path: root_relative(root, &self.path),
             line: self.line,
             character: self.character,
         }
     }
 }
 
+/// `text` with every absolute path inside `root` made relative to it.
+fn root_relative(root: &Utf8Path, text: &str) -> String {
+    let inside = format!("{}/", root.as_str().trim_end_matches('/'));
+    text.replace(&inside, "")
+}
+
 /// Asks every session for the outgoing calls of its language's declared units
 /// and joins the answers onto `nodes`.
 ///
 /// `root` is the absolute directory the servers were opened at, holding the
-/// same bytes `source` reads. Each server is first gated by
-/// [`Client::await_ready`] at a use of an imported name (`import_uses`, from
-/// [`first_import_uses`]): an empty call list from a server that has not loaded
-/// the project would otherwise read as "calls nothing".
+/// same bytes `documents` reads. Each server first passes its readiness gate
+/// (`ready`): an empty call list from a server that has not loaded the
+/// project would otherwise read as "calls nothing". Every server waits on its
+/// own gate at once, and is asked as soon as it passes: this is the servers'
+/// warm-up, and later passes pass the same gates at once.
 ///
 /// # Errors
 /// [`CallEdgeError`] naming the node, file, or server that failed.
@@ -173,9 +247,11 @@ pub async fn build(
     sessions: &mut LspSessions,
     root: &Utf8Path,
     parallelism: NonZeroUsize,
+    in_flight: NonZeroUsize,
     units: &EmbeddingUnits,
-    source: &SourceTree,
-    import_uses: &BTreeMap<Utf8PathBuf, usize>,
+    documents: &Documents,
+    ready: &Arc<ReadyGates>,
+    names: &HashMap<NodeId, u64>,
     artifact: &ArtifactRef,
     version: Snapshot,
     nodes: &[Node],
@@ -188,7 +264,8 @@ pub async fn build(
     let mut by_language = symbols::collect(
         &served,
         units,
-        source,
+        documents,
+        names,
         nodes,
         depth,
         EmbeddingUnits::is_unit as symbols::Select,
@@ -202,23 +279,60 @@ pub async fn build(
             language: language.clone(),
         });
     }
-    let (queries, unnamed_units) = symbols::plan(&mut by_language, import_uses);
+    let (queries, unnamed_units) = symbols::plan(&mut by_language);
 
-    let texts = Arc::new(symbols::texts(&by_language));
     let queries = Arc::new(queries);
     let absolute = root.to_owned();
+    let started = std::time::Instant::now();
+    let loading: Arc<std::sync::Mutex<BTreeSet<String>>> = Arc::new(std::sync::Mutex::new(
+        sessions.scopes().map(|s| s.label().to_owned()).collect(),
+    ));
+    let reporter = still_loading(Arc::clone(&loading), sessions.ready_deadline(), started);
     let answers = {
-        let texts = Arc::clone(&texts);
         let queries = Arc::clone(&queries);
+        let waiting = Arc::clone(ready);
+        let ready = Arc::clone(ready);
+        let wait_root = absolute.clone();
+        let loading = Arc::clone(&loading);
         sessions
-            .run_each(parallelism, move |language, client| {
-                let Some(plan) = queries.get(language) else {
-                    return Ok(Vec::new());
-                };
-                outgoing(client, &absolute, language, plan, &texts)
-            })
+            .run_each_ready(
+                parallelism,
+                move |scope, client| {
+                    let outcome = waiting.wait(scope, client, &wait_root, None);
+                    tracing::info!(
+                        server = scope.label(),
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        ready = outcome.is_ok(),
+                        "language server warm-up ended"
+                    );
+                    loading
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(scope.label());
+                    outcome
+                },
+                move |scope, client| {
+                    let Some(plan) = queries.get(scope.language()) else {
+                        return Ok((Vec::new(), Vec::new()));
+                    };
+                    outgoing(
+                        client,
+                        &absolute,
+                        scope,
+                        &plan.within(scope),
+                        &ready,
+                        in_flight,
+                    )
+                },
+            )
             .await
     };
+    reporter.abort();
+    let warm_up = answers
+        .iter()
+        .map(|answer| answer.output.0)
+        .max()
+        .unwrap_or_default();
 
     let mut pairs: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
     let mut external: BTreeMap<NodeId, BTreeSet<ExternalCall>> = BTreeMap::new();
@@ -228,10 +342,14 @@ pub async fn build(
             .or_default()
             .insert(callee.external(root));
     };
+    let call_timeout = sessions.call_timeout();
+    let mut unplaced: Vec<NodeId> = Vec::new();
     for answer in answers {
-        let callees = answer
+        let (callees, placed_nowhere) = answer
             .output
-            .map_err(|failed| refusal(&answer.language, &answer.command, failed))?;
+            .1
+            .map_err(|failed| refusal(&answer.language, &answer.command, failed, call_timeout))?;
+        unplaced.extend(placed_nowhere);
         let Some(units) = by_language.get(&answer.language) else {
             callees
                 .iter()
@@ -240,7 +358,7 @@ pub async fn build(
         };
         for callee in callees {
             let from = calling_unit(&callee, units);
-            let Some((path, (text, file_units))) = Utf8Path::new(&callee.path)
+            let Some((path, (document, file_units))) = Utf8Path::new(&callee.path)
                 .strip_prefix(root)
                 .ok()
                 .and_then(|rel| units.files.get_key_value(rel))
@@ -248,15 +366,15 @@ pub async fn build(
                 record_external(&from, &callee);
                 continue;
             };
-            let byte = byte_offset(text.as_bytes(), callee.line, callee.character).map_err(|e| {
-                CallEdgeError::Position {
+            let byte = document
+                .byte_offset(callee.line, callee.character)
+                .map_err(|e| CallEdgeError::Position {
                     language: answer.language.clone(),
                     path: path.clone(),
                     line: callee.line,
                     character: callee.character,
                     cause: e.to_string(),
-                }
-            })? as u64;
+                })? as u64;
             let Some(target) = symbols::innermost(file_units, byte) else {
                 record_external(&from, &callee);
                 continue;
@@ -273,7 +391,9 @@ pub async fn build(
     }
 
     let scope = Scope::Artifact(artifact.clone());
+    unplaced.sort();
     Ok(CallEdges {
+        unplaced,
         edges: pairs
             .into_iter()
             .map(|(from, to)| calls_edge(from, to, &scope, version))
@@ -283,54 +403,111 @@ pub async fn build(
             .map(|(from, calls)| (from, calls.into_iter().collect()))
             .collect(),
         unnamed_units,
+        warm_up,
     })
 }
 
-/// A server failure and the root-relative file being asked about when it
-/// happened. bage's time-bound errors name a request method but not always a
-/// file, and a refusal a user can act on names both.
-struct Failed {
-    path: Utf8PathBuf,
-    source: Box<LspError>,
-}
+/// Why one server's share of the pass failed: a server failure and the
+/// root-relative file being asked about when it happened. bage's time-bound
+/// errors name a request method but not always a file, and a refusal a user
+/// can act on names both.
+type Failed = NotReady;
 
 /// Binds a file to whatever its request fails with.
 fn about(path: &Utf8Path) -> impl Fn(LspError) -> Failed + '_ {
-    move |source| Failed {
+    move |source| NotReady {
         path: path.to_owned(),
         source: Box::new(source),
     }
 }
 
+/// Says, at each twentieth of the declared ready deadline, which servers are
+/// still loading their projects and how much of the deadline has gone, until
+/// none is: a warm-up that runs for minutes otherwise reads as a hang.
+fn still_loading(
+    loading: Arc<std::sync::Mutex<BTreeSet<String>>>,
+    deadline: Duration,
+    started: std::time::Instant,
+) -> tokio::task::JoinHandle<()> {
+    let every = (deadline / 20).max(Duration::from_millis(1));
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(every);
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            let waiting: Vec<String> = loading
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .cloned()
+                .collect();
+            if waiting.is_empty() {
+                break;
+            }
+            tracing::info!(
+                loading = ?waiting,
+                elapsed_s = started.elapsed().as_secs(),
+                ready_deadline_s = deadline.as_secs(),
+                "language servers still loading their projects ({} of {} s of the declared \
+                 lsp.session_bounds.ready_deadline_ms): {}",
+                started.elapsed().as_secs(),
+                deadline.as_secs(),
+                waiting.join(", ")
+            );
+        }
+    })
+}
+
 /// The typed refusal for one server's failure: an expired declared bound is
 /// told apart from every other cause, because only it is cured by time.
-fn refusal(language: &str, command: &str, failed: Failed) -> CallEdgeError {
-    let cause = failed.source.to_string();
-    let expired = match *failed.source {
-        // One declared bound covers both halves of the readiness gate, so a
-        // signal that never held and a probe that never resolved refuse alike;
-        // `cause` carries which half it was.
-        LspError::ReadySignalDeadline { after, .. }
-        | LspError::ReadyProbeDeadline { after, .. } => {
-            Some(("the readiness probe".to_owned(), "ready_deadline_ms", after))
-        }
+fn refusal(language: &str, command: &str, failed: Failed, call_timeout: Duration) -> CallEdgeError {
+    let NotReady { path, source } = failed;
+    let cause = source.to_string();
+    let expired = match *source {
+        // One declared bound covers both halves of the readiness gate; which
+        // half ran out decides what the refusal says: a signal that never held
+        // is a server still loading, a probe that never resolved one that
+        // loaded something else.
+        LspError::ReadySignalDeadline { after, .. } => Some((
+            "the readiness probe".to_owned(),
+            "ready_deadline_ms",
+            after,
+            None,
+            true,
+        )),
+        LspError::ReadyProbeDeadline { after, .. }
+        | LspError::ReadyProbesDeadline { after, .. } => Some((
+            "the readiness probe".to_owned(),
+            "ready_deadline_ms",
+            after,
+            None,
+            false,
+        )),
         // A single unanswered call is retried by bage and only ever surfaces
         // as this deadline.
-        LspError::QueryDeadline { method, after, .. } => {
-            Some((format!("`{method}`"), "query_deadline_ms", after))
-        }
+        LspError::QueryDeadline { method, after, .. } => Some((
+            format!("`{method}`"),
+            "query_deadline_ms",
+            after,
+            Some(call_timeout),
+            false,
+        )),
         _ => None,
     };
     match expired {
-        Some((request, bound, after)) => CallEdgeError::TimedOut(Box::new(ServerTimedOut {
-            language: language.to_owned(),
-            command: command.to_owned(),
-            path: failed.path,
-            request,
-            bound,
-            after,
-            cause,
-        })),
+        Some((request, bound, after, per_attempt, still_loading)) => {
+            CallEdgeError::TimedOut(Box::new(ServerTimedOut {
+                language: language.to_owned(),
+                command: command.to_owned(),
+                path,
+                request,
+                bound,
+                after,
+                per_attempt,
+                still_loading,
+                cause,
+            }))
+        }
         None => CallEdgeError::Query {
             language: language.to_owned(),
             command: command.to_owned(),
@@ -339,50 +516,111 @@ fn refusal(language: &str, command: &str, failed: Failed) -> CallEdgeError {
     }
 }
 
+/// Asks the server for the call-hierarchy items at `queries`' declaration
+/// names, up to `in_flight` at once; one outcome per query, in order.
+fn prepare(
+    client: &mut Client,
+    root: &Utf8Path,
+    queries: &[&symbols::Query],
+    in_flight: NonZeroUsize,
+) -> Vec<Result<Vec<CallTarget>, LspError>> {
+    let paths: Vec<Utf8PathBuf> = queries.iter().map(|q| root.join(&q.path)).collect();
+    let asks: Vec<PositionQuery<'_>> = queries
+        .iter()
+        .zip(&paths)
+        .map(|(query, path)| PositionQuery {
+            path: path.as_str(),
+            content: query.document.text(),
+            line: query.line,
+            character: query.character,
+        })
+        .collect();
+    client.prepare_call_hierarchy_many(&asks, in_flight)
+}
+
+/// Queues every item of `found` that names `query`'s own declaration, to be
+/// asked for its outgoing calls.
+fn keep_declared<'q>(
+    query: &'q symbols::Query,
+    found: Vec<CallTarget>,
+    root: &Utf8Path,
+    asking: &mut Vec<&'q symbols::Query>,
+    targets: &mut Vec<CallTarget>,
+) -> Result<(), Failed> {
+    let failed = about(&query.path);
+    for target in found {
+        if declares(query, root, query.document.as_ref(), &target.location).map_err(&failed)? {
+            asking.push(query);
+            targets.push(target);
+        }
+    }
+    Ok(())
+}
+
 /// Runs on the blocking pool: gate, then every query of one language.
+/// Returns the callees, and the units a ready server placed no item at.
+///
+/// Up to `in_flight` requests are outstanding on the server at once; answers
+/// are matched to their questions by request, so the edges are those a
+/// one-at-a-time pass builds. The queries go in chunks so progress is still
+/// reported while a large pass runs.
+///
+/// A declaration's own name with NO item is not taken as an answer at once.
+/// rust-analyzer reloads its workspace in the middle of a pass — measured on
+/// this repository: it withdrew its ready signal and, until it restored it,
+/// answered a quarter of these questions with an empty success, retried
+/// refusals included, where a ready server leaves only code its build
+/// configuration excludes without one. Taken as an answer, a unit is never
+/// asked for its calls and every edge from it is lost. So each such question
+/// is asked again once the server passes its ready gate again; what the ready
+/// server still places nowhere is returned, to be reported, not dropped.
 fn outgoing(
     client: &mut Client,
     root: &Utf8Path,
-    language: &str,
+    scope: &SessionScope,
     plan: &Plan,
-    texts: &BTreeMap<(String, Utf8PathBuf), String>,
-) -> Result<Vec<Callee>, Failed> {
-    let text = |path: &Utf8Path| {
-        texts
-            .get(&(language.to_owned(), path.to_owned()))
-            .map(String::as_str)
-            .expect("every query's file text is held")
+    ready: &ReadyGates,
+    in_flight: NonZeroUsize,
+) -> Result<(Vec<Callee>, Vec<NodeId>), Failed> {
+    let Some(first) = plan.queries.first() else {
+        return Ok((Vec::new(), Vec::new()));
     };
-    let Some(probe) = symbols::readiness_probe(plan) else {
-        return Ok(Vec::new());
-    };
-    client
-        .await_ready(
-            root.join(&probe.path).as_str(),
-            text(&probe.path),
-            probe.line,
-            probe.character,
-        )
-        .map_err(about(&probe.path))?;
+    ready.wait(scope, client, root, Some(&first.probe()))?;
     let mut callees = Vec::new();
-    let mut progress = symbols::QueryProgress::new("calls", language, plan.queries.len());
-    for query in &plan.queries {
-        progress.tick();
-        let failed = about(&query.path);
-        let targets = client
-            .prepare_call_hierarchy(
-                root.join(&query.path).as_str(),
-                text(&query.path),
-                query.line,
-                query.character,
-            )
-            .map_err(&failed)?;
-        let caller = text(&query.path).as_bytes();
-        for target in targets {
-            if !declares(query, root, caller, &target.location).map_err(&failed)? {
-                continue;
+    let mut unplaced = Vec::new();
+    let mut progress = symbols::QueryProgress::new("calls", scope.label(), plan.queries.len());
+    for chunk in plan
+        .queries
+        .chunks(symbols::chunk_len(plan.queries.len(), in_flight))
+    {
+        let mut asking: Vec<&symbols::Query> = Vec::new();
+        let mut targets: Vec<CallTarget> = Vec::new();
+        let all: Vec<&symbols::Query> = chunk.iter().collect();
+        let mut empty: Vec<&symbols::Query> = Vec::new();
+        for (query, answer) in all.iter().zip(prepare(client, root, &all, in_flight)) {
+            let found = answer.map_err(about(&query.path))?;
+            if found.is_empty() {
+                empty.push(query);
+            } else {
+                keep_declared(query, found, root, &mut asking, &mut targets)?;
             }
-            for call in client.outgoing_calls(&target).map_err(&failed)? {
+        }
+        if let Some(gate) = empty.first() {
+            ready.wait(scope, client, root, Some(&gate.probe()))?;
+            for (query, answer) in empty.iter().zip(prepare(client, root, &empty, in_flight)) {
+                let found = answer.map_err(about(&query.path))?;
+                if found.is_empty() {
+                    unplaced.push(query.node.clone());
+                } else {
+                    keep_declared(query, found, root, &mut asking, &mut targets)?;
+                }
+            }
+        }
+        let answers = client.outgoing_calls_many(&targets, in_flight);
+        for (query, calls) in asking.into_iter().zip(answers) {
+            let failed = about(&query.path);
+            let caller = query.document.as_ref();
+            for call in calls.map_err(&failed)? {
                 // One callee per SITE: a unit that calls the same callee from
                 // two places may have been split between them, and one row per
                 // callee could only name one of the two pieces.
@@ -394,7 +632,8 @@ fn outgoing(
                             == Some(query.path.as_path())
                     })
                     .map(|site| {
-                        byte_offset(caller, site.start_line, site.start_char)
+                        caller
+                            .byte_offset(site.start_line, site.start_char)
                             .map(|byte| Some(byte as u64))
                     })
                     .collect::<Result<_, _>>()
@@ -417,8 +656,9 @@ fn outgoing(
                 }
             }
         }
+        chunk.iter().for_each(|_| progress.tick());
     }
-    Ok(callees)
+    Ok((callees, unplaced))
 }
 
 /// Whether the server answered about the DECLARATION the query names.
@@ -440,13 +680,13 @@ fn outgoing(
 fn declares(
     query: &symbols::Query,
     root: &Utf8Path,
-    caller: &[u8],
+    caller: &Document,
     at: &SymbolLocation,
 ) -> Result<bool, LspError> {
     if Utf8Path::new(&at.path).strip_prefix(root).ok() != Some(query.path.as_path()) {
         return Ok(false);
     }
-    let byte = byte_offset(caller, at.start_line, at.start_char)? as u64;
+    let byte = caller.byte_offset(at.start_line, at.start_char)? as u64;
     Ok((query.start..query.end).contains(&byte))
 }
 
@@ -511,21 +751,21 @@ mod tests {
         symbols.files.insert(
             Utf8PathBuf::from("lib.rs"),
             (
-                String::new(),
+                Arc::new(Document::new(String::new())),
                 vec![
                     Symbol {
                         id: unit("wide_0"),
-                        name: "wide".to_owned(),
                         start: 0,
                         end: 100,
+                        name_at: Some(7),
                         depth: 1,
                         queryable: true,
                     },
                     Symbol {
                         id: unit("wide_1"),
-                        name: "wide".to_owned(),
                         start: 100,
                         end: 200,
+                        name_at: None,
                         depth: 1,
                         queryable: true,
                     },
@@ -557,6 +797,28 @@ mod tests {
         );
     }
 
+    /// Every field the server wrote a workspace path into is stored relative to
+    /// the root, and a path outside it is kept as the server reported it.
+    #[test]
+    fn an_external_callee_carries_no_workspace_path() {
+        let root = Utf8Path::new("/data/lsp-workspaces/41-0");
+        let mut module = callee(None);
+        module.name = "/data/lsp-workspaces/41-0/src/data.json".to_owned();
+        module.detail = "import(\"/data/lsp-workspaces/41-0/src/data.json\")".to_owned();
+        module.path = "/data/lsp-workspaces/41-0/src/data.json".to_owned();
+        let stored = module.external(root);
+        assert_eq!(stored.name, "src/data.json");
+        assert_eq!(stored.detail, "import(\"src/data.json\")");
+        assert_eq!(stored.path, "src/data.json");
+
+        let std_callee = callee(None).external(root);
+        assert_eq!(
+            std_callee.path, "/root/other.rs",
+            "outside the root: as reported"
+        );
+        assert_eq!(std_callee.name, "helper");
+    }
+
     #[test]
     fn a_call_with_no_site_stays_on_the_queried_unit() {
         assert_eq!(
@@ -578,6 +840,7 @@ mod tests {
         symbols::Query {
             node: unit("wide_0"),
             path: Utf8PathBuf::from("lib.rs"),
+            document: Arc::new(Document::new(String::new())),
             line: 0,
             character: 7,
             start: 0,
@@ -601,7 +864,7 @@ mod tests {
             declares(
                 &query(),
                 Utf8Path::new("/root"),
-                b"pub fn wide() {}\n",
+                &Document::new("pub fn wide() {}\n".to_owned()),
                 &at(0, 7)
             )
             .expect("a well-formed position resolves")
@@ -612,26 +875,32 @@ mod tests {
     fn a_declaration_outside_the_queried_span_answers_another_question() {
         let long = "x".repeat(200) + "\npub fn wide() {}\n";
         assert!(
-            !declares(&query(), Utf8Path::new("/root"), long.as_bytes(), &at(1, 7))
-                .expect("a well-formed position resolves")
+            !declares(
+                &query(),
+                Utf8Path::new("/root"),
+                &Document::new(long),
+                &at(1, 7)
+            )
+            .expect("a well-formed position resolves")
         );
     }
 
-    /// A position the caller's bytes cannot resolve is an ERROR, never a "no":
-    /// read as absence it would silently drop every call of the unit, which is
-    /// how the fabricated-edge class hid.
+    /// Bytes no position can be read in are refused when the document is
+    /// read, naming the file — never handed to a pass whose every position
+    /// in them would then read as "no declaration here", which is how the
+    /// fabricated-edge class hid.
     #[test]
-    fn a_position_the_caller_bytes_cannot_resolve_is_raised_not_read_as_absent() {
-        let error = declares(
-            &query(),
-            Utf8Path::new("/root"),
-            &[b'p', b'u', b'b', 0xff, 0xfe],
-            &at(0, 4),
-        )
-        .expect_err("malformed bytes cannot resolve a position");
+    fn a_file_whose_positions_cannot_be_read_is_refused_not_read_as_absent() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let root = Utf8Path::from_path(dir.path()).expect("utf8").to_owned();
+        std::fs::write(root.join("lib.rs"), [b'p', b'u', b'b', 0xff, 0xfe]).expect("write");
+        let documents = Documents::new(Arc::new(crate::source::SourceTree::dir(root)));
+        let error = documents
+            .get(Utf8Path::new("lib.rs"))
+            .expect_err("malformed bytes are no document");
         assert!(
-            matches!(error, LspError::MalformedUtf8(_)),
-            "the server's own refusal is passed up: {error}"
+            matches!(&error, SymbolError::Read { path, .. } if path == "lib.rs"),
+            "{error}"
         );
     }
 }

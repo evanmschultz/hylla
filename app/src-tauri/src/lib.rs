@@ -1,7 +1,10 @@
 pub mod app_store;
 pub mod attachments;
+pub mod bell;
 pub mod cli_install;
 pub mod desktop_settings;
+pub mod file_drop;
+pub mod focus;
 pub mod hylla;
 pub mod instance;
 pub mod modules;
@@ -11,9 +14,13 @@ pub mod phone_link;
 pub mod refusal;
 pub mod settings_cmds;
 pub mod settings_groups;
+#[cfg(unix)]
+mod terminal_env;
 pub mod trust;
+#[cfg(all(feature = "wdio", target_os = "macos"))]
+mod wdio_native;
 
-use modules::{agent, fs, git, history, lsp, pty, remote, shell, theme, workspace};
+use modules::{agent, fonts, fs, git, history, lsp, pty, remote, shell, theme, workspace};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -114,9 +121,12 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     };
 
     if let Some(window) = app.get_webview_window("settings") {
-        let _ = window.set_always_on_top(true);
-        let _ = window.show();
-        let _ = window.set_focus();
+        if let Err(e) = focus::float_over_main(&window) {
+            log::error!("settings: the open window's level could not be set: {e}");
+        }
+        if let Err(e) = focus::bring_forward(&window) {
+            log::error!("settings: the open window could not be brought forward: {e}");
+        }
         if let Some(t) = tab.as_deref().filter(|s| !s.is_empty()) {
             // emit() serializes via JSON — no string-escape footgun, unlike
             // eval() with format!(). Frontend listens via Tauri event API.
@@ -130,10 +140,7 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
         .inner_size(900.0, 700.0)
         .min_inner_size(820.0, 620.0)
         .resizable(true)
-        .visible(false)
-        // Keep settings above the main app window so it doesn't get hidden
-        // when the user clicks back into the editor or terminal (#33).
-        .always_on_top(true);
+        .visible(false);
 
     // Tie lifecycle to the main window so settings minimizes/closes with it.
     // macOS: skip parent() — child + always_on_top leaves the settings webview
@@ -156,6 +163,9 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     let builder = builder.decorations(false).transparent(true);
 
     let window = builder.build().map_err(|e| e.to_string())?;
+    // Kept above the main app window so it is not hidden when the user
+    // clicks back into the editor or terminal (#33). Set before it is shown.
+    focus::float_over_main(&window).map_err(|e| e.to_string())?;
 
     // Some Linux compositors (GNOME/Mutter with CSD-by-default) ignore the
     // builder-time decorations flag — re-assert it after realize.
@@ -679,7 +689,35 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         let next_expiry = server
             .prune_expired(std::time::SystemTime::now())
             .map_err(|e| HostError::Link(Box::new(e)))?;
+        self.forget_unpaired_push_tokens(server).await;
         Ok(Some(Serving { next_expiry }))
+    }
+
+    /// Forgets the Apple push token of every phone no longer enrolled, so an
+    /// unpaired phone is pushed nothing more. Runs on every reconcile: a
+    /// revoke, a rotation and each expiry prune reconcile at once; a phone
+    /// revoked for failed authentication is caught at the next one. Not a
+    /// refusal: a token left behind is retried then, and the failure logged.
+    async fn forget_unpaired_push_tokens(&self, server: &remote::RemoteServer) {
+        let Some(declared) = &self.settings else {
+            return;
+        };
+        let devices = match declared.db.apns_devices().await {
+            Ok(devices) => devices,
+            Err(e) => {
+                log::error!("remote terminal: the phones' push tokens could not be read: {e}");
+                return;
+            }
+        };
+        let paired = server.enrolled_device_ids();
+        for device in devices.iter().filter(|d| !paired.contains(&d.device_id)) {
+            if let Err(e) = declared.db.apns_device_remove(&device.device_id).await {
+                log::error!(
+                    "remote terminal: the push token of unpaired phone {} was not forgotten: {e}",
+                    device.device_id
+                );
+            }
+        }
     }
 
     fn record<T>(&self, outcome: &Result<T, HostError>) {
@@ -1338,7 +1376,52 @@ fn announce_refusal(rendered: &str, file: &str) -> (String, refusal::DialogMode)
 /// One expansion: the macro embeds the frontend assets, and a second copy would
 /// double them in the binary.
 fn app_context() -> tauri::Context<tauri::Wry> {
-    tauri::generate_context!()
+    #[cfg_attr(not(dev), allow(unused_mut))]
+    let mut context = tauri::generate_context!();
+    #[cfg(dev)]
+    {
+        let declared = locating_cascade()
+            .resolve_optional::<String>(LANE_DEV_URL_KEY)
+            .map_err(|why| why.to_string())
+            .and_then(|r| lane_dev_url(r.map(|r| r.value).as_deref()));
+        match declared {
+            Ok(Some(url)) => context.config_mut().build.dev_url = Some(url),
+            Ok(None) => {}
+            // Not `refuse_launch`: its dialog builds this context again.
+            Err(why) => {
+                eprintln!("{why}");
+                std::process::exit(1);
+            }
+        }
+    }
+    context
+}
+
+/// `HYLLA_LANE__DEV_URL`: where a dev build loads its front end from.
+///
+/// A dev build embeds no front end, so one shared build per main commit can serve
+/// every front-end-only lane, each pointing it at its own server: those lanes
+/// compile no Rust (DL-591 item 3). A build that embeds its front end
+/// (`custom-protocol`, every shipped one) never reads it.
+const LANE_DEV_URL_KEY: &str = "lane.dev_url";
+
+/// The declared dev URL, refused unless it is plain http on loopback with a port:
+/// the page gets the app's whole IPC surface.
+#[cfg_attr(not(dev), allow(dead_code))]
+fn lane_dev_url(raw: Option<&str>) -> Result<Option<tauri::Url>, String> {
+    let Some(raw) = raw else { return Ok(None) };
+    let refused = |why: &str| format!("{LANE_DEV_URL_KEY} = {raw:?} refused: {why}");
+    let url = tauri::Url::parse(raw).map_err(|e| refused(&e.to_string()))?;
+    if url.scheme() != "http" {
+        return Err(refused("not http"));
+    }
+    if !matches!(url.host_str(), Some("localhost" | "127.0.0.1")) {
+        return Err(refused("not loopback"));
+    }
+    if url.port().is_none() {
+        return Err(refused("no port"));
+    }
+    Ok(Some(url))
 }
 
 /// A refusal before the app is built has no event loop to show a dialog on, so
@@ -1347,7 +1430,8 @@ fn app_context() -> tauri::Context<tauri::Wry> {
 fn show_windowless(text: String) -> ! {
     let mut context = app_context();
     context.config_mut().app.windows.clear();
-    let built = tauri::Builder::default()
+    let identifier = context.config().identifier.clone();
+    let built = focus::at_launch(tauri::Builder::default(), &identifier)
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -1448,6 +1532,9 @@ pub fn run() {
         }
     }
 
+    #[cfg(all(feature = "wdio", target_os = "macos"))]
+    wdio_native::use_private_pasteboard();
+
     // `tauri_plugin_log` below is a `log` backend, not a `tracing` subscriber:
     // without this the graph backend's events reach `NoSubscriber` and vanish.
     // It keeps `log`; contesting it makes plugin setup fail and Tauri panic.
@@ -1476,7 +1563,7 @@ pub fn run() {
     match fs::protected::ProtectedSet::from_desktop(
         &desktop,
         hylla_config::Layer::from_env(),
-        dirs::home_dir().as_deref(),
+        &fs::protected::homes(),
     ) {
         Ok(set) => fs::protected::install(set),
         Err(refusal) => refuse_launch(&refusal, SETTINGS_REFUSAL_FILE),
@@ -1490,12 +1577,17 @@ pub fn run() {
         Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
     };
     let remote_settings = hylla_state.settings().clone();
+    let notify_settings = remote_settings.clone();
     let kept_edits = hylla_state.kept_edits().to_vec();
-    let remote_root = match hylla_config::resolve_data_dirs(&locating_cascade(), None) {
-        Ok(dirs) => dirs.root.path,
+    let data_dirs = match hylla_config::resolve_data_dirs(&locating_cascade(), None) {
+        Ok(dirs) => dirs,
         Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
     };
+    let remote_root = data_dirs.root.path.clone();
+    let drops = remote_root.as_std_path().join("drops");
+    let holding = file_drop::Holding(drops.clone());
     pty::ids::install(remote_root.as_std_path());
+    pty::shell_init::install(data_dirs.shell_integration().path.as_std_path());
     // Not a refusal: the app runs without it, and each terminal says why it
     // cannot open.
     #[cfg(unix)]
@@ -1509,15 +1601,16 @@ pub fn run() {
         log::error!("hylla: the data directory was claimed twice; the first claim is kept");
     }
 
-    let builder = tauri::Builder::default();
+    let context = app_context();
+    let identifier = context.config().identifier.clone();
+    let builder = focus::at_launch(tauri::Builder::default(), &identifier);
     // Serves W3C WebDriver over HTTP against the real WKWebView, which is the
     // only way a test reaches this app's real `invoke()` path on macOS. Behind
     // an off-by-default feature so it cannot reach a shipped binary.
     #[cfg(feature = "wdio")]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
-    #[cfg(target_os = "linux")]
-    let builder = builder.plugin(tauri_plugin_clipboard_manager::init());
     builder
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_process::init())
         // Skip restoring VISIBLE — frontend calls window.show() after first
         // paint so the user never sees a transparent window-shadow flash on
@@ -1544,12 +1637,24 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(move |_app| {
+            #[cfg(all(feature = "wdio", target_os = "macos"))]
+            wdio_native::install(_app.handle());
+            // Here, after the log plugin, so each removal is logged; before
+            // the catcher, so no drop of this run is ever old enough to go.
+            #[cfg(target_os = "macos")]
+            file_drop::sweep_held(&drops, file_drop::HELD_FOR);
+            // Before the page loads, so no drop reaches it uncaught.
+            #[cfg(target_os = "macos")]
+            file_drop::macos::install(_app.handle(), drops);
             // Here, not in the seed: the seed runs before the log plugin exists.
             log_kept_edits(&kept_edits);
+            tauri::async_runtime::spawn(notices::warn_if_ntfy_declared(notify_settings));
             // Not a refusal: the hooks live in the agents' own config files, and
             // one that stays unconverted shows as off in the notifications panel,
             // where enabling it again rewrites it.
-            for failure in agent::migrate_legacy_hooks() {
+            for failure in
+                agent::migrate_legacy_hooks(&_app.config().identifier, dirs::home_dir().as_deref())
+            {
                 log::error!("agent notifications: {failure}");
             }
             notices::install(_app.handle());
@@ -1621,12 +1726,13 @@ pub fn run() {
             registry
         })
         .manage(LaunchDir(Mutex::new(cli_dir)))
+        .manage(holding)
         // Hylla graph backend: one real SQLite-backed `FeApi`, built once,
         // alongside the shell's own managed states, which it leaves alone.
         .manage(hylla_state)
         .manage(desktop)
         .invoke_handler(hylla_invoke_handler())
-        .build(app_context())
+        .build(context)
         // Plugin initialisation reads per-user state files; its failure is the
         // operator's to fix, so it gets the same refusal as ours.
         .unwrap_or_else(|e| {
@@ -1703,14 +1809,21 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         pty::pty_write,
         pty::pty_resize,
         pty::pty_close,
+        pty::pty_end,
         pty::pty_detach_all,
         pty::pty_service_notice,
         pty::pty_reattach,
         pty::pty_idle,
         pty::pty_has_foreground_process,
         pty::pty_has_foreground_job,
+        pty::pty_cwd,
+        pty::pty_sessions,
+        pty::pty_rename,
+        pty::pty_reset_modes,
         pty::pty_shell_name,
         pty::pty_list_shells,
+        fonts::installed_font_family,
+        fonts::installed_font_face,
         fs::tree::list_subdirs,
         fs::tree::fs_read_dir,
         fs::file::fs_read_file,
@@ -1773,6 +1886,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         desktop_platform,
         desktop_name,
         open_settings_window,
+        focus::focus_this_window,
+        focus::call_attention_to_window,
         remote_pairing_show,
         remote_device_revoke,
         remote_link_rotate,
@@ -1839,13 +1954,41 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_ui_layout_reset,
         settings_cmds::hylla_workflow_events,
         settings_cmds::hylla_kanban_board,
+        settings_cmds::hylla_kanban_board_mark,
+        settings_cmds::hylla_kanban_card,
+        settings_cmds::hylla_board_search,
+        settings_cmds::hylla_board_search_settings_get,
+        settings_cmds::hylla_board_search_settings_set,
         attachments::hylla_attachment_read,
+        attachments::hylla_attachment_trust,
         attachments::hylla_attachment_trust_set,
         attachments::hylla_file_trust_list,
         attachments::hylla_file_trust_revoke,
         attachments::hylla_attachment_limits_get,
         attachments::hylla_attachment_limits_set,
+        attachments::hylla_attachment_place,
+        attachments::hylla_attachment_place_choose,
+        attachments::hylla_open_project,
+        attachments::hylla_open_project_set,
+        attachments::hylla_attachment_save,
+        attachments::hylla_attachment_copy_in,
+        attachments::hylla_card_attach,
+        attachments::hylla_card_create,
+        attachments::hylla_card_comment,
+        attachments::hylla_markup_copy,
+        attachments::hylla_markup_copy_now,
+        attachments::hylla_markup_open_elsewhere,
         settings_cmds::hylla_card_delete,
+        settings_cmds::hylla_card_move,
+        settings_cmds::hylla_card_archive,
+        settings_cmds::hylla_card_restore,
+        settings_cmds::hylla_card_pin,
+        settings_cmds::hylla_card_edit,
+        settings_cmds::hylla_card_style,
+        settings_cmds::hylla_card_history,
+        settings_cmds::hylla_board_column,
+        settings_cmds::hylla_board_archived_lane,
+        settings_cmds::hylla_board_tag,
         settings_cmds::hylla_workflow_upsert,
         settings_cmds::hylla_workflow_list,
         settings_cmds::hylla_workflow_get,
@@ -1861,7 +2004,39 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         notices::hylla_notices_set,
         notices::hylla_notice_post,
         notices::hylla_system_notice,
+        bell::hylla_bell_list,
+        bell::hylla_bell_add,
+        bell::hylla_bell_read,
+        bell::hylla_bell_clear,
+        file_drop::file_drop_kept,
     ]
+}
+
+#[cfg(test)]
+mod lane_dev_url_tests {
+    use super::lane_dev_url;
+
+    #[test]
+    fn only_a_loopback_http_url_with_a_port_is_taken() {
+        assert_eq!(lane_dev_url(None), Ok(None));
+        let got = lane_dev_url(Some("http://localhost:5199"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.as_str(), "http://localhost:5199/");
+        assert!(lane_dev_url(Some("http://127.0.0.1:5199"))
+            .unwrap()
+            .is_some());
+        for bad in [
+            "https://localhost:5199",
+            "http://example.com:5199",
+            "http://localhost",
+            "file:///tmp/index.html",
+            "not a url",
+        ] {
+            let why = lane_dev_url(Some(bad)).expect_err(bad);
+            assert!(why.contains("lane.dev_url"), "{bad}: {why}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1901,6 +2076,7 @@ mod remote_host_tests {
                 ("HYLLA_REMOTE_TERMINAL__TYPING_HOLD_MS", "400"),
                 ("HYLLA_REMOTE_TERMINAL__TYPING_WAIT_LIMIT_MS", "10000"),
                 ("HYLLA_REMOTE_TERMINAL__TYPING_QUEUE_MAX", "256"),
+                ("HYLLA_REMOTE_TERMINAL__REPAINT_HOLD_MS", "100"),
                 ("HYLLA_REMOTE_TERMINAL__COMMANDS", "pty_list_shells"),
                 ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256"),
                 ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),
@@ -2917,6 +3093,55 @@ mod phone_link_host_tests {
         }
         tokio::time::sleep(held).await;
         conn.execute_batch("COMMIT").expect("release");
+    }
+
+    /// The ids of the phones holding an Apple push token.
+    async fn push_registered(db: &SettingsDb) -> Vec<String> {
+        db.apns_devices()
+            .await
+            .expect("the tokens read")
+            .into_iter()
+            .map(|d| d.device_id)
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unpairing_a_phone_forgets_its_push_token_and_keeps_the_paired_ones() {
+        use hylla_settings::ApnsEnvironment;
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let (host, db) = host(dir.path(), Some(&link(true, free_port(), 3600))).await;
+        let _a = paired_phone(&host).await;
+        let _b = paired_phone(&host).await;
+        let Ok(PairingView::On { devices, .. }) = host.view().await else {
+            panic!("the link is not on");
+        };
+        let mut ids: Vec<String> = devices.iter().map(|d| d.id.clone()).collect();
+        ids.sort();
+        for (id, hex) in ids.iter().zip(["a", "b"]) {
+            db.apns_device_set(id, &hex.repeat(64), ApnsEnvironment::Sandbox, None)
+                .await
+                .expect("a token");
+        }
+        db.apns_device_set(
+            "never-paired",
+            &"c".repeat(64),
+            ApnsEnvironment::Production,
+            None,
+        )
+        .await
+        .expect("a stray token");
+
+        host.view().await.expect("a reconcile");
+        let after_view = push_registered(&db).await;
+        host.revoke_device(&ids[0]).await.expect("a revoke");
+        let after_revoke = push_registered(&db).await;
+        host.rotate().await.expect("a rotation");
+        let after_rotate = push_registered(&db).await;
+
+        assert_eq!(
+            (ids.len(), after_view, after_revoke, after_rotate),
+            (2, ids.clone(), vec![ids[1].clone()], Vec::<String>::new())
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

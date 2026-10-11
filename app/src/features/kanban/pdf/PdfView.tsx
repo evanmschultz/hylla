@@ -12,12 +12,12 @@
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { More } from "@/components/ui/fold-more";
+import { useViewZoom } from "@/lib/useViewZoom";
 import {
   type CSSProperties,
-  type PointerEvent as ReactPointerEvent,
   type ReactElement,
   type RefObject,
-  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -65,14 +65,6 @@ type Opened =
   | { kind: "loading" }
   | { kind: "ready"; doc: PdfDocument; first: PageSize }
   | { kind: "failed"; problem: PdfProblem; detail: string };
-
-/** A point in the viewer, and where in the whole document it sits. */
-interface Anchor {
-  x: number;
-  y: number;
-  fx: number;
-  fy: number;
-}
 
 function useOpened(data: ArrayBuffer, engine: PdfEngine): Opened {
   const [opened, setOpened] = useState<Opened>({ kind: "loading" });
@@ -220,7 +212,7 @@ function PdfPage({
       {drawn === "waiting" && (
         <p
           aria-hidden="true"
-          className="absolute inset-0 flex items-center justify-center text-sm text-neutral-500"
+          className="absolute inset-0 flex items-center justify-center text-body text-neutral-500"
         >
           {`Page ${n}`}
         </p>
@@ -229,7 +221,7 @@ function PdfPage({
         <p
           role="alert"
           data-tone="error"
-          className="absolute inset-0 flex items-center justify-center p-4 text-center text-sm text-red-700"
+          className="absolute inset-0 flex items-center justify-center p-4 text-center text-body text-red-700"
         >
           {`Page ${n} could not be shown.`}
         </p>
@@ -252,13 +244,12 @@ function Pages({
   const total = doc.pageCount;
   const root = useRef<HTMLDivElement>(null);
   const [viewWidth, setViewWidth] = useState(0);
-  const [zoom, setZoom] = useState(1);
   const [current, setCurrent] = useState(1);
   const [near, setNear] = useState<ReadonlySet<number>>(() => new Set([1]));
-  const anchor = useRef<Anchor | null>(null);
-  const fingers = useRef(new Map<number, { x: number; y: number }>());
-  /** The fingers' spread, and the zoom level, when a pinch began. */
-  const pinch = useRef<{ distance: number; level: number } | null>(null);
+  // State, so the zoom gestures bind once the scrolling region exists.
+  const [view, setView] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => setView(scroller.current), [scroller]);
+  const { level: zoom, zoomTo, gestures } = useViewZoom(view, clampZoom);
 
   // The viewer's own width decides what 100% is.
   useEffect(() => {
@@ -278,40 +269,6 @@ function Pages({
   const fit = Math.max(120, viewWidth - 2 * GUTTER);
   const pageWidth = fit * zoom;
   const drawWidth = fit * useRested(zoom, REDRAW_AFTER_MS);
-  /** Zoom as last asked for, ahead of the render that shows it. */
-  const asked = useRef(1);
-
-  /** Changes zoom, keeping the point at (`x`, `y`) of the viewer in place. */
-  const zoomTo = useCallback(
-    (next: number, at?: { x: number; y: number }) => {
-      const el = scroller.current;
-      const to = clampZoom(next);
-      asked.current = to;
-      if (el) {
-        const x = at?.x ?? el.clientWidth / 2;
-        const y = at?.y ?? el.clientHeight / 2;
-        anchor.current = {
-          x,
-          y,
-          fx: (el.scrollLeft + x) / Math.max(1, el.scrollWidth),
-          fy: (el.scrollTop + y) / Math.max(1, el.scrollHeight),
-        };
-      }
-      setZoom(to);
-    },
-    [scroller],
-  );
-
-  // After the pages take their new size, put the anchored point back.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: runs for each zoom, which is what moves the point
-  useLayoutEffect(() => {
-    const el = scroller.current;
-    const a = anchor.current;
-    anchor.current = null;
-    if (!el || !a) return;
-    el.scrollLeft = a.fx * el.scrollWidth - a.x;
-    el.scrollTop = a.fy * el.scrollHeight - a.y;
-  }, [zoom, scroller]);
 
   // Only pages within a screen or so of the part on show are drawn.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `total` and `measured` decide which page elements exist to watch
@@ -372,63 +329,13 @@ function Pages({
     };
   }, [scroller]);
 
-  // A trackpad pinch arrives as Ctrl-scroll. Not passive: left alone, it
-  // would zoom the whole window instead of the file.
-  useEffect(() => {
-    const el = scroller.current;
-    if (!el) return;
-    const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey) return;
-      e.preventDefault();
-      const box = el.getBoundingClientRect();
-      zoomTo(asked.current * Math.exp(-e.deltaY * 0.01), {
-        x: e.clientX - box.left,
-        y: e.clientY - box.top,
-      });
-    };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, [scroller, zoomTo]);
-
-  const spread = (): { distance: number; x: number; y: number } | null => {
-    const [a, b] = [...fingers.current.values()];
-    if (!a || !b) return null;
-    const box = scroller.current?.getBoundingClientRect();
-    return {
-      distance: Math.hypot(a.x - b.x, a.y - b.y),
-      x: (a.x + b.x) / 2 - (box?.left ?? 0),
-      y: (a.y + b.y) / 2 - (box?.top ?? 0),
-    };
-  };
-  const onPointerDown = (e: ReactPointerEvent) => {
-    if (e.pointerType !== "touch") return;
-    fingers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    const now = fingers.current.size === 2 ? spread() : null;
-    pinch.current = now ? { distance: now.distance, level: zoom } : null;
-  };
-  const onPointerMove = (e: ReactPointerEvent) => {
-    if (!fingers.current.has(e.pointerId)) return;
-    fingers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    const began = pinch.current;
-    const now = began ? spread() : null;
-    if (!began || !now || began.distance === 0) return;
-    zoomTo(began.level * (now.distance / began.distance), now);
-  };
-  const onPointerEnd = (e: ReactPointerEvent) => {
-    fingers.current.delete(e.pointerId);
-    pinch.current = null;
-  };
-
   const percent = Math.round(zoom * 100);
   const atMin = zoom <= ZOOM_MIN;
   const atMax = zoom >= ZOOM_MAX;
   const control = "aria-disabled:opacity-50";
   const toolbar = (
     <>
-      <p
-        data-testid="pdf-page-count"
-        className="text-sm font-medium whitespace-nowrap"
-      >
+      <p data-testid="pdf-page-count" className="text-body whitespace-nowrap">
         {`Page ${current} of ${total}`}
       </p>
       <div className="flex items-center gap-1">
@@ -446,7 +353,7 @@ function Pages({
         </Button>
         <span
           data-testid="pdf-zoom"
-          className="w-12 text-center text-sm tabular-nums"
+          className="w-12 text-center text-label tabular-nums"
         >
           {`${percent}%`}
         </span>
@@ -486,10 +393,7 @@ function Pages({
         minWidth: "100%",
         width: "max-content",
       }}
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerEnd}
-      onPointerCancel={onPointerEnd}
+      {...gestures}
     >
       {/* Outside the scrolling region. Held to its top instead, the controls
           miss a row at the edge whenever the dialog sits on a part pixel,
@@ -499,7 +403,9 @@ function Pages({
           <div
             role="toolbar"
             aria-label="PDF controls"
-            className="flex flex-wrap items-center justify-between gap-1 border-b py-1"
+            // Inset from the sides: the pane it sits in clips at a rounded
+            // edge, which cut the last control off a phone's row.
+            className="flex flex-wrap items-center justify-between gap-1 border-b px-2 py-1"
           >
             {toolbar}
           </div>,
@@ -558,12 +464,7 @@ export function PdfView({
         <AlertDescription>
           <div>{PDF_PROBLEM[opened.problem]}</div>
           {opened.problem === "failed" && (
-            <details className="mt-1">
-              <summary className="cursor-pointer underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring">
-                More
-              </summary>
-              <div className="mt-1 break-all">{opened.detail}</div>
-            </details>
+            <More title="More">{opened.detail}</More>
           )}
         </AlertDescription>
       </Alert>

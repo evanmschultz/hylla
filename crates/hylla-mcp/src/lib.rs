@@ -66,6 +66,10 @@ pub mod tools {
     /// `hylla_audit_query_{workflow,agent,run}` — read-only projections over
     /// the `audit.db` promoted tool-call stream.
     pub mod audit;
+    /// `hylla_board_search` — one orch-only search over the board — plus the
+    /// orch-only `hylla_settings_board_search_get` /
+    /// `hylla_settings_board_search_set` that turn board embeddings on or off.
+    pub mod board_search;
     /// `hylla_card_{get,comment,ask,outcome}` for a card-pinned agent and the
     /// orch-only `hylla_board_get`, over the work graph in `work.db`.
     pub mod card;
@@ -112,6 +116,9 @@ pub mod tools {
     /// `hylla_skill_run` / `hylla_skill_list` — the deterministic
     /// skill layer.
     pub mod skill;
+    /// `hylla_terminal_{list,close}` — the orch-only list of the desktop's
+    /// terminals, and ending one.
+    pub mod terminal;
     /// `hylla_workflow_run` / `hylla_workflow_resume` — orch-only drive and resume of a
     /// declared workflow over `hylla-runtime`.
     pub mod workflow_run;
@@ -410,6 +417,14 @@ pub struct HyllaServer {
     /// resolves it from its data root, like `lsp_workspace_root`. `None` = such
     /// an ingest refuses by name rather than writing under the working dir.
     blob_root: Option<camino::Utf8PathBuf>,
+    /// The folder the HOST was started in, which names the project an
+    /// agent's attachments are copied into. `None` = the desktop's open
+    /// project is used, and with none, a file outside every project refuses.
+    working_dir: Option<std::path::PathBuf>,
+    /// The terminal service the desktop's terminals live in, resolved by the
+    /// HOST from its data root, with its declared reply bound. `None` = the
+    /// terminal tools refuse by name.
+    terminals: Option<tools::terminal::TerminalService>,
     /// Which nodes are summary targets, read from the declared unit rules.
     /// `None` = the enrichment and extract-ready tools refuse by name: an
     /// undeclared policy must never become a guessed one.
@@ -424,12 +439,22 @@ pub struct HyllaServer {
     /// Declared size limits on orchestrator board writes. `None` = those
     /// writes refuse by name rather than run unbounded.
     work_limits: Option<hylla_work::WorkLimits>,
+    /// The resolved declarations a board embedding model is read from when the
+    /// board search setting turns embeddings on. `None` = vector and mixed
+    /// board search refuse by name.
+    board_cascade: Option<std::sync::Arc<hylla_config::Cascade>>,
     /// Where a question to the developer is pushed. `None` = questions refuse
     /// by name, so an unwired push is never mistaken for a disabled one.
     notify: Option<hylla_config::NotifyConfig>,
+    /// Where Apple push goes: Apple's own hosts, sharing the process's one
+    /// provider token, unless a test points it at a stand-in.
+    apns: std::sync::Arc<notify::apns::ApnsSender>,
     /// The phone app a push opens, read from this root's settings. `None` =
     /// pushes carry no tap target rather than a guessed one.
     question_link: Option<hylla_settings::QuestionLink>,
+    /// The desktop terminal this serve runs in, stamped on every question it
+    /// raises. `None` outside a terminal the app started.
+    terminal_identity: Option<String>,
     /// The card and author this serve's agent is pinned to. `None` = no card
     /// pin: agent card tools refuse, and only then may `hylla_board_get` answer.
     card_pin: Option<tools::card::CardPin>,
@@ -687,12 +712,17 @@ impl HyllaServer {
             settings: None,
             lsp_workspace_root: None,
             blob_root: None,
+            working_dir: None,
+            terminals: None,
             eligibility: None,
             pairing_units: None,
             work: None,
             work_limits: None,
+            board_cascade: None,
             notify: None,
+            apns: notify::apns::ApnsSender::apple(),
             question_link: None,
+            terminal_identity: None,
             card_pin: None,
             board_channel: None,
             prompt_profile: None,
@@ -829,6 +859,39 @@ impl HyllaServer {
         self
     }
 
+    /// Takes the folder the host was started in: an agent's file from outside
+    /// that folder's project is copied into the project, never linked where
+    /// it lies.
+    #[must_use]
+    pub fn with_working_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
+        self.working_dir = Some(dir.into());
+        self
+    }
+
+    /// The folder the host was started in, when it said.
+    pub(crate) fn working_dir(&self) -> Option<&std::path::Path> {
+        self.working_dir.as_deref()
+    }
+
+    /// Takes the terminal service the host resolved from its data root, its
+    /// declared reply bound, and the declared grace a closed terminal's
+    /// processes have before the rest of its session is killed, for
+    /// `hylla_terminal_{list,close}`.
+    #[must_use]
+    pub fn with_terminal_sessions(
+        mut self,
+        socket: impl Into<std::path::PathBuf>,
+        timeout: std::time::Duration,
+        close_grace: std::time::Duration,
+    ) -> Self {
+        self.terminals = Some(tools::terminal::TerminalService {
+            socket: socket.into(),
+            timeout,
+            close_grace,
+        });
+        self
+    }
+
     /// The wired `settings.db` handle, or
     /// [`tools::settings::SettingsModelToolError::SettingsNotConfigured`] when
     /// none is configured — the fail-loud source the `hylla_settings_model_*`
@@ -889,6 +952,19 @@ impl HyllaServer {
         self.work_limits.as_ref()
     }
 
+    /// Wires the declarations a board embedding model resolves from: the
+    /// same cascade the serve opened its stores under, settings.db model rows
+    /// included.
+    #[must_use]
+    pub fn with_board_cascade(mut self, cascade: hylla_config::Cascade) -> Self {
+        self.board_cascade = Some(std::sync::Arc::new(cascade));
+        self
+    }
+
+    pub(crate) fn board_cascade(&self) -> Option<&hylla_config::Cascade> {
+        self.board_cascade.as_deref()
+    }
+
     /// Wires the declared sink questions to the developer are pushed to.
     #[must_use]
     pub fn with_notify(mut self, notify: hylla_config::NotifyConfig) -> Self {
@@ -898,6 +974,30 @@ impl HyllaServer {
 
     pub(crate) fn notify(&self) -> Option<&hylla_config::NotifyConfig> {
         self.notify.as_ref()
+    }
+
+    /// Wires the desktop terminal this serve runs in, so each question it
+    /// raises names it and the app can tell that terminal's wait is covered.
+    #[must_use]
+    pub fn with_terminal_identity(mut self, terminal: String) -> Self {
+        self.terminal_identity = Some(terminal);
+        self
+    }
+
+    pub(crate) fn terminal_identity(&self) -> Option<&str> {
+        self.terminal_identity.as_deref()
+    }
+
+    /// Sends Apple push through `apns` instead of Apple's own hosts: a test
+    /// points it at a stand-in at the network boundary.
+    #[must_use]
+    pub fn with_apns(mut self, apns: std::sync::Arc<notify::apns::ApnsSender>) -> Self {
+        self.apns = apns;
+        self
+    }
+
+    pub(crate) fn apns(&self) -> &notify::apns::ApnsSender {
+        &self.apns
     }
 
     /// Wires the phone app a question push opens when tapped; `None`, the
@@ -1079,7 +1179,9 @@ impl HyllaServer {
             + Self::admin_harnesses_tool_router()
             + Self::admin_routes_tool_router()
             + Self::admin_phone_link_tool_router()
+            + Self::terminal_tool_router()
             + Self::card_tool_router()
+            + Self::board_search_tool_router()
             + Self::workflow_run_tool_router()
     }
 
@@ -1131,7 +1233,7 @@ impl HyllaServer {
             .map_err(|err| {
                 let message = if board_write {
                     format!(
-                        "`{}` is orchestrator-only; an agent cannot move or archive a board card",
+                        "`{}` is orchestrator-only; an agent cannot change a board card's place, pin, archive, text or look, or the board's columns",
                         request.name
                     )
                 } else {
@@ -1358,8 +1460,10 @@ impl rmcp::ServerHandler for HyllaServer {
         _request: Option<rmcp::model::PaginatedRequestParams>,
         _context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
+        let mut tools = self.visible_router_tools();
+        self.advertise_board_search_modes(&mut tools).await;
         Ok(rmcp::model::ListToolsResult {
-            tools: self.visible_router_tools(),
+            tools,
             next_cursor: None,
             meta: None,
         })
@@ -1489,9 +1593,11 @@ async fn serve_session(server: HyllaServer) -> Result<(), ServeStdioError> {
     let watcher = match (&server.board_channel, &server.work) {
         (None, _) => None,
         (Some(_), None) => return Err(board_channel::BoardChannelError::NoWorkGraph.into()),
-        (Some(channel), Some(work)) => {
-            Some(board_channel::Watcher::start(channel.clone(), std::sync::Arc::clone(work)).await?)
-        }
+        (Some(channel), Some(work)) => Some(board_channel::Watcher::start(
+            channel.clone(),
+            std::sync::Arc::clone(work),
+            server.settings.clone(),
+        )),
     };
     let running = server
         .serve(rmcp::transport::io::stdio())
@@ -1526,8 +1632,7 @@ mod tests {
     use super::*;
 
     /// A real (not mocked) in-memory storage fixture — the fast, no-Docker
-    /// tier `hylla-storage-sqlite` is built for (per this crate's own
-    /// `docs/DEPENDENCIES.md` ruling), used here only to give `HyllaServer`
+    /// tier `hylla-storage-sqlite` is built for, used here only to give `HyllaServer`
     /// a real `Arc<dyn Storage>` to hold.
     async fn test_storage() -> Arc<dyn hylla_storage::Storage> {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
@@ -1782,50 +1887,18 @@ mod tests {
     /// Width of [`caller_runtime`], distinct from the crate fixture's.
     const CALLER_DIMENSION: u32 = 3;
 
-    /// Component value of [`caller_runtime`]'s vector, distinct from the crate
-    /// fixture's.
-    const CALLER_COMPONENT: f32 = 0.75;
-
-    /// In-process fixed-vector embedder for [`caller_runtime`]. No client, so
-    /// "reaches no network" is a property of the type.
-    struct CallerEmbedder;
-
-    #[async_trait::async_trait]
-    impl hylla_llm::Embedder for CallerEmbedder {
-        async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, hylla_llm::LlmError> {
-            Ok(inputs
-                .iter()
-                .map(|_| vec![CALLER_COMPONENT; CALLER_DIMENSION as usize])
-                .collect())
-        }
-
-        fn model_id(&self) -> &str {
-            CALLER_MODEL
-        }
-    }
-
     /// A runtime differing from [`crate::testing::content_embedding_runtime`] in
-    /// EVERY value the argument-identity test reads. Minting the expectation
-    /// from the same constructor the code under test could itself call would
-    /// leave a parameter-ignoring `with_gdd_wal` green; this one cannot be
-    /// produced by any constructor `with_gdd_wal` has access to.
+    /// EVERY value the argument-identity test reads: Hylla's own client, its
+    /// own model, width and vector. Minting the expectation from the same
+    /// constructor the code under test could itself call would leave a
+    /// parameter-ignoring `with_gdd_wal` green; this one cannot be produced by
+    /// any constructor `with_gdd_wal` has access to.
     fn caller_runtime() -> hylla_ingest::embedding::ContentEmbeddingRuntime {
-        hylla_ingest::embedding::ContentEmbeddingRuntime::new(
-            hylla_llm::BoundedEmbedder::from_double_for_tests(
-                Arc::new(CallerEmbedder),
-                std::time::Duration::from_secs(5),
-            ),
-            hylla_llm::GuardConfig {
-                max_input_tokens: 4_096,
-                margin: 0,
-                batch: crate::testing::one_request_limits(),
-            },
-            hylla_llm::TokenCounter::resolve(hylla_llm::CL100K_BASE).expect("wired tokenizer"),
+        crate::testing::loopback_runtime(
             CALLER_MODEL,
             std::num::NonZeroU32::new(CALLER_DIMENSION).expect("nonzero caller dimension"),
-            hylla_llm::FallbackPolicy::Reject,
         )
-        .expect("caller runtime values are self-consistent")
+        .0
     }
 
     /// The runtime the CALLER passed is the one the server holds, and it is
@@ -1857,7 +1930,15 @@ mod tests {
             .expect("the held runtime embeds");
         assert_eq!(
             vectors,
-            vec![vec![CALLER_COMPONENT; CALLER_DIMENSION as usize]]
+            vec![vec![
+                crate::testing::LOOPBACK_COMPONENT;
+                CALLER_DIMENSION as usize
+            ]]
+        );
+        assert_ne!(
+            vectors[0],
+            crate::testing::expected_vector(),
+            "the held vector must be distinguishable from the crate fixture's"
         );
     }
 
@@ -3893,6 +3974,10 @@ mod tests {
             ),
             ("tools/analytics.rs", include_str!("tools/analytics.rs")),
             ("tools/audit.rs", include_str!("tools/audit.rs")),
+            (
+                "tools/board_search.rs",
+                include_str!("tools/board_search.rs"),
+            ),
             ("tools/card.rs", include_str!("tools/card.rs")),
             (
                 "tools/concept_flow.rs",
@@ -3910,6 +3995,7 @@ mod tests {
             ("tools/settings.rs", include_str!("tools/settings.rs")),
             ("tools/shadow.rs", include_str!("tools/shadow.rs")),
             ("tools/skill.rs", include_str!("tools/skill.rs")),
+            ("tools/terminal.rs", include_str!("tools/terminal.rs")),
             (
                 "tools/workflow_run.rs",
                 include_str!("tools/workflow_run.rs"),

@@ -1,5 +1,6 @@
 """The guard must fire on the muscle-memory spelling and stay out of the way otherwise."""
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -23,7 +24,8 @@ def decide(command: str, tool: str = "Bash") -> str:
 
 
 def _json(value: str) -> str:
-    return '"%s"' % value.replace("\\", "\\\\").replace('"', '\\"')
+    # A raw newline is not valid JSON, and the guard allows a payload it cannot parse.
+    return json.dumps(value)
 
 
 DENIED = [
@@ -31,6 +33,16 @@ DENIED = [
     "rg -rl pattern .",
     'rg -rni "x" .',
     'cd /tmp && rg -rn "x" .',
+    # rg named through a name the same command binds to it is still rg.
+    "R=rg; $R -rn x .",
+    'R=/opt/homebrew/bin/rg; "$R" -rl x .',
+    # Cutting the line at separators must not hide the cluster that IS rg's.
+    'rm -rf /tmp/y; rg -rn "x" .',
+    'true;rg -rn x .',
+    "echo start\nrg -rn x .",
+    "rg -l x | xargs rg -rn y",
+    "(rg -rn x .)",
+    "rg -n x . & rg -rl y .",
 ]
 
 ALLOWED = [
@@ -40,6 +52,17 @@ ALLOWED = [
     'grep -rn "pattern" src',  # grep's own spelling is correct for grep
     "rg -l pattern .",
     'echo "rg -rn is wrong"',  # naming it is not running it
+    "R=rg; $R -n x .",
+    # Another command's flags on the same line are not rg's.
+    "rg -n x .; rm -rf /tmp/y",
+    "rg -n x .\nrm -rf /tmp/y",
+    "rg -n x . & rm -rf /tmp/y",
+    "rg -n x .|rm -rf y",
+    "rg -n x . > out.txt; rm -rf y",
+    "rg -n x . 2>&1; rm -rf y",
+    "rg -n x . && rm -rf /tmp/y",
+    "(rg -n x .); rm -rf y",
+    'rg -n "a;b" . ; ls -rt',
 ]
 
 

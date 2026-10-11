@@ -14,6 +14,12 @@
  * by `tests/e2e/a11y-settings.spec.ts`.
  */
 
+import { judge } from "@/a11y.test-support";
+import {
+  clearDesktop,
+  type PairingDesktop,
+} from "@/features/pairing/desktop.test-support";
+import { ThemeProvider } from "@/modules/theme";
 import {
   act,
   cleanup,
@@ -21,52 +27,36 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type * as React from "react";
-import {
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
-import { judge } from "@/a11y.test-support";
-import type { TrustedPath } from "@/lib/hylla";
-import { ThemeProvider } from "@/modules/theme";
-import shippedNotices from "../../../crates/hylla-settings/seed/notices.json";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { settingsHost } from "./sections/settingsHost.test-support";
 
-vi.mock("@/lib/appStore", () => ({
-  appStore: () => ({
-    async get() {
-      return undefined;
-    },
-    async set() {},
-    async save() {},
-    async entries() {
-      return [];
-    },
-  }),
-}));
+/** Both decisions, so both labels and every Remove button are judged. */
+const TRUSTED = [
+  {
+    path: "/Users/me/code/hylla",
+    kind: "repo",
+    decision: "trusted",
+    decided_at: "2026-09-21T12:00:00Z",
+  },
+  {
+    path: "/Users/me/Downloads",
+    kind: "dir",
+    decision: "denied",
+    decided_at: "2026-09-21T12:01:40Z",
+  },
+];
+/** Both file decisions too, for the same reason. */
+const TRUSTED_FILES = [
+  {
+    path: "/w/papers/paper.pdf",
+    decision: "trusted",
+    decided_at: 1_790_000_000,
+  },
+  { path: "/w/inbox/scan.pdf", decision: "denied", decided_at: 1_790_000_000 },
+];
 
-/**
- * Every native read answers empty or with its shipped defaults; anything else
- * resolves with nothing.
- */
-function answer(cmd: string): unknown {
-  // No Notices row yet: the desktop answers with the seed it ships.
-  if (cmd === "hylla_notices_get") {
-    return { notices: null, shipped: shippedNotices };
-  }
-  if (cmd === "plugin:autostart|is_enabled") return false;
-  if (cmd === "plugin:app|name") return "Hylla";
-  if (cmd === "plugin:app|version") return "0.0.0";
-  if (cmd === "plugin:os|arch") return "aarch64";
-  if (cmd === "plugin:os|platform") return "macos";
-  if (cmd.includes("_list")) return [];
-  return null;
-}
+let desktop: PairingDesktop;
 
 beforeAll(() => {
   // jsdom lacks these; Radix Select and Slider call them.
@@ -80,31 +70,17 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-  mockWindows("settings");
-  mockIPC((cmd) => answer(cmd), { shouldMockEvents: true });
+  ({ desktop } = settingsHost({
+    hylla_trust_list: () => ({ items: TRUSTED, truncated: false }),
+    hylla_file_trust_list: () => TRUSTED_FILES,
+  }));
 });
 
 afterEach(async () => {
   cleanup();
   // Unmounting unlistens asynchronously; the mocks it calls must still exist.
-  await new Promise((r) => setTimeout(r, 0));
-  clearMocks();
+  await clearDesktop();
 });
-
-const TRUSTED: TrustedPath[] = [
-  {
-    path: "/Users/me/code/hylla",
-    kind: "repo",
-    decision: "trusted",
-    decided_at: 1_790_000_000,
-  },
-  {
-    path: "/Users/me/Downloads",
-    kind: "dir",
-    decision: "denied",
-    decided_at: 1_790_000_100,
-  },
-];
 
 type Section = {
   name: string;
@@ -127,6 +103,23 @@ const SECTIONS: readonly Section[] = [
     load: async () => (await import("./sections/EditorSection")).EditorSection,
     min: 5,
     opens: ["Add custom server"],
+  },
+  {
+    name: "Terminal",
+    load: async () =>
+      (await import("./sections/TerminalSection")).TerminalSection,
+    min: 5,
+  },
+  {
+    name: "Sidebar",
+    load: async () =>
+      (await import("./sections/SidebarSection")).SidebarSection,
+    min: 4,
+  },
+  {
+    name: "Board",
+    load: async () => (await import("./sections/BoardSection")).BoardSection,
+    min: 3,
   },
   {
     name: "Themes",
@@ -168,32 +161,10 @@ const SECTIONS: readonly Section[] = [
   },
   {
     name: "Trusted folders",
-    load: async () => {
-      const { TrustedFoldersSection } = await import(
-        "./sections/TrustedFoldersSection"
-      );
-      // Both decisions, so both labels and every Remove button are judged.
-      const client = {
-        trustList: async () => ({ items: TRUSTED, truncated: false }),
-        trustRevoke: async () => true,
-        // Both file decisions too, for the same reason.
-        fileTrustList: async () => [
-          {
-            path: "/w/papers/paper.pdf",
-            decision: "trusted" as const,
-            decided_at: 1_790_000_000,
-          },
-          {
-            path: "/w/inbox/scan.pdf",
-            decision: "denied" as const,
-            decided_at: 1_790_000_000,
-          },
-        ],
-        fileTrustRevoke: async () => true,
-      };
-      return () => <TrustedFoldersSection client={client} />;
-    },
-    min: 2,
+    load: async () =>
+      (await import("./sections/TrustedFoldersSection")).TrustedFoldersSection,
+    // A Remove button for each folder and each file.
+    min: 4,
   },
   {
     name: "About",
@@ -240,6 +211,7 @@ describe("settings sections, rendered for real", { timeout: 60_000 }, () => {
         `${name} drew fewer controls than it has`,
       ).toBeGreaterThanOrEqual(min);
       await judge(document.body);
+      expect(desktop.refused()).toEqual([]);
     });
 
     for (const label of opens) {
@@ -253,6 +225,7 @@ describe("settings sections, rendered for real", { timeout: 60_000 }, () => {
         // A modal hides the page behind it from assistive tech, so the dialog
         // is the whole surface a reader meets.
         await judge(screen.queryByRole("dialog") ?? document.body);
+        expect(desktop.refused()).toEqual([]);
       });
     }
   }

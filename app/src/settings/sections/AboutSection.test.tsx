@@ -8,22 +8,8 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-
-const invoke = vi.hoisted(() => vi.fn());
-const os = vi.hoisted(() => ({ name: "macos" }));
-vi.mock("@tauri-apps/api/core", () => ({ invoke }));
-vi.mock("@tauri-apps/api/app", () => ({
-  getName: async () => "Hylla",
-  getVersion: async () => "0.0.1",
-  getIdentifier: async () => "app.hylla.test.about",
-}));
-vi.mock("@tauri-apps/plugin-os", () => ({
-  platform: () => os.name,
-  arch: () => "aarch64",
-}));
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
-
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listBuiltinThemes } from "@/modules/theme/themes";
 import committedTexts from "../licence-texts.json";
 import committed from "../licences.json";
@@ -175,10 +161,58 @@ describe("the blank and holder-line detectors", () => {
   });
 });
 
+/** Every call to the desktop's hylla command, in order. */
+let cliCalls: string[];
+/** What the desktop's hylla command answers, or throws as its refusal. */
+let cli: (cmd: "hylla_cli_status" | "hylla_cli_install") => unknown;
+
+/**
+ * The desktop under the About section, at Tauri's own boundary: the OS
+ * plugin's values as the host injects them, the app plugin, the opener and
+ * the hylla command, through Tauri's IPC mock.
+ */
+function desktop(platform = "macos") {
+  Object.assign(window, {
+    __TAURI_OS_PLUGIN_INTERNALS__: {
+      platform,
+      arch: "aarch64",
+      family: "unix",
+      os_type: platform,
+      version: "26.0",
+      eol: "\n",
+      exe_extension: "",
+    },
+  });
+  mockWindows("settings");
+  mockIPC((cmd) => {
+    switch (cmd) {
+      case "plugin:app|name":
+        return "Hylla";
+      case "plugin:app|version":
+        return "0.0.1";
+      case "plugin:app|identifier":
+        return "app.hylla.test.about";
+      case "plugin:opener|open_url":
+        return null;
+      case "hylla_cli_status":
+      case "hylla_cli_install":
+        cliCalls.push(cmd);
+        return cli(cmd);
+      default:
+        throw `the test's desktop has no ${cmd}`;
+    }
+  });
+}
+
+beforeEach(() => {
+  cliCalls = [];
+  cli = () => base;
+  desktop();
+});
+
 afterEach(() => {
   cleanup();
-  invoke.mockReset();
-  os.name = "macos";
+  clearMocks();
 });
 
 const base: CliStatus = {
@@ -195,7 +229,6 @@ const base: CliStatus = {
 
 describe("credits", () => {
   it("names Terax first, then the themes, then bage and lagom", () => {
-    invoke.mockResolvedValue(base);
     render(<AboutSection loadTexts={loadTexts} />);
     const credits = screen.getByTestId("about-credits");
     const names = within(credits)
@@ -218,7 +251,6 @@ describe("credits", () => {
   });
 
   it("shows a theme's licence as its holder's line over the standard text", async () => {
-    invoke.mockResolvedValue(base);
     render(<AboutSection loadTexts={loadTexts} />);
     const button = screen.getByRole("button", {
       name: "MIT: licence of Catppuccin",
@@ -246,7 +278,6 @@ describe("credits", () => {
   });
 
   it("says why a theme names no holder, in that theme's own facts", async () => {
-    invoke.mockResolvedValue(base);
     render(<AboutSection loadTexts={loadTexts} />);
     // Gruvbox has no licence file at all, so "no licence file names one"
     // would hide that. Its README's own words are quoted: X11 is a licence of
@@ -287,7 +318,6 @@ describe("credits", () => {
   });
 
   it("shows Terax's own licence and Hylla's licence and notice", async () => {
-    invoke.mockResolvedValue(base);
     render(<AboutSection loadTexts={loadTexts} />);
     fireEvent.click(
       screen.getByRole("button", { name: "Apache-2.0: licence of Terax" }),
@@ -325,17 +355,14 @@ describe("credits", () => {
 
 describe("the hylla command", () => {
   it("installs on one click and then offers only a re-check", async () => {
-    invoke.mockResolvedValueOnce(base).mockResolvedValueOnce({
-      ...base,
-      state: "installed",
-    });
+    cli = (cmd) =>
+      cmd === "hylla_cli_install" ? { ...base, state: "installed" } : base;
     render(<CliCommandCard />);
     fireEvent.click(
       await screen.findByRole("button", { name: "Install hylla command" }),
     );
     expect(await screen.findByText(/Installed at/)).toBeTruthy();
-    expect(invoke).toHaveBeenNthCalledWith(1, "hylla_cli_status");
-    expect(invoke).toHaveBeenNthCalledWith(2, "hylla_cli_install");
+    expect(cliCalls).toEqual(["hylla_cli_status", "hylla_cli_install"]);
     expect(
       screen.queryByRole("button", { name: "Install hylla command" }),
     ).toBeNull();
@@ -343,7 +370,7 @@ describe("the hylla command", () => {
   });
 
   it("says which line to add when the terminal cannot find it", async () => {
-    invoke.mockResolvedValue({ ...base, state: "installed", onPath: false });
+    cli = () => ({ ...base, state: "installed", onPath: false });
     render(<CliCommandCard />);
     const hint = await screen.findByTestId("about-cli-path-hint");
     expect(hint.textContent).toContain("~/.zprofile");
@@ -356,7 +383,7 @@ describe("the hylla command", () => {
       value: { writeText },
       configurable: true,
     });
-    invoke.mockResolvedValue({ ...base, state: "installed", onPath: false });
+    cli = () => ({ ...base, state: "installed", onPath: false });
     render(<CliCommandCard />);
     const copy = await screen.findByRole("button", {
       name: "Copy the PATH line",
@@ -382,7 +409,7 @@ describe("the hylla command", () => {
   });
 
   it("names a hylla that runs first", async () => {
-    invoke.mockResolvedValue({
+    cli = () => ({
       ...base,
       state: "installed",
       shadowedBy: "~/.cargo/bin/hylla",
@@ -394,11 +421,11 @@ describe("the hylla command", () => {
   });
 
   it("shows a refusal as an error, with its reason", async () => {
-    invoke
-      .mockResolvedValueOnce(base)
-      .mockRejectedValueOnce(
-        "~/.local/bin/hylla already exists and is not from Hylla. Remove it, then try again.",
-      );
+    cli = (cmd) => {
+      if (cmd === "hylla_cli_install")
+        throw "~/.local/bin/hylla already exists and is not from Hylla. Remove it, then try again.";
+      return base;
+    };
     render(<CliCommandCard />);
     fireEvent.click(
       await screen.findByRole("button", { name: "Install hylla command" }),
@@ -409,7 +436,7 @@ describe("the hylla command", () => {
   });
 
   it("offers no install over another program's hylla", async () => {
-    invoke.mockResolvedValue({
+    cli = () => ({
       ...base,
       state: "foreign",
       pointsAt: "~/.cargo/bin/hylla",
@@ -425,7 +452,7 @@ describe("the hylla command", () => {
   });
 
   it("offers to take the command over from another Hylla app", async () => {
-    invoke.mockResolvedValue({
+    cli = () => ({
       ...base,
       state: "other_hylla",
       pointsAt: "/Applications/Hylla Dev.app/Contents/MacOS/Hylla",
@@ -440,11 +467,10 @@ describe("the hylla command", () => {
   });
 
   it("is not offered off macOS", () => {
-    os.name = "ios";
-    invoke.mockResolvedValue(base);
+    desktop("ios");
     render(<AboutSection />);
     expect(screen.queryByTestId("about-cli")).toBeNull();
-    expect(invoke).not.toHaveBeenCalled();
+    expect(cliCalls).toEqual([]);
   });
 });
 
@@ -593,8 +619,18 @@ describe("licence lists", () => {
     expect(dialog.textContent).toContain("standard mit text");
   });
 
+  /** Opens one list from its bar, as a person does with no search typed. */
+  async function openList(title: "Rust crates" | "npm packages") {
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: new RegExp(`^Show ${title} `),
+      }),
+    );
+  }
+
   it("shows a package's own text and the standard text of a licence it ships none of, each labelled", async () => {
     render(<LicenceLists load={async () => file} loadTexts={loadTexts} />);
+    await openList("Rust crates");
     fireEvent.click(
       await screen.findByRole("button", {
         name: "MIT OR Apache-2.0: licence text of shlex 2.0.1",
@@ -705,6 +741,7 @@ describe("licence lists", () => {
 
   it("names a no-file package's declared authors without calling them holders, and says when it declares none", async () => {
     render(<LicenceLists load={async () => file} loadTexts={loadTexts} />);
+    await openList("npm packages");
     fireEvent.click(
       await screen.findByRole("button", {
         name: "MIT: licence text of react 19.0.0",
@@ -785,6 +822,7 @@ describe("licence lists", () => {
       npm: [],
     };
     render(<LicenceLists load={async () => broken} loadTexts={loadTexts} />);
+    await openList("Rust crates");
     fireEvent.click(
       await screen.findByRole("button", {
         name: "MIT OR Apache-2.0: licence text of serde 1.0.0",

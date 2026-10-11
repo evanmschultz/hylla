@@ -8,7 +8,7 @@
 //! shadow/session identity. Read/write tool schemas + their enforcement land
 //! with the G14-B/C handlers — no tool accepts-and-ignores these fields yet.
 //!
-//! DESIGN (DF-2, `docs/archive/RUST_REWRITE_EVALUATION.md:685,770`): every authority
+//! DESIGN (DF-2): every authority
 //! field is EXPLICIT TOP-LEVEL — never `serde(flatten)`, which is unsound with
 //! `deny_unknown_fields`. `@LATEST` ([`VersionPin::Latest`]) is a bind-time
 //! placeholder that a G14-B minting step resolves to a CONCRETE snapshot; it

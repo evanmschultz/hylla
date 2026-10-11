@@ -1,8 +1,7 @@
 //! [`DriftChecker`] — the client-side JOIN between a manifest's declared
 //! dependencies and a lockfile's resolved versions.
 //!
-//! Per `docs/archive/RUST_REWRITE_EVALUATION.md`'s `checks-gdd` KEEP item, this is
-//! deliberately a QUERY-TIME comparison of two independently-parsed
+//! This is deliberately a QUERY-TIME comparison of two independently-parsed
 //! surfaces, not a graph edge materialized at ingest time: keeping ingest
 //! pure (a manifest node and a lock node, no cross-surface edge between
 //! them) means the JOIN can be recomputed at any time without re-ingesting,

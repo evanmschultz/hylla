@@ -10,6 +10,7 @@
  * layer surfaces `.message` via a `[role="alert"]`/`[data-tone="error"]` node.
  */
 
+import { isLinkFailure } from "@/mobile/ipc/routes";
 import { invoke } from "@tauri-apps/api/core";
 
 /**
@@ -361,6 +362,139 @@ export async function httpBytes(
 }
 
 /**
+ * {@link httpRequest}'s twin for a body that is BYTES and an answer that is
+ * JSON: one part of a file sent to the devserver. A refusal's message is the
+ * backend's own `error` words, with the whole object on `body`.
+ */
+export async function httpPostBytes<T>(
+  baseUrl: string,
+  path: string,
+  query: HttpQuery,
+  bytes: Uint8Array<ArrayBuffer>,
+  timeoutMs: number = HTTP_TIMEOUT_MS,
+): Promise<T> {
+  const url = new URL(path, baseUrl);
+  for (const [k, v] of Object.entries(query)) {
+    if (v !== undefined) url.searchParams.set(k, v);
+  }
+  const ac = new AbortController();
+  let timer = setTimeout(() => ac.abort(), timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: bytes,
+      signal: ac.signal,
+    });
+  } catch (cause) {
+    clearTimeout(timer);
+    const reason = ac.signal.aborted
+      ? `timed out after ${timeoutMs}ms`
+      : "failed";
+    throw new HyllaClientError(
+      "network",
+      `request to ${url.pathname} ${reason}`,
+      { cause, timeoutMs: ac.signal.aborted ? timeoutMs : undefined },
+    );
+  }
+  clearTimeout(timer);
+  timer = setTimeout(() => ac.abort(), HTTP_BODY_TIMEOUT_MS);
+  try {
+    const text = await res.text().catch((cause: unknown) => {
+      throw new HyllaClientError(
+        "network",
+        `body read from ${url.pathname} failed`,
+        { cause },
+      );
+    });
+    if (!res.ok) {
+      const body = wireErrorBody(text);
+      throw new HyllaClientError(
+        "http",
+        body?.error ?? `${res.status} ${url.pathname}: ${text}`,
+        { status: res.status, body },
+      );
+    }
+    try {
+      return JSON.parse(text) as T;
+    } catch (cause) {
+      throw new HyllaClientError(
+        "decode",
+        `malformed JSON from ${url.pathname}`,
+        {
+          cause,
+        },
+      );
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * {@link tauriInvoke} for a command whose argument is raw BYTES, with what
+ * they are named in `headers`: the webview and the phone's link both carry
+ * them without turning them into a JSON array.
+ */
+export async function tauriInvokeRaw<T>(
+  command: string,
+  bytes: Uint8Array<ArrayBuffer>,
+  headers: Record<string, string>,
+  timeoutMs: number = HTTP_TIMEOUT_MS,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new HyllaClientError(
+            "tauri",
+            `invoke ${command} timed out after ${timeoutMs}ms`,
+            { timeoutMs },
+          ),
+        ),
+      timeoutMs,
+    );
+  });
+  try {
+    return await Promise.race([
+      invoke<T>(command, bytes, { headers }),
+      deadline,
+    ]);
+  } catch (cause) {
+    throw invokeFailure(cause);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** What a call says when the phone's link to its desktop is away. */
+export const LINK_DOWN = "Can't reach the desktop";
+
+/** A rejection nobody worded: the words say so, and `cause` keeps the rest. */
+const UNWORDED = "That did not work, and the app could not say why";
+
+/**
+ * An `invoke` rejection as the typed error. The backend's own words are kept;
+ * a dropped phone link and a rejection carrying no words get plain ones, since
+ * a command name in a banner tells the reader nothing they can act on.
+ */
+function invokeFailure(cause: unknown): HyllaClientError {
+  // A timeout already IS the typed error — re-raise as-is, never re-wrap.
+  if (cause instanceof HyllaClientError) return cause;
+  const body = wireErrorBody(cause);
+  const message =
+    body?.error ??
+    (typeof cause === "string"
+      ? cause
+      : isLinkFailure(cause)
+        ? LINK_DOWN
+        : UNWORDED);
+  return new HyllaClientError("tauri", message, { cause, body });
+}
+
+/**
  * Low-level Tauri command call. Wraps an `invoke` rejection (the backend
  * `FeError` display string crosses the IPC boundary as a plain string) into a
  * `kind: "tauri"` {@link HyllaClientError}, so both legs raise the SAME typed
@@ -399,13 +533,7 @@ export async function tauriInvoke<T>(
   try {
     return await Promise.race([invoke<T>(command, args), deadline]);
   } catch (cause) {
-    // A timeout already IS the typed error — re-raise as-is, never re-wrap.
-    if (cause instanceof HyllaClientError) throw cause;
-    const body = wireErrorBody(cause);
-    const message =
-      body?.error ??
-      (typeof cause === "string" ? cause : `invoke ${command} failed`);
-    throw new HyllaClientError("tauri", message, { cause, body });
+    throw invokeFailure(cause);
   } finally {
     clearTimeout(timer);
   }

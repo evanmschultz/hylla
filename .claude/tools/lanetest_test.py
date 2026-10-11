@@ -7,6 +7,8 @@ Every root is under BOX with CASCADE_REAP_CONFINE_ROOT set.
 """
 
 import atexit
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -54,7 +56,7 @@ class FakeSim:
 
     def __init__(self, names):
         self.devices = {"com.apple.CoreSimulator.SimRuntime.iOS-26-4": [
-            {"name": n, "udid": f"U-{n}", "state": "Booted" if n.startswith("iPhone") else "Shutdown",
+            {"name": n, "udid": f"U-{n}", "state": "Booted" if n.startswith("Dev Phone") else "Shutdown",
              "isAvailable": True} for n in names]}
         self.calls = []
 
@@ -102,7 +104,7 @@ def release_stops_exactly_its_own():
     pid = sleeper("probe", root)
     other = sleeper("probe2", root)
     sim = FakeSim([f"cas-sim-probe-{DEAD}", f"cas-sim-probe-{LIVE}", f"cas-sim-probe2-{DEAD}",
-                   "iPhone 17 Pro", "iPhone 17e"])
+                   "Dev Phone", "Dev Phone Small"])
     rep = lt.release("probe", root, sim_runner=sim, lsof=lsof_now)
     time.sleep(0.2)
     if alive(pid):
@@ -201,6 +203,53 @@ def lane_binary(root, job):
         subprocess.run(["cc", "-x", "c", "-", "-o", exe], check=True, capture_output=True, text=True,
                        input="#include <unistd.h>\nint main(void) { sleep(300); return 0; }\n")
     return exe
+
+
+def compiled_sleeper(exe):
+    """A real executable at `exe`. Compiled: macOS kills a COPY of a system binary on exec."""
+    os.makedirs(os.path.dirname(exe), exist_ok=True)
+    if not os.path.exists(exe):
+        subprocess.run(["cc", "-x", "c", "-", "-o", exe], check=True, capture_output=True, text=True,
+                       input="#include <unistd.h>\nint main(void) { sleep(300); return 0; }\n")
+    return exe
+
+
+def shared_bundle_binary(root, job):
+    """The binary `lanes.py app <job> --backend main` runs: main's shared build, bundled under the
+    job's identity into the job's own test dir."""
+    return compiled_sleeper(os.path.join(lt.testdir(job, root), f"Hylla Test {job}.app",
+                                         "Contents", "MacOS", "hylla-app-wdio"))
+
+
+def shared_backend_daemon_stopped():
+    """On the shared backend the app, and so its sessions daemon, runs from the bundle in the
+    job's test dir, not from a lane build dir. That daemon is stopped and the dir goes; the same
+    binary in another job's test dir, or a look-alike bundle elsewhere, is never signalled."""
+    root = new_root("shr")
+    _, data = lt.ensure("shr", root)
+    _, other_data = lt.ensure("shr2", root)
+    mine = daemon(shared_bundle_binary(root, "shr"), data)
+    sibling = daemon(shared_bundle_binary(root, "shr2"), data)
+    lookalike = daemon(compiled_sleeper(os.path.join(
+        tempfile.mkdtemp(dir=BOX, prefix="elsewhere-"), "Hylla Test shr.app", "Contents", "MacOS",
+        "hylla-app-wdio")), data)
+    time.sleep(0.3)
+    rep = lt.release("shr", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    time.sleep(0.2)
+    if alive(mine):
+        fail(f"release left the shared-backend sessions daemon running: {rep}")
+    if not alive(sibling):
+        fail("release stopped ANOTHER job's shared-backend binary because it held this test dir")
+    if not alive(lookalike):
+        fail("release stopped a look-alike bundle outside the job's test dir")
+    for pid in (sibling, lookalike):
+        os.kill(pid, 9)
+    time.sleep(0.3)
+    rep = lt.release("shr", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    if os.path.lexists(lt.testdir("shr", root)):
+        fail(f"release kept the test dir once its shared-backend daemon was stopped: {rep}")
+    if not os.path.isdir(other_data):
+        fail("releasing one job deleted another job's test dir")
 
 
 def daemon(exe, holding=None):
@@ -427,6 +476,29 @@ def ensure_refuses_existing():
         fail("ensure wrote its marker into a dir it did not mint")
 
 
+def home_only_in_a_dir_minted_with_one():
+    """A test dir minted before lane apps had a HOME of their own may hold saved folders in the
+    developer's home; home_env refuses it, naming the release, and adds nothing to it."""
+    root = new_root("homed")
+    path, _ = lt.ensure("fresh", root)
+    if not os.path.isdir(os.path.join(path, lt.HOME)):
+        fail("ensure minted a test dir without its lane HOME")
+    env, _ = lt.home_env("fresh", root)
+    if env.get("HOME") != os.path.join(path, lt.HOME):
+        fail(f"home_env did not hand a fresh job its own HOME: {env}")
+    old = lt.testdir("old", root)
+    os.makedirs(os.path.join(old, lt.DATA))
+    with open(os.path.join(old, lt.MARKER), "w") as fh:
+        fh.write("old\n")
+    with open(os.path.join(old, lt.DATA, "settings.db"), "w") as fh:
+        fh.write("saved spaces\n")
+    err = _raises(lambda: lt.home_env("old", root))
+    if not isinstance(err, lt.LaneTestError) or "lanes.py release old" not in str(err):
+        fail(f"home_env did not refuse a test dir minted before lane HOMEs: {err!r}")
+    if os.path.lexists(os.path.join(old, lt.HOME)):
+        fail("home_env added a HOME to a test dir minted before lane HOMEs")
+
+
 def keeper_needs_ttl():
     root = new_root("ttl")
     for ttl in (0, -1, None):
@@ -451,9 +523,12 @@ def sweep_releases_only_dead_lanes():
     os.makedirs(lt.testdir("ghost", root))
     with open(lt.testdir("flat", root), "w") as fh:
         fh.write("x\n")
+    ghost_log = lt.testdir("ghost", root) + ".log"
+    with open(ghost_log, "w") as fh:
+        fh.write("verify run\n")
     lt.SIM_RUNNER = FakeSim([f"cas-sim-dead-{DEAD}", f"cas-sim-dead-{LIVE}", f"cas-sim-alive-{DEAD}",
                              f"cas-sim-ghost-{LIVE}", f"cas-sim-ghost-{DEAD}",
-                             f"cas-sim-flat-{LIVE}", f"cas-sim-flat-{DEAD}", "iPhone 17 Pro"])
+                             f"cas-sim-flat-{LIVE}", f"cas-sim-flat-{DEAD}", "Dev Phone"])
     try:
         env = dict(os.environ, **{reap.IDLE_VAR: "0"})
         rep = reap.sweep(root=root, repo=repo, env=env, now=4e9, lsof=lsof_now,
@@ -469,6 +544,8 @@ def sweep_releases_only_dead_lanes():
         fail(f"sweep deleted simulators {sims.deleted()}, not exactly the dead lane's dead-owner one")
     if not os.path.isdir(lt.testdir("ghost", root)) or not os.path.isfile(lt.testdir("flat", root)):
         fail("sweep deleted an unmarked or plain-file hylla-lanetest-* entry")
+    if not os.path.isfile(ghost_log):
+        fail("sweep deleted a loose hylla-lanetest-*.log file, which may be cited evidence")
     dry = reap.sweep(root=root, repo=repo, env=env, now=4e9, lsof=lsof_now, dry_run=True,
                      registry=os.path.join(root, "none.json"), session_scratch=None)
     if not alive(live_pid) or dry["deleted"]:
@@ -491,12 +568,356 @@ def sweep_releases_only_dead_lanes():
             fail(f"sweep released {job}'s test runtime, which only {why} said was owned")
 
 
+def lane_repo(*lanes):
+    """A throwaway repository with one registered `wt-<lane>` worktree per lane."""
+    repo = tempfile.mkdtemp(dir=BOX, prefix="repo-")
+    for a in (["init", "-q", "-b", "main"], ["config", "user.email", "t@t"],
+              ["config", "user.name", "t"], ["commit", "-q", "--allow-empty", "-m", "x"]):
+        subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True)
+    for lane in lanes:
+        subprocess.run(["git", "worktree", "add", "-q", "-b", f"work/{lane}",
+                        os.path.join(BOX, os.path.basename(repo) + "-lanes", "wt-" + lane)],
+                       cwd=repo, check=True, capture_output=True)
+    return repo
+
+
+def backdate(path, hours=48):
+    t = time.time() - hours * 3600
+    if os.path.isdir(path) and not os.path.islink(path):
+        for d, subdirs, files in os.walk(path, topdown=False):
+            for n in files + subdirs:
+                os.utime(os.path.join(d, n), (t, t), follow_symlinks=False)
+    os.utime(path, (t, t), follow_symlinks=False)
+
+
+def sweep_unmarked_leftovers():
+    """An unmarked hylla-lanetest-<job> dir or hylla-lanetest-*.log file may be evidence a card
+    cites, which the sweep cannot see: once no lane owns the job it is REPORTED with size and age,
+    and never deleted, however idle or unheld."""
+    root = new_root("leftover")
+    repo = lane_repo("alive")
+    outside = tempfile.mkdtemp(dir=BOX, prefix="linked-")
+    dirs, logs = {}, {}
+    for job in ("ghost2", "alive-unmarked-1", "heldghost", "fresh", "Bad_Name"):
+        dirs[job] = os.path.join(root, lt.TESTDIR_PREFIX + job)
+        os.makedirs(os.path.join(dirs[job], "data"))
+    wrong = lt.testdir("wrongmark", root)
+    os.makedirs(wrong)
+    with open(os.path.join(wrong, lt.MARKER), "w") as fh:
+        fh.write("someone-else\n")
+    linky = lt.testdir("linky", root)
+    os.symlink(outside, linky)
+    for stem in ("gone-x", "alive-x", "fresh-log", "heldlog"):
+        logs[stem] = os.path.join(root, f"{lt.TESTDIR_PREFIX}{stem}.log")
+        with open(logs[stem], "w") as fh:
+            fh.write("log\n")
+    squat = subprocess.Popen(["/bin/sleep", "300"], cwd=dirs["heldghost"])
+    spawned.append(squat.pid)
+    with open(logs["heldlog"], "ab") as out:
+        writer = subprocess.Popen(["/bin/sleep", "300"], stdout=out)
+    spawned.append(writer.pid)
+    time.sleep(0.3)
+    for p in [d for j, d in dirs.items() if j != "fresh"] + [wrong, outside] + \
+            [p for s, p in logs.items() if s != "fresh-log"]:
+        backdate(p)
+    os.utime(linky, (time.time() - 48 * 3600,) * 2, follow_symlinks=False)
+    env = dict(os.environ, **{reap.IDLE_VAR: "1"})
+    lt.SIM_RUNNER = FakeSim([])
+    try:
+        kw = dict(root=root, repo=repo, env=env, lsof=lsof_now, session_scratch=None,
+                  registry=os.path.join(root, "none.json"))
+        dry = reap.sweep(dry_run=True, **kw)
+        survived_dry = all(os.path.lexists(p) for p in list(dirs.values()) + list(logs.values()))
+        rep = reap.sweep(**kw)
+    finally:
+        lt.SIM_RUNNER = None
+    if not survived_dry:
+        fail(f"a dry-run sweep deleted an unmarked lane test leftover: {dry['deleted']}")
+    if dry["deleted"] or rep["deleted"]:
+        fail(f"a sweep would delete or deleted lane test leftovers: {dry['deleted']} {rep['deleted']}")
+    unowned = sorted([dirs["ghost2"], dirs["heldghost"], dirs["fresh"], logs["gone-x"],
+                      logs["fresh-log"], logs["heldlog"]])
+    listed = sorted(p for p, _, _ in rep.get("leftovers", []))
+    if listed != unowned:
+        fail(f"sweep listed leftovers {listed}, not exactly the unmarked ones no lane owns")
+    if not all(size >= 0 and age is not None and age >= 0 for _, size, age in
+               rep.get("leftovers", [])):
+        fail(f"a leftover was listed without its size or age: {rep.get('leftovers')}")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        reap._print_sweep(rep)
+    out = buf.getvalue()
+    if not all(f"NOTE unmarked lane test leftover" in out and p in out for p in unowned) \
+            or any(f"deleted {p}" in out for p in unowned):
+        fail(f"the printed sweep does not list each leftover as a NOTE, never a deletion: {out}")
+    for label, p in (("an idle unheld unmarked dir no lane owns", dirs["ghost2"]),
+                     ("an idle unheld loose log no lane owns", logs["gone-x"]),
+                     ("a lane-owned unmarked dir", dirs["alive-unmarked-1"]),
+                     ("a held unmarked dir", dirs["heldghost"]),
+                     ("a fresh unmarked dir", dirs["fresh"]),
+                     ("an unmarked dir whose name no lane mints", dirs["Bad_Name"]),
+                     ("a dir marked for another job", wrong),
+                     ("a lane-owned log", logs["alive-x"]), ("a fresh log", logs["fresh-log"]),
+                     ("a log a process writes", logs["heldlog"])):
+        if not os.path.lexists(p):
+            fail(f"sweep deleted {label}: {p}")
+    if not os.path.islink(linky) or not os.path.isdir(outside):
+        fail("sweep removed or followed a symlinked hylla-lanetest-* entry")
+    kept = dict(rep["kept"])
+    if not all(p in kept for p in (dirs["alive-unmarked-1"], logs["alive-x"], dirs["Bad_Name"],
+                                   wrong)):
+        fail(f"sweep kept a lane-owned or foreign entry without naming why: {rep['kept']}")
+
+
+def library_world(name):
+    """A Library in the box holding test-app state for several jobs and the developer's own apps."""
+    lib = os.path.join(BOX, name)
+    lt.LIBRARY = lib
+    idents = ("app.hylla.test.gone", "app.hylla.test.alive", "app.hylla.test.alive-2",
+              "app.hylla.test.hasdir", "app.hylla.test.held", "app.hylla.test.selfpair",
+              "app.hylla.app", "app.hylla", "app.hylla.dev", "io.hylla.mobile.test.gone",
+              "io.hylla.app", "app.hylla.testgone")
+    paths = {}
+    for ident in idents:
+        paths[ident] = []
+        for d in lt.LIBRARY_DIRS:
+            p = os.path.join(lib, d, ident)
+            os.makedirs(p)
+            with open(os.path.join(p, "state"), "w") as fh:
+                fh.write("x\n")
+            paths[ident].append(p)
+        os.makedirs(os.path.join(lib, "Preferences"), exist_ok=True)
+        plist = os.path.join(lib, "Preferences", ident + ".plist")
+        open(plist, "w").close()
+        saved = os.path.join(lib, "Saved Application State", ident + ".savedState")
+        os.makedirs(saved)
+        paths[ident] += [plist, saved]
+    # A test identifier's name at a spelling macOS never uses for it there: not its state.
+    misplaced = [os.path.join(lib, "Caches", "app.hylla.test.gone.plist"),
+                 os.path.join(lib, "Preferences", "app.hylla.test.gone"),
+                 os.path.join(lib, "Logs", "app.hylla.test.gone.savedState")]
+    for p in misplaced:
+        with open(p, "w") as fh:
+            fh.write("not gone's state\n")
+    paths["misplaced"] = misplaced
+    return lib, paths
+
+
+def orphans_recheck_at_delete():
+    """--execute asks ownership and the test dir again at the delete: a lane or test dir that
+    appears after the first check keeps the job's state."""
+    saved_lib, saved_holders = lt.LIBRARY, lt._holders
+    try:
+        root = new_root("late")
+        repo = lane_repo("alive")
+        lib = os.path.join(BOX, "Library-late")
+        lt.LIBRARY = lib
+        state = {}
+        for job in ("latedir", "latelane"):
+            p = os.path.join(lib, "Caches", f"app.hylla.test.{job}")
+            os.makedirs(p)
+            state[job] = p
+
+        def holders_then_claim(text, path):
+            # Runs after the first ownership and test-dir checks, before the delete.
+            if path == state["latedir"] and not os.path.lexists(lt.testdir("latedir", root)):
+                lt.ensure("latedir", root)
+            if path == state["latelane"]:
+                subprocess.run(["git", "worktree", "add", "-q", "-b", "work/latelane",
+                                os.path.join(BOX, os.path.basename(repo) + "-lanes", "wt-latelane")],
+                               cwd=repo, capture_output=True)
+            return saved_holders(text, path)
+
+        lt._holders = holders_then_claim
+        rep = lt.orphans(root=root, repo=repo, lsof=lsof_now, execute=True)
+        for job, p in state.items():
+            if not os.path.isdir(p):
+                fail(f"orphans --execute deleted {job}'s state though a "
+                     f"{'test dir' if job == 'latedir' else 'lane'} claimed it before the delete: "
+                     f"{rep}")
+    finally:
+        lt.LIBRARY, lt._holders = saved_lib, saved_holders
+
+
+def library_orphans():
+    """`orphans` names exactly the test-app state no lane, test dir or process owns; --execute
+    deletes exactly that; the developer's apps, io.hylla.*, symlinks and selfpair are never touched."""
+    saved_lib = lt.LIBRARY
+    try:
+        root = new_root("orph")
+        repo = lane_repo("alive")
+        lib, paths = library_world("Library-orphans")
+        lt.ensure("hasdir", root)
+        outside = tempfile.mkdtemp(dir=BOX, prefix="libtarget-")
+        link = os.path.join(lib, "Caches", "app.hylla.test.linked")
+        os.symlink(outside, link)
+        with open(os.path.join(paths["app.hylla.test.held"][0], "open.log"), "ab") as out:
+            holder = subprocess.Popen(["/bin/sleep", "300"], stdout=out)
+        spawned.append(holder.pid)
+        time.sleep(0.3)
+        gone = sorted(paths["app.hylla.test.gone"])
+        everything = [p for ps in paths.values() for p in ps]
+
+        dry = lt.orphans(root=root, repo=repo, lsof=lsof_now)
+        if sorted(dry["deleted"]) != gone:
+            fail(f"orphans would delete {sorted(dry['deleted'])}, not exactly job gone's state")
+        if not all(os.path.lexists(p) for p in everything) or not os.path.islink(link):
+            fail("orphans without --execute deleted something")
+        kept = " ".join(f"{p} {why}" for p, why in dry["kept"])
+        for job in ("alive", "alive-2", "hasdir", "held", "selfpair"):
+            if f"app.hylla.test.{job}" not in kept:
+                fail(f"orphans kept job {job} without saying why: {dry['kept']}")
+        out = lt.format_orphans(dry, execute=False)
+        if "would delete" not in out or "--execute" not in out:
+            fail(f"the orphans listing does not say it is a dry run: {out}")
+
+        none = lt.orphans(root=root, repo=repo, lsof=lambda: None, execute=True)
+        if none["deleted"] or not all(os.path.lexists(p) for p in gone):
+            fail("orphans deleted state with no lsof snapshot to prove nothing holds it")
+        err = _raises(lambda: lt.orphans(root=root, repo=os.path.join(BOX, "no-repo"),
+                                         lsof=lsof_now, execute=True))
+        if err is None or not all(os.path.lexists(p) for p in gone):
+            fail("orphans went ahead with a lane listing it could not read")
+
+        rep = lt.orphans(root=root, repo=repo, lsof=lsof_now, execute=True)
+        if any(os.path.lexists(p) for p in gone) or sorted(rep["deleted"]) != gone:
+            fail(f"orphans --execute did not delete exactly job gone's state: {rep}")
+        if not all(os.path.lexists(p) for p in everything if p not in gone):
+            fail("orphans --execute deleted state that is not job gone's")
+        if not os.path.islink(link) or not os.path.isdir(outside):
+            fail("orphans --execute removed or followed a symlinked Library entry")
+        if rep["failed"]:
+            fail(f"orphans --execute failed: {rep['failed']}")
+    finally:
+        lt.LIBRARY = saved_lib
+
+
+def sweep_reports_orphans():
+    """The sweep names test-app state nothing owns, as a report line, and deletes none of it."""
+    saved_lib = lt.LIBRARY
+    try:
+        root = new_root("sweeporph")
+        repo = lane_repo("alive")
+        _, paths = library_world("Library-sweep")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = reap.print_library_orphans(root=root, repo=repo, lsof=lsof_now)
+        out = buf.getvalue()
+        if code or "app.hylla.test.gone" not in out or "lanetest.py orphans --execute" not in out:
+            fail(f"the sweep's orphan line does not name the orphaned job and the command: {out!r}")
+        if "app.hylla.test.alive" in out.replace("app.hylla.test.alive-", ""):
+            fail(f"the sweep's orphan line names a lane-owned job: {out!r}")
+        if not all(os.path.lexists(p) for ps in paths.values() for p in ps):
+            fail("the sweep's orphan report deleted Library state")
+    finally:
+        lt.LIBRARY = saved_lib
+
+
+def stop_role_stops_only_that_role():
+    root = new_root("role")
+    app = sleeper("role", root)
+    parker = sleeper("role", root, role="parker")
+    other = sleeper("role2", root, role="parker")
+    rep = lt.stop_role("role", "parker", root)
+    time.sleep(0.2)
+    if alive(parker) or rep["failed"]:
+        fail(f"stop_role left the lane's watcher running: {rep}")
+    if not alive(app):
+        fail("stop_role stopped the lane's APP, not only its watcher")
+    if not alive(other):
+        fail("stop_role stopped a watcher recorded for a DIFFERENT lane")
+    if lt.stop_role("never-minted", "parker", root) != {"killed": [], "gone": [], "kept": [],
+                                                         "failed": []}:
+        fail("stop_role on a lane with no test dir did something")
+
+
+def lane_apps_alive_follows_the_records():
+    """The lane watcher serves while any recorded app runs as recorded: an app recorded later
+    keeps it alive, a reused pid does not, and a released lane is nothing running."""
+    import focus
+    root = new_root("serve")
+    alive_now = focus.lane_apps_alive("serve", root)
+    if alive_now():
+        fail("a lane with no test dir reads as running")
+    first = sleeper("serve", root)
+    sleeper("serve", root, role="parker")
+    if not alive_now():
+        fail("a lane whose recorded app runs reads as not running")
+    os.kill(first, 9)
+    os.waitpid(first, 0)
+    if alive_now():
+        fail("a lane whose only app exited reads as running (its watcher would never end)")
+    second = sleeper("serve", root)
+    if not alive_now():
+        fail("an app the lane launched later is not served by the running watcher")
+    path = lt.testdir("serve", root)
+    recs = lt.records(path)
+    for r in recs:
+        if r["pid"] == second:
+            r["start"] = "Thu Jan  1 00:00:00 1970"
+    with open(os.path.join(path, lt.PIDS), "w") as fh:
+        json.dump(recs, fh)
+    if alive_now():
+        fail("a recorded pid that now names another process kept the watcher alive")
+    lt.release("serve", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    if alive_now():
+        fail("a released lane reads as running")
+
+
+def one_watcher_per_lane():
+    """spawn_parker stops the lane's previous watcher before it starts the next, and refuses a
+    second while the first cannot be stopped. The watcher is a stand-in `sleep`: the real one
+    would move the developer's real test windows."""
+    import focus
+    root = new_root("parker")
+    # A declared hook that is never called: the stand-in spawn starts a `sleep`, not the watcher.
+    declared = {focus.PARK_HOOK_VAR: "/usr/bin/true"}
+
+    def spawn(job, argv, role, r):
+        if argv[-4:] != ["--job", job, "--root", r]:
+            fail(f"spawn_parker started a watcher for something other than the lane: {argv}")
+        return sleeper(job, r, role=role)
+    first = focus.spawn_parker("parker", root, spawn=spawn, environ=declared)
+    second = focus.spawn_parker("parker", root, spawn=spawn, environ=declared)
+    time.sleep(0.2)
+    if alive(first) or not alive(second):
+        fail(f"two launches left {[p for p in (first, second) if alive(p)]} watchers, not one")
+    started = []
+    try:
+        focus.spawn_parker("parker", root, spawn=lambda *a: started.append(a),
+                           stop=lambda j, role, r: {"failed": [("pid 9", "not permitted")]},
+                           environ=declared)
+        fail("spawn_parker started a second watcher while the first could not be stopped")
+    except focus.FocusError:
+        pass
+    if started:
+        fail("spawn_parker spawned before it knew the previous watcher was stopped")
+    got = focus.spawn_parker("parker", root, spawn=lambda *a: started.append(a), environ={})
+    if got is not None or started:
+        fail(f"spawn_parker started a watcher with no hook declared: {got} {started}")
+    try:
+        focus.spawn_parker("parker", root, spawn=lambda *a: started.append(a),
+                           environ={focus.PARK_HOOK_VAR: "park-test-window"})
+        fail("spawn_parker took a hook declared by relative path as 'none declared'")
+    except focus.FocusError:
+        pass
+    if started:
+        fail("spawn_parker spawned for a hook that cannot run")
+    rep = lt.release("parker", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    if alive(second):
+        fail(f"release left the lane's watcher running: {rep}")
+
+
 def main():
-    for case in (release_stops_exactly_its_own, reused_pid_survives, refuses_unminted,
+    for case in (stop_role_stops_only_that_role, lane_apps_alive_follows_the_records,
+                 one_watcher_per_lane,
+                 release_stops_exactly_its_own, reused_pid_survives, refuses_unminted,
                  held_dir_kept, library_state_cleared, keeper_needs_ttl,
                  sweep_releases_only_dead_lanes, job_names_map_one_to_one, identifiers_are_exact,
                  unusable_pids_refused, truly_reused_pid_survives, library_symlinks_kept,
-                 recheck_before_rmtree, ensure_refuses_existing, unrecorded_daemon_stopped):
+                 recheck_before_rmtree, ensure_refuses_existing, unrecorded_daemon_stopped,
+                 shared_backend_daemon_stopped, home_only_in_a_dir_minted_with_one, sweep_unmarked_leftovers, library_orphans,
+                 sweep_reports_orphans, orphans_recheck_at_delete):
         try:
             case()
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip

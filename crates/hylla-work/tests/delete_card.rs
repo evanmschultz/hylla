@@ -7,8 +7,8 @@ use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFA
 use hylla_model::{EdgeQuery, NodeQuery, Snapshot, SnapshotPredicate};
 use hylla_storage::StorageError;
 use hylla_work::{
-    Author, DeclaredColumns, NewCard, NewQuestion, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph,
-    WorkLimits, WorkNodeKind,
+    AttachPolicy, AttachmentFile, Author, DeclaredColumns, NewCard, NewQuestion, NewWorkNode,
+    WorkEdgeKind, WorkError, WorkGraph, WorkLimits, WorkNodeKind,
 };
 
 fn cascade() -> Cascade {
@@ -40,6 +40,7 @@ fn card(key: &str) -> NewCard {
         title: format!("card {key}"),
         column: "todo".to_owned(),
         body: "body".to_owned(),
+        to: Vec::new(),
     }
 }
 
@@ -49,6 +50,7 @@ fn comment(key: &str) -> NewWorkNode {
         key: key.to_owned(),
         author: orch(),
         body: "a remark".to_owned(),
+        to: Vec::new(),
     }
 }
 
@@ -59,6 +61,8 @@ fn question(key: &str) -> NewQuestion {
         title: format!("question {key}"),
         body: "why?".to_owned(),
         refs: Vec::new(),
+        to: Vec::new(),
+        terminal: None,
     }
 }
 
@@ -148,16 +152,23 @@ async fn delete_closes_the_card_and_its_whole_thread_and_keeps_its_history() {
     let branch = work
         .id_for(WorkNodeKind::Branch, "work%2Fdoomed")
         .expect("id");
+    let column = |name: &str| {
+        work.id_for(WorkNodeKind::Column, &format!("column-{name}"))
+            .expect("id")
+            .to_string()
+    };
     let mut still_open = vec![
         keep.id.to_string(),
         kept_remark.id.to_string(),
         branch.to_string(),
+        column("todo"),
+        column("doing"),
     ];
     still_open.sort();
     assert_eq!(
         open_ids(&work).await,
         still_open,
-        "only the other card, its thread and the shared branch node stay at HEAD"
+        "only the other card, its thread, the shared branch node and the columns' own nodes stay at HEAD"
     );
     assert_eq!(
         open_edge_count(&work).await,
@@ -215,6 +226,7 @@ async fn delete_refuses_a_stale_version_and_a_run_card() {
                 key: "run-card".to_owned(),
                 author: orch(),
                 body: "todo".to_owned(),
+                to: Vec::new(),
             },
             &[],
         )
@@ -338,6 +350,63 @@ async fn a_deleted_card_key_is_not_silently_reused() {
         "{reused:?}"
     );
     assert!(work.node(&created.id).await.is_err(), "nothing reopened");
+}
+
+/// An attachment belongs to the item it is attached to, so it goes with the
+/// card's thread rather than holding the card open.
+#[tokio::test]
+async fn delete_takes_attachments_on_the_card_and_its_thread_with_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let files = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    let policy = AttachPolicy::new(std::num::NonZeroU64::new(1024 * 1024).expect("non-zero"));
+    let shot = files.path().join("shot.png");
+    std::fs::write(&shot, b"\x89PNG\r\n\x1a\nbytes").expect("write");
+    let file = || AttachmentFile::probe(&shot, None, &policy).expect("probe");
+
+    let doomed = work
+        .create_card(card("with-files"), &columns())
+        .await
+        .expect("card");
+    let remark = work
+        .create(
+            comment("with-files-c"),
+            &[(WorkEdgeKind::On, doomed.id.clone())],
+        )
+        .await
+        .expect("comment");
+    let asked = work
+        .ask(&doomed.id, question("with-files-q"), &limits, &[])
+        .await
+        .expect("question");
+    let answered = work.answer(&asked, orch(), "here").await.expect("answer");
+    let mut attached = Vec::new();
+    for target in [&doomed.id, &remark.id, &asked.id, &answered.id] {
+        attached.push(
+            work.attach(target, orch(), file())
+                .await
+                .expect("attach")
+                .id,
+        );
+    }
+    let keep = work
+        .create_card(card("keeps-file"), &columns())
+        .await
+        .expect("card");
+    let kept_file = work.attach(&keep.id, orch(), file()).await.expect("attach");
+
+    let deleted = work.delete_card(&doomed).await.expect("delete");
+
+    for id in &attached {
+        assert!(deleted.nodes.contains(id), "{id} closes with the card");
+        assert!(work.node(id).await.is_err(), "{id} is gone from HEAD");
+    }
+    assert!(
+        work.node(&kept_file.id).await.is_ok(),
+        "another card's file stays"
+    );
+    assert_eq!(dangling_edges(&work).await, Vec::<String>::new());
 }
 
 /// Open edges whose either end has no open row: what a delete must never

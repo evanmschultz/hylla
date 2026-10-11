@@ -75,6 +75,7 @@ async fn two_handles_moving_one_card_yield_one_winner_and_typed_drift() {
                 key: "contested".to_owned(),
                 author: Author::new("creator").expect("author"),
                 body: "backlog".to_owned(),
+                to: Vec::new(),
             },
             &[],
         )
@@ -87,7 +88,7 @@ async fn two_handles_moving_one_card_yield_one_winner_and_typed_drift() {
         for (column, moved) in race(&handles, &current, round).await {
             match moved {
                 Ok(node) => winners.push((column, node)),
-                Err(WorkError::Drift { id, expected }) => {
+                Err(WorkError::Drift { id, expected, .. }) => {
                     assert_eq!(id, current.id, "drift names the contested card");
                     assert_eq!(expected, current.uuid, "drift names the stale version");
                 }
@@ -145,6 +146,7 @@ async fn move_from_a_stale_version_is_typed_drift_and_writes_nothing() {
                 key: "stale".to_owned(),
                 author: author.clone(),
                 body: "ready".to_owned(),
+                to: Vec::new(),
             },
             &[],
         )
@@ -159,7 +161,7 @@ async fn move_from_a_stale_version_is_typed_drift_and_writes_nothing() {
         .await
         .expect_err("stale version must drift");
     assert!(
-        matches!(&err, WorkError::Drift { id, expected } if *id == v0.id && *expected == v0.uuid),
+        matches!(&err, WorkError::Drift { id, expected, .. } if *id == v0.id && *expected == v0.uuid),
         "{err:?}"
     );
     let history = work.history(&v0.id).await.expect("history");

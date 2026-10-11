@@ -7,6 +7,13 @@ import type { Terminal } from "@xterm/xterm";
  * desktop wheel is, one row per row of travel.
  */
 
+/**
+ * Marks an element whose drags are its own. The page's selection keeper
+ * (`mobile/selectionDrag.ts`) stops moves before they reach their target, and
+ * must leave these alone.
+ */
+export const OWN_DRAG_ATTR = "data-own-drag";
+
 /** A finger drifting less than this is a tap or a long-press, not a drag. */
 const SLOP_PX = 10;
 /** Slower than this at lift-off, the view stops where the finger left it. */
@@ -83,6 +90,18 @@ export type TouchScrollTarget = {
   term: () => Terminal | null | undefined;
   /** Height of one row as drawn, in CSS px. */
   rowHeight: () => number;
+  /**
+   * True from the moment a touch becomes a drag until the view stops moving,
+   * its glide included: a cover over the grid gives way to the rows while
+   * they are being read (DL-526).
+   */
+  onDrag?: (dragging: boolean) => void;
+  /**
+   * True where a finger belongs to something else: the handle of selected
+   * text, which a drag widens. Asked as the finger lands and again as it
+   * starts to move, since a long-press selects while the finger is down.
+   */
+  yields?: (at: { x: number; y: number }) => boolean;
 };
 
 /**
@@ -99,6 +118,13 @@ export function trackTouchScroll(
   let carry = 0;
   let speed = 0;
   let glide = 0;
+  let moving = false;
+
+  const report = (next: boolean) => {
+    if (next === moving) return;
+    moving = next;
+    target.onDrag?.(next);
+  };
 
   const move = (dx: number, dy: number, at: { x: number; y: number }) => {
     const pane = target.scroller?.() ?? null;
@@ -127,6 +153,7 @@ export function trackTouchScroll(
 
   const onStart = (e: TouchEvent) => {
     stopGlide();
+    report(false);
     if (e.touches.length !== 1) {
       // A second finger is a pinch, which has its own handler.
       last = null;
@@ -135,11 +162,16 @@ export function trackTouchScroll(
       return;
     }
     const t = e.touches[0];
-    start = { x: t.clientX, y: t.clientY };
-    last = { x: t.clientX, y: t.clientY, t: e.timeStamp };
     dragging = false;
     carry = 0;
     speed = 0;
+    if (target.yields?.({ x: t.clientX, y: t.clientY })) {
+      last = null;
+      start = null;
+      return;
+    }
+    start = { x: t.clientX, y: t.clientY };
+    last = { x: t.clientX, y: t.clientY, t: e.timeStamp };
   };
 
   const onMove = (e: TouchEvent) => {
@@ -149,7 +181,13 @@ export function trackTouchScroll(
       if (Math.hypot(t.clientX - start.x, t.clientY - start.y) < SLOP_PX) {
         return;
       }
+      if (target.yields?.({ x: t.clientX, y: t.clientY })) {
+        last = null;
+        start = null;
+        return;
+      }
       dragging = true;
+      report(true);
     }
     if (e.cancelable) e.preventDefault();
     const dx = t.clientX - last.x;
@@ -167,8 +205,18 @@ export function trackTouchScroll(
     last = null;
     start = null;
     dragging = false;
-    if (!was || !from || e.touches.length !== 0) return;
-    if (Math.abs(speed) < FLING_MIN) return;
+    // A drag is not a tap: left alone, the browser makes a click of its lift,
+    // and a click on the "has control" cover takes the terminal.
+    if (was && e.cancelable) e.preventDefault();
+    if (
+      !was ||
+      !from ||
+      e.touches.length !== 0 ||
+      Math.abs(speed) < FLING_MIN
+    ) {
+      report(false);
+      return;
+    }
     let v = speed;
     let then = performance.now();
     const at = { x: from.x, y: from.y };
@@ -178,17 +226,21 @@ export function trackTouchScroll(
       move(0, v * dt, at);
       v *= FLING_KEEP ** (dt / 16);
       glide = Math.abs(v) < FLING_STOP ? 0 : requestAnimationFrame(step);
+      if (glide === 0) report(false);
     };
     glide = requestAnimationFrame(step);
   };
 
   const opts = { passive: false } as const;
+  el.setAttribute(OWN_DRAG_ATTR, "");
   el.addEventListener("touchstart", onStart, opts);
   el.addEventListener("touchmove", onMove, opts);
   el.addEventListener("touchend", onEnd, opts);
   el.addEventListener("touchcancel", onEnd, opts);
   return () => {
     stopGlide();
+    report(false);
+    el.removeAttribute(OWN_DRAG_ATTR);
     el.removeEventListener("touchstart", onStart);
     el.removeEventListener("touchmove", onMove);
     el.removeEventListener("touchend", onEnd);

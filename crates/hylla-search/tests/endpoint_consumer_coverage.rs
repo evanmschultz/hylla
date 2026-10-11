@@ -12,7 +12,7 @@
 //! exempt. A subdirectory is descended into, never skipped, and an entry that is
 //! neither a directory nor a `.rs` file fails the test rather than vanishing.
 //!
-//! NAMED RECOGNISER, per `docs/CASCADE_METHODOLOGY.md` §2.9b — this is a SYNTAX
+//! NAMED RECOGNISER — this is a SYNTAX
 //! matcher, not an oracle over every possible consumer. The aggregation unit is
 //! the FILE, and the admitted spellings, all in [`Facts`], are exactly:
 //! - PART 1, reaching the edge stream: the token `EdgeQuery` immediately

@@ -1,0 +1,321 @@
+// @vitest-environment jsdom
+
+import {
+  answerAttachments,
+  FakeAttachments,
+} from "@/features/attachments/attachmentBoundary.test-support";
+import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import type { HyllaClient, KanbanColumn } from "@/lib/hylla";
+import { useWorkingFolder } from "@/lib/workingFolder";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type Answer, desktop } from "./desktop.test-support";
+import { NewCardPanel } from "./NewCard";
+
+// The panel, its file picker and Hylla's own client run for real; only the
+// desktop answers, through Tauri's own IPC mock. Its attachment commands are
+// the shared fake the real-app tier checks against a real desktop.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  // Until a test's own desktop answers, a command is refused, never null.
+  mocks.mockIPC((cmd) => {
+    throw `the test's desktop has no ${cmd}`;
+  });
+});
+
+beforeEach(() => {
+  stubDraftStorage();
+  useWorkingFolder.getState().set("/work/hylla/app");
+});
+afterEach(() => {
+  cleanup();
+  clearMocks();
+  vi.unstubAllGlobals();
+  useWorkingFolder.getState().set(null);
+});
+
+const COLUMNS: KanbanColumn[] = [
+  { name: "done", label: "Done", position: 30 },
+  { name: "todo", label: "To do", position: 10 },
+];
+
+const FOLDER = "/work/hylla/.hylla/attachments";
+
+/**
+ * The desktop: a git project at /work/hylla whose files go in its own
+ * `.hylla/attachments`, making cards with `create`.
+ */
+function desk(
+  create: Answer = () => ({
+    node_id: "hylla.work@main/card/new",
+    card_id: "hylla.work@main/card/new",
+    attached: 1,
+  }),
+) {
+  const d = desktop({ hylla_card_create: create });
+  const files = new FakeAttachments("/work/hylla", true);
+  answerAttachments(files);
+  return { ...d, files };
+}
+
+/** Whom the board says a new card goes to unless picked otherwise. */
+const DEFAULT_TO = ["lead", "reviewer"];
+
+function open(c: HyllaClient, defaults: readonly string[] = DEFAULT_TO) {
+  const onCreated = vi.fn();
+  const onClose = vi.fn();
+  render(
+    <NewCardPanel
+      client={c}
+      columns={COLUMNS}
+      person="developer"
+      recipientsDefault={defaults}
+      onClose={onClose}
+      onCreated={onCreated}
+    />,
+  );
+  const form = screen.getByTestId("kanban-new-card-form");
+  return { form, onCreated, onClose };
+}
+
+describe("a new card", () => {
+  it("is made in the first column with its title, Details and the files added in the composer", async () => {
+    const d = desk();
+    const { form, onCreated } = open(d.client);
+    // The title is where the person starts.
+    expect(document.activeElement).toBe(within(form).getByLabelText("Title"));
+    expect(
+      within(screen.getByTestId("kanban-new-card-column")).getByText("To do"),
+    ).toBeTruthy();
+    const create = within(form).getByRole("button", { name: "Create card" });
+    expect(create.hasAttribute("disabled")).toBe(true);
+
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "  Fix the login  " },
+    });
+    fireEvent.change(within(form).getByLabelText("Details"), {
+      target: { value: "It fails on the phone." },
+    });
+    const group = within(form).getByTestId("add-files");
+    await within(group).findByText("Saves to hylla/.hylla/attachments");
+    const input = within(group).getByTestId(
+      "add-files-input",
+    ) as HTMLInputElement;
+    Object.defineProperty(input, "files", {
+      value: [new File(["png"], "shot.png", { type: "image/png" })],
+      configurable: true,
+    });
+    fireEvent.change(input);
+    await within(form).findByText("shot.png");
+
+    fireEvent.click(create);
+    await waitFor(() =>
+      expect(d.calls("hylla_card_create")).toEqual([
+        {
+          request: {
+            key: expect.stringMatching(/^[0-9a-f-]{36}$/),
+            title: "Fix the login",
+            body: "It fails on the phone.",
+            column: "todo",
+            to: DEFAULT_TO,
+            attachments: [`${FOLDER}/shot.png`],
+          },
+        },
+      ]),
+    );
+    await waitFor(() =>
+      expect(onCreated).toHaveBeenCalledWith(
+        "Fix the login",
+        "hylla.work@main/card/new",
+      ),
+    );
+    // The file was saved for this card, under the key it is made with: one
+    // taken out before Create is then removed from the project once the card
+    // lands, and a save sent again is the file already saved.
+    const [{ request }] = d.calls("hylla_card_create") as [
+      { request: { key: string } },
+    ];
+    expect(d.files.parts.map((p) => p.send)).toEqual([request.key]);
+  });
+
+  it("keeps what was typed when it is refused, and says why", async () => {
+    const d = desk(() => {
+      throw { error: "That column is not on this board. Pick another." };
+    });
+    const { form, onCreated } = open(d.client);
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "Plan" },
+    });
+    fireEvent.click(within(form).getByRole("button", { name: "Create card" }));
+    const alert = await within(form).findByRole("alert");
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(alert.textContent).toContain("Card not saved");
+    expect(alert.textContent).toContain(
+      "That column is not on this board. Pick another.",
+    );
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(
+      (within(form).getByLabelText("Title") as HTMLInputElement).value,
+    ).toBe("Plan");
+  });
+
+  it("keeps who it goes to with its title, when the form is drawn afresh, until the card is made", async () => {
+    const first = open(desk().client);
+    fireEvent.change(within(first.form).getByLabelText("Title"), {
+      target: { value: "Plan" },
+    });
+    fireEvent.click(
+      within(first.form).getByRole("button", { name: "Remove lead" }),
+    );
+    cleanup();
+
+    const d = desk();
+    const { form } = open(d.client);
+    expect(
+      (within(form).getByLabelText("Title") as HTMLInputElement).value,
+    ).toBe("Plan");
+    fireEvent.click(within(form).getByRole("button", { name: "Create card" }));
+    await waitFor(() =>
+      expect(d.calls("hylla_card_create")).toEqual([
+        { request: expect.objectContaining({ to: ["reviewer"] }) },
+      ]),
+    );
+    // Made: the next new card starts at the default again.
+    cleanup();
+    const next = open(desk().client);
+    expect(
+      within(within(next.form).getByRole("group", { name: "To" }))
+        .getAllByRole("button", { name: /^Remove / })
+        .map((b) => b.getAttribute("aria-label")),
+    ).toEqual(["Remove lead", "Remove reviewer"]);
+  });
+
+  it("starts addressed to the default recipients, each a chip with its own named ×", () => {
+    const { form } = open(desk().client, ["lead", "developer", "reviewer"]);
+    const to = within(form).getByRole("group", { name: "To" });
+    // The person is never offered: nobody sends to themself.
+    expect(
+      within(to)
+        .getAllByRole("button", { name: /^Remove / })
+        .map((b) => b.getAttribute("aria-label")),
+    ).toEqual(["Remove lead", "Remove reviewer"]);
+    // The row sits above the box it addresses.
+    const box = within(form).getByLabelText("Details");
+    expect(
+      to.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("puts the Details label right over its box, with the To row above it, and never folds the row", () => {
+    // Every chip on a line of its own: a new card's row still shows each one.
+    const top = vi
+      .spyOn(HTMLElement.prototype, "offsetTop", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.dataset.recipient === "reviewer" ? 60 : 0;
+      });
+    const height = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockReturnValue(44);
+    try {
+      const { form } = open(desk().client);
+      const to = within(form).getByRole("group", { name: "To" });
+      const label = within(form).getByText("Details", { selector: "label" });
+      const head = label.closest("[data-composer-head]") as HTMLElement;
+      // The "To" row, then the label's line, then the box.
+      expect(head.previousElementSibling).toBe(to);
+      const box = within(form).getByLabelText("Details");
+      expect(
+        head.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      // Nothing between the label's line and the box but the empty alerts.
+      const between: Element[] = [];
+      for (
+        let el = head.nextElementSibling;
+        el !== null && !el.contains(box);
+        el = el.nextElementSibling
+      )
+        between.push(el);
+      expect(between.every((el) => el.textContent === "")).toBe(true);
+      // The chips wrap inside their own list beside "To", so a second line
+      // starts under the first chip; and they stay chips.
+      const chipList = to.querySelector("[data-recipient]")
+        ?.parentElement as HTMLElement;
+      expect(chipList.parentElement).toBe(to);
+      expect(chipList.className).toContain("flex-wrap");
+      expect(to.className).not.toContain("flex-wrap");
+      expect(within(form).queryByTestId("composer-to-folded")).toBeNull();
+      expect(
+        [...to.querySelectorAll("[data-recipient]")].map((c) =>
+          c.getAttribute("data-recipient"),
+        ),
+      ).toEqual(DEFAULT_TO);
+    } finally {
+      top.mockRestore();
+      height.mockRestore();
+    }
+  });
+
+  it("holds Create back while it goes to no one, and says to pick someone", async () => {
+    const d = desk();
+    const { form } = open(d.client);
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "Plan" },
+    });
+    const create = within(form).getByRole("button", { name: "Create card" });
+    expect(create.hasAttribute("disabled")).toBe(false);
+    for (const name of DEFAULT_TO) {
+      fireEvent.click(
+        within(form).getByRole("button", { name: `Remove ${name}` }),
+      );
+    }
+    expect(create.hasAttribute("disabled")).toBe(true);
+    expect(within(form).getByTestId("composer-to-none").textContent).toBe(
+      "Pick who gets this.",
+    );
+    fireEvent.keyDown(within(form).getByLabelText("Details"), {
+      key: "Enter",
+      ctrlKey: true,
+    });
+    expect(d.calls("hylla_card_create")).toEqual([]);
+
+    // Add puts one back, from the names offered, and only that one.
+    fireEvent.keyDown(
+      within(form).getByRole("button", { name: "Add recipient" }),
+      { key: "Enter" },
+    );
+    const menu = await screen.findByRole("menu");
+    const offered = within(menu).getAllByRole("menuitemcheckbox");
+    expect(offered.map((o) => o.textContent)).toEqual(DEFAULT_TO);
+    expect(offered.map((o) => o.getAttribute("aria-checked"))).toEqual([
+      "false",
+      "false",
+    ]);
+    fireEvent.click(
+      within(menu).getByRole("menuitemcheckbox", { name: "reviewer" }),
+    );
+    fireEvent.click(create);
+    await waitFor(() =>
+      expect(d.calls("hylla_card_create")).toEqual([
+        { request: expect.objectContaining({ to: ["reviewer"] }) },
+      ]),
+    );
+  });
+
+  // Back is the board header's arrow, above the panel (DL-557 item 3): the
+  // panel draws no labelled Back of its own; Escape still leaves it.
+  it("goes back to the board on Escape, and draws no Back button of its own", () => {
+    const { onClose } = open(desk().client);
+    expect(screen.queryByRole("button", { name: /back/i })).toBeNull();
+    fireEvent.keyDown(screen.getByLabelText("Title"), { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});

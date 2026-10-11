@@ -16,8 +16,11 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: async () => () => {},
 }));
 
-const { coerceFontWeight, loadPreferences, TERMINAL_FONT_WEIGHTS } =
-  await import("./store");
+const {
+  coerceFontWeight,
+  loadPreferences,
+  FONT_WEIGHTS: TERMINAL_FONT_WEIGHTS,
+} = await import("./store");
 
 beforeEach(() => {
   stored.entries = [];
@@ -34,10 +37,11 @@ describe("coerceFontWeight", () => {
     expect(coerceFontWeight("  bold  ")).toBe("bold");
   });
 
-  it("falls back to normal for unsupported or empty values", () => {
-    expect(coerceFontWeight("")).toBe("normal");
-    expect(coerceFontWeight("900")).toBe("normal");
-    expect(coerceFontWeight("heavy")).toBe("normal");
+  // DL-609 item 2: the shipped weight is Light.
+  it("falls back to the shipped Light for unsupported or empty values", () => {
+    expect(coerceFontWeight("")).toBe("300");
+    expect(coerceFontWeight("900")).toBe("300");
+    expect(coerceFontWeight("heavy")).toBe("300");
   });
 
   // A weight the picker offers but the allowlist drops snaps back on reload.
@@ -56,5 +60,17 @@ describe("coerceFontWeight", () => {
     stored.entries = [["terminalFontWeight", "200"]];
     const prefs = await loadPreferences();
     expect(prefs.terminalFontWeight).toBe("200");
+  });
+
+  it("the General code weight is read through the same list, Light when unset", async () => {
+    stored.entries = [["codeFontWeight", "100"]];
+    expect((await loadPreferences()).codeFontWeight).toBe("100");
+    stored.entries = [["codeFontWeight", "900"]];
+    expect((await loadPreferences()).codeFontWeight).toBe("300");
+    stored.entries = [];
+    expect((await loadPreferences()).codeFontWeight).toBe("300");
+    // A saved Normal is the person's, and stays.
+    stored.entries = [["codeFontWeight", "normal"]];
+    expect((await loadPreferences()).codeFontWeight).toBe("normal");
   });
 });

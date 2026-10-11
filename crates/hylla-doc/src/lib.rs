@@ -1,6 +1,6 @@
 //! Lossless document ingestion (pdfium-backed) for Hylla.
 //!
-//! SPEC §6.6.6 / `docs/archive/RUST_REWRITE_EVALUATION.md` "doc" subsystem: a
+//! SPEC §6.6.6: a
 //! document loads into three layers — Layer0 raw bytes, Layer1 per-page
 //! rendered PNG, Layer2 per-page extracted text — behind the [`DocLoader`]
 //! port, so downstream ingest code depends on that trait rather than on

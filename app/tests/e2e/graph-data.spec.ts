@@ -56,8 +56,8 @@ function parseMaxSnapshot(text: string): number {
 
 /** Spec-owned throwaway artifact for the live-growth test — never the seeded
  * fixture, so no other spec's node counts move. The id is a literal owned by
- * this file alone, so "no other spec reads it" is greppable. Re-ingesting the
- * same tree upserts, so it stays tiny across runs and never wins the
+ * this file alone, so "no other spec reads it" is greppable. Each ingest
+ * replaces the same two functions, so it stays tiny across runs and never wins the
  * largest-artifact pick. It DOES add its own row to the shared artifact LIST
  * that every scope-listing spec reads. */
 const GROWTH_ARTIFACT = {
@@ -264,8 +264,12 @@ test.describe("graph data wiring (live devserver)", () => {
       testInfo.project.name !== "mobile-375x667",
       "live-growth is viewport-agnostic — runs once",
     );
-    /** Ingests the throwaway tree into the throwaway artifact; returns nodes_written. */
+    /**
+     * Changes the throwaway tree and ingests it into the throwaway artifact;
+     * returns nodes_written. Unchanged, the tree's rows would all be kept.
+     */
     async function ingestGrowth(): Promise<number> {
+      growthRepo.change();
       const res = await request.post(`http://${BACKEND}/ingest`, {
         data: {
           ...CODE_DECLARATION,
@@ -298,7 +302,7 @@ test.describe("graph data wiring (live devserver)", () => {
     expect(before).toBeGreaterThan(0);
 
     // Forward ingest INTO THE PINNED artifact: a new ingest advances its
-    // max_snapshot (re-runnable — upserts the same files), so the poll's head
+    // max_snapshot (re-runnable — a changed body in the same file), so the poll's head
     // marker MUST move and the view MUST refetch — the exact F1 mechanism.
     expect(await ingestGrowth()).toBeGreaterThan(0);
 

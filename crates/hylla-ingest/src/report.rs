@@ -1,8 +1,7 @@
 //! `IngestReport` — real, non-zero counts of what one
 //! `IngestPipeline::ingest` call actually did.
 //!
-//! `docs/archive/RUST_REWRITE_EVALUATION.md` ("cli-config" CHANGE item): the Go MVP's
-//! ingest report returned zero counts even on a successful ingest.
+//! The Go MVP's ingest report returned zero counts even on a successful ingest.
 //! `hylla_model::ApplyReport` is the storage-layer half of that fix (every
 //! count is a real observation, never a placeholder); this type is the
 //! ingest-layer half — `nodes_written`/`edges_written`/`windows_closed` are
@@ -1297,6 +1296,16 @@ pub struct DeclaredBodyGap {
     pub reason: DeclaredBodyGapReason,
 }
 
+/// One callable declaration its language server placed no call-hierarchy item
+/// at, asked again once the server was ready: rust-analyzer does this for code
+/// its build configuration leaves out. It carries no `calls` edge, which is
+/// not evidence that it calls nothing.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct CallHierarchyGap {
+    /// The declaration's node id.
+    pub node_id: String,
+}
+
 /// Why a re-exporting statement has no edge to what it exposes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1401,6 +1410,11 @@ pub struct IngestReport {
     /// rather than read as a complete graph. Sorted by node id.
     #[serde(default)]
     pub declared_body_gaps: Vec<DeclaredBodyGap>,
+    /// Callable declarations a ready server placed no call-hierarchy item at,
+    /// sorted by node id: they carry no `calls` edge, which a reader must not
+    /// take for calling nothing. Older wire reports deserialize as none.
+    #[serde(default)]
+    pub call_hierarchy_gaps: Vec<CallHierarchyGap>,
     /// Re-exporting statements left with no edge to what they expose, and
     /// why. Sorted by path, then line.
     #[serde(default)]
@@ -1442,6 +1456,18 @@ pub struct IngestReport {
     /// reports deserialize as zero, which is what they wrote.
     #[serde(default)]
     pub carried_summary_vectors: u64,
+    /// Every use of an imported name its language server could not follow out
+    /// of the file using it, in path and line order (DL-567). Each carries no
+    /// edge and its target is unknown; the ingest went on rather than refuse.
+    /// Older wire reports deserialize as none.
+    #[serde(default)]
+    pub unresolved_imports: Vec<crate::lsp::imports::UnresolvedImport>,
+    /// The rows this ingest found identical to the open ones it would have
+    /// replaced, and so left open instead of writing again. Not counted in
+    /// [`Self::nodes_written`] or [`Self::edges_written`]. Older wire reports
+    /// deserialize as zero: those binaries rewrote every row.
+    #[serde(default)]
+    pub unchanged: UnchangedReport,
     /// The ignore patterns this call declared beyond `.gitignore`. A re-ingest
     /// without one refuses again on what it named; a file ignored now that an
     /// earlier ingest built is evicted like any file gone from the walk.
@@ -1465,6 +1491,20 @@ pub struct IngestReport {
     /// every embedding ingest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structural_only: Option<StructuralOnlyReport>,
+}
+
+/// What a re-ingest kept: files whose every row was identical to the open row
+/// before it, and the node and edge rows of those files and of unchanged nodes
+/// outside any file. Counted work (DL-547): an unchanged re-ingest keeps every
+/// row and writes none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct UnchangedReport {
+    /// Walked files left whole, their eviction skipped.
+    pub files: u64,
+    /// Node rows left open, not rewritten.
+    pub nodes: u64,
+    /// Edge rows left open, not rewritten.
+    pub edges: u64,
 }
 
 /// What a structural-only ingest owes its reader (DL-320 item 4): the graph
@@ -2035,6 +2075,9 @@ mod tests {
                 node_id: "example/foo@main::src/lib.rs/report".to_string(),
                 reason: DeclaredBodyGapReason::ServerPlacedNowhere,
             }],
+            call_hierarchy_gaps: vec![CallHierarchyGap {
+                node_id: "example/foo@main::src/lib.rs/windows_only".to_string(),
+            }],
             re_export_gaps: vec![ReExportGap {
                 node_id: "example/foo@main::src/lib.rs".to_string(),
                 path: "src/lib.rs".to_string(),
@@ -2069,6 +2112,17 @@ mod tests {
                 }],
             },
             carried_summary_vectors: 2,
+            unresolved_imports: vec![crate::lsp::imports::UnresolvedImport {
+                path: Utf8PathBuf::from("web/counter.tsx"),
+                line: 1,
+                name: "useState".to_string(),
+                language: "tsx".to_string(),
+            }],
+            unchanged: UnchangedReport {
+                files: 1,
+                nodes: 4,
+                edges: 3,
+            },
             ignore_patterns: vec!["*.jl".to_owned()],
             files_ignored_by_call: 1,
             not_read: {

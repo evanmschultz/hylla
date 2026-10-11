@@ -8,10 +8,12 @@
  * node, which contains nothing.
  *
  * While text is selected a moving finger belongs to the selection, so the
- * move is kept from the lock. Nothing else on the phone reads `touchmove`
- * with text selected: a terminal draws its own selection and leaves the
- * document's collapsed.
+ * move is kept from the lock. A surface that takes its own drags is the
+ * exception: keeping the move from the lock keeps it from that surface too,
+ * so a selection left anywhere on the page would stop a terminal scrolling.
  */
+
+import { OWN_DRAG_ATTR } from "@/modules/terminal/lib/touchScroll";
 
 /** Whether the page holds a selection a handle could be dragging. */
 export function hasTextSelection(doc: Document): boolean {
@@ -36,6 +38,10 @@ export function hasTextSelection(doc: Document): boolean {
 /** Keeps handle drags from being cancelled; returns the unsubscribe. */
 export function keepSelectionDrag(win: Window): () => void {
   const onMove = (e: Event) => {
+    const on = e.target;
+    if (on instanceof Element && on.closest(`[${OWN_DRAG_ATTR}]`) !== null) {
+      return;
+    }
     if (hasTextSelection(win.document)) e.stopPropagation();
   };
   // Capture on the window: ahead of the lock, which listens on the document.

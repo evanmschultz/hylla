@@ -90,7 +90,9 @@ fn an_unreadable_phone_link_row_launches_with_the_link_off_and_the_row_named() {
         "stdout and stderr: {logged}"
     );
     // The forked store moved from the temp HOME proves the launch read there,
-    // and so never the real one.
+    // and so never the real one. Every saved field must arrive as saved; a
+    // build that loads the front end adds its own fields to the row, so the
+    // row is checked to carry the saved ones, not to be nothing else.
     if app_data.is_some() {
         let moved = tauri::async_runtime::block_on(async {
             hylla_settings::SettingsDb::open(&settings_db)
@@ -101,11 +103,14 @@ fn an_unreadable_phone_link_row_launches_with_the_link_off_and_the_row_named() {
                 .expect("the row reads")
                 .map(|entry| entry.value)
         });
-        assert_eq!(
-            moved,
-            Some(serde_json::from_str(SAVED).expect("json")),
-            "stdout and stderr: {logged}"
-        );
+        let saved: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(SAVED).expect("json");
+        let row = moved.unwrap_or_else(|| panic!("no moved row; stdout and stderr: {logged}"));
+        let carried: serde_json::Map<String, serde_json::Value> = saved
+            .keys()
+            .filter_map(|key| Some((key.clone(), row.get(key)?.clone())))
+            .collect();
+        assert_eq!(carried, saved, "row {row}; stdout and stderr: {logged}");
     }
 }
 

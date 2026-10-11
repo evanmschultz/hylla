@@ -1,3 +1,4 @@
+import { cn } from "@/lib/utils";
 import { useLayoutEffect, useRef, useState } from "react";
 
 type Props = {
@@ -5,6 +6,8 @@ type Props = {
   placeholder?: string;
   onCommit: (value: string) => void;
   onCancel: () => void;
+  /** A finger types here: the field is as tall as a touch target. */
+  touch?: boolean;
 };
 
 /**
@@ -17,6 +20,7 @@ export function InlineInput({
   placeholder,
   onCommit,
   onCancel,
+  touch = false,
 }: Props) {
   const [value, setValue] = useState(initial);
   const ref = useRef<HTMLInputElement>(null);
@@ -89,7 +93,10 @@ export function InlineInput({
         }
         commit();
       }}
-      className="flex-1 min-w-0 truncate rounded-sm border border-border bg-background px-1.5 py-0.5 text-xs text-foreground outline-none ring-0 focus:border-ring"
+      className={cn(
+        "flex-1 min-w-0 truncate rounded-sm border border-border bg-background px-1.5 py-0.5 text-body text-foreground outline-none ring-0 focus:border-ring",
+        touch && "h-(--touch-target)",
+      )}
     />
   );
 }

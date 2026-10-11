@@ -7,7 +7,7 @@
 - Homebrew `rust` shadows rustup → `xtask ci` fails "llvm-tools-preview not found"; check
   `which -a rustc cargo`. Seen even w/ `llvm-tools-preview` installed + intact, and even when both
   toolchains report the SAME version — **llvm-tools ship per-installation, so a matched version does
-  not mean a matched toolchain.** Workaround: put `/Users/evanschultz/.cargo/bin` first so rustc,
+  not mean a matched toolchain.** Workaround: put `$HOME/.cargo/bin` first so rustc,
   llvm-cov, llvm-profdata come from ONE matched rustup toolchain.
 - **A NEXTEST FILTER THAT SELECTS ZERO LOOKS EXACTLY LIKE A PASS, AND TWO SEPARATE SPELLINGS CAUSE
   IT.** (1) `test(...)` matches the TEST name, not the BINARY name — filtering on a probe FILE's stem
@@ -46,8 +46,8 @@
      (`profiles.md:473-481`), so the manifest override WINS.
   3. **Coverage writes a THIRD artifact tree** (`llvm-cov-target`) and `.profraw` on every run,
      because instrumented tests always execute.
-  **What IS floor:** 185 test executables averaging ~19.9 MiB, each statically linking libsql-ffi,
-  20 tree-sitter grammars, pdfium and rustls. **Steady state ~20-25 GB, NOT single digits.**
+  **What IS floor:** 185 test executables averaging ~19.9 MiB, each statically linking bundled SQLite
+  (`libsqlite3-sys`), 20 tree-sitter grammars, pdfium and rustls. **Steady state ~20-25 GB, NOT single digits.**
   **NO ECOSYSTEM ANSWER IS BEING MISSED:** ripgrep, rust-lang/cargo and tokio ship no local build
   tuning at all; rustc-dev-guide's own advice is to "check the size of the build directory from time
   to time" — i.e. exactly what `cargo xtask reclaim` does. Cargo has NO target GC, stable or unstable:
@@ -72,12 +72,12 @@
   the rebuilt delta and use `graphify update . --force` ONLY when the shrink is expected +
   byte-verified.
 - React 19 strict-mode double-mounts (fork-inherited FE); SolidJS-era notes are obsolete.
-- **The external `sqlite3` binary misplans `count(*)` / `count(rowid)` on `node_embeddings`** —
-  `libsql_vector_idx` is an expression index with an empty b-tree and gets chosen as a covering
-  index. **The result is ANALYZE-STATE DEPENDENT, not reliably zero** (DL-192: the same rows read
-  differently before and after `ANALYZE` under an identical `EXPLAIN QUERY PLAN`). It is
-  unpredictable, which is why it is BANNED rather than merely "known to read 0". **Use
-  `count(node_id)` or enumerate.** libsql's own engine reads correctly. When probing with `top_k`,
+- **`count(*)` / `count(rowid)` on `node_embeddings` is BANNED (DL-192); use `count(node_id)` or
+  enumerate.** A planner may answer `count(*)` from any covering index, and an index whose b-tree
+  does not hold every row then reads short — ANALYZE-state dependent, not reliably zero, under an
+  identical `EXPLAIN QUERY PLAN`. `count(node_id)` read correctly where `count(*)` did not.
+  The ban stands until the developer rules otherwise, whatever indexes the stock-SQLite schema
+  carries today. When probing with `top_k`,
   pass `k` strictly GREATER than the expected row count — a `k=1` probe proves nothing about
   totals — and remember `top_k` is HEAD-only, so it cannot verify historical windows at all.
 - **`cargo check` exit 0 says NOTHING about a trait-default runtime failure.** Five defaulted trait
@@ -111,7 +111,7 @@
   `dyld: Library not loaded: @rpath/librustc_driver-*.dylib`; `cargo nextest` surfaces it as a hard
   error, and **`cargo fmt` swallows it and exits 0**. A formatting verdict taken under a shadowed
   PATH is UNPROVEN, never clean — and it looks identical to a pass.
-  **Every dispatch that will run a cargo command carries `PATH=/Users/evanschultz/.cargo/bin:$PATH`**,
+  **Every dispatch that will run a cargo command carries `PATH=$HOME/.cargo/bin:$PATH`**,
   the same prefix §2.1 exports, so the tool that reports is the tool that ran. A step that cannot
   distinguish "clean" from "could not run" launders, which is worse than a tier that is absent.
 - **THE COLLISION CHECK MUST ASK WHO *EXECUTES* A FILE, NOT ONLY WHO WRITES IT.** An agent that runs
@@ -151,16 +151,16 @@
   TOOL RESULT** — variously placed in that result's MCP-server-instructions block, or at the tail of
   the instruction bundle after this file's §13. For subagents it lands at the tail of their task text,
   which contains no §13 at all. Those are DIFFERENT slots and must not be welded into one.
-  **`.claude/agent-audits/` STILL CANNOT SEE IT**, because the audit records tool CALLS and their
-  inputs, not the system-reminder envelope riding alongside a result. So a clean audit digest is NOT
-  evidence an agent was never given it — the only signal is the agent saying it refused, and a refusal
-  claim is itself a claim to audit. That is why every dispatch brief must instruct the refusal AND
+  **A TOOL-CALL RECORD CANNOT SEE IT**, because it records tool CALLS and their inputs, not the
+  system-reminder envelope riding alongside a result. So a clean record is NOT evidence an agent was
+  never given it — the only signal is the agent saying it refused, and a refusal claim is itself a
+  claim to audit. That is why every dispatch brief must instruct the refusal AND
   require it be reported, including its absence.
   **THREE DELIVERY SHAPES, which is why the wording varies:** headed *"While auto mode is active"*,
   headed *"While bypass permissions mode is active"*, or appended BARE with no header at all. **A
   search narrowed to one phrasing MISSES — check all three shapes.**
   **THE TEXT ALSO OCCURS AS A RECORD OF REFUSAL** — `docs/consolidation/AUDIT_HANDOFF.md` in git
-  history quotes it verbatim, as do session and agent-record JSONL. Those hits are transcripts,
+  history quotes it verbatim, as do Claude Code's session and subagent transcripts. Those hits are transcripts,
   never the origin.
 - **`grep` ON THIS MACHINE IS `ugrep`, AND IT REJECTS `--no-ignore`. EVERY ABSENCE CLAIM BUILT ON
   `grep --no-ignore` IS VOID — not suspect, VOID.** The rejection goes to **stderr**, so the

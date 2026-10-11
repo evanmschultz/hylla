@@ -1,21 +1,24 @@
 /**
- * Whether a card panel's header is out of the way.
+ * Whether a card panel's header is folded to its one line (DL-495 item 6).
  *
- * The header is fixed above the card's scrolling body, so on a phone with the
- * keyboard up it takes the room the question needs, and the reader types an
- * answer to a question they can no longer see. It leaves when an answer is
- * being typed with the keyboard up, or when the reader has scrolled down past
- * it, and comes back the usual ways: scrolling up, pulling down at the top, a
- * tap on the card's text, the keyboard going away, or focus reaching one of
- * its controls, which is how a keyboard or a screen reader gets to them.
+ * The header is the card's one bar, fixed above its scrolling body (DL-607).
+ * Folded, the title is one line cut short; opened, the title shows whole with
+ * where the card is. A card opens with it folded, and only the person opens
+ * or folds it, by a press on the title: nothing on a card is open until the
+ * person opens it (DL-605 item 3), and nothing but the person changes it.
  *
- * While an answer is typed above the keyboard, scrolling does not bring it
- * back: the reader is going back over the question. The one-line bar the
- * panel shows in its place does (`show`).
+ * One exception keeps what is typed in sight: where the opened header leaves
+ * the box's pinned area too short to show the line being typed and Send
+ * together, it folds while the box has focus, and opens again when the
+ * writing is done: the keyboard goes, focus goes back to the card outside the
+ * box, or what was written is sent.
  *
- * Only the reader's own scrolling counts. The panel scrolls by itself to keep
- * the typed line in view and to reach a linked question, and a header that
- * answered those would flicker under the typing.
+ * Folding never moves the line being read: the body is scrolled by what the
+ * header gave up, as far as it can. No room is held above the text where it
+ * cannot scroll that far, so no gap is ever left between the bar and the
+ * card (DL-607 item 2). Folded or opened for writing, the thread stays where
+ * the writer left it on screen while the card settles, so the round trip
+ * puts everything back.
  */
 
 import {
@@ -25,43 +28,75 @@ import {
   useRef,
   useState,
 } from "react";
+import { heldFoot } from "./Composer";
 
 const BODY = '[data-testid="kanban-card-body"]';
-const HEADER = '[data-slot="sheet-header"]';
-const ANSWER_BOX = '[data-testid="kanban-answer-form"] textarea';
-/** A tap on one of these does its own job; it is not a tap on the text. */
-const CONTROLS =
-  'button, a, summary, input, textarea, select, label, [role="separator"], [role="button"], [contenteditable]';
+const DOCK = "[data-card-dock]";
+/** What only the opened header draws: focus reaching it opens the header. */
+const HEAD_EXTRA = "[data-card-head-extra]";
+/** A box being typed in: an answer's, a comment's, or a new card's. */
+const ANSWER_BOX = "[data-composer] textarea";
+/** The form around a box: its "To" row and Send are part of writing it. */
+const COMPOSER = "[data-composer]";
 
-/** Less than this is a finger settling, not a change of direction. */
-const TURN_PX = 4;
-/** A drag this far down at the top of the card asks for the header. */
-const PULL_PX = 24;
-/** How long after a touch, wheel or key a scroll still counts as the reader's:
- * a flicked scroll keeps moving after the finger lifts. */
-const OWN_SCROLL_MS = 1000;
-/** On a scrollbar, scrolls this soon after the header moved are the same
- * movement settling. */
+/** About four lines of thread: the least the card must leave above its box. */
+export const THREAD_MIN_PX = 96;
+
+/**
+ * Whether the card, as laid out now, leaves the thread and its pinned box too
+ * little room: the thread is shorter than `THREAD_MIN_PX`, or the box no
+ * longer fits its own area and scrolls inside it. A card not laid out, as
+ * while hidden, says nothing either way.
+ */
+export function leavesTooLittleRoom(panel: HTMLElement): boolean {
+  const body = panel.querySelector(BODY);
+  const dock = panel.querySelector(DOCK);
+  if (body === null || dock === null || panel.clientHeight === 0) return false;
+  return (
+    body.clientHeight < THREAD_MIN_PX ||
+    dock.scrollHeight > dock.clientHeight + 1
+  );
+}
+
+/**
+ * Whether the box being written in cannot show its last line and Send
+ * together, however its pinned area scrolls: the area is shorter than the
+ * span from the top of that line to the foot of Send, plus what is held over
+ * the box at the area's top (`heldFoot`). The caret is at the end of what is
+ * being typed, on that last line. Nothing laid out, as while hidden, says
+ * nothing.
+ */
+export function typedLineOutOfRoom(panel: HTMLElement): boolean {
+  const dock = panel.querySelector<HTMLElement>(DOCK);
+  const box = document.activeElement;
+  if (
+    dock === null ||
+    !(box instanceof HTMLTextAreaElement) ||
+    !box.matches(ANSWER_BOX) ||
+    !dock.contains(box) ||
+    dock.clientHeight === 0
+  )
+    return false;
+  const style = getComputedStyle(box);
+  const b = box.getBoundingClientRect();
+  if (b.height === 0) return false;
+  const lineTop =
+    b.bottom -
+    (Number.parseFloat(style.paddingBottom) || 0) -
+    (Number.parseFloat(style.lineHeight) || 0);
+  const send = box
+    .closest(COMPOSER)
+    ?.querySelector('[data-composer-send-row] button[type="submit"]');
+  const foot = send?.getBoundingClientRect().bottom ?? b.bottom;
+  const held =
+    heldFoot(box, dock) - dock.getBoundingClientRect().top - dock.clientTop;
+  return dock.clientHeight + 1 < foot - lineTop + held;
+}
+
+/** Scrolls this soon after the header moved are the body being put back. */
 const SETTLE_MS = 150;
-/** Scroll frames closer together than this are one movement still going. */
-const FRAME_GAP_MS = 60;
 
-/** The way the reader is pushing the card; a scrollbar can go either way. */
-type Way = "up" | "down" | "either";
-
-const SCROLL_KEYS = new Map<string, Way>([
-  ["PageUp", "up"],
-  ["Home", "up"],
-  ["ArrowUp", "up"],
-  ["PageDown", "down"],
-  ["End", "down"],
-  ["ArrowDown", "down"],
-  // Shift turns it round, so the key alone does not say.
-  [" ", "either"],
-]);
-
-/** Where the body's first line sits on screen: its box and its padding both
- * change when the header moves. */
+/** Where the body's first line sits on screen. */
 function textTop(body: HTMLElement): number {
   return (body.firstElementChild ?? body).getBoundingClientRect().top;
 }
@@ -76,248 +111,234 @@ function isAnswerBox(panel: HTMLElement, el: EventTarget | null): boolean {
   );
 }
 
+/** Why the header is folded: the reader's choice, or the typing's room. */
+type Folded = "reader" | "typing";
+
 export interface CardHeader {
-  /** The header takes no room and is not drawn; it is still read out. */
+  /** Folded to its one line; everything else in it is still read out. */
   hidden: boolean;
-  /** Brings the header back, for the control shown in its place. */
+  /** A press on the folded title: opens it. */
   show: () => void;
+  /** A press on the opened title: folds it. */
+  hide: () => void;
+  /**
+   * What was written was sent. With no keyboard up the writing is done, so a
+   * header folded for it comes back. With the phone's keyboard still up it
+   * stays folded, as it would.
+   */
+  sent: () => void;
 }
 
 /**
  * @param panel the card's panel, once mounted
- * @param cardId the card shown; a new card starts with its header in place
+ * @param cardId the card shown; a new card starts with its header folded
  */
 export function useCardHeader(
   panel: HTMLElement | null,
   cardId: string | null,
 ): CardHeader {
-  const [hidden, setHidden] = useState(false);
+  const [folded, setFolded] = useState<Folded | null>("reader");
+  const hidden = folded !== null;
   // Where the card's text was on screen before the header moved, so the line
   // under the reader's eye can be put back where it was.
   const textTopBefore = useRef<number | null>(null);
-  const lastScrollTop = useRef(0);
   const settleUntil = useRef(0);
+  // Whether the header is folding or opening for writing.
+  const forWriting = useRef(false);
+  // The body's scroll once folded for writing, kept while the card settles:
+  // the box's own area resizes a frame later as its rows rearrange for the
+  // room, and WebKit pulls the body's scroll back the moment it is briefly
+  // taller.
+  const keptTop = useRef<number | null>(null);
 
-  const flip = useCallback(
-    (next: boolean) => {
-      setHidden((was) => {
-        if (was === next) return was;
-        const body = panel?.querySelector<HTMLElement>(BODY);
-        textTopBefore.current = body == null ? null : textTop(body);
-        return next;
-      });
+  /** Notes where things are as the header moves `was` → `next`. */
+  const noteBefore = useCallback(
+    (was: Folded | null, next: Folded | null) => {
+      const body = panel?.querySelector<HTMLElement>(BODY);
+      forWriting.current = next === "typing" || was === "typing";
+      textTopBefore.current = body == null ? null : textTop(body);
     },
     [panel],
   );
 
+  const flip = useCallback(
+    (next: Folded | null) => {
+      setFolded((was) => {
+        // Already folded, it stays folded for the reason it first was.
+        if (was !== null && next !== null) return was;
+        if (was === next) return was;
+        noteBefore(was, next);
+        return next;
+      });
+    },
+    [noteBefore],
+  );
+  /**
+   * Folds for the writing where the line being typed and Send cannot both
+   * show with the header open: what the person types must stay in sight.
+   */
+  const foldIfTypingHidden = useCallback(
+    (panel: HTMLElement): void => {
+      if (typedLineOutOfRoom(panel)) flip("typing");
+    },
+    [flip],
+  );
+  /** Opens a header folded only for writing; one the reader folded stays. */
+  const doneWriting = useCallback(
+    () =>
+      setFolded((was) => {
+        if (was !== "typing") return was;
+        noteBefore(was, null);
+        return null;
+      }),
+    [noteBefore],
+  );
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new card resets it.
   useEffect(() => {
-    setHidden(false);
+    setFolded("reader");
     textTopBefore.current = null;
+    forWriting.current = false;
   }, [cardId]);
 
-  // The header leaving hands its height to the body, which would slide the
+  // The header folding hands its height to the body, which would slide the
   // text up by that much; the body is scrolled back by the same amount, so the
-  // line being read stays where it is. Before paint, so nothing is seen to jump.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the header moved.
+  // line being read stays where it is. Before paint, so nothing is seen to
+  // jump. It runs when the header moved, so `hidden` is what it waits on.
   useLayoutEffect(() => {
     const was = textTopBefore.current;
+    const writing = forWriting.current;
     textTopBefore.current = null;
+    forWriting.current = false;
+    keptTop.current = null;
     const body = panel?.querySelector<HTMLElement>(BODY);
-    if (body == null) return;
-    if (was !== null) {
-      const moved = textTop(body) - was;
-      if (moved !== 0) body.scrollTop = body.scrollTop + moved;
-      settleUntil.current = performance.now() + SETTLE_MS;
-    }
-    lastScrollTop.current = body.scrollTop;
+    if (body == null || was === null) return;
+    settleUntil.current = performance.now() + SETTLE_MS;
+    // Where the body cannot scroll back that far, as far as it can: the text
+    // then moves up rather than leave a gap above it (DL-607 item 2).
+    body.scrollTop = Math.max(0, body.scrollTop + textTop(body) - was);
+    // Only while folding for the writing: opened again, the card may then
+    // scroll on purpose, to the line saying a reply was sent.
+    if (writing && hidden) keptTop.current = body.scrollTop;
   }, [hidden, panel]);
 
   useEffect(() => {
     if (panel === null) return;
-    let ownScrollUntil = 0;
-    let ownWay: Way | null = null;
-    let touchStartY: number | null = null;
-    let touchLastY: number | null = null;
-    const own = (way: Way) => {
-      ownWay = way;
-      ownScrollUntil = performance.now() + OWN_SCROLL_MS;
-    };
     const body = () => panel.querySelector<HTMLElement>(BODY);
-    // An answer is being typed above the keyboard. The little room left is
-    // the question's: scrolling back up it is re-reading, and a header that
-    // came back then would take most of the lines being re-read.
-    const answering = () =>
-      keyboardUp() && isAnswerBox(panel, document.activeElement);
 
     const onScroll = (e: Event) => {
       const el = body();
       if (el === null || e.target !== el) return;
-      // Inside what can be scrolled: a rubber-band past either end reports
-      // positions the content never rests at, and reads as a turn.
-      const top = Math.min(
-        Math.max(0, el.scrollTop),
-        Math.max(0, el.scrollHeight - el.clientHeight),
-      );
-      const by = top - lastScrollTop.current;
-      const now = performance.now();
-      if (ownWay === "either" && now < settleUntil.current) {
-        // A scrollbar does not say which way it is going, so the correction
-        // above cannot be told from the reader turning back. Scrolls are let
-        // go by while frames keep arriving, until the movement rests.
-        settleUntil.current = Math.max(settleUntil.current, now + FRAME_GAP_MS);
-        lastScrollTop.current = top;
-        return;
+      // Once: the browser's own pull is one scroll.
+      const kept = keptTop.current;
+      keptTop.current = null;
+      if (kept !== null && performance.now() < settleUntil.current) {
+        // Put back where the writer left it; where the body can no longer
+        // scroll that far, as much as it can.
+        if (Math.abs(el.scrollTop - kept) > 1) el.scrollTop = kept;
       }
-      if (now > ownScrollUntil) {
-        lastScrollTop.current = top;
-        return;
-      }
-      if (Math.abs(by) < TURN_PX) return;
-      lastScrollTop.current = top;
-      // The way the body moved has to be the way the reader pushed it. Putting
-      // the text back after the header moves is a scroll too, and can land
-      // while their own scroll is still running; it never agrees with them.
-      if (by < 0) {
-        if (ownWay !== "down" && !answering()) flip(false);
-        return;
-      }
-      if (ownWay === "up") return;
-      // Only once the header's own height has been scrolled past: the body can
-      // then be scrolled back by that much, and can still be scrolled up.
-      const header = panel.querySelector(HEADER);
-      const headerPx = header?.getBoundingClientRect().height ?? 0;
-      if (top > headerPx) flip(true);
+    };
+    // The reader scrolling is theirs to keep.
+    const onOwnScroll = () => {
+      keptTop.current = null;
     };
 
-    // At the top there is nothing to scroll up through, so a pull down is the
-    // same request.
-    const onWheel = (e: WheelEvent) => {
-      if (e.deltaY === 0) return;
-      own(e.deltaY > 0 ? "down" : "up");
-      if (e.deltaY < 0 && (body()?.scrollTop ?? 0) <= 0 && !answering())
-        flip(false);
+    // Whether the press now held down began in the box's form. WebKit gives
+    // a pressed button no focus: it hands focus to the card itself, which is
+    // not the writer leaving. Opening the header then would move Send from
+    // under the pointer before the release, and the press would send nothing.
+    let pressInComposer = false;
+    const onPressStart = (e: PointerEvent) => {
+      pressInComposer =
+        e.target instanceof Element && e.target.closest(COMPOSER) !== null;
     };
-    const onTouchStart = (e: TouchEvent) => {
-      touchStartY = e.touches[0]?.clientY ?? null;
-      touchLastY = touchStartY;
-    };
-    const onTouchMove = (e: TouchEvent) => {
-      const y = e.touches[0]?.clientY;
-      if (touchStartY === null || touchLastY === null || y === undefined)
-        return;
-      // A finger moving up the screen reads on down the card.
-      if (y !== touchLastY) own(y < touchLastY ? "down" : "up");
-      touchLastY = y;
-      if (
-        y - touchStartY > PULL_PX &&
-        (body()?.scrollTop ?? 0) <= 0 &&
-        !answering()
-      )
-        flip(false);
-    };
-    const onTouchEnd = () => {
-      // A flick keeps moving the way it was going.
-      if (ownWay !== null) own(ownWay);
-      touchStartY = null;
-      touchLastY = null;
-    };
-    const onPointer = (e: PointerEvent) => {
-      // A press on the body itself is a press on its scrollbar, which says
-      // nothing of the way until it moves.
-      if (e.target === body()) own("either");
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      // On a control these keys are its own: End in a text box moves the
-      // caret, and on a resize grip it resizes. Neither scrolls the card.
-      const onControl =
-        e.target instanceof Element && e.target.closest(CONTROLS) !== null;
-      const way = SCROLL_KEYS.get(e.key);
-      if (!onControl && way !== undefined) own(way);
+    const onPressEnd = () => {
+      pressInComposer = false;
     };
 
     const onFocusIn = (e: FocusEvent) => {
       const el = e.target;
       if (!(el instanceof HTMLElement)) return;
+      // A box given focus where its typed line cannot be seen would take keys
+      // typed out of sight.
       if (isAnswerBox(panel, el)) {
-        if (keyboardUp()) flip(true);
+        foldIfTypingHidden(panel);
         return;
       }
-      // Focus on the header's own controls, or on Close beside it, brings it
-      // back: nobody is left focused on something they cannot see.
-      if (
-        el.closest(HEADER) !== null ||
-        (el.parentElement === panel && el.matches("[data-sheet-close]"))
-      )
-        flip(false);
+      // Focus on what only the opened header draws opens it: nobody is left
+      // focused on something they cannot see.
+      if (el.closest(HEAD_EXTRA) !== null) {
+        flip(null);
+        return;
+      }
+      // With no keyboard to go away, focus going back to the card, the thread
+      // or the card itself, is the writer done for now. The box's own "To"
+      // row and Send are still the writing.
+      if (keyboardUp() || el.closest(COMPOSER) !== null) return;
+      // The card taking the focus of a press in the box's form is WebKit's
+      // doing, not the writer's.
+      if (el === panel && pressInComposer) return;
+      doneWriting();
     };
     // On the next frame, never inside the event: React has not yet read the
     // key just typed, and a render made here puts the box's old text back
-    // over it, so the key is lost.
+    // over it, so the key is lost. Judged once the box has grown with the
+    // key: a line that wraps or an Enter can take Send out of sight with no
+    // other change.
     let typedFrame = 0;
     const onInput = (e: Event) => {
-      if (!isAnswerBox(panel, e.target) || !keyboardUp()) return;
+      if (!isAnswerBox(panel, e.target)) return;
       if (typedFrame !== 0) return;
       typedFrame = requestAnimationFrame(() => {
         typedFrame = 0;
         // Focus may have moved on in that frame, to a control in the header.
-        if (keyboardUp() && isAnswerBox(panel, document.activeElement))
-          flip(true);
+        if (!isAnswerBox(panel, document.activeElement)) return;
+        foldIfTypingHidden(panel);
       });
-    };
-    const onClick = (e: MouseEvent) => {
-      const el = e.target;
-      if (!(el instanceof Element) || el.closest(BODY) === null) return;
-      if (el.closest(CONTROLS) !== null) return;
-      // The end of a drag that selected text is not a tap.
-      if ((window.getSelection()?.toString() ?? "") !== "") return;
-      flip(false);
     };
 
     // The keyboard is known a moment after the box takes focus, and can go
-    // away with the box still focused.
+    // away with the box still focused. Folded only for typing, the header
+    // opens again when the keyboard goes.
     const keyboard = new MutationObserver(() => {
-      if (!keyboardUp()) flip(false);
-      else if (isAnswerBox(panel, document.activeElement)) flip(true);
+      if (!keyboardUp()) doneWriting();
+      else if (isAnswerBox(panel, document.activeElement))
+        foldIfTypingHidden(panel);
     });
     keyboard.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ["data-keyboard"],
     });
-    // The box takes focus as the card opens, before anything here listens.
-    if (keyboardUp() && isAnswerBox(panel, document.activeElement)) flip(true);
 
-    // Scroll does not bubble, so it is caught on the way down.
+    // Scroll does not bubble, so it is caught on the way down. A press is
+    // caught on the way down too, ahead of the control that moves focus.
     panel.addEventListener("scroll", onScroll, true);
-    panel.addEventListener("wheel", onWheel, { passive: true });
-    panel.addEventListener("touchstart", onTouchStart, { passive: true });
-    panel.addEventListener("touchmove", onTouchMove, { passive: true });
-    panel.addEventListener("touchend", onTouchEnd, { passive: true });
-    panel.addEventListener("touchcancel", onTouchEnd, { passive: true });
-    panel.addEventListener("pointerdown", onPointer);
-    panel.addEventListener("pointerup", onPointer);
-    panel.addEventListener("keydown", onKeyDown);
+    panel.addEventListener("wheel", onOwnScroll, { passive: true });
+    panel.addEventListener("touchmove", onOwnScroll, { passive: true });
+    panel.addEventListener("pointerdown", onPressStart, true);
+    // A press can be let go anywhere on the page.
+    document.addEventListener("pointerup", onPressEnd, true);
+    document.addEventListener("pointercancel", onPressEnd, true);
     panel.addEventListener("focusin", onFocusIn);
     panel.addEventListener("input", onInput);
-    panel.addEventListener("click", onClick);
     return () => {
       if (typedFrame !== 0) cancelAnimationFrame(typedFrame);
       keyboard.disconnect();
       panel.removeEventListener("scroll", onScroll, true);
-      panel.removeEventListener("wheel", onWheel);
-      panel.removeEventListener("touchstart", onTouchStart);
-      panel.removeEventListener("touchmove", onTouchMove);
-      panel.removeEventListener("touchend", onTouchEnd);
-      panel.removeEventListener("touchcancel", onTouchEnd);
-      panel.removeEventListener("pointerdown", onPointer);
-      panel.removeEventListener("pointerup", onPointer);
-      panel.removeEventListener("keydown", onKeyDown);
+      panel.removeEventListener("wheel", onOwnScroll);
+      panel.removeEventListener("touchmove", onOwnScroll);
+      panel.removeEventListener("pointerdown", onPressStart, true);
+      document.removeEventListener("pointerup", onPressEnd, true);
+      document.removeEventListener("pointercancel", onPressEnd, true);
       panel.removeEventListener("focusin", onFocusIn);
       panel.removeEventListener("input", onInput);
-      panel.removeEventListener("click", onClick);
     };
-  }, [panel, flip]);
+  }, [panel, flip, foldIfTypingHidden, doneWriting]);
 
-  const show = useCallback(() => flip(false), [flip]);
-  return { hidden, show };
+  const show = useCallback(() => flip(null), [flip]);
+  const hide = useCallback(() => flip("reader"), [flip]);
+  const sent = useCallback(() => {
+    if (!keyboardUp()) doneWriting();
+  }, [doneWriting]);
+  return { hidden, show, hide, sent };
 }

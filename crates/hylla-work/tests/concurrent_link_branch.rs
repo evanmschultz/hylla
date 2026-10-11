@@ -97,6 +97,7 @@ async fn cards_racing_onto_one_new_branch_all_land_on_one_node() {
                         title: "shared branch".to_owned(),
                         column: "todo".to_owned(),
                         body: "many cards, one branch".to_owned(),
+                        to: Vec::new(),
                     },
                     &columns,
                 )
@@ -203,6 +204,7 @@ async fn linking_a_branch_that_already_exists_adds_no_version() {
                     title: "settled branch".to_owned(),
                     column: "todo".to_owned(),
                     body: "one at a time".to_owned(),
+                    to: Vec::new(),
                 },
                 &columns,
             )
@@ -420,6 +422,7 @@ async fn staged(path: &Utf8PathBuf, keys: &[&str]) -> (Arc<StaleOnce>, WorkGraph
                     title: "forced collision".to_owned(),
                     column: "todo".to_owned(),
                     body: "one branch, one stale reader".to_owned(),
+                    to: Vec::new(),
                 },
                 &columns,
             )
@@ -524,6 +527,7 @@ async fn a_delete_aimed_below_rival_writes_closes_above_them() {
                 title: key.to_owned(),
                 column: "todo".to_owned(),
                 body: "a rival write".to_owned(),
+                to: Vec::new(),
             },
             &columns,
         )
@@ -581,7 +585,7 @@ async fn a_create_aimed_below_a_rival_write_lands_above_it() {
     let path = Utf8PathBuf::from_path_buf(tmp.path().join("work.db")).expect("utf8 path");
     let (stale, work, _) = staged(&path, &["rival"]).await;
     let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("work scope"));
-    let columns = DeclaredColumns::new(["todo"]).expect("declared columns");
+    let columns = DeclaredColumns::new(["todo", "doing"]).expect("declared columns");
 
     let stale_head = Storage::high_water(&*stale, &scope)
         .await
@@ -594,6 +598,7 @@ async fn a_create_aimed_below_a_rival_write_lands_above_it() {
                 title: "rival".to_owned(),
                 column: "todo".to_owned(),
                 body: "lands first".to_owned(),
+                to: Vec::new(),
             },
             &columns,
         )
@@ -614,8 +619,11 @@ async fn a_create_aimed_below_a_rival_write_lands_above_it() {
                 key: "late".to_owned(),
                 author: orch(),
                 title: "late".to_owned(),
-                column: "todo".to_owned(),
+                // Another column than the rival's, so nothing this write
+                // advances was read at the rival's snapshot.
+                column: "doing".to_owned(),
                 body: "aimed at the rival's snapshot".to_owned(),
+                to: Vec::new(),
             },
             &columns,
         )
@@ -694,6 +702,7 @@ async fn racing_links_leave_exactly_one_branch_node_per_card() {
                     title: "contested".to_owned(),
                     column: "todo".to_owned(),
                     body: "one branch, many askers".to_owned(),
+                    to: Vec::new(),
                 },
                 &columns,
             )
@@ -704,7 +713,7 @@ async fn racing_links_leave_exactly_one_branch_node_per_card() {
         for (branch, linked) in race(&handles, &card, round).await {
             match linked {
                 Ok(node) => winners.push((branch, node)),
-                Err(WorkError::Drift { id, expected }) => {
+                Err(WorkError::Drift { id, expected, .. }) => {
                     assert_eq!(id, card.id, "drift names the contested card");
                     assert_eq!(expected, card.uuid, "drift names the stale version");
                 }

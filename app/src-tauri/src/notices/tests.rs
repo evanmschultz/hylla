@@ -44,6 +44,15 @@ fn request(kind: NoticeKind) -> NoticeRequest {
         window_focused: false,
         looking: false,
         private: false,
+        idle: false,
+    }
+}
+
+/// A terminal's wait at its agent's idle prompt.
+fn idle() -> NoticeRequest {
+    NoticeRequest {
+        idle: true,
+        ..request(NoticeKind::Attention)
     }
 }
 
@@ -58,6 +67,11 @@ fn private(kind: NoticeKind) -> NoticeRequest {
         private: true,
         ..request(kind)
     }
+}
+
+/// [`decide`] for a request no board question covers.
+fn route(n: &Notices, r: &NoticeRequest, p: Presence) -> (DesktopRoute, PhoneRoute) {
+    decide(n, r, p, false)
 }
 
 const AT_DESK: Presence = Presence {
@@ -80,7 +94,7 @@ fn what_the_person_looks_at_in_the_focused_window_gets_no_notice_but_is_listed()
         looking: true,
         ..request(NoticeKind::Attention)
     };
-    assert_eq!(decide(&notices(), &looking, AT_DESK).0, DesktopRoute::Seen);
+    assert_eq!(route(&notices(), &looking, AT_DESK).0, DesktopRoute::Seen);
 }
 
 #[test]
@@ -90,7 +104,7 @@ fn a_focused_window_elsewhere_gets_a_toast_and_an_unfocused_one_a_system_notice(
         ..request(NoticeKind::Attention)
     };
     assert_eq!(
-        decide(&notices(), &elsewhere, AT_DESK).0,
+        route(&notices(), &elsewhere, AT_DESK).0,
         DesktopRoute::InApp
     );
     // Looking at the tab without window focus is not looking: another app is in front.
@@ -98,15 +112,123 @@ fn a_focused_window_elsewhere_gets_a_toast_and_an_unfocused_one_a_system_notice(
         looking: true,
         ..request(NoticeKind::Attention)
     };
-    assert_eq!(decide(&notices(), &behind, AT_DESK).0, DesktopRoute::System);
+    assert_eq!(route(&notices(), &behind, AT_DESK).0, DesktopRoute::System);
+}
+
+/// The real app and the developer's dev build put a notice in front of the
+/// person; a lane's test build, driven behind their work, never does.
+#[test]
+fn only_a_lane_test_build_runs_unseen() {
+    // A build with the WebDriver in it is driven unseen whatever it is named.
+    let driven = cfg!(feature = "wdio");
+    for shown in ["app.hylla", "app.hylla.dev", "app.hylla.testing"] {
+        assert_eq!(runs_unseen(shown), driven, "{shown}");
+    }
+    for unseen in ["app.hylla.test.boardcard", "app.hylla.test.x"] {
+        assert!(runs_unseen(unseen), "{unseen} runs unseen");
+    }
+}
+
+const TEST_BUILD: &str = "app.hylla.test.boardcard";
+const REAL_APP: &str = "app.hylla";
+
+/// A test build never hands macOS a notice; the real app does, unless the
+/// build carries the WebDriver and so runs unseen whatever its name.
+#[test]
+fn a_test_build_posts_no_system_notice() {
+    let mut posted = 0;
+    let shown = post_unless_unseen(TEST_BUILD, || {
+        posted += 1;
+        Ok(())
+    });
+    assert_eq!(shown, Ok(()), "a test build's notice is not an error");
+    assert_eq!(posted, 0, "a test build posted a system notice");
+
+    let mut posted = 0;
+    let shown = post_unless_unseen(REAL_APP, || {
+        posted += 1;
+        Err("the post failed".to_owned())
+    });
+    if cfg!(feature = "wdio") {
+        assert_eq!((posted, shown), (0, Ok(())));
+    } else {
+        assert_eq!(posted, 1, "the real app posts its notice");
+        assert_eq!(
+            shown,
+            Err("the post failed".to_owned()),
+            "a failed post is not hidden"
+        );
+    }
+}
+
+/// A click on a notice tells a test build's webview what to open, and never
+/// brings its window over the developer's work.
+#[test]
+fn a_notice_click_never_raises_a_test_builds_window() {
+    let (mut raised, mut told) = (0, 0);
+    answer_click(
+        TEST_BUILD,
+        || {
+            raised += 1;
+            Ok(())
+        },
+        || {
+            told += 1;
+            Ok(())
+        },
+    );
+    assert_eq!(raised, 0, "a click raised a test build's window");
+    assert_eq!(told, 1, "the webview still hears what the click was for");
+
+    let (mut raised, mut told) = (0, 0);
+    answer_click(
+        REAL_APP,
+        || {
+            raised += 1;
+            Err("no window".to_owned())
+        },
+        || {
+            told += 1;
+            Ok(())
+        },
+    );
+    let expect_raised = usize::from(!cfg!(feature = "wdio"));
+    assert_eq!(
+        raised, expect_raised,
+        "the real app comes forward on a click"
+    );
+    assert_eq!(
+        told, 1,
+        "a window that would not come forward still hears the click"
+    );
+}
+
+/// At launch a test build clears every notice an earlier build left, since a
+/// click on one makes macOS bring the test build forward; the real app keeps
+/// its own.
+#[test]
+fn a_test_build_clears_earlier_notices_at_launch() {
+    let mut cleared = 0;
+    assert!(clear_earlier_if_unseen(TEST_BUILD, || cleared += 1));
+    assert_eq!(cleared, 1, "a test build left earlier notices in place");
+
+    let mut cleared = 0;
+    let said = clear_earlier_if_unseen(REAL_APP, || cleared += 1);
+    let expect = cfg!(feature = "wdio");
+    assert_eq!(said, expect);
+    assert_eq!(
+        cleared,
+        usize::from(expect),
+        "the real app cleared the person's notices"
+    );
 }
 
 #[test]
 fn the_phone_hears_only_when_the_desktop_is_not_in_use_or_a_phone_is_on_the_link() {
     let r = request(NoticeKind::Attention);
-    assert_eq!(decide(&notices(), &r, AT_DESK).1, PhoneRoute::DesktopInUse);
-    assert_eq!(decide(&notices(), &r, AWAY).1, PhoneRoute::Sent);
-    assert_eq!(decide(&notices(), &r, ON_PHONE).1, PhoneRoute::Sent);
+    assert_eq!(route(&notices(), &r, AT_DESK).1, PhoneRoute::DesktopInUse);
+    assert_eq!(route(&notices(), &r, AWAY).1, PhoneRoute::Sent);
+    assert_eq!(route(&notices(), &r, ON_PHONE).1, PhoneRoute::Sent);
 }
 
 #[test]
@@ -114,17 +236,17 @@ fn each_device_measures_a_long_command_against_its_own_declared_time() {
     let mut r = request(NoticeKind::LongCommand);
     r.duration_ms = Some(29_999);
     assert_eq!(
-        decide(&notices(), &r, AWAY),
+        route(&notices(), &r, AWAY),
         (DesktopRoute::Short, PhoneRoute::Short)
     );
     r.duration_ms = Some(30_000);
     assert_eq!(
-        decide(&notices(), &r, AWAY),
+        route(&notices(), &r, AWAY),
         (DesktopRoute::System, PhoneRoute::Short)
     );
     r.duration_ms = Some(60_000);
     assert_eq!(
-        decide(&notices(), &r, AWAY),
+        route(&notices(), &r, AWAY),
         (DesktopRoute::System, PhoneRoute::Sent)
     );
 }
@@ -134,13 +256,10 @@ fn a_kind_turned_off_on_one_device_stays_on_the_other() {
     let mut n = notices();
     n.desktop.attention = false;
     let r = request(NoticeKind::Attention);
-    assert_eq!(decide(&n, &r, AWAY), (DesktopRoute::Off, PhoneRoute::Sent));
+    assert_eq!(route(&n, &r, AWAY), (DesktopRoute::Off, PhoneRoute::Sent));
     let mut n = notices();
     n.phone.attention = false;
-    assert_eq!(
-        decide(&n, &r, AWAY),
-        (DesktopRoute::System, PhoneRoute::Off)
-    );
+    assert_eq!(route(&n, &r, AWAY), (DesktopRoute::System, PhoneRoute::Off));
 }
 
 /// `hylla serve` pushes a question when it is asked; a second push from the
@@ -154,7 +273,7 @@ fn a_board_question_reaches_the_desktop_and_is_never_pushed_twice() {
         ..request(NoticeKind::Question)
     };
     assert_eq!(
-        decide(&notices(), &q, AWAY),
+        route(&notices(), &q, AWAY),
         (DesktopRoute::System, PhoneRoute::ByBoard)
     );
 }
@@ -182,9 +301,21 @@ fn the_request_and_outcome_wire_shapes_are_what_the_webview_speaks() {
     let r: NoticeRequest = serde_json::from_value(serde_json::json!({
         "kind": "long_command", "title": "t", "body": "b", "durationMs": 5,
         "target": {"kind": "terminal", "tabId": 1, "leafId": 2, "session": 9},
-        "windowFocused": true, "looking": false, "private": false
+        "windowFocused": true, "looking": false, "private": false, "idle": false
     }))
     .expect("parses");
+    // A webview that does not say whether the wait is idle is refused, never
+    // read as one way or the other.
+    assert!(serde_json::from_value::<NoticeRequest>(serde_json::json!({
+        "kind": "attention", "title": "t", "body": "b", "durationMs": null,
+        "target": {"kind": "terminal", "tabId": 1, "leafId": 2, "session": 9},
+        "windowFocused": true, "looking": false, "private": false
+    }))
+    .is_err());
+    assert_eq!(
+        serde_json::to_value(PhoneRoute::Covered).unwrap(),
+        serde_json::json!("covered")
+    );
     assert_eq!(
         r.target,
         NoticeTarget::Terminal {
@@ -202,12 +333,16 @@ fn the_request_and_outcome_wire_shapes_are_what_the_webview_speaks() {
     );
     assert_eq!(
         serde_json::to_value(NoticeOutcome {
-            desktop: DesktopRoute::InApp,
+            desktop: DesktopRoute::System,
+            desktop_error: Some("refused".to_owned()),
             phone: PhoneRoute::DesktopInUse,
-            phone_error: None
+            phone_error: None,
+            board_unchecked: true,
         })
         .unwrap(),
-        serde_json::json!({"desktop": "in_app", "phone": "desktop_in_use", "phoneError": null})
+        serde_json::json!({"desktop": "system", "desktopError": "refused",
+                           "phone": "desktop_in_use", "phoneError": null,
+                           "boardUnchecked": true})
     );
 }
 
@@ -291,6 +426,209 @@ async fn a_sink_declared_off_sends_nothing_and_a_refusing_one_is_a_loud_failure(
     );
 }
 
+#[cfg(unix)]
+mod apple_push {
+    //! Apple push from the desktop app, observed on the wire: a loopback HTTPS + HTTP/2 server
+    //! stands in for Apple's, and everything on this side of it is the real sender, the real
+    //! settings store and a real signing key. A script stands in for the person's login shell.
+    //! The lookup itself (`hylla_config::login_shell`) is proven where it lives; these prove the
+    //! app sends with it.
+
+    use std::path::{Path, PathBuf};
+
+    use hylla_config::EnvThenLoginShell;
+    use hylla_mcp::notify::apns::{ApnsEndpoints, ApnsSender};
+    use hylla_test_support::apns_server::{self, CA_PEM, SIGNING_KEY_P8};
+
+    use super::*;
+
+    const TOKEN: &str = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
+
+    /// Three variable names no other test declares, so nextest's one process per test is the
+    /// only thing that ever sets them.
+    struct Names {
+        team: String,
+        kid: String,
+        key: String,
+    }
+
+    impl Names {
+        fn new(tag: &str) -> Self {
+            let names = Self {
+                team: format!("NOTICE_{tag}_TEAM"),
+                kid: format!("NOTICE_{tag}_KID"),
+                key: format!("NOTICE_{tag}_KEY"),
+            };
+            for name in [&names.team, &names.kid, &names.key] {
+                assert!(std::env::var_os(name).is_none(), "{name} must start unset");
+            }
+            names
+        }
+    }
+
+    /// A stand-in for the person's login shell, written into `dir`. It records the arguments it
+    /// was started with, one per line, in `shell-ran`; exports `exports` as their startup files
+    /// would; then runs the command it was given with `/bin/sh`.
+    fn fake_login_shell(dir: &Path, exports: &[(&str, &str)]) -> (String, PathBuf) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let ran = dir.join("shell-ran");
+        let mut script = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", ran.display());
+        for (name, value) in exports {
+            script.push_str(&format!("export {name}='{value}'\n"));
+        }
+        script.push_str("while [ \"$#\" -gt 0 ] && [ \"$1\" != -c ]; do shift; done\n");
+        script.push_str("exec /bin/sh \"$@\"\n");
+        let path = dir.join("fake-login-shell");
+        std::fs::write(&path, script).expect("write the shell");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        (path.to_str().expect("utf-8").to_owned(), ran)
+    }
+
+    /// The notify row declaring Apple push with `names`, one phone registered, and the tap
+    /// link seeded, in a real settings store.
+    async fn store(names: &Names) -> SettingsDb {
+        let db = SettingsDb::open_in_memory().await.expect("settings");
+        db.setting_set(
+            hylla_config::NOTIFY_ROW,
+            &serde_json::json!({"enabled": true, "kind": "apns", "apns_topic": "io.hylla.mobile",
+                                "apns_team_id_env_var": names.team, "apns_key_id_env_var": names.kid,
+                                "apns_key_path_env_var": names.key,
+                                "timeout_ms": 5000, "connect_timeout_ms": 5000}),
+        )
+        .await
+        .expect("notify row");
+        db.seed_question_link(DataFlavor::Dev).await.expect("link");
+        db.apns_device_set(
+            "phone-1",
+            TOKEN,
+            hylla_settings::ApnsEnvironment::Sandbox,
+            Some(DEV_TOPIC),
+        )
+        .await
+        .expect("register");
+        db
+    }
+
+    /// The development build's bundle id, which the phone registered under; the declared topic
+    /// is the TestFlight build's.
+    const DEV_TOPIC: &str = "io.hylla.mobile.dev";
+
+    fn sender_to(base: &str, vars: EnvThenLoginShell) -> ApnsSender {
+        let base = reqwest::Url::parse(base).expect("a URL");
+        desktop_sender(
+            ApnsEndpoints::trusting(base.clone(), base, CA_PEM).expect("roots"),
+            vars,
+        )
+    }
+
+    /// A terminal notice reaches every phone registered in the app's settings store, through
+    /// Apple's HTTP/2 interface, with this app's own environment holding the credentials.
+    #[tokio::test]
+    async fn a_phone_notice_is_sent_to_the_phones_registered_in_the_apps_settings_store() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let key_path = dir.path().join("AuthKey_TEST.p8");
+        std::fs::write(&key_path, SIGNING_KEY_P8).expect("key");
+        let names = Names::new("PUSH");
+        let (shell, ran) = fake_login_shell(dir.path(), &[]);
+        std::env::set_var(&names.team, "TEAMID1234");
+        std::env::set_var(&names.kid, "KEYID56789");
+        std::env::set_var(&names.key, &key_path);
+        let db = store(&names).await;
+        let (base, log) = apns_server::spawn_apns(apns_server::accept_all());
+
+        let pushed = push_to_phone_via(
+            &sender_to(&base, EnvThenLoginShell::shell(shell)),
+            &db,
+            &request(NoticeKind::Attention),
+            |_| None,
+        )
+        .await;
+
+        assert_eq!(pushed, (PhoneRoute::Sent, None));
+        let seen = log.lock().expect("log").clone();
+        assert_eq!(seen.len(), 1, "one push, to the one registered phone");
+        assert_eq!(
+            (
+                seen[0].method.as_str(),
+                seen[0].path.clone(),
+                seen[0].version.as_str()
+            ),
+            ("POST", format!("/3/device/{TOKEN}"), "HTTP/2.0")
+        );
+        assert_eq!(
+            seen[0].header("apns-topic"),
+            Some(DEV_TOPIC),
+            "the phone's own topic, not the declared one"
+        );
+        let payload: serde_json::Value = serde_json::from_slice(&seen[0].body).expect("json");
+        assert_eq!(
+            payload,
+            serde_json::json!({"aps": {"alert": {"title": "Hylla", "body": "A terminal needs you"}}})
+        );
+        assert!(
+            !ran.exists(),
+            "the app's own environment answered; no shell started"
+        );
+    }
+
+    /// The same notice from an app opened from Finder or the Dock: none of the variables are in
+    /// its environment, and the push still goes, with what a new terminal holds.
+    #[tokio::test]
+    async fn an_app_without_the_variables_pushes_with_a_new_terminals() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let key_path = dir.path().join("AuthKey_TEST.p8");
+        std::fs::write(&key_path, SIGNING_KEY_P8).expect("key");
+        let names = Names::new("FINDER");
+        let key = key_path.to_str().expect("utf-8");
+        let (shell, ran) = fake_login_shell(
+            dir.path(),
+            &[
+                (&names.team, "TEAMID1234"),
+                (&names.kid, "KEYID56789"),
+                (&names.key, key),
+            ],
+        );
+        let db = store(&names).await;
+        let (base, log) = apns_server::spawn_apns(apns_server::accept_all());
+
+        let pushed = push_to_phone_via(
+            &sender_to(&base, EnvThenLoginShell::shell(shell)),
+            &db,
+            &request(NoticeKind::Attention),
+            |_| None,
+        )
+        .await;
+
+        assert_eq!(pushed, (PhoneRoute::Sent, None));
+        assert_eq!(log.lock().expect("log").len(), 1);
+        assert!(ran.exists(), "the terminal's environment was read");
+
+        // And with the key path in neither place, the notice fails naming it, sending nothing.
+        let names = Names::new("FINDER_NO_KEY");
+        let (shell, _) = fake_login_shell(
+            dir.path(),
+            &[(&names.team, "TEAMID1234"), (&names.kid, "KEYID56789")],
+        );
+        let db = store(&names).await;
+        let (base, log) = apns_server::spawn_apns(apns_server::accept_all());
+        let (route, error) = push_to_phone_via(
+            &sender_to(&base, EnvThenLoginShell::shell(shell)),
+            &db,
+            &request(NoticeKind::Attention),
+            |_| None,
+        )
+        .await;
+        assert_eq!(route, PhoneRoute::Failed);
+        let error = error.expect("a failure says why");
+        assert!(error.contains(&format!("`{}`", names.key)), "{error}");
+        assert!(
+            !error.contains("KEYID56789") && !error.contains("TEAMID1234"),
+            "{error}"
+        );
+        assert!(log.lock().expect("log").is_empty(), "nothing was sent");
+    }
+}
+
 /// Either a locked screen or enough idle time is away; neither alone is needed.
 #[test]
 fn a_locked_screen_is_away_at_once_and_so_is_enough_idle_time() {
@@ -314,15 +652,41 @@ async fn settings_declared(base: &str) -> SettingsDb {
     db
 }
 
-/// Runs [`deliver`] with `presence`, counting the system notices it shows.
+/// Runs [`deliver`] with `presence`, counting the system notices it shows,
+/// against a `work.db` holding no question.
 async fn deliver_counting(
     db: &SettingsDb,
+    r: &NoticeRequest,
+    presence: Presence,
+) -> (Result<NoticeOutcome, String>, usize) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open_work(&dir).await;
+    deliver_against(db, &work, r, presence).await
+}
+
+/// The real `work.db` the app reads, in a fresh data directory under `dir`.
+async fn open_work(dir: &tempfile::TempDir) -> WorkGraph {
+    std::fs::create_dir_all(dir.path().join("data")).expect("data dir");
+    crate::hylla::test_runner_work(dir.path()).await
+}
+
+/// The name terminal `id`'s shell is started with, read off the real command
+/// the app spawns it by: what that shell's `hylla serve` stamps on a question.
+fn shell_name(id: u32) -> String {
+    crate::modules::pty::exported_terminal_name(id).expect("the shell is named")
+}
+
+/// [`deliver_counting`] against `work`, naming terminals as the app does.
+async fn deliver_against(
+    db: &SettingsDb,
+    work: &WorkGraph,
     r: &NoticeRequest,
     presence: Presence,
 ) -> (Result<NoticeOutcome, String>, usize) {
     let mut shown = 0;
     let outcome = deliver(
         db,
+        work,
         r,
         |_| presence,
         |_| {
@@ -330,9 +694,225 @@ async fn deliver_counting(
             Ok(())
         },
         |_| Some(4242),
+        crate::modules::pty::ids::identity,
     )
     .await;
     (outcome, shown)
+}
+
+/// The idle prompt is the one wait a board question can already have told the
+/// person about; every other wait still reaches the phone, and the desktop's
+/// route never changes.
+#[test]
+fn only_an_idle_prompt_a_board_question_covers_skips_the_phone() {
+    let n = notices();
+    assert_eq!(
+        decide(&n, &idle(), AWAY, true),
+        (DesktopRoute::System, PhoneRoute::Covered)
+    );
+    assert_eq!(
+        decide(&n, &idle(), AWAY, false),
+        (DesktopRoute::System, PhoneRoute::Sent)
+    );
+    assert_eq!(
+        decide(&n, &request(NoticeKind::Attention), AWAY, true),
+        (DesktopRoute::System, PhoneRoute::Sent),
+        "a permission prompt is a new ask the question did not cover"
+    );
+    assert_eq!(
+        decide(&n, &idle(), AT_DESK, true),
+        (DesktopRoute::System, PhoneRoute::DesktopInUse)
+    );
+    let private_idle = NoticeRequest {
+        idle: true,
+        ..private(NoticeKind::Attention)
+    };
+    assert_eq!(decide(&n, &private_idle, AWAY, true).1, PhoneRoute::Private);
+}
+
+#[test]
+fn only_a_terminals_wait_can_be_an_idle_prompt() {
+    assert_eq!(check(&idle()), Ok(()));
+    let long = NoticeRequest {
+        idle: true,
+        ..request(NoticeKind::LongCommand)
+    };
+    assert_eq!(check(&long), Err(NoticeRefusal::StrayIdle));
+    let question = NoticeRequest {
+        idle: true,
+        target: NoticeTarget::Question {
+            question_id: "q".into(),
+        },
+        ..request(NoticeKind::Attention)
+    };
+    assert_eq!(check(&question), Err(NoticeRefusal::StrayIdle));
+}
+
+/// Asks a question on a fresh card from terminal `terminal`, as `hylla serve`
+/// in that terminal writes it; returns the card and the question.
+async fn ask_from(
+    work: &WorkGraph,
+    key: &str,
+    terminal: Option<String>,
+) -> (hylla_work::WorkNode, hylla_work::WorkNode) {
+    let author = || hylla_work::Author::new("orchestrator").expect("author");
+    let card = work
+        .create_card(
+            hylla_work::NewCard {
+                key: key.to_owned(),
+                author: author(),
+                title: format!("card {key}"),
+                column: "todo".to_owned(),
+                body: String::new(),
+                to: Vec::new(),
+            },
+            &hylla_work::DeclaredColumns::new(["todo"]).expect("columns"),
+        )
+        .await
+        .expect("card");
+    let cascade = crate::hylla::test_cascade(std::path::Path::new("/"));
+    let question = work
+        .ask(
+            &card.id,
+            hylla_work::NewQuestion {
+                key: format!("q-{key}"),
+                author: author(),
+                title: "Which one?".to_owned(),
+                body: "Pick one.".to_owned(),
+                refs: Vec::new(),
+                to: Vec::new(),
+                terminal,
+            },
+            &hylla_work::WorkLimits::resolve(&cascade).expect("limits"),
+            &[],
+        )
+        .await
+        .expect("question");
+    (card, question)
+}
+
+/// Records that `question`'s push reached the phone, as `hylla serve` does
+/// once its sink accepts it.
+async fn pushed(work: &WorkGraph, question: &hylla_work::WorkNode) {
+    work.record_receipt(
+        &question.id,
+        &hylla_work::Author::new(hylla_work::DEVELOPER).expect("person"),
+        hylla_work::ReceiptStage::Pushed,
+    )
+    .await
+    .expect("record the push");
+}
+
+/// End to end on a real `work.db` and the declared sink: terminal 42's idle
+/// prompt reaches the phone until a question from it was pushed, and again
+/// once that question is answered or its card archived. Its permission prompt,
+/// and terminal 43's idle prompt, always do. A question whose push was turned
+/// off or refused writes no push record, so it reads as never pushed here.
+#[tokio::test]
+async fn an_idle_prompt_is_pushed_unless_a_pushed_open_question_from_its_terminal_covers_it() {
+    let (base, log) = spawn_recording_fixture_server(200, Vec::new());
+    let db = settings_declared(&base).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open_work(&dir).await;
+    let pushes = || log.lock().expect("log").len();
+    let session = |id: u32, r: NoticeRequest| NoticeRequest {
+        target: NoticeTarget::Terminal {
+            tab_id: 3,
+            leaf_id: 7,
+            session: Some(id),
+        },
+        ..r
+    };
+
+    let (_, elsewhere) = ask_from(&work, "elsewhere", None).await;
+    pushed(&work, &elsewhere).await;
+    let (outcome, _) = deliver_against(&db, &work, &session(42, idle()), AWAY).await;
+    assert_eq!(outcome.expect("idle").phone, PhoneRoute::Sent);
+    assert_eq!(pushes(), 1, "a question from no terminal covers none");
+
+    let (card, asked) = ask_from(&work, "here", Some(shell_name(42))).await;
+    let (outcome, _) = deliver_against(&db, &work, &session(42, idle()), AWAY).await;
+    let outcome = outcome.expect("not pushed");
+    assert_eq!(outcome.phone, PhoneRoute::Sent);
+    assert!(!outcome.board_unchecked, "the board was read: {outcome:?}");
+    assert_eq!(
+        pushes(),
+        2,
+        "a question nobody was told about covered the wait"
+    );
+
+    pushed(&work, &asked).await;
+    let (outcome, shown) = deliver_against(&db, &work, &session(42, idle()), AWAY).await;
+    let outcome = outcome.expect("covered");
+    assert_eq!(
+        (outcome.desktop, outcome.phone),
+        (DesktopRoute::System, PhoneRoute::Covered)
+    );
+    assert_eq!(shown, 1, "the desktop notice is unchanged");
+    assert_eq!(pushes(), 2, "a covered idle prompt reached the phone");
+
+    let permission = session(42, request(NoticeKind::Attention));
+    let (outcome, _) = deliver_against(&db, &work, &permission, AWAY).await;
+    assert_eq!(outcome.expect("permission").phone, PhoneRoute::Sent);
+    assert_eq!(pushes(), 3);
+
+    let (outcome, _) = deliver_against(&db, &work, &session(43, idle()), AWAY).await;
+    assert_eq!(outcome.expect("other terminal").phone, PhoneRoute::Sent);
+    assert_eq!(pushes(), 4);
+
+    let person = || hylla_work::Author::new(hylla_work::DEVELOPER).expect("person");
+    let archived = work.archive_card(&card, person()).await.expect("archive");
+    let (outcome, _) = deliver_against(&db, &work, &session(42, idle()), AWAY).await;
+    assert_eq!(outcome.expect("archived").phone, PhoneRoute::Sent);
+    assert_eq!(
+        pushes(),
+        5,
+        "a question on an archived card covered the wait"
+    );
+    work.unarchive_card(&archived, person())
+        .await
+        .expect("unarchive");
+    let (outcome, _) = deliver_against(&db, &work, &session(42, idle()), AWAY).await;
+    assert_eq!(outcome.expect("back").phone, PhoneRoute::Covered);
+    assert_eq!(pushes(), 5);
+
+    work.answer(
+        &asked,
+        hylla_work::Author::new(hylla_work::DEVELOPER).expect("person"),
+        "this one",
+    )
+    .await
+    .expect("answer");
+    let (outcome, _) = deliver_against(&db, &work, &session(42, idle()), AWAY).await;
+    assert_eq!(outcome.expect("answered").phone, PhoneRoute::Sent);
+    assert_eq!(pushes(), 6);
+}
+
+/// A terminal that cannot be named leaves it unknown whether the person
+/// already heard. Telling them twice beats telling them nothing: the wait is
+/// pushed, and the outcome says the board went unchecked, with the technical
+/// reason kept for the log rather than the person.
+#[tokio::test]
+async fn an_idle_prompt_whose_terminal_cannot_be_named_is_pushed_and_says_so() {
+    let (base, log) = spawn_recording_fixture_server(200, Vec::new());
+    let db = settings_declared(&base).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open_work(&dir).await;
+    let outcome = deliver(
+        &db,
+        &work,
+        &idle(),
+        |_| AWAY,
+        |_| Ok(()),
+        |_| Some(4242),
+        |_| Err("terminal names: the id file was never installed".to_owned()),
+    )
+    .await
+    .expect("delivered");
+    assert_eq!(outcome.phone, PhoneRoute::Sent, "{outcome:?}");
+    assert_eq!(outcome.phone_error, None, "{outcome:?}");
+    assert!(outcome.board_unchecked, "{outcome:?}");
+    assert_eq!(log.lock().expect("log").len(), 1, "the wait was not pushed");
 }
 
 /// The system notice is shown for exactly the System route: never for a toast,
@@ -344,7 +924,11 @@ async fn only_the_system_route_shows_a_system_notice() {
 
     let unfocused = request(NoticeKind::Attention);
     let (outcome, shown) = deliver_counting(&db, &unfocused, AT_DESK).await;
-    assert_eq!(outcome.expect("sent").desktop, DesktopRoute::System);
+    let outcome = outcome.expect("sent");
+    assert_eq!(
+        (outcome.desktop, outcome.desktop_error),
+        (DesktopRoute::System, None)
+    );
     assert_eq!(shown, 1);
 
     for (label, r) in [
@@ -372,6 +956,59 @@ async fn only_the_system_route_shows_a_system_notice() {
         );
         assert_eq!(shown, 0, "{label}");
     }
+}
+
+/// A desktop notice that would not show never silences the phone: the push
+/// still goes, and the outcome carries the desktop's failure.
+#[tokio::test]
+async fn a_desktop_notice_that_fails_still_reaches_the_phone() {
+    let (base, log) = spawn_recording_fixture_server(200, Vec::new());
+    let db = settings_declared(&base).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open_work(&dir).await;
+    let outcome = deliver(
+        &db,
+        &work,
+        &request(NoticeKind::Attention),
+        |_| AWAY,
+        |_| Err("Notification Center refused it".to_owned()),
+        |_| Some(4242),
+        crate::modules::pty::ids::identity,
+    )
+    .await
+    .expect("a failed desktop notice still delivers to the phone");
+    assert_eq!(
+        (outcome.desktop, outcome.phone),
+        (DesktopRoute::System, PhoneRoute::Sent),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        outcome.desktop_error.as_deref(),
+        Some("Notification Center refused it"),
+        "the desktop's failure is reported"
+    );
+    assert_eq!(outcome.phone_error, None, "{outcome:?}");
+    assert_eq!(log.lock().expect("log").len(), 1, "the phone heard nothing");
+
+    // Both failing: each failure is carried, neither hides the other.
+    let (base, _log) = spawn_recording_fixture_server(500, Vec::new());
+    let db = settings_declared(&base).await;
+    let outcome = deliver(
+        &db,
+        &work,
+        &request(NoticeKind::Attention),
+        |_| AWAY,
+        |_| Err("Notification Center refused it".to_owned()),
+        |_| Some(4242),
+        crate::modules::pty::ids::identity,
+    )
+    .await
+    .expect("both failures are an outcome, not a refusal");
+    assert_eq!(outcome.phone, PhoneRoute::Failed, "{outcome:?}");
+    assert!(
+        outcome.desktop_error.is_some() && outcome.phone_error.is_some(),
+        "{outcome:?}"
+    );
 }
 
 /// The phone push happens only when the route says so, and a missing row

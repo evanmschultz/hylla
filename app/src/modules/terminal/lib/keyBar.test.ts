@@ -1,15 +1,16 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   applyTypedModifiers,
+  armModifiers,
   type ChordContext,
   type ChordMods,
   chordAction,
+  ctrlChord,
   getModifiers,
   NO_MODS,
   pasteBytes,
   resetModifiers,
   tapModifier,
-  wordAt,
 } from "./keyBar";
 
 afterEach(resetModifiers);
@@ -33,7 +34,31 @@ const sent = (m: ChordMods, key: string, ctx: ChordContext = TUI) => {
   return action.kind === "bytes" ? action.data : action.kind;
 };
 
+describe("ctrlChord", () => {
+  it("maps letters to C0 and refuses multi-char input", () => {
+    expect(ctrlChord("c")).toBe("\x03");
+    expect(ctrlChord("C")).toBe("\x03");
+    expect(ctrlChord(" ")).toBe("\x00");
+    expect(ctrlChord("?")).toBe("\x7f");
+    expect(ctrlChord("1")).toBeNull();
+    expect(ctrlChord("ab")).toBeNull();
+  });
+});
+
 describe("chordAction", () => {
+  it("arrows follow DECCKM; Ctrl+Esc and Tab pass through", () => {
+    const pc: ChordContext = { ...TUI, desktopIsMac: false };
+    expect(sent(NO_MODS, "up", pc)).toBe("\x1b[A");
+    expect(sent(NO_MODS, "up", { ...pc, applicationCursor: true })).toBe(
+      "\x1bOA",
+    );
+    expect(sent(mods("ctrl"), "left", { ...pc, applicationCursor: true })).toBe(
+      "\x1b[1;5D",
+    );
+    expect(sent(mods("ctrl"), "esc", pc)).toBe("\x1b");
+    expect(sent(NO_MODS, "tab", pc)).toBe("\t");
+  });
+
   it("encodes Shift-Tab, Alt and Ctrl+Alt the way xterm does", () => {
     expect(sent(mods("shift"), "tab")).toBe("\x1b[Z");
     expect(sent(mods("alt"), "left")).toBe("\x1b[1;3D");
@@ -103,8 +128,109 @@ describe("chordAction", () => {
   it("says why a chord has no code instead of sending the bare key", () => {
     expect(chordAction(mods("ctrl"), "1", TUI)).toEqual({
       kind: "none",
-      why: "Ctrl has no code for 1.",
+      why: "Control has no code for 1.",
     });
+  });
+
+  const APP_CURSOR: ChordContext = { ...TUI, applicationCursor: true };
+
+  /**
+   * The keys the sheet adds, each with the bytes the desktop's own terminal
+   * (xterm 6.0.0, `common/input/Keyboard.ts`, plus the prompt rewrites in
+   * `keymap.ts`) sends for the same key pressed on the Mac.
+   */
+  it.each<[string, ChordMods, string, ChordContext, string]>([
+    ["Home", NO_MODS, "home", TUI, "\x1b[H"],
+    ["Home, application cursor", NO_MODS, "home", APP_CURSOR, "\x1bOH"],
+    ["Home at a Mac prompt", NO_MODS, "home", SHELL, "\x1bOH"],
+    ["End", NO_MODS, "end", TUI, "\x1b[F"],
+    ["End, application cursor", NO_MODS, "end", APP_CURSOR, "\x1bOF"],
+    ["End at a Mac prompt", NO_MODS, "end", SHELL, "\x1bOF"],
+    ["Control+Home", mods("ctrl"), "home", TUI, "\x1b[1;5H"],
+    ["Control+Home at a prompt", mods("ctrl"), "home", SHELL, "\x1b[1;5H"],
+    ["Control+End", mods("ctrl"), "end", APP_CURSOR, "\x1b[1;5F"],
+    ["Shift+Home", mods("shift"), "home", TUI, "\x1b[1;2H"],
+    ["Page Up", NO_MODS, "pageup", TUI, "\x1b[5~"],
+    ["Page Down", NO_MODS, "pagedown", TUI, "\x1b[6~"],
+    ["Control+Page Up", mods("ctrl"), "pageup", TUI, "\x1b[5;5~"],
+    [
+      "Control+Option+Page Down",
+      mods("ctrl", "alt"),
+      "pagedown",
+      TUI,
+      "\x1b[6;7~",
+    ],
+    ["Option+Page Up", mods("alt"), "pageup", TUI, "\x1b[5~"],
+    ["Forward Delete", NO_MODS, "delete", TUI, "\x1b[3~"],
+    ["Forward Delete at a prompt", NO_MODS, "delete", SHELL, "\x1b[3~"],
+    ["Control+Forward Delete", mods("ctrl"), "delete", TUI, "\x1b[3;5~"],
+    ["Option+Forward Delete", mods("alt"), "delete", TUI, "\x1bd"],
+    ["Command+Forward Delete", mods("cmd"), "delete", SHELL, "\x0b"],
+    ["F1", NO_MODS, "f1", TUI, "\x1bOP"],
+    ["F2", NO_MODS, "f2", TUI, "\x1bOQ"],
+    ["F3", NO_MODS, "f3", TUI, "\x1bOR"],
+    ["F4", NO_MODS, "f4", TUI, "\x1bOS"],
+    ["F5", NO_MODS, "f5", TUI, "\x1b[15~"],
+    ["F6", NO_MODS, "f6", TUI, "\x1b[17~"],
+    ["F7", NO_MODS, "f7", TUI, "\x1b[18~"],
+    ["F8", NO_MODS, "f8", TUI, "\x1b[19~"],
+    ["F9", NO_MODS, "f9", TUI, "\x1b[20~"],
+    ["F10", NO_MODS, "f10", TUI, "\x1b[21~"],
+    ["F11", NO_MODS, "f11", TUI, "\x1b[23~"],
+    ["F12", NO_MODS, "f12", TUI, "\x1b[24~"],
+    ["Shift+F1", mods("shift"), "f1", TUI, "\x1b[1;2P"],
+    ["Control+F5", mods("ctrl"), "f5", TUI, "\x1b[15;5~"],
+    ["Shift+F12", mods("shift"), "f12", TUI, "\x1b[24;2~"],
+  ])("%s sends what the desktop sends", (_, m, key, ctx, want) => {
+    expect(sent(m, key, ctx)).toBe(want);
+  });
+
+  it("Shift+Page Up only scrolls the desktop, so it sends nothing", () => {
+    expect(chordAction(mods("shift"), "pageup", TUI)).toEqual({
+      kind: "none",
+      why: "Shift with this key only scrolls the desktop.",
+    });
+  });
+
+  it("a Command chord on a new key is the Mac's, never the terminal's", () => {
+    for (const key of ["home", "end", "pageup", "f1", "f12"]) {
+      expect(sent(mods("cmd"), key)).toBe("none");
+    }
+  });
+});
+
+describe("modifiers held for the next typed key", () => {
+  /**
+   * The sheet has no Return, Delete or space bar: the phone's keyboard has
+   * them. A chord with one is the modifier held on the sheet and the key
+   * typed there, and it must send what the sheet's own key sent.
+   */
+  it.each<
+    [
+      string,
+      Partial<Record<"ctrl" | "alt" | "shift", boolean>>,
+      string,
+      ChordContext,
+      string,
+    ]
+  >([
+    ["Shift+Return", { shift: true }, "\r", TUI, "\x1b\r"],
+    ["Option+Return", { alt: true }, "\r", TUI, "\x1b\r"],
+    ["Control+Space", { ctrl: true }, " ", TUI, "\x00"],
+    ["Control+Delete", { ctrl: true }, "\x7f", TUI, "\b"],
+    ["Option+Delete at a Mac prompt", { alt: true }, "\x7f", SHELL, "\x17"],
+    ["Control+C", { ctrl: true }, "c", TUI, "\x03"],
+    ["Shift+c", { shift: true }, "c", TUI, "C"],
+  ])("%s", (_, held, typed, ctx, want) => {
+    armModifiers({ ctrl: false, alt: false, shift: false, ...held }, () => ctx);
+    expect(applyTypedModifiers(typed)).toBe(want);
+    // One key only: the next is typed as it is.
+    expect(applyTypedModifiers(typed)).toBe(typed);
+  });
+
+  it("a word the keyboard inserts whole is never read as a key's name", () => {
+    armModifiers({ ctrl: true, alt: false, shift: false }, () => TUI);
+    expect(applyTypedModifiers("esc")).toBe("esc");
   });
 });
 
@@ -119,11 +245,5 @@ describe("keyBar", () => {
   it("paste normalises newlines to CR and brackets when the app asked", () => {
     expect(pasteBytes("a\nb\r\nc", false)).toBe("a\rb\rc");
     expect(pasteBytes("x", true)).toBe("\x1b[200~x\x1b[201~");
-  });
-
-  it("wordAt finds the run of non-space cells under a column", () => {
-    expect(wordAt("git status --short", 6)).toEqual({ start: 4, length: 6 });
-    expect(wordAt("git status", 3)).toBeNull();
-    expect(wordAt("ab", 5)).toBeNull();
   });
 });

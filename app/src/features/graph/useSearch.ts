@@ -123,6 +123,15 @@ export function explainSearchFailure(err: unknown): SearchFailure {
           detail,
         };
       case "tauri":
+        // The desktop answering with its own words, or its error object, is a
+        // refusal: it was reached, so restarting is not the fix.
+        if (err.body !== undefined || typeof err.cause === "string")
+          return {
+            title: "Search was refused",
+            what: "Hylla's backend refused the search.",
+            next: "Technical detail below says why.",
+            detail,
+          };
         return {
           title: "Search did not run",
           what: "The app could not reach its own backend.",

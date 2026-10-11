@@ -28,6 +28,7 @@ export type ThemeColors = Partial<{
   sidebarAccentForeground: string;
   sidebarBorder: string;
   sidebarRing: string;
+  /** Read so a saved theme file still loads; never applied (`applyTheme`). */
   radius: string;
 }>;
 

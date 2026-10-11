@@ -46,12 +46,34 @@ function SheetOverlay({
   );
 }
 
+type PointerDownOutside = Parameters<
+  NonNullable<
+    React.ComponentProps<typeof SheetPrimitive.Content>["onPointerDownOutside"]
+  >
+>[0];
+
+/**
+ * Whether a press "outside" landed on the sheet itself. A menu opened from a
+ * sheet turns the page's pointer events off while it is open, so a finger's
+ * tap on the sheet to put the menu away reaches the sheet as a press on the
+ * page. Radix weighs a touch only at its click, after the menu has gone, so
+ * it reads that tap as one outside, and the sheet would close with the menu.
+ */
+function pressedOn(sheet: HTMLElement | null, event: PointerDownOutside) {
+  if (!sheet) return false;
+  const { clientX: x, clientY: y } = event.detail.originalEvent;
+  const box = sheet.getBoundingClientRect();
+  return x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+}
+
 function SheetContent({
   className,
   children,
   side = "right",
   showCloseButton = true,
   overlayClassName,
+  ref,
+  onPointerDownOutside,
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
   side?: "top" | "right" | "bottom" | "left";
@@ -60,6 +82,15 @@ function SheetContent({
   overlayClassName?: string;
 }) {
   const phone = isPhoneBuild();
+  const sheet = React.useRef<HTMLDivElement | null>(null);
+  const setSheet = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      sheet.current = node;
+      if (typeof ref === "function") ref(node);
+      else if (ref) ref.current = node;
+    },
+    [ref],
+  );
   return (
     <SheetPortal>
       <SheetOverlay className={overlayClassName} />
@@ -74,10 +105,15 @@ function SheetContent({
           // rounded, and its content clears the home bar and, sideways, the
           // notch. Said once here, so no caller restates it.
           "data-[side=bottom]:rounded-t-xl data-[side=bottom]:pr-[var(--safe-right)] data-[side=bottom]:pb-[var(--safe-bottom)] data-[side=bottom]:pl-[var(--safe-left)]",
-          "fixed z-50 flex flex-col bg-popover bg-clip-padding text-sm text-popover-foreground shadow-xl transition duration-200 ease-in-out data-[side=bottom]:inset-x-0 data-[side=bottom]:bottom-0 data-[side=bottom]:h-auto data-[side=bottom]:border-t data-[side=left]:inset-y-0 data-[side=left]:left-0 data-[side=left]:h-full data-[side=left]:w-3/4 data-[side=left]:border-r data-[side=right]:inset-y-0 data-[side=right]:right-0 data-[side=right]:h-full data-[side=right]:w-3/4 data-[side=right]:border-l data-[side=top]:inset-x-0 data-[side=top]:top-0 data-[side=top]:h-auto data-[side=top]:border-b data-[side=left]:sm:max-w-sm data-[side=right]:sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-[side=bottom]:data-open:slide-in-from-bottom-10 data-[side=left]:data-open:slide-in-from-left-10 data-[side=right]:data-open:slide-in-from-right-10 data-[side=top]:data-open:slide-in-from-top-10 data-closed:animate-out data-closed:fade-out-0 data-[side=bottom]:data-closed:slide-out-to-bottom-10 data-[side=left]:data-closed:slide-out-to-left-10 data-[side=right]:data-closed:slide-out-to-right-10 data-[side=top]:data-closed:slide-out-to-top-10",
+          "fixed z-50 flex flex-col bg-popover bg-clip-padding text-body text-popover-foreground shadow-xl transition duration-200 ease-in-out data-[side=bottom]:inset-x-0 data-[side=bottom]:bottom-0 data-[side=bottom]:h-auto data-[side=bottom]:border-t data-[side=left]:inset-y-0 data-[side=left]:left-0 data-[side=left]:h-full data-[side=left]:w-3/4 data-[side=left]:border-r data-[side=right]:inset-y-0 data-[side=right]:right-0 data-[side=right]:h-full data-[side=right]:w-3/4 data-[side=right]:border-l data-[side=top]:inset-x-0 data-[side=top]:top-0 data-[side=top]:h-auto data-[side=top]:border-b data-[side=left]:sm:max-w-sm data-[side=right]:sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-[side=bottom]:data-open:slide-in-from-bottom-10 data-[side=left]:data-open:slide-in-from-left-10 data-[side=right]:data-open:slide-in-from-right-10 data-[side=top]:data-open:slide-in-from-top-10 data-closed:animate-out data-closed:fade-out-0 data-[side=bottom]:data-closed:slide-out-to-bottom-10 data-[side=left]:data-closed:slide-out-to-left-10 data-[side=right]:data-closed:slide-out-to-right-10 data-[side=top]:data-closed:slide-out-to-top-10",
           className,
         )}
         {...props}
+        ref={setSheet}
+        onPointerDownOutside={(event) => {
+          onPointerDownOutside?.(event);
+          if (pressedOn(sheet.current, event)) event.preventDefault();
+        }}
       >
         {children}
         {side === "bottom" ? (
@@ -138,10 +174,7 @@ function SheetTitle({
   return (
     <SheetPrimitive.Title
       data-slot="sheet-title"
-      className={cn(
-        "font-heading text-base font-medium text-foreground",
-        className,
-      )}
+      className={cn("font-heading text-panel text-foreground", className)}
       {...props}
     />
   );
@@ -154,7 +187,7 @@ function SheetDescription({
   return (
     <SheetPrimitive.Description
       data-slot="sheet-description"
-      className={cn("text-sm text-muted-foreground", className)}
+      className={cn("text-body text-muted-foreground", className)}
       {...props}
     />
   );

@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { KanbanBoard, KanbanQuestion } from "@/lib/hylla/types";
@@ -16,13 +18,32 @@ import { sendNotice } from "./send";
 import {
   commandNotice,
   formatDuration,
-  newQuestions,
+  newItems,
   openQuestions,
+  othersComments,
   PRIVATE_TITLE,
   privateNotice,
   programName,
   SHIPPED_QUESTION_POLL_MS,
 } from "./text";
+
+// The desktop keeps the bell's notices (proven against the real work.db in
+// `src-tauri/src/bell.rs`); here its commands answer as it does.
+await vi.hoisted(async () => {
+  const { mockIPC } = await import("@tauri-apps/api/mocks");
+  mockIPC((cmd, args) => {
+    const a = (args ?? {}) as { ids?: string[]; notice?: object };
+    switch (cmd) {
+      case "hylla_bell_add":
+        return { ...a.notice, shellPid: null, at: new Date().toISOString() };
+      case "hylla_bell_read":
+      case "hylla_bell_clear":
+        return a.ids?.length ?? 0;
+      default:
+        throw new Error(`the notices were asked for ${cmd}`);
+    }
+  });
+});
 
 const toast = vi.hoisted(() => {
   const fn = vi.fn() as ReturnType<typeof vi.fn> & {
@@ -183,18 +204,64 @@ describe("which questions are news", () => {
   const open = [question("q1", "orchestrator", false)];
 
   it("the first good read is only a baseline", () => {
-    expect(newQuestions(open, null, false)).toEqual([]);
+    expect(newItems(open, null, false)).toEqual([]);
   });
 
   it("after that, only questions not seen before", () => {
     const later = [...open, question("q2", "orchestrator", false)];
-    expect(
-      newQuestions(later, new Set(["q1"]), false).map((q) => q.id),
-    ).toEqual(["q2"]);
+    expect(newItems(later, new Set(["q1"]), false).map((q) => q.id)).toEqual([
+      "q2",
+    ]);
   });
 
   it("a question asked while the first read was failing is still news", () => {
-    expect(newQuestions(open, null, true).map((q) => q.id)).toEqual(["q1"]);
+    expect(newItems(open, null, true).map((q) => q.id)).toEqual(["q1"]);
+  });
+});
+
+describe("others' comments", () => {
+  it("are every comment the developer did not write, named by its card", () => {
+    const entry = (id: string, author: string) => ({ id, author, body: "b" });
+    const board: KanbanBoard = {
+      columns: [],
+      runs: [],
+      cards: [
+        {
+          id: "c1",
+          run_id: "r",
+          step_key: "build",
+          column: "x",
+          author: "runtime",
+          created_seq: 1,
+          topped_seq: 1,
+          updated_seq: 1,
+          comments: [entry("m1", "agent")],
+          questions: [],
+          outcomes: [],
+        },
+      ],
+      free_cards: [
+        {
+          id: "c2",
+          title: "TestFlight",
+          column: "x",
+          branch: null,
+          body: "",
+          version: "v",
+          author: "orchestrator",
+          created_seq: 2,
+          topped_seq: 2,
+          updated_seq: 2,
+          comments: [entry("m2", "developer"), entry("m3", "orchestrator")],
+          questions: [],
+          outcomes: [],
+        },
+      ],
+    };
+    expect(othersComments(board)).toEqual([
+      { id: "m1", author: "agent", card: "build" },
+      { id: "m3", author: "orchestrator", card: "TestFlight" },
+    ]);
   });
 });
 
@@ -222,6 +289,10 @@ describe("open questions", () => {
       run_id: "r",
       step_key: "s",
       column: "x",
+      author: "runtime",
+      created_seq: 1,
+      topped_seq: 1,
+      updated_seq: 1,
       comments: [],
       questions,
       outcomes: [],
@@ -258,13 +329,16 @@ function request(): NoticeRequest {
     windowFocused: true,
     looking: false,
     private: false,
+    idle: false,
   };
 }
 
 const outcome = (o: Partial<NoticeOutcome>): NoticeOutcome => ({
   desktop: "system",
+  desktopError: null,
   phone: "desktop_in_use",
   phoneError: null,
+  boardUnchecked: false,
   ...o,
 });
 
@@ -281,9 +355,13 @@ describe("the in-app half of a notice", () => {
       async () => outcome({ desktop: "off" }),
     );
     const bell = useAgentStore.getState().notifications;
-    expect(bell.map((n) => [n.kind, n.title, n.read, n.leafId])).toEqual([
-      ["command", "cargo", false, 5],
-      ["command", "cargo", true, 5],
+    // The desktop terminal's number goes with it: after a relaunch, or on
+    // the phone, it is how the notice finds its terminal.
+    expect(
+      bell.map((n) => [n.kind, n.title, n.read, n.leafId, n.session]),
+    ).toEqual([
+      ["command", "cargo", false, 5, 9],
+      ["command", "cargo", true, 5, 9],
     ]);
   });
 
@@ -340,7 +418,7 @@ describe("the in-app half of a notice", () => {
         phoneError: "notify sink refused the push: HTTP 500",
       }),
     );
-    expect(toast.error).toHaveBeenLastCalledWith("Your phone was not told.", {
+    expect(toast.error).toHaveBeenLastCalledWith("Your device was not told.", {
       description: "notify sink refused the push: HTTP 500",
     });
     const result = await sendNotice(
@@ -360,6 +438,55 @@ describe("the in-app half of a notice", () => {
           "The Notices setting is missing. Set it again in Settings.",
       },
     );
+  });
+
+  // The system notice would not show, yet the phone was told: the person
+  // hears about the desktop's failure, the notice is still in the bell, and
+  // a phone failure beside it is said too.
+  it("says when this computer's notice did not show, apart from the phone", async () => {
+    await sendNotice(request(), { agent: "shell", onOpen: vi.fn() }, async () =>
+      outcome({
+        desktopError: "Notification Center refused it",
+        phone: "sent",
+      }),
+    );
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenLastCalledWith(
+      "This computer's notice did not show.",
+      { description: "Notification Center refused it" },
+    );
+    expect(useAgentStore.getState().notifications).toHaveLength(1);
+
+    toast.error.mockClear();
+    await sendNotice(request(), { agent: "shell", onOpen: vi.fn() }, async () =>
+      outcome({
+        desktopError: "Notification Center refused it",
+        phone: "failed",
+        phoneError: "notify sink refused the push: HTTP 500",
+      }),
+    );
+    expect(toast.error.mock.calls.map((c) => c[0])).toEqual([
+      "This computer's notice did not show.",
+      "Your device was not told.",
+    ]);
+  });
+
+  // The desktop could not read the board, so it pushed rather than risk
+  // silence. The person gets one plain line; the reason stays in the log.
+  it("says plainly when the phone was told without checking the board", async () => {
+    await sendNotice(request(), { agent: "shell", onOpen: vi.fn() }, async () =>
+      outcome({ phone: "sent", boardUnchecked: true }),
+    );
+    expect(toast).toHaveBeenLastCalledWith(
+      "Couldn't check the board, so your device was told anyway.",
+    );
+    expect(toast.error).not.toHaveBeenCalled();
+
+    toast.mockClear();
+    await sendNotice(request(), { agent: "shell", onOpen: vi.fn() }, async () =>
+      outcome({ phone: "sent" }),
+    );
+    expect(toast).not.toHaveBeenCalled();
   });
 
   it("lists a failed command in the bell as failed, never as finished", async () => {

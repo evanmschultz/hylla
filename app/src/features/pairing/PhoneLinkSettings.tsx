@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button";
+import { Fold } from "@/components/ui/fold-bar";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
@@ -80,13 +81,13 @@ export function ProblemDetails({
   const rest = problem.slice(problemHeadline(problem).length).trim();
   if (rest === "") return null;
   return (
-    <details
-      data-testid="problem-details"
-      className="text-[0.6875rem] text-muted-foreground"
+    <Fold
+      title="Details"
+      testId="problem-details"
+      className="text-small text-muted-foreground"
     >
-      <summary className="cursor-pointer">Details</summary>
       <code className="select-text break-all font-mono">{rest}</code>
-    </details>
+    </Fold>
   );
 }
 
@@ -452,11 +453,14 @@ export function PhoneLinkSettingsForm({
     listed.length === 0
       ? [
           "Nothing.",
-          "The phone can watch and type in terminals opened here.",
+          "A paired device can watch and type in terminals opened here.",
           "It cannot open a shell.",
         ]
       : wholeApp
-        ? ["The whole app.", "The phone can open terminals and run commands."]
+        ? [
+            "The whole app.",
+            "A paired device can open terminals and run commands.",
+          ]
         : [`${listed.length} command${listed.length === 1 ? "" : "s"}.`];
 
   const hint =
@@ -470,7 +474,7 @@ export function PhoneLinkSettingsForm({
             ? "Stopped. It isn't listening any more."
             : failed
               ? "Not on. It couldn't start."
-              : "Off. Turn on to pair your phone.";
+              : "Off. Turn on to pair your iPhone or iPad.";
   const switching = busy !== null;
   // The suggested port comes with the view, so nothing is offered before it.
   const offered =
@@ -493,10 +497,7 @@ export function PhoneLinkSettingsForm({
     >
       <div className="flex flex-col gap-1">
         <div className="flex items-center justify-between gap-3">
-          <label
-            htmlFor={`${addressId}-switch`}
-            className="text-[0.8125rem] font-medium"
-          >
+          <label htmlFor={`${addressId}-switch`} className="text-section">
             Pairing
           </label>
           {/* aria-disabled, not disabled, while saving: a disabled control
@@ -523,7 +524,7 @@ export function PhoneLinkSettingsForm({
           aria-live="polite"
           data-testid="pairing-switch-state"
           data-status={status ?? "off"}
-          className={`text-[0.75rem] ${
+          className={`text-body ${
             failed ? "text-destructive" : "text-muted-foreground"
           }`}
         >
@@ -536,7 +537,7 @@ export function PhoneLinkSettingsForm({
               role="alert"
               data-tone="error"
               data-testid="pairing-switch-problem"
-              className="text-[0.75rem] text-destructive"
+              className="text-body text-destructive"
             >
               {problemHeadline(problem)}
             </p>
@@ -570,10 +571,10 @@ export function PhoneLinkSettingsForm({
       {startsNothingNow ? (
         <div
           data-testid="phone-link-starts-nothing"
-          className="flex flex-col items-start gap-2 rounded-md border px-3 py-2 text-[0.75rem]"
+          className="flex flex-col items-start gap-2 rounded-md border px-3 py-2 text-body"
         >
           <p className="flex flex-col">
-            <span className="font-medium">A phone may start nothing yet.</span>
+            <span>A paired device may start nothing yet.</span>
             <span className="text-muted-foreground">
               It can only watch and type in terminals opened here.
             </span>
@@ -587,16 +588,16 @@ export function PhoneLinkSettingsForm({
         <div
           data-testid="phone-link-missing"
           data-tone="warning"
-          className="flex flex-col items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-[0.75rem]"
+          className="flex flex-col items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-body"
         >
           <p className="flex flex-col">
-            <span className="font-medium">
+            <span>
               {missing.length === 1
-                ? "The phone can't use 1 thing this app does."
-                : `The phone can't use ${missing.length} things this app does.`}
+                ? "A paired device can't use 1 thing this app does."
+                : `A paired device can't use ${missing.length} things this app does.`}
             </span>
             <span className="text-muted-foreground">
-              Your list of what the phone may start leaves{" "}
+              Your list of what a paired device may start leaves{" "}
               {missing.length === 1 ? "it" : "them"} out, so Hylla kept your
               list as it is.
             </span>
@@ -604,20 +605,22 @@ export function PhoneLinkSettingsForm({
           {missing.length <= 3 ? (
             <code
               data-testid="phone-link-missing-names"
-              className="select-text break-all font-mono text-[0.6875rem]"
+              className="select-text break-all font-mono text-small"
             >
               {missing.join(", ")}
             </code>
           ) : (
-            <details className="text-[0.6875rem] text-muted-foreground">
-              <summary className="cursor-pointer">Show them</summary>
+            <Fold
+              title="Their names"
+              className="self-stretch text-small text-muted-foreground"
+            >
               <code
                 data-testid="phone-link-missing-names"
                 className="select-text break-all font-mono"
               >
                 {missing.join(", ")}
               </code>
-            </details>
+            </Fold>
           )}
           <Button
             variant="outline"
@@ -633,11 +636,11 @@ export function PhoneLinkSettingsForm({
         <p
           role="status"
           data-testid="phone-link-missing-allowed"
-          className="text-[0.75rem] text-muted-foreground"
+          className="text-body text-muted-foreground"
         >
           {allowed === 1
-            ? "Allowed. The phone can use it now."
-            : "Allowed. The phone can use them now."}
+            ? "Allowed. A paired device can use it now."
+            : "Allowed. A paired device can use them now."}
         </p>
       ) : null}
       {view?.unreadable ? (
@@ -645,7 +648,7 @@ export function PhoneLinkSettingsForm({
           role="alert"
           data-tone="error"
           data-testid="phone-link-unreadable"
-          className="text-[0.75rem] text-destructive"
+          className="text-body text-destructive"
         >
           {view.unreadable}
         </div>
@@ -655,7 +658,7 @@ export function PhoneLinkSettingsForm({
           id={errorsId}
           role="alert"
           data-tone="error"
-          className="flex flex-col gap-1 text-[0.75rem] text-destructive"
+          className="flex flex-col gap-1 text-body text-destructive"
         >
           {errors.map((line) => (
             <span key={line}>{line}</span>
@@ -667,7 +670,7 @@ export function PhoneLinkSettingsForm({
       {listening && serving !== null ? (
         <p
           data-testid="pairing-address"
-          className="flex flex-wrap items-center gap-x-2 text-[0.75rem] text-muted-foreground"
+          className="flex flex-wrap items-center gap-x-2 text-body text-muted-foreground"
         >
           <span>
             Using {addressKind(serving, choices) ?? ""}{" "}
@@ -677,7 +680,7 @@ export function PhoneLinkSettingsForm({
             variant="link"
             size="sm"
             aria-label="Change address"
-            className="h-auto p-0 text-[0.75rem]"
+            className="h-auto p-0 text-label"
             onClick={changeAddress}
           >
             Change
@@ -685,18 +688,17 @@ export function PhoneLinkSettingsForm({
         </p>
       ) : null}
 
-      <details
-        data-testid="pairing-more"
-        open={moreOpen}
-        onToggle={(e) => setMoreOpen(e.currentTarget.open)}
-        className="rounded-md border px-4 py-2"
+      <Fold
+        title="More settings"
+        testId="pairing-more"
+        folded={!moreOpen}
+        onFoldedChange={(folded) => setMoreOpen(!folded)}
+        className="rounded-md border px-4 py-1"
+        labelClassName="text-label"
       >
-        <summary className="cursor-pointer py-1 text-[0.75rem] font-medium">
-          More settings
-        </summary>
         <div className="flex flex-col gap-4 pt-3 pb-2">
           <div className="flex flex-col gap-1.5">
-            <label htmlFor={addressId} className="text-[0.75rem] font-medium">
+            <label htmlFor={addressId} className="text-label">
               Address
             </label>
             {offered.length > 0 && (
@@ -728,7 +730,7 @@ export function PhoneLinkSettingsForm({
                     {KIND_LABEL[c.kind] === null
                       ? null
                       : `${KIND_LABEL[c.kind]} `}
-                    <span className="font-mono text-[0.6875rem]">{c.ip}</span>
+                    <span className="font-mono text-small">{c.ip}</span>
                   </Button>
                 ))}
               </fieldset>
@@ -749,9 +751,9 @@ export function PhoneLinkSettingsForm({
                 // The complaint was about what is being retyped; it is stale now.
                 if (addressWrong) refuse([], false);
               }}
-              className="font-mono text-[0.75rem] placeholder:font-sans placeholder:text-muted-foreground/70"
+              className="font-mono text-label placeholder:font-sans placeholder:text-muted-foreground/70"
             />
-            <span className="text-[0.6875rem] text-muted-foreground">
+            <span className="text-small text-muted-foreground">
               Tailscale (starts 100.) reaches only your own devices. 0.0.0.0 is
               not allowed.
             </span>
@@ -760,7 +762,7 @@ export function PhoneLinkSettingsForm({
                 role="alert"
                 data-tone="error"
                 data-testid="phone-link-lookup-error"
-                className="text-[0.6875rem] text-destructive"
+                className="text-small text-destructive"
               >
                 {lookupError}
               </span>
@@ -773,13 +775,13 @@ export function PhoneLinkSettingsForm({
             data-testid="phone-link-commands"
             className="m-0 flex min-w-0 flex-col gap-1.5 rounded-sm border-0 p-0 focus-visible:outline-2 focus-visible:outline-ring"
           >
-            <legend className="mb-1.5 p-0 text-[0.75rem] font-medium">
+            <legend className="mb-1.5 p-0 text-label">
               What the phone may start
             </legend>
             <p
               data-testid="phone-link-commands-summary"
               data-tone={wholeApp ? "warning" : undefined}
-              className={`flex flex-col text-[0.75rem] ${
+              className={`flex flex-col text-body ${
                 wholeApp
                   ? "text-amber-700 dark:text-amber-400"
                   : "text-muted-foreground"
@@ -809,8 +811,10 @@ export function PhoneLinkSettingsForm({
                 Allow the whole app
               </Button>
             </div>
-            <details className="text-[0.6875rem] text-muted-foreground">
-              <summary className="cursor-pointer">Edit the list</summary>
+            <Fold
+              title="The list to edit"
+              className="text-small text-muted-foreground"
+            >
               <label htmlFor={commandsId} className="mt-1 block">
                 Commands, one per line
               </label>
@@ -820,9 +824,9 @@ export function PhoneLinkSettingsForm({
                 spellCheck={false}
                 disabled={current === null}
                 onChange={(e) => editCommands(e.target.value)}
-                className="mt-1 font-mono text-[0.6875rem]"
+                className="mt-1 font-mono text-small"
               />
-            </details>
+            </Fold>
           </fieldset>
 
           <div className="flex items-center gap-3">
@@ -838,7 +842,7 @@ export function PhoneLinkSettingsForm({
             {unsaved && (
               <span
                 data-testid="phone-link-unsaved"
-                className="text-[0.75rem] text-amber-700 dark:text-amber-400"
+                className="text-body text-amber-700 dark:text-amber-400"
               >
                 Not saved yet.
               </span>
@@ -847,10 +851,7 @@ export function PhoneLinkSettingsForm({
                 about at the top of the page; beside "It couldn't start" it
                 would read as all being well. */}
             {saved !== null && errors.length === 0 && !failed && !unsaved && (
-              <span
-                role="status"
-                className="text-[0.75rem] text-muted-foreground"
-              >
+              <span role="status" className="text-body text-muted-foreground">
                 {saved}
               </span>
             )}
@@ -858,7 +859,7 @@ export function PhoneLinkSettingsForm({
 
           {more}
         </div>
-      </details>
+      </Fold>
     </section>
   );
 }

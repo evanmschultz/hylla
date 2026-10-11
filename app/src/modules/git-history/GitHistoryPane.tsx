@@ -12,7 +12,7 @@ import {
   type GitLogEntry,
   native,
 } from "@/modules/ai/lib/native";
-import { fileIconUrl } from "@/modules/explorer/lib/iconResolver";
+import { fileIconUrl, useIconMode } from "@/modules/explorer/lib/iconResolver";
 import { useWorkspaceEnvStore, workspaceScopeKey } from "@/modules/workspace";
 import {
   Copy01Icon,
@@ -723,16 +723,14 @@ export function GitHistoryPane({
         {loadStatus === "initial" && commits.length === 0 ? (
           <CenterPlaceholder>
             <Spinner className="size-4" />
-            <span className="text-[0.71875rem] text-muted-foreground">
+            <span className="text-body text-muted-foreground">
               Loading commits…
             </span>
           </CenterPlaceholder>
         ) : loadStatus === "error" && commits.length === 0 ? (
           <CenterPlaceholder>
-            <div className="text-[0.8125rem] font-medium">
-              Could not load history
-            </div>
-            <div className="max-w-md text-[0.6875rem] leading-relaxed text-muted-foreground">
+            <div className="text-section">Could not load history</div>
+            <div className="max-w-md text-small leading-relaxed text-muted-foreground">
               {error ?? "Unknown error"}
             </div>
             <Button size="sm" onClick={handleRefresh}>
@@ -741,15 +739,15 @@ export function GitHistoryPane({
           </CenterPlaceholder>
         ) : commits.length === 0 ? (
           <CenterPlaceholder>
-            <div className="text-[0.8125rem] font-medium">No commits yet</div>
-            <div className="max-w-md text-[0.6875rem] leading-relaxed text-muted-foreground">
+            <div className="text-section">No commits yet</div>
+            <div className="max-w-md text-small leading-relaxed text-muted-foreground">
               This branch has no commits.
             </div>
           </CenterPlaceholder>
         ) : (
           <>
             <div
-              className="grid shrink-0 items-center gap-3 border-b border-border/40 bg-card/55 pr-3 text-[0.59375rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70"
+              className="grid shrink-0 items-center gap-3 border-b border-border/40 bg-card/55 pr-3 text-small uppercase tracking-[0.14em] text-muted-foreground/70"
               style={{
                 height: TABLE_HEADER_HEIGHT,
                 gridTemplateColumns: gridTemplate,
@@ -805,23 +803,23 @@ export function GitHistoryPane({
               </div>
 
               {loadStatus === "more" ? (
-                <div className="flex items-center justify-center gap-2 py-3 text-[0.6875rem] text-muted-foreground">
+                <div className="flex items-center justify-center gap-2 py-3 text-small text-muted-foreground">
                   <Spinner className="size-3" />
                   Loading more…
                 </div>
               ) : null}
               {endReached && !activeSearch ? (
-                <div className="py-3 text-center text-[0.65625rem] text-muted-foreground/65">
+                <div className="py-3 text-center text-small text-muted-foreground/65">
                   End of history
                 </div>
               ) : null}
               {loadStatus === "error" && commits.length > 0 ? (
-                <div className="flex items-center justify-center gap-2 py-3 text-[0.6875rem] text-destructive">
+                <div className="flex items-center justify-center gap-2 py-3 text-small text-destructive">
                   {error ?? "Failed to load more"}
                   <Button
                     size="xs"
                     variant="ghost"
-                    className="h-6 cursor-pointer text-[0.6875rem]"
+                    className="h-6 cursor-pointer text-label"
                     onClick={() => void loadMore({ retry: true })}
                   >
                     Retry
@@ -939,15 +937,14 @@ const CommitRow = memo(function CommitRow({
           />
         ) : null}
       </div>
-      <span className="pl-px font-mono text-[0.65625rem] tabular-nums text-muted-foreground/80">
+      <span className="pl-px font-mono text-small tabular-nums text-muted-foreground/80">
         {commit.shortSha}
       </span>
       <span
         className={cn(
-          "min-w-0 truncate text-[0.75rem] leading-tight",
-          active
-            ? "font-semibold text-foreground"
-            : "font-medium text-foreground/95",
+          "min-w-0 truncate text-body leading-tight",
+          // A row is never bold (DL-598 item 4); selection has its own mark.
+          active ? "text-foreground" : "text-foreground/95",
         )}
       >
         {commit.subject ? (
@@ -958,11 +955,11 @@ const CommitRow = memo(function CommitRow({
       </span>
       <span aria-hidden />
       <span
-        className="ml-2 inline-flex h-[18px] max-w-full min-w-0 items-center gap-1.5 justify-self-start self-center overflow-hidden rounded-md bg-foreground/6 pl-1 pr-1.5 text-[0.65625rem] font-medium text-foreground/85"
+        className="ml-2 inline-flex h-4.5 max-w-full min-w-0 items-center gap-1.5 justify-self-start self-center overflow-hidden rounded-md bg-foreground/6 pl-1 pr-1.5 text-small text-foreground/85"
         title={commit.authorEmail || commit.author}
       >
         <span
-          className="inline-flex size-3.5 shrink-0 items-center justify-center rounded-[3px] font-mono text-[0.53125rem] font-bold uppercase tabular-nums text-background"
+          className="inline-flex size-3.5 shrink-0 items-center justify-center rounded-xs font-mono text-small uppercase tabular-nums text-background"
           style={{
             backgroundColor: authorTint(commit.authorEmail || commit.author),
           }}
@@ -973,10 +970,10 @@ const CommitRow = memo(function CommitRow({
           {commit.author ? highlight(commit.author, query) : "Unknown"}
         </span>
       </span>
-      <span className="text-right font-mono text-[0.65625rem] tabular-nums text-muted-foreground/75">
+      <span className="text-right font-mono text-small tabular-nums text-muted-foreground/75">
         {date}
       </span>
-      <span className="flex min-w-0 items-center justify-end gap-1.5 font-mono text-[0.625rem] tabular-nums">
+      <span className="flex min-w-0 items-center justify-end gap-1.5 font-mono text-small tabular-nums">
         {commit.filesChanged > 0 ? (
           <span
             className="inline-flex items-center gap-1 text-muted-foreground/75"
@@ -988,24 +985,24 @@ const CommitRow = memo(function CommitRow({
               strokeWidth={1.7}
               className="opacity-70"
             />
-            <span className="font-medium">{commit.filesChanged}</span>
+            <span>{commit.filesChanged}</span>
           </span>
         ) : null}
         {commit.filesChanged > 0 && totalStat > 0 ? (
           <span
             aria-hidden
-            className="size-[3px] shrink-0 rounded-full bg-muted-foreground/30"
+            className="size-0.75 shrink-0 rounded-full bg-muted-foreground/30"
           />
         ) : null}
         {totalStat > 0 ? (
           <span className="inline-flex items-center gap-1">
             {commit.insertions > 0 ? (
-              <span className="font-semibold text-emerald-600/85 dark:text-emerald-400/85">
+              <span className="text-emerald-600/85 dark:text-emerald-400/85">
                 +{commit.insertions}
               </span>
             ) : null}
             {commit.deletions > 0 ? (
-              <span className="font-semibold text-rose-600/85 dark:text-rose-400/85">
+              <span className="text-rose-600/85 dark:text-rose-400/85">
                 −{commit.deletions}
               </span>
             ) : null}
@@ -1052,16 +1049,16 @@ function CommitDetail({
     <div className="flex max-h-[60vh] min-h-0 flex-col">
       <div className="shrink-0 border-b border-border/45 p-3">
         <div className="flex items-start gap-2">
-          <span className="mt-px shrink-0 rounded bg-muted/65 px-1.5 py-0.5 font-mono text-[0.65625rem] leading-none tabular-nums text-muted-foreground">
+          <span className="mt-px shrink-0 rounded-sm bg-muted/65 px-1.5 py-0.5 font-mono text-small leading-none tabular-nums text-muted-foreground">
             {commit.shortSha}
           </span>
-          <div className="min-w-0 flex-1 text-[0.78125rem] font-semibold leading-snug text-foreground">
+          <div className="min-w-0 flex-1 text-section leading-snug text-foreground">
             {commit.subject || (
               <span className="text-muted-foreground">(no subject)</span>
             )}
           </div>
         </div>
-        <div className="mt-2 flex min-w-0 items-center gap-1.5 text-[0.65625rem] text-muted-foreground">
+        <div className="mt-2 flex min-w-0 items-center gap-1.5 text-small text-muted-foreground">
           <span className="truncate">{commit.author || "Unknown"}</span>
           {commit.authorEmail ? (
             <>
@@ -1079,7 +1076,7 @@ function CommitDetail({
           <Button
             size="xs"
             variant="ghost"
-            className="h-6 cursor-pointer gap-1.5 px-1.5 text-[0.6875rem] text-muted-foreground hover:text-foreground"
+            className="h-6 cursor-pointer gap-1.5 px-1.5 text-label text-muted-foreground hover:text-foreground"
             onClick={() => {
               void onCopySha(commit.sha);
               setCopied(true);
@@ -1092,7 +1089,7 @@ function CommitDetail({
             <Button
               size="xs"
               variant="ghost"
-              className="h-6 cursor-pointer gap-1.5 px-1.5 text-[0.6875rem] text-muted-foreground hover:text-foreground"
+              className="h-6 cursor-pointer gap-1.5 px-1.5 text-label text-muted-foreground hover:text-foreground"
               onClick={() => void openUrl(webUrl).catch(console.error)}
             >
               <HugeiconsIcon
@@ -1134,7 +1131,7 @@ function CommitFiles({
 }) {
   if (!filesEntry || filesEntry.state === "loading") {
     return (
-      <div className="flex items-center gap-2 px-3 py-3 text-[0.6875rem] text-muted-foreground">
+      <div className="flex items-center gap-2 px-3 py-3 text-small text-muted-foreground">
         <Spinner className="size-3" />
         Loading files…
       </div>
@@ -1142,12 +1139,12 @@ function CommitFiles({
   }
   if (filesEntry.state === "error") {
     return (
-      <div className="flex items-center justify-between gap-2 px-3 py-3 text-[0.6875rem] text-destructive">
+      <div className="flex items-center justify-between gap-2 px-3 py-3 text-small text-destructive">
         <span className="truncate">{filesEntry.error}</span>
         <Button
           size="xs"
           variant="ghost"
-          className="h-6 cursor-pointer text-[0.6875rem]"
+          className="h-6 cursor-pointer text-label"
           onClick={onRetry}
         >
           Retry
@@ -1157,16 +1154,16 @@ function CommitFiles({
   }
   if (filesEntry.files.length === 0) {
     return (
-      <div className="px-3 py-3 text-[0.6875rem] text-muted-foreground">
+      <div className="px-3 py-3 text-small text-muted-foreground">
         No file changes.
       </div>
     );
   }
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 items-center justify-between px-3 pb-1 pt-2 text-[0.625rem] font-semibold uppercase tracking-[0.16em] text-muted-foreground/85">
+      <div className="flex shrink-0 items-center justify-between px-3 pb-1 pt-2 text-small uppercase tracking-[0.16em] text-muted-foreground/85">
         <span>Files</span>
-        <span className="rounded-sm bg-muted/55 px-1 py-px text-[0.59375rem] tabular-nums text-muted-foreground/85 normal-case tracking-normal">
+        <span className="rounded-sm bg-muted/55 px-1 py-px text-small tabular-nums text-muted-foreground/85 normal-case tracking-normal">
           {filesEntry.files.length}
         </span>
       </div>
@@ -1195,7 +1192,7 @@ const FileRow = memo(function FileRow({
 }) {
   const fileName = basename(file.path);
   const dir = dirname(file.path);
-  const iconUrl = fileIconUrl(fileName);
+  const iconUrl = fileIconUrl(fileName, useIconMode());
   return (
     <button
       type="button"
@@ -1208,16 +1205,14 @@ const FileRow = memo(function FileRow({
         <span className="size-3.5 shrink-0" />
       )}
       <div className="flex min-w-0 flex-1 items-baseline gap-1.5 leading-none">
-        <span className="truncate text-[0.71875rem] font-medium leading-tight">
-          {fileName}
-        </span>
+        <span className="truncate text-body leading-tight">{fileName}</span>
         {dir ? (
-          <span className="min-w-0 flex-1 truncate text-[0.625rem] leading-tight text-muted-foreground/80">
+          <span className="min-w-0 flex-1 truncate text-small leading-tight text-muted-foreground/80">
             {dir}
           </span>
         ) : null}
       </div>
-      <div className="flex shrink-0 items-center gap-1 text-[0.625rem] tabular-nums">
+      <div className="flex shrink-0 items-center gap-1 text-small tabular-nums">
         {file.isBinary ? (
           <span className="text-muted-foreground/70">binary</span>
         ) : (
@@ -1237,7 +1232,7 @@ const FileRow = memo(function FileRow({
       </div>
       <span
         className={cn(
-          "inline-flex w-4 shrink-0 justify-center text-[0.59375rem] font-bold leading-none tabular-nums",
+          "inline-flex w-4 shrink-0 justify-center text-small leading-none tabular-nums",
           statusTone(file.status),
         )}
         title={file.statusLabel}

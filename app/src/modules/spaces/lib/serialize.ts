@@ -1,14 +1,16 @@
 import { VIEW_NAME } from "@/lib/viewNames";
 import { givenTitle, sessionName } from "@/modules/tabs/lib/sessionName";
 import { tabMirroring } from "@/modules/tabs/lib/shellTabs";
-import type {
-  EditorTab,
-  FeatureKind,
-  FeatureTab,
-  MarkdownTab,
-  PreviewTab,
-  Tab,
-  TerminalTab,
+import {
+  type EditorTab,
+  type FeatureKind,
+  type FeatureTab,
+  HOME_TITLE,
+  type HomeTab,
+  type MarkdownTab,
+  type PreviewTab,
+  type Tab,
+  type TerminalTab,
 } from "@/modules/tabs/lib/useTabs";
 import {
   isLeaf,
@@ -40,7 +42,13 @@ export type SerializedNode =
       pty?: number;
       launch?: string;
     }
-  | { kind: "split"; dir: SplitDir; children: SerializedNode[] };
+  | {
+      kind: "split";
+      dir: SplitDir;
+      children: SerializedNode[];
+      /** The person's sizes, percent per child (DL-606). */
+      sizes?: number[];
+    };
 
 export type SerializedTab =
   | {
@@ -53,6 +61,8 @@ export type SerializedTab =
   | { kind: "preview"; url: string }
   | { kind: "markdown"; path: string }
   | { kind: "feature"; feature: FeatureKind }
+  /** The Welcome screen: a relaunch shows it again where it was, never a shell. */
+  | { kind: "home" }
   /**
    * The session id and the shell behind it: the link it rode is gone after a
    * relaunch, and the desktop reuses ids across its own relaunches.
@@ -97,7 +107,17 @@ function serializeNode(
     kind: "split",
     dir: node.dir,
     children: node.children.map((c) => serializeNode(c, activeLeafId, ptyOf)),
+    ...(node.sizes !== undefined && { sizes: [...node.sizes] }),
   };
+}
+
+/** Stored sizes, when they are one finite share per pane. */
+function fittingSizes(sizes: unknown, panes: number): number[] | undefined {
+  return Array.isArray(sizes) &&
+    sizes.length === panes &&
+    sizes.every((s) => typeof s === "number" && Number.isFinite(s) && s > 0)
+    ? (sizes as number[])
+    : undefined;
 }
 
 export function isSerializableTab(tab: Tab): boolean {
@@ -109,6 +129,7 @@ export function isSerializableTab(tab: Tab): boolean {
     case "markdown":
     case "graph":
     case "kanban":
+    case "home":
       return true;
     default:
       return false;
@@ -148,6 +169,8 @@ function serializeTab(tab: Tab, ptyOf: PtyOf): SerializedTab | null {
     case "graph":
     case "kanban":
       return { kind: "feature", feature: tab.kind };
+    case "home":
+      return { kind: "home" };
     default:
       return null;
   }
@@ -192,7 +215,19 @@ function hydrateNode(
   const children = node.children.map((c) => hydrateNode(c, allocId, acc));
   if (children.length === 0) return { kind: "leaf", id: allocId() };
   if (children.length === 1) return children[0];
-  return { kind: "split", id: allocId(), dir: node.dir, children };
+  // Only what fits the panes as stored: a pane dropped as it was restored
+  // lays the split out anew.
+  const sizes =
+    children.length === node.children.length
+      ? fittingSizes(node.sizes, children.length)
+      : undefined;
+  return {
+    kind: "split",
+    id: allocId(),
+    dir: node.dir,
+    children,
+    ...(sizes !== undefined && { sizes }),
+  };
 }
 
 function hydrateTree(
@@ -228,17 +263,18 @@ function hydrateTab(
       );
       if (!remote) return null;
       const leafId = allocId();
-      const title =
-        givenTitle(s.customTitle, s.sessionId) ?? sessionName(s.sessionId);
+      const given = givenTitle(s.customTitle, s.sessionId);
       // Cold: the attach runs on activation, and a session the desktop has
-      // since closed reports its failure inside the tab.
+      // since closed reports its failure inside the tab. Only a name the
+      // reader typed is the tab's own; the terminal's name comes from the
+      // terminal service, which may have changed it meanwhile.
       return {
         id: allocId(),
         kind: "terminal",
         spaceId,
         cold: true,
-        title,
-        customTitle: title,
+        title: given ?? sessionName(s.sessionId),
+        ...(given !== undefined && { customTitle: given }),
         paneTree: { kind: "leaf", id: leafId },
         activeLeafId: leafId,
         remote,
@@ -253,6 +289,14 @@ function hydrateTab(
         cold: true,
         title: FEATURE_TITLE[s.feature],
       } satisfies FeatureTab;
+    case "home":
+      return {
+        id: allocId(),
+        kind: "home",
+        spaceId,
+        cold: true,
+        title: HOME_TITLE,
+      } satisfies HomeTab;
     case "terminal": {
       const { tree, activeLeafId, firstLeafCwd } = hydrateTree(s.tree, allocId);
       const title =

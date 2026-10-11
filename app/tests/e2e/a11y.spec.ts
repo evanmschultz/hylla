@@ -1,8 +1,7 @@
-import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import type { NodeResult } from "axe-core";
-
 import {
+  AxeBuilder,
   assertClean,
   type FocusState,
   focusState,
@@ -537,5 +536,60 @@ test.describe("accessibility floor", () => {
     console.log(
       `[a11y control] RESTORED → button-name absent from ${render(restored).length} node(s)`,
     );
+  });
+
+  /**
+   * POSITIVE CONTROL ON THE AT-REST WAIT.
+   *
+   * A window fading in is drawn part-transparent over what is behind it, so a
+   * scan taken inside the fade judges colours nobody reads at rest. Text that
+   * passes at rest is HELD mid-fade, and the scan must go red on contrast —
+   * proof axe sees the fade at all. Then the same fade RUNS, the scan starts
+   * inside it, and must wait it out and come back clean.
+   */
+  test("the scanner judges at rest — a held fade goes red, a running one is waited out", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "desktop-1280x800",
+      "instrument control, not a rendering property — runs once",
+    );
+    const TEXT = "#faded";
+    await page.setContent(
+      '<main><p id="faded" style="color:#595959;background:#fff">Linked file on the desktop</p></main>',
+    );
+    const fade = (hold: boolean) =>
+      page.evaluate(
+        ({ sel, hold }) => {
+          const el = document.querySelector(sel);
+          if (el === null) throw new Error(`${sel} is not in the page`);
+          const a = el.animate([{ opacity: 0.3 }, { opacity: 1 }], {
+            duration: 1_500,
+          });
+          if (hold) a.pause();
+          return a.playState;
+        },
+        { sel: TEXT, hold },
+      );
+
+    expect(await fade(true)).toBe("paused");
+    const held = await scan(page, TEXT);
+    expect(
+      held.map((v) => v.id),
+      `a held fade must read as low contrast:\n${render(held).join("\n")}`,
+    ).toContain("color-contrast");
+    await page.evaluate(() => {
+      for (const a of document.getAnimations()) a.cancel();
+    });
+
+    expect(await fade(false)).toBe("running");
+    const rested = await scan(page, TEXT);
+    assertClean(rested, "the same text once its fade has finished");
+    expect(
+      await page.evaluate(() =>
+        document.getAnimations().map((a) => a.playState),
+      ),
+      "the scan returned before the fade finished",
+    ).toEqual([]);
   });
 });

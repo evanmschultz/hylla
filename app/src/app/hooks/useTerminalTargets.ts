@@ -1,3 +1,4 @@
+import { questionRequestedThisLaunch } from "@/lib/questionLink";
 import { onLinkStatus } from "@/lib/remote/linkStatus";
 import { pendingTerminal } from "@/lib/terminalLink";
 import { activateTerminal } from "@/modules/notices/open";
@@ -13,7 +14,6 @@ import {
 } from "@/modules/spaces/lib/mirrorDesktop";
 import { useSpaces } from "@/modules/spaces/lib/useSpaces";
 import type { Tab } from "@/modules/tabs";
-import { probeOwnTerminals } from "@/modules/terminal";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
 import { type RefObject, useCallback, useEffect, useRef } from "react";
 
@@ -43,12 +43,15 @@ export function useActivateTerminalTarget(
  * The phone opens on the desktop's newest terminal once `enabled` first
  * holds; its own shell is a navigation away, never what launch hands it. A
  * tab already mirroring a live desktop terminal, or a tapped push waiting to
- * open its own, leaves launch alone.
+ * open its own, leaves launch alone. So does a question tapped this launch,
+ * even one the board already opened: the person came to read that card.
  *
  * Each time the link comes back the desktop may have restarted, so tabs for
  * terminals it no longer has go to `drop` rather than being reattached to
- * whatever shell now carries their number, and the phone's own shells are
- * asked after. A new `attach` or `drop` is a new render, not a new launch.
+ * whatever shell now carries their number. The phone's own shells take their
+ * output back by themselves (`useTerminalSession`), which also finds the ones
+ * the desktop no longer has. A new `attach` or `drop` is a new render, not a
+ * new launch.
  */
 export function usePhoneLaunchMirror(
   enabled: boolean,
@@ -70,7 +73,8 @@ export function usePhoneLaunchMirror(
       syncDesktopTabs({
         list: listDesktopSessions,
         tabs: () => desktopTabsOf(tabsRef.current),
-        mayMirrorNewest: () => pendingTerminal() === null,
+        mayMirrorNewest: () =>
+          pendingTerminal() === null && !questionRequestedThisLaunch(),
         attach: (s) =>
           attachRef.current({
             ...desktopSession(thisDevice()),
@@ -88,10 +92,7 @@ export function usePhoneLaunchMirror(
     };
     sync();
     return onLinkStatus((status) => {
-      if (status === "live") {
-        sync();
-        probeOwnTerminals();
-      }
+      if (status === "live") sync();
     });
   }, [enabled, tabsRef]);
 }

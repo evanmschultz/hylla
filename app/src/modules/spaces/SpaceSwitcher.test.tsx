@@ -1,22 +1,28 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// The tabs module pulls in the terminal module, which registers a Tauri event
-// listener at IMPORT time. Hoisted so the shell exists before that import runs.
-vi.hoisted(() => {
-  (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ = {
-    transformCallback: (cb: unknown) => cb,
-    invoke: async () => null,
-    metadata: {
-      currentWindow: { label: "main" },
-      currentWebview: { windowLabel: "main", label: "main" },
+// The tabs module pulls in the terminal module, which listens for a desktop
+// event as it imports. Only the desktop answers, through Tauri's own IPC mock
+// at the true boundary, installed before that import runs. Its events are
+// Tauri's own mock. Going to a space saves which one is open in the desktop's
+// app store, which answers nothing; any other command is refused, so a
+// switcher that starts asking for something new fails loud.
+const saved = await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  const writes: Record<string, unknown>[] = [];
+  mocks.mockWindows("main");
+  mocks.mockIPC(
+    (cmd, args) => {
+      if (cmd !== "hylla_app_store_set")
+        throw `the test's desktop has no ${cmd}`;
+      writes.push(args as Record<string, unknown>);
+      return null;
     },
-  };
-  (globalThis as Record<string, unknown>).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
-    unregisterListener: () => {},
-  };
+    { shouldMockEvents: true },
+  );
+  return writes;
 });
 
 const { SpaceSwitcher } = await import("./SpaceSwitcher");
@@ -90,5 +96,84 @@ describe("the space switcher's button", () => {
       ).toBeTruthy();
       cleanup();
     }
+  });
+});
+
+// DL-564: a space's row is a tree row, as a folder's is in the file tree. A
+// press on the row goes to the space; its arrow alone shows or hides its tabs.
+describe("a space's row in the list", () => {
+  const TWO = [
+    {
+      id: "s1",
+      name: "Default",
+      root: null,
+      env: { kind: "local" } as never,
+      createdAt: 0,
+      updatedAt: 0,
+    },
+    {
+      id: "s2",
+      name: "Review",
+      root: null,
+      env: { kind: "local" } as never,
+      createdAt: 0,
+      updatedAt: 0,
+    },
+  ];
+  beforeEach(() => {
+    useSpaces.getState().hydrate(TWO, "s1");
+  });
+
+  it("its arrow says what it opens and whether it is open, and opens it without going there", () => {
+    const onOpenChange = vi.fn();
+    render(<SpaceSwitcher {...props} open onOpenChange={onOpenChange} />);
+    // The space it is on starts open; the other folded.
+    const here = screen.getByRole("button", { name: "Hide tabs in Default" });
+    expect(here.getAttribute("aria-expanded")).toBe("true");
+    const there = screen.getByRole("button", { name: "Show tabs in Review" });
+    expect(there.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(there);
+    expect(there.getAttribute("aria-expanded")).toBe("true");
+    expect(there.getAttribute("aria-label")).toBe("Hide tabs in Review");
+    // Still on Default, and the list still open.
+    expect(useSpaces.getState().activeId).toBe("s1");
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
+  it("a press on the row goes to its space", () => {
+    const onOpenChange = vi.fn();
+    render(<SpaceSwitcher {...props} open onOpenChange={onOpenChange} />);
+    const row = screen
+      .getByText("Review")
+      .closest<HTMLElement>('[data-drop="space"]');
+    if (row === null) throw new Error("Review has no row");
+    // jsdom has no pointer capture; the row asks for it as a drag may start.
+    row.setPointerCapture = () => {};
+    row.releasePointerCapture = () => {};
+    saved.length = 0;
+    fireEvent.pointerDown(row, { button: 0, pointerId: 1 });
+    fireEvent.pointerUp(row, { button: 0, pointerId: 1 });
+    expect(useSpaces.getState().activeId).toBe("s2");
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    // Saved on the desktop, so a relaunch opens on it.
+    expect(saved).toEqual([{ store: "spaces", key: "activeId", value: "s2" }]);
+  });
+
+  // jsdom lays nothing out: this says what the arrow is asked to be, and the
+  // phone's own screenshots show it drawn.
+  it("on a phone, its arrow is a finger's size", () => {
+    vi.stubEnv("MODE", "mobile");
+    try {
+      render(<SpaceSwitcher {...props} open />);
+      const arrow = screen.getByRole("button", { name: "Show tabs in Review" });
+      expect(arrow.className.split(/\s+/)).toContain("size-(--touch-target)");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("is never a fold bar", () => {
+    render(<SpaceSwitcher {...props} open />);
+    expect(document.querySelector("[data-fold-bar]")).toBeNull();
   });
 });

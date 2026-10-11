@@ -1,0 +1,402 @@
+//! The board read node by node: one storage call per card, edge and thread
+//! node. The oracle the batched read is held equal to; nothing outside the
+//! tests reaches it.
+
+use std::collections::BTreeMap;
+
+use futures::TryStreamExt;
+use hylla_model::{ArtifactRef, EdgeQuery, Node, NodeId, NodeQuery, Scope};
+use hylla_settings::SettingsDb;
+use hylla_storage::StorageError;
+use hylla_work::{
+    Author, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind, WorkNodeVersion,
+};
+
+use hylla_work::BoardOrder;
+
+use super::{
+    BoardEntry, CardThread, KanbanBoardError, WORK_ARTIFACT_ID, WORK_BRANCH, attachment_read_back,
+    board_looks, card_writers, corrupt, default_recipients, entry_kind, step_of_card, unescape,
+    write_number,
+};
+use crate::dto::{
+    KanbanAttachment, KanbanBoard, KanbanCard, KanbanColumn, KanbanEntry, KanbanFreeCard,
+    KanbanQuestion, KanbanReceipt, KanbanRun,
+};
+
+async fn head_rows(
+    work: &WorkGraph,
+    scope: &Scope,
+    kind: WorkNodeKind,
+) -> Result<Vec<Node>, KanbanBoardError> {
+    Ok(work
+        .storage()
+        .nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            kinds: vec![kind.as_str().into()],
+            ..NodeQuery::default()
+        })
+        .try_collect()
+        .await?)
+}
+
+async fn attachments(
+    work: &WorkGraph,
+    on: &NodeId,
+) -> Result<Vec<KanbanAttachment>, KanbanBoardError> {
+    let mut out = Vec::new();
+    for node in work.attachments_of(on).await? {
+        out.push(attachment_read_back(work, &node).await?);
+    }
+    Ok(out)
+}
+
+async fn entry(work: &WorkGraph, node: WorkNode) -> Result<KanbanEntry, KanbanBoardError> {
+    let change = node
+        .change
+        .as_ref()
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|e| corrupt(&node.id, format!("board change: {e}")))?;
+    Ok(KanbanEntry {
+        attachments: attachments(work, &node.id).await?,
+        receipts: receipts(work, &node.id).await?,
+        id: node.id.as_str().to_owned(),
+        kind: entry_kind(&node).to_owned(),
+        label: node.label,
+        notify: node.notify,
+        change,
+        author: node.author.as_str().to_owned(),
+        body: node.body,
+        to: node.to,
+        sent_at: node.sent_at,
+    })
+}
+
+async fn receipts(work: &WorkGraph, item: &NodeId) -> Result<Vec<KanbanReceipt>, KanbanBoardError> {
+    Ok(work
+        .receipts_of(std::slice::from_ref(item))
+        .await?
+        .remove(item)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| KanbanReceipt {
+            to: r.to,
+            stage: r.stage.as_str().to_owned(),
+            at: r.at,
+        })
+        .collect())
+}
+
+async fn card_thread(
+    work: &WorkGraph,
+    scope: &Scope,
+    card: &NodeId,
+) -> Result<CardThread, KanbanBoardError> {
+    let mut thread = CardThread {
+        comments: Vec::new(),
+        questions: Vec::new(),
+        outcomes: Vec::new(),
+        latest: None,
+        escalated: None,
+    };
+    for from in incoming(work, scope, card, WorkEdgeKind::On).await? {
+        let read = work.node_version(&from).await?;
+        thread.latest = thread.latest.max(Some(read.window.version_start));
+        let node = read.node;
+        match node.kind {
+            WorkNodeKind::Comment => {
+                thread.comment(&node, read.window.version_start);
+                thread.comments.push(entry(work, node).await?);
+            }
+            WorkNodeKind::Outcome => thread.outcomes.push(entry(work, node).await?),
+            WorkNodeKind::Question => {
+                let mut answers = Vec::new();
+                for answer in incoming(work, scope, &node.id, WorkEdgeKind::Answers).await? {
+                    let read = work.node_version(&answer).await?;
+                    thread.latest = thread.latest.max(Some(read.window.version_start));
+                    answers.push(entry(work, read.node).await?);
+                }
+                let caused_by = followed_up(work, &node.id).await?;
+                thread.questions.push(KanbanQuestion {
+                    attachments: attachments(work, &node.id).await?,
+                    receipts: receipts(work, &node.id).await?,
+                    id: node.id.as_str().to_owned(),
+                    author: node.author.as_str().to_owned(),
+                    title: node.title,
+                    body: node.body,
+                    label: node.label,
+                    notify: node.notify,
+                    caused_by,
+                    answers,
+                    to: node.to,
+                    sent_at: node.sent_at,
+                });
+            }
+            other => return Err(corrupt(&node.id, format!("{other:?} node is `on` a card"))),
+        }
+    }
+    Ok(thread)
+}
+
+async fn followed_up(
+    work: &WorkGraph,
+    question: &NodeId,
+) -> Result<Option<String>, KanbanBoardError> {
+    let mut prior = None;
+    for edge in work.edges_from(question).await? {
+        if edge.kind != WorkEdgeKind::CausedBy
+            || work.node(&edge.to).await?.kind != WorkNodeKind::Question
+        {
+            continue;
+        }
+        if prior.replace(edge.to.as_str().to_owned()).is_some() {
+            return Err(corrupt(
+                question,
+                "question follows up more than one question",
+            ));
+        }
+    }
+    Ok(prior)
+}
+
+async fn incoming(
+    work: &WorkGraph,
+    scope: &Scope,
+    to: &NodeId,
+    kind: WorkEdgeKind,
+) -> Result<Vec<NodeId>, KanbanBoardError> {
+    let mut from: Vec<NodeId> = work
+        .storage()
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            to: Some(to.clone()),
+            ..EdgeQuery::default()
+        })
+        .try_filter(|e| std::future::ready(e.relation_kind.as_deref() == Some(kind.as_str())))
+        .map_ok(|e| e.from)
+        .try_collect()
+        .await?;
+    from.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    Ok(from)
+}
+
+async fn board_entry(
+    work: &WorkGraph,
+    scope: &Scope,
+    row: &Node,
+    runs: &BTreeMap<NodeId, (String, KanbanRun)>,
+    created: &BTreeMap<NodeId, WorkNodeVersion>,
+    order: &BoardOrder,
+) -> Result<Option<BoardEntry>, KanbanBoardError> {
+    let err = match read_board_entry(work, scope, row, runs, created, order).await {
+        Ok(entry) => return Ok(entry),
+        Err(err) => err,
+    };
+    let vanished = matches!(
+        err,
+        KanbanBoardError::Work(WorkError::Storage(StorageError::NodeNotFound { .. }))
+            | KanbanBoardError::Storage(StorageError::NodeNotFound { .. })
+    );
+    if !vanished {
+        return Err(err);
+    }
+    match work.node(&row.core.id).await {
+        Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => Ok(None),
+        Ok(_) => Err(err),
+        Err(other) => Err(other.into()),
+    }
+}
+
+async fn read_board_entry(
+    work: &WorkGraph,
+    scope: &Scope,
+    row: &Node,
+    runs: &BTreeMap<NodeId, (String, KanbanRun)>,
+    created: &BTreeMap<NodeId, WorkNodeVersion>,
+    order: &BoardOrder,
+) -> Result<Option<BoardEntry>, KanbanBoardError> {
+    let id = row.core.id.clone();
+    let current = work.node_version(&id).await?;
+    let card = current.node;
+    let card_at = current.window.version_start;
+    let origin = created
+        .get(&id)
+        .ok_or_else(|| corrupt(&id, "card at HEAD has no first version"))?;
+    let author = origin.node.author.as_str().to_owned();
+    let created_at = origin.window.version_start;
+    let updated_seq =
+        |thread: &CardThread| write_number(thread.latest.map_or(card_at, |t| t.max(card_at)));
+    let step_of = work
+        .edges_from(&id)
+        .await?
+        .into_iter()
+        .find(|e| e.kind == WorkEdgeKind::StepOf)
+        .map(|e| e.to);
+    let run_node = match (step_of, card.column) {
+        (Some(run_node), None) => run_node,
+        (None, Some(column)) => {
+            let title = card
+                .title
+                .ok_or_else(|| corrupt(&id, "card tied to no run carries no title"))?;
+            let thread = card_thread(work, scope, &id).await?;
+            let archived = card.archived;
+            let free = KanbanFreeCard {
+                position: if archived {
+                    None
+                } else {
+                    order.position(&column, &id)
+                },
+                pinned: card.pinned,
+                kind: card.card_kind,
+                colour: card.colour,
+                archived,
+                attachments: attachments(work, &id).await?,
+                receipts: receipts(work, &id).await?,
+                writers: card_writers(
+                    &author,
+                    &thread.comments,
+                    &thread.questions,
+                    &thread.outcomes,
+                ),
+                to: origin.node.to.clone(),
+                sent_at: origin.node.sent_at.clone(),
+                id: id.as_str().to_owned(),
+                title,
+                column,
+                branch: card.branch,
+                body: card.body,
+                version: card.uuid.to_string(),
+                author,
+                created_seq: write_number(created_at),
+                topped_seq: thread.topped(created_at),
+                updated_seq: updated_seq(&thread),
+                comments: thread.comments,
+                questions: thread.questions,
+                outcomes: thread.outcomes,
+            };
+            return Ok(Some(if archived {
+                BoardEntry::Archived(free)
+            } else {
+                BoardEntry::Free(free)
+            }));
+        }
+        (Some(_), Some(_)) => {
+            return Err(corrupt(
+                &id,
+                "card is a run step and carries its own column",
+            ));
+        }
+        (None, None) => {
+            return Err(corrupt(
+                &id,
+                "card carries neither a step_of edge nor a column of its own",
+            ));
+        }
+    };
+    let column = card.body;
+    let (run_key, run) = runs
+        .get(&run_node)
+        .ok_or_else(|| corrupt(&id, format!("step_of names {run_node}, not a run at HEAD")))?;
+    let step_key = step_of_card(&id, row.core.name.as_str(), run_key)?;
+    let thread = card_thread(work, scope, &id).await?;
+    Ok(Some(BoardEntry::Run(KanbanCard {
+        writers: card_writers(
+            &author,
+            &thread.comments,
+            &thread.questions,
+            &thread.outcomes,
+        ),
+        attachments: attachments(work, &id).await?,
+        position: order.position(&column, &id),
+        id: id.as_str().to_owned(),
+        run_id: run.run_id.clone(),
+        step_key,
+        column,
+        author,
+        created_seq: write_number(created_at),
+        topped_seq: thread.topped(created_at),
+        updated_seq: updated_seq(&thread),
+        comments: thread.comments,
+        questions: thread.questions,
+        outcomes: thread.outcomes,
+    })))
+}
+
+/// The board, read node by node.
+pub(super) async fn kanban_board(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    person: Option<&Author>,
+) -> Result<KanbanBoard, KanbanBoardError> {
+    let order = hylla_work::board_order(work).await?;
+    let columns = settings
+        .vocab_column_list(None)
+        .await?
+        .items
+        .into_iter()
+        .map(|c| KanbanColumn {
+            order: order
+                .columns
+                .get(&c.name)
+                .map(|ids| ids.iter().map(|id| id.as_str().to_owned()).collect())
+                .unwrap_or_default(),
+            name: c.name,
+            label: c.label,
+            position: c.position,
+            hidden: c.hidden,
+            private: c.private,
+            colour: c.colour,
+        })
+        .collect();
+
+    let scope = Scope::Artifact(ArtifactRef::new(WORK_ARTIFACT_ID, WORK_BRANCH)?);
+
+    let mut runs: BTreeMap<NodeId, (String, KanbanRun)> = BTreeMap::new();
+    for row in head_rows(work, &scope, WorkNodeKind::Run).await? {
+        let id = row.core.id.clone();
+        let key = row.core.name.to_string();
+        let run = KanbanRun {
+            id: id.as_str().to_owned(),
+            run_id: unescape(&id, &key)?,
+            workflow: work.node(&id).await?.body,
+        };
+        runs.insert(id, (key, run));
+    }
+
+    let mut cards = Vec::new();
+    let mut free_cards = Vec::new();
+    let mut archived_cards = Vec::new();
+    let listed = head_rows(work, &scope, WorkNodeKind::Card).await?;
+    let created = work.first_versions(WorkNodeKind::Card).await?;
+    for row in listed {
+        match board_entry(work, &scope, &row, &runs, &created, &order).await? {
+            Some(BoardEntry::Run(card)) => cards.push(card),
+            Some(BoardEntry::Free(card)) => free_cards.push(card),
+            Some(BoardEntry::Archived(card)) => archived_cards.push(card),
+            None => {}
+        }
+    }
+    cards.sort_by(|a, b| (&a.run_id, &a.step_key).cmp(&(&b.run_id, &b.step_key)));
+    archived_cards.sort_by_key(|card: &KanbanFreeCard| {
+        order.archived.iter().position(|id| id.as_str() == card.id)
+    });
+
+    let mut runs: Vec<KanbanRun> = runs.into_values().map(|(_, run)| run).collect();
+    runs.sort_by(|a, b| a.run_id.cmp(&b.run_id));
+    free_cards.sort_by(|a, b| a.id.cmp(&b.id));
+    let looks = board_looks(settings).await?;
+    Ok(KanbanBoard {
+        columns,
+        runs,
+        cards,
+        free_cards,
+        person: person.map(|p| p.as_str().to_owned()),
+        recipients_default: default_recipients(settings).await?,
+        archived_cards,
+        archived_lane_shown: looks.archived_lane_shown,
+        card_kinds: looks.card_kinds,
+        entry_labels: looks.entry_labels,
+        colours: looks.colours,
+    })
+}

@@ -1,13 +1,10 @@
 // @vitest-environment jsdom
 
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
-import {
-  type HyllaClient,
-  HyllaClientError,
-  type KanbanBoard,
-  type KanbanFreeCard,
-} from "@/lib/hylla";
+import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
+import { HTTP_TIMEOUT_MS } from "@/lib/hylla/transport";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -18,8 +15,16 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { wordsOf } from "./CardText.test-support";
+import { pickCardAction } from "./cardActions.test-support";
+import {
+  type AnswerDesk,
+  type DeleteDesk,
+  replyDesktop,
+} from "./desktop.test-support";
 import { answerDraftKey } from "./KanbanCardDetail";
 import KanbanPage from "./KanbanPage";
+import { openPinnedBox } from "./pinnedBox.test-support";
 import { POLL_INTERVAL_MS } from "./useWorkflowEvents";
 
 /**
@@ -28,19 +33,42 @@ import { POLL_INTERVAL_MS } from "./useWorkflowEvents";
  * it, then lets the next board read bring a change somebody else made.
  */
 
+// The page and Hylla's own client run for real; only the desktop answers,
+// through Tauri's own IPC mock (`desktop.test-support.ts`). Installed before
+// any module loads: some ask the desktop as they import.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  // Until a test's own desktop answers, a command is refused, never null.
+  mocks.mockIPC((cmd) => {
+    throw `the test's desktop has no ${cmd}`;
+  });
+});
+
 let kept: Storage;
 beforeEach(() => {
   kept = stubDraftStorage();
 });
+
+/** How many typed texts the device keeps; the same store holds other things. */
+function keptTexts(): number {
+  let n = 0;
+  for (let i = 0; i < kept.length; i++) {
+    if (kept.key(i)?.startsWith("hylla:field-draft:")) n += 1;
+  }
+  return n;
+}
 afterEach(() => {
   cleanup();
+  clearMocks();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
 
 const CARD = "hylla.work@main/card/k1";
 const Q = "hylla.work@main/question/k1-q1";
-const BOX = "Your answer to: Which name?";
+const BOX = "Your reply to: Which name?";
 const TYPED = "Fjord, because it is short.";
 /** Any wording that says a text was not sent, or did not reach the desktop. */
 const UNSENT_CLAIM =
@@ -84,18 +112,26 @@ function keepForGoneQuestion(name: string): void {
     `typed for ${name}`,
   );
 }
-const NO_REPLY = () =>
-  new HyllaClientError(
-    "tauri",
-    "invoke hylla_card_answer timed out after 10000ms",
-    { timeoutMs: 10000 },
-  );
+/** A desktop that never answers a send: the client gives up at its deadline. */
+const NO_REPLY = () => new Promise(() => {});
+
+/**
+ * Runs the client's deadline on timers this test moves, real time still
+ * flowing, so a send the desktop never answers can be waited out.
+ */
+function deadlinesOnTestTime(): void {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+}
+
+/** Lets the client's deadline pass for a send the desktop never answered. */
+async function waitOutTheSend(): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(HTTP_TIMEOUT_MS);
+  });
+}
 
 /** A send made while the phone's link was down: it never left the phone. */
-const LINK_DOWN = () =>
-  new HyllaClientError("tauri", "invoke hylla_card_answer failed", {
-    cause: new RemoteNotConnected("hylla_card_answer"),
-  });
+const LINK_DOWN = () => new RemoteNotConnected("hylla_card_answer");
 
 function freeCard(): KanbanFreeCard {
   return {
@@ -105,6 +141,10 @@ function freeCard(): KanbanFreeCard {
     branch: null,
     body: "The next build needs a name.",
     version: "v1",
+    author: "orchestrator",
+    created_seq: 1,
+    topped_seq: 1,
+    updated_seq: 1,
     comments: [],
     questions: [
       {
@@ -135,19 +175,22 @@ function boardOf(cards: KanbanFreeCard[]): KanbanBoard {
 /** The page over a board the test changes; opens the card and types. */
 async function openAndType() {
   const world = { cards: [freeCard()] };
-  const client = {
-    kanbanBoard: vi.fn(async () => boardOf(world.cards)),
-    kanbanCardAnswer: vi.fn(),
-    kanbanCardDelete: vi.fn(),
-    workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
-  } as unknown as HyllaClient;
+  // The desktop's side of each command, which a test may change.
+  const read = vi.fn<() => unknown>(() => boardOf(world.cards));
+  const answer = vi.fn<AnswerDesk>();
+  const remove = vi.fn<DeleteDesk>();
+  const { client } = replyDesktop(answer, remove, {
+    hylla_kanban_board: () => read(),
+  });
   render(<KanbanPage client={client} />);
   fireEvent.click(
     await screen.findByRole("button", {
-      name: "Open Release name, 1 open question",
+      name: "Open Release name, 1 open question, new",
     }),
   );
-  const panel = await screen.findByRole("dialog", { name: "Release name" });
+  const panel = await screen.findByRole("region", { name: "Release name" });
+  // The box starts folded; the person opens it to write.
+  openPinnedBox(panel);
   const box = (await screen.findByLabelText(BOX)) as HTMLTextAreaElement;
   fireEvent.change(box, { target: { value: TYPED } });
   expect(kept.getItem(`hylla:field-draft:${answerDraftKey(CARD, Q)}`)).toBe(
@@ -158,7 +201,7 @@ async function openAndType() {
     const next = edit(world.cards[0] ?? freeCard());
     world.cards = next === null ? [] : [next];
   };
-  return { panel, box, change, world, client };
+  return { panel, box, change, world, read, answer, remove };
 }
 
 describe("a card open while somebody else changes the board", () => {
@@ -196,15 +239,16 @@ describe("a card open while somebody else changes the board", () => {
       () => expect(panel.textContent).toContain("And the icon?"),
       NEXT_READ,
     );
+    // The pinned box stays on the question being typed for; the new one
+    // offers its own Reply.
     expect(screen.getByLabelText(BOX)).toBe(box);
     expect(box.value).toBe(TYPED);
+    expect(screen.queryByLabelText("Your reply to: And the icon?")).toBeNull();
     expect(
-      (
-        screen.getByLabelText(
-          "Your answer to: And the icon?",
-        ) as HTMLTextAreaElement
-      ).value,
-    ).toBe("");
+      within(
+        within(panel).getByRole("listitem", { name: "And the icon?" }),
+      ).getByRole("button", { name: "Reply" }),
+    ).toBeTruthy();
   });
 
   it("shows the new column after a move and keeps the box and its text", async () => {
@@ -236,14 +280,14 @@ describe("a card open while somebody else changes the board", () => {
       NEXT_READ,
     );
     expect(closed.textContent).toBe(
-      "This question was answered or withdrawn.Your text is kept here to copy.",
+      "This question was closed.Your text is kept here to copy.",
     );
     // The same element: focus, the keyboard under it and the text all stay.
     expect(screen.getByLabelText(BOX)).toBe(box);
     expect(box.value).toBe(TYPED);
     expect(box.disabled).toBe(false);
     expect(panel.textContent).toContain("Withdrawn.");
-    expect(within(panel).queryByRole("button", { name: "Send answer" })).toBe(
+    expect(within(panel).queryByRole("button", { name: "Send reply" })).toBe(
       null,
     );
     expect(
@@ -254,7 +298,7 @@ describe("a card open while somebody else changes the board", () => {
     fireEvent.click(
       within(panel).getByRole("button", { name: "Discard my text" }),
     );
-    expect(kept.length).toBe(0);
+    expect(keptTexts()).toBe(0);
     expect(screen.queryByTestId("kanban-answer-closed")).toBe(null);
     expect(screen.queryByLabelText(BOX)).toBe(null);
   });
@@ -289,6 +333,37 @@ describe("a card open while somebody else changes the board", () => {
     expect(panel.textContent).toContain("Copied.");
   });
 
+  it("shows a refused copy as an error alert with the reason", async () => {
+    vi.stubGlobal("navigator", {
+      ...navigator,
+      clipboard: {
+        writeText: async () => {
+          throw new DOMException("Write permission denied.", "NotAllowedError");
+        },
+      },
+    });
+    const { panel, change } = await openAndType();
+    change((c) => ({
+      ...c,
+      questions: [
+        {
+          ...c.questions[0],
+          answers: [{ id: "a1", author: "orchestrator", body: "Withdrawn." }],
+        },
+      ],
+    }));
+    await screen.findByTestId("kanban-answer-closed", undefined, NEXT_READ);
+    await act(async () => {
+      fireEvent.click(
+        within(panel).getByRole("button", { name: "Copy my text" }),
+      );
+    });
+    const alert = within(panel).getByRole("alert");
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(alert.textContent).toContain("Couldn't copy.");
+    expect(alert.textContent).toContain("Write permission denied.");
+  });
+
   /**
    * A send that gave up can still land. The question then reads answered with
    * this reader's own words, which is not somebody else closing it.
@@ -305,12 +380,12 @@ describe("a card open while somebody else changes the board", () => {
       ],
     }));
     await waitFor(
-      () => expect(panel.textContent).toContain("Answered"),
+      () => expect(panel.textContent).toContain("Closed"),
       NEXT_READ,
     );
     expect(screen.queryByTestId("kanban-answer-closed")).toBe(null);
     expect(screen.queryByLabelText(BOX)).toBe(null);
-    await waitFor(() => expect(kept.length).toBe(0));
+    await waitFor(() => expect(keptTexts()).toBe(0));
   });
 
   it("keeps the card open when it leaves the board, says so, and shows the typed text to copy", async () => {
@@ -343,7 +418,7 @@ describe("a card open while somebody else changes the board", () => {
 
     fireEvent.click(keep);
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBe(null));
-    expect(screen.getByRole("dialog", { name: "Release name" })).toBe(panel);
+    expect(screen.getByRole("region", { name: "Release name" })).toBe(panel);
     expect(screen.getByTestId("kanban-card-gone").textContent).toContain(
       "This card is no longer on the board.",
     );
@@ -352,7 +427,7 @@ describe("a card open while somebody else changes the board", () => {
     // Told once: later reads of the same board do not ask again.
     await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS * 1.5));
     expect(screen.queryByRole("alertdialog")).toBe(null);
-    expect(screen.getByRole("dialog", { name: "Release name" })).toBe(panel);
+    expect(screen.getByRole("region", { name: "Release name" })).toBe(panel);
   }, 15_000);
 
   it("shows text stranded on a question someone closed, when the card then leaves the board", async () => {
@@ -390,8 +465,7 @@ describe("a card open while somebody else changes the board", () => {
    * order, the card kept open is the card as it was, with the typed text.
    */
   it("keeps the typed text when a read holds the card without its thread just before it leaves", async () => {
-    const { panel, box, change, client } = await openAndType();
-    const read = client.kanbanBoard as ReturnType<typeof vi.fn>;
+    const { panel, box, change, read } = await openAndType();
     /** A read asked for after this call has landed in the page. */
     const nextRead = async () => {
       const asked = read.mock.calls.length;
@@ -428,7 +502,7 @@ describe("a card open while somebody else changes the board", () => {
 
     fireEvent.click(within(ask).getByRole("button", { name: "Keep it open" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBe(null));
-    expect(screen.getByRole("dialog", { name: "Release name" })).toBe(panel);
+    expect(screen.getByRole("region", { name: "Release name" })).toBe(panel);
     expect(screen.getByLabelText(BOX)).toBe(box);
     expect(box.value).toBe(TYPED);
   }, 15_000);
@@ -439,11 +513,10 @@ describe("a card open while somebody else changes the board", () => {
    * typed text is on the device all the same, and is what gets shown.
    */
   it("shows the stored text when the card was reopened onto a read without its thread, then left the board", async () => {
-    const { panel, change, client } = await openAndType();
-    const read = client.kanbanBoard as ReturnType<typeof vi.fn>;
+    const { panel, change, read } = await openAndType();
     fireEvent.keyDown(panel, { key: "Escape" });
     await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Release name" })).toBe(null),
+      expect(screen.queryByRole("region", { name: "Release name" })).toBe(null),
     );
 
     change((c) => ({ ...c, questions: [], comments: [], outcomes: [] }));
@@ -455,10 +528,12 @@ describe("a card open while somebody else changes the board", () => {
         NEXT_READ,
       ),
     );
-    const reopened = await screen.findByRole("dialog", {
+    const reopened = await screen.findByRole("region", {
       name: "Release name",
     });
-    expect(reopened.textContent).toContain("Questions (0)");
+    // The read without its thread: no question and no comment shown.
+    expect(within(reopened).queryByTestId("kanban-questions")).toBeNull();
+    expect(reopened.textContent).not.toContain("Comments (");
     // No question holds the text, and it is on the card all the same. With no
     // question to hold it against, nothing is said about whether it was sent.
     expect(reopened.textContent).toContain("Text kept from this card");
@@ -566,20 +641,20 @@ describe("a card open while somebody else changes the board", () => {
   }, 15_000);
 
   it("shows text whose send got no reply, when the card then leaves the board", async () => {
-    const { change, client } = await openAndType();
-    (client.kanbanCardAnswer as ReturnType<typeof vi.fn>).mockRejectedValue(
-      NO_REPLY(),
-    );
+    const { change, answer } = await openAndType();
+    deadlinesOnTestTime();
+    answer.mockImplementation(NO_REPLY);
     change(() => null);
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
+    await waitOutTheSend();
     const ask = await screen.findByRole(
       "alertdialog",
       { name: "This card is no longer on the board" },
       NEXT_READ,
     );
-    expect(client.kanbanCardAnswer).toHaveBeenCalledTimes(1);
+    expect(answer).toHaveBeenCalledTimes(1);
     expect(ask.textContent).toContain("What you typed is kept here to copy.");
     expect(saysUnsent(ask)).toBe(false);
     expect(
@@ -656,7 +731,7 @@ describe("a card open while somebody else changes the board", () => {
   it("says nothing was typed when the text was cleared before the card left the board", async () => {
     const { box, change } = await openAndType();
     fireEvent.change(box, { target: { value: "" } });
-    expect(kept.length).toBe(0);
+    expect(keptTexts()).toBe(0);
     change(() => null);
     const ask = await screen.findByRole(
       "alertdialog",
@@ -694,7 +769,7 @@ describe("a card open while somebody else changes the board", () => {
     fireEvent.change(box, { target: { value: "   " } });
     fireEvent.keyDown(panel, { key: "Escape" });
     await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Release name" })).toBe(null),
+      expect(screen.queryByRole("region", { name: "Release name" })).toBe(null),
     );
     change((c) => ({ ...c, questions: [], comments: [], outcomes: [] }));
     fireEvent.click(
@@ -704,10 +779,12 @@ describe("a card open while somebody else changes the board", () => {
         NEXT_READ,
       ),
     );
-    const reopened = await screen.findByRole("dialog", {
+    const reopened = await screen.findByRole("region", {
       name: "Release name",
     });
-    expect(reopened.textContent).toContain("Questions (0)");
+    // The read without its thread: no question and no comment shown.
+    expect(within(reopened).queryByTestId("kanban-questions")).toBeNull();
+    expect(reopened.textContent).not.toContain("Comments (");
     expect(reopened.textContent).not.toContain("Text kept from this card");
     expect(within(reopened).queryByLabelText("Your kept text")).toBe(null);
   }, 15_000);
@@ -737,7 +814,7 @@ describe("a card open while somebody else changes the board", () => {
     expect(ask.textContent).toContain("Nothing you typed is kept here.");
     expect(within(ask).queryAllByRole("textbox")).toEqual([]);
     // The other cards' text is untouched, for the cards it was typed on.
-    expect(kept.length).toBe(2);
+    expect(keptTexts()).toBe(2);
   }, 15_000);
 
   it("does not take a field kept under a question for the answer typed to it", async () => {
@@ -783,8 +860,7 @@ describe("a card open while somebody else changes the board", () => {
     [
       "on a card read without its thread just before",
       async () => {
-        const { change, client } = await openAndType();
-        const read = client.kanbanBoard as ReturnType<typeof vi.fn>;
+        const { change, read } = await openAndType();
         const asked = read.mock.calls.length;
         change(threadless);
         await waitFor(
@@ -800,7 +876,7 @@ describe("a card open while somebody else changes the board", () => {
         const { panel, change } = await openAndType();
         fireEvent.keyDown(panel, { key: "Escape" });
         await waitFor(() =>
-          expect(screen.queryByRole("dialog", { name: "Release name" })).toBe(
+          expect(screen.queryByRole("region", { name: "Release name" })).toBe(
             null,
           ),
         );
@@ -812,7 +888,7 @@ describe("a card open while somebody else changes the board", () => {
             NEXT_READ,
           ),
         );
-        const reopened = await screen.findByRole("dialog", {
+        const reopened = await screen.findByRole("region", {
           name: "Release name",
         });
         expect(within(reopened).getByLabelText("Your kept text")).toBeTruthy();
@@ -842,26 +918,26 @@ describe("a card open while somebody else changes the board", () => {
     [
       "sent, with no reply",
       async () => {
-        const { change, client } = await openAndType();
-        (client.kanbanCardAnswer as ReturnType<typeof vi.fn>).mockRejectedValue(
-          NO_REPLY(),
-        );
+        const { change, answer } = await openAndType();
+        deadlinesOnTestTime();
+        answer.mockImplementation(NO_REPLY);
         change(() => null);
         await act(async () => {
-          fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+          fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
         });
+        await waitOutTheSend();
       },
     ],
     [
       "sent with no reply, then changed",
       async () => {
-        const { panel, box, change, client } = await openAndType();
-        (client.kanbanCardAnswer as ReturnType<typeof vi.fn>).mockRejectedValue(
-          NO_REPLY(),
-        );
+        const { panel, box, change, answer } = await openAndType();
+        deadlinesOnTestTime();
+        answer.mockImplementation(NO_REPLY);
         await act(async () => {
-          fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+          fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
         });
+        await waitOutTheSend();
         // The box is locked until a read shows the board lacks the answer.
         await within(panel).findByRole("alert", undefined, NEXT_READ);
         fireEvent.change(box, { target: { value: `${TYPED} Or Lagom.` } });
@@ -872,18 +948,18 @@ describe("a card open while somebody else changes the board", () => {
     [
       "sent with no reply, then sent again with the link down",
       async () => {
-        const { panel, change, client } = await openAndType();
-        (client.kanbanCardAnswer as ReturnType<typeof vi.fn>)
-          .mockRejectedValueOnce(NO_REPLY())
-          .mockRejectedValue(LINK_DOWN());
+        const { panel, change, answer } = await openAndType();
+        deadlinesOnTestTime();
+        answer.mockImplementationOnce(NO_REPLY).mockRejectedValue(LINK_DOWN());
         await act(async () => {
-          fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+          fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
         });
+        await waitOutTheSend();
         await within(panel).findByRole("alert", undefined, NEXT_READ);
         await act(async () => {
-          fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+          fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
         });
-        expect(client.kanbanCardAnswer).toHaveBeenCalledTimes(2);
+        expect(answer).toHaveBeenCalledTimes(2);
         // The second send never left; the first, of the same text, may have.
         expect(within(panel).getByRole("alert").textContent).toContain(
           "can't reach your computer",
@@ -894,21 +970,18 @@ describe("a card open while somebody else changes the board", () => {
     [
       "sent with no reply, and the board could not be read to check",
       async () => {
-        const { panel, change, client } = await openAndType();
-        const read = client.kanbanBoard as ReturnType<typeof vi.fn>;
-        (
-          client.kanbanCardAnswer as ReturnType<typeof vi.fn>
-        ).mockImplementation(async () => {
-          read.mockRejectedValueOnce(
-            new HyllaClientError("http", "500 /kanban_board: store locked", {
-              status: 500,
-            }),
-          );
-          throw NO_REPLY();
+        const { panel, change, read, answer } = await openAndType();
+        deadlinesOnTestTime();
+        answer.mockImplementation(() => {
+          read.mockImplementationOnce(() => {
+            throw { error: "store locked" };
+          });
+          return NO_REPLY();
         });
         await act(async () => {
-          fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+          fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
         });
+        await waitOutTheSend();
         const alert = await within(panel).findByRole(
           "alert",
           undefined,
@@ -921,13 +994,13 @@ describe("a card open while somebody else changes the board", () => {
     [
       "sent with no reply, changed, and the first send then landed",
       async () => {
-        const { panel, box, change, client } = await openAndType();
-        (client.kanbanCardAnswer as ReturnType<typeof vi.fn>).mockRejectedValue(
-          NO_REPLY(),
-        );
+        const { panel, box, change, answer } = await openAndType();
+        deadlinesOnTestTime();
+        answer.mockImplementation(NO_REPLY);
         await act(async () => {
-          fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+          fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
         });
+        await waitOutTheSend();
         await within(panel).findByRole("alert", undefined, NEXT_READ);
         fireEvent.change(box, { target: { value: `${TYPED} Or Lagom.` } });
         change((c) => ({
@@ -975,17 +1048,17 @@ describe("a card open while somebody else changes the board", () => {
    * So the card leaving says what is kept, never what was typed.
    */
   it("does not say nothing was typed, when the typed answer was sent and saved before the card left", async () => {
-    const { change, client } = await openAndType();
-    (client.kanbanCardAnswer as ReturnType<typeof vi.fn>).mockResolvedValue({
+    const { change, answer } = await openAndType();
+    answer.mockResolvedValue({
       answer_id: "hylla.work@main/answer/k1-q1",
       run_id: null,
       step_key: null,
       run_status: null,
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
-    expect(kept.length).toBe(0);
+    expect(keptTexts()).toBe(0);
     change(() => null);
     const ask = await screen.findByRole(
       "alertdialog",
@@ -1025,20 +1098,20 @@ describe("a card open while somebody else changes the board", () => {
     expect(notice.getAttribute("data-slot")).toBe("alert");
     expect(notice.getAttribute("role")).toBe("status");
     expect(notice.textContent).toBe(
-      "This card is no longer on the board.Someone archived or deleted it.You can still send an answer.An archived card saves it.A deleted card refuses it, and your text stays here.",
+      "This card is no longer on the board.Someone archived or deleted it.You can still send a reply.An archived card saves it.A deleted card refuses it, and your text stays here.",
     );
     expect(
       (
         within(panel).getByRole("button", {
-          name: "Send answer",
+          name: "Send reply",
         }) as HTMLButtonElement
       ).disabled,
     ).toBe(false);
   }, 15_000);
 
   it("an answer an archived card saves is shown as sent, and its question no longer reads Open", async () => {
-    const { panel, client } = await keptOpen();
-    (client.kanbanCardAnswer as ReturnType<typeof vi.fn>).mockResolvedValue({
+    const { panel, answer } = await keptOpen();
+    answer.mockResolvedValue({
       answer_id: "hylla.work@main/answer/k1-q1",
       run_id: null,
       step_key: null,
@@ -1046,22 +1119,29 @@ describe("a card open while somebody else changes the board", () => {
     });
     await act(async () => {
       fireEvent.click(
-        within(panel).getByRole("button", { name: "Send answer" }),
+        within(panel).getByRole("button", { name: "Send reply" }),
       );
     });
-    expect(client.kanbanCardAnswer).toHaveBeenCalledWith(CARD, Q, TYPED);
+    expect(answer).toHaveBeenCalledWith(CARD, Q, TYPED, ["orchestrator"]);
     expect(screen.getByTestId("kanban-answer-status").textContent).toBe(
-      "Answer saved.",
+      "Reply saved.",
     );
     const item = within(panel).getByRole("listitem", { name: "Which name?" });
     expect(item.getAttribute("data-question-open")).toBe("false");
-    expect(item.textContent).toContain("Answered");
+    expect(item.textContent).toContain("Closed");
     expect(item.textContent).not.toContain("Open");
-    expect(within(item).getByRole("list", { name: "Answer" }).textContent).toBe(
-      `${TYPED}You`,
-    );
+    // Who wrote it leads, on the line its fold arrow ends; a desktop that
+    // names no person leaves the reader's own word for it. Where it went
+    // follows, under the text.
+    const leads = `You${TYPED}Not delivered to orchestrator`;
+    expect(
+      wordsOf(within(item).getByRole("list", { name: "Replies" })).slice(
+        0,
+        leads.length,
+      ),
+    ).toBe(leads);
     expect(screen.queryByLabelText(BOX)).toBe(null);
-    expect(kept.length).toBe(0);
+    expect(keptTexts()).toBe(0);
     // Nothing is left to send, so nothing is said about sending.
     expect(screen.getByTestId("kanban-card-gone").textContent).toBe(
       "This card is no longer on the board.Someone archived or deleted it.",
@@ -1070,26 +1150,20 @@ describe("a card open while somebody else changes the board", () => {
     await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS * 1.5));
     expect(
       within(panel).getByRole("listitem", { name: "Which name?" }).textContent,
-    ).toContain("Answered");
+    ).toContain("Closed");
   }, 15_000);
 
   it("an answer a deleted card refuses says why and keeps the text", async () => {
-    const { panel, box, client } = await keptOpen();
-    (client.kanbanCardAnswer as ReturnType<typeof vi.fn>).mockRejectedValue(
-      new HyllaClientError(
-        "http",
-        `404 /card_answer: {"error":"no card \\"${CARD}\\" in work.db"}`,
-        { status: 404 },
-      ),
-    );
+    const { panel, box, answer } = await keptOpen();
+    answer.mockRejectedValue({ error: `no card "${CARD}" in work.db` });
     await act(async () => {
       fireEvent.click(
-        within(panel).getByRole("button", { name: "Send answer" }),
+        within(panel).getByRole("button", { name: "Send reply" }),
       );
     });
     const alert = within(panel).getByRole("alert");
     expect(alert.getAttribute("data-tone")).toBe("error");
-    expect(alert.textContent).toContain("Answer refused");
+    expect(alert.textContent).toContain("Reply refused");
     expect(alert.textContent).toContain(`no card "${CARD}" in work.db`);
     expect(screen.getByLabelText(BOX)).toBe(box);
     expect(box.value).toBe(TYPED);
@@ -1106,11 +1180,9 @@ describe("a card open while somebody else changes the board", () => {
       { name: "This card is no longer on the board" },
       NEXT_READ,
     );
-    fireEvent.click(
-      within(ask).getByRole("button", { name: "Close the card" }),
-    );
+    fireEvent.click(within(ask).getByRole("button", { name: "Close card" }));
     await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Release name" })).toBe(null),
+      expect(screen.queryByRole("region", { name: "Release name" })).toBe(null),
     );
     expect(kept.getItem(`hylla:field-draft:${answerDraftKey(CARD, Q)}`)).toBe(
       TYPED,
@@ -1118,23 +1190,20 @@ describe("a card open while somebody else changes the board", () => {
   });
 
   it("the reader's own delete closes the card and asks nothing", async () => {
-    const { panel, world, client } = await openAndType();
-    (client.kanbanCardDelete as ReturnType<typeof vi.fn>).mockImplementation(
-      async () => {
-        // Off the board, and a read lands, before the delete's reply does.
-        world.cards = [];
-        await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS * 1.5));
-      },
-    );
-    fireEvent.click(within(panel).getByText("Delete this card"));
-    fireEvent.click(within(panel).getByRole("button", { name: "Delete card" }));
+    const { panel, world, remove } = await openAndType();
+    remove.mockImplementation(async () => {
+      // Off the board, and a read lands, before the delete's reply does.
+      world.cards = [];
+      await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS * 1.5));
+    });
+    await pickCardAction("Delete…", panel);
     const confirm = await screen.findByRole("alertdialog");
     fireEvent.click(
       within(confirm).getByRole("button", { name: "Delete card" }),
     );
     await waitFor(
       () =>
-        expect(screen.queryByRole("dialog", { name: "Release name" })).toBe(
+        expect(screen.queryByRole("region", { name: "Release name" })).toBe(
           null,
         ),
       { timeout: POLL_INTERVAL_MS * 4 },

@@ -205,13 +205,13 @@ dependencies = [
 
 [[package]]
 name = "async-trait"
-version = "0.1.89"
+version = "0.1.92"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9035ad2d096bed7955a320ee7e2230574d28fd3c3a0f186cbea1ff3c7eed5dbb"
+checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.118",
+ "syn 3.0.5",
 ]
 
 [[package]]
@@ -346,8 +346,8 @@ dependencies = [
 
 [[package]]
 name = "bage"
-version = "0.14.0"
-source = "git+https://github.com/hylla-io/bage?tag=v0.14.0#dead6142a55f526c33dbbf417951ac3ea1a8755b"
+version = "0.16.0"
+source = "git+https://github.com/hylla-io/bage?tag=v0.16.0#fb8ee7cdff16c67326b25527d52f4e38b159559c"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -1810,7 +1810,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b305d85504de270ad3525d726a6b69cc59ee7b2269b014387651107ab9f0755b"
 dependencies = [
  "bstr",
- "hashbrown 0.17.1",
+ "hashbrown 0.15.5",
 ]
 
 [[package]]
@@ -2510,6 +2510,7 @@ dependencies = [
  "hylla-prompt",
  "hylla-runtime",
  "hylla-search",
+ "hylla-sessions",
  "hylla-settings",
  "hylla-skill",
  "hylla-storage",
@@ -2837,6 +2838,7 @@ dependencies = [
  "hylla-model",
  "hylla-prompt",
  "hylla-search",
+ "hylla-sessions",
  "hylla-settings",
  "hylla-skill",
  "hylla-storage",
@@ -2846,6 +2848,7 @@ dependencies = [
  "hylla-workflow",
  "pretty_assertions",
  "reqwest",
+ "ring",
  "rmcp",
  "schemars",
  "serde",
@@ -2967,6 +2970,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+ "unicode-properties",
 ]
 
 [[package]]
@@ -3014,6 +3018,7 @@ dependencies = [
  "rusqlite",
  "tempfile",
  "thiserror",
+ "time",
  "tokio",
 ]
 
@@ -3054,15 +3059,11 @@ dependencies = [
 name = "hylla-test-support"
 version = "0.0.1"
 dependencies = [
- "async-trait",
- "camino",
  "futures",
- "hylla-audit",
+ "h2",
+ "http",
  "hylla-model",
- "hylla-settings",
  "hylla-storage",
- "hylla-storage-sqlite",
- "hylla-work",
  "rusqlite",
  "serde_json",
  "sha2 0.11.0",
@@ -3070,6 +3071,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "toml",
 ]
 
@@ -3081,7 +3083,10 @@ dependencies = [
  "camino",
  "futures",
  "hylla-config",
+ "hylla-llm",
  "hylla-model",
+ "hylla-search",
+ "hylla-settings",
  "hylla-storage",
  "hylla-storage-sqlite",
  "libc",
@@ -3090,6 +3095,7 @@ dependencies = [
  "sha2 0.11.0",
  "tempfile",
  "thiserror",
+ "time",
  "tokio",
  "uuid",
 ]
@@ -5349,7 +5355,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

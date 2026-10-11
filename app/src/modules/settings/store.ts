@@ -16,19 +16,37 @@ import {
   WHISPERCPP_DEFAULT_BASE_URL,
 } from "@/modules/ai/config";
 import {
+  isSearchMatch,
+  SEARCH_MATCH_DEFAULT,
+  type SearchMatch,
+} from "@/modules/explorer/lib/searchMatch";
+import {
   AUTO_SAVE_MODE_DEFAULT,
   type AutoSaveMode,
   isAutoSaveMode,
   resolveAutoSaveMode,
 } from "@/modules/settings/autoSaveMode";
 import {
+  BOLD_STEP_DEFAULT,
   clampFontSize,
-  EDITOR_DESIGN_SIZE,
+  coerceBoldStep,
+  coerceSurfaceFontSizes,
   FONT_SETTINGS_VERSION,
   FONT_SIZE_DEFAULT,
+  FONT_WEIGHT_DEFAULT,
+  migrateBoldStep,
   migrateFontPrefs,
+  type PlainSurface,
+  type SurfaceFontSizes,
   terminalFont,
 } from "@/modules/settings/fontSettings";
+import {
+  checkPhoneTextSizeMax,
+  type IosTextSize,
+  PHONE_TEXT_SIZE_MAX_DEFAULT,
+  PHONE_TEXT_SIZE_MAX_KEY,
+  readPhoneTextSizeMax,
+} from "@/modules/settings/phoneTextSizeMax";
 import {
   checkReplayRing,
   REPLAY_RING_DEFAULT,
@@ -155,11 +173,25 @@ export type Preferences = {
   uiFontFamily: string;
   /** The General code face for terminal, editor and code; blank auto-detects. */
   codeFontFamily: string;
+  /** The General code weight: the editor always, the terminal while it follows General. */
+  codeFontWeight: string;
+  /** Bold is the weight it sits on plus this, everywhere (`BOLD_STEPS`). */
+  boldStep: number;
+  /**
+   * The font upgrade turned the terminal's own font on to keep its look, and
+   * Settings has not yet said so. Settings says it once, then clears it.
+   */
+  terminalFontNotice: boolean;
   /** While off, the editor ignores `editorFontSize`. */
   editorFontOverride: boolean;
   editorFontSize: number;
   /** While off, the terminal ignores its own four font settings. */
   terminalFontOverride: boolean;
+  /**
+   * The file sidebar's and the board's own sizes; a surface absent here
+   * follows `fontSize`. The terminal and editor keep their own switches.
+   */
+  surfaceFontSizes: SurfaceFontSizes;
   customInstructions: string;
   autostart: boolean;
   restoreWindowState: boolean;
@@ -187,6 +219,8 @@ export type Preferences = {
   editorWordWrap: boolean;
   showHidden: boolean;
   explorerGitDecorations: boolean;
+  /** Letters in order with gaps, or side by side, in the file search. */
+  explorerSearchMatch: SearchMatch;
   terminalWebglEnabled: boolean;
   terminalCursorBlink: boolean;
   terminalFontFamily: string;
@@ -200,7 +234,17 @@ export type Preferences = {
    * — `terminalBaseFontSize` is its only reader and it branches on the build.
    */
   phoneTerminalFontSize: number;
+  /** The largest iOS Text Size the phone's text follows; the phone's own. */
+  phoneTextSizeMax: IosTextSize;
+  /** A stored largest size no step of iOS has; never written, only shown. */
+  phoneTextSizeMaxFault: string | null;
   terminalScrollback: number;
+  /**
+   * Compose is where a person writes prose, so the phone keyboard fixes
+   * spelling and capitals there unless they write commands in it instead.
+   * The live terminal's own input stays raw either way.
+   */
+  terminalComposeAutocorrect: boolean;
   /** Bytes each terminal keeps for a reload to bring back. */
   terminalReplayRingBytes: number;
   /** A stored ring size no terminal can open with; never written, only shown. */
@@ -261,8 +305,12 @@ const KEY_EDITOR_FONT_SIZE = "editorFontSize";
 const KEY_FONT_SIZE = "fontSize";
 const KEY_UI_FONT_FAMILY = "uiFontFamily";
 const KEY_CODE_FONT_FAMILY = "codeFontFamily";
+const KEY_CODE_FONT_WEIGHT = "codeFontWeight";
+const KEY_BOLD_STEP = "boldStep";
+const KEY_TERMINAL_FONT_NOTICE = "terminalFontNotice";
 const KEY_EDITOR_FONT_OVERRIDE = "editorFontOverride";
 const KEY_TERMINAL_FONT_OVERRIDE = "terminalFontOverride";
+const KEY_SURFACE_FONT_SIZES = "surfaceFontSizes";
 const KEY_FONT_SETTINGS_VERSION = "fontSettingsVersion";
 const KEY_CUSTOM_INSTRUCTIONS = "customInstructions";
 const KEY_AUTOSTART = "autostart";
@@ -294,6 +342,7 @@ const KEY_EDITOR_WORD_WRAP = "editorWordWrap";
 const KEY_SHOW_HIDDEN = "showHidden";
 const LEGACY_KEY_SHOW_HIDDEN_DIRS = "showHiddenDirectories";
 const KEY_EXPLORER_GIT_DECORATIONS = "explorerGitDecorations";
+const KEY_EXPLORER_SEARCH_MATCH = "explorerSearchMatch";
 const KEY_TERMINAL_WEBGL_ENABLED = "terminalWebglEnabled";
 const KEY_TERMINAL_CURSOR_BLINK = "terminalCursorBlink";
 const KEY_TERMINAL_FONT_FAMILY = "terminalFontFamily";
@@ -303,6 +352,7 @@ const KEY_TERMINAL_LETTER_SPACING = "terminalLetterSpacing";
 const KEY_TERMINAL_FONT_SIZE = "terminalFontSize";
 const KEY_PHONE_TERMINAL_FONT_SIZE = "phoneTerminalFontSize";
 const KEY_TERMINAL_SCROLLBACK = "terminalScrollback";
+const KEY_TERMINAL_COMPOSE_AUTOCORRECT = "terminalComposeAutocorrect";
 const KEY_LAST_WSL_DISTRO = "lastWslDistro";
 const KEY_ZOOM_LEVEL = "zoomLevel";
 const KEY_AGENT_NOTIFICATIONS = "agentNotifications";
@@ -336,7 +386,8 @@ export const TERMINAL_FONT_SIZES = [
   10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24,
 ] as const;
 
-export const EDITOR_FONT_SIZE_DEFAULT = EDITOR_DESIGN_SIZE;
+/** The General size, so switching the override on changes nothing until the size moves. */
+export const EDITOR_FONT_SIZE_DEFAULT = FONT_SIZE_DEFAULT;
 export const EDITOR_FONT_SIZE_MIN = 8;
 export const EDITOR_FONT_SIZE_MAX = 32;
 export const EDITOR_FONT_SIZES = [
@@ -362,9 +413,13 @@ export const DEFAULT_PREFERENCES: Preferences = {
   fontSize: FONT_SIZE_DEFAULT,
   uiFontFamily: "",
   codeFontFamily: "",
+  codeFontWeight: FONT_WEIGHT_DEFAULT,
+  boldStep: BOLD_STEP_DEFAULT,
+  terminalFontNotice: false,
   editorFontOverride: false,
   editorFontSize: EDITOR_FONT_SIZE_DEFAULT,
   terminalFontOverride: false,
+  surfaceFontSizes: {},
   customInstructions: "",
   autostart: false,
   restoreWindowState: true,
@@ -392,15 +447,19 @@ export const DEFAULT_PREFERENCES: Preferences = {
   editorWordWrap: false,
   showHidden: false,
   explorerGitDecorations: true,
+  explorerSearchMatch: SEARCH_MATCH_DEFAULT,
   terminalWebglEnabled: true,
   terminalCursorBlink: false,
   terminalFontFamily: "",
-  terminalFontWeight: "normal",
+  terminalFontWeight: FONT_WEIGHT_DEFAULT,
   terminalShell: "",
   terminalLetterSpacing: 0,
   terminalFontSize: TERMINAL_FONT_SIZE_DEFAULT,
   phoneTerminalFontSize: PHONE_TERMINAL_FONT_SIZE_DEFAULT,
+  phoneTextSizeMax: PHONE_TEXT_SIZE_MAX_DEFAULT,
+  phoneTextSizeMaxFault: null,
   terminalScrollback: TERMINAL_SCROLLBACK_DEFAULT,
+  terminalComposeAutocorrect: true,
   terminalReplayRingBytes: REPLAY_RING_DEFAULT,
   terminalReplayRingFault: null,
   lastWslDistro: null,
@@ -432,24 +491,42 @@ async function writePref<T>(key: string, value: T): Promise<void> {
   await emit(PREFS_CHANGED_EVENT, { key, value });
 }
 
+const reportFault = (fault: string) => console.error(`[hylla] ${fault}`);
+
 export async function loadPreferences(): Promise<Preferences> {
   // Single IPC roundtrip — fetching keys individually fans out to one
   // `plugin:store|get` per setting and is the dominant boot cost.
   const entries = await store.entries();
   const map = new Map<string, unknown>(entries);
+  await migrateFonts(map);
+  return readPreferences(map, reportFault);
+}
+
+/**
+ * Every setting as a window holds it, from the saved rows in `map`: a row
+ * missing, or holding nothing, reads as the shipped value, and a value out of
+ * its declared range is brought into it. A change heard from another window
+ * is read here too (`onPreferencesChange`), so no window ever holds a value a
+ * load would not give it.
+ */
+function readPreferences(
+  map: ReadonlyMap<string, unknown>,
+  report: (fault: string) => void,
+): Preferences {
   const get = <T>(k: string): T | undefined => map.get(k) as T | undefined;
   const updates = readUpdatePrefs((k) => map.get(k));
-  for (const fault of Object.values(updates.faults)) {
-    console.error(`[hylla] ${fault}`);
-  }
+  for (const fault of Object.values(updates.faults)) report(fault);
   const ring = readReplayRing(map.get(REPLAY_RING_KEY));
-  if (ring.fault) console.error(`[hylla] ${ring.fault}`);
-  await migrateFonts(map);
+  if (ring.fault) report(ring.fault);
+  const textMax = readPhoneTextSizeMax(map.get(PHONE_TEXT_SIZE_MAX_KEY));
+  if (textMax.fault) report(textMax.fault);
   return {
     ...updates.prefs,
     updateFaults: updates.faults,
     terminalReplayRingBytes: ring.bytes,
     terminalReplayRingFault: ring.fault,
+    phoneTextSizeMax: textMax.size,
+    phoneTextSizeMaxFault: textMax.fault,
     theme: get<ThemePref>(KEY_THEME) ?? DEFAULT_PREFERENCES.theme,
     themeId: get<string>(KEY_THEME_ID) ?? DEFAULT_PREFERENCES.themeId,
     backgroundKind:
@@ -482,6 +559,13 @@ export async function loadPreferences(): Promise<Preferences> {
       get<string>(KEY_UI_FONT_FAMILY) ?? DEFAULT_PREFERENCES.uiFontFamily,
     codeFontFamily:
       get<string>(KEY_CODE_FONT_FAMILY) ?? DEFAULT_PREFERENCES.codeFontFamily,
+    codeFontWeight: coerceFontWeight(
+      get<string>(KEY_CODE_FONT_WEIGHT) ?? DEFAULT_PREFERENCES.codeFontWeight,
+    ),
+    boldStep: coerceBoldStep(map.get(KEY_BOLD_STEP)),
+    terminalFontNotice:
+      get<boolean>(KEY_TERMINAL_FONT_NOTICE) ??
+      DEFAULT_PREFERENCES.terminalFontNotice,
     editorFontOverride:
       get<boolean>(KEY_EDITOR_FONT_OVERRIDE) ??
       DEFAULT_PREFERENCES.editorFontOverride,
@@ -491,6 +575,7 @@ export async function loadPreferences(): Promise<Preferences> {
     terminalFontOverride:
       get<boolean>(KEY_TERMINAL_FONT_OVERRIDE) ??
       DEFAULT_PREFERENCES.terminalFontOverride,
+    surfaceFontSizes: coerceSurfaceFontSizes(get(KEY_SURFACE_FONT_SIZES)),
     customInstructions:
       get<string>(KEY_CUSTOM_INSTRUCTIONS) ??
       DEFAULT_PREFERENCES.customInstructions,
@@ -565,6 +650,7 @@ export async function loadPreferences(): Promise<Preferences> {
     explorerGitDecorations:
       get<boolean>(KEY_EXPLORER_GIT_DECORATIONS) ??
       DEFAULT_PREFERENCES.explorerGitDecorations,
+    explorerSearchMatch: readSearchMatch(map.get(KEY_EXPLORER_SEARCH_MATCH)),
     terminalWebglEnabled:
       get<boolean>(KEY_TERMINAL_WEBGL_ENABLED) ??
       DEFAULT_PREFERENCES.terminalWebglEnabled,
@@ -593,6 +679,9 @@ export async function loadPreferences(): Promise<Preferences> {
       get<number>(KEY_TERMINAL_SCROLLBACK) ??
         DEFAULT_PREFERENCES.terminalScrollback,
     ),
+    terminalComposeAutocorrect:
+      get<boolean>(KEY_TERMINAL_COMPOSE_AUTOCORRECT) ??
+      DEFAULT_PREFERENCES.terminalComposeAutocorrect,
     lastWslDistro:
       get<string | null>(KEY_LAST_WSL_DISTRO) ??
       DEFAULT_PREFERENCES.lastWslDistro,
@@ -645,6 +734,9 @@ export async function loadPreferences(): Promise<Preferences> {
  * user never touched.
  */
 async function migrateFonts(map: Map<string, unknown>): Promise<void> {
+  // Before the General one: it reads the switch as the person left it, and
+  // the bold a terminal drew counts only while its own font was on.
+  await migrateBold(map);
   const migration = migrateFontPrefs((k) => map.get(k), isPhoneBuild());
   if (migration === null) return;
   const writes: [string, unknown][] = [
@@ -652,13 +744,48 @@ async function migrateFonts(map: Map<string, unknown>): Promise<void> {
     [KEY_EDITOR_FONT_OVERRIDE, migration.editorFontOverride],
     [KEY_FONT_SETTINGS_VERSION, FONT_SETTINGS_VERSION],
   ];
+  // The terminal switch the upgrade itself turns on, which Settings says once.
+  const turnedOn =
+    migration.terminalFontOverride && !map.has(KEY_TERMINAL_FONT_OVERRIDE);
+  if (turnedOn) writes.push([KEY_TERMINAL_FONT_NOTICE, true]);
   for (const [key, value] of writes) {
     // A switch the user already set is theirs, never the migration's.
-    if (key !== KEY_FONT_SETTINGS_VERSION && map.has(key)) continue;
+    if (
+      key !== KEY_FONT_SETTINGS_VERSION &&
+      key !== KEY_TERMINAL_FONT_NOTICE &&
+      map.has(key)
+    )
+      continue;
     await store.set(key, value);
     map.set(key, value);
   }
   await store.save();
+}
+
+/**
+ * Saves the bold step the retired bold pickers' choice comes to, once. Their
+ * keys stay as they were, so nothing a person chose is erased. A failed write
+ * fails the load, as `migrateFonts` does.
+ */
+async function migrateBold(map: Map<string, unknown>): Promise<void> {
+  const step = migrateBoldStep((k) => map.get(k));
+  if (step === null) return;
+  await store.set(KEY_BOLD_STEP, step);
+  map.set(KEY_BOLD_STEP, step);
+  await store.save();
+}
+
+/** Settings has said the upgrade turned the terminal's own font on. */
+export async function clearTerminalFontNotice(): Promise<void> {
+  await writePref(KEY_TERMINAL_FONT_NOTICE, false);
+}
+
+export async function setCodeFontWeight(value: string): Promise<void> {
+  await writePref(KEY_CODE_FONT_WEIGHT, coerceFontWeight(value));
+}
+
+export async function setBoldStep(value: number): Promise<void> {
+  await writePref(KEY_BOLD_STEP, coerceBoldStep(value));
 }
 
 export async function setFontSize(value: number): Promise<void> {
@@ -679,6 +806,20 @@ export async function setEditorFontOverride(value: boolean): Promise<void> {
 
 export async function setTerminalFontOverride(value: boolean): Promise<void> {
   await writePref(KEY_TERMINAL_FONT_OVERRIDE, value);
+}
+
+/**
+ * The file sidebar's or the board's own size, or `null` to have it follow the
+ * General size again. The terminal and the editor have their own switches.
+ */
+export async function setSurfaceFontSize(
+  surface: PlainSurface,
+  size: number | null,
+): Promise<void> {
+  const next = coerceSurfaceFontSizes(await store.get(KEY_SURFACE_FONT_SIZES));
+  if (size === null) delete next[surface];
+  else next[surface] = clampFontSize(size);
+  await writePref(KEY_SURFACE_FONT_SIZES, next);
 }
 
 export async function setLspActivation(
@@ -893,7 +1034,8 @@ export async function setTerminalFontFamily(value: string): Promise<void> {
 
 /** One list feeds both the picker and the allowlist, so a weight offered is a
  * weight that survives reload. */
-export const TERMINAL_FONT_WEIGHTS = [
+/** The weights offered for the General code font and the terminal's own. */
+export const FONT_WEIGHTS = [
   { value: "100", label: "Thin" },
   { value: "200", label: "Extra-Light" },
   { value: "300", label: "Light" },
@@ -903,13 +1045,11 @@ export const TERMINAL_FONT_WEIGHTS = [
   { value: "bold", label: "Bold" },
 ] as const;
 
-const TERMINAL_FONT_WEIGHT_VALUES = new Set<string>(
-  TERMINAL_FONT_WEIGHTS.map((w) => w.value),
-);
+const FONT_WEIGHT_VALUES = new Set<string>(FONT_WEIGHTS.map((w) => w.value));
 
 export function coerceFontWeight(value: string): string {
   const v = value.trim();
-  return TERMINAL_FONT_WEIGHT_VALUES.has(v) ? v : "normal";
+  return FONT_WEIGHT_VALUES.has(v) ? v : FONT_WEIGHT_DEFAULT;
 }
 
 export async function setTerminalFontWeight(value: string): Promise<void> {
@@ -949,6 +1089,11 @@ export async function setPhoneTerminalFontSize(value: number): Promise<void> {
   );
 }
 
+/** Refuses, and stores nothing, for a size no step of iOS has. */
+export async function setPhoneTextSizeMax(value: IosTextSize): Promise<void> {
+  await writePref(PHONE_TEXT_SIZE_MAX_KEY, checkPhoneTextSizeMax(value));
+}
+
 type TerminalFontPrefs = Parameters<typeof terminalFont>[0];
 
 /**
@@ -977,6 +1122,10 @@ export function terminalFontWeightOf(prefs: TerminalFontPrefs): string {
   return terminalFont(prefs, isPhoneBuild()).weight;
 }
 
+export function terminalFontBoldWeightOf(prefs: TerminalFontPrefs): string {
+  return terminalFont(prefs, isPhoneBuild()).boldWeight;
+}
+
 export function terminalLetterSpacingOf(prefs: TerminalFontPrefs): number {
   return terminalFont(prefs, isPhoneBuild()).letterSpacing;
 }
@@ -991,6 +1140,35 @@ function clampScrollback(value: number): number {
 
 export async function setTerminalScrollback(value: number): Promise<void> {
   await writePref(KEY_TERMINAL_SCROLLBACK, clampScrollback(value));
+}
+
+/**
+ * The stored way, or fuzzy when none is stored. A value no build knows is
+ * said aloud and searched fuzzy, never taken as a third way.
+ */
+function readSearchMatch(stored: unknown): SearchMatch {
+  if (stored === undefined) return DEFAULT_PREFERENCES.explorerSearchMatch;
+  if (isSearchMatch(stored)) return stored;
+  console.error(
+    `[hylla] ${KEY_EXPLORER_SEARCH_MATCH}: unknown value ${JSON.stringify(stored)}; searching ${DEFAULT_PREFERENCES.explorerSearchMatch}`,
+  );
+  return DEFAULT_PREFERENCES.explorerSearchMatch;
+}
+
+/** Refuses, and stores nothing, for a way the search does not know. */
+export async function setExplorerSearchMatch(
+  value: SearchMatch,
+): Promise<void> {
+  if (!isSearchMatch(value)) {
+    throw new Error(`unknown search matching: ${String(value)}`);
+  }
+  await writePref(KEY_EXPLORER_SEARCH_MATCH, value);
+}
+
+export async function setTerminalComposeAutocorrect(
+  value: boolean,
+): Promise<void> {
+  await writePref(KEY_TERMINAL_COMPOSE_AUTOCORRECT, value);
 }
 
 /** Refuses, and stores nothing, for a size no terminal can open with. */
@@ -1098,84 +1276,104 @@ export async function setUpdatePref<K extends keyof UpdatePrefs>(
 
 export type PrefKey = keyof Preferences;
 
-/** Subscribe to changes from any window (settings → main). */
+/**
+ * Subscribe to changes from any window (settings → main). Each value is read
+ * as a load reads its row (`readPreferences`): one that carries nothing, as a
+ * deleted key's does, is the shipped value, and one out of range is brought
+ * into it. A window that took it raw would throw on it and draw nothing.
+ */
 export async function onPreferencesChange(
   cb: (key: PrefKey, value: unknown) => void,
 ): Promise<UnlistenFn> {
-  const map: Record<string, PrefKey> = {
-    [KEY_THEME]: "theme",
-    [KEY_THEME_ID]: "themeId",
-    [KEY_BG_KIND]: "backgroundKind",
-    [KEY_BG_IMAGE_ID]: "backgroundImageId",
-    [KEY_BG_OPACITY]: "backgroundOpacity",
-    [KEY_BG_BLUR]: "backgroundBlur",
-    [KEY_DEFAULT_MODEL]: "defaultModelId",
-    [KEY_EDITOR_THEME]: "editorTheme",
-    [KEY_EDITOR_FONT_SIZE]: "editorFontSize",
-    [KEY_FONT_SIZE]: "fontSize",
-    [KEY_UI_FONT_FAMILY]: "uiFontFamily",
-    [KEY_CODE_FONT_FAMILY]: "codeFontFamily",
-    [KEY_EDITOR_FONT_OVERRIDE]: "editorFontOverride",
-    [KEY_TERMINAL_FONT_OVERRIDE]: "terminalFontOverride",
-    [KEY_CUSTOM_INSTRUCTIONS]: "customInstructions",
-    [KEY_AUTOSTART]: "autostart",
-    [KEY_RESTORE_WINDOW]: "restoreWindowState",
-    [KEY_AUTOCOMPLETE_ENABLED]: "autocompleteEnabled",
-    [KEY_AUTOCOMPLETE_TRIGGER]: "autocompleteTrigger",
-    [KEY_AUTOCOMPLETE_PROVIDER]: "autocompleteProvider",
-    [KEY_AUTOCOMPLETE_MODEL]: "autocompleteModelId",
-    [KEY_LMSTUDIO_BASE_URL]: "lmstudioBaseURL",
-    [KEY_LMSTUDIO_MODEL_ID]: "lmstudioModelId",
-    [KEY_MLX_BASE_URL]: "mlxBaseURL",
-    [KEY_MLX_MODEL_ID]: "mlxModelId",
-    [KEY_OLLAMA_BASE_URL]: "ollamaBaseURL",
-    [KEY_OLLAMA_MODEL_ID]: "ollamaModelId",
-    [KEY_OPENAI_COMPAT_BASE_URL]: "openaiCompatibleBaseURL",
-    [KEY_OPENAI_COMPAT_MODEL_ID]: "openaiCompatibleModelId",
-    [KEY_OPENAI_COMPAT_CONTEXT_LIMIT]: "openaiCompatibleContextLimit",
-    [KEY_CUSTOM_ENDPOINTS]: "customEndpoints",
-    [KEY_OPENROUTER_MODEL_ID]: "openrouterModelId",
-    [KEY_STT_PROVIDER]: "sttProvider",
-    [KEY_GROQ_STT_MODEL]: "groqSttModel",
-    [KEY_WHISPERCPP_BASE_URL]: "whispercppBaseURL",
-    [KEY_FAVORITE_MODELS]: "favoriteModelIds",
-    [KEY_RECENT_MODELS]: "recentModelIds",
-    [KEY_VIM_MODE]: "vimMode",
-    [KEY_EDITOR_WORD_WRAP]: "editorWordWrap",
-    [KEY_SHOW_HIDDEN]: "showHidden",
-    [KEY_EXPLORER_GIT_DECORATIONS]: "explorerGitDecorations",
-    [KEY_TERMINAL_WEBGL_ENABLED]: "terminalWebglEnabled",
-    [KEY_TERMINAL_CURSOR_BLINK]: "terminalCursorBlink",
-    [KEY_TERMINAL_FONT_FAMILY]: "terminalFontFamily",
-    [KEY_TERMINAL_FONT_WEIGHT]: "terminalFontWeight",
-    [KEY_TERMINAL_SHELL]: "terminalShell",
-    [KEY_TERMINAL_LETTER_SPACING]: "terminalLetterSpacing",
-    [KEY_TERMINAL_FONT_SIZE]: "terminalFontSize",
-    [KEY_PHONE_TERMINAL_FONT_SIZE]: "phoneTerminalFontSize",
-    [KEY_TERMINAL_SCROLLBACK]: "terminalScrollback",
-    [REPLAY_RING_KEY]: "terminalReplayRingBytes",
-    [KEY_LAST_WSL_DISTRO]: "lastWslDistro",
-    [KEY_ZOOM_LEVEL]: "zoomLevel",
-    [KEY_AGENT_NOTIFICATIONS]: "agentNotifications",
-    [KEY_DEFAULT_WORKSPACE_ENV]: "defaultWorkspaceEnv",
-    [KEY_SHORTCUTS]: "shortcuts",
-    [KEY_EDITOR_AUTO_SAVE_MODE]: "editorAutoSaveMode",
-    [KEY_EDITOR_AUTO_SAVE_DELAY]: "editorAutoSaveDelay",
-    [KEY_EDITOR_FORMAT_ON_SAVE]: "editorFormatOnSave",
-    [KEY_EDITOR_FORMATTER]: "editorFormatter",
-    [KEY_EDITOR_FORMATTER_BY_LANG]: "editorFormatterByLang",
-    [KEY_EDITOR_CUSTOM_FORMAT_COMMAND]: "editorCustomFormatCommand",
-    [KEY_LSP_ACTIVATION]: "lspActivation",
-    [KEY_LSP_CUSTOM_SERVERS]: "lspCustomServers",
-    [UPDATE_KEYS.updateMode]: "updateMode",
-    [UPDATE_KEYS.updateChannel]: "updateChannel",
-    [UPDATE_KEYS.updateApply]: "updateApply",
-  };
   return listen<{ key: string; value: unknown }>(PREFS_CHANGED_EVENT, (e) => {
-    const mapped = map[e.payload.key];
-    if (mapped) cb(mapped, e.payload.value);
+    // A name the object inherits, as `constructor`, is no setting's key.
+    const mapped = PREF_KEYS[e.payload.key] as PrefKey | undefined;
+    if (typeof mapped !== "string") return;
+    const row = new Map<string, unknown>();
+    if (e.payload.value !== null && e.payload.value !== undefined) {
+      row.set(e.payload.key, e.payload.value);
+    }
+    cb(mapped, readPreferences(row, reportFault)[mapped]);
   });
 }
+
+/** Each saved key a window hears a change to, and the setting it holds. */
+export const PREF_KEYS: Readonly<Record<string, PrefKey>> = {
+  [KEY_THEME]: "theme",
+  [KEY_THEME_ID]: "themeId",
+  [KEY_BG_KIND]: "backgroundKind",
+  [KEY_BG_IMAGE_ID]: "backgroundImageId",
+  [KEY_BG_OPACITY]: "backgroundOpacity",
+  [KEY_BG_BLUR]: "backgroundBlur",
+  [KEY_DEFAULT_MODEL]: "defaultModelId",
+  [KEY_EDITOR_THEME]: "editorTheme",
+  [KEY_EDITOR_FONT_SIZE]: "editorFontSize",
+  [KEY_FONT_SIZE]: "fontSize",
+  [KEY_UI_FONT_FAMILY]: "uiFontFamily",
+  [KEY_CODE_FONT_FAMILY]: "codeFontFamily",
+  [KEY_CODE_FONT_WEIGHT]: "codeFontWeight",
+  [KEY_BOLD_STEP]: "boldStep",
+  [KEY_TERMINAL_FONT_NOTICE]: "terminalFontNotice",
+  [KEY_EDITOR_FONT_OVERRIDE]: "editorFontOverride",
+  [KEY_TERMINAL_FONT_OVERRIDE]: "terminalFontOverride",
+  [KEY_SURFACE_FONT_SIZES]: "surfaceFontSizes",
+  [KEY_CUSTOM_INSTRUCTIONS]: "customInstructions",
+  [KEY_AUTOSTART]: "autostart",
+  [KEY_RESTORE_WINDOW]: "restoreWindowState",
+  [KEY_AUTOCOMPLETE_ENABLED]: "autocompleteEnabled",
+  [KEY_AUTOCOMPLETE_TRIGGER]: "autocompleteTrigger",
+  [KEY_AUTOCOMPLETE_PROVIDER]: "autocompleteProvider",
+  [KEY_AUTOCOMPLETE_MODEL]: "autocompleteModelId",
+  [KEY_LMSTUDIO_BASE_URL]: "lmstudioBaseURL",
+  [KEY_LMSTUDIO_MODEL_ID]: "lmstudioModelId",
+  [KEY_MLX_BASE_URL]: "mlxBaseURL",
+  [KEY_MLX_MODEL_ID]: "mlxModelId",
+  [KEY_OLLAMA_BASE_URL]: "ollamaBaseURL",
+  [KEY_OLLAMA_MODEL_ID]: "ollamaModelId",
+  [KEY_OPENAI_COMPAT_BASE_URL]: "openaiCompatibleBaseURL",
+  [KEY_OPENAI_COMPAT_MODEL_ID]: "openaiCompatibleModelId",
+  [KEY_OPENAI_COMPAT_CONTEXT_LIMIT]: "openaiCompatibleContextLimit",
+  [KEY_CUSTOM_ENDPOINTS]: "customEndpoints",
+  [KEY_OPENROUTER_MODEL_ID]: "openrouterModelId",
+  [KEY_STT_PROVIDER]: "sttProvider",
+  [KEY_GROQ_STT_MODEL]: "groqSttModel",
+  [KEY_WHISPERCPP_BASE_URL]: "whispercppBaseURL",
+  [KEY_FAVORITE_MODELS]: "favoriteModelIds",
+  [KEY_RECENT_MODELS]: "recentModelIds",
+  [KEY_VIM_MODE]: "vimMode",
+  [KEY_EDITOR_WORD_WRAP]: "editorWordWrap",
+  [KEY_SHOW_HIDDEN]: "showHidden",
+  [KEY_EXPLORER_GIT_DECORATIONS]: "explorerGitDecorations",
+  [KEY_EXPLORER_SEARCH_MATCH]: "explorerSearchMatch",
+  [KEY_TERMINAL_WEBGL_ENABLED]: "terminalWebglEnabled",
+  [KEY_TERMINAL_CURSOR_BLINK]: "terminalCursorBlink",
+  [KEY_TERMINAL_FONT_FAMILY]: "terminalFontFamily",
+  [KEY_TERMINAL_FONT_WEIGHT]: "terminalFontWeight",
+  [KEY_TERMINAL_SHELL]: "terminalShell",
+  [KEY_TERMINAL_LETTER_SPACING]: "terminalLetterSpacing",
+  [KEY_TERMINAL_FONT_SIZE]: "terminalFontSize",
+  [KEY_PHONE_TERMINAL_FONT_SIZE]: "phoneTerminalFontSize",
+  [PHONE_TEXT_SIZE_MAX_KEY]: "phoneTextSizeMax",
+  [KEY_TERMINAL_SCROLLBACK]: "terminalScrollback",
+  [KEY_TERMINAL_COMPOSE_AUTOCORRECT]: "terminalComposeAutocorrect",
+  [REPLAY_RING_KEY]: "terminalReplayRingBytes",
+  [KEY_LAST_WSL_DISTRO]: "lastWslDistro",
+  [KEY_ZOOM_LEVEL]: "zoomLevel",
+  [KEY_AGENT_NOTIFICATIONS]: "agentNotifications",
+  [KEY_DEFAULT_WORKSPACE_ENV]: "defaultWorkspaceEnv",
+  [KEY_SHORTCUTS]: "shortcuts",
+  [KEY_EDITOR_AUTO_SAVE_MODE]: "editorAutoSaveMode",
+  [KEY_EDITOR_AUTO_SAVE_DELAY]: "editorAutoSaveDelay",
+  [KEY_EDITOR_FORMAT_ON_SAVE]: "editorFormatOnSave",
+  [KEY_EDITOR_FORMATTER]: "editorFormatter",
+  [KEY_EDITOR_FORMATTER_BY_LANG]: "editorFormatterByLang",
+  [KEY_EDITOR_CUSTOM_FORMAT_COMMAND]: "editorCustomFormatCommand",
+  [KEY_LSP_ACTIVATION]: "lspActivation",
+  [KEY_LSP_CUSTOM_SERVERS]: "lspCustomServers",
+  [UPDATE_KEYS.updateMode]: "updateMode",
+  [UPDATE_KEYS.updateChannel]: "updateChannel",
+  [UPDATE_KEYS.updateApply]: "updateApply",
+};
 
 // API key changes are stored in OS keychain (not the prefs store),
 // so we broadcast via a Tauri event for cross-window listeners.

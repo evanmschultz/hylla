@@ -3,6 +3,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { roleOf } from "@/styles/textRole.test-support";
 import { LinkDot } from "./LinkDot";
 
 afterEach(cleanup);
@@ -128,5 +129,41 @@ describe("the link indicator", () => {
       "above",
       "below",
     ]);
+  });
+});
+
+function openDot(touch: boolean): Record<string, string | null> {
+  render(
+    <LinkDot
+      tone="live"
+      label="Connected"
+      detail={["Encrypted link to mac"]}
+      actions={[{ label: "Pause", onClick: () => {} }]}
+      touch={touch}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Connected" }));
+  return {
+    label: roleOf(screen.getByText("Connected")),
+    detail: roleOf(screen.getByText("Encrypted link to mac")),
+    action: roleOf(screen.getByRole("button", { name: "Pause" })),
+  };
+}
+
+describe("the link indicator's words", () => {
+  it("read as body text where a finger opens it", () => {
+    expect(openDot(true)).toEqual({
+      label: "body",
+      detail: "body",
+      action: "body",
+    });
+  });
+
+  it("are the status bar's small text on the desktop", () => {
+    expect(openDot(false)).toEqual({
+      label: "small",
+      detail: "small",
+      action: "small",
+    });
   });
 });

@@ -2,7 +2,15 @@
 
     <root>/hylla-lanetest-<job>/          minted here, marker `.hylla-lanetest` naming <job>
         data/                             the lane binary's HYLLA_DATA_DIR
+        home/                             the lane app's HOME, ZDOTDIR and XDG dirs (`home_env`)
+            workspace/                    the folder the app is launched on
         pids.json                         every process launched for the lane: pid + identity
+
+WHY A HOME OF ITS OWN: a lane app given the developer's HOME roots its file explorer, search and
+terminals at his home folder. Its walks opened Desktop, Documents and Downloads, which made macOS
+ask him for access to them, and its terminals ran his own login shell, startup files and history.
+Under this HOME every one of those lands in throwaway folders; the shell startup files here source
+nothing of his. `release` deletes it with the rest of the dir.
 
 WHY PID + IDENTITY, NEVER A NAME MATCH: `pkill -f` kills other sessions. A pid alone is reused by the
 OS, so each record also carries the process start time and executable `ps` reported at launch, and a
@@ -24,12 +32,19 @@ mint (no marker, wrong job in the marker, a symlink, not a direct child of the r
 name), keeps a dir some process still holds, and touches simulators only for a dir it minted —
 and even then keeps any device whose owner pid still lives.
 
+`orphans` finds the test-app state `release` can never reach: `~/Library` entries for
+`app.hylla.test.<job>` whose job has no registered lane worktree, no test dir, and no process
+holding them. It lists them; `--execute` deletes exactly those. `io.hylla.*` and every identifier
+outside the test prefix are never read.
+
     python3 -B lanetest.py release <job>
+    python3 -B lanetest.py orphans [--execute]
 """
 
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -53,6 +68,17 @@ TEST_ID = re.compile(r"^(app\.hylla\.test|io\.hylla\.mobile\.test)\.[a-z0-9-]+$"
 SIM_RUNNER = None
 PIDS = "pids.json"
 DATA = "data"
+HOME = "home"
+WORKSPACE = "workspace"
+# Relative to the lane HOME. Every variable that names where a shell or tool keeps its own state.
+HOME_DIRS = {"ZDOTDIR": "", "XDG_CONFIG_HOME": ".config", "XDG_CACHE_HOME": ".cache",
+             "XDG_DATA_HOME": os.path.join(".local", "share"),
+             "XDG_STATE_HOME": os.path.join(".local", "state")}
+HISTFILE = ".zsh_history"
+# What zsh reads from ZDOTDIR. The app's own shell integration sources these as the user's files.
+ZSH_FILES = (".zshenv", ".zprofile", ".zshrc", ".zlogin")
+ZSH_BODY = ("# A lane test app's shell. It sources none of the developer's startup files.\n"
+            "export HISTFILE={histfile}\n")
 # SIGTERM, then this long before SIGKILL: a Tauri app flushes its stores on TERM.
 TERM_GRACE_S = 10.0
 
@@ -98,11 +124,55 @@ def ensure(job, root=None):
     else:
         reap._confine(path)
         os.mkdir(path)
+        # Minted only here, with the dir, so its absence marks a dir from before lane HOMEs.
+        os.mkdir(os.path.join(path, HOME))
         with open(os.path.join(path, MARKER), "x", encoding="utf-8") as fh:
             fh.write(job + "\n")
     data = os.path.join(path, DATA)
     os.makedirs(data, exist_ok=True)
     return path, data
+
+
+def home_env(job, root=None):
+    """The job's lane HOME, made when absent. Returns (env, launch dir).
+
+    `env` holds HOME, ZDOTDIR, HISTFILE and the XDG dirs, every one inside the job's test dir; the
+    launch dir is the folder the app opens on. The shell startup files are written every time, so
+    one a test or a shell edited never carries into the next launch.
+
+    WHY A DIR WITHOUT ONE IS REFUSED: it was minted before lane apps had a HOME, when they ran
+    under the developer's. Its data dir may hold spaces and tabs rooted at his home, which the app
+    restores and authorizes on the next launch. Only `release` clears it.
+    """
+    root = reap._root(root)
+    path, _ = ensure(job, root)
+    home = os.path.join(path, HOME)
+    if not os.path.lexists(home):
+        raise LaneTestError(f"{path} was made before lane apps had a HOME of their own; its data "
+                            "may reopen folders in the developer's home. Run `python3 -B "
+                            f".claude/tools/lanes.py release {job}`, then launch again")
+    for d in (home, os.path.join(home, WORKSPACE)):
+        if os.path.islink(d):
+            raise LaneTestError(f"{d} is a symlink; a lane HOME is never followed elsewhere")
+        os.makedirs(d, exist_ok=True)
+    env = {"HOME": home}
+    for var, rel in HOME_DIRS.items():
+        env[var] = os.path.join(home, rel) if rel else home
+        if os.path.islink(env[var]):
+            raise LaneTestError(f"{env[var]} is a symlink; a lane HOME is never followed elsewhere")
+        os.makedirs(env[var], exist_ok=True)
+    env["HISTFILE"] = os.path.join(home, HISTFILE)
+    body = ZSH_BODY.format(histfile=shlex.quote(env["HISTFILE"]))
+    # A symlink here would send the shell's writes wherever it points.
+    for name in ZSH_FILES + (HISTFILE,):
+        target = os.path.join(home, name)
+        if os.path.islink(target):
+            os.unlink(target)
+        if name == HISTFILE:
+            continue
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write(body)
+    return env, os.path.join(home, WORKSPACE)
 
 
 def refusal(path, job, root):
@@ -195,27 +265,126 @@ def identifiers(path):
     return ids
 
 
+def _library_targets(ident):
+    """Every path macOS keeps `ident`'s own state at under LIBRARY."""
+    return [os.path.join(LIBRARY, d, ident) for d in LIBRARY_DIRS] + [
+        os.path.join(LIBRARY, "Preferences", ident + ".plist"),
+        os.path.join(LIBRARY, "Saved Application State", ident + ".savedState")]
+
+
+def _remove_library(target, report, dry_run):
+    if not os.path.lexists(target):
+        return
+    if os.path.islink(target):
+        report["kept"].append((target, "symlink: never followed"))
+        return
+    if not dry_run:
+        # Under a test confinement, a suite that forgot to point LIBRARY away fails loud here.
+        reap._confine(target)
+        if os.path.isdir(target):
+            shutil.rmtree(target)
+        else:
+            os.unlink(target)
+    report["deleted"].append(target)
+
+
 def _release_library(path, report, dry_run):
     for ident in identifiers(path):
         if not isinstance(ident, str) or not TEST_ID.fullmatch(ident):
             report["kept"].append((f"identifier {ident!r}", "not a lane test identifier"))
             continue
-        for target in [os.path.join(LIBRARY, d, ident) for d in LIBRARY_DIRS] + [
-                os.path.join(LIBRARY, "Preferences", ident + ".plist"),
-                os.path.join(LIBRARY, "Saved Application State", ident + ".savedState")]:
-            if not os.path.lexists(target):
-                continue
-            if os.path.islink(target):
-                report["kept"].append((target, "symlink: never followed"))
-                continue
-            if not dry_run:
-                # Under a test confinement, a suite that forgot to point LIBRARY away fails loud here.
-                reap._confine(target)
-                if os.path.isdir(target):
-                    shutil.rmtree(target)
-                else:
-                    os.unlink(target)
-            report["deleted"].append(target)
+        for target in _library_targets(ident):
+            _remove_library(target, report, dry_run)
+
+
+# Only the desktop test prefix: `io.hylla.*` names the developer's own apps, and the mobile test
+# identifiers share that prefix, so this never reads it.
+ORPHAN_ID = re.compile(r"^app\.hylla\.test\.([a-z0-9-]+)$")
+# Leftovers MACHINE.md leaves to the developer's own decision: reported, never deleted.
+REPORT_ONLY_JOBS = frozenset({"selfpair"})
+
+
+def library_ident(path):
+    """The bundle identifier a Library entry belongs to: its name less a .plist/.savedState."""
+    name = os.path.basename(path)
+    for suffix in (".plist", ".savedState"):
+        if name.endswith(suffix):
+            return name[:-len(suffix)]
+    return name
+
+
+def _library_entries():
+    """{identifier: [paths]} for every existing `app.hylla.test.<job>` entry under LIBRARY, at
+    exactly the paths `_library_targets` names."""
+    found = {}
+    for d in LIBRARY_DIRS + ("Preferences", "Saved Application State"):
+        base = os.path.join(LIBRARY, d)
+        try:
+            names = sorted(os.listdir(base))
+        except FileNotFoundError:
+            continue
+        for name in names:
+            path = os.path.join(base, name)
+            ident = library_ident(name)
+            m = ORPHAN_ID.fullmatch(ident)
+            if m and valid_job(m.group(1)) and path in _library_targets(ident):
+                found.setdefault(ident, []).append(path)
+    return found
+
+
+def orphans(root=None, repo=None, lsof=None, execute=False):
+    """Test-app state under LIBRARY whose job has no registered lane worktree, no test dir, and no
+    running process holding it. Deleted only with `execute`; returns {"deleted", "kept", "failed"}.
+
+    WHY: `release` clears Library state only for a job whose test dir it minted, so state from a
+    job whose dir is gone, or was never minted, can never be cleared there. Every undecidable case
+    keeps: an unreadable lane listing raises, no lsof snapshot keeps all. Ownership and the test dir
+    are asked again at the delete.
+    """
+    root = reap._root(root)
+    repo = repo or reap.REPO
+    lanes = reap._live_lanes(reap._registered_worktrees(repo))
+    report = {"deleted": [], "kept": [], "failed": []}
+    entries = _library_entries()
+    if not entries:
+        return report
+    text = (lsof or reap.lsof_snapshot)()
+    listed = bool(text) and any(line.startswith("p") for line in text.splitlines())
+    for ident, paths in sorted(entries.items()):
+        job = ORPHAN_ID.fullmatch(ident).group(1)
+        if job in REPORT_ONLY_JOBS:
+            why = "the developer's call (MACHINE.md): reported, never deleted"
+        elif reap._owned_by(job, lanes):
+            why = "a registered lane worktree owns the job"
+        elif os.path.lexists(testdir(job, root)):
+            why = "its lane test dir exists: `lanes.py release` clears it"
+        elif not listed:
+            why = "lsof unavailable or failed: in-use undecidable"
+        elif any(_holders(text, p) for p in paths):
+            why = "a running process holds it"
+        elif execute and (not reap._still_unowned(repo, job) or os.path.lexists(testdir(job, root))):
+            why = "a lane or test dir claimed the job between the listing and the delete"
+        else:
+            why = None
+        if why:
+            report["kept"].append((ident, why))
+            continue
+        for path in paths:
+            try:
+                _remove_library(path, report, dry_run=not execute)
+            except OSError as e:
+                report["failed"].append((path, str(e)))
+    return report
+
+
+def format_orphans(report, execute=False):
+    verb = "deleted" if execute else "would delete"
+    lines = [f"{verb} {p}" for p in report["deleted"]]
+    lines += [f"kept {label}: {why}" for label, why in report["kept"]]
+    lines += [f"FAILED {p}: {why}" for p, why in report["failed"]]
+    if report["deleted"] and not execute:
+        lines.append("dry run: nothing deleted; rerun with --execute to delete the paths above")
+    return "\n".join(lines)
 
 
 def spawn(job, argv, role, root=None, env=None, log=None, cwd=None):
@@ -288,6 +457,24 @@ def _stop(rec, report, dry_run):
         report["killed"].append(label)
 
 
+def stop_role(job, role, root=None):
+    """Stop every process recorded for `job` under `role`, each only while it is still the process
+    recorded (`_stop`). Returns the release-shaped report; nothing recorded is an empty one."""
+    report = {"killed": [], "gone": [], "kept": [], "failed": []}
+    root = reap._root(root)
+    path = testdir(job, root)
+    if not os.path.lexists(path):
+        return report
+    why = refusal(path, job, root)
+    if why:
+        report["failed"].append((path, why))
+        return report
+    for rec in records(path):
+        if rec.get("role") == role:
+            _stop(rec, report, False)
+    return report
+
+
 def _holders(text, path):
     """The pids an `lsof -Fn` listing shows holding an open file or cwd at or inside `path`."""
     real = os.path.realpath(path)
@@ -314,12 +501,14 @@ def _stop_strays(job, path, root, text, report, dry_run):
     WHY: a lane app re-executes itself as its terminal-sessions daemon, which detaches and outlives
     the app, so no launcher ever saw its pid to record it. It kept the data dir open and release
     kept the dir for it, forever. Ours only when BOTH hold: its executable is inside one of this
-    job's build dirs, and it holds a file in this job's test dir. An installed or Dev app runs
-    from neither, and the protected build dir is never in the list.
+    job's build dirs or this job's own test dir, and it holds a file in this job's test dir. The
+    test dir counts because an app on the shared backend (`lanes.py app --backend main`) is bundled
+    into it and runs from there. An installed or Dev app runs from none of them, and the protected
+    build dir is never in the list.
     WHY TERM ONLY: a pid nobody recorded is proven ours by what `ps` and `lsof` say now, a weaker
     proof than a recorded identity; one that ignores TERM is reported, never forced.
     """
-    builds = _lane_build_dirs(job, root)
+    builds = _lane_build_dirs(job, root) + [os.path.realpath(path)]
     signalled = 0
     for pid in sorted(_holders(text, path)):
         now = identity(pid) if pid > 1 and pid != os.getpid() else None
@@ -448,6 +637,11 @@ def main(argv):
         dry = "--dry-run" in argv[2:]
         report = release(argv[1], dry_run=dry)
         print(format_release(report, dry) or f"nothing recorded for {argv[1]}")
+        return 1 if report["failed"] else 0
+    if argv[:1] == ["orphans"] and argv[1:] in ([], ["--execute"]):
+        execute = argv[1:] == ["--execute"]
+        report = orphans(execute=execute)
+        print(format_orphans(report, execute) or "no lane test app state under " + LIBRARY)
         return 1 if report["failed"] else 0
     print(__doc__, file=sys.stderr)
     return 2

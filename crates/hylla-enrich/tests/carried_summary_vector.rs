@@ -1,7 +1,8 @@
-//! A summary carried across a re-ingest stays searchable by its summary: the
+//! A summary that survives a re-ingest stays searchable by its summary: a
 //! carried node holds an OPEN summary vector at HEAD, bound to its new
-//! generation. A summary is always embedded (DL-320 item 3), so a carried text
-//! with no live vector is a node nobody can find by what it means.
+//! generation, and a kept row keeps the vector it already had. A summary is
+//! always embedded (DL-320 item 3), so a surviving text with no live vector is
+//! a node nobody can find by what it means.
 //!
 //! Real ingest (`code_only_pipeline`), real enrichment submits, real on-disk
 //! SQLite; vector rows read back through a raw connection by enumeration.
@@ -307,6 +308,29 @@ fn summary(node: &Node) -> Option<&str> {
     node.enrichment.as_ref().map(|e| e.summary.as_str())
 }
 
+/// Asserts `node` holds exactly one open summary vector, on its live
+/// generation, and that it embeds `text`.
+fn assert_one_live_summary_vector(world: &World, node: &Node, text: &str, why: &str) {
+    assert_eq!(
+        world.open_summary_vectors(&node.core.id),
+        vec![node.version.version_start.value()],
+        "{why}: exactly one open summary vector, on the live generation"
+    );
+    assert_eq!(
+        world.open_summary_components(&node.core.id),
+        vec![hylla_ingest::testing::text_vector(text)],
+        "{why}: the vector embeds the summary text itself"
+    );
+}
+
+/// An embedding model other than the one every earlier ingest declared, so a
+/// re-ingest under it may keep no row's vectors.
+const OTHER_MODEL: &str = "hylla-enrich-test-other-embedding-model";
+
+/// `beta` changes and `alpha.rs` does not, so `alpha`'s row is kept with the
+/// vector it already holds while `beta.rs` re-summarises. Under another
+/// embedding model no row keeps its vectors, so `alpha` is restated and its
+/// unchanged summary is carried onto a new generation and embedded again.
 #[tokio::test]
 async fn a_carried_summary_keeps_an_open_summary_vector_and_a_dependant_resummarises() {
     let world = World::new().await;
@@ -316,24 +340,10 @@ async fn a_carried_summary_keeps_an_open_summary_vector_and_a_dependant_resummar
     world.enrich_everything().await;
 
     let alpha = world.node_named("alpha").await;
-    assert!(
-        summary(&alpha).is_some(),
-        "precondition: `alpha` was summarised"
-    );
-    assert_eq!(
-        world.open_summary_vectors(&alpha.core.id),
-        vec![alpha.version.version_start.value()],
-        "precondition: `alpha` holds one open summary vector"
-    );
     let alpha_summary = summary(&alpha)
-        .expect("precondition: summarised")
+        .expect("precondition: `alpha` was summarised")
         .to_owned();
-    let summary_vector = hylla_ingest::testing::text_vector(&alpha_summary);
-    assert_eq!(
-        world.open_summary_components(&alpha.core.id),
-        vec![summary_vector.clone()],
-        "precondition: enrichment embedded the summary text itself"
-    );
+    assert_one_live_summary_vector(&world, &alpha, &alpha_summary, "precondition: `alpha`");
     let beta_file = world.file_node("beta.rs").await;
     assert!(
         summary(&beta_file).is_some(),
@@ -343,40 +353,20 @@ async fn a_carried_summary_keeps_an_open_summary_vector_and_a_dependant_resummar
     world.write("beta.rs", "pub fn beta() -> u32 {\n    3\n}\n");
     let report = world.ingest(2).await;
 
-    let carried = world.node_named("alpha").await;
+    let kept = world.node_named("alpha").await;
     assert_eq!(
-        summary(&carried),
+        kept.version.version_start, alpha.version.version_start,
+        "`alpha.rs` is unchanged under the same declaration, so its row is kept"
+    );
+    assert_eq!(
+        summary(&kept),
         summary(&alpha),
-        "`alpha` depends on nothing that changed, so it keeps its summary"
+        "a kept row keeps its summary"
     );
-    assert_ne!(
-        carried.version.version_start, alpha.version.version_start,
-        "precondition: the re-ingest opened a new generation of `alpha`"
-    );
+    assert_one_live_summary_vector(&world, &kept, &alpha_summary, "the kept `alpha`");
     assert_eq!(
-        world.open_summary_vectors(&carried.core.id),
-        vec![carried.version.version_start.value()],
-        "the carried summary must keep exactly one open summary vector, on its live generation"
-    );
-    assert_eq!(
-        world.open_summary_components(&carried.core.id),
-        vec![summary_vector],
-        "the carried vector is the embedding of the carried summary, identical to the one \
-         enrichment wrote"
-    );
-    let carried_count = u64::try_from(
-        world
-            .head()
-            .await
-            .iter()
-            .filter(|n| n.enrichment.is_some())
-            .count(),
-    )
-    .expect("count fits u64");
-    assert!(carried_count > 0, "precondition: summaries were carried");
-    assert_eq!(
-        report.carried_summary_vectors, carried_count,
-        "the report counts one vector per carried summary"
+        report.carried_summary_vectors, 0,
+        "a kept row's summary vector is already open, so none is embedded again"
     );
 
     let beta = world.node_named("beta").await;
@@ -395,11 +385,51 @@ async fn a_carried_summary_keeps_an_open_summary_vector_and_a_dependant_resummar
         world.open_summary_vectors(&beta_file.core.id).is_empty(),
         "the dependant's old summary vector does not outlive its summary"
     );
+
+    let report = world
+        .try_ingest(
+            3,
+            Some(hylla_ingest::testing::text_embedding_runtime_for_model(
+                OTHER_MODEL,
+            )),
+        )
+        .await
+        .expect("the ingest under another model succeeds");
+    let carried = world.node_named("alpha").await;
+    assert_eq!(
+        summary(&carried),
+        summary(&alpha),
+        "`alpha` depends on nothing that changed, so it keeps its summary"
+    );
+    assert_ne!(
+        carried.version.version_start, alpha.version.version_start,
+        "precondition: another model keeps no row, so `alpha` opened a new generation"
+    );
+    assert_one_live_summary_vector(&world, &carried, &alpha_summary, "the carried `alpha`");
+    let summarised: Vec<Node> = world
+        .head()
+        .await
+        .into_iter()
+        .filter(|n| n.enrichment.is_some())
+        .collect();
+    assert!(
+        summarised
+            .iter()
+            .all(|n| n.version.version_start == carried.version.version_start),
+        "precondition: every summary at HEAD was carried onto this ingest: {summarised:?}"
+    );
+    assert_eq!(
+        report.carried_summary_vectors,
+        u64::try_from(summarised.len()).expect("count fits u64"),
+        "the report counts one vector per carried summary"
+    );
 }
 
 /// A carried summary the declared model can no longer take refuses the ingest
 /// before any provider call, so the content batch it would discard is never
-/// paid for, and the event names the policy the user declared.
+/// paid for, and the event names the policy the user declared. The re-ingest
+/// declares another model, so no row keeps its vectors and the summary is
+/// carried rather than kept.
 #[tokio::test]
 async fn an_over_cap_carried_summary_refuses_before_any_content_is_embedded() {
     let world = World::new().await;
@@ -409,8 +439,11 @@ async fn an_over_cap_carried_summary_refuses_before_any_content_is_embedded() {
     let alpha = world.node_named("alpha").await;
     assert!(summary(&alpha).is_some(), "precondition: summarised");
 
-    let (runtime, calls) =
-        hylla_ingest::testing::counting_text_embedding_runtime(64, FallbackPolicy::Split);
+    let (runtime, calls) = hylla_ingest::testing::counting_text_embedding_runtime(
+        OTHER_MODEL,
+        64,
+        FallbackPolicy::Split,
+    );
     let error = world
         .try_ingest(2, Some(runtime))
         .await

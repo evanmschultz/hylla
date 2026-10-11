@@ -26,7 +26,10 @@ fn commands_refuse_undeclared_then_honour_the_installed_declaration() {
     );
     assert!(fs_read_dir(root.clone(), false, None, None).is_err());
 
-    install(ProtectedSet::declared(&["~/Music".to_string()], &[], Some(&home)).expect("declared"));
+    install(
+        ProtectedSet::declared(&["~/Music".to_string()], &[], std::slice::from_ref(&home))
+            .expect("declared"),
+    );
     let music = to_canon(home.join("Music"));
 
     let listed = fs_read_dir(root.clone(), false, Some(true), None).unwrap();
@@ -37,7 +40,7 @@ fn commands_refuse_undeclared_then_honour_the_installed_declaration() {
     assert_eq!(files.files, ["code/a.txt"]);
     assert_eq!(files.skipped_protected, [music.as_str()]);
 
-    let found = fs_search(root.clone(), "txt".into(), None, None, None).unwrap();
+    let found = fs_search(root.clone(), "txt".into(), None, None, None, None).unwrap();
     assert_eq!(found.hits.len(), 1);
     assert_eq!(found.skipped_protected, [music.as_str()]);
 

@@ -6,11 +6,35 @@
 //! this file. That is the whole separation; there is no filter to forget.
 
 mod attachment;
+mod board;
+mod declared;
+mod embed;
+mod head;
+/// A new file saved into a project's own folder for attaching.
+pub mod new_file;
+mod notice;
+mod search;
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
+pub use board::{
+    Board, BoardColumns, BoardControlError, ColumnChange, board_columns, board_order,
+    check_entry_label,
+};
+pub use declared::{
+    BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, board_search_setting,
+    declare_board_search, offered_modes, search_board_as_declared, search_board_withholding,
+};
+pub use embed::{BoardEmbedder, BoardEmbedderError, BoardVectors};
+pub use head::{BoardOrder, WorkHead, added_order};
+pub use notice::{NewNotice, Notice, NoticeKind, NoticeRecord, NoticeSource};
+pub use search::{
+    BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, CardHit, CardKind, CardState,
+    MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
+};
 
 use camino::Utf8Path;
 use futures::TryStreamExt;
@@ -52,10 +76,21 @@ pub enum WorkNodeKind {
     Branch,
     /// A reference to a file on this machine, never a copy of it.
     Attachment,
+    /// One recipient's word that one item reached it, or that it read it.
+    Receipt,
+    /// The order the person put one column's cards in ("Your order").
+    Order,
+    /// One board column's own node: every card written into the column
+    /// lands with it, and a removal marks it first, so a card arriving and
+    /// the column going cannot both succeed.
+    Column,
+    /// One notice in the person's bell, kept until they clear it or open
+    /// what it points to.
+    Notice,
 }
 
 impl WorkNodeKind {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 12] = [
         Self::Run,
         Self::Card,
         Self::Comment,
@@ -64,7 +99,31 @@ impl WorkNodeKind {
         Self::Outcome,
         Self::Branch,
         Self::Attachment,
+        Self::Receipt,
+        Self::Order,
+        Self::Column,
+        Self::Notice,
     ];
+
+    /// Whether a node of this kind is something written for someone to read,
+    /// so it may name who it is for and take receipts.
+    #[must_use]
+    pub fn is_item(self) -> bool {
+        matches!(
+            self,
+            Self::Card | Self::Comment | Self::Question | Self::Answer
+        )
+    }
+
+    /// Whether a node of this kind is an entry in a card's thread, so it may
+    /// carry a label (DL-582 item 1).
+    #[must_use]
+    pub fn is_entry(self) -> bool {
+        matches!(
+            self,
+            Self::Comment | Self::Question | Self::Answer | Self::Outcome
+        )
+    }
 
     /// Storage `kind` token.
     #[must_use]
@@ -78,6 +137,10 @@ impl WorkNodeKind {
             Self::Outcome => "work.outcome",
             Self::Branch => "work.branch",
             Self::Attachment => "work.attachment",
+            Self::Receipt => "work.receipt",
+            Self::Order => "work.order",
+            Self::Column => "work.column",
+            Self::Notice => "work.notice",
         }
     }
 
@@ -111,10 +174,15 @@ pub enum WorkEdgeKind {
     ChildOf,
     /// attachment -> card | comment | question | answer | outcome.
     AttachedTo,
+    /// receipt -> card | comment | question | answer.
+    ReceiptOf,
+    /// attachment -> attachment: a marked copy to the file it was made from,
+    /// both on one card (DL-585 items 1-2).
+    CopyOf,
 }
 
 impl WorkEdgeKind {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 10] = [
         Self::StepOf,
         Self::On,
         Self::Answers,
@@ -123,6 +191,8 @@ impl WorkEdgeKind {
         Self::RefersTo,
         Self::ChildOf,
         Self::AttachedTo,
+        Self::ReceiptOf,
+        Self::CopyOf,
     ];
 
     /// Storage `relation_kind` token.
@@ -137,6 +207,8 @@ impl WorkEdgeKind {
             Self::RefersTo => "refers_to",
             Self::ChildOf => "child_of",
             Self::AttachedTo => "attached_to",
+            Self::ReceiptOf => "receipt_of",
+            Self::CopyOf => "copy_of",
         }
     }
 
@@ -161,9 +233,15 @@ impl WorkEdgeKind {
                         K::Card | K::Comment | K::Question | K::Answer | K::Outcome
                     )
             }
+            Self::ReceiptOf => from == K::Receipt && to.is_item(),
+            Self::CopyOf => from == K::Attachment && to == K::Attachment,
         }
     }
 }
+
+/// Edges whose source belongs to the node it points at: a card delete takes
+/// them along with each thread item rather than being held open by them.
+const SATELLITE_EDGES: [WorkEdgeKind; 2] = [WorkEdgeKind::AttachedTo, WorkEdgeKind::ReceiptOf];
 
 /// Who wrote a node. Never blank.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,10 +258,130 @@ impl Author {
         Ok(Self(name))
     }
 
+    /// A name a caller gives for who writes: an agent's, or the person's on
+    /// the CLI. Refused unless every character is one of
+    /// [`AUTHOR_NAME_CHARS`], so no name can look like another's.
+    /// [`new`](Self::new) stays open for names already stored.
+    ///
+    /// # Errors
+    /// [`WorkError::EmptyAuthor`] on a blank name,
+    /// [`WorkError::AuthorCharset`] naming the first character refused.
+    pub fn named(name: impl Into<String>) -> Result<Self, WorkError> {
+        let name = name.into();
+        if name.is_empty() {
+            return Err(WorkError::EmptyAuthor);
+        }
+        if let Some(bad) = name.chars().find(|c| !author_name_char(*c)) {
+            return Err(WorkError::AuthorCharset { name, bad });
+        }
+        Ok(Self(name))
+    }
+
     /// The author name.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Whether this is the person the board notifies, who never needs telling
+    /// about what he wrote himself.
+    #[must_use]
+    pub fn is_developer(&self) -> bool {
+        self.0 == DEVELOPER
+    }
+}
+
+/// The author the desktop and the phone write as: the person the board
+/// notifies.
+pub const DEVELOPER: &str = "developer";
+
+/// The characters a caller-given author name may hold, in words.
+pub const AUTHOR_NAME_CHARS: &str = "lowercase ASCII letters, digits, '-', '_' and '.'";
+
+/// Whether `c` is one of [`AUTHOR_NAME_CHARS`].
+fn author_name_char(c: char) -> bool {
+    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.')
+}
+
+/// What another writer changed between `read` and `now`, in words, for a
+/// refusal; `None` is a node gone since it was read.
+fn what_changed(read: &WorkNode, now: Option<&WorkNode>) -> String {
+    let Some(now) = now else {
+        return "another writer deleted it first".to_owned();
+    };
+    if read.kind == WorkNodeKind::Order {
+        return format!("another writer reordered the column {} first", now.body);
+    }
+    if read.kind == WorkNodeKind::Column {
+        return if now.removing.is_some() {
+            format!("the column {} is being removed", now.body)
+        } else {
+            format!("another writer put a card in the column {} first", now.body)
+        };
+    }
+    let mut said: Vec<String> = Vec::new();
+    if read.column != now.column {
+        said.push(match &now.column {
+            Some(column) => format!("moved it to {column}"),
+            None => "moved it".to_owned(),
+        });
+    }
+    if read.archived != now.archived {
+        said.push(
+            if now.archived {
+                "archived it"
+            } else {
+                "restored it"
+            }
+            .to_owned(),
+        );
+    }
+    if read.pinned != now.pinned {
+        said.push(
+            if now.pinned {
+                "pinned it"
+            } else {
+                "unpinned it"
+            }
+            .to_owned(),
+        );
+    }
+    if read.card_kind != now.card_kind || read.colour != now.colour {
+        said.push("changed its kind or colour".to_owned());
+    }
+    if read.title != now.title || read.body != now.body {
+        said.push("edited its text".to_owned());
+    }
+    if read.order != now.order {
+        said.push("reordered it".to_owned());
+    }
+    if said.is_empty() {
+        "another writer changed it first".to_owned()
+    } else {
+        format!("another writer {} first", said.join(" and "))
+    }
+}
+
+/// The refusal of a write anchored on `card`'s thread as it was read, which
+/// another writer added to or took from since.
+fn thread_changed(card: &WorkNode) -> WorkError {
+    WorkError::Drift {
+        id: card.id.clone(),
+        expected: card.uuid,
+        what: "another writer added to or removed from its thread first".to_owned(),
+    }
+}
+
+impl WorkError {
+    /// The refusal of a write anchored on `read` that found `now` there
+    /// instead, or nothing.
+    #[must_use]
+    pub fn drift(read: &WorkNode, now: Option<&WorkNode>) -> Self {
+        Self::Drift {
+            id: read.id.clone(),
+            expected: read.uuid,
+            what: what_changed(read, now),
+        }
     }
 }
 
@@ -198,6 +396,9 @@ pub struct NewWorkNode {
     pub author: Author,
     /// Free text.
     pub body: String,
+    /// Who it is for, by name; empty for no one. Only a card, comment,
+    /// question or answer takes names.
+    pub to: Vec<String>,
 }
 
 /// A work node as read back.
@@ -227,6 +428,309 @@ pub struct WorkNode {
     pub archived: bool,
     /// The file an attachment node refers to; `None` on every other kind.
     pub attachment: Option<AttachmentFile>,
+    /// A comment sent as an escalation, which puts its card back on top of
+    /// the board. `false` on every other kind.
+    pub escalated: bool,
+    /// Who the item is for, by name; empty on every other kind and on an item
+    /// written before recipients were kept, which is never sent.
+    pub to: Vec<String>,
+    /// When the item was written, RFC 3339 in UTC. `work.db` keeps no clock
+    /// time of its own; `None` on every other kind and on an item written
+    /// before the time was kept.
+    pub sent_at: Option<String>,
+    /// What a receipt node records; `None` on every other kind.
+    pub receipt: Option<ReceiptRecord>,
+    /// A board card the person pinned, which stays on top of its column in
+    /// every sort (DL-452 item 1, DL-574 item 2). `false` on every other kind.
+    pub pinned: bool,
+    /// A board card's declared kind (DL-452 item 3); `None` for none and on
+    /// every other kind.
+    pub card_kind: Option<String>,
+    /// A board card's colour, one the board offers (DL-452 item 2); `None` for
+    /// none and on every other kind.
+    pub colour: Option<String>,
+    /// A thread entry's declared label (DL-582 item 2); `None` for none and on
+    /// every other kind.
+    pub label: Option<String>,
+    /// Whether a thread entry notifies whoever `to` names (DL-582 item 1);
+    /// `None` on an entry written before entries said so, and on every other
+    /// kind.
+    pub notify: Option<bool>,
+    /// The board change a thread line records (DL-574 item 4); `None` on
+    /// every other entry and kind.
+    pub change: Option<BoardChange>,
+    /// The cards of one column in the order the person put them, on an order
+    /// node; `None` on every other kind.
+    pub order: Option<Vec<NodeId>>,
+    /// On a column node, the declaration a removal is taking away, by its
+    /// row id in `settings.db`: no card is written into the column while it
+    /// is declared by that row. `None` on every other kind and while no
+    /// removal is under way.
+    pub removing: Option<String>,
+    /// The desktop terminal a question was asked from, as the app named it
+    /// there (`hylla_config::TERMINAL_IDENTITY_VAR`), so the app can tell
+    /// that terminal's wait is already covered by this question's push.
+    /// `None` on every other kind and on a question asked outside one.
+    pub terminal: Option<String>,
+    /// What a bell notice says and points to; `None` on every other kind.
+    pub notice: Option<NoticeRecord>,
+}
+
+impl WorkNode {
+    /// A new node of `kind` carrying nothing but its text: every field a kind
+    /// may add starts empty.
+    fn fresh(id: NodeId, kind: WorkNodeKind, author: Author, body: String) -> Self {
+        Self {
+            id,
+            uuid: Uuid::new_v4(),
+            kind,
+            author,
+            body,
+            title: None,
+            column: None,
+            branch: None,
+            refs: Vec::new(),
+            archived: false,
+            attachment: None,
+            escalated: false,
+            to: Vec::new(),
+            sent_at: None,
+            receipt: None,
+            pinned: false,
+            card_kind: None,
+            colour: None,
+            label: None,
+            notify: None,
+            change: None,
+            order: None,
+            removing: None,
+            terminal: None,
+            notice: None,
+        }
+    }
+}
+
+/// One board change, as the thread line that records it carries it
+/// (DL-574 item 4). Column names are the ids cards store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BoardChange {
+    /// The card went to another column.
+    Moved {
+        /// The column it left.
+        from: String,
+        /// The column it entered.
+        to: String,
+        /// Where in that column it was put; `None` when no place was asked,
+        /// so it arrived on top.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position: Option<usize>,
+        /// It left a column whose cards are the person's alone, so this sends
+        /// the whole card (DL-574 item 3).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        revealed: bool,
+        /// It entered such a column, so this line alone is sent.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        concealed: bool,
+    },
+    /// The card was put in another place in its own column.
+    Reordered {
+        /// Its column.
+        column: String,
+        /// Its new place, counted from the top.
+        position: usize,
+    },
+    /// The card was pinned to the top of its column.
+    Pinned,
+    /// The card was unpinned.
+    Unpinned,
+    /// The card was archived.
+    Archived,
+    /// The card was restored from the archive.
+    Restored,
+    /// The card's title or text was changed; the earlier text stays in its
+    /// history.
+    Edited {
+        /// The title changed.
+        title: bool,
+        /// The text changed.
+        body: bool,
+    },
+    /// The card's kind or colour was changed.
+    Styled {
+        /// Its kind now; `None` for none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
+        /// Its colour now; `None` for none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        colour: Option<String>,
+    },
+}
+
+impl BoardChange {
+    /// The stored word for the change, as a wire `action`.
+    #[must_use]
+    pub fn action(&self) -> &'static str {
+        match self {
+            Self::Moved { .. } => "moved",
+            Self::Reordered { .. } => "reordered",
+            Self::Pinned => "pinned",
+            Self::Unpinned => "unpinned",
+            Self::Archived => "archived",
+            Self::Restored => "restored",
+            Self::Edited { .. } => "edited",
+            Self::Styled { .. } => "styled",
+        }
+    }
+}
+
+/// What a thread entry says about itself beyond its text (DL-582 item 1).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EntryMeta {
+    /// A declared label; checked against the declaration by the caller.
+    pub label: Option<String>,
+    /// Whether it notifies whoever it names.
+    pub notify: Option<bool>,
+}
+
+/// The thread line one board change writes beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangeLine {
+    /// Who made the change.
+    pub author: Author,
+    /// The line as a person reads it.
+    pub body: String,
+    /// The change, for a reader that acts on it.
+    pub change: BoardChange,
+    /// Who it is sent to; empty sends it to no one.
+    pub to: Vec<String>,
+}
+
+/// One column's new order in a board write, with the order node it was made
+/// from as the writer read it; `None` when the column had none.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrderWrite {
+    /// The column.
+    pub column: String,
+    /// Its order node as read; the write is refused as drift if it moved.
+    pub read: Option<WorkNode>,
+    /// Its cards, top first.
+    pub cards: Vec<NodeId>,
+}
+
+/// What one board write changes on the card itself; every field left `None`
+/// stays as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CardChange {
+    /// A new column, which must be declared.
+    pub column: Option<String>,
+    /// Pinned or not.
+    pub pinned: Option<bool>,
+    /// Archived or not.
+    pub archived: Option<bool>,
+    /// A new title, one plain line.
+    pub title: Option<String>,
+    /// New text.
+    pub body: Option<String>,
+    /// A new kind, or `Some(None)` for none.
+    pub card_kind: Option<Option<String>>,
+    /// A new colour, or `Some(None)` for none.
+    pub colour: Option<Option<String>>,
+}
+
+impl CardChange {
+    /// Whether it changes nothing on the card.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn apply(self, card: &mut WorkNode) {
+        if let Some(column) = self.column {
+            card.column = Some(column);
+        }
+        if let Some(pinned) = self.pinned {
+            card.pinned = pinned;
+        }
+        if let Some(archived) = self.archived {
+            card.archived = archived;
+        }
+        if let Some(title) = self.title {
+            card.title = Some(title);
+        }
+        if let Some(body) = self.body {
+            card.body = body;
+        }
+        if let Some(kind) = self.card_kind {
+            card.card_kind = kind;
+        }
+        if let Some(colour) = self.colour {
+            card.colour = colour;
+        }
+    }
+}
+
+/// How far one item has got with one recipient.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReceiptStage {
+    /// Handed to the recipient's session; it may not have read it.
+    Delivered,
+    /// The recipient said it read it.
+    Received,
+    /// A push about it reached the recipient's phone through the declared
+    /// sink. A push that was turned off, refused or never sent writes none,
+    /// so this is the one proof the person was told.
+    Pushed,
+}
+
+impl ReceiptStage {
+    /// The word stored and shown for the stage.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Delivered => "delivered",
+            Self::Received => "received",
+            Self::Pushed => "pushed",
+        }
+    }
+}
+
+/// What a receipt node records. The item it is about is its `receipt_of`
+/// edge, and its author is the recipient.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReceiptRecord {
+    /// The recipient.
+    pub to: String,
+    /// How far the item got.
+    pub stage: ReceiptStage,
+    /// When, RFC 3339 in UTC.
+    pub at: String,
+}
+
+/// One receipt, with the item it is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Receipt {
+    /// The receipt node.
+    pub id: NodeId,
+    /// The item it is about.
+    pub item: NodeId,
+    /// The recipient.
+    pub to: String,
+    /// How far the item got.
+    pub stage: ReceiptStage,
+    /// When, RFC 3339 in UTC.
+    pub at: String,
+}
+
+/// What [`WorkGraph::record_receipt`] left in place.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReceiptWrite {
+    /// The receipt node: the one just written, or the one already there.
+    pub node: WorkNode,
+    /// Whether this call wrote it.
+    pub written: bool,
 }
 
 /// A pointer from a work node to one corpus node.
@@ -355,6 +859,11 @@ pub struct NewQuestion {
     pub body: String,
     /// Corpus nodes the question points at.
     pub refs: Vec<CorpusRef>,
+    /// Who it is for, by name. A follow-up given no one goes to whoever
+    /// asked the question it follows up.
+    pub to: Vec<String>,
+    /// The desktop terminal the asker runs in, when it runs in one.
+    pub terminal: Option<String>,
 }
 
 /// Declared size limits, in characters, on what a board write carries.
@@ -442,9 +951,11 @@ fn one_plain_line(title: &str) -> Result<(), WorkError> {
 
 /// The board columns a caller's registry declares. Columns are an open
 /// registry owned outside this crate, so the caller hands the declared set in
-/// and a move to any other name is refused.
+/// and a move to any other name is refused. Each name may carry the id of the
+/// declaration it was read from, which tells a column declared again apart
+/// from one a removal is taking away.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DeclaredColumns(std::collections::BTreeSet<String>);
+pub struct DeclaredColumns(BTreeMap<String, Option<String>>);
 
 impl DeclaredColumns {
     /// # Errors
@@ -455,16 +966,28 @@ impl DeclaredColumns {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        let mut set = std::collections::BTreeSet::new();
-        for name in names {
+        Self::with_ids(names.into_iter().map(|name| (name, None)))
+    }
+
+    /// The columns `declared` names, each with the id of its declaration.
+    ///
+    /// # Errors
+    /// As [`new`](Self::new).
+    pub fn with_ids<I, S>(declared: I) -> Result<Self, WorkError>
+    where
+        I: IntoIterator<Item = (S, Option<String>)>,
+        S: Into<String>,
+    {
+        let mut map = BTreeMap::new();
+        for (name, id) in declared {
             let name = name.into();
             if name.trim().is_empty() {
                 return Err(WorkError::EmptyColumn);
             }
             refuse_padded(&name)?;
-            set.insert(name);
+            map.insert(name, id);
         }
-        Ok(Self(set))
+        Ok(Self(map))
     }
 
     /// Refuses `column` unless it is declared, as a card write would.
@@ -472,15 +995,42 @@ impl DeclaredColumns {
     /// # Errors
     /// [`WorkError::UndeclaredColumn`] naming what is declared.
     pub fn admit(&self, column: &str) -> Result<(), WorkError> {
-        if self.0.contains(column) {
+        if self.0.contains_key(column) {
             Ok(())
         } else {
             Err(WorkError::UndeclaredColumn {
                 column: column.to_owned(),
-                declared: self.0.iter().cloned().collect(),
+                declared: self.0.keys().cloned().collect(),
             })
         }
     }
+
+    /// The id of the declaration `column` was read from, when the caller
+    /// gave one.
+    fn declaration(&self, column: &str) -> Option<&str> {
+        self.0.get(column).and_then(Option::as_deref)
+    }
+}
+
+/// A file sent in the same write as the comment it goes with.
+#[derive(Debug, Clone)]
+pub struct NewAttachment {
+    /// The file, probed before the write.
+    pub file: AttachmentFile,
+    /// The file this one is a marked copy of, if it is one.
+    pub copy_of: Option<CopyOf>,
+}
+
+/// The file a marked copy was made from (DL-585 item 1): a file already on
+/// the card, or one sent beside the copy because it was not on the card yet
+/// (DL-585 item 6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CopyOf {
+    /// An attachment on the card itself or on anything in its thread.
+    Attached(NodeId),
+    /// An earlier file of the same write, by its place in the list; earlier
+    /// only, so no two files can each be the other's copy.
+    Earlier(usize),
 }
 
 /// Input for [`WorkGraph::create_card`].
@@ -496,6 +1046,8 @@ pub struct NewCard {
     pub column: String,
     /// Free text.
     pub body: String,
+    /// Who it is for, by name; empty for no one.
+    pub to: Vec<String>,
 }
 
 /// One stored version of a work node and the window it was current for.
@@ -538,6 +1090,19 @@ pub enum WorkError {
     /// An author name was blank.
     #[error("work node author must not be empty")]
     EmptyAuthor,
+    /// A caller-given author name held a character outside
+    /// [`AUTHOR_NAME_CHARS`]: a look-alike or invisible one would let a
+    /// thread line pass for someone else's.
+    #[error(
+        "the author name {name:?} holds {bad:?} (U+{code:04X}); an author name holds only {AUTHOR_NAME_CHARS}",
+        code = u32::from(*bad)
+    )]
+    AuthorCharset {
+        /// The name as given.
+        name: String,
+        /// The first character refused.
+        bad: char,
+    },
     /// A key was blank, `.` or `..`, or held `/` or a control character, any
     /// of which would forge or hide another id's path.
     #[error(
@@ -547,20 +1112,29 @@ pub enum WorkError {
         /// The rejected key.
         key: String,
     },
+    /// A bell notice that could not say what it is or what it opens.
+    #[error("bell notice refused: {reason}")]
+    BadNotice {
+        /// What is wrong with it, in words.
+        reason: String,
+    },
     /// `create` targeted an id that already exists; it never overwrites.
     #[error("work node already exists: {id}")]
     AlreadyExists {
         /// The existing id.
         id: NodeId,
     },
-    /// `revise` expected a version that is no longer current: another writer
-    /// moved the node first. Nothing was written.
-    #[error("work node {id} is no longer at version {expected}; another writer moved it first")]
+    /// A write anchored on a version that is no longer current: another
+    /// writer changed the node first. Nothing was written.
+    #[error("work node {id} is no longer at version {expected}: {what}")]
     Drift {
         /// The contested node.
         id: NodeId,
         /// The version uuid the caller revised from.
         expected: Uuid,
+        /// What the other writer changed, in words: a card's column, pin,
+        /// style or text, a column's order, or the node going.
+        what: String,
     },
     /// A title was blank.
     #[error("title must not be empty")]
@@ -621,6 +1195,16 @@ pub enum WorkError {
         column: String,
         /// What the registry declares.
         declared: Vec<String>,
+    },
+    /// A card was written into a column a removal marked: one still running,
+    /// or one that stopped before it finished. Nothing was written; the
+    /// column stays declared until its removal is run again.
+    #[error(
+        "the column {column} is being removed, or a removal of it was interrupted, so no card can go into it; nothing was written. If no removal is running, remove the column again to finish it"
+    )]
+    ColumnGoing {
+        /// The column.
+        column: String,
     },
     /// A branch name was blank.
     #[error("branch name must not be empty")]
@@ -740,6 +1324,33 @@ pub enum WorkError {
         /// The id asked for.
         id: String,
     },
+    /// A marked copy named a file that is not on the card it is sent on, so
+    /// whoever reads the copy there could not reach what it was made from.
+    #[error("{original} is not a file on card {card}, so a copy sent there cannot point at it")]
+    CopyOfElsewhere {
+        /// The file named as the original.
+        original: NodeId,
+        /// The card the copy is sent on.
+        card: NodeId,
+    },
+    /// A marked copy is the very file it names as its original, so nothing
+    /// was copied and the original would be marked as its own copy.
+    #[error("the marked copy {path} is the original file itself")]
+    CopyIsOriginal {
+        /// The file given as both.
+        path: String,
+    },
+    /// A marked copy named, as its original, itself or a file after it in the
+    /// same write.
+    #[error(
+        "file {index} of this write cannot be a copy of file {of}: only an earlier file can be"
+    )]
+    CopyOfNotEarlier {
+        /// The copy's place in the list.
+        index: usize,
+        /// The place it named.
+        of: usize,
+    },
     /// An attached file's bytes differ from the ones attached.
     #[error(
         "the attached file {path} changed since it was attached; attach it again to share the new version"
@@ -755,6 +1366,136 @@ pub enum WorkError {
         /// The file.
         path: String,
         /// Which rule refuses it.
+        reason: String,
+    },
+    /// A board search query held no word to search for.
+    #[error("the search text holds no word to search for")]
+    EmptyQuery,
+    /// A vector or mixed board search was asked of a host holding no board
+    /// embeddings.
+    #[error("vector and mixed board search need board embeddings, and none are wired here")]
+    VectorSearchUnavailable,
+    /// A board search cursor this search did not produce.
+    #[error("{cursor:?} is not a board search cursor")]
+    BadSearchCursor {
+        /// The cursor as given.
+        cursor: String,
+    },
+    /// The board changed since the page a cursor came from, so the next page
+    /// would not continue it.
+    #[error(
+        "the board changed since that page (write {cursor_at}, now {board_at}); search again from the first page"
+    )]
+    SearchCursorStale {
+        /// The write the cursor's page was read at.
+        cursor_at: i64,
+        /// The write the board is at now.
+        board_at: i64,
+    },
+    /// A search query longer than the embedding model's declared input cap.
+    #[error("the search text is over the embedding model's input cap of {cap} tokens{}", tokens.map(|t| format!(" ({t} tokens)")).unwrap_or_default())]
+    QueryTooLong {
+        /// The local count, when the cap was checked here.
+        tokens: Option<usize>,
+        /// The cap in force.
+        cap: usize,
+    },
+    /// The board embedding model failed; nothing it would have written was.
+    #[error("board embedding with {model} failed: {source}")]
+    Embedding {
+        /// The model's id.
+        model: String,
+        /// The failure.
+        #[source]
+        source: hylla_llm::LlmError,
+    },
+    /// A board vector handle whose store carries no vector index.
+    #[error("this work.db handle carries no vector index")]
+    VectorIndexAbsent,
+    /// The work.db vector index and the embedding model disagree on width.
+    #[error("the board vector index is {index} wide and the embedding model returns {model}")]
+    VectorWidthMismatch {
+        /// The index's width.
+        index: NonZeroU32,
+        /// The model's width.
+        model: NonZeroU32,
+    },
+    /// A vector index needs a work.db file to open a second handle on.
+    #[error("board vectors need a work.db file; this work graph has none")]
+    VectorsNeedAFile,
+    /// A search leg returned a row from outside this board's artifact and
+    /// branch; the search stops rather than pass on another board's content.
+    #[error(
+        "a board search read {id}, which is not on this board; nothing from another board is returned"
+    )]
+    SearchOutOfScope {
+        /// The foreign row.
+        id: NodeId,
+    },
+    /// A similarity threshold that is not a cosine similarity (-1 to 1).
+    #[error("a board similarity threshold is a number from -1 to 1, not {value}")]
+    BadSimilarityThreshold {
+        /// The threshold given.
+        value: f64,
+    },
+    /// Mixed search was asked with both leg weights 0, so nothing could rank.
+    #[error("mixed board search weighs both keyword and vector at 0, so it can rank nothing")]
+    NoWeightedSearchLeg,
+    /// The corpus search stage the board search runs through failed.
+    #[error(transparent)]
+    Search(#[from] hylla_search::SearchError),
+    /// More rows than one exact vector scan can name.
+    #[error("the board holds {rows} rows, more than one exact vector scan can rank")]
+    BoardTooLargeForVectorScan {
+        /// Open rows in work.db.
+        rows: usize,
+    },
+    /// A recipient name is blank, padded, or listed twice: stored as given,
+    /// `" x"` and `"x"` would be two people, and a repeat two deliveries.
+    #[error("recipient {name:?} is refused: {reason}")]
+    BadRecipient {
+        /// The refused name.
+        name: String,
+        /// What is wrong with it.
+        reason: &'static str,
+    },
+    /// Recipients were named on a kind nobody is sent: only a card, comment,
+    /// question or answer goes to anyone.
+    #[error("a {kind:?} is not sent to anyone, so it takes no recipients")]
+    RecipientsNotTaken {
+        /// The kind that was given recipients.
+        kind: WorkNodeKind,
+    },
+    /// A label or notify flag was given to a kind that is not a thread entry
+    /// or is never sent.
+    #[error("a {kind:?} takes no {field}")]
+    EntryMetaNotTaken {
+        /// The kind it was given to.
+        kind: WorkNodeKind,
+        /// `label` or `notify`.
+        field: &'static str,
+    },
+    /// A kind, colour or label a reader could not tell from another: blank,
+    /// padded, or holding a control character.
+    #[error("{field} {tag:?} must be non-empty, unpadded and free of control characters")]
+    BadTag {
+        /// Which field: `kind`, `colour` or `label`.
+        field: &'static str,
+        /// The refused value.
+        tag: String,
+    },
+    /// A question's terminal name is one the desktop app never writes.
+    #[error("terminal name {name:?} is refused: {reason}")]
+    BadTerminal {
+        /// The refused name.
+        name: String,
+        /// What is wrong with it.
+        reason: &'static str,
+    },
+    /// The clock read as no date RFC 3339 can write.
+    #[error("the clock cannot be written as a date: {reason}")]
+    Clock {
+        /// Why.
         reason: String,
     },
     /// The storage write-contention declaration is absent or invalid.
@@ -789,6 +1530,34 @@ struct Payload {
     archived: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     attachment: Option<AttachmentFile>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    escalated: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    to: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sent_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt: Option<ReceiptRecord>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    card_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    colour: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    notify: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    change: Option<BoardChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    order: Option<Vec<NodeId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    removing: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    terminal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    notice: Option<NoticeRecord>,
 }
 
 impl Payload {
@@ -803,8 +1572,81 @@ impl Payload {
             refs: node.refs.clone(),
             archived: node.archived,
             attachment: node.attachment.clone(),
+            escalated: node.escalated,
+            to: node.to.clone(),
+            sent_at: node.sent_at.clone(),
+            receipt: node.receipt.clone(),
+            pinned: node.pinned,
+            card_kind: node.card_kind.clone(),
+            colour: node.colour.clone(),
+            label: node.label.clone(),
+            notify: node.notify,
+            change: node.change.clone(),
+            order: node.order.clone(),
+            removing: node.removing.clone(),
+            terminal: node.terminal.clone(),
+            notice: node.notice.clone(),
         }
     }
+}
+
+/// Refuses a tag a reader could not tell from another: blank, padded, or
+/// holding a control character. Which tags exist is the caller's declaration.
+fn checked_tag(field: &'static str, tag: Option<&str>) -> Result<(), WorkError> {
+    let Some(tag) = tag else {
+        return Ok(());
+    };
+    if tag.trim().is_empty() || tag.trim() != tag || tag.chars().any(char::is_control) {
+        return Err(WorkError::BadTag {
+            field,
+            tag: tag.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Refuses a recipient list a reader could not tell apart from another:
+/// a blank or padded name, or one listed twice.
+///
+/// # Errors
+/// [`WorkError::BadRecipient`] naming the first refused name.
+pub fn check_recipients(to: &[String]) -> Result<(), WorkError> {
+    match hylla_config::recipient_refusal(to) {
+        Some(refused) => Err(WorkError::BadRecipient {
+            name: refused.name,
+            reason: refused.reason,
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Now, as RFC 3339 in UTC: the one clock every time a work row keeps is
+/// read from, so an attachment and an item sent together agree.
+pub(crate) fn now_rfc3339() -> Result<String, String> {
+    time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .map_err(|e| e.to_string())
+}
+
+fn is_rfc3339(at: &str) -> bool {
+    time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339).is_ok()
+}
+
+/// The key of the one receipt for `(item, recipient, stage)`. Each part is
+/// escaped so neither the path separator nor the joiner inside one part can
+/// make two triples read as one.
+fn receipt_key(item: &str, recipient: &str, stage: ReceiptStage) -> String {
+    let part = |s: &str| {
+        s.replace('%', "%25")
+            .replace('/', "%2F")
+            .replace('.', "%2E")
+    };
+    format!(
+        "{}.{}.{}",
+        part(item),
+        part(recipient),
+        part(stage.as_str())
+    )
 }
 
 /// The title and text of the question a board card asks about itself. A card
@@ -853,6 +1695,12 @@ fn branch_key(branch: &str) -> String {
     branch.replace('%', "%25").replace('/', "%2F")
 }
 
+/// The key of `column`'s order node: the column name as one key segment,
+/// escaped as a branch is, behind a prefix so no name reads as `.` or `..`.
+fn order_key(column: &str) -> String {
+    format!("column-{}", branch_key(column))
+}
+
 fn refuse_padded(name: &str) -> Result<(), WorkError> {
     if name.trim() == name {
         Ok(())
@@ -867,6 +1715,65 @@ fn refuse_padded(name: &str) -> Result<(), WorkError> {
 struct Mint {
     node: WorkNode,
     key: String,
+}
+
+/// A new node created in the same write as a new node it goes with, with its
+/// own outgoing links.
+#[derive(Clone)]
+struct Rider {
+    node: WorkNode,
+    key: String,
+    links: Vec<(WorkEdgeKind, NodeId)>,
+}
+
+/// How many times a card write into a column reads the column's node again
+/// after another card landed in it first, before it gives up as drift.
+const COLUMN_ATTEMPTS: usize = 8;
+
+/// A column's own node as a card write into the column read it: the write
+/// lands with the node's next version, anchored on this one, so it cannot
+/// land once a removal has marked the column.
+#[derive(Debug, Clone)]
+pub(crate) struct ColumnGuard {
+    column: String,
+    id: NodeId,
+    key: String,
+    /// The node and the stored row it was read from; `None` while the column
+    /// has no node yet, which the write then creates.
+    read: Option<(WorkNode, Node)>,
+}
+
+impl ColumnGuard {
+    /// The node's next version, written by `author`. A write passes only a
+    /// column no removal is taking, so any older mark is cleared.
+    fn next(&self, author: &Author) -> WorkNode {
+        let mut next = match &self.read {
+            Some((node, _)) => node.clone(),
+            None => WorkNode::fresh(
+                self.id.clone(),
+                WorkNodeKind::Column,
+                author.clone(),
+                self.column.clone(),
+            ),
+        };
+        next.author = author.clone();
+        next.removing = None;
+        next.uuid = Uuid::new_v4();
+        next
+    }
+
+    /// The anchor the write's batch carries for the node, when it exists.
+    fn anchor(&self) -> Option<(NodeId, VeracityAnchor)> {
+        self.read.as_ref().map(|(_, row)| {
+            (
+                self.id.clone(),
+                VeracityAnchor {
+                    expected_version_start: row.version.version_start,
+                    expected_content_hash: row.core.content_fingerprint(),
+                },
+            )
+        })
+    }
 }
 
 fn expect_kind(node: &WorkNode, expected: WorkNodeKind) -> Result<(), WorkError> {
@@ -907,6 +1814,87 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         (None, true) => return Err(corrupt("attachment node carries no file".to_owned())),
         (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries a file"))),
     }
+    if payload.escalated && kind != WorkNodeKind::Comment {
+        return Err(corrupt(format!("{kind:?} node is marked an escalation")));
+    }
+    if !kind.is_item() && !payload.to.is_empty() {
+        return Err(corrupt(format!("{kind:?} node names recipients")));
+    }
+    check_recipients(&payload.to).map_err(|e| corrupt(e.to_string()))?;
+    match &payload.sent_at {
+        Some(_) if !kind.is_item() => {
+            return Err(corrupt(format!("{kind:?} node carries a send time")));
+        }
+        Some(at) if !is_rfc3339(at) => {
+            return Err(corrupt(format!("send time {at:?} is not RFC 3339")));
+        }
+        _ => {}
+    }
+    match (&payload.receipt, kind == WorkNodeKind::Receipt) {
+        (Some(r), true) => {
+            check_recipients(std::slice::from_ref(&r.to)).map_err(|e| corrupt(e.to_string()))?;
+            if r.to != author.as_str() {
+                return Err(corrupt(format!(
+                    "receipt for {:?} is written by {:?}; a receipt is its recipient's own",
+                    r.to,
+                    author.as_str()
+                )));
+            }
+            if !is_rfc3339(&r.at) {
+                return Err(corrupt(format!("receipt time {:?} is not RFC 3339", r.at)));
+            }
+        }
+        (None, false) => {}
+        (None, true) => return Err(corrupt("receipt node carries no record".to_owned())),
+        (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries a receipt"))),
+    }
+    if kind != WorkNodeKind::Card
+        && (payload.pinned || payload.card_kind.is_some() || payload.colour.is_some())
+    {
+        return Err(corrupt(format!("{kind:?} node carries a card's look")));
+    }
+    if !kind.is_entry() && payload.label.is_some() {
+        return Err(corrupt(format!("{kind:?} node carries an entry label")));
+    }
+    if !kind.is_item() && payload.notify.is_some() {
+        return Err(corrupt(format!("{kind:?} node says whether it notifies")));
+    }
+    if kind != WorkNodeKind::Comment && payload.change.is_some() {
+        return Err(corrupt(format!("{kind:?} node records a board change")));
+    }
+    for (field, tag) in [
+        ("kind", &payload.card_kind),
+        ("colour", &payload.colour),
+        ("label", &payload.label),
+    ] {
+        checked_tag(field, tag.as_deref()).map_err(|e| corrupt(e.to_string()))?;
+    }
+    let order = match (payload.order, kind == WorkNodeKind::Order) {
+        (Some(ids), true) => Some(ids),
+        (None, false) => None,
+        (None, true) => return Err(corrupt("order node carries no order".to_owned())),
+        (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries an order"))),
+    };
+    if kind != WorkNodeKind::Column && payload.removing.is_some() {
+        return Err(corrupt(format!("{kind:?} node marks a column removal")));
+    }
+    match &payload.terminal {
+        Some(_) if kind != WorkNodeKind::Question => {
+            return Err(corrupt(format!("{kind:?} node names a terminal")));
+        }
+        Some(name) => {
+            if let Some(reason) = hylla_config::terminal_identity_refusal(name) {
+                return Err(corrupt(format!("terminal name {name:?} is {reason}")));
+            }
+        }
+        None => {}
+    }
+    match (&payload.notice, kind == WorkNodeKind::Notice) {
+        (Some(record), true) => record.check().map_err(|e| corrupt(e.to_string()))?,
+        (None, false) => {}
+        (None, true) => return Err(corrupt("notice node carries no record".to_owned())),
+        (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries a notice"))),
+    }
     Ok(WorkNode {
         id: node.core.id.clone(),
         uuid: payload.uuid,
@@ -919,6 +1907,20 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         refs: payload.refs,
         archived: payload.archived,
         attachment: payload.attachment,
+        escalated: payload.escalated,
+        to: payload.to,
+        sent_at: payload.sent_at,
+        receipt: payload.receipt,
+        pinned: payload.pinned,
+        card_kind: payload.card_kind,
+        colour: payload.colour,
+        label: payload.label,
+        notify: payload.notify,
+        change: payload.change,
+        order,
+        removing: payload.removing,
+        terminal: payload.terminal,
+        notice: payload.notice,
     })
 }
 
@@ -964,6 +1966,9 @@ pub struct WorkGraph {
     /// The folder `work.db` lives in, which is Hylla's data folder: no file in
     /// it is ever attached or read back. `None` for storage with no folder.
     hylla_data: Option<std::path::PathBuf>,
+    /// The `work.db` file, so a second handle with a vector index can open it.
+    /// `None` for storage handed in whole.
+    path: Option<camino::Utf8PathBuf>,
 }
 
 impl WorkGraph {
@@ -983,6 +1988,31 @@ impl WorkGraph {
     pub async fn open_at(path: &Utf8Path, cascade: &Cascade) -> Result<Self, WorkError> {
         let mut graph = Self::from_storage(Arc::new(open_sqlite_at(path, cascade).await?)).await?;
         graph.hylla_data = path.parent().map(|dir| dir.as_std_path().to_path_buf());
+        graph.path = Some(path.to_owned());
+        Ok(graph)
+    }
+
+    /// A second handle on this graph's `work.db` whose store carries a vector
+    /// index `dim` wide, created on first use. The index lives in the file,
+    /// so every handle on it sees what this one writes.
+    ///
+    /// # Errors
+    /// [`WorkError::VectorsNeedAFile`] for a graph opened from storage alone;
+    /// a store already holding an index of another width, as storage refuses
+    /// it; or as [`open_at`](Self::open_at).
+    pub async fn with_vectors(
+        &self,
+        cascade: &Cascade,
+        dim: NonZeroU32,
+    ) -> Result<Self, WorkError> {
+        let path = self.path.as_deref().ok_or(WorkError::VectorsNeedAFile)?;
+        let storage = open_sqlite_at(path, cascade).await?;
+        storage
+            .configure_embedding_dim(dim)
+            .map_err(StorageError::from)?;
+        let mut graph = Self::from_storage(Arc::new(storage)).await?;
+        graph.hylla_data.clone_from(&self.hylla_data);
+        graph.path = Some(path.to_owned());
         Ok(graph)
     }
 
@@ -999,6 +2029,7 @@ impl WorkGraph {
             artifact,
             scope,
             hylla_data: None,
+            path: None,
         })
     }
 
@@ -1047,20 +2078,94 @@ impl WorkGraph {
         new: NewWorkNode,
         links: &[(WorkEdgeKind, NodeId)],
     ) -> Result<WorkNode, WorkError> {
-        let fresh = WorkNode {
-            id: self.id_for(new.kind, &new.key)?,
-            uuid: Uuid::new_v4(),
-            kind: new.kind,
-            author: new.author,
-            body: new.body,
-            title: None,
-            column: None,
-            branch: None,
-            refs: Vec::new(),
-            archived: false,
-            attachment: None,
-        };
+        self.create_marked(new, links, false, EntryMeta::default())
+            .await
+    }
+
+    /// Writes a comment on `card` as an escalation, which puts the card back
+    /// on top of the board.
+    ///
+    /// # Errors
+    /// [`WorkError::WrongKind`] for any kind but a comment, refused before
+    /// anything is written; otherwise as [`create`](Self::create).
+    pub async fn escalate(&self, new: NewWorkNode, card: NodeId) -> Result<WorkNode, WorkError> {
+        self.escalate_entry(new, card, EntryMeta::default()).await
+    }
+
+    /// [`create`](Self::create) for a thread entry that says what it is and
+    /// whether it notifies (DL-582 item 1).
+    ///
+    /// # Errors
+    /// As [`create`](Self::create), plus [`WorkError::BadTag`] for a label a
+    /// reader could not tell apart, and [`WorkError::EntryMetaNotTaken`] for a
+    /// label or notify flag on a kind that takes none.
+    pub async fn create_entry(
+        &self,
+        new: NewWorkNode,
+        links: &[(WorkEdgeKind, NodeId)],
+        meta: EntryMeta,
+    ) -> Result<WorkNode, WorkError> {
+        self.create_marked(new, links, false, meta).await
+    }
+
+    /// [`escalate`](Self::escalate) with what the entry says about itself.
+    ///
+    /// # Errors
+    /// As [`escalate`](Self::escalate) and [`create_entry`](Self::create_entry).
+    pub async fn escalate_entry(
+        &self,
+        new: NewWorkNode,
+        card: NodeId,
+        meta: EntryMeta,
+    ) -> Result<WorkNode, WorkError> {
+        if new.kind != WorkNodeKind::Comment {
+            return Err(WorkError::WrongKind {
+                id: self.id_for(new.kind, &new.key)?,
+                expected: WorkNodeKind::Comment,
+                found: new.kind,
+            });
+        }
+        self.create_marked(new, &[(WorkEdgeKind::On, card)], true, meta)
+            .await
+    }
+
+    async fn create_marked(
+        &self,
+        new: NewWorkNode,
+        links: &[(WorkEdgeKind, NodeId)],
+        escalated: bool,
+        meta: EntryMeta,
+    ) -> Result<WorkNode, WorkError> {
+        let mut fresh = WorkNode::fresh(
+            self.id_for(new.kind, &new.key)?,
+            new.kind,
+            new.author,
+            new.body,
+        );
+        fresh.escalated = escalated;
+        fresh.to = new.to;
+        Self::mark_entry(&mut fresh, meta)?;
         self.insert(fresh, &new.key, links).await
+    }
+
+    /// Puts `meta` on the entry `node`, refusing what its kind cannot carry.
+    fn mark_entry(node: &mut WorkNode, meta: EntryMeta) -> Result<(), WorkError> {
+        checked_tag("label", meta.label.as_deref())?;
+        if meta.label.is_some() && !node.kind.is_entry() {
+            return Err(WorkError::EntryMetaNotTaken {
+                kind: node.kind,
+                field: "label",
+            });
+        }
+        if meta.notify.is_some() && !node.kind.is_item() {
+            return Err(WorkError::EntryMetaNotTaken {
+                kind: node.kind,
+                field: "notify",
+            });
+        }
+        node.label = meta.label;
+        node.notify = meta.notify;
+        Ok(())
     }
 
     /// Creates a card tied to no run, in a declared column.
@@ -1077,7 +2182,46 @@ impl WorkGraph {
             return Err(WorkError::EmptyTitle);
         }
         one_plain_line(&new.title)?;
-        self.insert_card(new, columns, Vec::new(), &[], None).await
+        Ok(self
+            .insert_card(new, columns, Vec::new(), &[], None, Vec::new(), None)
+            .await?
+            .0)
+    }
+
+    /// [`create_card`](Self::create_card) landing with the column's node as
+    /// `guard` read it, as a writer that read the column before a removal
+    /// marked it would.
+    #[cfg(test)]
+    pub(crate) async fn create_card_read_at(
+        &self,
+        new: NewCard,
+        columns: &DeclaredColumns,
+        guard: ColumnGuard,
+    ) -> Result<WorkNode, WorkError> {
+        Ok(self
+            .insert_card(new, columns, Vec::new(), &[], None, Vec::new(), Some(guard))
+            .await?
+            .0)
+    }
+
+    /// [`create_card`](Self::create_card) with `files` attached to the card,
+    /// all in ONE write, so a card is never seen without the files it was made
+    /// with.
+    ///
+    /// # Errors
+    /// As [`create_card`](Self::create_card) and [`attach`](Self::attach).
+    pub async fn create_card_with_files(
+        &self,
+        new: NewCard,
+        columns: &DeclaredColumns,
+        files: Vec<AttachmentFile>,
+    ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
+        if new.title.trim().is_empty() {
+            return Err(WorkError::EmptyTitle);
+        }
+        one_plain_line(&new.title)?;
+        self.insert_card(new, columns, Vec::new(), &[], None, files, None)
+            .await
     }
 
     /// [`create_card`](Self::create_card) under declared size limits, with a
@@ -1102,9 +2246,17 @@ impl WorkGraph {
     ) -> Result<WorkNode, WorkError> {
         limits.check_title(&new.title)?;
         limits.check_body("body", &new.body)?;
-        self.insert_card(new, columns, refs, related, parent).await
+        Ok(self
+            .insert_card(new, columns, refs, related, parent, Vec::new(), None)
+            .await?
+            .0)
     }
 
+    /// Creates the card `new` describes in one guarded write with its links,
+    /// its files and its column's node, the node as `guard` read it or as
+    /// read now. Another card landing in the column first makes the write
+    /// read the node again; a removal marking it refuses the card.
+    #[allow(clippy::too_many_arguments)]
     async fn insert_card(
         &self,
         new: NewCard,
@@ -1112,7 +2264,9 @@ impl WorkGraph {
         refs: Vec<CorpusRef>,
         related: &[NodeId],
         parent: Option<&NodeId>,
-    ) -> Result<WorkNode, WorkError> {
+        files: Vec<AttachmentFile>,
+        guard: Option<ColumnGuard>,
+    ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
         columns.admit(&new.column)?;
         refuse_duplicate_refs(&refs)?;
         let mut links = Vec::new();
@@ -1133,20 +2287,42 @@ impl WorkGraph {
             }
             links.push((WorkEdgeKind::ChildOf, parent.clone()));
         }
-        let fresh = WorkNode {
-            id: self.id_for(WorkNodeKind::Card, &new.key)?,
-            uuid: Uuid::new_v4(),
-            kind: WorkNodeKind::Card,
-            author: new.author,
-            body: new.body,
-            title: Some(new.title),
-            column: Some(new.column),
-            branch: None,
-            refs,
-            archived: false,
-            attachment: None,
+        let id = self.id_for(WorkNodeKind::Card, &new.key)?;
+        let keys = Self::ordered_keys(files.len());
+        let riders = files
+            .into_iter()
+            .zip(keys)
+            .map(|(file, key)| self.attachment_rider(new.author.clone(), file, &id, key))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut guard = match guard {
+            Some(guard) => guard,
+            None => self.column_guard(&new.column, columns).await?,
         };
-        self.insert(fresh, &new.key, &links).await
+        let author = new.author.clone();
+        let mut fresh = WorkNode::fresh(id, WorkNodeKind::Card, new.author, new.body);
+        fresh.title = Some(new.title);
+        fresh.column = Some(new.column);
+        fresh.refs = refs;
+        fresh.to = new.to;
+        let mut attempt = 1;
+        loop {
+            let landed = self
+                .insert_with(
+                    fresh.clone(),
+                    &new.key,
+                    &links,
+                    riders.clone(),
+                    Some((&guard, &author)),
+                )
+                .await;
+            match landed {
+                Err(WorkError::Drift { id, .. }) if id == guard.id && attempt < COLUMN_ATTEMPTS => {
+                    attempt += 1;
+                    guard = self.column_guard(&guard.column, columns).await?;
+                }
+                other => return other,
+            }
+        }
     }
 
     /// The card `card` was created under, if any.
@@ -1208,6 +2384,9 @@ impl WorkGraph {
     /// Keyed by the card version that raised it: one arrival claims one id, so
     /// a retry of the same arrival is refused rather than asked twice.
     ///
+    /// `terminal` names the desktop terminal the mover runs in, when it runs
+    /// in one, as [`NewQuestion::terminal`].
+    ///
     /// # Errors
     /// As [`card_question_text`] and [`ask`](Self::ask).
     pub async fn ask_about_card(
@@ -1215,6 +2394,7 @@ impl WorkGraph {
         card: &WorkNode,
         author: Author,
         limits: &WorkLimits,
+        terminal: Option<String>,
     ) -> Result<WorkNode, WorkError> {
         expect_kind(card, WorkNodeKind::Card)?;
         let (title, body) = card_question_text(card.title.as_deref(), &card.body)?;
@@ -1224,6 +2404,8 @@ impl WorkGraph {
             title,
             body,
             refs: Vec::new(),
+            to: Vec::new(),
+            terminal,
         };
         let caused_by = vec![(WorkEdgeKind::CausedBy, card.id.clone())];
         self.insert_question(card.id.clone(), caused_by, new, limits, &[])
@@ -1280,11 +2462,16 @@ impl WorkGraph {
     pub async fn follow_up(
         &self,
         question: &NodeId,
-        new: NewQuestion,
+        mut new: NewQuestion,
         limits: &WorkLimits,
         related: &[NodeId],
     ) -> Result<WorkNode, WorkError> {
-        expect_kind(&self.read_node(question).await?, WorkNodeKind::Question)?;
+        let original = self.read_node(question).await?;
+        expect_kind(&original, WorkNodeKind::Question)?;
+        // A reply to a question is for whoever asked it.
+        if new.to.is_empty() {
+            new.to = vec![original.author.as_str().to_owned()];
+        }
         let card = self
             .edges_from(question)
             .await?
@@ -1316,22 +2503,30 @@ impl WorkGraph {
         limits.check_title(&new.title)?;
         limits.check_body("body", &new.body)?;
         refuse_duplicate_refs(&new.refs)?;
+        if let Some(name) = &new.terminal
+            && let Some(reason) = hylla_config::terminal_identity_refusal(name)
+        {
+            return Err(WorkError::BadTerminal {
+                name: name.clone(),
+                reason,
+            });
+        }
         let mut links = vec![(WorkEdgeKind::On, card)];
         links.extend(caused_by);
         self.push_related(&mut links, related).await?;
-        let fresh = WorkNode {
-            id: self.id_for(WorkNodeKind::Question, &new.key)?,
-            uuid: Uuid::new_v4(),
-            kind: WorkNodeKind::Question,
-            author: new.author,
-            body: new.body,
-            title: Some(new.title),
-            column: None,
-            branch: None,
-            refs: new.refs,
-            archived: false,
-            attachment: None,
-        };
+        let mut fresh = WorkNode::fresh(
+            self.id_for(WorkNodeKind::Question, &new.key)?,
+            WorkNodeKind::Question,
+            new.author,
+            new.body,
+        );
+        fresh.title = Some(new.title);
+        fresh.refs = new.refs;
+        fresh.to = new.to;
+        fresh.terminal = new.terminal;
+        // A question is asked to be answered: it always notifies whoever it
+        // reaches.
+        fresh.notify = Some(true);
         self.insert(fresh, &new.key, &links).await
     }
 
@@ -1410,13 +2605,27 @@ impl WorkGraph {
         author: Author,
         body: impl Into<String>,
     ) -> Result<WorkNode, WorkError> {
+        let asker = vec![question.author.as_str().to_owned()];
+        self.answer_addressed(question, author, body, asker).await
+    }
+
+    /// [`answer`](Self::answer), for the people `to` names rather than the
+    /// asker alone.
+    ///
+    /// # Errors
+    /// As [`answer`](Self::answer), plus [`WorkError::BadRecipient`].
+    pub async fn answer_addressed(
+        &self,
+        question: &WorkNode,
+        author: Author,
+        body: impl Into<String>,
+        to: Vec<String>,
+    ) -> Result<WorkNode, WorkError> {
         expect_kind(question, WorkNodeKind::Question)?;
         let row = self.storage.get_node(&self.scope, &question.id).await?;
-        if decode(&row)?.uuid != question.uuid {
-            return Err(WorkError::Drift {
-                id: question.id.clone(),
-                expected: question.uuid,
-            });
+        let now = decode(&row)?;
+        if now.uuid != question.uuid {
+            return Err(WorkError::drift(question, Some(&now)));
         }
         for edge in self.edges_from(&question.id).await? {
             if edge.kind == WorkEdgeKind::On && self.read_node(&edge.to).await?.column.is_none() {
@@ -1429,15 +2638,21 @@ impl WorkGraph {
                 answer,
             });
         }
+        let notify = Some(!to.is_empty());
         let created = self
-            .create(
+            .create_entry(
                 NewWorkNode {
                     kind: WorkNodeKind::Answer,
                     key: row.core.name.to_string(),
                     author,
                     body: body.into(),
+                    to,
                 },
                 &[(WorkEdgeKind::Answers, question.id.clone())],
+                EntryMeta {
+                    label: None,
+                    notify,
+                },
             )
             .await;
         match created {
@@ -1472,22 +2687,68 @@ impl WorkGraph {
         key: &str,
         links: &[(WorkEdgeKind, NodeId)],
     ) -> Result<WorkNode, WorkError> {
+        Ok(self
+            .insert_with(fresh, key, links, Vec::new(), None)
+            .await?
+            .0)
+    }
+
+    /// Creates `fresh` with its links and every rider with theirs, in one
+    /// guarded write: all of them land, or none. With a `guard`, the write
+    /// also lands the column node's next version by its author, anchored on
+    /// the version the guard read, so it is refused once the column changed.
+    async fn insert_with(
+        &self,
+        mut fresh: WorkNode,
+        key: &str,
+        links: &[(WorkEdgeKind, NodeId)],
+        riders: Vec<Rider>,
+        guard: Option<(&ColumnGuard, &Author)>,
+    ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
+        if !fresh.kind.is_item() && !fresh.to.is_empty() {
+            return Err(WorkError::RecipientsNotTaken { kind: fresh.kind });
+        }
+        check_recipients(&fresh.to)?;
+        if fresh.kind.is_item() {
+            fresh.sent_at = Some(now_rfc3339().map_err(|reason| WorkError::Clock { reason })?);
+        }
         let id = fresh.id.clone();
         match self.storage.get_node(&self.scope, &id).await {
             Ok(_) => return Err(WorkError::AlreadyExists { id }),
             Err(StorageError::NodeNotFound { .. }) => {}
             Err(other) => return Err(other.into()),
         }
-        for (edge, target) in links {
-            let to = self.read_node(target).await?.kind;
-            if !edge.admits(fresh.kind, to) {
-                return Err(WorkError::IllegalEdge {
-                    edge: *edge,
-                    from: fresh.kind,
-                    to,
-                });
+        // A link to a node this same write creates takes its kind from there:
+        // no read can find it yet.
+        let mut born: Vec<(NodeId, WorkNodeKind)> = vec![(id.clone(), fresh.kind)];
+        let mut all_links: Vec<(WorkNodeKind, WorkEdgeKind, NodeId)> = links
+            .iter()
+            .map(|(edge, to)| (fresh.kind, *edge, to.clone()))
+            .collect();
+        for rider in &riders {
+            born.push((rider.node.id.clone(), rider.node.kind));
+            all_links.extend(
+                rider
+                    .links
+                    .iter()
+                    .map(|(edge, to)| (rider.node.kind, *edge, to.clone())),
+            );
+        }
+        for (from, edge, target) in all_links {
+            let to = match born.iter().find(|(id, _)| *id == target) {
+                Some((_, kind)) => *kind,
+                None => self.read_node(&target).await?.kind,
+            };
+            if !edge.admits(from, to) {
+                return Err(WorkError::IllegalEdge { edge, from, to });
             }
         }
+
+        let guarded = guard.map(|(guard, author)| (guard, guard.next(author)));
+        let anchors: BTreeMap<NodeId, VeracityAnchor> = guarded
+            .iter()
+            .filter_map(|(guard, _)| guard.anchor())
+            .collect();
 
         // Existence is decided by the storage gate inside the write transaction,
         // not by the read above: that read only spares a doomed write, and two
@@ -1496,27 +2757,56 @@ impl WorkGraph {
         let (_, claimed) = self
             .land_forward(|at| {
                 let window = SnapshotWindow::open(at);
-                let edges = links
+                let mut nodes = vec![self.row(&fresh, key, window)?];
+                let mut edges: Vec<Edge> = links
                     .iter()
                     .map(|(kind, to)| self.edge(&id, *kind, to, window))
                     .collect();
+                for rider in &riders {
+                    nodes.push(self.row(&rider.node, &rider.key, window)?);
+                    edges.extend(
+                        rider
+                            .links
+                            .iter()
+                            .map(|(kind, to)| self.edge(&rider.node.id, *kind, to, window)),
+                    );
+                }
+                if let Some((guard, next)) = &guarded {
+                    nodes.push(self.guard_row(guard, next, window)?);
+                }
                 Ok((
                     ChangeSet {
                         scope: self.scope.clone(),
                         evict_file_paths: Vec::new(),
-                        nodes: vec![self.row(&fresh, key, window)?],
+                        nodes,
                         edges,
                     },
                     CasExpectation {
                         node_id: id.clone(),
                         expected_version_start: window.version_start,
-                        intent: CasIntent::InitializeContent {
-                            expected: InitializeContentExpected::Missing,
+                        intent: if riders.is_empty() && guarded.is_none() {
+                            CasIntent::InitializeContent {
+                                expected: InitializeContentExpected::Missing,
+                            }
+                        } else {
+                            CasIntent::CreateGroup {
+                                anchors: anchors.clone(),
+                            }
                         },
                     },
                 ))
             })
             .await?;
+        // The column's node moved, or a rival made it, after the guard read it.
+        if let Err(StorageError::CasDrift {
+            id: drifted,
+            cause: CasDriftCause::AnchorDrift | CasDriftCause::TargetAbsent,
+            ..
+        }) = &claimed
+            && let Some((guard, _)) = guarded.iter().find(|(guard, _)| guard.id == *drifted)
+        {
+            return Err(self.guard_lost(guard).await?);
+        }
         match claimed {
             Ok(_) => {}
             // The gate found a row of this id, open or closed: a closed one is
@@ -1534,7 +2824,11 @@ impl WorkGraph {
                 id: drifted,
                 cause: CasDriftCause::TargetAbsent,
                 ..
-            }) if links.iter().any(|(_, target)| *target == drifted) => {
+            }) if links
+                .iter()
+                .chain(riders.iter().flat_map(|r| r.links.iter()))
+                .any(|(_, target)| *target == drifted) =>
+            {
                 return Err(WorkError::Storage(StorageError::NodeNotFound {
                     scope: self.scope.clone(),
                     id: drifted,
@@ -1543,7 +2837,7 @@ impl WorkGraph {
             Err(other) => return Err(other.into()),
         }
 
-        Ok(fresh)
+        Ok((fresh, riders.into_iter().map(|r| r.node).collect()))
     }
 
     fn row(&self, node: &WorkNode, key: &str, window: SnapshotWindow) -> Result<Node, WorkError> {
@@ -1592,6 +2886,47 @@ impl WorkGraph {
 
     async fn read_node(&self, id: &NodeId) -> Result<WorkNode, WorkError> {
         decode(&self.storage.get_node(&self.scope, id).await?)
+    }
+
+    /// `id` at HEAD when it is still the version `version` a caller was shown;
+    /// otherwise [`WorkError::Drift`] saying what changed since that version.
+    ///
+    /// # Errors
+    /// [`WorkError::Drift`], a missing node, malformed row or storage failure.
+    pub async fn as_shown(&self, id: &NodeId, version: &str) -> Result<WorkNode, WorkError> {
+        let now = self.read_node(id).await?;
+        if now.uuid.to_string() == version {
+            return Ok(now);
+        }
+        let shown = self
+            .history(id)
+            .await?
+            .into_iter()
+            .map(|v| v.node)
+            .find(|node| node.uuid.to_string() == version);
+        Err(match shown {
+            Some(shown) => WorkError::drift(&shown, Some(&now)),
+            None => WorkError::Drift {
+                id: id.clone(),
+                expected: Uuid::parse_str(version).unwrap_or_default(),
+                what: format!("{version:?} is no version this node ever had"),
+            },
+        })
+    }
+
+    /// The refusal of a write anchored on `read`, saying what another writer
+    /// changed: the node is read again to see.
+    ///
+    /// # Errors
+    /// A malformed row or storage failure on that read.
+    async fn drifted(&self, read: &WorkNode) -> Result<WorkError, WorkError> {
+        match self.read_node(&read.id).await {
+            Ok(now) => Ok(WorkError::drift(read, Some(&now))),
+            Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => {
+                Ok(WorkError::drift(read, None))
+            }
+            Err(other) => Err(other),
+        }
     }
 
     /// Replaces `expected`'s author and body as ONE versioned write: the
@@ -1643,11 +2978,20 @@ impl WorkGraph {
         if expected.column.as_deref() == Some(column.as_str()) {
             return self.current(expected).await;
         }
-        self.advance(expected, &[], |next| {
-            next.author = author;
-            next.column = Some(column);
-        })
-        .await
+        let mut next = self.current(expected).await?;
+        next.author = author.clone();
+        next.column = Some(column.clone());
+        next.uuid = Uuid::new_v4();
+        self.land_into(
+            vec![(expected.clone(), next.clone())],
+            Vec::new(),
+            Some(&column),
+            columns,
+            &author,
+            None,
+        )
+        .await?;
+        Ok(next)
     }
 
     /// Hides a board card from the default board read as one guarded versioned
@@ -1758,17 +3102,24 @@ impl WorkGraph {
             }
             doomed.push(on);
         }
-        let in_thread: std::collections::BTreeSet<&NodeId> = doomed.iter().collect();
         if let Some(seen) = seen {
             let thread: std::collections::BTreeSet<&NodeId> =
                 doomed.iter().filter(|id| **id != expected.id).collect();
             if thread != seen.iter().collect() {
-                return Err(WorkError::Drift {
-                    id: expected.id.clone(),
-                    expected: expected.uuid,
-                });
+                return Err(thread_changed(expected));
             }
         }
+        // What hangs on an item belongs to it and has no life of its own, so it
+        // goes with it. The person is shown the items, not these, so they stay
+        // out of the thread compared above.
+        let mut satellites = Vec::new();
+        for id in &doomed {
+            for kind in SATELLITE_EDGES {
+                satellites.extend(self.sources_into(id, kind).await?);
+            }
+        }
+        doomed.extend(satellites);
+        let in_thread: std::collections::BTreeSet<&NodeId> = doomed.iter().collect();
 
         let mut edges = Vec::new();
         for id in &doomed {
@@ -1779,18 +3130,19 @@ impl WorkGraph {
                 .collect();
             // An edge that would have made its source part of the thread — a
             // comment or question on the card, an answer to one of its
-            // questions — landed after the thread was read: the thread changed,
-            // nothing outside it holds the card.
+            // questions, a file or receipt on any of them — landed after the
+            // thread was read: the thread changed, nothing outside it holds the
+            // card.
             let joined = |e: &Edge| match e.relation_kind.as_deref() {
                 Some(kind) if kind == WorkEdgeKind::On.as_str() => e.to == expected.id,
-                Some(kind) => kind == WorkEdgeKind::Answers.as_str(),
+                Some(kind) => {
+                    kind == WorkEdgeKind::Answers.as_str()
+                        || SATELLITE_EDGES.iter().any(|s| s.as_str() == kind)
+                }
                 None => false,
             };
             if outside.iter().any(joined) {
-                return Err(WorkError::Drift {
-                    id: expected.id.clone(),
-                    expected: expected.uuid,
-                });
+                return Err(thread_changed(expected));
             }
             let mut by: Vec<NodeId> = outside.into_iter().map(|e| e.from).collect();
             if !by.is_empty() {
@@ -1810,11 +3162,11 @@ impl WorkGraph {
             let row = self.storage.get_node(&self.scope, id).await?;
             // The card is anchored at the version the caller read, so a revise
             // that landed since drifts rather than being deleted unseen.
-            if *id == expected.id && decode(&row)?.uuid != expected.uuid {
-                return Err(WorkError::Drift {
-                    id: expected.id.clone(),
-                    expected: expected.uuid,
-                });
+            if *id == expected.id {
+                let now = decode(&row)?;
+                if now.uuid != expected.uuid {
+                    return Err(WorkError::drift(expected, Some(&now)));
+                }
             }
             anchors.insert(
                 id.clone(),
@@ -1870,12 +3222,14 @@ impl WorkGraph {
         match retired {
             Ok(_) => {}
             Err(StorageError::CasDrift {
+                id: drifted,
                 cause: CasDriftCause::AnchorDrift | CasDriftCause::TargetAbsent,
                 ..
             }) => {
-                return Err(WorkError::Drift {
-                    id: expected.id.clone(),
-                    expected: expected.uuid,
+                return Err(if drifted == expected.id {
+                    self.drifted(expected).await?
+                } else {
+                    thread_changed(expected)
                 });
             }
             Err(other) => return Err(other.into()),
@@ -1963,19 +3317,12 @@ impl WorkGraph {
         let mint = match self.storage.get_node(&self.scope, &branch_id).await {
             Ok(_) => None,
             Err(StorageError::NodeNotFound { .. }) => Some(Mint {
-                node: WorkNode {
-                    id: branch_id.clone(),
-                    uuid: Uuid::new_v4(),
-                    kind: WorkNodeKind::Branch,
-                    author: author.clone(),
-                    body: branch.clone(),
-                    title: None,
-                    column: None,
-                    branch: None,
-                    refs: Vec::new(),
-                    archived: false,
-                    attachment: None,
-                },
+                node: WorkNode::fresh(
+                    branch_id.clone(),
+                    WorkNodeKind::Branch,
+                    author.clone(),
+                    branch.clone(),
+                ),
                 key,
             }),
             Err(other) => return Err(other.into()),
@@ -2034,8 +3381,22 @@ impl WorkGraph {
         const ATTEMPTS: usize = 8;
         let mut attempt = 1;
         loop {
-            let at = self.next_snapshot().await?;
-            let (changes, expect) = build(at)?;
+            let mut at = self.next_snapshot().await?;
+            let (mut changes, mut expect) = build(at)?;
+            // A row the write advances must land past the version it was read
+            // at; a mark read before that row would aim too low.
+            let advanced = match &expect.intent {
+                CasIntent::VeracityWrite { anchors } | CasIntent::CreateGroup { anchors } => {
+                    anchors.values().map(|a| a.expected_version_start).max()
+                }
+                _ => None,
+            };
+            if let Some(read_at) = advanced
+                && read_at >= at
+            {
+                at = Snapshot::committed(read_at.value() / Snapshot::SCALE + 1)?;
+                (changes, expect) = build(at)?;
+            }
             let landed = self.storage.apply_cas_forward(changes, expect).await;
             match landed {
                 Err(StorageError::CasDrift {
@@ -2051,10 +3412,7 @@ impl WorkGraph {
     async fn current(&self, expected: &WorkNode) -> Result<WorkNode, WorkError> {
         let read = self.read_node(&expected.id).await?;
         if read.uuid != expected.uuid {
-            return Err(WorkError::Drift {
-                id: expected.id.clone(),
-                expected: expected.uuid,
-            });
+            return Err(WorkError::drift(expected, Some(&read)));
         }
         Ok(read)
     }
@@ -2081,14 +3439,10 @@ impl WorkGraph {
         change: impl FnOnce(&mut WorkNode),
     ) -> Result<WorkNode, WorkError> {
         let id = &expected.id;
-        let drift = || WorkError::Drift {
-            id: id.clone(),
-            expected: expected.uuid,
-        };
         let current = self.storage.get_node(&self.scope, id).await?;
         let read = decode(&current)?;
         if read.uuid != expected.uuid {
-            return Err(drift());
+            return Err(WorkError::drift(expected, Some(&read)));
         }
         for (edge, target) in links {
             let to = match &mint {
@@ -2163,12 +3517,538 @@ impl WorkGraph {
                 cause: CasDriftCause::AnchorDrift | CasDriftCause::TargetAbsent,
                 ..
             }) if drifted == *id => {
-                return Err(drift());
+                return Err(self.drifted(expected).await?);
             }
             Err(other) => return Err(other.into()),
         }
 
         Ok(updated)
+    }
+
+    /// The order node of `column`, if the person ever put its cards in order.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn column_order(&self, column: &str) -> Result<Option<WorkNode>, WorkError> {
+        let id = self.id_for(WorkNodeKind::Order, &order_key(column))?;
+        match self.storage.get_node(&self.scope, &id).await {
+            Ok(row) => Ok(Some(decode(&row)?)),
+            Err(StorageError::NodeNotFound { .. }) => Ok(None),
+            Err(other) => Err(other.into()),
+        }
+    }
+
+    /// `column`'s own node as it is now, the one every card written into the
+    /// column lands with. Refused while a removal is taking away the
+    /// declaration `columns` read the column from, or any declaration of it
+    /// when `columns` names none.
+    ///
+    /// # Errors
+    /// [`WorkError::ColumnGoing`], a malformed row or storage failure.
+    pub(crate) async fn column_guard(
+        &self,
+        column: &str,
+        columns: &DeclaredColumns,
+    ) -> Result<ColumnGuard, WorkError> {
+        let guard = self.read_column_guard(column).await?;
+        if let Some((node, _)) = &guard.read
+            && let Some(going) = &node.removing
+            && columns
+                .declaration(column)
+                .is_none_or(|declared| declared == going)
+        {
+            return Err(WorkError::ColumnGoing {
+                column: column.to_owned(),
+            });
+        }
+        Ok(guard)
+    }
+
+    async fn read_column_guard(&self, column: &str) -> Result<ColumnGuard, WorkError> {
+        let key = order_key(column);
+        let id = self.id_for(WorkNodeKind::Column, &key)?;
+        let read = match self.storage.get_node(&self.scope, &id).await {
+            Ok(row) => Some((decode(&row)?, row)),
+            Err(StorageError::NodeNotFound { .. }) => None,
+            Err(other) => return Err(other.into()),
+        };
+        Ok(ColumnGuard {
+            column: column.to_owned(),
+            id,
+            key,
+            read,
+        })
+    }
+
+    /// The refusal of a write that lost the race for `guard`'s node: another
+    /// card landed in the column first, or a removal marked it.
+    async fn guard_lost(&self, guard: &ColumnGuard) -> Result<WorkError, WorkError> {
+        let now = self.read_column_guard(&guard.column).await?;
+        let now = now.read.map(|(node, _)| node);
+        Ok(match &guard.read {
+            Some((read, _)) => WorkError::drift(read, now.as_ref()),
+            None => WorkError::Drift {
+                id: guard.id.clone(),
+                expected: Uuid::nil(),
+                what: match now {
+                    Some(now) if now.removing.is_some() => {
+                        format!("the column {} is being removed", guard.column)
+                    }
+                    _ => format!(
+                        "another writer put a card in the column {} first",
+                        guard.column
+                    ),
+                },
+            },
+        })
+    }
+
+    /// `guard`'s node row in a write landing at `window`: its next version
+    /// over the row it was read at, or a new row when it had none.
+    fn guard_row(
+        &self,
+        guard: &ColumnGuard,
+        next: &WorkNode,
+        window: SnapshotWindow,
+    ) -> Result<Node, WorkError> {
+        match &guard.read {
+            Some((_, row)) => {
+                let mut row = row.clone();
+                row.version = window;
+                row.core.content = Some(encode(&guard.id, &Payload::of(next))?);
+                Ok(row)
+            }
+            None => self.row(next, &guard.key, window),
+        }
+    }
+
+    /// Marks `column`'s node as taken by a removal of its declaration
+    /// `declared` (its row id in `settings.db`): from this write on, every
+    /// card write into the column under that declaration is refused. A card
+    /// written into the column meanwhile makes the mark read the node again.
+    /// Returns the node as marked, which [`unmark_column_removal`]
+    /// (Self::unmark_column_removal) takes to undo it.
+    ///
+    /// # Errors
+    /// [`WorkError::Drift`] when card writes kept landing in the column, a
+    /// malformed row or storage failure.
+    pub async fn mark_column_removal(
+        &self,
+        column: &str,
+        declared: &str,
+        author: &Author,
+    ) -> Result<WorkNode, WorkError> {
+        let mut attempt = 1;
+        loop {
+            let guard = self.read_column_guard(column).await?;
+            let marked = match &guard.read {
+                Some((node, _)) => {
+                    let declared = declared.to_owned();
+                    let author = author.clone();
+                    self.advance(node, &[], move |next| {
+                        next.author = author;
+                        next.removing = Some(declared);
+                    })
+                    .await
+                }
+                None => {
+                    let mut fresh = guard.next(author);
+                    fresh.removing = Some(declared.to_owned());
+                    match self.insert(fresh, &guard.key, &[]).await {
+                        Err(WorkError::AlreadyExists { .. }) => {
+                            Err(self.guard_lost(&guard).await?)
+                        }
+                        other => other,
+                    }
+                }
+            };
+            match marked {
+                Err(WorkError::Drift { .. }) if attempt < COLUMN_ATTEMPTS => attempt += 1,
+                other => return other,
+            }
+        }
+    }
+
+    /// Takes the mark [`mark_column_removal`](Self::mark_column_removal) put
+    /// on a column's node off again, when the removal did not go ahead.
+    ///
+    /// # Errors
+    /// [`WorkError::Drift`] when the node changed since it was marked, a
+    /// malformed row or storage failure.
+    pub async fn unmark_column_removal(
+        &self,
+        marked: &WorkNode,
+        author: &Author,
+    ) -> Result<WorkNode, WorkError> {
+        expect_kind(marked, WorkNodeKind::Column)?;
+        let author = author.clone();
+        self.advance(marked, &[], move |next| {
+            next.author = author;
+            next.removing = None;
+        })
+        .await
+    }
+
+    /// The order node of `column` as the writer read it, so the revision is
+    /// anchored on what its new list was made from. A column with no order
+    /// when it was read gets an empty one now; one a rival made since then
+    /// is drift, since the new list was made without it.
+    async fn order_node(&self, write: &OrderWrite, author: &Author) -> Result<WorkNode, WorkError> {
+        if let Some(read) = &write.read {
+            expect_kind(read, WorkNodeKind::Order)?;
+            return Ok(read.clone());
+        }
+        let key = order_key(&write.column);
+        let mut fresh = WorkNode::fresh(
+            self.id_for(WorkNodeKind::Order, &key)?,
+            WorkNodeKind::Order,
+            author.clone(),
+            write.column.clone(),
+        );
+        fresh.order = Some(Vec::new());
+        match self.insert(fresh, &key, &[]).await {
+            Ok(node) => Ok(node),
+            Err(WorkError::AlreadyExists { id }) => Err(WorkError::Drift {
+                expected: self.read_node(&id).await?.uuid,
+                id,
+                what: format!(
+                    "another writer put the column {} in order first",
+                    write.column
+                ),
+            }),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// Writes one board change as ONE guarded write: `change` on the card
+    /// (when it changes anything), each column's new order, and the thread
+    /// line that records the change, with who made it and when (DL-574 item
+    /// 4). A card or an order another writer changed since it was read
+    /// refuses the whole write as [`WorkError::Drift`], and nothing lands.
+    ///
+    /// Columns are checked against `columns`; which ones exist, and what the
+    /// line says, are the caller's.
+    ///
+    /// # Errors
+    /// [`WorkError::WrongKind`], [`WorkError::NotABoardCard`],
+    /// [`WorkError::UndeclaredColumn`], [`WorkError::EmptyTitle`] or
+    /// [`WorkError::BadTitle`] for a new title, [`WorkError::BadTag`],
+    /// [`WorkError::BadRecipient`], [`WorkError::Drift`], or storage failure.
+    pub async fn change_card(
+        &self,
+        expected: &WorkNode,
+        change: CardChange,
+        orders: Vec<OrderWrite>,
+        line: ChangeLine,
+        columns: &DeclaredColumns,
+    ) -> Result<WorkNode, WorkError> {
+        self.change_card_read_at(expected, change, orders, line, columns, None)
+            .await
+    }
+
+    /// [`change_card`](Self::change_card), a move landing with the node of
+    /// the column it moves into as `guard` read it, or as read now.
+    pub(crate) async fn change_card_read_at(
+        &self,
+        expected: &WorkNode,
+        change: CardChange,
+        orders: Vec<OrderWrite>,
+        line: ChangeLine,
+        columns: &DeclaredColumns,
+        guard: Option<ColumnGuard>,
+    ) -> Result<WorkNode, WorkError> {
+        expect_kind(expected, WorkNodeKind::Card)?;
+        if expected.column.is_none() {
+            return Err(WorkError::NotABoardCard {
+                id: expected.id.clone(),
+            });
+        }
+        if let Some(column) = &change.column {
+            columns.admit(column)?;
+        }
+        if let Some(title) = &change.title {
+            if title.trim().is_empty() {
+                return Err(WorkError::EmptyTitle);
+            }
+            one_plain_line(title)?;
+        }
+        for (field, tag) in [("kind", &change.card_kind), ("colour", &change.colour)] {
+            checked_tag(field, tag.as_ref().and_then(Option::as_deref))?;
+        }
+        check_recipients(&line.to)?;
+        let into = change.column.clone();
+        let author = line.author.clone();
+
+        let mut revisions: Vec<(WorkNode, WorkNode)> = Vec::new();
+        let card_after = if change.is_empty() {
+            self.current(expected).await?
+        } else {
+            let mut next = self.current(expected).await?;
+            change.apply(&mut next);
+            next.author = line.author.clone();
+            next.uuid = Uuid::new_v4();
+            revisions.push((expected.clone(), next.clone()));
+            next
+        };
+        for write in orders {
+            columns.admit(&write.column)?;
+            let read = self.order_node(&write, &line.author).await?;
+            let mut next = read.clone();
+            next.order = Some(write.cards);
+            next.author = line.author.clone();
+            next.uuid = Uuid::new_v4();
+            revisions.push((read, next));
+        }
+        let rider = self.change_rider(&expected.id, line)?;
+        self.land_into(
+            revisions,
+            vec![rider],
+            into.as_deref(),
+            columns,
+            &author,
+            guard,
+        )
+        .await?;
+        Ok(card_after)
+    }
+
+    /// Lands `revisions` and `riders` in one write. With `into`, the column a
+    /// card is written into, the write also lands that column's node,
+    /// anchored on the version `guard` read or one read now; another card
+    /// landing in the column first makes it read the node again, and a
+    /// removal marking the column refuses the write.
+    async fn land_into(
+        &self,
+        revisions: Vec<(WorkNode, WorkNode)>,
+        riders: Vec<Rider>,
+        into: Option<&str>,
+        columns: &DeclaredColumns,
+        author: &Author,
+        guard: Option<ColumnGuard>,
+    ) -> Result<(), WorkError> {
+        let Some(column) = into else {
+            return self.land_revisions(revisions, riders, None).await;
+        };
+        let mut guard = match guard {
+            Some(guard) => guard,
+            None => self.column_guard(column, columns).await?,
+        };
+        let mut attempt = 1;
+        loop {
+            let landed = self
+                .land_revisions(revisions.clone(), riders.clone(), Some((&guard, author)))
+                .await;
+            match landed {
+                Err(WorkError::Drift { id, .. }) if id == guard.id && attempt < COLUMN_ATTEMPTS => {
+                    attempt += 1;
+                    guard = self.column_guard(column, columns).await?;
+                }
+                other => return other,
+            }
+        }
+    }
+
+    /// The thread line `line` as a new comment on `card`, not yet written.
+    fn change_rider(&self, card: &NodeId, line: ChangeLine) -> Result<Rider, WorkError> {
+        let key = Uuid::new_v4().to_string();
+        let mut node = WorkNode::fresh(
+            self.id_for(WorkNodeKind::Comment, &key)?,
+            WorkNodeKind::Comment,
+            line.author,
+            line.body,
+        );
+        node.notify = Some(!line.to.is_empty());
+        node.to = line.to;
+        node.change = Some(line.change);
+        node.sent_at = Some(now_rfc3339().map_err(|reason| WorkError::Clock { reason })?);
+        Ok(Rider {
+            node,
+            key,
+            links: vec![(WorkEdgeKind::On, card.clone())],
+        })
+    }
+
+    /// Lands every `(read, next)` revision and every rider in ONE write. Each
+    /// revised node is anchored on the version and content it was read at, so
+    /// a rival that moved any of them first refuses all of it as
+    /// [`WorkError::Drift`].
+    async fn land_revisions(
+        &self,
+        revisions: Vec<(WorkNode, WorkNode)>,
+        riders: Vec<Rider>,
+        guard: Option<(&ColumnGuard, &Author)>,
+    ) -> Result<(), WorkError> {
+        let Some(first) = revisions.first().map(|(read, _)| read.id.clone()) else {
+            // Nothing to anchor on: a write of riders alone is a create.
+            let mut riders = riders.into_iter();
+            if let Some(rider) = riders.next() {
+                self.insert_with(rider.node, &rider.key, &rider.links, Vec::new(), guard)
+                    .await?;
+            }
+            for rider in riders {
+                self.insert(rider.node, &rider.key, &rider.links).await?;
+            }
+            return Ok(());
+        };
+        let mut rows: Vec<(Node, String)> = Vec::with_capacity(revisions.len());
+        let mut anchors = BTreeMap::new();
+        for (read, next) in &revisions {
+            let current = self.storage.get_node(&self.scope, &read.id).await?;
+            let now = decode(&current)?;
+            if now.uuid != read.uuid {
+                return Err(WorkError::drift(read, Some(&now)));
+            }
+            anchors.insert(
+                read.id.clone(),
+                VeracityAnchor {
+                    expected_version_start: current.version.version_start,
+                    expected_content_hash: current.core.content_fingerprint(),
+                },
+            );
+            rows.push((current, encode(&next.id, &Payload::of(next))?));
+        }
+        let first_start = anchors[&first].expected_version_start;
+        for rider in &riders {
+            for (edge, target) in &rider.links {
+                let to = self.read_node(target).await?.kind;
+                if !edge.admits(rider.node.kind, to) {
+                    return Err(WorkError::IllegalEdge {
+                        edge: *edge,
+                        from: rider.node.kind,
+                        to,
+                    });
+                }
+            }
+        }
+        let guarded = guard.map(|(guard, author)| (guard, guard.next(author)));
+        if let Some((id, anchor)) = guarded.as_ref().and_then(|(guard, _)| guard.anchor()) {
+            anchors.insert(id, anchor);
+        }
+        // A write that creates nodes, its thread line or the column's first
+        // node, is a group create anchored on every node it revises; one that
+        // only revises is anchored on them all alone.
+        let created = riders
+            .first()
+            .map(|rider| rider.node.id.clone())
+            .or_else(|| {
+                guarded
+                    .as_ref()
+                    .filter(|(guard, _)| guard.read.is_none())
+                    .map(|(guard, _)| guard.id.clone())
+            });
+        let (_, landed) = self
+            .land_forward(|at| {
+                let window = SnapshotWindow::open(at);
+                let mut nodes = Vec::with_capacity(rows.len() + riders.len() + 1);
+                for (current, content) in &rows {
+                    let mut next = current.clone();
+                    next.version = window;
+                    next.core.content = Some(content.clone());
+                    nodes.push(next);
+                }
+                let mut edges = Vec::new();
+                for rider in &riders {
+                    nodes.push(self.row(&rider.node, &rider.key, window)?);
+                    edges.extend(
+                        rider
+                            .links
+                            .iter()
+                            .map(|(kind, to)| self.edge(&rider.node.id, *kind, to, window)),
+                    );
+                }
+                if let Some((guard, next)) = &guarded {
+                    nodes.push(self.guard_row(guard, next, window)?);
+                }
+                let expect = match &created {
+                    Some(gated) => CasExpectation {
+                        node_id: gated.clone(),
+                        expected_version_start: window.version_start,
+                        intent: CasIntent::CreateGroup {
+                            anchors: anchors.clone(),
+                        },
+                    },
+                    None => CasExpectation {
+                        node_id: first.clone(),
+                        expected_version_start: first_start,
+                        intent: CasIntent::VeracityWrite {
+                            anchors: anchors.clone(),
+                        },
+                    },
+                };
+                Ok((
+                    ChangeSet {
+                        scope: self.scope.clone(),
+                        evict_file_paths: Vec::new(),
+                        nodes,
+                        edges,
+                    },
+                    expect,
+                ))
+            })
+            .await?;
+        if let Err(StorageError::CasDrift {
+            id: drifted,
+            cause: CasDriftCause::AnchorDrift | CasDriftCause::TargetAbsent,
+            ..
+        }) = &landed
+            && let Some((guard, _)) = guarded.iter().find(|(guard, _)| guard.id == *drifted)
+        {
+            return Err(self.guard_lost(guard).await?);
+        }
+        match landed {
+            Ok(_) => Ok(()),
+            Err(StorageError::CasDrift {
+                id: drifted,
+                cause: CasDriftCause::AnchorDrift | CasDriftCause::TargetAbsent,
+                ..
+            }) if anchors.contains_key(&drifted) => {
+                let Some((read, _)) = revisions.iter().find(|(read, _)| read.id == drifted) else {
+                    return Err(WorkError::Corrupt {
+                        id: drifted,
+                        reason: "a drifted anchor names no revision".to_owned(),
+                    });
+                };
+                Err(self.drifted(read).await?)
+            }
+            Err(other) => Err(other.into()),
+        }
+    }
+
+    /// Every question asked from the desktop terminal `terminal` that already
+    /// told the person about that terminal's wait, lowest id first: one whose
+    /// phone push went out ([`ReceiptStage::Pushed`]), that is unanswered, on
+    /// a card still on the board. Read at one snapshot, in the same few
+    /// statements however many questions the board holds.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn questions_covering(&self, terminal: &str) -> Result<Vec<NodeId>, WorkError> {
+        let head = self.head().await?;
+        let mut covering = Vec::new();
+        for id in head.ids_of(WorkNodeKind::Question) {
+            if head.node(&id)?.terminal.as_deref() != Some(terminal)
+                || !head.sources_into(&id, WorkEdgeKind::Answers).is_empty()
+                || !head
+                    .receipts_of(&id)?
+                    .iter()
+                    .any(|r| r.stage == ReceiptStage::Pushed)
+            {
+                continue;
+            }
+            let card = head
+                .edges_from(&id)?
+                .into_iter()
+                .find(|e| e.kind == WorkEdgeKind::On)
+                .ok_or_else(|| WorkError::Corrupt {
+                    id: id.clone(),
+                    reason: "question hangs on no card".to_owned(),
+                })?;
+            if head.node(&card.to)?.archived {
+                continue;
+            }
+            covering.push(id);
+        }
+        Ok(covering)
     }
 
     /// Every node of `kind` at HEAD, cursor-drained.
@@ -2230,6 +4110,49 @@ impl WorkGraph {
         Ok(history)
     }
 
+    /// The first stored version of every node of `kind`, closed or open, by id:
+    /// what each was when it was created. One read for the whole kind, where
+    /// [`history`](Self::history) per node would read every version once per node.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn first_versions(
+        &self,
+        kind: WorkNodeKind,
+    ) -> Result<BTreeMap<NodeId, WorkNodeVersion>, WorkError> {
+        let rows: Vec<Node> = self
+            .storage
+            .nodes(NodeQuery {
+                scope: Some(self.scope.clone()),
+                kinds: vec![kind.as_str().into()],
+                snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::committed(0)?)),
+                ..NodeQuery::default()
+            })
+            .try_collect()
+            .await?;
+        let mut first: BTreeMap<NodeId, &Node> = BTreeMap::new();
+        for row in &rows {
+            let earlier = first
+                .get(&row.core.id)
+                .is_none_or(|held| row.version.version_start < held.version.version_start);
+            if earlier {
+                first.insert(row.core.id.clone(), row);
+            }
+        }
+        first
+            .into_iter()
+            .map(|(id, row)| {
+                Ok((
+                    id,
+                    WorkNodeVersion {
+                        node: decode(row)?,
+                        window: row.version,
+                    },
+                ))
+            })
+            .collect()
+    }
+
     /// Reads a node's outgoing edges at HEAD.
     ///
     /// # Errors
@@ -2263,6 +4186,39 @@ impl WorkGraph {
             .collect()
     }
 
+    /// Whether `node` is `card` or hangs on it: a comment, question or outcome
+    /// by its `on` edge, an answer through its question's.
+    ///
+    /// # Errors
+    /// Malformed edge row or storage failure.
+    pub async fn hangs_on(&self, node: &WorkNode, card: &NodeId) -> Result<bool, WorkError> {
+        let edge_to = |kind: WorkEdgeKind, id: &NodeId| {
+            let id = id.clone();
+            async move {
+                Ok::<_, WorkError>(
+                    self.edges_from(&id)
+                        .await?
+                        .into_iter()
+                        .find(|e| e.kind == kind)
+                        .map(|e| e.to),
+                )
+            }
+        };
+        Ok(match node.kind {
+            WorkNodeKind::Card => node.id == *card,
+            WorkNodeKind::Comment | WorkNodeKind::Question | WorkNodeKind::Outcome => {
+                edge_to(WorkEdgeKind::On, &node.id).await?.as_ref() == Some(card)
+            }
+            WorkNodeKind::Answer => match edge_to(WorkEdgeKind::Answers, &node.id).await? {
+                Some(question) => {
+                    edge_to(WorkEdgeKind::On, &question).await?.as_ref() == Some(card)
+                }
+                None => false,
+            },
+            _ => false,
+        })
+    }
+
     /// `policy`, also refusing this graph's own data folder, so a probe made
     /// with it refuses before any write what [`attach`](Self::attach) would
     /// refuse after the writes before it.
@@ -2275,8 +4231,9 @@ impl WorkGraph {
     }
 
     /// Records `file` as attached to `target`: a new attachment node holding
-    /// the file's path, size, hash and media type, with its `attached_to` edge,
-    /// in one guarded write. The file itself is never copied.
+    /// the file's path, size, hash, media type and the time it was attached,
+    /// with its `attached_to` edge, in one guarded write. The file itself is
+    /// never copied.
     ///
     /// # Errors
     /// [`WorkError::UnknownRef`] for a missing target,
@@ -2288,6 +4245,33 @@ impl WorkGraph {
         author: Author,
         file: AttachmentFile,
     ) -> Result<WorkNode, WorkError> {
+        match self.storage.get_node(&self.scope, target).await {
+            Ok(_) => {}
+            Err(StorageError::NodeNotFound { .. }) => {
+                return Err(WorkError::UnknownRef { id: target.clone() });
+            }
+            Err(other) => return Err(other.into()),
+        }
+        let rider = self.attachment_rider(author, file, target, Uuid::new_v4().to_string())?;
+        self.insert(rider.node, &rider.key, &rider.links).await
+    }
+
+    /// Keys for `count` files written together. Files of one write share a
+    /// snapshot, so their ids alone order them, and these sort as listed.
+    fn ordered_keys(count: usize) -> impl Iterator<Item = String> {
+        let base = Uuid::new_v4();
+        (0..count).map(move |i| format!("{base}.{i:06}"))
+    }
+
+    /// A new attachment node for `file` under `key`, attached to `target`, not
+    /// yet written.
+    fn attachment_rider(
+        &self,
+        author: Author,
+        file: AttachmentFile,
+        target: &NodeId,
+        key: String,
+    ) -> Result<Rider, WorkError> {
         // The probe that made `file` knew nothing of this graph's own folder.
         if let Some(reason) = self
             .hylla_data
@@ -2299,33 +4283,147 @@ impl WorkGraph {
                 reason,
             });
         }
-        match self.storage.get_node(&self.scope, target).await {
-            Ok(_) => {}
-            Err(StorageError::NodeNotFound { .. }) => {
-                return Err(WorkError::UnknownRef { id: target.clone() });
-            }
-            Err(other) => return Err(other.into()),
-        }
-        let key = Uuid::new_v4().to_string();
-        let fresh = WorkNode {
-            id: self.id_for(WorkNodeKind::Attachment, &key)?,
-            uuid: Uuid::new_v4(),
-            kind: WorkNodeKind::Attachment,
+        // The name rides the body so a text search finds the attachment.
+        let mut node = WorkNode::fresh(
+            self.id_for(WorkNodeKind::Attachment, &key)?,
+            WorkNodeKind::Attachment,
             author,
-            // The name rides the body so a text search finds the attachment.
-            body: file.file_name().to_owned(),
-            title: None,
-            column: None,
-            branch: None,
-            refs: Vec::new(),
-            archived: false,
-            attachment: Some(file),
-        };
-        self.insert(fresh, &key, &[(WorkEdgeKind::AttachedTo, target.clone())])
+            file.file_name().to_owned(),
+        );
+        node.attachment = Some(file.added_now()?);
+        Ok(Rider {
+            node,
+            key,
+            links: vec![(WorkEdgeKind::AttachedTo, target.clone())],
+        })
+    }
+
+    /// Writes the comment `new` on the board card `card` with `files` attached
+    /// to it, each marked copy linked to the file it was made from, as ONE
+    /// write: a reader never sees the comment without its files, and a send
+    /// that got no reply and is sent again is refused whole as already there.
+    ///
+    /// A copy's original must be a file on `card` or in its thread, or an
+    /// earlier file of this write, so the copy and its original are always
+    /// read, and deleted, with one card.
+    ///
+    /// # Errors
+    /// [`WorkError::WrongKind`] for anything but a comment, or a `card` that
+    /// is not a card; [`WorkError::UnknownAttachment`],
+    /// [`WorkError::CopyOfElsewhere`] or [`WorkError::CopyOfNotEarlier`] for
+    /// an original refused; otherwise as [`create`](Self::create) and
+    /// [`attach`](Self::attach).
+    pub async fn comment_with_files(
+        &self,
+        new: NewWorkNode,
+        card: &NodeId,
+        files: Vec<NewAttachment>,
+    ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
+        self.entry_with_files(new, card, files, EntryMeta::default())
             .await
     }
 
-    /// The attachments on `target` at HEAD, in id order.
+    /// [`comment_with_files`](Self::comment_with_files) for a comment that
+    /// says what it is and whether it notifies (DL-582 item 1).
+    ///
+    /// # Errors
+    /// As [`comment_with_files`](Self::comment_with_files) and
+    /// [`create_entry`](Self::create_entry).
+    pub async fn entry_with_files(
+        &self,
+        new: NewWorkNode,
+        card: &NodeId,
+        files: Vec<NewAttachment>,
+        meta: EntryMeta,
+    ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
+        let id = self.id_for(new.kind, &new.key)?;
+        if new.kind != WorkNodeKind::Comment {
+            return Err(WorkError::WrongKind {
+                id,
+                expected: WorkNodeKind::Comment,
+                found: new.kind,
+            });
+        }
+        expect_kind(&self.read_node(card).await?, WorkNodeKind::Card)?;
+        let mut riders: Vec<Rider> = Vec::with_capacity(files.len());
+        let keys = Self::ordered_keys(files.len());
+        for ((index, NewAttachment { file, copy_of }), key) in
+            files.into_iter().enumerate().zip(keys)
+        {
+            let path = file.path().to_owned();
+            let mut rider = self.attachment_rider(new.author.clone(), file, &id, key)?;
+            let original = match copy_of {
+                None => None,
+                Some(CopyOf::Earlier(of)) => Some(
+                    riders
+                        .get(of)
+                        .filter(|_| of < index)
+                        .ok_or(WorkError::CopyOfNotEarlier { index, of })?
+                        .node
+                        .clone(),
+                ),
+                Some(CopyOf::Attached(original)) => {
+                    Some(self.check_on_card(&original, card).await?)
+                }
+            };
+            if let Some(original) = original {
+                if original.attachment.as_ref().map(AttachmentFile::path) == Some(path.as_str()) {
+                    return Err(WorkError::CopyIsOriginal { path });
+                }
+                rider.links.push((WorkEdgeKind::CopyOf, original.id));
+            }
+            riders.push(rider);
+        }
+        let mut fresh = WorkNode::fresh(id, WorkNodeKind::Comment, new.author, new.body);
+        fresh.to = new.to;
+        Self::mark_entry(&mut fresh, meta)?;
+        self.insert_with(
+            fresh,
+            &new.key,
+            &[(WorkEdgeKind::On, card.clone())],
+            riders,
+            None,
+        )
+        .await
+    }
+
+    /// The attachment `original`, refused unless it is on `card` or on an
+    /// item in its thread.
+    async fn check_on_card(&self, original: &NodeId, card: &NodeId) -> Result<WorkNode, WorkError> {
+        let node = self.attachment(original).await?;
+        let elsewhere = || WorkError::CopyOfElsewhere {
+            original: original.clone(),
+            card: card.clone(),
+        };
+        let target = self
+            .edges_from(original)
+            .await?
+            .into_iter()
+            .find(|e| e.kind == WorkEdgeKind::AttachedTo)
+            .ok_or_else(elsewhere)?
+            .to;
+        let on = self.read_node(&target).await?;
+        if self.hangs_on(&on, card).await? {
+            Ok(node)
+        } else {
+            Err(elsewhere())
+        }
+    }
+
+    /// The file the attachment `id` is a marked copy of, if it is one.
+    ///
+    /// # Errors
+    /// Malformed edge row or storage failure.
+    pub async fn copy_of(&self, id: &NodeId) -> Result<Option<NodeId>, WorkError> {
+        Ok(self
+            .edges_from(id)
+            .await?
+            .into_iter()
+            .find(|e| e.kind == WorkEdgeKind::CopyOf)
+            .map(|e| e.to))
+    }
+
+    /// The attachments on `target` at HEAD, in the order they were attached.
     ///
     /// # Errors
     /// Malformed row or storage failure.
@@ -2339,12 +4437,10 @@ impl WorkGraph {
             })
             .try_collect()
             .await?;
-        let mut ids: Vec<NodeId> = rows
-            .into_iter()
-            .filter(|e| e.relation_kind.as_deref() == Some(WorkEdgeKind::AttachedTo.as_str()))
-            .map(|e| e.from)
-            .collect();
-        ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        let ids = head::added_order(
+            rows.iter()
+                .filter(|e| e.relation_kind.as_deref() == Some(WorkEdgeKind::AttachedTo.as_str())),
+        );
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
             out.push(self.read_node(&id).await?);
@@ -2402,6 +4498,123 @@ impl WorkGraph {
             })??;
         Ok((node, bytes))
     }
+
+    /// The attachment `id` with its file as it is on disk NOW: sized and
+    /// hashed afresh under `policy`, whatever was recorded when it was
+    /// attached. A link is followed to the file as it stands, so a decision
+    /// about it must be about these bytes, not the ones attached.
+    ///
+    /// # Errors
+    /// [`WorkError::UnknownAttachment`], or what
+    /// [`AttachmentFile::probe`] refuses for the file as it is now.
+    pub async fn attachment_now(
+        &self,
+        id: &NodeId,
+        policy: &AttachPolicy,
+    ) -> Result<(WorkNode, AttachmentFile), WorkError> {
+        let node = self.attachment(id).await?;
+        let file = node
+            .attachment
+            .clone()
+            .ok_or_else(|| WorkError::UnknownAttachment {
+                id: id.as_str().to_owned(),
+            })?;
+        let policy = self.attach_policy(policy.clone());
+        let path = std::path::PathBuf::from(file.path());
+        let media_type = file.media_type().to_owned();
+        let now = tokio::task::spawn_blocking(move || {
+            AttachmentFile::probe(&path, Some(&media_type), &policy)
+        })
+        .await
+        .map_err(|e| WorkError::AttachmentGone {
+            path: node.body.clone(),
+            reason: format!("read task failed: {e}"),
+        })??;
+        Ok((node, now))
+    }
+
+    /// Records that `item` reached `recipient` at `stage`, written by the
+    /// recipient. One node per `(item, recipient, stage)`, never changed: a
+    /// second call writes nothing and returns the first, so a stage is
+    /// recorded once and every stage's history stays.
+    ///
+    /// A receipt is its own node, not an edit of the item, so writing one
+    /// never changes the item's version under a person about to act on it.
+    ///
+    /// # Errors
+    /// [`WorkError::BadRecipient`], [`WorkError::IllegalEdge`] for an item
+    /// that is not a card, comment, question or answer, a missing item, or
+    /// storage failure.
+    pub async fn record_receipt(
+        &self,
+        item: &NodeId,
+        recipient: &Author,
+        stage: ReceiptStage,
+    ) -> Result<ReceiptWrite, WorkError> {
+        let name = recipient.as_str().to_owned();
+        check_recipients(std::slice::from_ref(&name))?;
+        let key = receipt_key(item.as_str(), &name, stage);
+        let mut fresh = WorkNode::fresh(
+            self.id_for(WorkNodeKind::Receipt, &key)?,
+            WorkNodeKind::Receipt,
+            recipient.clone(),
+            stage.as_str().to_owned(),
+        );
+        fresh.receipt = Some(ReceiptRecord {
+            to: name,
+            stage,
+            at: now_rfc3339().map_err(|reason| WorkError::Clock { reason })?,
+        });
+        match self
+            .insert(fresh, &key, &[(WorkEdgeKind::ReceiptOf, item.clone())])
+            .await
+        {
+            Ok(node) => Ok(ReceiptWrite {
+                node,
+                written: true,
+            }),
+            Err(WorkError::AlreadyExists { id }) => Ok(ReceiptWrite {
+                node: self.read_node(&id).await?,
+                written: false,
+            }),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// Every receipt on each of `items` at HEAD, by item; an item with none
+    /// maps to an empty list.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn receipts_of(
+        &self,
+        items: &[NodeId],
+    ) -> Result<BTreeMap<NodeId, Vec<Receipt>>, WorkError> {
+        let mut out = BTreeMap::new();
+        for item in items {
+            let mut list = Vec::new();
+            for id in self.sources_into(item, WorkEdgeKind::ReceiptOf).await? {
+                list.push(receipt_from(item, self.read_node(&id).await?)?);
+            }
+            out.insert(item.clone(), list);
+        }
+        Ok(out)
+    }
+}
+
+/// A receipt node read back with the item its edge names.
+pub(crate) fn receipt_from(item: &NodeId, node: WorkNode) -> Result<Receipt, WorkError> {
+    let record = node.receipt.ok_or_else(|| WorkError::Corrupt {
+        id: node.id.clone(),
+        reason: "a receipt_of edge starts at a node that is not a receipt".to_owned(),
+    })?;
+    Ok(Receipt {
+        id: node.id,
+        item: item.clone(),
+        to: record.to,
+        stage: record.stage,
+        at: record.at,
+    })
 }
 
 #[cfg(test)]
@@ -2411,6 +4624,30 @@ mod tests {
     #[test]
     fn blank_author_is_refused() {
         assert!(matches!(Author::new("  "), Err(WorkError::EmptyAuthor)));
+    }
+
+    /// A caller-given name holds only the declared characters, so nothing
+    /// that looks like one name can be another.
+    #[test]
+    fn a_named_author_holds_only_the_declared_characters() {
+        for ok in ["developer", "orchestrator", "builder-2", "lane_a.b", "0"] {
+            assert_eq!(Author::named(ok).expect(ok).as_str(), ok);
+        }
+        assert!(matches!(Author::named(""), Err(WorkError::EmptyAuthor)));
+        for (name, bad) in [
+            ("d\u{0435}veloper", '\u{0435}'),
+            ("developer\u{200b}", '\u{200b}'),
+            ("\u{feff}developer", '\u{feff}'),
+            ("Developer", 'D'),
+            (" developer", ' '),
+            ("dev/eloper", '/'),
+            ("dev\u{0301}eloper", '\u{0301}'),
+        ] {
+            match Author::named(name) {
+                Err(WorkError::AuthorCharset { bad: got, .. }) => assert_eq!(got, bad, "{name:?}"),
+                other => panic!("{name:?} was not refused: {other:?}"),
+            }
+        }
     }
 
     #[test]
@@ -2439,6 +4676,146 @@ mod tests {
         }
         assert!(!WorkEdgeKind::AttachedTo.admits(K::Comment, K::Card));
         assert!(!WorkEdgeKind::On.admits(K::Attachment, K::Card));
+        for to in [K::Card, K::Comment, K::Question, K::Answer] {
+            assert!(WorkEdgeKind::ReceiptOf.admits(K::Receipt, to), "{to:?}");
+        }
+        for to in [K::Run, K::Outcome, K::Branch, K::Attachment, K::Receipt] {
+            assert!(!WorkEdgeKind::ReceiptOf.admits(K::Receipt, to), "{to:?}");
+        }
+        assert!(!WorkEdgeKind::ReceiptOf.admits(K::Comment, K::Card));
+    }
+
+    /// The joiner and the separator inside one part never make two triples
+    /// read as one key.
+    #[test]
+    fn receipt_keys_cannot_collide() {
+        let d = ReceiptStage::Delivered;
+        assert_ne!(receipt_key("a.b", "c", d), receipt_key("a", "b.c", d));
+        assert_ne!(receipt_key("a/b", "c", d), receipt_key("a%2Fb", "c", d));
+        assert_ne!(
+            receipt_key("a", "b", d),
+            receipt_key("a", "b", ReceiptStage::Received)
+        );
+        assert!(!receipt_key("x/y/z", "o", d).contains('/'));
+        assert_eq!(receipt_key("a", "b", d).matches('.').count(), 2);
+    }
+
+    fn row_of(kind: WorkNodeKind, payload: serde_json::Value) -> Node {
+        let artifact = ArtifactRef::new(WORK_ARTIFACT_ID, WORK_BRANCH).expect("artifact");
+        Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(&artifact)
+                    .segment(kind.segment())
+                    .segment("k")
+                    .build(),
+                scope: Scope::Artifact(artifact),
+                kind: kind.as_str().into(),
+                name: "k".into(),
+                locator: None,
+                content: Some(payload.to_string()),
+                veracity: None,
+                embedding_rejected: false,
+                external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
+            },
+            version: SnapshotWindow::open(Snapshot::committed(1).expect("snapshot")),
+            enrichment: None,
+        }
+    }
+
+    /// A stored row no write here makes reads as corruption: recipients or a
+    /// send time on a kind nobody is sent, a bad name, a receipt record on
+    /// anything but a receipt, or a receipt its recipient did not write.
+    #[test]
+    fn a_stored_row_with_misplaced_or_bad_recipients_fails_decode() {
+        let uuid = Uuid::new_v4();
+        let at = "2026-10-07T12:00:00Z";
+        let receipt = serde_json::json!({"to": "o", "stage": "delivered", "at": at});
+        let bad = [
+            (
+                WorkNodeKind::Outcome,
+                serde_json::json!({"uuid": uuid, "author": "a", "body": "b", "to": ["o"]}),
+            ),
+            (
+                WorkNodeKind::Run,
+                serde_json::json!({"uuid": uuid, "author": "a", "body": "b", "sent_at": at}),
+            ),
+            (
+                WorkNodeKind::Comment,
+                serde_json::json!({"uuid": uuid, "author": "a", "body": "b", "to": ["o", "o"]}),
+            ),
+            (
+                WorkNodeKind::Comment,
+                serde_json::json!({"uuid": uuid, "author": "a", "body": "b", "to": [" o"]}),
+            ),
+            (
+                WorkNodeKind::Comment,
+                serde_json::json!({"uuid": uuid, "author": "a", "body": "b", "sent_at": "today"}),
+            ),
+            (
+                WorkNodeKind::Comment,
+                serde_json::json!({"uuid": uuid, "author": "a", "body": "b", "receipt": receipt}),
+            ),
+            (
+                WorkNodeKind::Receipt,
+                serde_json::json!({"uuid": uuid, "author": "a", "body": "delivered", "receipt": receipt}),
+            ),
+            (
+                WorkNodeKind::Receipt,
+                serde_json::json!({"uuid": uuid, "author": "o", "body": "delivered"}),
+            ),
+        ];
+        for (kind, payload) in bad {
+            assert!(
+                matches!(
+                    decode(&row_of(kind, payload.clone())),
+                    Err(WorkError::Corrupt { .. })
+                ),
+                "{kind:?} {payload}"
+            );
+        }
+        let good = serde_json::json!({
+            "uuid": uuid, "author": "a", "body": "b", "to": ["o"], "sent_at": at,
+        });
+        let read = decode(&row_of(WorkNodeKind::Comment, good)).expect("a well-formed item");
+        assert_eq!(read.to, vec!["o".to_owned()]);
+        assert_eq!(read.sent_at.as_deref(), Some(at));
+        let old = serde_json::json!({"uuid": uuid, "author": "a", "body": "b"});
+        let read = decode(&row_of(WorkNodeKind::Comment, old)).expect("an item from before");
+        assert!(read.to.is_empty() && read.sent_at.is_none());
+    }
+
+    /// A question keeps the terminal it was asked from; a question stored
+    /// before terminals were kept reads with none; a terminal on any other
+    /// kind, or a name the app never writes, reads as corruption.
+    #[test]
+    fn only_a_question_carries_a_terminal_and_an_old_one_reads_without() {
+        let uuid = Uuid::new_v4();
+        let name = "0b6f2d1e-58c4-4a57-9d3e-7f1c2a9b4e60.7";
+        let asked = serde_json::json!({"uuid": uuid, "author": "a", "body": "b", "title": "t",
+                                       "terminal": name});
+        let read = decode(&row_of(WorkNodeKind::Question, asked)).expect("a question");
+        assert_eq!(read.terminal.as_deref(), Some(name));
+        let old = serde_json::json!({"uuid": uuid, "author": "a", "body": "b", "title": "t"});
+        let read = decode(&row_of(WorkNodeKind::Question, old)).expect("a question from before");
+        assert_eq!(read.terminal, None);
+        for (kind, terminal) in [
+            (WorkNodeKind::Comment, name),
+            (WorkNodeKind::Card, name),
+            (WorkNodeKind::Question, "a b"),
+            (WorkNodeKind::Question, ""),
+        ] {
+            let payload = serde_json::json!({"uuid": uuid, "author": "a", "body": "b",
+                                             "title": "t", "terminal": terminal});
+            assert!(
+                matches!(
+                    decode(&row_of(kind, payload)),
+                    Err(WorkError::Corrupt { .. })
+                ),
+                "{kind:?} {terminal:?}"
+            );
+        }
     }
 
     #[test]
@@ -2463,6 +4840,7 @@ mod tests {
             key: key.to_owned(),
             author: Author::new("t").expect("author"),
             body: "b".to_owned(),
+            to: Vec::new(),
         };
         let card = work
             .create(node(WorkNodeKind::Card, "c"), &[])
@@ -2630,6 +5008,7 @@ mod tests {
                     title: "Pick one".into(),
                     column: "todo".into(),
                     body: String::new(),
+                    to: Vec::new(),
                 },
                 &columns,
             )
@@ -2645,6 +5024,8 @@ mod tests {
                     title: "plain".into(),
                     body: "b".into(),
                     refs: Vec::new(),
+                    to: Vec::new(),
+                    terminal: None,
                 },
                 &limits(),
                 &[],
@@ -2662,7 +5043,7 @@ mod tests {
             .await
             .expect("move");
         let asked = work
-            .ask_about_card(&moved, author(), &limits())
+            .ask_about_card(&moved, author(), &limits(), None)
             .await
             .expect("ask");
         assert_eq!(asked.title.as_deref(), Some("Pick one"));
@@ -2678,7 +5059,7 @@ mod tests {
             Some(asked.id.clone())
         );
         assert!(matches!(
-            work.ask_about_card(&moved, author(), &limits()).await,
+            work.ask_about_card(&moved, author(), &limits(), None).await,
             Err(WorkError::AlreadyExists { .. })
         ));
 

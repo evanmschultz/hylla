@@ -29,6 +29,7 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Fold } from "@/components/ui/fold-bar";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { codeFontStack } from "@/lib/fonts";
@@ -274,7 +275,7 @@ export function PromptTemplatesSection() {
       <div className="flex items-start justify-between gap-4">
         <SectionHeader
           title="Prompt templates"
-          description="One template per profile × node type × action. Nothing falls back — a key you have not registered fails loud."
+          description="One per profile, node type and action."
         />
         <Button
           variant="outline"
@@ -299,7 +300,7 @@ export function PromptTemplatesSection() {
 
       <ul className="flex flex-col gap-2" data-testid="prompt-list">
         {templates === null && !loadError ? (
-          <li className="text-sm text-muted-foreground">Loading…</li>
+          <li className="text-body text-muted-foreground">Loading…</li>
         ) : null}
         {templates?.length === 0 ? (
           // Explicit fail-loud empty state — NO fallback affordance: an absent
@@ -318,7 +319,7 @@ export function PromptTemplatesSection() {
                   <li>Node type — what the node is.</li>
                   <li>Action — what you want done.</li>
                 </ul>
-                <p className="font-medium text-foreground">
+                <p className="font-bold text-foreground">
                   Miss any one and the run stops.
                 </p>
                 {/* The next action belongs IN the empty state: the header
@@ -332,20 +333,17 @@ export function PromptTemplatesSection() {
                 >
                   New template
                 </Button>
-                <details className="mt-3">
-                  {/* Focus ring stated, so the disclosure focuses like every
-                      other control here instead of the UA's full-width outline. */}
-                  {/* `w-fit`: a block summary draws its focus ring across the
-                      whole card, which reads as a stray input field. */}
-                  <summary className="w-fit cursor-pointer rounded-sm focus-visible:outline-hidden focus-visible:ring-4 focus-visible:ring-ring/30">
-                    Why it stops instead of guessing
-                  </summary>
+                <Fold
+                  title="Why it stops instead of guessing"
+                  className="mt-3"
+                  testId="prompt-empty-why"
+                >
                   <p className="mt-1">
                     Nothing falls back. A profile never borrows another
                     profile&rsquo;s wording, so a summary can never be written
                     from a prompt you did not choose.
                   </p>
-                </details>
+                </Fold>
               </AlertDescription>
             </Alert>
           </li>
@@ -357,10 +355,13 @@ export function PromptTemplatesSection() {
             <li
               key={identity}
               data-testid={`prompt-row-${testId}`}
-              className="flex items-center justify-between gap-3 rounded-2xl border border-border/60 bg-card/40 px-4 py-3"
+              className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-2xl border border-border/60 bg-card/40 px-4 py-3"
             >
-              <div className="flex min-w-0 flex-col gap-1">
-                <span className="text-sm font-medium">
+              {/* As in SettingRow: the actions move below the key once the key
+                  has no room beside them, and a key longer than the row breaks
+                  rather than running under them. */}
+              <div className="flex min-w-0 flex-[1_1_9rem] flex-col gap-1">
+                <span className="text-body [overflow-wrap:anywhere]">
                   {/* The profile leads: it is the axis that decides WHICH row a
                       save lands on, so it is never inferable from the rest. */}
                   <span data-testid={`prompt-group-${testId}`}>
@@ -369,7 +370,7 @@ export function PromptTemplatesSection() {
                   <span className="text-muted-foreground">×</span> {t.node_type}{" "}
                   <span className="text-muted-foreground">×</span> {t.action}
                 </span>
-                <span className="truncate text-xs text-muted-foreground">
+                <span className="truncate text-small text-muted-foreground">
                   {t.template.split("\n")[0] || "(empty template)"}
                 </span>
               </div>
@@ -425,7 +426,7 @@ export function PromptTemplatesSection() {
             void save();
           }}
         >
-          <h2 className="text-sm font-semibold">
+          <h2 className="text-section">
             {isNew
               ? "New template"
               : `Edit “${draft.prompt_group} × ${draft.node_type} × ${draft.action}”`}
@@ -446,9 +447,7 @@ export function PromptTemplatesSection() {
           ) : null}
 
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="prompt-group" className="text-xs">
-              Profile
-            </Label>
+            <Label htmlFor="prompt-group">Profile</Label>
             <Input
               id="prompt-group"
               data-testid="prompt-field-prompt_group"
@@ -459,16 +458,14 @@ export function PromptTemplatesSection() {
               // (HYLLA.md §1), so nothing here constrains it to a known set.
               onChange={(e) => set("prompt_group", e.target.value)}
             />
-            <p className="text-xs text-muted-foreground">
+            <p className="text-small text-muted-foreground">
               The set you pick at ingest. Name your own.
             </p>
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="prompt-node-type" className="text-xs">
-                Node type
-              </Label>
+              <Label htmlFor="prompt-node-type">Node type</Label>
               <Input
                 id="prompt-node-type"
                 data-testid="prompt-field-node_type"
@@ -479,9 +476,7 @@ export function PromptTemplatesSection() {
               />
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="prompt-action" className="text-xs">
-                Action
-              </Label>
+              <Label htmlFor="prompt-action">Action</Label>
               <Input
                 id="prompt-action"
                 data-testid="prompt-field-action"
@@ -496,9 +491,7 @@ export function PromptTemplatesSection() {
             {/* CM6's editable region is a generated-id contenteditable, so `htmlFor`
                 can't target it; instead the label carries an id and the editor wires
                 it via `aria-labelledby` on `.cm-content` (accessible name, not orphan). */}
-            <Label id="prompt-template-label" className="text-xs">
-              Template
-            </Label>
+            <Label id="prompt-template-label">Template</Label>
             {/* Identity changes destroy CM history so undo cannot cross templates.
                 A new draft's lifetime stays fixed while its editable key fields change. */}
             <TemplateEditor
@@ -605,7 +598,10 @@ function TemplateEditor({
             if (u.docChanged) onChangeRef.current(u.state.doc.toString());
           }),
           EditorView.theme({
-            "&": { fontSize: "0.78125rem", borderRadius: "0.75rem" },
+            "&": {
+              fontSize: "var(--fs-body, 0.75rem)",
+              borderRadius: "var(--radius-xl)",
+            },
             ".cm-content": {
               fontFamily: codeFontStack(),
               minHeight: "8rem",

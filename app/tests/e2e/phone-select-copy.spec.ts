@@ -1,7 +1,8 @@
-import { expect, type Page, test, type TestInfo } from "@playwright/test";
-
+import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { BACKEND_ADDR, BACKEND_URL } from "./backend";
+import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
+import { framePhoneShell } from "./fake-keyboard";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 
 /**
@@ -12,8 +13,10 @@ import { installTauriShellBridge } from "./tauri-shell-bridge";
  * The phone build's own page needs a paired desktop, so this opens the board
  * and the settings page Vite serves and loads the phone entry's stylesheet and
  * listeners on them (`src/mobile/main.tsx`). Each case first reads the page
- * WITHOUT that stylesheet and expects the text to be unselectable: a check
- * that cannot see the old behaviour proves nothing about the new one.
+ * WITHOUT that stylesheet, where the page's own default leaves text
+ * unselectable: a check that cannot see that default proves nothing about the
+ * phone's answer to it. A card's text is selectable on the desktop too, so the
+ * card case sees the default on a bare element of its own.
  *
  * A browser has no long-press, no selection handles and no system Copy menu.
  * Those are seen on the simulator; this is the gate that keeps the page from
@@ -65,6 +68,7 @@ async function loadPhoneEntry(page: Page): Promise<void> {
       'document.documentElement.setAttribute("data-phone-entry", "");',
     ].join("\n"),
   });
+  await framePhoneShell(page);
   await expect(page.locator("html")).toHaveAttribute("data-phone-entry", "");
 }
 
@@ -88,8 +92,10 @@ interface Survey {
  */
 function survey(page: Page, rootSelector: string): Promise<Survey> {
   return page.evaluate((selector) => {
+    // A fold bar is one button the size of the bar (DL-564): its words are
+    // that button's label, drawn above it, not text beside it.
     const CONTROL =
-      'button, label, summary, select, nav, canvas, [role="button"], [role="tab"], [role="tablist"], [role="menu"], [role="option"], [role="switch"], [role="checkbox"], [role="radio"], [role="slider"], [role="separator"], [draggable="true"], .xterm';
+      'button, label, summary, select, nav, canvas, [role="button"], [role="tab"], [role="tablist"], [role="menu"], [role="option"], [role="switch"], [role="checkbox"], [role="radio"], [role="slider"], [role="separator"], [draggable="true"], [data-fold-bar], .xterm';
     const FIELD = 'input, textarea, [contenteditable="true"]';
     // `auto` takes the parent's answer, and engines differ on whether the
     // computed value already says so.
@@ -151,8 +157,11 @@ function handleDragCancelled(page: Page): Promise<boolean> {
     .getByRole("heading", { name: HEADLINE })
     .evaluate((el) => {
       // Anchored in the text node, as a long-press anchors it: the lock lets
-      // a selection anchored on the element itself through.
-      const text = el.firstChild;
+      // a selection anchored on the element itself through. The heading's
+      // words sit inside its rendered Markdown (DL-464).
+      const text = document
+        .createTreeWalker(el, NodeFilter.SHOW_TEXT)
+        .nextNode();
       if (!(text instanceof Text)) throw new Error("heading holds no text");
       const range = document.createRange();
       range.setStart(text, 0);
@@ -183,10 +192,22 @@ async function doubleClickWord(page: Page): Promise<string> {
     .getByTestId("kanban-card-detail")
     .getByRole("heading", { name: HEADLINE });
   await page.evaluate(() => getSelection()?.removeAllRanges());
+  // The thread scrolls under the card's own header, and a long question opened
+  // above the reply box leaves its heading scrolled out of sight. A person
+  // scrolls to the word before pressing it; a press at the coordinates of text
+  // nobody can see lands on whatever covers them.
+  await heading.scrollIntoViewIfNeeded();
   const box = await heading.boundingBox();
   if (box === null) throw new Error("heading not laid out");
   // Inside the first word, whatever the line wraps to.
-  await page.mouse.dblclick(box.x + 12, box.y + 10);
+  const x = box.x + 12;
+  const y = box.y + 10;
+  const hit = await heading.evaluate(
+    (el, at) => el.contains(document.elementFromPoint(at.x, at.y)),
+    { x, y },
+  );
+  expect(hit, "the press lands on the question's heading").toBe(true);
+  await page.mouse.dblclick(x, y);
   return page.evaluate(() => (getSelection()?.toString() ?? "").trim());
 }
 
@@ -202,11 +223,13 @@ test.describe("phone: text selects and copies (live devserver)", () => {
     await opener.click();
     const detail = page.getByTestId("kanban-card-detail");
     const question = detail.getByRole("listitem", { name: HEADLINE });
-    const box = question.getByRole("textbox", {
-      name: `Your answer to: ${HEADLINE}`,
+    // The box opens folded (DL-605 item 3); opened, its field is read too.
+    await openPinnedBox(detail);
+    const box = detail.getByRole("textbox", {
+      name: `Your reply to: ${HEADLINE}`,
     });
-    await expect(box).toBeFocused();
-    await question.getByText("Show full question").click();
+    await expect(box).toBeVisible();
+    await question.getByRole("button", { name: /^Show full question/ }).click();
     // Text in no landmark, paragraph or heading: what the page's own default
     // decides, which everything on the card is nested too deep to show.
     await page.evaluate(() => {
@@ -215,18 +238,29 @@ test.describe("phone: text selects and copies (live devserver)", () => {
       document.body.appendChild(bare);
     });
 
-    // Without the phone's stylesheet: the old behaviour, which this must see.
+    // Without the phone's stylesheet: the page's default refuses the bare
+    // element, and the card's own text already selects, as on the desktop.
+    // The board page's own heading and run badge around the card are the
+    // desktop's chrome, so the card is read on its own.
     const before = await survey(page, "body");
-    expect(before.readable, "the card shows text to read").toBeGreaterThan(8);
     expect(
-      before.unselectable.length,
-      "the desktop page selects no read text",
-    ).toBe(before.readable);
-    expect(await doubleClickWord(page), "nothing selects").toBe("");
+      before.unselectable,
+      "the page's default refuses the bare element",
+    ).toContain("<span> Text in a bare element");
+    const cardBefore = await survey(page, '[data-testid="kanban-card-detail"]');
+    expect(cardBefore.readable, "the card shows text to read").toBeGreaterThan(
+      8,
+    );
+    expect(cardBefore.unselectable, "every card text selects").toEqual([]);
+    expect(await doubleClickWord(page), "a card's word selects").toBe("Which");
+    await page.evaluate(() => getSelection()?.removeAllRanges());
+    // The card is in the board's own area (DL-460), under no panel's scroll
+    // lock, so nothing here cancels a handle's drag even before the phone's
+    // handling; a dialog's lock is what `keepSelectionDrag` answers.
     expect(
       await handleDragCancelled(page),
-      "the panel's scroll lock cancels a handle's drag",
-    ).toBe(true);
+      "no panel's scroll lock over the card",
+    ).toBe(false);
 
     await loadPhoneEntry(page);
     expect(

@@ -34,6 +34,7 @@ fn card(key: &str, column: &str) -> NewCard {
         title: "K-a work-graph model".to_owned(),
         column: column.to_owned(),
         body: "cards not tied to a run".to_owned(),
+        to: Vec::new(),
     }
 }
 
@@ -119,6 +120,7 @@ async fn a_free_standing_card_moves_links_and_is_answered_and_history_shows_it()
                 key: "ka-q1".to_owned(),
                 author: Author::new("builder").expect("author"),
                 body: "take the declared set from the caller?".to_owned(),
+                to: Vec::new(),
             },
             &[(WorkEdgeKind::On, created.id.clone())],
         )
@@ -155,6 +157,7 @@ async fn ask(work: &WorkGraph, key: &str) -> hylla_work::WorkNode {
             key: key.to_owned(),
             author: orch(),
             body: "which column set?".to_owned(),
+            to: Vec::new(),
         },
         &[],
     )
@@ -189,6 +192,7 @@ async fn a_stale_question_drifts_and_one_answered_by_another_path_is_refused() {
                 key: "gate-uuid".to_owned(),
                 author: orch(),
                 body: "from the gate".to_owned(),
+                to: Vec::new(),
             },
             &[(WorkEdgeKind::Answers, gated.id.clone())],
         )
@@ -279,6 +283,7 @@ async fn a_card_whose_column_lives_in_its_body_is_not_moved() {
                 key: "run-step".to_owned(),
                 author: orch(),
                 body: "todo".to_owned(),
+                to: Vec::new(),
             },
             &[],
         )
@@ -302,6 +307,7 @@ async fn a_card_whose_column_lives_in_its_body_is_not_moved() {
                 key: "run-step-q".to_owned(),
                 author: orch(),
                 body: "proceed?".to_owned(),
+                to: Vec::new(),
             },
             &[(WorkEdgeKind::On, projected.id.clone())],
         )
@@ -365,6 +371,7 @@ async fn a_padded_key_is_refused_wherever_an_id_is_minted() {
                 key: "r1\t".to_owned(),
                 author: orch(),
                 body: "wf".to_owned(),
+                to: Vec::new(),
             },
             &[],
         )
@@ -487,6 +494,7 @@ async fn card_operations_refuse_other_kinds() {
                 key: "r1".to_owned(),
                 author: orch(),
                 body: "wf".to_owned(),
+                to: Vec::new(),
             },
             &[],
         )
@@ -504,4 +512,62 @@ async fn card_operations_refuse_other_kinds() {
         work.answer(&run, orch(), "x").await,
         Err(WorkError::WrongKind { .. })
     ));
+}
+
+/// An escalation is a comment marked as one, and the mark survives a reopen of
+/// `work.db`; only a comment can be one, and anything else is refused with
+/// nothing written. A plain comment carries no mark, and only the desktop's
+/// author is the developer.
+#[tokio::test]
+async fn only_a_comment_is_an_escalation_and_the_mark_is_stored() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let card = work
+        .create_card(card("esc", "todo"), &columns())
+        .await
+        .expect("card");
+    let note = |kind, key: &str| NewWorkNode {
+        kind,
+        key: key.to_owned(),
+        author: orch(),
+        body: "please look".to_owned(),
+        to: Vec::new(),
+    };
+    let up = work
+        .escalate(note(WorkNodeKind::Comment, "up"), card.id.clone())
+        .await
+        .expect("escalation");
+    let plain = work
+        .create(
+            note(WorkNodeKind::Comment, "plain"),
+            &[(WorkEdgeKind::On, card.id.clone())],
+        )
+        .await
+        .expect("comment");
+    let refused = work
+        .escalate(note(WorkNodeKind::Outcome, "out"), card.id.clone())
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(WorkError::WrongKind {
+                expected: WorkNodeKind::Comment,
+                found: WorkNodeKind::Outcome,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    let outcome = work.id_for(WorkNodeKind::Outcome, "out").expect("id");
+    assert!(
+        work.node(&outcome).await.is_err(),
+        "a refused escalation writes nothing"
+    );
+
+    drop(work);
+    let work = open(&dir).await;
+    assert!(work.node(&up.id).await.expect("read").escalated);
+    assert!(!work.node(&plain.id).await.expect("read").escalated);
+    assert!(Author::new(hylla_work::DEVELOPER).unwrap().is_developer());
+    assert!(!orch().is_developer());
 }

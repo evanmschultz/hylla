@@ -1,0 +1,836 @@
+// @vitest-environment jsdom
+
+import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import type { KanbanFreeCard } from "@/lib/hylla";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type AnswerDesk, replyDesktop } from "./desktop.test-support";
+import { KanbanCardDetail } from "./KanbanCardDetail";
+import { openPinnedBox } from "./pinnedBox.test-support";
+
+// The card and Hylla's own client run for real; only the desktop answers,
+// through Tauri's own IPC mock (`desktop.test-support.ts`). Installed before
+// any module loads: some ask the desktop as they import.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  // Until a test's own desktop answers, a command is refused, never null.
+  mocks.mockIPC((cmd) => {
+    throw `the test's desktop has no ${cmd}`;
+  });
+});
+
+/**
+ * Who what the reader writes on a card goes to (DL-554): the default
+ * recipients unless they pick otherwise, and Respond and Respond all, which
+ * address exactly whom they say (DL-555 item 3). Then how far each item has
+ * got with each recipient (DL-439 item 7).
+ */
+
+beforeEach(() => stubDraftStorage());
+afterEach(() => {
+  cleanup();
+  clearMocks();
+  vi.unstubAllGlobals();
+});
+
+const CARD = "hylla.work@main/card/send";
+const ME = "developer";
+const DEFAULT_TO = ["lead"];
+const AT = "2026-10-07T12:00:00Z";
+
+function boardCard(over: Partial<KanbanFreeCard> = {}): KanbanFreeCard {
+  return {
+    id: CARD,
+    title: "Ship the board",
+    column: "todo",
+    branch: null,
+    body: "",
+    version: "v1",
+    author: "lead",
+    created_seq: 1,
+    topped_seq: 1,
+    updated_seq: 3,
+    comments: [
+      { id: "c-builder", author: "builder", body: "Built it." },
+      { id: "c-mine", author: ME, body: "Thanks." },
+      { id: "c-planner", author: "planner", body: "Planned it." },
+    ],
+    questions: [],
+    outcomes: [],
+    writers: ["lead", "builder", ME, "planner"],
+    ...over,
+  };
+}
+
+/**
+ * The desktop behind Hylla's own client: its comment and reply commands save
+ * and are handed what the client sent, field by field, so a test reads who
+ * each send went to as the desktop received it.
+ */
+function client() {
+  const comment = vi.fn(
+    (
+      _card: string,
+      _key: string,
+      _text: string,
+      _to: string[],
+      _attachments: string[],
+    ) => ({
+      node_id: "hylla.work@main/comment/new",
+      card_id: CARD,
+      attached: 0,
+    }),
+  );
+  const answer = vi.fn<AnswerDesk>(() => ({
+    answer_id: "hylla.work@main/answer/new",
+    run_id: null,
+    step_key: null,
+    run_status: null,
+  }));
+  const d = replyDesktop(answer, undefined, {
+    hylla_card_comment: ({ request }) => {
+      const r = request as {
+        card_id: string;
+        key: string;
+        text: string;
+        to: string[];
+        attachments?: string[];
+      };
+      return comment(r.card_id, r.key, r.text, r.to, r.attachments ?? []);
+    },
+  });
+  return { client: d.client, comment, answer };
+}
+
+function panel(card: KanbanFreeCard, c = client()) {
+  render(
+    <KanbanCardDetail
+      card={card}
+      person={ME}
+      recipientsDefault={DEFAULT_TO}
+      client={c.client}
+      onAnswered={vi.fn()}
+      onClose={vi.fn()}
+      onDeleted={vi.fn()}
+      onArchived={vi.fn()}
+      onMoved={vi.fn()}
+    />,
+  );
+  // The box starts folded; the person opens it to write.
+  openPinnedBox();
+  return c;
+}
+
+const entry = (id: string) =>
+  document.querySelector<HTMLElement>(`[data-entry-id="${id}"]`) as HTMLElement;
+
+/** The names on the comment box's chips, in order. */
+function chips(): string[] {
+  const to = within(screen.getByTestId("kanban-comment-form")).getByRole(
+    "group",
+    { name: "To" },
+  );
+  return [...to.querySelectorAll("[data-recipient]")].map(
+    (c) => c.getAttribute("data-recipient") ?? "",
+  );
+}
+
+/**
+ * Lays the chips out as a narrow screen would: `onSecondLine` starts a line
+ * under the first chip. jsdom lays nothing out.
+ */
+function chipsWrapAt(onSecondLine: string): () => void {
+  const top = vi
+    .spyOn(HTMLElement.prototype, "offsetTop", "get")
+    .mockImplementation(function (this: HTMLElement) {
+      return this.dataset.recipient === onSecondLine ? 60 : 0;
+    });
+  const height = vi
+    .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+    .mockReturnValue(44);
+  return () => {
+    top.mockRestore();
+    height.mockRestore();
+  };
+}
+
+async function sendComment(text: string): Promise<void> {
+  const form = screen.getByTestId("kanban-comment-form");
+  fireEvent.change(within(form).getByRole("textbox"), {
+    target: { value: text },
+  });
+  await act(async () => {
+    fireEvent.click(within(form).getByRole("button", { name: "Send comment" }));
+  });
+}
+
+describe("the comment box's recipients", () => {
+  it("start as the default recipients, and a send goes to exactly them", async () => {
+    const c = panel(boardCard());
+    expect(chips()).toEqual(DEFAULT_TO);
+    await sendComment("Looks right.");
+    expect(c.comment).toHaveBeenCalledWith(
+      CARD,
+      expect.any(String),
+      "Looks right.",
+      DEFAULT_TO,
+      [],
+    );
+  });
+
+  it("offer the default recipients and the card's writers, never the reader", async () => {
+    panel(boardCard());
+    fireEvent.keyDown(screen.getByRole("button", { name: "Add recipient" }), {
+      key: "Enter",
+    });
+    const menu = await screen.findByRole("menu");
+    expect(
+      within(menu)
+        .getAllByRole("menuitemcheckbox")
+        .map((o) => o.textContent),
+    ).toEqual(["lead", "builder", "planner"]);
+  });
+});
+
+describe("Respond and Respond all (DL-554 item 3, DL-555 item 3)", () => {
+  it("sit in the first line of each comment someone else wrote, and not on the reader's own", () => {
+    panel(boardCard());
+    const builder = entry("c-builder");
+    const head = builder.querySelector("[data-entry-head]") as HTMLElement;
+    expect(
+      within(head).getByRole("button", { name: "Respond to builder" }),
+    ).toBeTruthy();
+    expect(
+      within(head).getByRole("button", {
+        name: "Respond all: lead, builder, planner",
+      }),
+    ).toBeTruthy();
+    expect(
+      within(entry("c-mine")).queryByRole("button", { name: /^Respond/ }),
+    ).toBeNull();
+  });
+
+  it("Respond addresses that comment's author and nobody else, and puts focus in the box", async () => {
+    const c = panel(boardCard());
+    fireEvent.click(screen.getByRole("button", { name: "Respond to planner" }));
+    expect(chips()).toEqual(["planner"]);
+    expect(document.activeElement).toBe(
+      within(screen.getByTestId("kanban-comment-form")).getByRole("textbox"),
+    );
+    await sendComment("Agreed.");
+    expect(c.comment).toHaveBeenCalledWith(
+      CARD,
+      expect.any(String),
+      "Agreed.",
+      ["planner"],
+      [],
+    );
+    // Sent: the next comment starts from the default again.
+    expect(chips()).toEqual(DEFAULT_TO);
+  });
+
+  it("Respond all addresses every writer but the reader, with no default added", async () => {
+    const c = panel(boardCard({ writers: ["builder", ME, "planner"] }));
+    fireEvent.click(
+      within(entry("c-builder")).getByRole("button", {
+        name: "Respond all: builder, planner",
+      }),
+    );
+    expect(chips()).toEqual(["builder", "planner"]);
+    await sendComment("Both of you.");
+    expect(c.comment).toHaveBeenCalledWith(
+      CARD,
+      expect.any(String),
+      "Both of you.",
+      ["builder", "planner"],
+      [],
+    );
+  });
+
+  it("Respond all is not offered when nobody else has written", () => {
+    panel(
+      boardCard({
+        author: "builder",
+        comments: [{ id: "c-builder", author: "builder", body: "Built it." }],
+        writers: ["builder", ME],
+      }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Respond to builder" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Respond all/ })).toBeNull();
+  });
+
+  it("on a reply, moves the box off the question it was replying to", () => {
+    panel(
+      boardCard({
+        comments: [],
+        questions: [
+          {
+            id: "q-open",
+            author: "lead",
+            title: "Ready?",
+            body: "",
+            caused_by: null,
+            answers: [],
+          },
+          {
+            id: "q-done",
+            author: ME,
+            title: "Which build?",
+            body: "",
+            caused_by: null,
+            answers: [
+              { id: "a-builder", author: "builder", body: "The last." },
+            ],
+          },
+        ],
+      }),
+    );
+    // A card opens replying to its open question; a question keeps Reply.
+    expect(screen.getByTestId("kanban-answer-form")).toBeTruthy();
+    expect(
+      within(
+        document.querySelector('[data-question-id="q-open"]') as HTMLElement,
+      ).queryByRole("button", { name: /^Respond/ }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Respond to builder" }));
+    expect(screen.queryByTestId("kanban-answer-form")).toBeNull();
+    expect(chips()).toEqual(["builder"]);
+  });
+});
+
+describe("writing in a short window", () => {
+  // Card 652ef8a9 item 5: with the box open the thread is short, and the
+  // comment answered must still show above it.
+  it("Respond brings the comment responded to into view", () => {
+    const seen: string[] = [];
+    const was = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      seen.push(this.getAttribute("data-entry-id") ?? "");
+    };
+    try {
+      panel(boardCard());
+      fireEvent.click(
+        screen.getByRole("button", { name: "Respond to planner" }),
+      );
+      expect(seen).toContain("c-planner");
+    } finally {
+      Element.prototype.scrollIntoView = was;
+    }
+  });
+
+  it("Respond folds an opened header where the typed line and Send cannot both show, and a send brings it back to say the comment was saved", async () => {
+    const c = panel(boardCard());
+    const detail = screen.getByTestId("kanban-card-detail");
+    fireEvent.click(screen.getByTestId("kanban-card-head-toggle"));
+    expect(detail.getAttribute("data-card-head")).toBe("shown");
+    // Laid out as a short window would: the pinned area too short for the
+    // typed line and Send together. jsdom lays out nothing.
+    const dock = detail.querySelector("[data-card-dock]") as HTMLElement;
+    Object.defineProperty(dock, "clientHeight", { value: 40 });
+    const form = screen.getByTestId("kanban-comment-form");
+    vi.spyOn(
+      within(form).getByRole("textbox"),
+      "getBoundingClientRect",
+    ).mockReturnValue(
+      DOMRect.fromRect({ x: 0, y: 40, width: 300, height: 60 }),
+    );
+    vi.spyOn(
+      within(form).getByRole("button", { name: "Send comment" }),
+      "getBoundingClientRect",
+    ).mockReturnValue(
+      DOMRect.fromRect({ x: 0, y: 110, width: 80, height: 40 }),
+    );
+
+    const respond = screen.getByRole("button", { name: "Respond to planner" });
+    fireEvent.pointerDown(respond);
+    fireEvent.click(respond);
+    expect(detail.getAttribute("data-card-head")).toBe("hidden");
+
+    await sendComment("Agreed.");
+    expect(c.comment).toHaveBeenCalled();
+    expect(detail.getAttribute("data-card-head")).toBe("shown");
+    expect(screen.getByTestId("kanban-answer-status").textContent).toBe(
+      "Comment saved.",
+    );
+  });
+});
+
+describe("who it goes to is kept with the text", () => {
+  it("Respond all survives the card being drawn afresh, as moving the board can, and goes with the text when sent", async () => {
+    panel(boardCard());
+    fireEvent.click(
+      within(entry("c-builder")).getByRole("button", {
+        name: "Respond all: lead, builder, planner",
+      }),
+    );
+    fireEvent.change(
+      within(screen.getByTestId("kanban-comment-form")).getByRole("textbox"),
+      { target: { value: "All of you." } },
+    );
+    cleanup();
+
+    const c = panel(boardCard());
+    expect(chips()).toEqual(["lead", "builder", "planner"]);
+    expect(
+      (
+        within(screen.getByTestId("kanban-comment-form")).getByRole(
+          "textbox",
+        ) as HTMLTextAreaElement
+      ).value,
+    ).toBe("All of you.");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send comment" }));
+    });
+    expect(c.comment).toHaveBeenCalledWith(
+      CARD,
+      expect.any(String),
+      "All of you.",
+      ["lead", "builder", "planner"],
+      [],
+    );
+    // Sent: drawn afresh again, the next comment starts at the default.
+    cleanup();
+    panel(boardCard());
+    expect(chips()).toEqual(DEFAULT_TO);
+  });
+
+  it("names taken off stay off when the card is drawn afresh, and Send still waits for someone", () => {
+    panel(boardCard());
+    fireEvent.click(screen.getByRole("button", { name: "Remove lead" }));
+    cleanup();
+    panel(boardCard());
+    expect(chips()).toEqual([]);
+    expect(screen.getByTestId("composer-to-none").textContent).toBe(
+      "Pick who gets this.",
+    );
+  });
+
+  it("is kept per card: another card starts at the default", () => {
+    panel(boardCard());
+    fireEvent.click(screen.getByRole("button", { name: "Respond to planner" }));
+    cleanup();
+    panel(boardCard({ id: "hylla.work@main/card/other" }));
+    expect(chips()).toEqual(DEFAULT_TO);
+  });
+
+  it("a reply's recipients survive the card being drawn afresh", async () => {
+    const asked = boardCard({
+      comments: [],
+      questions: [
+        {
+          id: "q-open",
+          author: "builder",
+          title: "Ready?",
+          body: "",
+          caused_by: null,
+          answers: [],
+        },
+      ],
+    });
+    panel(asked);
+    const form = () => screen.getByTestId("kanban-answer-form");
+    fireEvent.click(
+      within(form()).getByRole("button", { name: "Remove lead" }),
+    );
+    cleanup();
+    const c = panel(asked);
+    fireEvent.change(within(form()).getByRole("textbox"), {
+      target: { value: "Yes." },
+    });
+    await act(async () => {
+      fireEvent.click(
+        within(form()).getByRole("button", { name: "Send reply" }),
+      );
+    });
+    expect(c.answer).toHaveBeenCalledWith(CARD, "q-open", "Yes.", ["builder"]);
+  });
+});
+
+describe("the pinned box's To row on a narrow screen", () => {
+  it("stays at the top of the pinned area with the label line, so the box never scrolls it away", () => {
+    panel(boardCard());
+    const form = screen.getByTestId("kanban-comment-form");
+    const top = form.querySelector("[data-composer-top]") as HTMLElement;
+    expect(top.className).toContain("sticky");
+    expect(top.className).toContain("top-0");
+    expect(
+      within(top).getByRole("group", { name: "To" }).dataset.recipients,
+    ).toBe(JSON.stringify(DEFAULT_TO));
+    expect(top.querySelector("[data-composer-head]")).not.toBeNull();
+    // The box is brought into view below them, never under them.
+    expect(within(form).getByRole("textbox").className).toContain(
+      "scroll-mt-[var(--composer-top,0px)]",
+    );
+  });
+
+  it("is one button naming every recipient where the chips would take a second line, and the full list is one press away", async () => {
+    const restore = chipsWrapAt("planner");
+    try {
+      const c = panel(boardCard());
+      fireEvent.click(
+        within(entry("c-builder")).getByRole("button", {
+          name: "Respond all: lead, builder, planner",
+        }),
+      );
+      const form = screen.getByTestId("kanban-comment-form");
+      const to = within(form).getByRole("group", { name: "To" });
+      expect(to.dataset.recipients).toBe(
+        JSON.stringify(["lead", "builder", "planner"]),
+      );
+      const folded = within(to).getByRole("button", {
+        name: "To lead, builder and planner. Change who gets this",
+      });
+      expect(folded.textContent).toBe("lead and 2 more");
+      expect(to.querySelectorAll("[data-recipient]")).toHaveLength(0);
+      // Every name is the box's description too.
+      const box = within(form).getByRole("textbox");
+      const described = (box.getAttribute("aria-describedby") ?? "")
+        .split(" ")
+        .map((id) => document.getElementById(id)?.textContent);
+      expect(described).toContain("To lead, builder and planner");
+
+      fireEvent.keyDown(folded, { key: "Enter" });
+      const menu = await screen.findByRole("menu");
+      const items = within(menu).getAllByRole("menuitemcheckbox");
+      expect(
+        items.map((o) => [o.textContent, o.getAttribute("aria-checked")]),
+      ).toEqual([
+        ["lead", "true"],
+        ["builder", "true"],
+        ["planner", "true"],
+      ]);
+      // Taking one off from the list says the new set at once.
+      fireEvent.click(items[1]);
+      await waitFor(() =>
+        expect(
+          within(to).getByRole("button", {
+            name: "To lead and planner. Change who gets this",
+          }).textContent,
+        ).toBe("lead and 1 more"),
+      );
+      await sendComment("Both.");
+      expect(c.comment).toHaveBeenCalledWith(
+        CARD,
+        expect.any(String),
+        "Both.",
+        ["lead", "planner"],
+        [],
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  /** Tells every observer the pinned area was resized, as opening the box does. */
+  let opened = () => {};
+
+  /**
+   * A pinned area `room` px tall, under lines 44 px tall, measured as a
+   * browser would: jsdom measures nothing and has no ResizeObserver. Each
+   * observer is told of a resize as the box opens, as a browser's is.
+   */
+  function pinnedAreaOf(room: number): () => void {
+    const told: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(cb: ResizeObserverCallback) {
+          told.push(() => cb([], this as unknown as ResizeObserver));
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    opened = () =>
+      act(() => {
+        for (const tell of told) tell();
+      });
+    const height = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockReturnValue(44);
+    const client = vi
+      .spyOn(HTMLElement.prototype, "clientHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.dataset.cardDock === undefined ? 0 : room;
+      });
+    return () => {
+      height.mockRestore();
+      client.mockRestore();
+    };
+  }
+
+  it("holds the To row alone where the area is too short for it and the label's line both", () => {
+    const restore = pinnedAreaOf(120);
+    try {
+      panel(boardCard());
+      opened();
+      const form = screen.getByTestId("kanban-comment-form");
+      const top = form.querySelector("[data-composer-top]") as HTMLElement;
+      // The label's line scrolls away; the row is held, a child of the form
+      // itself, so it stays for as long as the form scrolls.
+      expect(top.className).not.toContain("sticky");
+      const to = within(form).getByRole("group", { name: "To" });
+      const holder = to.parentElement as HTMLElement;
+      expect(holder.parentElement).toBe(form);
+      expect(holder.className).toContain("sticky");
+      expect(holder.className).toContain("top-0");
+      expect(chips()).toEqual(DEFAULT_TO);
+    } finally {
+      restore();
+    }
+  });
+
+  it("holds nothing at the top where even the To row would cover the box", () => {
+    const restore = pinnedAreaOf(80);
+    try {
+      panel(boardCard());
+      opened();
+      const form = screen.getByTestId("kanban-comment-form");
+      expect(form.querySelectorAll(".sticky")).toHaveLength(0);
+      // Who it goes to is still on its row, above the box.
+      expect(
+        within(form).getByRole("group", { name: "To" }).dataset.recipients,
+      ).toBe(JSON.stringify(DEFAULT_TO));
+    } finally {
+      restore();
+    }
+  });
+
+  it("folds one name too where it and Add would take two lines, as in a narrow pane", () => {
+    const top = vi
+      .spyOn(HTMLElement.prototype, "offsetTop", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.dataset.testid === "composer-to-add" ? 60 : 0;
+      });
+    const height = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockReturnValue(44);
+    try {
+      panel(boardCard());
+      fireEvent.click(
+        screen.getByRole("button", { name: "Respond to builder" }),
+      );
+      const to = within(screen.getByTestId("kanban-comment-form")).getByRole(
+        "group",
+        { name: "To" },
+      );
+      expect(
+        within(to).getByRole("button", {
+          name: "To builder. Change who gets this",
+        }).textContent,
+      ).toBe("builder");
+    } finally {
+      top.mockRestore();
+      height.mockRestore();
+    }
+  });
+
+  it("keeps every chip where they fit on one line", () => {
+    const restore = chipsWrapAt("nobody");
+    try {
+      panel(boardCard());
+      fireEvent.click(
+        within(entry("c-builder")).getByRole("button", {
+          name: "Respond all: lead, builder, planner",
+        }),
+      );
+      expect(chips()).toEqual(["lead", "builder", "planner"]);
+      expect(screen.queryByTestId("composer-to-folded")).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe("a reply's recipients", () => {
+  it("start as whoever asked and the default recipients, and the send says so", async () => {
+    const c = panel(
+      boardCard({
+        comments: [],
+        questions: [
+          {
+            id: "q-open",
+            author: "builder",
+            title: "Ready?",
+            body: "",
+            caused_by: null,
+            answers: [],
+          },
+        ],
+      }),
+    );
+    const form = screen.getByTestId("kanban-answer-form");
+    expect(
+      [
+        ...within(form)
+          .getByRole("group", { name: "To" })
+          .querySelectorAll("[data-recipient]"),
+      ].map((x) => x.getAttribute("data-recipient")),
+    ).toEqual(["builder", ...DEFAULT_TO]);
+    fireEvent.change(within(form).getByRole("textbox"), {
+      target: { value: "Yes." },
+    });
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Send reply" }));
+    });
+    expect(c.answer).toHaveBeenCalledWith(CARD, "q-open", "Yes.", [
+      "builder",
+      ...DEFAULT_TO,
+    ]);
+  });
+});
+
+describe("how far each item has got (DL-439 item 7)", () => {
+  const sent = boardCard({
+    comments: [
+      {
+        id: "c-mine",
+        author: ME,
+        body: "Please look.",
+        to: ["lead", "builder", "planner"],
+        sent_at: AT,
+        receipts: [
+          { to: "lead", stage: "delivered", at: AT },
+          { to: "lead", stage: "received", at: "2026-10-07T12:00:05Z" },
+          { to: "builder", stage: "delivered", at: AT },
+        ],
+      },
+      { id: "c-old", author: ME, body: "From before.", to: [] },
+    ],
+    to: ["lead"],
+    sent_at: null,
+    receipts: [],
+  });
+
+  it("says each state in words, one line each, under the item", () => {
+    panel(sent);
+    const lines = [
+      ...entry("c-mine").querySelectorAll("[data-delivery-state]"),
+    ].map((l) => [l.getAttribute("data-delivery-state"), l.textContent]);
+    expect(lines).toEqual([
+      ["received", "Received by lead"],
+      ["delivered", "Delivered to builder"],
+      ["pending", "Not delivered to planner"],
+    ]);
+    // Each with its own icon beside the words, never colour alone.
+    for (const l of entry("c-mine").querySelectorAll("[data-delivery-state]"))
+      expect(l.querySelector("svg[aria-hidden='true']")).not.toBeNull();
+    // Sent to no one: never sent, so nothing is said.
+    expect(entry("c-old").querySelector("[data-testid='delivery']")).toBeNull();
+  });
+
+  it("shows the times only when the line is opened, with the one fold arrow", () => {
+    panel(sent);
+    const delivery = entry("c-mine").querySelector(
+      "[data-testid='delivery']",
+    ) as HTMLElement;
+    const body = delivery.querySelector("[data-fold-body]") as HTMLElement;
+    expect(body.hidden).toBe(true);
+    const arrow = within(delivery).getByRole("button", {
+      name: /^Show delivery times/,
+    });
+    fireEvent.click(arrow);
+    expect(body.hidden).toBe(false);
+    const times = [...body.querySelectorAll("time")].map((t) =>
+      t.getAttribute("datetime"),
+    );
+    expect(times).toEqual([AT, AT, "2026-10-07T12:00:05Z", AT]);
+    expect(body.textContent).toContain("planner: not delivered yet");
+    // Delivered and not yet received, said in so many words per name.
+    const builder = [...body.querySelectorAll("li")].find((li) =>
+      li.textContent?.startsWith("builder:"),
+    );
+    expect(builder?.textContent).toMatch(
+      /^builder: delivered .+ · not yet received$/,
+    );
+  });
+
+  it("keeps a line to the state's words, the first name and how many more, so it never runs a word a line in a narrow pane", () => {
+    panel(
+      boardCard({
+        comments: [
+          {
+            id: "c-many",
+            author: ME,
+            body: "To all.",
+            to: ["lead", "builder", "planner"],
+            sent_at: AT,
+            receipts: [],
+          },
+        ],
+      }),
+    );
+    const line = entry("c-many").querySelector(
+      "[data-delivery-state]",
+    ) as HTMLElement;
+    expect(line.textContent).toBe("Not delivered to lead and 2 more");
+    expect(line.dataset.deliveryNames).toBe(
+      JSON.stringify(["lead", "builder", "planner"]),
+    );
+    // The words stay whole on their line; the name is cut short beside its
+    // count, never broken anywhere.
+    const words = [...line.querySelectorAll("span")].find(
+      (s) => s.textContent === "Not delivered to",
+    );
+    expect(words?.className).toContain("whitespace-nowrap");
+    const name = [...line.querySelectorAll("span")].find(
+      (s) => s.textContent === "lead",
+    );
+    expect(name?.className).toContain("truncate");
+    expect(line.className).not.toContain("wrap-anywhere");
+  });
+
+  it("says so where the time a card was sent was not kept", () => {
+    panel(sent);
+    const card = screen
+      .getAllByTestId("delivery")
+      .find((d) => d.closest("[data-entry-id]") === null) as HTMLElement;
+    expect(card.textContent).toContain("Not delivered to lead");
+    expect(card.textContent).toContain("time not kept");
+  });
+});
+
+describe("the reader's own reply, before the board holds it", () => {
+  it("is named as the board names the reader, never a word of the screen's own", async () => {
+    panel(
+      boardCard({
+        comments: [],
+        questions: [
+          {
+            id: "q-open",
+            author: "builder",
+            title: "Ready?",
+            body: "",
+            caused_by: null,
+            answers: [],
+          },
+        ],
+      }),
+    );
+    const form = screen.getByTestId("kanban-answer-form");
+    fireEvent.change(within(form).getByRole("textbox"), {
+      target: { value: "Yes." },
+    });
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Send reply" }));
+    });
+    const replies = await waitFor(() =>
+      screen.getByRole("list", { name: "Replies" }),
+    );
+    expect(
+      (replies.querySelector("[data-entry-by]") as HTMLElement).textContent,
+    ).toBe(ME);
+  });
+});

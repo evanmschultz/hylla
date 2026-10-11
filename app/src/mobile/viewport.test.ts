@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { trackVisualViewport } from "./viewport";
+import { setKeyboardBarHeight, trackVisualViewport } from "./viewport";
 
 type Listener = () => void;
 
@@ -222,6 +222,50 @@ describe("trackVisualViewport", () => {
     stop();
   });
 
+  // To the screen, the bar on top of the keyboard is more keyboard.
+  it("the keyboard bar is laid out as part of the keyboard, at once", () => {
+    const fake = install(874);
+    const root = document.createElement("div");
+    const stop = trackVisualViewport(root);
+    try {
+      fake.vv.height = 520;
+      fake.fire("resize");
+      runFrames();
+      setKeyboardBarHeight(52);
+      // No frame waited for: the bar is drawn in the frame it appears.
+      expect([
+        root.style.getPropertyValue("--vv-height"),
+        root.style.getPropertyValue("--vv-bottom"),
+        root.dataset.keyboard,
+      ]).toEqual(["468px", "406px", "open"]);
+      setKeyboardBarHeight(0);
+      expect(root.style.getPropertyValue("--vv-height")).toBe("520px");
+    } finally {
+      setKeyboardBarHeight(0);
+      stop();
+    }
+  });
+
+  it("a field is brought up above the keyboard bar, not under it", () => {
+    const fake = install(874);
+    const root = document.createElement("div");
+    const stop = trackVisualViewport(root);
+    const p = pane(480);
+    try {
+      setKeyboardBarHeight(52);
+      p.field.focus();
+      fake.vv.height = 520;
+      fake.fire("resize");
+      runFrames();
+      runFrames();
+      expect(p.field.getBoundingClientRect().bottom).toBeLessThanOrEqual(468);
+    } finally {
+      setKeyboardBarHeight(0);
+      stop();
+      p.remove();
+    }
+  });
+
   it("unsubscribes both listeners", () => {
     const fake = install(874);
     const stop = trackVisualViewport(document.createElement("div"));
@@ -389,6 +433,49 @@ describe("the focused field and the keyboard", () => {
 
     expect(p.send.getBoundingClientRect().bottom).toBeLessThanOrEqual(520);
     expect(p.field.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+    stop();
+    p.remove();
+  });
+
+  // A file the "+" refused is said above the box. The box's pane scrolled
+  // down to it, so a refusal drawn above the box landed out of sight.
+  it("brings up what the form says above the field with it, where all of it fits", () => {
+    const fake = install(874);
+    const stop = trackVisualViewport(document.createElement("div"));
+    const p = pane(260, () => {
+      const form = document.createElement("form");
+      const said = document.createElement("div");
+      said.setAttribute("data-shown-with-field", "");
+      said.append(document.createElement("p"));
+      form.append(said, document.createElement("textarea"));
+      const send = document.createElement("button");
+      send.type = "submit";
+      form.append(send);
+      return form;
+    });
+    const at = (el: Element, top: number, height: number) => {
+      el.getBoundingClientRect = () =>
+        new DOMRect(0, top - p.scroller.scrollTop, 390, height);
+    };
+    const said = p.field.querySelector(
+      "[data-shown-with-field]",
+    ) as HTMLElement;
+    const field = p.field.querySelector("textarea") as HTMLTextAreaElement;
+    const send = p.field.querySelector("button") as HTMLButtonElement;
+    at(said, 150, 80);
+    at(field, 260, 40);
+    at(send, 310, 44);
+    // Scrolled to the box: what is said above it is out of sight.
+    p.scroller.scrollTop = 200;
+    field.focus();
+
+    fake.vv.height = 520;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+
+    expect(said.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+    expect(send.getBoundingClientRect().bottom).toBeLessThanOrEqual(520);
     stop();
     p.remove();
   });

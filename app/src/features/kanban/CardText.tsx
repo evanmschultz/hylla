@@ -1,0 +1,94 @@
+/**
+ * Card text is Markdown (DL-464): agents write it so, and the person types it
+ * so. Each piece (a card's body, a question, an answer, a comment, an
+ * outcome) is shown rendered, and can be switched to the text as written and
+ * back. It is drawn by the app's one Markdown renderer, as untrusted text:
+ * nothing in it is fetched or run.
+ */
+
+import {
+  type HeadingLevel,
+  MarkdownText,
+} from "@/modules/markdown/MarkdownText";
+import { MarkdownViewToggle } from "@/modules/markdown/MarkdownViewToggle";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
+import type { ReactElement } from "react";
+
+/** How one piece of card text is shown. */
+export type ShownAs = "rendered" | "raw";
+
+/**
+ * The card's title stays the top heading: a heading inside card text goes
+ * below the heading the text sits under, so it never competes with it.
+ *
+ * @param inline one line inside a heading: no paragraph box, no heading
+ * @param under the level of the heading the text sits under
+ */
+export function CardText({
+  text,
+  shownAs,
+  inline = false,
+  under,
+}: {
+  text: string;
+  shownAs: ShownAs;
+  inline?: boolean;
+  under: HeadingLevel;
+}): ReactElement {
+  const Box = inline ? "span" : "div";
+  return (
+    <Box data-card-text={shownAs} className="[overflow-wrap:anywhere]">
+      {shownAs === "raw" ? (
+        <span className="whitespace-pre-wrap">{text}</span>
+      ) : (
+        <MarkdownText
+          untrusted
+          inline={inline}
+          headingUnder={under}
+          text={text}
+        />
+      )}
+    </Box>
+  );
+}
+
+/**
+ * Marks that make rendered text differ from what was written: emphasis, code,
+ * links and tags, escapes, headings, quotes, lists, tables, a bare web
+ * address, and a single line break, which rendering joins into one line.
+ */
+const MARKDOWN_SHOWS =
+  /[*_`~[\]<>|\\&]|^\s*(#|>|[-+]\s|\d+[.)]\s)|https?:\/\/|[^\n]\n(?!\n)/m;
+
+/**
+ * Whether `text` shows any differently rendered than as written: only then
+ * is there anything for the Rendered and Raw switch to switch.
+ */
+export function rendersDifferently(text: string): boolean {
+  return MARKDOWN_SHOWS.test(text.trim());
+}
+
+/**
+ * The switch between a piece's rendered and raw text.
+ *
+ * @param of what it switches, heard with the two choices: "comment by Ada"
+ */
+export function ShownAsSwitch({
+  shownAs,
+  onChange,
+  of,
+}: {
+  shownAs: ShownAs;
+  onChange: (next: ShownAs) => void;
+  of: string;
+}): ReactElement {
+  return (
+    <MarkdownViewToggle
+      placement="inline"
+      touch={isPhoneBuild()}
+      mode={shownAs}
+      onChange={onChange}
+      label={`Show ${of} as`}
+    />
+  );
+}

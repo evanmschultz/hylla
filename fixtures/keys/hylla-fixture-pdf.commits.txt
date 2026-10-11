@@ -1,0 +1,3 @@
+c1 c4f1307190c8f12190554354341dfa8801edc0a0 docs: add paper and appendix
+c2 cb90fbcbb7e03d2f86b4d417cdca3bef639e96fa docs: revise results page and add errata
+c3 004afaac6cd649953b6f9d38791d8c01a654c4aa docs: remove the appendix

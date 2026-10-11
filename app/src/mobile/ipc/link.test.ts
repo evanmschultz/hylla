@@ -1,14 +1,10 @@
 // @vitest-environment jsdom
 
-import type { SocketEventMap, WebSocketLike } from "@/lib/remote/connection";
+import { desktopSocket as socketPair } from "@/lib/remote/desktopSocket.test-support";
 import { createRpcClient } from "@/lib/remote/rpcClient";
-import {
-  decodePhoneFrame,
-  encodeDesktopFrame,
-  type PhoneFrame,
-} from "@/lib/remote/rpcFrames";
+import type { PhoneFrame } from "@/lib/remote/rpcFrames";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as shim from "./core";
 import { installRpcLink } from "./link";
 import {
@@ -23,39 +19,20 @@ afterEach(() => {
   clearMocks();
 });
 
-function socketPair() {
-  const sent: PhoneFrame[] = [];
-  const on: Partial<Record<keyof SocketEventMap, (ev: never) => void>> = {};
-  const socket: WebSocketLike = {
-    url: "ws://desktop.test/rpc",
-    binaryType: "blob",
-    addEventListener(type, fn) {
-      on[type] = fn as (ev: never) => void;
-    },
-    send: (data) => sent.push(decodePhoneFrame(data)),
-    close() {},
-  };
-  const fire = <K extends keyof SocketEventMap>(k: K, ev: SocketEventMap[K]) =>
-    (on[k] as ((e: SocketEventMap[K]) => void) | undefined)?.(ev);
-  return { socket, sent, fire };
-}
-
 describe("mobile rpc link", () => {
   it("routes the shim's desktop commands over the link and refuses them once it closes", async () => {
-    mockIPC(() => "local");
-    const { socket, sent, fire } = socketPair();
+    // The OS plugin is the phone's own, answered at the IPC boundary.
+    mockIPC((cmd) => {
+      if (cmd === "plugin:os|platform") return "ios";
+      throw new Error(`the phone's IPC was asked for ${cmd}`);
+    });
+    const { socket, sent, fire, answer } = socketPair();
     installRpcLink(createRpcClient(socket));
 
     const dir = shim.invoke<string>("get_launch_dir");
-    expect(await shim.invoke("plugin:os|platform")).toBe("local");
+    expect(await shim.invoke("plugin:os|platform")).toBe("ios");
     expect(sent.map((f) => f.cmd)).toEqual(["get_launch_dir"]);
-    fire("message", {
-      data: encodeDesktopFrame({
-        kind: "OK_JSON",
-        id: sent[0].id,
-        value: "/home",
-      }).buffer,
-    });
+    answer("/home");
     expect(await dir).toBe("/home");
 
     fire("close", { code: 1006, reason: "" });
@@ -78,22 +55,16 @@ describe("mobile rpc link", () => {
     }
 
     function answer(pair: ReturnType<typeof socketPair>, value: unknown) {
-      const call = pair.sent[pair.sent.length - 1];
-      pair.fire("message", {
-        data: encodeDesktopFrame({ kind: "OK_JSON", id: call.id, value })
-          .buffer,
-      });
+      pair.answer(value);
     }
 
     function emit(pair: ReturnType<typeof socketPair>) {
-      pair.fire("message", {
-        data: encodeDesktopFrame({
-          kind: "EVENT",
-          handler: HANDLER,
-          event: OWNER,
-          id: 1,
-          payload: { pty: 1 },
-        }).buffer,
+      pair.deliver({
+        kind: "EVENT",
+        handler: HANDLER,
+        event: OWNER,
+        id: 1,
+        payload: { pty: 1 },
       });
     }
 
@@ -137,10 +108,7 @@ describe("mobile rpc link", () => {
           handler: HANDLER,
         })
         .catch((e: unknown) => e);
-      first.fire("message", {
-        data: encodeDesktopFrame({ kind: "OK_JSON", id: 999, value: null })
-          .buffer,
-      });
+      first.deliver({ kind: "OK_JSON", id: 999, value: null });
       await listening;
 
       const second = socketPair();
@@ -167,10 +135,7 @@ describe("mobile rpc link", () => {
       const second = socketPair();
       linked(second);
       expect(listens(second)).toEqual([{ event: OWNER, handler: HANDLER }]);
-      second.fire("message", {
-        data: encodeDesktopFrame({ kind: "OK_JSON", id: 999, value: null })
-          .buffer,
-      });
+      second.deliver({ kind: "OK_JSON", id: 999, value: null });
       await new Promise((r) => setTimeout(r, 0));
 
       const third = socketPair();
@@ -226,10 +191,79 @@ describe("mobile rpc link", () => {
       linked(third);
       expect(listens(third)).toEqual([]);
     });
+
+    /**
+     * The desktop drops a connection's listeners with the connection, so an
+     * unlisten the link dropped under has done what it was for. Rejected, it
+     * reaches a caller that cannot hear it: Tauri's `UnlistenFn` is typed
+     * `() => void`, and its promise goes unhandled.
+     */
+    it("an unlisten in flight when the link drops resolves, and the next link does not listen again", async () => {
+      const first = socketPair();
+      linked(first);
+      const listening = shim.invoke<number>("plugin:event|listen", {
+        event: OWNER,
+        handler: HANDLER,
+      });
+      answer(first, 41);
+      const id = await listening;
+      const off = shim
+        .invoke("plugin:event|unlisten", { event: OWNER, eventId: id })
+        .then(
+          () => "resolved",
+          (e: unknown) => e,
+        );
+      first.fire("error", new Error("the phone slept"));
+      expect(await off).toBe("resolved");
+
+      const second = socketPair();
+      linked(second);
+      expect(listens(second)).toEqual([]);
+    });
+
+    /**
+     * A listener the desktop refused on a new link is gone from the phone, so
+     * its caller's later unlisten has nothing to remove. Sent on, it would
+     * name the phone's own id to a desktop that numbers its listeners apart —
+     * possibly removing another of this connection's — or, with the link
+     * down, reject a caller that only meant to stop listening.
+     */
+    it("an unlisten of a listener the desktop refused sends nothing and resolves", async () => {
+      const id = await shim.invoke<number>("plugin:event|listen", {
+        event: OWNER,
+        handler: HANDLER,
+      });
+      const pair = socketPair();
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      linked(pair);
+      pair.refuse(`event name ${OWNER} is not one this desktop serves`);
+      await new Promise((r) => setTimeout(r, 0));
+      logged.mockRestore();
+
+      const up = await shim
+        .invoke("plugin:event|unlisten", { event: OWNER, eventId: id })
+        .then(
+          () => "resolved",
+          (e: unknown) => e,
+        );
+      pair.fire("close", { code: 1006, reason: "" });
+      const down = await shim
+        .invoke("plugin:event|unlisten", { event: OWNER, eventId: id })
+        .then(
+          () => "resolved",
+          (e: unknown) => e,
+        );
+
+      expect([up, down]).toEqual(["resolved", "resolved"]);
+      expect(pair.sent.map((f) => f.cmd)).toEqual(["plugin:event|listen"]);
+    });
   });
 
   it("a closing old link never clears a newer link's invoker", async () => {
-    mockIPC(() => "local");
+    // The runtime the clients answer through; no command reaches it.
+    mockIPC((cmd) => {
+      throw new Error(`the phone's IPC was asked for ${cmd}`);
+    });
     const old = socketPair();
     const fresh = socketPair();
     installRpcLink(createRpcClient(old.socket));

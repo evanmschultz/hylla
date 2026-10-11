@@ -1,52 +1,136 @@
 // @vitest-environment jsdom
 
-import { cleanup, render } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+/**
+ * The agent bridge through the real route, the real notice send, the real
+ * agent toast, the real system notice, the real window-focus hook, the real
+ * managed-review check and real terminal sessions. Stood in: the desktop
+ * across Tauri's IPC, the notification permission the webview's host
+ * injects, and whether the document has focus.
+ */
 
-const tauri = vi.hoisted(() => {
-  const handlers = new Map<string, (e: { payload: unknown }) => void>();
-  return {
-    handlers,
-    listen: vi.fn(
-      async (name: string, h: (e: { payload: unknown }) => void) => {
-        handlers.set(name, h);
-        return () => handlers.delete(name);
-      },
-    ),
-  };
-});
-vi.mock("@tauri-apps/api/event", () => ({ listen: tauri.listen }));
-
-const sent = vi.hoisted(() => ({ sendNotice: vi.fn(async () => null) }));
-vi.mock("@/modules/notices/send", () => sent);
-
-vi.mock("@/modules/agents/lib/useWindowFocus", () => ({
-  useWindowFocus: () => false,
-}));
-vi.mock("../lib/useWindowFocus", () => ({ useWindowFocus: () => false }));
-vi.mock("../lib/review", () => ({ maybeTriggerManagedReview: vi.fn() }));
-vi.mock("../components/AgentToast", () => ({ showAgentToast: vi.fn() }));
-vi.mock("../lib/notify", () => ({ osNotify: vi.fn() }));
-vi.mock("@/modules/terminal", () => ({
-  hasLeaf: () => true,
-  leafIdForPty: () => 5,
-  ptyIdForLeaf: () => 1,
-}));
-
-import { PRIVATE_TITLE } from "@/modules/notices/text";
-import { usePreferencesStore } from "@/modules/settings/preferences";
+import { settleToasts } from "@/components/ui/sonner.test-support";
+import type { NoticeOutcome } from "@/modules/notices/api";
 import type { Tab } from "@/modules/tabs";
-import { osNotify } from "../lib/notify";
-import { useAgentStore } from "../store/agentStore";
-import { AgentNotificationsBridge } from "./AgentNotificationsBridge";
+import {
+  DesktopIpc,
+  type IpcAnswer,
+  installTerminalHost,
+  layOutCells,
+  renderPane,
+} from "@/modules/terminal/terminalBoundary.test-support";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { Toaster, toast } from "sonner";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
-afterEach(() => {
-  cleanup();
-  tauri.handlers.clear();
-  sent.sendNotice.mockClear();
-  vi.mocked(osNotify).mockClear();
-  useAgentStore.setState({ sessions: {}, notifications: [] });
+vi.mock(
+  "@xterm/addon-webgl",
+  () => import("@/modules/terminal/terminalBoundary.test-support"),
+);
+
+/** What the desktop answers; each test sets what it needs. */
+const held = {
+  outcome: {
+    desktop: "system",
+    desktopError: null,
+    phone: "sent",
+    phoneError: null,
+    boardUnchecked: false,
+  } as NoticeOutcome,
+  /** The pty each next terminal the page opens is given. */
+  ptys: [] as number[],
+};
+
+const desktop: IpcAnswer = (cmd) => {
+  switch (cmd) {
+    case "hylla_notice_post":
+      return held.outcome;
+    case "hylla_system_notice":
+      return null;
+    case "pty_open": {
+      const id = held.ptys.shift();
+      if (id === undefined) throw new Error("no pty was expected");
+      return id;
+    }
+  }
+  // The terminal's own plumbing (fonts, resize, focus), none of it judged here.
+  return null;
+};
+
+// The webview's host grants notices before the page runs; jsdom has none.
+Object.defineProperty(window, "Notification", {
+  configurable: true,
+  value: { permission: "granted" },
 });
+// The window starts behind another app; the desktop says when that changes.
+vi.spyOn(document, "hasFocus").mockReturnValue(false);
+
+// Installed before the modules load: the terminal sessions subscribe as they
+// import.
+const ipc = new DesktopIpc().install();
+ipc.reset(desktop);
+installTerminalHost();
+layOutCells({ width: 8, height: 20 });
+
+const { PRIVATE_TITLE } = await import("@/modules/notices/text");
+const { BOARD_UNCHECKED } = await import("@/modules/notices/send");
+const { usePreferencesStore } = await import("@/modules/settings/preferences");
+const session = await import("@/modules/terminal/lib/useTerminalSession");
+const { useAgentStore } = await import("../store/agentStore");
+const { attentionByTab } = await import("../store/attention");
+const { AgentNotificationsBridge } = await import("./AgentNotificationsBridge");
+
+const SIGNAL = "hylla:agent-signal";
+/** The pty the desktop gives the agent's terminal, and its pane. */
+const PTY = 1;
+const LEAF = 5;
+
+afterEach(async () => {
+  cleanup();
+  act(() => {
+    toast.dismiss();
+  });
+  for (const s of session.terminalDebugStats().sessions) {
+    session.disposeSession(s.leafId);
+  }
+  useAgentStore.setState({ sessions: {}, notifications: [] });
+  await new Promise((r) => setTimeout(r, 0));
+  held.outcome = {
+    desktop: "system",
+    desktopError: null,
+    phone: "sent",
+    phoneError: null,
+    boardUnchecked: false,
+  };
+  held.ptys = [];
+  ipc.reset(desktop);
+});
+afterAll(settleToasts);
+
+/** Every notice request the page handed the desktop. */
+function posted(): Record<string, unknown>[] {
+  return ipc
+    .argsOf("hylla_notice_post")
+    .map((a) => (a as { request: Record<string, unknown> }).request);
+}
+
+/** Every system notice the page asked the desktop to show. */
+function banners(): unknown[] {
+  return ipc.argsOf("hylla_system_notice");
+}
+
+/** The latest system notice asked for. */
+function lastBanner(): unknown {
+  const all = banners();
+  return all[all.length - 1];
+}
 
 function tabs(extra: Record<string, unknown> = {}): Tab[] {
   return [
@@ -54,25 +138,35 @@ function tabs(extra: Record<string, unknown> = {}): Tab[] {
       id: 2,
       kind: "terminal",
       title: "api",
-      paneTree: { kind: "leaf", id: 5 },
-      activeLeafId: 5,
+      paneTree: { kind: "leaf", id: LEAF },
+      activeLeafId: LEAF,
       ...extra,
     },
   ] as unknown as Tab[];
 }
 
+/**
+ * A real terminal in the agent's pane, the bridge listening, and Codex
+ * started in it. Returns how the desktop hands the page one more signal.
+ */
 async function started(
   t: Tab[],
 ): Promise<(payload: Record<string, unknown>) => void> {
+  held.ptys.push(PTY);
+  await renderPane({ leafId: LEAF });
+  await waitFor(() => expect(session.ptyIdForLeaf(LEAF)).toBe(PTY));
+  // The terminal's own modules listen too; the bridge adds one more.
+  const before = ipc.listening(SIGNAL);
   render(
-    <AgentNotificationsBridge tabs={t} activeId={9} onActivate={vi.fn()} />,
+    <>
+      <Toaster />
+      <AgentNotificationsBridge tabs={t} activeId={9} onActivate={vi.fn()} />
+    </>,
   );
-  await vi.waitFor(() =>
-    expect(tauri.handlers.has("hylla:agent-signal")).toBe(true),
-  );
-  const handler = tauri.handlers.get("hylla:agent-signal");
-  const signal = (payload: Record<string, unknown>) => handler?.({ payload });
-  signal({ id: 1, kind: "started", agent: "codex" });
+  await waitFor(() => expect(ipc.listening(SIGNAL)).toBe(before + 1));
+  const signal = (payload: Record<string, unknown>) =>
+    act(() => ipc.emit(SIGNAL, payload));
+  signal({ id: PTY, kind: "started", agent: "codex" });
   return signal;
 }
 
@@ -82,37 +176,233 @@ describe("terminal attention as a notice", () => {
 
     // What `printf` of the hook's mark five times in a row produced in the
     // real lane app: five macOS notices and five phone pushes in 5 ms.
-    for (let i = 0; i < 5; i++) signal({ id: 1, kind: "attention" });
+    for (let i = 0; i < 5; i++) signal({ id: PTY, kind: "attention" });
 
-    expect(sent.sendNotice).toHaveBeenCalledTimes(1);
+    expect(posted()).toHaveLength(1);
   });
 
   it("asks again only after the terminal's state changes", async () => {
     const signal = await started(tabs());
 
-    signal({ id: 1, kind: "attention" });
-    signal({ id: 1, kind: "working" });
-    signal({ id: 1, kind: "attention" });
-    signal({ id: 1, kind: "attention" });
-    signal({ id: 1, kind: "finished" });
-    signal({ id: 1, kind: "attention" });
+    signal({ id: PTY, kind: "attention" });
+    signal({ id: PTY, kind: "working" });
+    signal({ id: PTY, kind: "attention" });
+    signal({ id: PTY, kind: "attention" });
+    signal({ id: PTY, kind: "finished" });
+    signal({ id: PTY, kind: "attention" });
 
-    expect(sent.sendNotice).toHaveBeenCalledTimes(3);
+    expect(posted()).toHaveLength(3);
   });
 
   it("in a private tab carries the fixed words and is marked private", async () => {
     const signal = await started(tabs({ private: true, title: "private" }));
 
-    signal({ id: 1, kind: "attention" });
+    signal({ id: PTY, kind: "attention" });
 
-    const [request] = sent.sendNotice.mock.calls[0] as unknown as [
-      Record<string, unknown>,
-    ];
-    expect(request).toMatchObject({
+    expect(posted()[0]).toMatchObject({
       kind: "attention",
       title: PRIVATE_TITLE.attention,
       body: "",
       private: true,
+      target: { kind: "terminal", tabId: 2, leafId: LEAF, session: PTY },
+    });
+  });
+
+  // The desktop skips the phone for an idle prompt a board question from the
+  // same terminal already covered, so the page must say which wait it is.
+  it("tells the desktop whether the wait is the agent's idle prompt", async () => {
+    const signal = await started(tabs());
+
+    signal({ id: PTY, kind: "attention", idle: true });
+    signal({ id: PTY, kind: "working", idle: false });
+    signal({ id: PTY, kind: "attention", idle: false });
+
+    expect(posted().map((r) => [r.kind, r.idle])).toEqual([
+      ["attention", true],
+      ["attention", false],
+    ]);
+  });
+
+  it("says the window's focus as the desktop last reported it", async () => {
+    const signal = await started(tabs());
+
+    signal({ id: PTY, kind: "attention" });
+    act(() => ipc.emit("tauri://focus", null));
+    signal({ id: PTY, kind: "working" });
+    signal({ id: PTY, kind: "attention" });
+
+    expect(posted().map((r) => r.windowFocused)).toEqual([false, true]);
+  });
+
+  it("shows the agent's own toast when the desktop keeps it in the app", async () => {
+    held.outcome = { ...held.outcome, desktop: "in_app" };
+    const signal = await started(tabs());
+
+    signal({ id: PTY, kind: "attention" });
+
+    expect(await screen.findByText("Codex needs your input")).toBeTruthy();
+  });
+
+  // The desktop could not read the board and pushed anyway: one plain line,
+  // never the technical reason.
+  it("says plainly when the phone was told without checking the board", async () => {
+    held.outcome = { ...held.outcome, boardUnchecked: true };
+    const signal = await started(tabs());
+
+    signal({ id: PTY, kind: "attention", idle: true });
+
+    const said = await screen.findByText(BOARD_UNCHECKED);
+    expect(
+      said.closest("[data-sonner-toast]")?.querySelector("[data-description]"),
+    ).toBeNull();
+  });
+});
+
+/** The bridge listening, with a real terminal in the agent's pane or not. */
+async function listening(
+  t: Tab[],
+  { pane }: { pane: boolean },
+): Promise<(payload: Record<string, unknown>) => void> {
+  if (pane) await bindPane();
+  const before = ipc.listening(SIGNAL);
+  render(
+    <AgentNotificationsBridge tabs={t} activeId={9} onActivate={vi.fn()} />,
+  );
+  await waitFor(() => expect(ipc.listening(SIGNAL)).toBe(before + 1));
+  return (payload) => act(() => ipc.emit(SIGNAL, payload));
+}
+
+async function bindPane(): Promise<void> {
+  held.ptys.push(PTY);
+  await renderPane({ leafId: LEAF });
+  await waitFor(() => expect(session.ptyIdForLeaf(LEAF)).toBe(PTY));
+}
+
+/** What the phone's Terminals item and its rows count, by tab. */
+function waitingByTab(): [number, number][] {
+  return [...attentionByTab(useAgentStore.getState())];
+}
+
+/** Where the desktop says the agent in `PTY` stands now. */
+function now(agent: string | null, state: string | null, idle = false) {
+  return { id: PTY, kind: "now", agent, state, idle };
+}
+
+describe("a desktop agent's wait on the phone", () => {
+  beforeEach(() => vi.stubEnv("MODE", "mobile"));
+  afterEach(() => vi.unstubAllEnvs());
+
+  // The phone listens after the agent began, as after a relaunch or a link
+  // that dropped: it is told where the agent stands, and the live signals
+  // that follow are no longer dropped for a start it never heard.
+  it("takes up a wait it was away for, follows it as it clears, and sends no notice of its own", async () => {
+    const signal = await listening(tabs(), { pane: true });
+
+    signal(now("claude", "attention"));
+    const waited = waitingByTab();
+    signal({ id: PTY, kind: "working", agent: null, idle: false });
+    const cleared = waitingByTab();
+    signal({ id: PTY, kind: "attention", agent: null, idle: true });
+    const again = waitingByTab();
+    signal(now(null, null));
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect({
+      waited,
+      cleared,
+      again,
+      gone: waitingByTab(),
+      sessions: useAgentStore.getState().sessions,
+      posted: posted(),
+      banners: banners(),
+    }).toEqual({
+      waited: [[2, 1]],
+      cleared: [],
+      again: [[2, 1]],
+      gone: [],
+      sessions: {},
+      posted: [],
+      banners: [],
+    });
+  });
+
+  it("takes up a live wait whose start it never heard", async () => {
+    const signal = await listening(tabs(), { pane: true });
+
+    signal(now("claude", "working"));
+    signal({ id: PTY, kind: "attention", agent: null, idle: false });
+
+    expect(waitingByTab()).toEqual([[2, 1]]);
+  });
+
+  // The agent store is shared: a session let go of there while the desktop's
+  // agent runs on is taken up again by the next live signal, never dropped.
+  it("takes up a live wait for an agent whose session the store let go of", async () => {
+    const signal = await listening(tabs(), { pane: true });
+
+    signal(now("claude", "working"));
+    act(() => useAgentStore.getState().finish(LEAF));
+    const letGo = { ...useAgentStore.getState().sessions };
+    signal({ id: PTY, kind: "attention", agent: null, idle: false });
+
+    expect({
+      letGo,
+      waiting: waitingByTab(),
+      session: useAgentStore.getState().sessions[LEAF],
+    }).toEqual({
+      letGo: {},
+      waiting: [[2, 1]],
+      session: expect.objectContaining({
+        agent: "claude",
+        status: "waiting",
+        tabId: 2,
+      }),
+    });
+  });
+
+  // After a relaunch the phone's tabs come back before any of their panes is
+  // drawn: a tab mirroring the waiting terminal counts at once, and one that
+  // arrives after the desktop spoke counts too.
+  it("counts a wait in a restored tab whose pane is not drawn yet", async () => {
+    const restored = tabs({ remote: { sessionId: PTY } });
+    const signal = await listening(restored, { pane: false });
+    signal(now("claude", "attention"));
+    const shown = waitingByTab();
+    cleanup();
+    useAgentStore.setState({ sessions: {} });
+
+    const before = ipc.listening(SIGNAL);
+    const bridge = (t: Tab[]) => (
+      <AgentNotificationsBridge tabs={t} activeId={9} onActivate={vi.fn()} />
+    );
+    const { rerender } = render(bridge([]));
+    await waitFor(() => expect(ipc.listening(SIGNAL)).toBe(before + 1));
+    act(() => ipc.emit(SIGNAL, now("claude", "attention")));
+    const beforeTabs = waitingByTab();
+    rerender(bridge(restored));
+
+    expect({ shown, beforeTabs, after: waitingByTab() }).toEqual({
+      shown: [[2, 1]],
+      beforeTabs: [],
+      after: [[2, 1]],
+    });
+  });
+
+  // The phone's terminal list opens a desktop terminal after the desktop
+  // said where its agent stands: the pane takes it up once it is bound.
+  it("keeps a wait for a terminal no pane shows yet until one is bound to it", async () => {
+    const signal = await listening(tabs(), { pane: false });
+
+    signal(now("claude", "attention", true));
+    const before = waitingByTab();
+    await bindPane();
+
+    await waitFor(() => expect(waitingByTab()).toEqual([[2, 1]]));
+    expect(before).toEqual([]);
+    expect(useAgentStore.getState().sessions[LEAF]).toMatchObject({
+      agent: "claude",
+      status: "waiting",
+      tabId: 2,
     });
   });
 });
@@ -126,32 +416,41 @@ describe("the existing 'Coding agent notifications' switch", () => {
     usePreferencesStore.setState({ agentNotifications: false });
     const signal = await started(tabs());
 
-    signal({ id: 1, kind: "attention" });
-    signal({ id: 1, kind: "finished" });
+    signal({ id: PTY, kind: "attention" });
+    signal({ id: PTY, kind: "finished" });
+    await new Promise((r) => setTimeout(r, 0));
 
-    expect(sent.sendNotice).not.toHaveBeenCalled();
-    expect(osNotify).not.toHaveBeenCalled();
+    expect(posted()).toEqual([]);
+    expect(banners()).toEqual([]);
   });
 });
 
 describe("an agent's finished turn as a system banner", () => {
   it("names the agent and the tab, except for a private tab, and opens its terminal", async () => {
+    const target = { kind: "terminal", tabId: 2, leafId: LEAF, session: PTY };
     let signal = await started(tabs());
-    signal({ id: 1, kind: "finished" });
-    const target = { kind: "terminal", tabId: 2, leafId: 5, session: 1 };
-    expect(osNotify).toHaveBeenLastCalledWith("Codex finished", "api", target);
+    signal({ id: PTY, kind: "finished" });
+    await waitFor(() =>
+      expect(lastBanner()).toEqual({
+        title: "Codex finished",
+        body: "api",
+        target,
+      }),
+    );
     cleanup();
+    for (const s of session.terminalDebugStats().sessions) {
+      session.disposeSession(s.leafId);
+    }
     useAgentStore.setState({ sessions: {}, notifications: [] });
 
     signal = await started(tabs({ private: true, title: "prod-db" }));
-    signal({ id: 1, kind: "finished" });
-    expect(osNotify).toHaveBeenLastCalledWith(
-      PRIVATE_TITLE.agent_finished,
-      "",
+    signal({ id: PTY, kind: "finished" });
+    await waitFor(() => expect(banners()).toHaveLength(2));
+    expect(lastBanner()).toEqual({
+      title: PRIVATE_TITLE.agent_finished,
+      body: "",
       target,
-    );
-    expect(JSON.stringify(vi.mocked(osNotify).mock.lastCall)).not.toMatch(
-      /Codex|prod-db/,
-    );
+    });
+    expect(JSON.stringify(lastBanner())).not.toMatch(/Codex|prod-db/);
   });
 });

@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { layoutBoard } from "./board";
+import { NO_FILTER, viewBoard } from "./boardView";
 import { KanbanBoardView } from "./KanbanBoardView";
 
 afterEach(cleanup);
@@ -28,6 +29,10 @@ function board(cardColumns: string[]): KanbanBoard {
       run_id: "r1",
       step_key: `s${i}`,
       column,
+      author: "runtime",
+      created_seq: i + 1,
+      topped_seq: i + 1,
+      updated_seq: i + 1,
       comments: [],
       questions: [],
       outcomes: [],
@@ -81,11 +86,12 @@ describe("KanbanBoardView", () => {
     ]);
     const triage = document.querySelector('[data-column="triage"]');
     expect(triage).not.toBeNull();
+    // Newest first: s1 was written after s0.
     expect(
       within(triage as HTMLElement)
         .getAllByText(/^s\d$/)
         .map((e) => e.textContent),
-    ).toEqual(["s0", "s1"]);
+    ).toEqual(["s1", "s0"]);
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -128,7 +134,7 @@ describe("KanbanBoardView", () => {
   });
 });
 
-function freeCard(id: string, column: string): KanbanFreeCard {
+function freeCard(id: string, column: string, seq = 1): KanbanFreeCard {
   return {
     id,
     title: `Title ${id}`,
@@ -136,6 +142,10 @@ function freeCard(id: string, column: string): KanbanFreeCard {
     branch: null,
     body: "",
     version: `${id}-v1`,
+    author: "orch",
+    created_seq: seq,
+    topped_seq: seq,
+    updated_seq: seq,
     comments: [],
     questions: [
       {
@@ -192,6 +202,55 @@ describe("BoardCard", () => {
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain("limbo");
     expect(within(alert).getByText("Title k1")).toBeTruthy();
+  });
+});
+
+describe("order and filters", () => {
+  /** Board-card titles in one column, top to bottom. */
+  function titlesIn(column: string): string[] {
+    const section = document.querySelector(
+      `[data-column="${column}"]`,
+    ) as HTMLElement;
+    return [...section.querySelectorAll("[data-board-card-id]")].map(
+      (e) => e.getAttribute("data-board-card-id") ?? "",
+    );
+  }
+
+  it("puts the newest card first in every column by default, whatever the id order", () => {
+    const b = board([]);
+    // Ids sort a, b, c; the writes ran c, a, b.
+    b.free_cards = [
+      freeCard("a", "triage", 20),
+      freeCard("b", "triage", 30),
+      freeCard("c", "triage", 10),
+    ];
+    render(<KanbanBoardView board={b} runId={null} />);
+    expect(titlesIn("triage")).toEqual(["b", "a", "c"]);
+  });
+
+  it("shows only the chosen column, and still refuses an undeclared one the filter hides", () => {
+    const b = board(["triage", "limbo"]);
+    b.free_cards = [freeCard("k1", "intake")];
+    const shown = viewBoard(b, "r1", "newest", {
+      ...NO_FILTER,
+      column: "intake",
+    }).board;
+    render(
+      <KanbanBoardView
+        board={b}
+        shown={shown}
+        onlyColumn="intake"
+        runId="r1"
+      />,
+    );
+    expect(
+      [...document.querySelectorAll("section[data-column]")].map((s) =>
+        s.getAttribute("data-column"),
+      ),
+    ).toEqual(["intake"]);
+    expect(titlesIn("intake")).toEqual(["k1"]);
+    const alert = screen.getByRole("alert");
+    expect(within(alert).getByText("s1")).toBeTruthy();
   });
 });
 

@@ -1,6 +1,5 @@
 //! `hylla_enrichment_context` — the store-backed read that pulls a node plus
-//! its EXACT containment children (never a full-artifact scan — see
-//! `docs/archive/RUST_REWRITE_EVALUATION.md` "Kill the O(artifact) gate read") and
+//! its EXACT containment children (never a full-artifact scan) and
 //! each child's current summarization/eligibility state, so an agent (or the
 //! optional server-driven fast path) has everything [`crate::gate::containment_complete`]
 //! needs without re-deriving it itself.

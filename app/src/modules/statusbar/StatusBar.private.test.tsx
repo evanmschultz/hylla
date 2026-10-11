@@ -1,33 +1,17 @@
 // @vitest-environment jsdom
 
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => false) }));
-vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async () => () => {}),
-}));
-vi.mock("@/modules/settings/openSettingsWindow", () => ({
-  openSettingsWindow: vi.fn(async () => {}),
-}));
-vi.mock("@/modules/ai", () => ({
-  useChatStore: (sel: (s: object) => unknown) =>
-    sel({ panelOpen: false, openPanel: () => {} }),
-}));
-vi.mock("@/modules/ai/components/AgentStatusPill", () => ({
-  AgentStatusPill: () => null,
-}));
-vi.mock("@/modules/ai/components/AiStatusBarControls", () => ({
-  AiOpenButton: () => null,
-  AiStatusBarControls: () => null,
-}));
-vi.mock("@/modules/lsp", () => ({ LspStatusPill: () => null }));
-vi.mock("./CwdBreadcrumb", () => ({ CwdBreadcrumb: () => null }));
-vi.mock("./DiagnosticsBadge", () => ({ DiagnosticsBadge: () => null }));
-vi.mock("./WorkspaceEnvSelector", () => ({ WorkspaceEnvSelector: () => null }));
-vi.mock("@/lib/remote/PhoneLinkDot", () => ({ PhoneLinkDot: () => null }));
-vi.mock("@/lib/remote/PhoneLinkFault", () => ({ PhoneLinkFault: () => null }));
-vi.mock("@/lib/remote/PhoneWaiting", () => ({ PhoneWaiting: () => null }));
+// The whole bar runs for real; only the desktop answers, through Tauri's own
+// IPC mock. Installed before any module loads: the terminal session listens
+// for agent signals as it imports.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockIPC(() => null, { shouldMockEvents: true });
+});
+
 // jsdom has no ResizeObserver; the real popover measures its trigger with one.
 (globalThis as Record<string, unknown>).ResizeObserver = class {
   observe() {}
@@ -49,7 +33,32 @@ const base = {
   hasComposer: false,
 };
 
-afterEach(cleanup);
+// The phone indicators are the real ones: a desktop with no phone, no fault
+// and nothing waiting answers each of them, so they render nothing.
+beforeEach(() => {
+  mockIPC(
+    (cmd) => {
+      switch (cmd) {
+        case "remote_connections":
+        case "remote_pair_requests":
+          return [];
+        case "remote_paused":
+          return false;
+        case "remote_link_fault":
+          return null;
+      }
+      throw new Error(`unanswered command: ${cmd}`);
+    },
+    { shouldMockEvents: true },
+  );
+});
+
+afterEach(async () => {
+  cleanup();
+  // Each indicator's unlisten reaches the mock before it goes.
+  await new Promise((r) => setTimeout(r, 0));
+  clearMocks();
+});
 
 // With the chat off, nothing in the app reads terminal output for a model, so
 // a label about AI would describe a feature that is not there and imply that

@@ -4,8 +4,7 @@
 //! 1. One operation at a time on one connection, a transaction that cannot
 //!    span a yield, and cancellation that leaves no half operation: the
 //!    shared seam's rules, proven in its own crate.
-//! 2. Every connection registers the vector distance function, and a corpus
-//!    the replaced engine wrote is migrated before its first operation.
+//! 2. Every connection registers the vector distance function.
 //! 3. Between handles and processes SQLite's file lock is the authority. A
 //!    store waits on it only as long as its declared [`WriteContention`]
 //!    says, and a refusal carries SQLite's own result code, which
@@ -16,7 +15,6 @@ use std::path::Path;
 use hylla_sqlite::Fault;
 use rusqlite::Connection;
 
-use crate::legacy_corpus::LegacyGate;
 use crate::{BackendError, SqliteCode, SqliteError, WriteContention};
 
 impl SqliteCode {
@@ -60,8 +58,6 @@ impl From<Fault> for SqliteError {
 #[derive(Clone)]
 pub(crate) struct Conn {
     seam: hylla_sqlite::Conn,
-    /// What stands before this connection's first operation.
-    legacy: LegacyGate,
 }
 
 impl Conn {
@@ -70,7 +66,7 @@ impl Conn {
     /// # Errors
     /// [`SqliteError::Backend`] if SQLite refuses the open.
     pub(crate) async fn open_in_memory() -> Result<Self, SqliteError> {
-        Self::open(Connection::open_in_memory, LegacyGate::open()).await
+        Self::open(Connection::open_in_memory).await
     }
 
     /// Opens (creating if absent) a database file. Nothing in the file is
@@ -80,11 +76,10 @@ impl Conn {
     /// [`SqliteError::Backend`] if SQLite refuses the open.
     pub(crate) async fn open_local(path: impl AsRef<Path>) -> Result<Self, SqliteError> {
         let path = path.as_ref().to_path_buf();
-        let legacy = LegacyGate::before_first_operation(&path);
-        Self::open(move || Connection::open(path), legacy).await
+        Self::open(move || Connection::open(path)).await
     }
 
-    async fn open<F>(open: F, legacy: LegacyGate) -> Result<Self, SqliteError>
+    async fn open<F>(open: F) -> Result<Self, SqliteError>
     where
         F: FnOnce() -> rusqlite::Result<Connection> + Send + 'static,
     {
@@ -93,10 +88,11 @@ impl Conn {
             // A function belongs to the connection, not the file, so every
             // connection that may run a vector search registers it.
             crate::distance::register(&conn)?;
+            conn.set_prepared_statement_cache_capacity(crate::apply::APPLY_STATEMENTS);
             Ok(conn)
         })
         .await?;
-        Ok(Self { seam, legacy })
+        Ok(Self { seam })
     }
 
     /// Runs `operation` on the connection once every earlier caller is done.
@@ -106,9 +102,7 @@ impl Conn {
     /// # Errors
     /// Whatever `operation` returns; [`SqliteError::TransactionLeftOpen`] when
     /// it reports success with its transaction still open;
-    /// [`SqliteError::OperationNeverRan`] when the runtime shut down first;
-    /// [`SqliteError::LegacyCorpus`] when the file is a corpus of the replaced
-    /// engine that could not be migrated, in which case `operation` never ran.
+    /// [`SqliteError::OperationNeverRan`] when the runtime shut down first.
     ///
     /// # Panics
     /// Resumes a panic raised inside `operation`.
@@ -117,13 +111,7 @@ impl Conn {
         F: FnOnce(&mut Connection) -> Result<T, SqliteError> + Send + 'static,
         T: Send + 'static,
     {
-        let legacy = self.legacy.clone();
-        self.seam
-            .with_conn(move |conn| {
-                legacy.pass(conn)?;
-                operation(conn)
-            })
-            .await
+        self.seam.with_conn(operation).await
     }
 
     /// Sets the connection's lock wait from the DECLARED policy.
@@ -135,9 +123,6 @@ impl Conn {
         policy: &WriteContention,
     ) -> Result<(), SqliteError> {
         let wait = policy.busy_timeout();
-        // Not through the legacy gate: the gate reads the file, and a host
-        // declares its wait precisely so that the first read of the file
-        // waits as declared.
         self.seam
             .with_conn(move |conn| Ok(conn.busy_timeout(wait)?))
             .await
@@ -213,6 +198,12 @@ impl Conn {
     ) -> Result<RawRows, SqliteError> {
         let conn = self.seam.raw().await;
         raw_rows(&conn, sql, params)
+    }
+
+    /// The connection itself, for a test that inspects what it holds rather
+    /// than what it stores, such as its statement cache.
+    pub(crate) async fn connection(&self) -> tokio::sync::MutexGuard<'_, Connection> {
+        self.seam.raw().await
     }
 }
 

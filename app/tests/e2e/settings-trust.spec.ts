@@ -150,6 +150,9 @@ test.describe("Settings > Trusted folders (live devserver, 3 viewports)", () => 
     expect(layout.tabs.map((t) => t.name)).toEqual([
       "General",
       "Editor",
+      "Terminal",
+      "Sidebar",
+      "Board",
       "Themes",
       "Shortcuts",
       "Models",

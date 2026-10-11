@@ -1,4 +1,4 @@
-import { resolveFontFamily } from "@/lib/fonts";
+import { resolveFontFamily, useMonoFontDetected } from "@/lib/fonts";
 import { fmtShortcut, MOD_KEY } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
@@ -6,6 +6,7 @@ import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
   terminalBaseFontSize,
   terminalFontFamilyOf,
+  terminalFontWeightOf,
 } from "@/modules/settings/store";
 import { useEffect, useRef } from "react";
 import {
@@ -69,9 +70,13 @@ export default function ShellInput({
 
   const fontFamilyPref = usePreferencesStore(terminalFontFamilyOf);
   const fontSize = usePreferencesStore(terminalBaseFontSize);
+  const fontWeight = usePreferencesStore(terminalFontWeightOf);
+  // A blank face resolves only once the installed one is known; this renders
+  // again then, so the input is not left in the stand-in face.
+  useMonoFontDetected();
   const fontFamily = resolveFontFamily(fontFamilyPref);
-  const fontRef = useRef({ fontFamily, fontSize });
-  fontRef.current = { fontFamily, fontSize };
+  const fontRef = useRef({ fontFamily, fontSize, fontWeight });
+  fontRef.current = { fontFamily, fontSize, fontWeight };
 
   useEffect(() => {
     const host = hostRef.current;
@@ -80,6 +85,7 @@ export default function ShellInput({
       parent: host,
       fontFamily: fontRef.current.fontFamily,
       fontSize: fontRef.current.fontSize,
+      fontWeight: fontRef.current.fontWeight,
       placeholderText: AI_CHAT_ON_THIS_BUILD
         ? `Run a command  -  ↑ history  ${fmtShortcut(MOD_KEY, "U")} switch to AI`
         : "Run a command  -  ↑ history",
@@ -129,8 +135,8 @@ export default function ShellInput({
 
   useEffect(() => {
     void themeKey;
-    handleRef.current?.retheme(fontFamily, fontSize);
-  }, [fontFamily, fontSize, themeKey]);
+    handleRef.current?.retheme(fontFamily, fontSize, fontWeight);
+  }, [fontFamily, fontSize, fontWeight, themeKey]);
 
   useEffect(() => {
     const handle = handleRef.current;
@@ -161,7 +167,12 @@ export default function ShellInput({
     >
       <span
         className="select-none pt-px text-primary/80"
-        style={{ fontFamily, fontSize: `${fontSize}px`, lineHeight: 1.5 }}
+        style={{
+          fontFamily,
+          fontSize: `${fontSize}px`,
+          fontWeight,
+          lineHeight: 1.5,
+        }}
       >
         ❯
       </span>

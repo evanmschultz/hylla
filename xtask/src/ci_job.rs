@@ -31,6 +31,11 @@ pub const DEPENDENCY_GUARD_WORKFLOW: &str = ".github/workflows/dependency-guard.
 /// The one workflow that publishes rather than checks: it owes no `ci-job` entry point, and it is
 /// the only one whose token may hold a write scope.
 pub const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
+/// Opens an issue when a scheduled run fails. It checks out and runs no repository code, so it
+/// owes no entry point, and its token writes issues and nothing else.
+pub const SCHEDULED_FAILURE_WORKFLOW: &str = ".github/workflows/scheduled-failure.yml";
+/// The weekly read of upstream repository advisories that no advisory database holds.
+pub const UPSTREAM_ADVISORIES_WORKFLOW: &str = ".github/workflows/upstream-advisories.yml";
 
 /// Every lockfile we ship, scanned by `deps-security`. A lockfile missing here is never scanned,
 /// so `every_shipped_lockfile_is_scanned` fails when a tracked one is absent.
@@ -97,8 +102,6 @@ pub enum Probe {
     Reports(&'static str, &'static [&'static str], &'static str),
     /// A file relative to the workspace root.
     File(&'static str),
-    /// An absolute directory the job's scripts require.
-    Dir(&'static str),
 }
 
 pub struct Tool {
@@ -162,6 +165,25 @@ const CARGO_DENY: Tool = Tool {
            cargo install --locked cargo-deny@0.20.2",
 };
 
+/// Reports, not Runs: a different cargo-shear version can find different things, so a local run
+/// with one judges something other than CI does.
+const CARGO_SHEAR: Tool = Tool {
+    what: "cargo-shear",
+    probe: Probe::Reports("cargo", &["shear", "--version"], "Version: 1.14.0"),
+    hint: "install cargo-shear 1.14.0 (the version .github/workflows/ci.yml pins): \
+           cargo install --locked cargo-shear --version =1.14.0",
+};
+
+/// The dev tooling's Python, pinned exactly (DL-533 item 1): the version every `python-version:`
+/// in ci.yml installs. Reports, not OnPath: a suite green under another interpreter proves
+/// nothing about CI's.
+pub const PYTHON: Tool = Tool {
+    what: "python3 3.14.8",
+    probe: Probe::Reports("python3", &["--version"], "Python 3.14.8"),
+    hint: "install CPython 3.14.8, the version .github/workflows/ci.yml pins (DL-533), and put \
+           it first on PATH as python3",
+};
+
 /// What cannot reach the Tauri suites. Each entry is prose or process state that no build
 /// compiles and no test reads — `out_of_tree_reads_are_never_on_the_unaffected_list` scans every
 /// crate those suites build for manifest-relative and `include*!` reads and fails if one lands
@@ -173,8 +195,11 @@ pub const TAURI_UNAFFECTED: &[Unaffected] = &[
     Unaffected::UnderWithExt("docs/", ".md"),
     // Measured evidence and captured transcripts, written after the fact.
     Unaffected::Under("docs/evidence/"),
-    // Agent personas, cascade Python, hooks: nothing a Tauri build or test runs.
-    Unaffected::Under(".claude/"),
+    // Hooks, skills and settings: nothing a Tauri build or test runs. `.claude/tools/` stays
+    // selected: the background launcher runs `focus.py` to park test windows.
+    Unaffected::Under(".claude/hooks/"),
+    Unaffected::Under(".claude/skills/"),
+    Unaffected::File(".claude/settings.json"),
     // The code-graph index, regenerated from the tree.
     Unaffected::Under("graphify-out/"),
     // Governance prose.
@@ -212,17 +237,8 @@ pub const JOBS: &[Job] = &[
             },
             CLIPPY,
             CARGO_DENY,
-            Tool {
-                what: "python3",
-                probe: Probe::OnPath(&["python3"]),
-                hint: "install Python 3 (python.org or your package manager)",
-            },
-            Tool {
-                what: "/private/tmp",
-                probe: Probe::Dir("/private/tmp"),
-                hint: "sudo mkdir -p /private/tmp && sudo chmod 1777 /private/tmp \
-                       (the cascade scratch tests confine themselves under it)",
-            },
+            CARGO_SHEAR,
+            PYTHON,
         ],
     },
     Job {
@@ -341,7 +357,24 @@ pub const JOBS: &[Job] = &[
         hosted: Hosted::EntryPoint,
         per_push: true,
         filter: Filter::SkipOnlyIf(TAURI_UNAFFECTED),
-        tools: &[CLIPPY, NEXTEST],
+        // Node and app's vitest: `app/src-tauri/src/modules/remote/link_contract.rs` runs the
+        // phone's TypeScript link client against the real desktop it serves, and
+        // `mobile/src-tauri/src/markup_contract.rs` its markup client against the real phone
+        // commands; no other job has both.
+        tools: &[
+            CLIPPY,
+            NEXTEST,
+            Tool {
+                what: "node",
+                probe: Probe::OnPath(&["node"]),
+                hint: "install the Node version app/package.json's engines declare",
+            },
+            Tool {
+                what: "app/node_modules/.bin/vitest",
+                probe: Probe::File("app/node_modules/.bin/vitest"),
+                hint: "cd app && pnpm install --frozen-lockfile",
+            },
+        ],
     },
     Job {
         name: "coverage",
@@ -368,7 +401,28 @@ pub const JOBS: &[Job] = &[
         filter: Filter::Always,
         tools: &[],
     },
+    // By name only: it reads GitHub's API, and an advisory published upstream is answered by the
+    // dependency bump on its own schedule, not by blocking an unrelated push.
+    Job {
+        name: UPSTREAM_ADVISORIES,
+        workflow: UPSTREAM_ADVISORIES_WORKFLOW,
+        host: Host::Any,
+        hosted: Hosted::EntryPoint,
+        per_push: false,
+        filter: Filter::Always,
+        tools: &[
+            PYTHON,
+            Tool {
+                what: "gh",
+                probe: Probe::Runs("gh", &["--version"]),
+                hint: "install the GitHub CLI and sign in (gh auth login), or set GH_TOKEN",
+            },
+        ],
+    },
 ];
+
+/// The job that reads upstream repository advisories.
+pub const UPSTREAM_ADVISORIES: &str = "upstream-advisories";
 
 pub fn job(name: &str) -> Option<&'static Job> {
     JOBS.iter().find(|j| j.name == name)
@@ -448,38 +502,36 @@ fn bans_files(root: &Path) -> Result<()> {
     dep_hygiene::bans_files_check(root)
 }
 
+/// Lint's one whole-workspace build. The local gate runs `lint` without it
+/// ([`LINT_NO_CLIPPY`]) and lints only the packages the change reaches (DL-440); hosted CI runs
+/// it always.
+const WORKSPACE_CLIPPY: &[&str] = &[
+    "clippy",
+    "--all-targets",
+    "--all-features",
+    "--workspace",
+    "--",
+    "-D",
+    "warnings",
+];
+
+/// `ci-job lint-no-clippy`: every `lint` step but [`WORKSPACE_CLIPPY`].
+pub const LINT_NO_CLIPPY: &str = "lint-no-clippy";
+
+fn is_workspace_clippy(s: &Step) -> bool {
+    matches!(&s.action, Action::Cmd { program, args, .. }
+        if program.as_os_str() == "cargo" && args.iter().map(String::as_str).eq(WORKSPACE_CLIPPY.iter().copied()))
+}
+
 /// The lint steps that format, build or run suites, after the manifest-only guards.
 fn lint_build_steps(root: &Path) -> Vec<Step> {
     vec![
         // A Task, not a `cargo fmt` command: exit status alone cannot tell a clean tree from a
         // rustfmt that never ran, and both are exit 0 (fmt_gate).
         task("cargo fmt --all -- --check", fmt_gate::check),
-        cmd(
-            root,
-            "cargo",
-            &[
-                "clippy",
-                "--all-targets",
-                "--all-features",
-                "--workspace",
-                "--",
-                "-D",
-                "warnings",
-            ],
-        ),
-        // The sweep deletes scratch without asking, so its guards need a test nothing skips.
-        cmd(root, "python3", &["-B", ".claude/tools/reap_test.py"]),
-        cmd(root, "python3", &["-B", ".claude/tools/worktrees_test.py"]),
-        // land.py commits and merges; its refusals are what stop a bad merge.
-        cmd(root, "python3", &["-B", ".claude/tools/land_test.py"]),
-        // The graph rebuild land and lanes wait on; its refusals keep a stale graph from passing.
-        cmd(root, "python3", &["-B", ".claude/tools/lanegraph_test.py"]),
-        // targetgc.py must stay report-only; its suite locks the absence of a delete path.
-        cmd(root, "python3", &["-B", ".claude/tools/targetgc_test.py"]),
-        // The device sweep deletes simulators and containers; its refusals need the same lock.
-        cmd(root, "python3", &["-B", ".claude/tools/devices_test.py"]),
-        // The check that fails an agent whose app or simulator takes the developer's front app.
-        cmd(root, "python3", &["-B", ".claude/tools/focus_test.py"]),
+        cmd(root, "cargo", WORKSPACE_CLIPPY),
+        // The `.claude/tools` suites are not here: they drive this Mac's lanes and devices, so
+        // the local gate runs them (`cargo xtask tool-suites`, DL-533 item 5).
         // The hook that keeps cargo builds on the scratch volume; a refusal nothing runs is
         // a refusal that has quietly stopped firing.
         cmd(
@@ -503,17 +555,18 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
     .collect()
 }
 
-/// The remaining guard hooks' suites: each refusal is one no other gate re-checks. The first
-/// proves a crashing PreToolUse guard denies, since Claude Code runs a call whose hook exits 1.
+/// The remaining guards' suites: each refusal is one no other gate re-checks. The first proves a
+/// crashing PreToolUse guard denies, since Claude Code runs a call whose hook exits 1. The
+/// `.githooks/` suites drive the commit hook through real `git commit`s.
 const HOOK_GUARD_SUITES: [&str; 8] = [
     ".claude/hooks/fail_closed_test.py",
     ".claude/hooks/subagent_gate_test.py",
     ".claude/hooks/board_write_guard_test.py",
     ".claude/hooks/lane_mint_guard_test.py",
-    ".claude/hooks/commit_fmt_guard_test.py",
     ".claude/hooks/rg_replace_guard_test.py",
-    ".claude/hooks/image_location_guard_test.py",
-    ".claude/hooks/image_location_guard_e2e_test.py",
+    ".githooks/commit_fmt_guard_test.py",
+    ".githooks/image_location_guard_test.py",
+    ".githooks/image_location_guard_e2e_test.py",
 ];
 
 fn steps(job: &Job, root: &Path) -> Vec<Step> {
@@ -533,15 +586,18 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                 // change, and the FE half of the rule is unguarded anywhere else.
                 task("exact-pins", exact_pins::check),
             ];
-            // Duplicate dependencies and silenced unused ones (DL-401), every graph. Independent:
-            // each reads the manifests alone, so a red one must not hide the others or the build
-            // checks after it. cargo-shear itself is absent until approved (DL-382).
+            // Unused and duplicate dependencies (DL-401), every graph. Independent: each reads
+            // manifests and source alone, so a red one must not hide the others or the build
+            // checks after it.
             out.push(independent(task("bans files", bans_files)));
             out.push(independent(task(
                 "unused-dep ignore reasons",
                 dep_hygiene::ignore_reasons_check,
             )));
-            for args in dep_hygiene::duplicate_args() {
+            for args in dep_hygiene::unused_args()
+                .into_iter()
+                .chain(dep_hygiene::duplicate_args())
+            {
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 out.push(independent(cmd(root, "cargo", &args)));
             }
@@ -732,6 +788,12 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             ]
         }
         dependency_guard::JOB => vec![task("dependency guard", dependency_guard::check)],
+        // The declared repositories live in `.github/upstream-advisories.toml`, not here.
+        UPSTREAM_ADVISORIES => vec![cmd(
+            root,
+            "python3",
+            &["-B", ".claude/tools/upstream_advisories.py", "check"],
+        )],
         other => unreachable!("job {other} is registered without steps"),
     }
 }
@@ -741,6 +803,12 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
         Some("all") => run_jobs(root, &per_push_jobs(), &[]),
         Some("changed") => changed(root, &args[1..]),
+        Some(LINT_NO_CLIPPY) => run_jobs_keeping(
+            root,
+            &[job("lint").expect("lint is registered")],
+            &[],
+            &|s| !is_workspace_clippy(s),
+        ),
         Some("pre-push") => prepush::run(root),
         Some("act") => act_only(root, &args[1..]),
         Some("release-check") => release_check(root),
@@ -768,7 +836,7 @@ fn usage() -> String {
     let names: Vec<_> = JOBS.iter().map(|j| j.name).collect();
     format!(
         "usage: cargo xtask ci-job <{}|all|changed [--base <rev>] [--with-act]|act [<job>...]\
-         |pre-push|release-check|list|select --event <e> --base <sha>>",
+         |lint-no-clippy|pre-push|release-check|list|select --event <e> --base <sha>>",
         names.join("|")
     )
 }
@@ -802,6 +870,16 @@ fn run_jobs(
     root: &Path,
     jobs: &[&'static Job],
     not_selected: &[(&'static Job, String)],
+) -> Result<()> {
+    run_jobs_keeping(root, jobs, not_selected, &|_| true)
+}
+
+/// [`run_jobs`], running only the steps `keep` admits.
+fn run_jobs_keeping(
+    root: &Path,
+    jobs: &[&'static Job],
+    not_selected: &[(&'static Job, String)],
+    keep: &dyn Fn(&Step) -> bool,
 ) -> Result<()> {
     let mut plan: Vec<(&Job, Option<String>)> = jobs.iter().map(|j| (*j, host_skip(j))).collect();
     plan.sort_by_key(|(j, _)| JOBS.iter().position(|k| k.name == j.name));
@@ -845,7 +923,8 @@ fn run_jobs(
             continue;
         }
         println!("\n\x1b[1m■ ci-job {}\x1b[0m", j.name);
-        let verdict = match run_steps(root, &steps(j, root)) {
+        let kept: Vec<Step> = steps(j, root).into_iter().filter(|s| keep(s)).collect();
+        let verdict = match run_steps(root, &kept) {
             Ok(()) => Verdict::Pass,
             Err(e) => Verdict::Fail(format!("{e:#}")),
         };
@@ -931,7 +1010,7 @@ fn run_step(root: &Path, step: &Step) -> Result<()> {
     }
 }
 
-fn probe(root: &Path, p: &Probe) -> bool {
+pub(crate) fn probe(root: &Path, p: &Probe) -> bool {
     match p {
         Probe::OnPath(names) => names.iter().any(|n| on_path(n)),
         Probe::Runs(program, args) => Command::new(program)
@@ -954,7 +1033,6 @@ fn probe(root: &Path, p: &Probe) -> bool {
                         .starts_with(prefix)
             }),
         Probe::File(rel) => root.join(rel).is_file(),
-        Probe::Dir(abs) => Path::new(abs).is_dir(),
     }
 }
 
@@ -1118,14 +1196,19 @@ fn vitest_projects_problems(found: &BTreeSet<String>) -> Vec<String> {
     out
 }
 
-fn vitest_projects_check(root: &Path) -> Result<()> {
+/// What is wrong with `VITEST_PROJECTS` against the tracked tree; empty when nothing is.
+pub(crate) fn vitest_projects_problems_in(root: &Path) -> Result<Vec<String>> {
     let tracked = git(root, &["ls-files"])?
         .context("`git ls-files` failed, so the vitest projects in the tree cannot be listed")?;
     let files: Vec<&str> = tracked.lines().collect();
     let found = vitest_projects_in(&files, &|f| {
         std::fs::read_to_string(root.join(f)).with_context(|| format!("reading {f}"))
     })?;
-    let problems = vitest_projects_problems(&found);
+    Ok(vitest_projects_problems(&found))
+}
+
+fn vitest_projects_check(root: &Path) -> Result<()> {
+    let problems = vitest_projects_problems_in(root)?;
     if problems.is_empty() {
         println!("vitest projects: {}", VITEST_PROJECTS.join(", "));
         return Ok(());
@@ -1405,7 +1488,7 @@ fn select_for_workflow(root: &Path, args: &[String]) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn root() -> PathBuf {
@@ -1423,15 +1506,39 @@ mod tests {
     }
 
     /// `run`'s selection modes; a job named after one would be unreachable.
-    const MODES: [&str; 7] = [
+    const MODES: [&str; 8] = [
         "all",
         "changed",
         "act",
+        LINT_NO_CLIPPY,
         "pre-push",
         "release-check",
         "select",
         "list",
     ];
+
+    /// The local gate's lint drops exactly lint's whole-workspace clippy, which it runs over the
+    /// reached packages instead; hosted CI's lint keeps it.
+    #[test]
+    fn lint_no_clippy_drops_only_the_workspace_clippy() {
+        let all = steps(job("lint").unwrap(), &root());
+        let dropped: Vec<&String> = all
+            .iter()
+            .filter(|s| is_workspace_clippy(s))
+            .map(|s| &s.label)
+            .collect();
+        assert_eq!(
+            dropped,
+            ["cargo clippy --all-targets --all-features --workspace -- -D warnings"],
+            "the hosted lint job must keep its one workspace clippy"
+        );
+        let kept = all.iter().filter(|s| !is_workspace_clippy(s)).count();
+        assert_eq!(kept + 1, all.len());
+        assert!(
+            all.iter().any(|s| s.label == "cargo fmt --all -- --check"),
+            "fmt stays in lint-no-clippy"
+        );
+    }
 
     #[test]
     fn job_names_are_unique_and_never_a_mode() {
@@ -1535,59 +1642,58 @@ mod tests {
         }
     }
 
-    /// A Python suite dropped from `lint` is a set of refusals no gate runs.
+    /// A hook suite dropped from `lint` is a set of refusals no gate runs; a tools suite in it is
+    /// one hosted CI runs against a Mac it is not (DL-533 item 5).
     #[test]
     fn lint_runs_every_guard_suite() {
         let l = labels("lint");
+        assert!(
+            !l.iter().any(|s| s.contains(".claude/tools/")),
+            "lint runs a .claude/tools suite; the local gate owns those: {l:?}"
+        );
         for suite in [
-            ".claude/tools/reap_test.py",
-            ".claude/tools/worktrees_test.py",
-            ".claude/tools/land_test.py",
-            ".claude/tools/lanegraph_test.py",
-            ".claude/tools/targetgc_test.py",
-            ".claude/tools/devices_test.py",
-            ".claude/tools/focus_test.py",
             ".claude/hooks/cargo_target_guard_test.py",
             ".claude/hooks/secret_guard_test.py",
             ".claude/hooks/fail_closed_test.py",
             ".claude/hooks/subagent_gate_test.py",
             ".claude/hooks/board_write_guard_test.py",
             ".claude/hooks/lane_mint_guard_test.py",
-            ".claude/hooks/commit_fmt_guard_test.py",
             ".claude/hooks/rg_replace_guard_test.py",
-            ".claude/hooks/image_location_guard_test.py",
-            ".claude/hooks/image_location_guard_e2e_test.py",
+            ".githooks/commit_fmt_guard_test.py",
+            ".githooks/image_location_guard_test.py",
+            ".githooks/image_location_guard_e2e_test.py",
         ] {
             let want = format!("python3 -B {suite}");
             assert!(l.contains(&want), "lint no longer runs {suite}: {l:?}");
         }
     }
 
-    /// A hook suite added beside the others is a guard no gate runs until someone lists it, so
-    /// the directory is the list: every one runs in `lint` unless it is named here as no guard.
+    /// A hook suite added beside the others is one no gate runs until someone lists it, so each
+    /// directory is the list: every one runs in `lint`.
     #[test]
     fn lint_runs_every_hook_suite_on_disk() {
-        // Hooks that record or remind; none of them refuses a tool call.
-        const NOT_GUARDS: [&str; 2] = ["agent_audit_test.py", "wave_hygiene_test.py"];
         let l = labels("lint");
-        let dir = root().join(".claude/hooks");
-        let mut seen = 0;
-        for entry in std::fs::read_dir(&dir).expect("read .claude/hooks") {
-            let name = entry.expect("dir entry").file_name();
-            let name = name.to_string_lossy();
-            if !name.ends_with("_test.py") || NOT_GUARDS.contains(&name.as_ref()) {
-                continue;
+        // Positive control per directory: an empty or unreadable one must not pass as "all
+        // listed".
+        for (rel, at_least) in [(".claude/hooks", 7), (".githooks", 3)] {
+            let dir = root().join(rel);
+            let mut seen = 0;
+            for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {rel}: {e}")) {
+                let name = entry.expect("dir entry").file_name();
+                let name = name.to_string_lossy();
+                if !name.ends_with("_test.py") {
+                    continue;
+                }
+                seen += 1;
+                let want = format!("python3 -B {rel}/{name}");
+                assert!(l.contains(&want), "lint does not run {rel}/{name}: {l:?}");
             }
-            seen += 1;
-            let want = format!("python3 -B .claude/hooks/{name}");
-            assert!(l.contains(&want), "lint does not run {name}: {l:?}");
+            assert!(
+                seen >= at_least,
+                "found only {seen} hook suites in {}",
+                dir.display()
+            );
         }
-        // Positive control: an empty or unreadable directory must not pass as "all listed".
-        assert!(
-            seen >= 9,
-            "found only {seen} hook suites in {}",
-            dir.display()
-        );
     }
 
     /// Watch mode never exits, and a project missing from the list is a suite no gate runs.
@@ -1744,12 +1850,10 @@ mod tests {
         }
     }
 
-    /// DL-401: a dropped graph is a set of duplicated crates no gate sees. The checks read
-    /// manifests only, so they run before the build steps and do not stop them. cargo-shear is
-    /// a new tool awaiting approval (DL-382): until then no lint step or required tool names it,
-    /// and this test is the line to flip when it is approved.
+    /// DL-401: a dropped graph is a set of unused or duplicated crates no gate sees. The checks
+    /// read manifests and source only, so they run before the build steps and do not stop them.
     #[test]
-    fn lint_checks_duplicate_deps_and_ignore_reasons_in_every_graph() {
+    fn lint_checks_unused_and_duplicate_deps_and_ignore_reasons_in_every_graph() {
         let s = steps(job("lint").unwrap(), &root());
         let l: Vec<&str> = s.iter().map(|x| x.label.as_str()).collect();
         let fmt = l.iter().position(|x| x.starts_with("cargo fmt")).unwrap();
@@ -1758,19 +1862,71 @@ mod tests {
                 "cargo deny --manifest-path {m} --config {} check bans",
                 dep_hygiene::bans_file(m)
             );
-            let at = l.iter().position(|x| x.starts_with(&deny));
-            assert!(at.is_some_and(|i| i < fmt), "{deny}: {l:?}");
-            assert!(s[at.unwrap()].independent, "{deny}");
+            let dir = m.strip_suffix("Cargo.toml").unwrap().trim_end_matches('/');
+            let dir = if dir.is_empty() { "." } else { dir };
+            let shear = format!("cargo shear --locked --deny-warnings {dir}");
+            // The deny label goes on with its stale-skip codes; the shear label is whole.
+            for (want, exact) in [(deny, false), (shear, true)] {
+                let at = l.iter().position(|x| {
+                    if exact {
+                        *x == want
+                    } else {
+                        x.starts_with(&want)
+                    }
+                });
+                assert!(at.is_some_and(|i| i < fmt), "{want}: {l:?}");
+                assert!(s[at.unwrap()].independent, "{want}");
+            }
         }
         for label in ["bans files", "unused-dep ignore reasons"] {
             let at = l.iter().position(|x| *x == label);
             assert!(at.is_some_and(|i| i < fmt), "{label}: {l:?}");
             assert!(s[at.unwrap()].independent, "{label}");
         }
-        assert!(!l.iter().any(|x| x.contains("shear")), "{l:?}");
         let tools: Vec<&str> = job("lint").unwrap().tools.iter().map(|t| t.what).collect();
         assert!(tools.contains(&"cargo-deny"), "{tools:?}");
-        assert!(!tools.contains(&"cargo-shear"), "{tools:?}");
+        assert!(tools.contains(&"cargo-shear"), "{tools:?}");
+    }
+
+    /// The local probe and the hosted install name one version, so a local run judges what CI
+    /// judges.
+    #[test]
+    fn the_cargo_shear_pin_matches_the_hosted_install() {
+        let Probe::Reports(_, _, want) = CARGO_SHEAR.probe else {
+            panic!("cargo-shear's probe must read the version");
+        };
+        let version = want.strip_prefix("Version: ").unwrap();
+        let yaml = std::fs::read_to_string(root().join(CI_WORKFLOW)).unwrap();
+        let install = format!("cargo install --locked cargo-shear --version ={version}");
+        assert!(
+            yaml.contains(&install),
+            "{CI_WORKFLOW} does not run `{install}`"
+        );
+        assert!(CARGO_SHEAR.hint.contains(&install), "{}", CARGO_SHEAR.hint);
+    }
+
+    /// The local probe and every hosted install name one Python, so a hook suite green here is
+    /// green under CI's interpreter.
+    #[test]
+    fn the_python_pin_matches_every_hosted_install() {
+        let Probe::Reports("python3", _, want) = PYTHON.probe else {
+            panic!("the Python probe must read python3's version");
+        };
+        let version = want.strip_prefix("Python ").unwrap();
+        assert!(PYTHON.hint.contains(version), "{}", PYTHON.hint);
+        let yaml = std::fs::read_to_string(root().join(CI_WORKFLOW)).unwrap();
+        let installs: Vec<&str> = yaml
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("python-version:"))
+            .map(|v| v.trim().trim_matches(['"', '\'']))
+            .collect();
+        assert!(!installs.is_empty(), "{CI_WORKFLOW} installs no Python");
+        assert!(
+            installs.iter().all(|v| *v == version),
+            "{CI_WORKFLOW} installs {installs:?}; the probe pins {version}"
+        );
+        let lint: Vec<&str> = job("lint").unwrap().tools.iter().map(|t| t.what).collect();
+        assert!(lint.contains(&PYTHON.what), "{lint:?}");
     }
 
     /// osv-scanner judges vulnerabilities; cargo-deny judges yanked crates, licences and sources.
@@ -1869,6 +2025,7 @@ mod tests {
             "xtask/src/ci_job.rs",
             ".github/workflows/ci.yml",
             ".github/actions/language-servers/action.yml",
+            ".claude/tools/focus.py",
         ] {
             assert!(tauri(&[f]), "{f}");
         }
@@ -1879,7 +2036,8 @@ mod tests {
         let unaffected = [
             "docs/HANDOFF.md",
             "docs/evidence/run.json",
-            ".claude/tools/reap.py",
+            ".claude/hooks/subagent_gate.py",
+            ".claude/settings.json",
             "graphify-out/graph.json",
             "HYLLA.md",
             ".github/workflows/coverage.yml",
@@ -1907,14 +2065,16 @@ mod tests {
 
     /// A read a Tauri-built crate performs outside its own directory, found in source.
     #[derive(Debug)]
-    struct OutOfTreeRead {
-        at: String,
-        target: String,
+    pub(crate) struct OutOfTreeRead {
+        pub(crate) at: String,
+        pub(crate) target: String,
+        /// Through `include_str!` and kin, so the bytes are part of the build.
+        pub(crate) compiled: bool,
     }
 
     /// String literal contents in `src`, in order. Skips char literals like `'"'`; enough for
     /// the literal paths the scan resolves, and the positive controls below prove it finds them.
-    fn string_literals(src: &str) -> Vec<(usize, String)> {
+    pub(crate) fn string_literals(src: &str) -> Vec<(usize, String)> {
         let b = src.as_bytes();
         let mut out = Vec::new();
         let mut i = 0;
@@ -1955,7 +2115,10 @@ mod tests {
     /// Reads that leave their crate: `include_str!`/`include_bytes!`/`include!` literals resolved
     /// against the file, `env!("CARGO_MANIFEST_DIR")` joined with the statement's literals, and
     /// any other `../` literal resolved against the crate (a test's cwd).
-    fn out_of_tree_reads(root: &Path, crate_dirs: &BTreeSet<String>) -> Vec<OutOfTreeRead> {
+    pub(crate) fn out_of_tree_reads(
+        root: &Path,
+        crate_dirs: &BTreeSet<String>,
+    ) -> Vec<OutOfTreeRead> {
         let mut out = Vec::new();
         for dir in crate_dirs {
             let crate_rel = Path::new(dir.trim_end_matches('/'));
@@ -1968,7 +2131,7 @@ mod tests {
                 let lits = string_literals(&src);
                 let line_of = |pos: usize| src[..pos].matches('\n').count() + 1;
                 let mut consumed = BTreeSet::new();
-                let mut candidates: Vec<(usize, PathBuf)> = Vec::new();
+                let mut candidates: Vec<(usize, PathBuf, bool)> = Vec::new();
                 for (k, (pos, lit)) in lits.iter().enumerate() {
                     let before = &src[..*pos];
                     let t = before.trim_end();
@@ -1977,7 +2140,7 @@ mod tests {
                         .any(|m| t.ends_with(m))
                     {
                         consumed.insert(k);
-                        candidates.push((*pos, file_dir.join(lit)));
+                        candidates.push((*pos, file_dir.join(lit), true));
                     } else if lit == "CARGO_MANIFEST_DIR" && t.ends_with("env!(") {
                         consumed.insert(k);
                         let stmt_end = src[*pos..].find(';').map_or(src.len(), |e| pos + e);
@@ -1989,15 +2152,15 @@ mod tests {
                             consumed.insert(m);
                             joined.push(seg.trim_start_matches('/'));
                         }
-                        candidates.push((*pos, joined));
+                        candidates.push((*pos, joined, false));
                     }
                 }
                 for (k, (pos, lit)) in lits.iter().enumerate() {
                     if !consumed.contains(&k) && lit.starts_with("../") {
-                        candidates.push((*pos, crate_rel.join(lit)));
+                        candidates.push((*pos, crate_rel.join(lit), false));
                     }
                 }
-                for (pos, path) in candidates {
+                for (pos, path, compiled) in candidates {
                     let Ok(norm) = normalize(&path) else {
                         continue;
                     };
@@ -2005,6 +2168,7 @@ mod tests {
                         out.push(OutOfTreeRead {
                             at: format!("{}:{}", file_rel.display(), line_of(pos)),
                             target: norm.to_string_lossy().replace('\\', "/"),
+                            compiled,
                         });
                     }
                 }

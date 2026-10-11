@@ -7,6 +7,9 @@ pub(crate) mod ids;
 mod session;
 pub(crate) mod shell_init;
 
+#[cfg(test)]
+pub(crate) use session::exported_terminal_name;
+
 use std::collections::HashMap;
 use std::io::Write;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -16,6 +19,7 @@ use std::thread;
 use tauri::ipc::{Channel, Response};
 
 use crate::modules::workspace::{user_spawn_cwd_or_home, WorkspaceEnv, WorkspaceRegistry};
+pub(crate) use agent_detect::AgentNowSignal;
 use fanout::{Replay, Subscriber};
 use session::Session;
 
@@ -86,11 +90,49 @@ pub(crate) struct OpenRequest {
     pub workspace: Option<WorkspaceEnv>,
     pub blocks: Option<bool>,
     pub shell: Option<String>,
-    /// Bytes kept for a reloaded page. `None` for a phone's own terminal,
-    /// which no desktop page ever reattaches.
+    /// Bytes kept for whoever binds the terminal next: a reloaded desktop
+    /// page, or the phone that opened it, back on a new link.
     pub replay_ring_bytes: Option<usize>,
     pub on_data: Channel<Response>,
     pub on_exit: Channel<i32>,
+}
+
+/// What every window, and every phone that may view the terminal, hears of an
+/// agent in it. `app/src/modules/agents/lib/types.ts` reads its payload.
+pub(crate) const AGENT_EVENT: &str = "hylla:agent-signal";
+
+/// The field of an [`AGENT_EVENT`] payload naming the phone that opened its
+/// terminal, `null` for the desktop's. Only the desktop's windows see it.
+pub(crate) const AGENT_OPENER: &str = "opener";
+
+impl Owner {
+    /// What [`AGENT_OPENER`] says of this owner.
+    pub(crate) fn opener(self) -> Option<[u8; 32]> {
+        match self {
+            Self::Desktop => None,
+            Self::Remote(phone) => Some(phone.0),
+        }
+    }
+}
+
+/// Whether `phone` may hear the agent signal in `payload`, which leaves with
+/// [`AGENT_OPENER`] taken off: no phone learns whose a terminal is. A payload
+/// that does not say whose its terminal is, no phone hears.
+pub(crate) fn agent_heard_by(payload: &mut serde_json::Value, phone: PhoneKey) -> bool {
+    let Some(opener) = payload
+        .as_object_mut()
+        .and_then(|fields| fields.remove(AGENT_OPENER))
+    else {
+        return false;
+    };
+    match serde_json::from_value::<Option<[u8; 32]>>(opener) {
+        Ok(None) => Owner::Desktop.viewable_by(phone),
+        Ok(Some(key)) => Owner::Remote(PhoneKey(key)).viewable_by(phone),
+        Err(e) => {
+            log::warn!("an agent signal names no phone that could open a terminal: {e}");
+            false
+        }
+    }
 }
 
 /// The desktop preference `pty_open`'s `replayRingBytes` carries.
@@ -382,6 +424,21 @@ pub(crate) fn remote_sessions(phone: PhoneKey) -> Vec<RemoteSessionInfo> {
     sessions_where(|owner| owner.viewable_by(phone))
 }
 
+/// Hands `tell` where the agent stands in each terminal `phone` may view,
+/// one terminal at a time and never while that terminal reports a signal.
+pub(crate) fn tell_agents(phone: PhoneKey, mut tell: impl FnMut(AgentNowSignal)) {
+    let viewable: Vec<(u32, Arc<Session>)> = LIVE
+        .read()
+        .unwrap()
+        .iter()
+        .filter(|(_, s)| s.owner.viewable_by(phone))
+        .map(|(&id, s)| (id, s.clone()))
+        .collect();
+    for (id, session) in viewable {
+        session.tell_agent(id, &mut tell);
+    }
+}
+
 /// The desktop's own sessions only: a phone's PTY is already its own to drive.
 pub(crate) fn desktop_sessions() -> Vec<RemoteSessionInfo> {
     sessions_where(|owner| owner == Owner::Desktop)
@@ -459,6 +516,46 @@ impl RemoteSession {
         let session = self.session.upgrade()?;
         size_of(&session)
     }
+
+    /// The first half of making the program draw its whole screen again: one
+    /// row taller (one shorter at the largest size). A program hears of a
+    /// resize only when the size changes, so the same size twice would tell it
+    /// nothing. The size is read and grown in one sizing turn, so a resize
+    /// landing between the two can neither be grown over nor restored over.
+    /// Blocking, as every resize is.
+    pub(crate) fn grow(&self) -> Result<Grown, String> {
+        let session = self.session.upgrade().ok_or("session closed")?;
+        let turn = session.sizing();
+        let (cols, rows) = turn
+            .size()
+            .ok_or_else(|| format!("pty {}: size unreadable", self.id))?;
+        let taller = (cols, rows.checked_add(1).unwrap_or(rows - 1));
+        resize_in(&turn, self.id, taller.0, taller.1)?;
+        Ok(Grown {
+            was: (cols, rows),
+            taller,
+        })
+    }
+
+    /// The second half: back to the size before [`Self::grow`]. A terminal
+    /// sized by someone else meanwhile keeps their size, which is the one it
+    /// should have and which told the program already. Read and put back in
+    /// one sizing turn, for the same reason [`Self::grow`] is. Blocking.
+    pub(crate) fn restore(&self, grown: Grown) -> Result<(), String> {
+        let session = self.session.upgrade().ok_or("session closed")?;
+        let turn = session.sizing();
+        if turn.size() != Some(grown.taller) {
+            return Ok(());
+        }
+        resize_in(&turn, self.id, grown.was.0, grown.was.1)
+    }
+}
+
+/// A terminal made a row taller to have its program redraw.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Grown {
+    was: (u16, u16),
+    taller: (u16, u16),
 }
 
 pub(crate) struct RemoteAttach {
@@ -510,15 +607,24 @@ fn gone(cmd: &str, id: u32) -> String {
     format!("pty-gone: {cmd}: terminal {id} is gone; the desktop no longer has it")
 }
 
+/// The ONE rule for which terminals a phone may touch at all, whatever the
+/// call: the desktop's own and its own, never another phone's.
+fn refuse_stranger(session: &Session, cmd: &str, id: u32, phone: PhoneKey) -> Result<(), String> {
+    if session.owner.viewable_by(phone) {
+        return Ok(());
+    }
+    log::warn!("{cmd}: pty {id} refused to a phone that did not open it");
+    Err(format!(
+        "{cmd}: terminal {id} was opened by another phone; only that phone may use it"
+    ))
+}
+
+/// [`refuse_stranger`], and a desktop terminal too: typing into one or sizing
+/// it goes through the attach path, which keeps its lease and sanitizing.
 fn refuse_unowned(session: &Session, cmd: &str, id: u32, phone: PhoneKey) -> Result<(), String> {
+    refuse_stranger(session, cmd, id, phone)?;
     match session.owner {
-        Owner::Remote(opener) if opener == phone => Ok(()),
-        Owner::Remote(_) => {
-            log::warn!("{cmd}: pty {id} refused to a phone that did not open it");
-            Err(format!(
-                "{cmd}: terminal {id} was opened by another phone; only that phone may use it"
-            ))
-        }
+        Owner::Remote(_) => Ok(()),
         Owner::Desktop => Err(format!(
             "{cmd}: pty {id} belongs to the desktop; a phone reaches it only by attaching"
         )),
@@ -550,16 +656,25 @@ pub(crate) fn remote_resize(
     resize(&session, id, cols, rows)
 }
 
-/// An id no longer live answers Ok, as the desktop's own close does.
+/// Closing ends the terminal whoever opened it (DL-429): every terminal is
+/// the desktop's, and the phone may end any of them, as the desktop's own
+/// Settings and MCP may. Only another phone's own terminal stays refused. An
+/// id no longer live answers Ok, as the desktop's own close does.
 pub(crate) fn remote_close(state: &PtyState, id: u32, phone: PhoneKey) -> Result<(), String> {
     let session = {
         let mut sessions = state.sessions.write().unwrap();
-        match sessions.get(&id) {
-            Some(s) => refuse_unowned(s, "pty_close", id, phone)?,
-            None => {
-                log::debug!("pty_close: unknown id={id}");
-                return Ok(());
-            }
+        let Some(s) = sessions.get(&id) else {
+            log::debug!("pty_close: unknown id={id}");
+            return Ok(());
+        };
+        refuse_stranger(s, "pty_close", id, phone)?;
+        if s.owner == Owner::Desktop {
+            // Ended, not dropped: the desktop's page hears the exit as it
+            // hears any shell's, and closes its pane.
+            let s = s.clone();
+            drop(sessions);
+            log::info!("pty_close: desktop pty {id} closed from a phone");
+            return s.kill();
         }
         sessions.remove(&id)
     };
@@ -576,16 +691,14 @@ pub fn pty_resize(
     cols: u16,
     rows: u16,
 ) -> Result<(), String> {
-    let session = state
-        .sessions
-        .read()
-        .unwrap()
-        .get(&id)
-        .cloned()
-        .ok_or_else(|| {
-            log::warn!("pty_resize: unknown id={id}");
-            "no session".to_string()
-        })?;
+    resize_desktop(&state.sessions, id, cols, rows)
+}
+
+fn resize_desktop(sessions: &Sessions, id: u32, cols: u16, rows: u16) -> Result<(), String> {
+    let session = sessions.read().unwrap().get(&id).cloned().ok_or_else(|| {
+        log::warn!("pty_resize: unknown id={id}");
+        "no session".to_string()
+    })?;
     // A phone that took the terminal sizes it; the desktop's own size is kept
     // for the moment control comes back, not applied over the phone's.
     if crate::modules::remote::desktop_resize_held(id, cols, rows) {
@@ -615,15 +728,53 @@ pub(crate) fn resize_live(id: u32, cols: u16, rows: u16) -> Result<(), String> {
 /// surface, the desktop's own command and the size that follows a take all land
 /// on this function, and a guard at one of them leaves the others open.
 fn resize(session: &Session, id: u32, cols: u16, rows: u16) -> Result<(), String> {
+    resize_in(&session.sizing(), id, cols, rows)
+}
+
+/// [`resize`] for a caller already holding the session's sizing turn.
+fn resize_in(turn: &session::Sizing<'_>, id: u32, cols: u16, rows: u16) -> Result<(), String> {
     if cols == 0 || rows == 0 {
         let refusal = format!("pty_resize id={id}: {cols}x{rows} needs at least 1 cell each way");
         log::warn!("{refusal}");
         return Err(refusal);
     }
-    session.resize(cols, rows).map_err(|e| {
+    turn.resize(cols, rows).map_err(|e| {
         log::warn!("pty_resize id={id} failed: {e}");
         e
     })
+}
+
+/// Ends terminal `id` from outside its pane — Settings, the phone, MCP — as
+/// its window closing would: its shell and everything in it are hung up, and
+/// what ignores that is killed after the declared grace. The session stays
+/// registered, so the page showing it hears the exit as it hears any shell's
+/// and closes the pane; that close then lets it go. A phone asking is held to
+/// [`refuse_stranger`], as its `pty_close` is.
+fn end(sessions: &Sessions, id: u32, phone: Option<PhoneKey>) -> Result<(), String> {
+    let session = sessions
+        .read()
+        .unwrap()
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| gone("pty_end", id))?;
+    if let Some(phone) = phone {
+        refuse_stranger(&session, "pty_end", id, phone)?;
+    }
+    log::info!("pty {id} ended from outside its pane");
+    session.kill()
+}
+
+#[tauri::command]
+pub async fn pty_end(state: tauri::State<'_, PtyState>, id: u32) -> Result<(), String> {
+    let sessions = state.sessions.clone();
+    tauri::async_runtime::spawn_blocking(move || end(&sessions, id, None))
+        .await
+        .map_err(|e| format!("pty_end: {e}"))?
+}
+
+/// [`pty_end`] for `phone`, over its link.
+pub(crate) fn remote_end(id: u32, phone: PhoneKey) -> Result<(), String> {
+    end(&LIVE, id, Some(phone))
 }
 
 #[tauri::command]
@@ -684,6 +835,279 @@ pub fn pty_has_foreground_job(state: tauri::State<PtyState>, id: u32) -> Result<
         "no session".to_string()
     })?;
     Ok(foreground_job(session))
+}
+
+/// The folder session `id`'s shell is in now, read from the system rather
+/// than from what the shell printed: a phone's mirror of the terminal never
+/// receives the shell's folder reports. `None` when it cannot be read.
+#[tauri::command]
+pub fn pty_cwd(state: tauri::State<PtyState>, id: u32) -> Result<Option<String>, String> {
+    let sessions = state.sessions.read().unwrap();
+    let session = sessions.get(&id).ok_or_else(|| {
+        log::warn!("pty_cwd: unknown session id={id}");
+        "no session".to_string()
+    })?;
+    let shell_pid = session.shell_pid;
+    if shell_pid == 0 {
+        return Ok(None);
+    }
+    Ok(process_cwd(shell_pid))
+}
+
+/// One terminal, as every surface that lists them shows it: the desktop's
+/// Settings, the phone and MCP. The FE's `TerminalSession` reads these names.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalSession {
+    pub id: u32,
+    pub shell_pid: u32,
+    /// The person's own name for it, when they gave one.
+    pub name: Option<String>,
+    /// The program in its foreground now, as typed: the shell at a prompt.
+    pub command: Option<String>,
+    /// The folder that program is in now.
+    pub folder: Option<String>,
+    /// Milliseconds since the Unix epoch.
+    pub started_ms: Option<u64>,
+    /// When it last printed anything, in the same units.
+    pub output_ms: Option<u64>,
+    /// The exit code of a shell that has ended and is kept until closed.
+    pub ended: Option<i32>,
+    /// The terminal service holding it: one per data directory, so two Hylla
+    /// apps on one machine never list each other's terminals.
+    pub service: String,
+}
+
+/// Every terminal the terminal service holds for this app, by id.
+pub(crate) fn terminal_sessions() -> Result<Vec<TerminalSession>, String> {
+    #[cfg(unix)]
+    {
+        sessions_in(daemon::link()?)
+    }
+    #[cfg(not(unix))]
+    {
+        let mut out: Vec<TerminalSession> = LIVE
+            .read()
+            .unwrap()
+            .iter()
+            .map(|(&id, s)| TerminalSession {
+                id,
+                shell_pid: s.shell_pid,
+                name: None,
+                command: None,
+                folder: (s.shell_pid != 0)
+                    .then(|| process_cwd(s.shell_pid))
+                    .flatten(),
+                started_ms: None,
+                output_ms: None,
+                ended: None,
+                service: "this app".to_owned(),
+            })
+            .collect();
+        out.sort_by_key(|s| s.id);
+        Ok(out)
+    }
+}
+
+#[cfg(unix)]
+fn sessions_in(link: &daemon::Link) -> Result<Vec<TerminalSession>, String> {
+    let service = link.service().display().to_string();
+    let mut out = Vec::new();
+    for listed in link.list()? {
+        let Some((_, id)) = daemon::parse_name(&listed.session) else {
+            log::warn!(
+                "terminal sessions: {:?} is not a name this app gives; not listed",
+                listed.session
+            );
+            continue;
+        };
+        out.push(TerminalSession {
+            id,
+            shell_pid: listed.pid,
+            name: listed.name,
+            command: listed.command,
+            folder: listed.folder,
+            started_ms: listed.started_ms,
+            output_ms: listed.output_ms,
+            ended: listed.exited.map(session::exit_code),
+            service: service.clone(),
+        });
+    }
+    out.sort_by_key(|s| s.id);
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn pty_sessions() -> Result<Vec<TerminalSession>, String> {
+    tauri::async_runtime::spawn_blocking(terminal_sessions)
+        .await
+        .map_err(|e| format!("pty_sessions: {e}"))?
+}
+
+/// What every window, and every phone listening, hears when a terminal is
+/// renamed.
+pub(crate) const RENAMED_EVENT: &str = "hylla:pty-renamed";
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct Renamed {
+    pub id: u32,
+    pub name: Option<String>,
+}
+
+/// Gives terminal `id` the person's own name, kept with the session, or takes
+/// it away with `None` or a blank name. `phone` is the phone asking, held to
+/// [`refuse_stranger`]; `None` for the desktop. Blocking: it asks the daemon.
+pub(crate) fn rename<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    id: u32,
+    name: Option<String>,
+    phone: Option<PhoneKey>,
+) -> Result<(), String> {
+    use tauri::Emitter;
+    let name = name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
+    keep_name(&LIVE, id, name.as_deref(), phone)?;
+    log::info!("pty {id} renamed");
+    if let Err(e) = app.emit(RENAMED_EVENT, Renamed { id, name }) {
+        log::warn!("pty {id}: telling the windows it was renamed: {e}");
+    }
+    Ok(())
+}
+
+/// The daemon session terminal `id` is held under, and its link: a live
+/// terminal by its own name, so one a phone opened is reached too; one this
+/// app does not hold, as when a listing raced its close, by the desktop's
+/// name for that number. A phone asking is held to [`refuse_stranger`].
+#[cfg(unix)]
+fn daemon_session(
+    sessions: &Sessions,
+    id: u32,
+    cmd: &str,
+    phone: Option<PhoneKey>,
+) -> Result<(&'static daemon::Link, String), String> {
+    let live = sessions.read().unwrap().get(&id).cloned();
+    if let (Some(session), Some(phone)) = (&live, phone) {
+        refuse_stranger(session, cmd, id, phone)?;
+    }
+    match live.as_deref().and_then(Session::held) {
+        Some((link, name)) => Ok((link, name.to_owned())),
+        None => Ok((daemon::link()?, daemon::session_name(Owner::Desktop, id))),
+    }
+}
+
+#[cfg(unix)]
+fn keep_name(
+    sessions: &Sessions,
+    id: u32,
+    name: Option<&str>,
+    phone: Option<PhoneKey>,
+) -> Result<(), String> {
+    let (link, session) = daemon_session(sessions, id, "pty_rename", phone)?;
+    if link.rename(&session, name)? {
+        Ok(())
+    } else {
+        Err(gone("pty_rename", id))
+    }
+}
+
+#[cfg(not(unix))]
+fn keep_name(
+    _sessions: &Sessions,
+    _id: u32,
+    _name: Option<&str>,
+    _phone: Option<PhoneKey>,
+) -> Result<(), String> {
+    Err("a terminal's name is kept by the terminal service, which this system does not run".into())
+}
+
+#[tauri::command]
+pub async fn pty_rename(
+    app: tauri::AppHandle,
+    id: u32,
+    name: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || rename(&app, id, name, None))
+        .await
+        .map_err(|e| format!("pty_rename: {e}"))?
+}
+
+/// Turns off what a killed full-screen program left on — the mouse, focus
+/// reports, the alternate screen, the hidden cursor — by writing the prompt's
+/// own reset into the terminal's output, so every viewer and every later
+/// replay agrees. `phone` as for [`rename`]. Blocking: it asks the daemon.
+pub(crate) fn reset_modes(id: u32, phone: Option<PhoneKey>) -> Result<(), String> {
+    reset_in(&LIVE, id, phone)
+}
+
+fn reset_in(sessions: &Sessions, id: u32, phone: Option<PhoneKey>) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let (link, session) = daemon_session(sessions, id, "pty_reset_modes", phone)?;
+        if !link.reset_modes(&session)? {
+            return Err(gone("pty_reset_modes", id));
+        }
+        log::info!("pty {id}: terminal modes reset");
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let session = sessions
+            .read()
+            .unwrap()
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| gone("pty_reset_modes", id))?;
+        if let Some(phone) = phone {
+            refuse_stranger(&session, "pty_reset_modes", id, phone)?;
+        }
+        session::reset_local(&session);
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub async fn pty_reset_modes(id: u32) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || reset_modes(id, None))
+        .await
+        .map_err(|e| format!("pty_reset_modes: {e}"))?
+}
+
+#[cfg(target_os = "macos")]
+fn process_cwd(pid: u32) -> Option<String> {
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_vnodepathinfo>()).ok()?;
+    // SAFETY: an all-zero proc_vnodepathinfo is a valid value of a C struct
+    // of integers and byte arrays; proc_pidinfo fills at most `size` bytes.
+    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    // SAFETY: the buffer is live, writable and exactly `size` bytes long.
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            (&raw mut info).cast(),
+            size,
+        )
+    };
+    if got != size {
+        return None;
+    }
+    let path = info.pvi_cdir.vip_path.as_flattened();
+    let end = path.iter().position(|c| *c == 0)?;
+    let bytes: Vec<u8> = path[..end].iter().map(|c| c.to_ne_bytes()[0]).collect();
+    String::from_utf8(bytes).ok().filter(|p| !p.is_empty())
+}
+
+#[cfg(target_os = "linux")]
+fn process_cwd(pid: u32) -> Option<String> {
+    std::fs::read_link(format!("/proc/{pid}/cwd"))
+        .ok()?
+        .to_str()
+        .map(str::to_owned)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn process_cwd(_pid: u32) -> Option<String> {
+    None
 }
 
 fn foreground_job(session: &Session) -> bool {
@@ -812,7 +1236,8 @@ fn detach_all(sessions: &Sessions) -> Vec<u32> {
 #[serde(rename_all = "lowercase")]
 pub enum Replayed {
     Full,
-    /// The ring evicted older output.
+    /// The ring evicted older output that the screen or its history still
+    /// held: see [`fanout::Replay::history_cut`].
     Truncated,
     /// The terminal was opened with no replay ring, so nothing was kept.
     None,
@@ -869,13 +1294,42 @@ fn reattach(
             "pty_reattach: pty {id} belongs to a phone; the desktop reaches it only by attaching"
         ));
     }
+    bind("pty_reattach", &session, id, on_data, on_exit)
+}
+
+/// `phone`'s own session `id`, bound to channels on the phone's current link.
+/// The old link's channels died with its socket, so the shell's output went
+/// nowhere until now; the replay carries what it printed meanwhile. Refused
+/// for a desktop session and for another phone's, as every other phone
+/// command on a terminal is.
+pub(crate) fn remote_reattach(
+    state: &PtyState,
+    id: u32,
+    phone: PhoneKey,
+    on_data: Channel<Response>,
+    on_exit: Channel<i32>,
+) -> Result<Reattached, String> {
+    const CMD: &str = "remote_pty_reattach";
+    let session = remote_owned(&state.sessions, CMD, id, phone)?;
+    bind(CMD, &session, id, on_data, on_exit)
+}
+
+/// Sends the replay down `on_data` as one message, then binds both channels,
+/// all under the sink's lock, so nothing is lost or repeated between.
+fn bind(
+    cmd: &str,
+    session: &Session,
+    id: u32,
+    on_data: Channel<Response>,
+    on_exit: Channel<i32>,
+) -> Result<Reattached, String> {
     let (cols, rows) =
-        size_of(&session).ok_or_else(|| format!("pty_reattach: pty {id} size unreadable"))?;
+        size_of(session).ok_or_else(|| format!("{cmd}: pty {id} size unreadable"))?;
     let mut sink = session::lock_sink(&session.sink);
     let (replayed, replay_bytes) = match sink.reload.as_ref().map(|r| r.snapshot()) {
         None => (Replayed::None, 0),
         Some(replay) => {
-            let replayed = if replay.truncated {
+            let replayed = if replay.history_cut() {
                 Replayed::Truncated
             } else {
                 Replayed::Full
@@ -884,7 +1338,7 @@ fn reattach(
             if len > 0 {
                 on_data
                     .send(Response::new(replay.bytes))
-                    .map_err(|e| format!("pty_reattach: replay to pty {id} failed: {e}"))?;
+                    .map_err(|e| format!("{cmd}: replay to pty {id} failed: {e}"))?;
             }
             (replayed, len)
         }
@@ -899,7 +1353,7 @@ fn reattach(
             session::Gone::Exit(code) => (Some(code), None),
             session::Gone::Lost(words) => (None, Some(words)),
         };
-        log::info!("pty reattached id={id} as ended: exit {exited:?}, lost {lost:?}");
+        log::info!("{cmd}: pty {id} reattached as ended: exit {exited:?}, lost {lost:?}");
         return Ok(Reattached {
             cols,
             rows,
@@ -910,7 +1364,7 @@ fn reattach(
         });
     }
     sink.bind(on_data, on_exit);
-    log::info!("pty reattached id={id} replayed={replayed:?} bytes={replay_bytes}");
+    log::info!("{cmd}: pty {id} reattached, replayed={replayed:?} bytes={replay_bytes}");
     Ok(Reattached {
         cols,
         rows,
@@ -922,8 +1376,9 @@ fn reattach(
 }
 
 /// Quitting keeps every desktop terminal the daemon holds running for the
-/// next launch, and ends the rest: a phone's own terminal, which nothing can
-/// reattach, and any shell this process holds itself. Returns how many ended.
+/// next launch, and ends the rest: a phone's own terminal, which no phone can
+/// reattach after a restart, and any shell this process holds itself. Returns
+/// how many ended.
 pub fn quit_sessions() -> usize {
     quit(&LIVE)
 }
@@ -974,6 +1429,23 @@ pub(crate) mod test_support {
 
         pub(crate) fn has_phone_fanout(&self) -> bool {
             self.session.fanout.is_some()
+        }
+
+        /// Hands the session's viewers more than the 1 MiB its fanout keeps,
+        /// in thousands of chunks and without yielding, as a program printing
+        /// faster than they read: a viewer of a narrow fanout falls behind and
+        /// is resynced from a cut replay.
+        pub(crate) fn outrun_viewers(&self) {
+            let fanout = self.session.fanout.as_ref().expect("a shared session");
+            let lines = b"history line\r\n".repeat(36);
+            for _ in 0..4096 {
+                fanout.publish(&lines);
+            }
+        }
+
+        /// The session's sizing turn, as a resize under way holds it.
+        pub(super) fn sizing(&self) -> session::Sizing<'_> {
+            self.session.sizing()
         }
     }
 
@@ -1038,12 +1510,71 @@ pub(crate) mod test_support {
         phone_link: bool,
         reload_ring_bytes: Option<usize>,
     ) -> Spawned {
+        spawn_declared(
+            map,
+            id,
+            owner,
+            cmd,
+            on_data,
+            on_exit,
+            phone_link.then_some("256"),
+            reload_ring_bytes,
+        )
+    }
+
+    /// What `tests/fixtures/resize_listener.mjs` prints once Node reports the
+    /// terminal back at the size it was opened at: the program redrew at it.
+    pub(crate) const REDRAWN_AT_ITS_SIZE: &[u8] = b"resized-80x24";
+
+    pub(crate) enum Flood {
+        /// Prints past the 1 MiB the fanout keeps before it says it is ready.
+        AtStart,
+        Never,
+    }
+
+    /// `tests/fixtures/resize_listener.mjs` on a desktop terminal: a real
+    /// Node program, which redraws only when Node reports a resize, as ink and
+    /// so Claude Code do. Its fanout holds two unread chunks per viewer, so
+    /// [`Spawned::outrun_viewers`] makes a viewer fall behind.
+    pub(crate) fn resize_listener(id: u32, flood: Flood, on_data: Channel<Response>) -> Spawned {
+        let mut program = CommandBuilder::new("node");
+        program.arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/resize_listener.mjs"
+        ));
+        if matches!(flood, Flood::AtStart) {
+            program.arg("flood");
+        }
+        spawn_declared(
+            LIVE.clone(),
+            id,
+            Owner::Desktop,
+            program,
+            on_data,
+            Channel::new(|_| Ok(())),
+            Some("2"),
+            Some(1 << 20),
+        )
+    }
+
+    /// `broadcast_chunks`: `None` when no phone-link row declares the fanout.
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_declared(
+        map: Sessions,
+        id: u32,
+        owner: Owner,
+        cmd: CommandBuilder,
+        on_data: Channel<Response>,
+        on_exit: Channel<i32>,
+        broadcast_chunks: Option<&str>,
+        reload_ring_bytes: Option<usize>,
+    ) -> Spawned {
         let mut cascade = hylla_config::Cascade::new();
-        if phone_link {
+        if let Some(chunks) = broadcast_chunks {
             cascade.push(hylla_config::Layer::from_pairs(
                 [
                     ("HYLLA_REMOTE_TERMINAL__REPLAY_RING_BYTES", "1048576"),
-                    ("HYLLA_REMOTE_TERMINAL__BROADCAST_CHUNKS", "256"),
+                    ("HYLLA_REMOTE_TERMINAL__BROADCAST_CHUNKS", chunks),
                 ]
                 .into_iter()
                 .map(|(k, v)| (k.to_owned(), v.to_owned())),
@@ -1081,6 +1612,11 @@ pub(crate) mod test_support {
     pub(crate) fn desktop_write(id: u32, bytes: &[u8]) -> Result<(), String> {
         write_by_id(&LIVE, id, bytes)
     }
+
+    /// The desktop window resizing its terminal, as `pty_resize` does.
+    pub(crate) fn desktop_resize(id: u32, cols: u16, rows: u16) -> Result<(), String> {
+        resize_desktop(&LIVE, id, cols, rows)
+    }
 }
 
 #[tauri::command]
@@ -1103,6 +1639,22 @@ mod tests {
     use super::*;
 
     const PHONE: Owner = Owner::Remote(PhoneKey([7; 32]));
+
+    /// A process's folder is read from the system, by its real path; a pid
+    /// with no process reads as unknown, never as some other folder.
+    #[test]
+    fn a_process_folder_is_read_from_the_system() {
+        let here = std::env::current_dir()
+            .and_then(std::fs::canonicalize)
+            .expect("this test's folder");
+        let read = process_cwd(std::process::id()).expect("readable");
+        assert_eq!(
+            std::fs::canonicalize(&read).expect("a real folder"),
+            here,
+            "{read}"
+        );
+        assert_eq!(process_cwd(u32::try_from(i32::MAX).expect("fits")), None);
+    }
 
     fn cat() -> CommandBuilder {
         CommandBuilder::new("cat")
@@ -1161,6 +1713,27 @@ mod tests {
 
     fn type_into(map: &Sessions, id: u32, text: &str) {
         write_by_id(map, id, text.as_bytes()).expect("write");
+    }
+
+    /// A shell this process holds itself, as on Windows: the reset goes out
+    /// as its output does, to the page and into what a reload replays.
+    #[test]
+    fn a_local_shells_reset_reaches_the_page_and_the_reload() {
+        use hylla_sessions::modes::PROMPT_RESET;
+        let map = Sessions::default();
+        let (page, data) = recording();
+        let (_, exit) = quiet();
+        let _shell = spawn_in(map.clone(), 33, Owner::Desktop, cat(), data, exit);
+        let session = map.read().unwrap()[&33].clone();
+        session::reset_local(&session);
+        let seen = |bytes: &[u8]| bytes.windows(PROMPT_RESET.len()).any(|w| w == PROMPT_RESET);
+        wait_for("the reset on the page", || seen(&page.lock().unwrap()));
+        let replay = session::lock_sink(&session.sink)
+            .reload
+            .as_ref()
+            .expect("a reload ring")
+            .snapshot();
+        assert!(seen(&replay.bytes), "a reload would not replay the reset");
     }
 
     #[test]
@@ -1285,6 +1858,43 @@ mod tests {
             "the ring keeps only its size"
         );
         assert!(first.windows(9).any(|w| w == b"tail-kept"));
+    }
+
+    /// A ring that evicted output, then saw the screen and its history
+    /// cleared: nothing older is anywhere, so the page is not told it was
+    /// trimmed. The same lines with no clear still say so.
+    #[test]
+    fn a_cut_ring_after_a_clear_reattaches_as_full() {
+        let map = Sessions::default();
+        let overflow = "i=0; while [ $i -lt 400 ]; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; i=$((i+1)); done\n";
+        let mut got = Vec::new();
+        for (id, clear) in [(75, true), (76, false)] {
+            let (first, data) = recording();
+            let (_, exit) = quiet();
+            let _shell = spawn_rings(
+                map.clone(),
+                id,
+                Owner::Desktop,
+                sh(),
+                data,
+                exit,
+                false,
+                Some(session::MIN_RELOAD_RING_BYTES),
+            );
+            type_into(&map, id, overflow);
+            if clear {
+                type_into(&map, id, "printf '\\033[H\\033[2J\\033[3J'\n");
+            }
+            type_into(&map, id, "echo af$((1+1))ter\n");
+            wait_for("the tail on the first page", || has(&first, "af2ter"));
+            let (page, data) = recording();
+            let (_, exit) = quiet();
+            detach_all(&map);
+            let reattached = reattach(&map, id, data, exit).expect("reattach");
+            assert!(has(&page, "af2ter"), "id {id}: the replay holds the tail");
+            got.push(reattached.replayed);
+        }
+        assert_eq!(got, [Replayed::Full, Replayed::Truncated]);
     }
 
     #[test]
@@ -1517,6 +2127,62 @@ mod tests {
         wait_for("a foreground job", || !idle(&map));
     }
 
+    /// A resize already under way when a repaint reads the size is never lost:
+    /// the repaint grows from it, and a resize under way as the repaint ends is
+    /// the size it ends at. Each in-flight resize holds the session's sizing
+    /// turn, as every resize does, while the repaint is sent in.
+    #[test]
+    fn a_resize_under_way_as_a_repaint_reads_the_size_is_kept() {
+        const ID: u32 = 7711;
+        let (data, _exit) = quiet();
+        let spawned = test_support::spawn(ID, cat(), data);
+        let remote = remote_attach(ID).expect("a shared session").session;
+        let in_flight = |cols, rows, then: Box<dyn FnOnce() + Send>| {
+            let turn = spawned.sizing();
+            then();
+            // Long enough for a repaint that reads outside the turn to read.
+            thread::sleep(Duration::from_millis(200));
+            turn.resize(cols, rows).expect("the in-flight resize");
+        };
+
+        let grower = remote.clone();
+        let (grown_tx, grown_rx) = std::sync::mpsc::channel();
+        in_flight(
+            100,
+            30,
+            Box::new(move || {
+                thread::spawn(move || grown_tx.send(grower.grow()).expect("the test listens"));
+            }),
+        );
+        let grown = grown_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the grow finishes")
+            .expect("grown");
+        let mid_hold = live_size(ID);
+
+        let restorer = remote.clone();
+        let (restored_tx, restored_rx) = std::sync::mpsc::channel();
+        in_flight(
+            120,
+            40,
+            Box::new(move || {
+                thread::spawn(move || {
+                    restored_tx
+                        .send(restorer.restore(grown))
+                        .expect("the test listens")
+                });
+            }),
+        );
+        let restored = restored_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the restore finishes");
+
+        assert_eq!(
+            (mid_hold, restored, live_size(ID)),
+            (Some((100, 31)), Ok(()), Some((120, 40)))
+        );
+    }
+
     /// A real session daemon, served from this process on a socket of the
     /// test's own, driven the way a launch, a quit and the next launch do.
     mod daemon_backed {
@@ -1550,7 +2216,7 @@ mod tests {
             data: Channel<Response>,
             exit: Channel<i32>,
         ) -> Arc<Session> {
-            try_open(link, map, id, owner, data, exit, Lost::default())
+            try_open(link, map, id, owner, &sh(), data, exit, Lost::default())
                 .expect("the daemon starts the shell")
         }
 
@@ -1563,15 +2229,17 @@ mod tests {
             exit: Channel<i32>,
             lost: Lost,
         ) -> Arc<Session> {
-            try_open(link, map, id, Owner::Desktop, data, exit, lost)
+            try_open(link, map, id, Owner::Desktop, &sh(), data, exit, lost)
                 .expect("the daemon starts the shell")
         }
 
+        #[allow(clippy::too_many_arguments)]
         fn try_open(
             link: &'static Link,
             map: &Sessions,
             id: u32,
             owner: Owner,
+            cmd: &CommandBuilder,
             data: Channel<Response>,
             exit: Channel<i32>,
             lost: Lost,
@@ -1581,7 +2249,7 @@ mod tests {
                 link,
                 id,
                 &hylla_config::Cascade::new(),
-                &sh(),
+                cmd,
                 owner,
                 portable_pty::PtySize {
                     rows: 24,
@@ -1628,6 +2296,270 @@ mod tests {
                 .lines()
                 .filter(|l| l.starts_with("tick-"))
                 .count()
+        }
+
+        /// The list every surface reads: each terminal by id, with what is in
+        /// its foreground and where, from the real daemon. A name given to one
+        /// is kept by the daemon, so the next launch, and any other app or
+        /// device that lists it, shows it.
+        #[test]
+        fn the_list_shows_each_terminals_program_and_folder_and_keeps_a_given_name() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (page, data) = recording();
+            let (_, exit) = quiet();
+            let session = open_in(link, &map, 31, Owner::Desktop, data, exit);
+            let pid = session.shell_pid;
+            type_into(&map, 31, "echo re$((2+2))dy\n");
+            wait_for("the prompt", || has(&page, "re4dy"));
+
+            let listed = sessions_in(link).expect("the list");
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            let one = &listed[0];
+            assert_eq!(
+                (one.id, one.shell_pid, one.command.as_deref(), one.ended),
+                (31, pid, Some("sh"), None)
+            );
+            // A command with no folder of its own starts at home.
+            let home = dirs::home_dir().unwrap().canonicalize().unwrap();
+            assert_eq!(
+                one.folder.as_deref().map(std::path::Path::new),
+                Some(&*home)
+            );
+            assert_eq!(one.service, link.service().display().to_string());
+            assert_eq!(one.name, None);
+
+            assert_eq!(
+                link.rename(
+                    &daemon::session_name(Owner::Desktop, 31),
+                    Some("HYLLA - MAIN")
+                ),
+                Ok(true)
+            );
+            drop(session);
+            quit(&map);
+            let (map, _) = relaunch(link);
+            let listed = sessions_in(link).expect("the list");
+            assert_eq!(listed[0].name.as_deref(), Some("HYLLA - MAIN"));
+            assert_eq!(
+                link.rename("desktop-999", Some("x")),
+                Ok(false),
+                "a terminal that is gone was named"
+            );
+            map.read().unwrap()[&31].kill().expect("end the shell");
+        }
+
+        /// A terminal a phone opened is held under a name of its own, and the
+        /// desktop names it and resets it by its number as it does its own.
+        /// No other phone may end, name or reset it; the phone that opened it
+        /// may. A name past the declared limit is refused, naming it.
+        #[test]
+        fn a_phones_terminal_is_named_and_reset_from_the_desktop_and_no_other_phone_touches_it() {
+            use hylla_sessions::modes::PROMPT_RESET;
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (page, data) = recording();
+            let (_, exit) = quiet();
+            let (mine, other) = (PhoneKey([7; 32]), PhoneKey([8; 32]));
+            let session = open_in(link, &map, 36, Owner::Remote(mine), data, exit);
+            let pid = session.shell_pid;
+            drop(session);
+            type_into(&map, 36, "echo re$((2+2))dy\n");
+            wait_for("the prompt", || has(&page, "re4dy"));
+
+            keep_name(&map, 36, Some("PHONE ONE"), None).expect("the desktop names it");
+            let named = |id: u32| {
+                sessions_in(link)
+                    .expect("the list")
+                    .into_iter()
+                    .find(|s| s.id == id)
+                    .and_then(|s| s.name)
+            };
+            assert_eq!(named(36).as_deref(), Some("PHONE ONE"));
+            reset_in(&map, 36, None).expect("the desktop resets it");
+            wait_for("the reset on the page", || {
+                let seen = page.lock().unwrap();
+                seen.windows(PROMPT_RESET.len()).any(|w| w == PROMPT_RESET)
+            });
+            let long = "x".repeat(121);
+            let refused = keep_name(&map, 36, Some(&long), None).expect_err("too long");
+            assert!(refused.contains("at most 120 characters"), "{refused}");
+            assert_eq!(named(36).as_deref(), Some("PHONE ONE"));
+
+            for (what, refused) in [
+                ("name", keep_name(&map, 36, Some("x"), Some(other))),
+                ("reset", reset_in(&map, 36, Some(other))),
+                ("end", end(&map, 36, Some(other))),
+            ] {
+                let e = refused.expect_err(what);
+                assert!(e.contains("another phone"), "{what}: {e}");
+            }
+            assert!(alive(pid), "another phone's end ended it");
+            assert_eq!(named(36).as_deref(), Some("PHONE ONE"));
+            keep_name(&map, 36, Some("MINE"), Some(mine)).expect("its own phone names it");
+            assert_eq!(named(36).as_deref(), Some("MINE"));
+            end(&map, 36, Some(mine)).expect("its own phone ends it");
+            wait_for("the shell to go", || !alive(pid));
+        }
+
+        /// Closing a tab ends everything in its terminal (DL-429): a job
+        /// started with `nohup` ignores the hang-up, and is killed once the
+        /// declared grace has passed. zsh, the shell most terminals run, is
+        /// the one that leaves such a job running after its own hang-up.
+        #[test]
+        fn closing_a_tab_ends_a_nohup_job_in_its_terminal() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (page, data) = recording();
+            let (_, exit) = quiet();
+            let mut cmd = if std::path::Path::new("/bin/zsh").is_file() {
+                let mut zsh = CommandBuilder::new("/bin/zsh");
+                zsh.arg("-f");
+                zsh
+            } else {
+                CommandBuilder::new("/bin/sh")
+            };
+            cmd.env("PS1", "$ ");
+            let session = try_open(
+                link,
+                &map,
+                37,
+                Owner::Desktop,
+                &cmd,
+                data,
+                exit,
+                Lost::default(),
+            )
+            .expect("the daemon starts the shell");
+            let pid = session.shell_pid;
+            drop(session);
+            type_into(
+                &map,
+                37,
+                "nohup sleep 913 >/dev/null 2>&1 & echo bg-$((1+1)) $!\n",
+            );
+            let job = {
+                let mut job = None;
+                wait_for("the job's pid", || {
+                    let seen = String::from_utf8_lossy(&page.lock().unwrap()).into_owned();
+                    job = seen
+                        .rsplit("bg-2 ")
+                        .next()
+                        .filter(|_| seen.contains("bg-2 "))
+                        .and_then(|rest| rest.split_whitespace().next())
+                        .and_then(|n| n.parse::<u32>().ok());
+                    job.is_some()
+                });
+                job.expect("a pid")
+            };
+
+            let closed = map.write().unwrap().remove(&37).expect("open");
+            close_session(37, closed);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while alive(pid) || alive(job) {
+                if std::time::Instant::now() >= deadline {
+                    let (shell, left) = (alive(pid), alive(job));
+                    // SAFETY: kill(2) on the job this test started, so it
+                    // never outlives a failed run.
+                    unsafe { libc::kill(job as libc::pid_t, libc::SIGKILL) };
+                    panic!("after the tab closed: shell alive {shell}, nohup job alive {left}");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+
+        /// Ended from outside its pane (Settings, the phone): the page hears
+        /// the exit as it hears any shell's, and the terminal stays, ended,
+        /// until that pane closes it. Let go of instead, the page would never
+        /// hear and its tab would sit on a dead prompt.
+        #[test]
+        fn a_terminal_ended_from_outside_its_pane_tells_the_page_and_waits_for_it() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (page, data) = recording();
+            let (exits, exit) = exits();
+            let session = open_in(link, &map, 34, Owner::Desktop, data, exit);
+            let pid = session.shell_pid;
+            drop(session);
+            type_into(&map, 34, "echo re$((2+2))dy\n");
+            wait_for("the prompt", || has(&page, "re4dy"));
+
+            end(&map, 34, None).expect("end");
+            wait_for("the page hearing the exit", || {
+                !exits.lock().unwrap().is_empty()
+            });
+            assert_eq!(*exits.lock().unwrap(), [128 + libc::SIGHUP]);
+            wait_for("the shell to go", || !alive(pid));
+            assert!(
+                map.read().unwrap().contains_key(&34),
+                "let go of before its pane closed"
+            );
+            assert!(
+                end(&map, 999, None).is_err(),
+                "a terminal that is gone was ended"
+            );
+            let closed = map.write().unwrap().remove(&34).expect("kept");
+            close_session(34, closed);
+        }
+
+        /// A full-screen program killed with SIGKILL leaves the mouse on.
+        /// "Reset terminal" writes the prompt's reset through the daemon, so
+        /// the page sees it now and the next launch's replay ends with the
+        /// mouse off as well.
+        #[test]
+        fn reset_terminal_turns_the_mouse_off_now_and_in_the_next_launchs_replay() {
+            use hylla_sessions::modes::{Modes, PROMPT_RESET};
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (page, data) = recording();
+            let (_, exit) = quiet();
+            let session = open_in(link, &map, 32, Owner::Desktop, data, exit);
+            type_into(
+                &map,
+                32,
+                "sh -c 'printf \"\\033[?1049h\\033[?1002h\\033[?1006h\\033[?25lMOUSE-%s\" ON; kill -9 $$'\n",
+            );
+            wait_for("the program's output", || has(&page, "MOUSE-ON"));
+            let modes_of = |bytes: &[u8]| {
+                let mut modes = Modes::default();
+                modes.feed(bytes);
+                String::from_utf8(modes.header()).unwrap()
+            };
+            // Positive control: /bin/sh resets nothing at its prompt.
+            wait_for("the next prompt", || {
+                let seen = page.lock().unwrap();
+                let at = seen.windows(8).position(|w| w == b"MOUSE-ON");
+                at.is_some_and(|at| seen[at..].windows(2).any(|w| w == b"$ "))
+            });
+            assert!(
+                modes_of(&page.lock().unwrap()).contains("1002h"),
+                "the program's mouse never reached the page"
+            );
+
+            assert_eq!(
+                link.reset_modes(&daemon::session_name(Owner::Desktop, 32)),
+                Ok(true)
+            );
+            wait_for("the reset on the page", || {
+                let seen = page.lock().unwrap();
+                seen.windows(PROMPT_RESET.len()).any(|w| w == PROMPT_RESET)
+            });
+            assert_eq!(modes_of(&page.lock().unwrap()), "");
+
+            drop(session);
+            quit(&map);
+            let (map, _) = relaunch(link);
+            let (next_page, data) = recording();
+            let (_, exit) = quiet();
+            let got = reattach(&map, 32, data, exit).expect("reattach");
+            assert!(got.replay_bytes > 0);
+            assert_eq!(modes_of(&next_page.lock().unwrap()), "");
+            assert_eq!(
+                link.reset_modes("desktop-999"),
+                Ok(false),
+                "a terminal that is gone was reset"
+            );
+            map.read().unwrap()[&32].kill().expect("end the shell");
         }
 
         #[test]
@@ -1830,6 +2762,155 @@ mod tests {
             wait_for("the daemon to forget it", || names(link).is_empty());
         }
 
+        const TWO_MIB: usize = 2 * 1024 * 1024;
+
+        /// 24576 lines of 63 bytes, 64 once the terminal adds each carriage
+        /// return: 1.5 MiB, more than the desktop's shipped 1 MiB and less than
+        /// the phone's declared 2 MiB.
+        const PRINT_ONE_AND_A_HALF_MIB: &str = "awk 'BEGIN { for (i = 0; i < 24576; i++) printf \"line-%06d %050d\\n\", i, 0 }'; echo do$((1+1))ne\n";
+
+        /// The phone link's declaration, as `FanoutBounds` hands it to a spawn.
+        fn phone_link_declaring(replay: usize) -> hylla_config::Cascade {
+            let mut cascade = hylla_config::Cascade::new();
+            cascade.push(hylla_config::Layer::from_pairs(
+                [
+                    (
+                        "HYLLA_REMOTE_TERMINAL__REPLAY_RING_BYTES".to_owned(),
+                        replay.to_string(),
+                    ),
+                    (
+                        "HYLLA_REMOTE_TERMINAL__BROADCAST_CHUNKS".to_owned(),
+                        "256".to_owned(),
+                    ),
+                ]
+                .into_iter(),
+            ));
+            cascade
+        }
+
+        /// A terminal opened as `pty_open` opens it: `reload` is the opening
+        /// page's own preference, `cascade` the phone link's declaration.
+        fn open_declared(
+            link: &'static Link,
+            map: &Sessions,
+            id: u32,
+            owner: Owner,
+            reload: usize,
+            cascade: &hylla_config::Cascade,
+            data: Channel<Response>,
+        ) -> Arc<Session> {
+            let (_, exit) = quiet();
+            let session = session::spawn_daemon(
+                link,
+                id,
+                cascade,
+                &sh(),
+                owner,
+                portable_pty::PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
+                host(map, id),
+                Some(reload),
+                data,
+                exit,
+            )
+            .expect("the daemon starts the shell");
+            map.write().unwrap().insert(id, session.clone());
+            session
+        }
+
+        fn daemon_ring(link: &Link, name: &str) -> Option<usize> {
+            link.list()
+                .expect("list")
+                .into_iter()
+                .find(|l| l.session == name)
+                .map(|l| l.ring_bytes)
+        }
+
+        /// Whole: not cut, and holding the first and the last line printed.
+        fn whole(replay: &fanout::Replay) -> bool {
+            let text = String::from_utf8_lossy(&replay.bytes);
+            !replay.truncated && text.contains("line-000000 ") && text.contains("line-024575 ")
+        }
+
+        /// DL-524: the phone's 2 MiB is not cut by a smaller ring behind it.
+        /// The desktop page keeps its shipped 1 MiB; the daemon keeps as much
+        /// as the phone, so a relaunch still hands the phone the whole replay.
+        #[test]
+        fn a_one_and_a_half_mib_replay_reaches_the_phone_whole_live_and_after_a_relaunch() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (page, data) = recording();
+            let declared = phone_link_declaring(TWO_MIB);
+            let session = open_declared(link, &map, 31, Owner::Desktop, 1 << 20, &declared, data);
+            type_into(&map, 31, PRINT_ONE_AND_A_HALF_MIB);
+            wait_for("the whole print on the page", || has(&page, "do2ne"));
+            let live = session.fanout.as_ref().expect("declared").attach().0;
+            let kept = daemon_ring(link, "desktop-31");
+            drop(session);
+            quit(&map);
+
+            let map = Sessions::default();
+            let next = AtomicU32::new(1);
+            let fanout = Arc::new(fanout::Fanout::new(fanout::FanoutLimits {
+                ring_bytes: TWO_MIB,
+                broadcast_chunks: 64,
+            }));
+            adopt_from(link, &map, &next, |id, client, ring| {
+                session::adopt_with(link, id, client, Some(fanout.clone()), host(&map, id), ring)
+            })
+            .expect("adoption");
+            let relaunched = fanout.attach().0;
+            map.read().unwrap()[&31].kill().expect("end the shell");
+
+            assert_eq!(
+                (
+                    whole(&live),
+                    kept.is_some_and(|k| k >= TWO_MIB),
+                    whole(&relaunched),
+                ),
+                (true, true, true),
+                "daemon ring {kept:?}; relaunched replay {} bytes, cut {}",
+                relaunched.bytes.len(),
+                relaunched.truncated,
+            );
+        }
+
+        /// A phone's own terminal comes back to the phone through its reload
+        /// ring when the link returns, so that ring keeps the declared replay
+        /// even where the phone's own preference asks for less.
+        #[test]
+        fn a_phones_own_terminal_reattaches_with_the_whole_declared_replay() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (page, data) = recording();
+            let declared = phone_link_declaring(TWO_MIB);
+            let session = open_declared(link, &map, 32, PHONE, 1 << 20, &declared, data);
+            type_into(&map, 32, PRINT_ONE_AND_A_HALF_MIB);
+            wait_for("the whole print on the phone", || has(&page, "do2ne"));
+            let kept = daemon_ring(link, "phone-32");
+
+            let (back, data) = recording();
+            let (_, exit) = quiet();
+            let got = bind("remote_pty_reattach", &session, 32, data, exit).expect("reattach");
+            let back = fanout::Replay {
+                bytes: back.lock().unwrap().clone(),
+                truncated: got.replayed != Replayed::Full,
+            };
+            session.kill().expect("end the shell");
+
+            assert_eq!(
+                (whole(&back), kept.is_some_and(|k| k >= TWO_MIB)),
+                (true, true),
+                "replayed {:?}, {} bytes; daemon ring {kept:?}",
+                got.replayed,
+                got.replay_bytes,
+            );
+        }
+
         /// The phone mirrors a desktop terminal through its fanout, so a
         /// terminal the next launch adopts must hand the phone its history
         /// and then its live output.
@@ -2005,6 +3086,7 @@ mod tests {
                 &other,
                 14,
                 Owner::Desktop,
+                &sh(),
                 data,
                 exit,
                 Lost::default(),

@@ -143,6 +143,7 @@ impl Fixture {
                 key: CARD.to_owned(),
                 author: Author::new("developer").expect("author"),
                 body: "prove every projection".to_owned(),
+                to: Vec::new(),
             },
             &[],
         )
@@ -367,7 +368,7 @@ fn fixture_arg(arg: &str, skills: &[String]) -> Option<Value> {
         "import_name" => json!("std"),
         "limit" => json!(5),
         "max_hops" => json!(1),
-        "card_id" => json!(CARD),
+        "card_id" | "card_key" => json!(CARD),
         "shadow_branch" => json!(format!("shadow/{BRANCH}")),
         "skill_name" => json!(skills.first()?),
         _ => return None,

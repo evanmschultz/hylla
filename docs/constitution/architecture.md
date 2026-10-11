@@ -121,8 +121,8 @@ Decided and load-bearing:
   `ConceptMutation` CAS substrate = global membership/alias inventory + same-transaction retirement
   guards. Atomic storage-backed refine lowering runs as a typed multi-scope concept transaction —
   **partial per-scope lowering is FORBIDDEN**. Per-model thresholds, never universal constants.
-  *Unit sequencing (CS1, E7b, E7c, E8) lives in `docs/MVP_EXECUTION_PLAN.md` under DL-113, DL-117
-  and DL-119 — including fresh-anchor production CAS, E7c's MCP ownership, and the bar that
+  *Unit sequencing (CS1, E7b, E7c, E8) is ruled by DL-113, DL-117 and DL-119, and its order of
+  work is the board (DL-447) — including fresh-anchor production CAS, E7c's MCP ownership, and the bar that
   cross-artifact polysemous correctness may NOT be claimed until E8 lands.*
 - **Summary enforcement**: `hylla_enrichment_context` + `hylla_submit_summary` +
   `hylla_enrichment_ready` (ready-NOW per-node feed, never level batches), containment-scoped
@@ -327,10 +327,11 @@ Decided and load-bearing:
   under the data root, never moved by a corpus `storage.db_path` override); dev mode = `-dev` suffix
   via `cfg!(debug_assertions)` + `HYLLA_DATA_DIR` escape hatch.
 - **Crash recovery universal**: GDD sessions = WAL + stale-seq detect → resume/abandon; structural
-  ingest = atomic apply + run journal → wipe+redo; enrichment = per-node durable completion → ready
+  ingest = batched writes + run journal → keep finished work, rerun only what failed (DL-481
+  item 4, DL-486 item 2); enrichment = per-node durable completion → ready
   feed re-emits ONLY incomplete nodes on restart (never re-spend tokens on done summaries).
-  **All three legs are REQUIRED contracts. All three are MET, each with an executed restart proof;
-  conformance per leg is derived from the code and each leg's restart proof.** Enrichment's completion is a PERSISTED NODE
+  **All three legs are REQUIRED contracts; conformance per leg is derived from the code and each
+  leg's executed restart proof.** Enrichment's completion is a PERSISTED NODE
   FIELD, not a side store: the ready predicate reads `node.enrichment` from the committed band, so a
   restart re-offers only unsummarized nodes. **A keyword grep is not a conformance oracle in either
   direction** — do not argue this leg's state from the presence OR absence of `durable`/`resume`.

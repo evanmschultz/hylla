@@ -7,28 +7,19 @@
 //! `FsBlobStore`.
 
 use camino::Utf8PathBuf;
-use hylla_ingest::builder::{DocBuilder, DocLoadBuilder, NodeLookup};
-use hylla_model::{ArtifactRef, Node, NodeId, Scope, Snapshot};
-use hylla_storage_sqlite::{SqliteError, SqliteStorage};
+use hylla_ingest::StorageNodeLookup;
+use hylla_ingest::builder::{DocBuilder, DocLoadBuilder};
+use hylla_model::{ArtifactRef, NodeId, Scope, Snapshot};
+use hylla_storage_sqlite::SqliteStorage;
 use tempfile::TempDir;
 
-/// Adapts [`SqliteStorage::get_node`] to the `Option`-returning [`NodeLookup`]
-/// port — identical bridge to `tests/builder_code.rs`'s own `StoreReader`
-/// (kept local rather than shared: each integration test binary is
-/// self-contained per this crate's existing convention).
-struct StoreReader<'a>(&'a SqliteStorage);
-
-#[async_trait::async_trait]
-impl NodeLookup for StoreReader<'_> {
-    type Error = SqliteError;
-
-    async fn lookup(&self, scope: &Scope, id: &NodeId) -> Result<Option<Node>, SqliteError> {
-        match self.0.get_node(scope, id).await {
-            Ok(node) => Ok(Some(node)),
-            Err(SqliteError::NodeNotFound { .. }) => Ok(None),
-            Err(other) => Err(other),
-        }
-    }
+/// The lookup every ingest builds with, read from `storage` as it stands now.
+/// It is a snapshot of the base, so each build reads a fresh one: a build
+/// after an `apply` must see that apply's rows.
+async fn base(storage: &SqliteStorage, artifact: &ArtifactRef) -> StorageNodeLookup {
+    StorageNodeLookup::read(storage, &Scope::Artifact(artifact.clone()), None)
+        .await
+        .expect("read the base")
 }
 
 async fn store() -> SqliteStorage {
@@ -48,14 +39,13 @@ async fn builder_doc_markdown_fixture_yields_a_nested_section_chain_with_slugs()
     let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/doc", "main").unwrap();
     let dir = TempDir::new().unwrap();
-    let reader = StoreReader(&storage);
 
     let path = write_markdown(
         &dir,
         "# Title\n\nIntro.\n\n## Installation\n\nSteps.\n\n### Quick Start\n\nGo.\n\n## Usage\n\nUse it.\n",
     );
 
-    let out = DocBuilder::new(&reader)
+    let out = DocBuilder::new(&base(&storage, &artifact).await)
         .build_file(&artifact, Snapshot::new(1), &path)
         .await
         .expect("build markdown file");
@@ -115,14 +105,13 @@ async fn builder_doc_preamble_before_first_heading_does_not_mint_a_phantom_secti
     let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/doc-preamble", "main").unwrap();
     let dir = TempDir::new().unwrap();
-    let reader = StoreReader(&storage);
 
     let path = write_markdown(
         &dir,
         "![badge](https://example.com/badge.svg)\n\nSome preamble text.\n\n# Title\n\nBody.\n",
     );
 
-    let out = DocBuilder::new(&reader)
+    let out = DocBuilder::new(&base(&storage, &artifact).await)
         .build_file(&artifact, Snapshot::new(1), &path)
         .await
         .expect("build markdown file with preamble");
@@ -164,11 +153,10 @@ async fn builder_doc_headless_markdown_yields_no_phantom_section() {
     let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/doc-headless", "main").unwrap();
     let dir = TempDir::new().unwrap();
-    let reader = StoreReader(&storage);
 
     let path = write_markdown(&dir, "Just a paragraph, no heading at all.\n");
 
-    let out = DocBuilder::new(&reader)
+    let out = DocBuilder::new(&base(&storage, &artifact).await)
         .build_file(&artifact, Snapshot::new(1), &path)
         .await
         .expect("build headless markdown file");
@@ -190,10 +178,9 @@ async fn builder_doc_heading_rename_reingest_keeps_the_primary_id_and_mints_an_a
     let artifact = ArtifactRef::new("github.com/me/doc-rename", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
     let dir = TempDir::new().unwrap();
-    let reader = StoreReader(&storage);
 
     let path_v1 = write_markdown(&dir, "# Title\n\n## Overview\n\nBody.\n");
-    let out_v1 = DocBuilder::new(&reader)
+    let out_v1 = DocBuilder::new(&base(&storage, &artifact).await)
         .build_file(&artifact, Snapshot::new(1), &path_v1)
         .await
         .expect("build v1");
@@ -218,7 +205,7 @@ async fn builder_doc_heading_rename_reingest_keeps_the_primary_id_and_mints_an_a
 
     // v2 renames "Overview" -> "Summary" in place.
     let path_v2 = write_markdown(&dir, "# Title\n\n## Summary\n\nBody.\n");
-    let out_v2 = DocBuilder::new(&reader)
+    let out_v2 = DocBuilder::new(&base(&storage, &artifact).await)
         .build_file(&artifact, Snapshot::new(2), &path_v2)
         .await
         .expect("build v2");
@@ -244,6 +231,71 @@ async fn builder_doc_heading_rename_reingest_keeps_the_primary_id_and_mints_an_a
     assert_eq!(alias_edges.len(), 1, "exactly one rename alias edge");
     assert_eq!(alias_edges[0].from, overview_id);
     assert_ne!(alias_edges[0].to, overview_id);
+}
+
+/// A heading renamed again and again keeps its first id, and the alias edge
+/// each build mints runs from that id; renamed back, it mints none.
+#[tokio::test]
+async fn builder_doc_heading_renamed_repeatedly_keeps_its_first_id() {
+    let storage = store().await;
+    let artifact = ArtifactRef::new("github.com/me/doc-renames", "main").unwrap();
+    let scope = Scope::Artifact(artifact.clone());
+    let path = camino::Utf8Path::new("README.md");
+
+    let mut first_id: Option<NodeId> = None;
+    for (n, title) in ["Overview", "Summary", "Recap", "Digest", "Overview"]
+        .into_iter()
+        .enumerate()
+    {
+        let src = format!("# Title\n\n## {title}\n\nBody.\n");
+        let out = DocBuilder::new(&base(&storage, &artifact).await)
+            .build_bytes(&artifact, Snapshot::new(n as i64 + 1), path, src.as_bytes())
+            .await
+            .unwrap_or_else(|e| panic!("build {title}: {e}"));
+        let id = out
+            .nodes
+            .iter()
+            .find(|n| n.core.kind.as_str() == "doc.Section" && n.core.name.as_str() == title)
+            .unwrap_or_else(|| panic!("{title} section present"))
+            .core
+            .id
+            .clone();
+        let first = first_id.get_or_insert_with(|| id.clone()).clone();
+        assert_eq!(id, first, "{title} keeps the first id");
+
+        let aliases: Vec<_> = out
+            .edges
+            .iter()
+            .filter(|e| e.label() == "renamed-to")
+            .map(|e| (e.from.clone(), e.to.clone()))
+            .collect();
+        if title == "Overview" {
+            assert!(aliases.is_empty(), "{title}: {aliases:?}");
+        } else {
+            assert_eq!(aliases.len(), 1, "{title}: {aliases:?}");
+            assert_eq!(
+                aliases[0].0, first,
+                "{title}: the alias runs from the first id"
+            );
+            assert!(
+                aliases[0]
+                    .1
+                    .as_str()
+                    .ends_with(&format!("/{}", title.to_lowercase())),
+                "{title}: the alias runs to the current name: {aliases:?}"
+            );
+        }
+
+        storage
+            .apply(hylla_model::ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: vec![path.to_owned()],
+                nodes: out.nodes,
+                edges: out.edges,
+            })
+            .await
+            .unwrap_or_else(|e| panic!("apply {title}: {e}"));
+    }
 }
 
 /// Builds a minimal-but-valid single-page PDF (correct byte-offset `xref`

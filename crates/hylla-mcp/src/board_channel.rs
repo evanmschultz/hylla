@@ -1,32 +1,41 @@
-//! Pushes board answers into the Claude Code session that asked, over the
-//! Claude Code channel extension (`notifications/claude/channel`).
+//! Sends every board item addressed to this serve's channel author into its
+//! Claude Code session, over the Claude Code channel extension
+//! (`notifications/claude/channel`), and records each hand-off.
 //!
-//! Answers are written by ANOTHER process — the desktop app, or the phone
-//! through it — so this serve cannot see them happen; it polls `work.db` at the
-//! declared interval and reads the board only when the head moved.
+//! Items are written by ANOTHER process — the desktop app, the phone through
+//! it, or another agent's serve — so this serve cannot see them happen; it
+//! polls `work.db` at the declared interval and reads the board only when
+//! something was written.
 //!
-//! Events cover what was written after this serve started. A durable
-//! "delivered" marker would be a lie: Claude Code acknowledges nothing, and
-//! drops every event from a server it did not load as a channel. The board is
-//! the record; an event only says "look now".
+//! Delivery is at least once until the recipient says it read the item. A
+//! `delivered` receipt records that this serve handed the item over; only a
+//! `received` receipt, which `hylla_card_ack` writes, stops it being offered
+//! to the next session. `delivered` cannot be the stop: Claude Code drops
+//! every event from a channel it has not approved, and the gate's probe copy
+//! of this serve may be the one that sent it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures::TryStreamExt;
-use hylla_model::{Edge, EdgeQuery, Node, NodeId, NodeQuery};
-use hylla_storage::GraphHead;
-use hylla_work::{Author, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
+use hylla_model::{NodeId, Snapshot};
+use hylla_work::{
+    Author, BoardChange, ReceiptStage, WorkEdgeKind, WorkError, WorkGraph, WorkHead, WorkNode,
+    WorkNodeKind,
+};
 use rmcp::model::{CustomNotification, ServerNotification};
 use rmcp::service::{Peer, RoleServer, ServiceError};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 /// Experimental capability key Claude Code registers a channel listener for.
 pub const CHANNEL_CAPABILITY: &str = "claude/channel";
 /// Notification method Claude Code reads a channel event from.
 pub const CHANNEL_METHOD: &str = "notifications/claude/channel";
+/// What the first line of an item offered again ends with.
+pub const SENT_AGAIN: &str = "(sent again: not yet acknowledged)";
 
-/// What this serve watches and how often.
+/// What this serve sends and how often it looks.
 #[derive(Debug, Clone)]
 pub struct BoardChannel {
     poll_interval: Duration,
@@ -35,7 +44,7 @@ pub struct BoardChannel {
 }
 
 impl BoardChannel {
-    /// Watches questions `author` asked — on `card` only, when the serve is
+    /// Sends items addressed to `author` — on `card` only, when the serve is
     /// pinned to one.
     #[must_use]
     pub fn new(poll_interval: Duration, author: Author, card: Option<String>) -> Self {
@@ -46,34 +55,52 @@ impl BoardChannel {
         }
     }
 
-    /// The tool that shows the whole thread: a pinned serve may only read its
-    /// own card.
-    fn read_tool(&self) -> &'static str {
+    /// Who the channel speaks for: the recipient its items are addressed to,
+    /// and the writer of every receipt it records.
+    #[must_use]
+    pub fn author(&self) -> &Author {
+        &self.author
+    }
+
+    /// The card key a pinned serve is held to.
+    #[must_use]
+    pub fn card(&self) -> Option<&str> {
+        self.card.as_deref()
+    }
+
+    /// How to read the rest of a card's thread: a pinned serve reads only its
+    /// own card, and a policy may keep the orchestrator's board read without
+    /// its card read.
+    fn read_hint(&self) -> &'static str {
         if self.card.is_some() {
             "hylla_card_get"
         } else {
-            "hylla_board_get"
+            "hylla_card_get with the event's card_id, or hylla_board_get with card_ids"
         }
     }
 
     /// What Claude is told about the events when the server connects.
     pub(crate) fn instructions(&self) -> String {
         format!(
-            "Board events arrive as <channel kind=\"answer|follow_up\" card_id=… question_id=…>.\n\
-             Each one is a reply to a question you asked.\n\
-             Read the full thread with {}.",
-            self.read_tool()
+            "Board events arrive as <channel kind=\"card|comment|board_change|answer|follow_up|question\" card_id=… item_id=…>.\n\
+             Each one is a board item addressed to you, carried in full.\n\
+             Read the rest of the card's thread with {}.\n\
+             After reading one, call hylla_card_ack with card_key set to its card_id, and its item_id.",
+            self.read_hint()
         )
     }
 }
 
 /// A board-channel failure. Every one ends the serve: a watcher that stopped
-/// quietly would leave the session waiting on answers that never arrive.
+/// quietly would leave the session waiting on items that never arrive.
 #[derive(Debug, thiserror::Error)]
 pub enum BoardChannelError {
-    /// Reading `work.db` failed.
-    #[error("board channel could not read work.db: {0}")]
+    /// Reading or writing `work.db` failed.
+    #[error("board channel could not use work.db: {0}")]
     Work(#[from] WorkError),
+    /// Reading which columns are the person's alone failed.
+    #[error("board channel could not read the declared columns: {0}")]
+    Settings(#[from] hylla_settings::SettingsError),
     /// The notification could not be written to the client.
     #[error("board channel could not send an event: {0}")]
     Send(#[source] ServiceError),
@@ -85,10 +112,12 @@ pub enum BoardChannelError {
 /// One event, ready to send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ChannelEvent {
-    /// Orders a scan's events so a reader sees them in a stable sequence.
-    order: String,
-    content: String,
-    meta: BTreeMap<&'static str, String>,
+    /// The item the event carries.
+    pub(crate) item: NodeId,
+    /// When the item was sent, then its id: oldest goes first.
+    order: (Option<OffsetDateTime>, String),
+    pub(crate) content: String,
+    pub(crate) meta: BTreeMap<&'static str, String>,
 }
 
 impl ChannelEvent {
@@ -100,153 +129,6 @@ impl ChannelEvent {
     }
 }
 
-/// The board as one scan reads it.
-struct Board {
-    questions: HashMap<NodeId, WorkNode>,
-    answers: HashMap<NodeId, WorkNode>,
-    card_keys: HashMap<NodeId, String>,
-    /// question -> card it sits on.
-    on_card: HashMap<NodeId, NodeId>,
-    /// answer -> question it answers.
-    answers_to: HashMap<NodeId, NodeId>,
-    /// question -> questions it follows up.
-    follows_up: HashMap<NodeId, Vec<NodeId>>,
-}
-
-impl Board {
-    async fn read(work: &WorkGraph) -> Result<Self, WorkError> {
-        let by_id = |nodes: Vec<WorkNode>| {
-            nodes
-                .into_iter()
-                .map(|n| (n.id.clone(), n))
-                .collect::<HashMap<_, _>>()
-        };
-        let questions = by_id(work.nodes_of(WorkNodeKind::Question).await?);
-        let answers = by_id(work.nodes_of(WorkNodeKind::Answer).await?);
-        // The key is the row's name; the decoded node does not carry it.
-        let cards: Vec<Node> = work
-            .storage()
-            .nodes(NodeQuery {
-                kinds: vec![WorkNodeKind::Card.as_str().into()],
-                ..NodeQuery::default()
-            })
-            .try_collect()
-            .await?;
-        let card_keys = cards
-            .into_iter()
-            .map(|n| (n.core.id, n.core.name.to_string()))
-            .collect();
-        let edges: Vec<Edge> = work
-            .storage()
-            .edges(EdgeQuery::default())
-            .try_collect()
-            .await?;
-        let mut on_card = HashMap::new();
-        let mut answers_to = HashMap::new();
-        let mut follows_up: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
-        for edge in edges {
-            let relation = edge.relation_kind.as_deref();
-            if relation == Some(WorkEdgeKind::On.as_str()) && questions.contains_key(&edge.from) {
-                on_card.insert(edge.from, edge.to);
-            } else if relation == Some(WorkEdgeKind::Answers.as_str()) {
-                answers_to.insert(edge.from, edge.to);
-            } else if relation == Some(WorkEdgeKind::CausedBy.as_str())
-                && questions.contains_key(&edge.from)
-                && questions.contains_key(&edge.to)
-            {
-                follows_up.entry(edge.from).or_default().push(edge.to);
-            }
-        }
-        Ok(Self {
-            questions,
-            answers,
-            card_keys,
-            on_card,
-            answers_to,
-            follows_up,
-        })
-    }
-
-    fn ids(&self) -> impl Iterator<Item = &NodeId> {
-        self.questions.keys().chain(self.answers.keys())
-    }
-
-    /// The card key `question` sits on, when this channel watches it.
-    fn watched_card(&self, channel: &BoardChannel, question: &NodeId) -> Option<&str> {
-        let asked = self.questions.get(question)?;
-        if asked.author != channel.author {
-            return None;
-        }
-        let card = self.card_keys.get(self.on_card.get(question)?)?;
-        match &channel.card {
-            Some(pinned) if pinned != card => None,
-            _ => Some(card),
-        }
-    }
-
-    /// Events for every answer and follow-up absent from `seen`.
-    fn events(&self, channel: &BoardChannel, seen: &HashSet<NodeId>) -> Vec<ChannelEvent> {
-        let mut events = Vec::new();
-        for (id, answer) in &self.answers {
-            if seen.contains(id) {
-                continue;
-            }
-            let Some(question_id) = self.answers_to.get(id) else {
-                continue;
-            };
-            let Some(card) = self.watched_card(channel, question_id) else {
-                continue;
-            };
-            let question = &self.questions[question_id];
-            events.push(ChannelEvent {
-                order: id.to_string(),
-                content: format!(
-                    "{} answered: {}\n{}",
-                    answer.author.as_str(),
-                    headline(question),
-                    preview(&answer.body, channel.read_tool())
-                ),
-                meta: BTreeMap::from([
-                    ("kind", "answer".to_owned()),
-                    ("card_id", card.to_owned()),
-                    ("question_id", question_id.to_string()),
-                    ("answer_id", id.to_string()),
-                ]),
-            });
-        }
-        for (id, follow_up) in &self.questions {
-            if seen.contains(id) || follow_up.author == channel.author {
-                continue;
-            }
-            let Some(original) = self.follows_up.get(id).and_then(|targets| {
-                targets
-                    .iter()
-                    .find(|q| self.watched_card(channel, q).is_some())
-            }) else {
-                continue;
-            };
-            let card = self.watched_card(channel, original).unwrap_or_default();
-            events.push(ChannelEvent {
-                order: id.to_string(),
-                content: format!(
-                    "{} asked a follow-up on: {}\n{}",
-                    follow_up.author.as_str(),
-                    headline(&self.questions[original]),
-                    preview(&headline(follow_up), channel.read_tool())
-                ),
-                meta: BTreeMap::from([
-                    ("kind", "follow_up".to_owned()),
-                    ("card_id", card.to_owned()),
-                    ("question_id", original.to_string()),
-                    ("follow_up_id", id.to_string()),
-                ]),
-            });
-        }
-        events.sort_by(|a, b| a.order.cmp(&b.order));
-        events
-    }
-}
-
 /// A question's one line: its title, else the first line of its body.
 fn headline(question: &WorkNode) -> String {
     question
@@ -255,63 +137,312 @@ fn headline(question: &WorkNode) -> String {
         .unwrap_or_else(|| question.body.lines().next().unwrap_or_default().to_owned())
 }
 
-/// The first line of `body`, saying where the rest is when there is more.
-fn preview(body: &str, read_tool: &str) -> String {
-    let trimmed = body.trim();
-    let first = trimmed.lines().next().unwrap_or_default();
-    if first.len() == trimmed.len() {
-        first.to_owned()
-    } else {
-        format!("{first} … (more in {read_tool})")
+/// A question in full: its title, when it has one, over its whole body.
+fn whole(question: &WorkNode) -> String {
+    let body = question.body.trim();
+    match question.title.as_deref().map(str::trim) {
+        Some(title) if !title.is_empty() && title != body => format!("{title}\n{body}"),
+        _ => body.to_owned(),
     }
 }
 
-/// Watches `work.db` for answers written after it started.
+/// A card in full: its title over its text.
+fn whole_card(card: &WorkNode, title: &str) -> String {
+    let body = card.body.trim();
+    if body.is_empty() {
+        title.to_owned()
+    } else {
+        format!("{title}\n{body}")
+    }
+}
+
+/// `head` over `text`, with nothing after the line break when `text` is blank.
+fn lines(head: String, text: &str) -> String {
+    let text = text.trim();
+    if text.is_empty() {
+        head
+    } else {
+        format!("{head}\n{text}")
+    }
+}
+
+/// The one edge of `kind` leaving `id`, if any.
+fn edge_to(head: &WorkHead, id: &NodeId, kind: WorkEdgeKind) -> Result<Option<NodeId>, WorkError> {
+    Ok(head
+        .edges_from(id)?
+        .into_iter()
+        .find(|e| e.kind == kind)
+        .map(|e| e.to))
+}
+
+/// The card `item` is, or hangs on.
+fn card_of(head: &WorkHead, item: &WorkNode) -> Result<Option<NodeId>, WorkError> {
+    match item.kind {
+        WorkNodeKind::Card => Ok(Some(item.id.clone())),
+        WorkNodeKind::Comment | WorkNodeKind::Question => edge_to(head, &item.id, WorkEdgeKind::On),
+        WorkNodeKind::Answer => match edge_to(head, &item.id, WorkEdgeKind::Answers)? {
+            Some(question) => edge_to(head, &question, WorkEdgeKind::On),
+            None => Ok(None),
+        },
+        _ => Ok(None),
+    }
+}
+
+/// The question `question` follows up, when it is a follow-up.
+fn followed(head: &WorkHead, question: &NodeId) -> Result<Option<WorkNode>, WorkError> {
+    for edge in head.edges_from(question)? {
+        if edge.kind == WorkEdgeKind::CausedBy {
+            let target = head.node(&edge.to)?;
+            if target.kind == WorkNodeKind::Question {
+                return Ok(Some(target));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// What one scan found waiting for the channel's author. Nothing on a card in
+/// a column that is the person's alone (`private`) goes out (DL-574 item 3),
+/// whoever it names, save the one line saying the card went in; that line
+/// shows the card by its key alone, since its title may have changed inside.
+fn due_events(
+    head: &WorkHead,
+    channel: &BoardChannel,
+    sent: &HashSet<NodeId>,
+    private: &BTreeSet<String>,
+) -> Result<Vec<ChannelEvent>, WorkError> {
+    let me = channel.author.as_str();
+    let mut events = Vec::new();
+    for kind in [
+        WorkNodeKind::Card,
+        WorkNodeKind::Comment,
+        WorkNodeKind::Question,
+        WorkNodeKind::Answer,
+    ] {
+        for id in head.ids_of(kind) {
+            if sent.contains(&id) {
+                continue;
+            }
+            let item = head.node(&id)?;
+            // An entry that says it notifies no one is recorded, never sent.
+            if item.author.as_str() == me
+                || !item.to.iter().any(|to| to == me)
+                || item.notify == Some(false)
+            {
+                continue;
+            }
+            let Some(card_id) = card_of(head, &item)? else {
+                continue;
+            };
+            let card_key = head.key(&card_id)?.to_owned();
+            if channel.card.as_deref().is_some_and(|pin| pin != card_key) {
+                continue;
+            }
+            let card = head.node(&card_id)?;
+            let hidden = card.column.as_ref().is_some_and(|c| private.contains(c));
+            let went_in = matches!(
+                item.change,
+                Some(BoardChange::Moved {
+                    concealed: true,
+                    ..
+                })
+            );
+            if hidden && !went_in {
+                continue;
+            }
+            let receipts = head.receipts_of(&id)?;
+            let mine = |stage| receipts.iter().any(|r| r.to == me && r.stage == stage);
+            if mine(ReceiptStage::Received) {
+                continue;
+            }
+            let again = mine(ReceiptStage::Delivered);
+            let files = head.attachments_of(&id)?.len();
+            let title = if hidden {
+                card_key.clone()
+            } else {
+                card.title.clone().unwrap_or_else(|| card_key.clone())
+            };
+            events.push(event(head, &item, &card, &card_key, &title, again, files)?);
+        }
+    }
+    events.sort_by(|a, b| a.order.cmp(&b.order));
+    Ok(events)
+}
+
+/// The event for `item` on `card`, which it names as `title`.
+fn event(
+    head: &WorkHead,
+    item: &WorkNode,
+    card: &WorkNode,
+    card_key: &str,
+    title: &str,
+    again: bool,
+    files: usize,
+) -> Result<ChannelEvent, WorkError> {
+    let who = item.author.as_str();
+    let mut meta = BTreeMap::from([
+        ("card_id", card_key.to_owned()),
+        ("item_id", item.id.to_string()),
+        ("to", item.to.join(",")),
+    ]);
+    let (kind, first, rest) = match item.kind {
+        WorkNodeKind::Card => (
+            "card",
+            format!("{who} made card {card_key}: {title}"),
+            item.body.clone(),
+        ),
+        // A board change: the line says what changed. A card leaving the
+        // person's own column is sent whole, since nothing of it was before.
+        WorkNodeKind::Comment if item.change.is_some() => {
+            let change = item.change.as_ref().map(BoardChange::action);
+            meta.insert("action", change.unwrap_or_default().to_owned());
+            let revealed = matches!(item.change, Some(BoardChange::Moved { revealed: true, .. }));
+            let rest = if revealed {
+                format!("{}\n\n{}", item.body, whole_card(card, title))
+            } else {
+                item.body.clone()
+            };
+            (
+                "board_change",
+                format!("{who} changed {card_key} \"{title}\":"),
+                rest,
+            )
+        }
+        WorkNodeKind::Comment => (
+            "comment",
+            format!("{who} commented on {card_key} \"{title}\":"),
+            item.body.clone(),
+        ),
+        WorkNodeKind::Answer => {
+            let question_id = edge_to(head, &item.id, WorkEdgeKind::Answers)?
+                .ok_or_else(|| corrupt(item, "an answer answers no question"))?;
+            let question = head.node(&question_id)?;
+            meta.insert("question_id", question_id.to_string());
+            meta.insert("answer_id", item.id.to_string());
+            (
+                "answer",
+                format!("{who} answered: {}", headline(&question)),
+                item.body.clone(),
+            )
+        }
+        WorkNodeKind::Question => match followed(head, &item.id)? {
+            Some(original) => {
+                meta.insert("question_id", original.id.to_string());
+                meta.insert("follow_up_id", item.id.to_string());
+                (
+                    "follow_up",
+                    format!("{who} asked a follow-up on: {}", headline(&original)),
+                    whole(item),
+                )
+            }
+            None => {
+                meta.insert("question_id", item.id.to_string());
+                (
+                    "question",
+                    format!("{who} asked on {card_key} \"{title}\":"),
+                    whole(item),
+                )
+            }
+        },
+        other => return Err(corrupt(item, &format!("a {other:?} is not a board item"))),
+    };
+    meta.insert("kind", kind.to_owned());
+    let first = if again {
+        format!("{first} {SENT_AGAIN}")
+    } else {
+        first
+    };
+    let mut content = lines(first, &rest);
+    if files > 0 {
+        let noun = if files == 1 { "file" } else { "files" };
+        content.push_str(&format!("\n{files} {noun}: hylla_card_get"));
+    }
+    let sent_at = item
+        .sent_at
+        .as_deref()
+        .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok());
+    Ok(ChannelEvent {
+        item: item.id.clone(),
+        order: (sent_at, item.id.to_string()),
+        content,
+        meta,
+    })
+}
+
+fn corrupt(item: &WorkNode, reason: &str) -> WorkError {
+    WorkError::Corrupt {
+        id: item.id.clone(),
+        reason: reason.to_owned(),
+    }
+}
+
+/// Watches `work.db` for items addressed to the channel's author.
 pub(crate) struct Watcher {
     channel: BoardChannel,
     work: Arc<WorkGraph>,
-    head: GraphHead,
-    seen: HashSet<NodeId>,
+    /// Where the columns are declared, read at each look so a column made
+    /// the person's alone holds back what is on its cards from the next one.
+    /// A serve with no `settings.db` declares no columns, so none is private.
+    settings: Option<hylla_settings::SettingsDb>,
+    /// The write the last scan read up to; `None` before the first, so the
+    /// first poll reads the board whatever was written while no one watched.
+    last: Option<Snapshot>,
+    /// Items this serve handed over: within one session an item goes once.
+    sent: HashSet<NodeId>,
+    rows_read: usize,
 }
 
 impl Watcher {
-    /// Everything on the board NOW counts as seen. The head is read BEFORE the
-    /// board, so any write after that read moves the head the first poll sees.
-    pub(crate) async fn start(
+    /// Nothing counts as seen: the first poll offers every item still waiting.
+    pub(crate) fn start(
         channel: BoardChannel,
         work: Arc<WorkGraph>,
-    ) -> Result<Self, BoardChannelError> {
-        let head = work
-            .storage()
-            .graph_head(None)
-            .await
-            .map_err(WorkError::from)?;
-        let board = Board::read(&work).await?;
-        let seen = board.ids().cloned().collect();
-        Ok(Self {
+        settings: Option<hylla_settings::SettingsDb>,
+    ) -> Self {
+        Self {
             channel,
             work,
-            head,
-            seen,
-        })
+            settings,
+            last: None,
+            sent: HashSet::new(),
+            rows_read: 0,
+        }
     }
 
-    /// Events since the last poll; the board is read only when the head moved.
+    /// Rows the last board read returned; shown, never gated on.
+    #[cfg(test)]
+    pub(crate) fn rows_read(&self) -> usize {
+        self.rows_read
+    }
+
+    /// The items due now, oldest first; the board is read only when something
+    /// was written since the last look.
     pub(crate) async fn poll(&mut self) -> Result<Vec<ChannelEvent>, BoardChannelError> {
-        let head = self
-            .work
-            .storage()
-            .graph_head(None)
-            .await
-            .map_err(WorkError::from)?;
-        if head == self.head {
+        let written = self.work.high_water().await?;
+        if self.last == Some(written) {
             return Ok(Vec::new());
         }
-        self.head = head;
-        let board = Board::read(&self.work).await?;
-        let events = board.events(&self.channel, &self.seen);
-        self.seen.extend(board.ids().cloned());
-        Ok(events)
+        let head = self.work.head().await?;
+        let private = match &self.settings {
+            Some(db) => hylla_work::board_columns(db).await?.private(),
+            None => BTreeSet::new(),
+        };
+        self.last = Some(head.at());
+        self.rows_read = head.rows_read();
+        Ok(due_events(&head, &self.channel, &self.sent, &private)?)
+    }
+
+    /// Records that `event` was handed over, so this serve never sends it
+    /// again and the item shows as delivered.
+    pub(crate) async fn delivered(
+        &mut self,
+        event: &ChannelEvent,
+    ) -> Result<(), BoardChannelError> {
+        self.work
+            .record_receipt(&event.item, &self.channel.author, ReceiptStage::Delivered)
+            .await?;
+        self.sent.insert(event.item.clone());
+        Ok(())
     }
 
     /// Polls until the client goes away. A closed transport is the client
@@ -321,7 +452,7 @@ impl Watcher {
             tokio::time::sleep(self.channel.poll_interval).await;
             for event in self.poll().await? {
                 match peer.send_notification(event.notification()).await {
-                    Ok(()) => {}
+                    Ok(()) => self.delivered(&event).await?,
                     Err(ServiceError::TransportClosed) => return Ok(()),
                     Err(other) => return Err(BoardChannelError::Send(other)),
                 }
@@ -333,8 +464,8 @@ impl Watcher {
 #[cfg(test)]
 mod tests {
     use camino::Utf8PathBuf;
-    use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
-    use hylla_work::{DeclaredColumns, NewCard, NewWorkNode};
+    use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
+    use hylla_work::{DeclaredColumns, NewCard, NewQuestion, NewWorkNode, WorkLimits};
 
     use super::*;
 
@@ -342,22 +473,32 @@ mod tests {
         Author::new(name).expect("author")
     }
 
-    async fn work(dir: &tempfile::TempDir) -> Arc<WorkGraph> {
-        let mut cascade = Cascade::new();
-        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
-        let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
-        Arc::new(WorkGraph::open_at(&path, &cascade).await.expect("open"))
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_owned()).collect()
     }
 
-    async fn card(work: &WorkGraph, key: &str) -> WorkNode {
+    fn cascade() -> Cascade {
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
+        cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits"));
+        cascade
+    }
+
+    async fn work(dir: &tempfile::TempDir) -> Arc<WorkGraph> {
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
+        Arc::new(WorkGraph::open_at(&path, &cascade()).await.expect("open"))
+    }
+
+    async fn card(work: &WorkGraph, key: &str, by: &str, to: &[&str]) -> WorkNode {
         let columns = DeclaredColumns::new(["todo"]).expect("columns");
         work.create_card(
             NewCard {
                 key: key.to_owned(),
-                author: author("orchestrator"),
-                title: key.to_owned(),
+                author: author(by),
+                title: format!("Title {key}"),
                 column: "todo".to_owned(),
-                body: String::new(),
+                body: format!("body of {key}"),
+                to: names(to),
             },
             &columns,
         )
@@ -365,15 +506,41 @@ mod tests {
         .expect("card")
     }
 
-    async fn ask(work: &WorkGraph, card: &WorkNode, key: &str, by: &str, body: &str) -> WorkNode {
+    async fn comment(
+        work: &WorkGraph,
+        on: &WorkNode,
+        key: &str,
+        by: &str,
+        to: &[&str],
+    ) -> WorkNode {
         work.create(
             NewWorkNode {
-                kind: WorkNodeKind::Question,
+                kind: WorkNodeKind::Comment,
                 key: key.to_owned(),
                 author: author(by),
-                body: body.to_owned(),
+                body: format!("says {key}"),
+                to: names(to),
             },
-            &[(WorkEdgeKind::On, card.id.clone())],
+            &[(WorkEdgeKind::On, on.id.clone())],
+        )
+        .await
+        .expect("comment")
+    }
+
+    async fn ask(work: &WorkGraph, on: &WorkNode, key: &str, by: &str, body: &str) -> WorkNode {
+        work.ask(
+            &on.id,
+            NewQuestion {
+                key: key.to_owned(),
+                author: author(by),
+                title: body.lines().next().unwrap_or(body).to_owned(),
+                body: body.to_owned(),
+                refs: Vec::new(),
+                to: Vec::new(),
+                terminal: None,
+            },
+            &WorkLimits::resolve(&cascade()).expect("limits"),
+            &[],
         )
         .await
         .expect("question")
@@ -387,27 +554,89 @@ mod tests {
         )
     }
 
+    /// Polls and records each event as handed over, as the serve does after
+    /// a send.
+    async fn take(watcher: &mut Watcher) -> Vec<ChannelEvent> {
+        let events = watcher.poll().await.expect("poll");
+        for e in &events {
+            watcher.delivered(e).await.expect("delivered");
+        }
+        events
+    }
+
+    /// Exactly what the rule names goes out: an item addressed to the
+    /// channel's author, written by someone else, on the pinned card. Nothing
+    /// is marked seen at start, so what was written before goes out on the
+    /// first poll.
     #[tokio::test]
-    async fn only_answers_to_watched_questions_written_after_start_become_events() {
+    async fn only_items_addressed_to_the_author_by_someone_else_are_sent() {
         let dir = tempfile::tempdir().expect("tempdir");
         let work = work(&dir).await;
-        let board_card = card(&work, "c1").await;
-        let other_card = card(&work, "c2").await;
-        let old = ask(&work, &board_card, "q-old", "orchestrator", "old?").await;
-        work.answer(&old, author("evan"), "before start")
-            .await
-            .expect("answer");
-        let mine = ask(&work, &board_card, "q-mine", "orchestrator", "mine?\nmore").await;
-        let theirs = ask(&work, &board_card, "q-theirs", "someone", "theirs?").await;
-        let elsewhere = ask(&work, &other_card, "q-else", "orchestrator", "else?").await;
+        let mine = card(&work, "c1", "developer", &["orchestrator"]).await;
+        let elsewhere = card(&work, "c2", "developer", &["orchestrator"]).await;
+        let before = comment(&work, &mine, "before", "developer", &["orchestrator"]).await;
+        comment(&work, &mine, "to-builder", "developer", &["builder"]).await;
+        comment(&work, &mine, "own", "orchestrator", &["orchestrator"]).await;
+        comment(&work, &mine, "no-one", "developer", &[]).await;
+        comment(
+            &work,
+            &elsewhere,
+            "other-card",
+            "developer",
+            &["orchestrator"],
+        )
+        .await;
 
-        let mut watcher = Watcher::start(channel(Some("c1")), Arc::clone(&work))
-            .await
-            .expect("start");
-        assert!(
-            watcher.poll().await.expect("poll").is_empty(),
-            "nothing new"
+        let mut watcher = Watcher::start(channel(Some("c1")), Arc::clone(&work), None);
+        let events = take(&mut watcher).await;
+        let items: Vec<&str> = events.iter().map(|e| e.meta["item_id"].as_str()).collect();
+        assert_eq!(
+            items,
+            vec![mine.id.as_str(), before.id.as_str()],
+            "the pinned card and its addressed comment, oldest first: {events:?}"
         );
+        assert_eq!(events[0].meta["kind"], "card");
+        assert_eq!(
+            events[0].content,
+            "developer made card c1: Title c1\nbody of c1"
+        );
+        assert_eq!(events[1].meta["kind"], "comment");
+        assert_eq!(
+            events[1].content,
+            "developer commented on c1 \"Title c1\":\nsays before"
+        );
+        assert_eq!(events[1].meta["card_id"], "c1");
+        assert_eq!(events[1].meta["to"], "orchestrator");
+
+        let after = comment(
+            &work,
+            &mine,
+            "after",
+            "developer",
+            &["orchestrator", "builder"],
+        )
+        .await;
+        let events = take(&mut watcher).await;
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].meta["item_id"], after.id.to_string());
+        assert_eq!(events[0].meta["to"], "orchestrator,builder");
+        assert!(
+            take(&mut watcher).await.is_empty(),
+            "never twice in one session"
+        );
+    }
+
+    /// An answer goes to its asker by default, so it reaches the asker as an
+    /// answer event; a follow-up to the asker's question arrives as one too.
+    #[tokio::test]
+    async fn answers_and_follow_ups_reach_the_asker() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let on = card(&work, "c1", "orchestrator", &[]).await;
+        let mine = ask(&work, &on, "q-mine", "orchestrator", "mine?\nmore").await;
+        let theirs = ask(&work, &on, "q-theirs", "someone", "theirs?").await;
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        assert!(take(&mut watcher).await.is_empty(), "nothing addressed yet");
 
         let answer = work
             .answer(&mine, author("evan"), "yes\nbecause")
@@ -416,91 +645,323 @@ mod tests {
         work.answer(&theirs, author("evan"), "no")
             .await
             .expect("answer");
-        work.answer(&elsewhere, author("evan"), "no")
-            .await
-            .expect("answer");
-
-        let events = watcher.poll().await.expect("poll");
-        assert_eq!(events.len(), 1, "{events:?}");
-        assert_eq!(
-            events[0].content,
-            "evan answered: mine?\nyes … (more in hylla_card_get)"
-        );
-        assert_eq!(events[0].meta["card_id"], "c1");
-        assert_eq!(events[0].meta["question_id"], mine.id.to_string());
-        assert_eq!(events[0].meta["answer_id"], answer.id.to_string());
-        assert!(watcher.poll().await.expect("poll").is_empty(), "no repeat");
-    }
-
-    /// A card that entered a column needing the developer asks as its author,
-    /// so his answer reaches the asker as the same answer event any question's
-    /// does.
-    #[tokio::test]
-    async fn an_answer_to_a_cards_own_question_is_an_answer_event() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let work = work(&dir).await;
-        let board_card = card(&work, "c1").await;
-        let limits = hylla_work::WorkLimits::resolve(&{
-            let mut c = Cascade::new();
-            c.push(Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).expect("limits"));
-            c
-        })
-        .expect("limits");
-        let asked = work
-            .ask_about_card(&board_card, author("orchestrator"), &limits)
-            .await
-            .expect("the card asks");
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work))
-            .await
-            .expect("start");
-
-        let answer = work
-            .answer(&asked, author("evan"), "go")
-            .await
-            .expect("answer");
-
-        let events = watcher.poll().await.expect("poll");
-        assert_eq!(events.len(), 1, "{events:?}");
-        assert_eq!(events[0].meta["kind"], "answer");
-        assert_eq!(events[0].meta["card_id"], "c1");
-        assert_eq!(events[0].meta["question_id"], asked.id.to_string());
-        assert_eq!(events[0].meta["answer_id"], answer.id.to_string());
-        assert_eq!(events[0].content, "evan answered: c1\ngo");
-    }
-
-    #[tokio::test]
-    async fn a_follow_up_from_someone_else_is_an_event() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let work = work(&dir).await;
-        let board_card = card(&work, "c1").await;
-        let mine = ask(&work, &board_card, "q-mine", "orchestrator", "mine?").await;
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work))
-            .await
-            .expect("start");
-
         let follow_up = work
-            .create(
-                NewWorkNode {
-                    kind: WorkNodeKind::Question,
+            .follow_up(
+                &mine.id,
+                NewQuestion {
                     key: "q-follow".to_owned(),
                     author: author("evan"),
+                    title: "which one?".to_owned(),
                     body: "which one?".to_owned(),
+                    refs: Vec::new(),
+                    to: Vec::new(),
+                    terminal: None,
                 },
-                &[
-                    (WorkEdgeKind::On, board_card.id.clone()),
-                    (WorkEdgeKind::CausedBy, mine.id.clone()),
-                ],
+                &WorkLimits::resolve(&cascade()).expect("limits"),
+                &[],
             )
             .await
             .expect("follow-up");
 
-        let events = watcher.poll().await.expect("poll");
+        let events = take(&mut watcher).await;
+        assert_eq!(events.len(), 2, "{events:?}");
+        let answered = events
+            .iter()
+            .find(|e| e.meta["kind"] == "answer")
+            .expect("answer event");
+        assert_eq!(answered.content, "evan answered: mine?\nyes\nbecause");
+        assert_eq!(answered.meta["question_id"], mine.id.to_string());
+        assert_eq!(answered.meta["answer_id"], answer.id.to_string());
+        assert_eq!(answered.meta["item_id"], answer.id.to_string());
+        let followed = events
+            .iter()
+            .find(|e| e.meta["kind"] == "follow_up")
+            .expect("follow-up event");
+        assert_eq!(
+            followed.content,
+            "evan asked a follow-up on: mine?\nwhich one?"
+        );
+        assert_eq!(followed.meta["follow_up_id"], follow_up.id.to_string());
+    }
+
+    /// A delivered item that was never acknowledged is offered to the next
+    /// session, marked as sent again; an acknowledged one never is.
+    #[tokio::test]
+    async fn an_unacknowledged_item_is_offered_again_and_an_acknowledged_one_is_not() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let on = card(&work, "c1", "orchestrator", &[]).await;
+        let read = comment(&work, &on, "read", "developer", &["orchestrator"]).await;
+        let unread = comment(&work, &on, "unread", "developer", &["orchestrator"]).await;
+
+        let mut first = Watcher::start(channel(None), Arc::clone(&work), None);
+        assert_eq!(take(&mut first).await.len(), 2);
+        work.record_receipt(&read.id, &author("orchestrator"), ReceiptStage::Received)
+            .await
+            .expect("ack");
+
+        let mut second = Watcher::start(channel(None), Arc::clone(&work), None);
+        let events = take(&mut second).await;
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].meta["item_id"], unread.id.to_string());
+        assert_eq!(
+            events[0].content,
+            format!("developer commented on c1 \"Title c1\": {SENT_AGAIN}\nsays unread")
+        );
+    }
+
+    /// The event carries the reply whole, every line of it, so the session
+    /// acts on it without reading the board, and names any files on it.
+    #[tokio::test]
+    async fn an_item_arrives_whole_and_names_its_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let files = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let on = card(&work, "c1", "orchestrator", &[]).await;
+        let long = "Go with the second.\n\nWhy:\n- it keeps the pin\n- it is smaller\n\nThen push.";
+        let said = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "long".to_owned(),
+                    author: author("developer"),
+                    body: long.to_owned(),
+                    to: names(&["orchestrator"]),
+                },
+                &[(WorkEdgeKind::On, on.id.clone())],
+            )
+            .await
+            .expect("comment");
+        let shot = files.path().join("shot.png");
+        std::fs::write(&shot, b"\x89PNG\r\n\x1a\nx").expect("write");
+        let policy =
+            hylla_work::AttachPolicy::new(std::num::NonZeroU64::new(1024).expect("non-zero"));
+        for _ in 0..2 {
+            let file = hylla_work::AttachmentFile::probe(&shot, None, &policy).expect("probe");
+            work.attach(&said.id, author("developer"), file)
+                .await
+                .expect("attach");
+        }
+
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let events = take(&mut watcher).await;
         assert_eq!(events.len(), 1, "{events:?}");
         assert_eq!(
             events[0].content,
-            "evan asked a follow-up on: mine?\nwhich one?"
+            format!("developer commented on c1 \"Title c1\":\n{long}\n2 files: hylla_card_get")
         );
-        assert_eq!(events[0].meta["kind"], "follow_up");
-        assert_eq!(events[0].meta["follow_up_id"], follow_up.id.to_string());
+    }
+
+    /// A handed-over item carries a `delivered` receipt from the channel's
+    /// author, so the person sees it reached the session.
+    #[tokio::test]
+    async fn a_sent_item_is_recorded_as_delivered() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let on = card(&work, "c1", "orchestrator", &[]).await;
+        let said = comment(&work, &on, "c", "developer", &["orchestrator"]).await;
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        assert!(
+            work.receipts_of(std::slice::from_ref(&said.id))
+                .await
+                .expect("receipts")[&said.id]
+                .is_empty(),
+            "nothing is delivered before it is sent"
+        );
+        take(&mut watcher).await;
+        let receipts = work
+            .receipts_of(std::slice::from_ref(&said.id))
+            .await
+            .expect("receipts");
+        let stages: Vec<(String, ReceiptStage)> = receipts[&said.id]
+            .iter()
+            .map(|r| (r.to.clone(), r.stage))
+            .collect();
+        assert_eq!(
+            stages,
+            vec![("orchestrator".to_owned(), ReceiptStage::Delivered)]
+        );
+    }
+
+    /// The person's board changes reach the orchestrator as `board_change`
+    /// events (DL-574 item 4); an agent's change and an entry that says it
+    /// notifies no one never do; a card leaving the person's own column
+    /// arrives whole (item 3).
+    #[tokio::test]
+    async fn the_persons_board_changes_reach_the_orchestrator_and_nothing_else_does() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: names(&["orchestrator"]),
+            })
+            .await
+            .expect("recipients");
+        let declared = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let on = work
+            .create_card(
+                NewCard {
+                    key: "c1".to_owned(),
+                    author: author("orchestrator"),
+                    title: "Title c1".to_owned(),
+                    column: "drafts".to_owned(),
+                    body: "the draft text".to_owned(),
+                    to: Vec::new(),
+                },
+                &declared,
+            )
+            .await
+            .expect("card");
+        let board = hylla_work::Board::new(&work, &settings);
+        let developer = author(hylla_work::DEVELOPER);
+        board
+            .place(&on, &developer, "ready", None)
+            .await
+            .expect("out of drafts");
+        let on = work.node(&on.id).await.expect("read");
+        board
+            .pin(&on, &author("orchestrator"), true)
+            .await
+            .expect("an agent's change");
+        work.create_entry(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "quiet".to_owned(),
+                author: author("developer"),
+                body: "just a note".to_owned(),
+                to: names(&["orchestrator"]),
+            },
+            &[(WorkEdgeKind::On, on.id.clone())],
+            hylla_work::EntryMeta {
+                label: None,
+                notify: Some(false),
+            },
+        )
+        .await
+        .expect("quiet entry");
+
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        let events = take(&mut watcher).await;
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].meta["kind"], "board_change");
+        assert_eq!(events[0].meta["action"], "moved");
+        assert_eq!(
+            events[0].content,
+            "developer changed c1 \"Title c1\":\nMoved from Drafts to Ready.\n\nTitle c1\nthe draft text"
+        );
+    }
+
+    /// Nothing on a card in a column that is the person's alone reaches the
+    /// orchestrator, whoever it names (DL-574 item 3): not the card, not a
+    /// comment on it, not an edit while it is there. The one line saying the
+    /// card went in does, naming the card by its key alone, so a title
+    /// changed inside never shows.
+    #[tokio::test]
+    async fn nothing_in_a_private_column_reaches_the_orchestrator_but_the_line_in() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: names(&["orchestrator"]),
+            })
+            .await
+            .expect("recipients");
+        let declared = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let new = |key: &str, column: &str| NewCard {
+            key: key.to_owned(),
+            author: author(hylla_work::DEVELOPER),
+            title: format!("SECRET {key}"),
+            column: column.to_owned(),
+            body: format!("secret body {key}"),
+            to: names(&["orchestrator"]),
+        };
+        let draft = work
+            .create_card(new("d1", "drafts"), &declared)
+            .await
+            .expect("draft");
+        comment(&work, &draft, "inside", "developer", &["orchestrator"]).await;
+        let open = work
+            .create_card(new("o1", "ready"), &declared)
+            .await
+            .expect("open");
+        let board = hylla_work::Board::new(&work, &settings);
+        let developer = author(hylla_work::DEVELOPER);
+        board
+            .place(&open, &developer, "drafts", None)
+            .await
+            .expect("into drafts");
+        let open = work.node(&open.id).await.expect("read");
+        board
+            .edit(
+                &open,
+                &developer,
+                Some("SECRET renamed".to_owned()),
+                None,
+                &WorkLimits::resolve(&cascade()).expect("limits"),
+            )
+            .await
+            .expect("edit inside");
+
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        let events = take(&mut watcher).await;
+        assert!(
+            events.iter().all(|e| !e.content.contains("SECRET renamed")
+                && !e.content.contains("secret body d1")
+                && !e.content.contains("says inside")),
+            "a draft leaked: {events:?}"
+        );
+        let kinds: Vec<(&str, &str)> = events
+            .iter()
+            .map(|e| (e.meta["card_id"].as_str(), e.meta["kind"].as_str()))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![("o1", "board_change")],
+            "only the line saying the card went in; the card itself is private now: {events:?}"
+        );
+        assert_eq!(
+            events[0].content,
+            "developer changed o1 \"o1\":\nMoved from Ready to Drafts."
+        );
+    }
+
+    /// How many rows one look at the board reads, at n, 2n and 4n items.
+    /// Shown, never gated on.
+    #[tokio::test]
+    async fn rows_read_per_scan_are_shown() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let on = card(&work, "c1", "orchestrator", &[]).await;
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut written = 0;
+        for n in [25, 50, 100] {
+            while written < n {
+                comment(
+                    &work,
+                    &on,
+                    &format!("c{written}"),
+                    "developer",
+                    &["orchestrator"],
+                )
+                .await;
+                written += 1;
+            }
+            take(&mut watcher).await;
+            eprintln!("BOARD_SCAN items={n} rows_read={}", watcher.rows_read());
+        }
     }
 }

@@ -7,6 +7,7 @@
  * React StrictMode's throwaway mount.
  */
 
+import { Fold } from "@/components/ui/fold-bar";
 import { Graph } from "@cosmos.gl/graph";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConceptPane } from "./ConceptPane";
@@ -1192,7 +1193,7 @@ export function GraphCanvas({
             // Width is a BACKSTOP, not the cut: `labelText` already bounds the
             // string, so a clip here would silently drop the tail that names
             // the node — which is the whole reason the cut lives in code.
-            className="absolute max-w-[14rem] -translate-x-1/2 -translate-y-full truncate rounded bg-background/85 px-1 text-[0.6875rem] leading-tight text-foreground data-[pinned=true]:font-semibold data-[pinned=true]:ring-1 data-[pinned=true]:ring-primary"
+            className="absolute max-w-[14rem] -translate-x-1/2 -translate-y-full truncate rounded-sm bg-background/85 px-1 text-small leading-tight text-foreground data-[pinned=true]:ring-1 data-[pinned=true]:ring-primary"
             style={{ left: label.x, top: label.y }}
           >
             {label.text}
@@ -1215,7 +1216,7 @@ export function GraphCanvas({
             BUDGET, not a margin: every pixel buys a row before the TOP row
             vanishes behind the picker, and the ingest bar below is its floor.
             At 1280x800 the budget is spent — a new row here costs an old one. */}
-        <div className="pointer-events-none mt-auto flex max-w-[15rem] shrink-0 flex-col gap-1 self-start text-xs sm:absolute sm:bottom-16 sm:left-3 sm:z-10">
+        <div className="pointer-events-none mt-auto flex max-w-[15rem] shrink-0 flex-col gap-1 self-start text-small sm:absolute sm:bottom-16 sm:left-3 sm:z-10">
           {/* ONE box for status AND its disclosure: a second box in this column
             costs its own border, padding and gap out of the budget above, and
             what it pushes out of sight is `rendered` — the number `not drawn`
@@ -1257,13 +1258,12 @@ export function GraphCanvas({
               {layingOut && <p data-testid="graph-layout-state">laying out…</p>}
             </div>
             {notDrawnByKind.length > 0 && (
-              <details
+              <Fold
+                title="Why not drawn?"
                 className="pointer-events-auto relative mt-1"
-                data-testid="graph-not-drawn-detail"
+                labelClassName="text-muted-foreground"
+                testId="graph-not-drawn-detail"
               >
-                <summary className="cursor-pointer rounded-sm text-muted-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
-                  Why not drawn?
-                </summary>
                 {/* md+ opens SIDEWAYS into empty canvas so the box does not grow:
                   growing would push `rendered` — the number this panel exists
                   to explain — behind the picker, hiding the fact at the moment
@@ -1306,7 +1306,7 @@ export function GraphCanvas({
                     Current nodes only.
                   </p>
                 </div>
-              </details>
+              </Fold>
             )}
           </div>
           <div

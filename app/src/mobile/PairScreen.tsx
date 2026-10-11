@@ -1,5 +1,6 @@
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Fold } from "@/components/ui/fold-bar";
 import { Input } from "@/components/ui/input";
 import { thisDevice } from "@/modules/sidebar/lib/desktopSession";
 import {
@@ -107,26 +108,24 @@ export function PairScreen({
               className="size-8 animate-spin rounded-full border-2 border-muted border-t-foreground motion-reduce:animate-none"
             />
             <div role="status">
-              <h1 className="text-2xl font-semibold">Connecting…</h1>
+              <h1 className="text-page">Connecting…</h1>
             </div>
           </>
         ) : (
           <>
             <div role="status">
-              <h1 className="text-2xl font-semibold">
-                Approve on your computer
-              </h1>
+              <h1 className="text-page">Approve on your computer</h1>
             </div>
-            <p className="text-base">Allow it only if the computer shows:</p>
+            <p className="text-body">Allow it only if the computer shows:</p>
             <p
               data-testid="pair-match-code"
-              className="font-mono text-5xl font-semibold tracking-wider"
+              className="font-mono text-page tracking-wider"
             >
               {matchCode}
             </p>
           </>
         )}
-        <Button size="lg" variant="outline" onClick={onCancel}>
+        <Button size="touch" variant="outline" onClick={onCancel}>
           Cancel
         </Button>
       </main>
@@ -135,10 +134,10 @@ export function PairScreen({
 
   return (
     <main className="flex flex-1 flex-col gap-5 overflow-y-auto p-5 pt-8">
-      <h1 className="text-2xl font-semibold">Pair with your computer</h1>
-      <p className="text-base">On the computer: Settings, then Pairing.</p>
+      <h1 className="text-page">Pair with your computer</h1>
+      <p className="text-body">On the computer: Settings, then Pairing.</p>
 
-      <Button type="button" size="lg" onClick={() => void scanAndPair()}>
+      <Button type="button" size="touch" onClick={() => void scanAndPair()}>
         Scan QR code
       </Button>
 
@@ -148,6 +147,7 @@ export function PairScreen({
             <span>Camera blocked. Allow it in Settings.</span>
             <Button
               variant="outline"
+              size="touch"
               onClick={() => void scanner.openSettings()}
             >
               Open Settings
@@ -168,24 +168,24 @@ export function PairScreen({
         </Alert>
       ) : null}
 
-      <details className="text-base">
-        <summary className="cursor-pointer py-2">More</summary>
+      <Fold title="More" className="text-body" testId="pair-more">
         <div className="flex flex-col gap-5 pt-2">
           {/* Prefilled, so it is a thing to change rather than a thing to do. */}
           <div className="flex flex-col gap-2">
-            <label htmlFor="device-name" className="font-medium">
-              Phone name
+            <label htmlFor="device-name" className="text-label">
+              Device name
             </label>
             <Input
               id="device-name"
               value={label}
               onChange={(e) => setLabel(e.target.value)}
+              className="h-(--touch-target)"
               autoComplete="off"
               enterKeyHint="done"
             />
           </div>
           <form className="flex flex-col gap-2" onSubmit={submit}>
-            <label htmlFor="pairing-link" className="font-medium">
+            <label htmlFor="pairing-link" className="text-label">
               No camera? Paste the pairing link
             </label>
             <Input
@@ -212,6 +212,7 @@ export function PairScreen({
               spellCheck={false}
               enterKeyHint="go"
               placeholder="From Copy link on the computer"
+              className="h-(--touch-target)"
               // The link carries a one-time secret. The platform's secure
               // field hides it from a shoulder, a screenshot AND accessibility
               // tools; dots drawn over a plain field still read it out whole.
@@ -219,7 +220,7 @@ export function PairScreen({
             />
             <Button
               type="submit"
-              size="lg"
+              size="touch"
               variant="outline"
               disabled={!trimmed}
               aria-describedby={trimmed ? undefined : "pair-wait"}
@@ -227,17 +228,17 @@ export function PairScreen({
               Pair
             </Button>
             {trimmed ? null : (
-              <p id="pair-wait" className="text-sm text-muted-foreground">
+              <p id="pair-wait" className="text-small text-muted-foreground">
                 Paste the pairing link first.
               </p>
             )}
           </form>
           {/* The link is an http URL: the Camera app would open it in Safari and keep the secret in history. */}
-          <p className="text-sm text-muted-foreground">
+          <p className="text-small text-muted-foreground">
             Scan in Hylla, not the Camera app.
           </p>
         </div>
-      </details>
+      </Fold>
     </main>
   );
 }

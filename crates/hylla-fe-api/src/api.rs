@@ -148,6 +148,7 @@ impl IntoResponse for FeError {
             | FeError::LanguageServerMissing(_)
             | FeError::Unparseable(_)
             | FeError::UnsupportedLanguage(_)
+            | FeError::Refused(_)
             | FeError::TypeDoesNotCover(_)
             | FeError::TypeSplitMismatch(_)
             | FeError::TextRoute(_)
@@ -178,6 +179,9 @@ impl IntoResponse for FeError {
             FeError::Storage(StorageError::IngestPayloadVersionUnsupported { .. }) => {
                 StatusCode::CONFLICT
             }
+            // The same contract: an open edit session is the artifact's state,
+            // and the message names the two acts that end it.
+            FeError::EditSessionOpen(_) => StatusCode::CONFLICT,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         (status, Json(self.wire_body())).into_response()
@@ -196,12 +200,30 @@ impl FeError {
                 body["language_server_missing"] =
                     serde_json::to_value(missing).expect("LanguageServerMissing serializes");
             }
+            // The ingest form has its own ignore box, where the CLI paste line
+            // would be a wrong pattern, so these refusals reach it without one.
             FeError::Unparseable(refusal) => {
+                body["error"] = refusal.without_paste_line().into();
                 body["unparseable"] = serde_json::to_value(refusal).expect("refusal serializes");
             }
             FeError::UnsupportedLanguage(refusal) => {
+                body["error"] = refusal.without_paste_line().into();
                 body["unsupported_language"] =
                     serde_json::to_value(refusal).expect("refusal serializes");
+            }
+            // Each kind under the key a single refusal of it carries, so a
+            // client branching on one finds it here too, plus the one list.
+            FeError::Refused(refused) => {
+                body["error"] = refused.without_paste_line().into();
+                if let Some(refusal) = &refused.unparseable {
+                    body["unparseable"] =
+                        serde_json::to_value(refusal).expect("refusal serializes");
+                }
+                if let Some(refusal) = &refused.unsupported_language {
+                    body["unsupported_language"] =
+                        serde_json::to_value(refusal).expect("refusal serializes");
+                }
+                body["refused"] = serde_json::to_value(refused).expect("refusal serializes");
             }
             FeError::TypeDoesNotCover(refusal) => {
                 body["type_does_not_cover"] =
@@ -213,6 +235,10 @@ impl FeError {
             }
             FeError::PlainTextNeedsSplitSize(refusal) => {
                 body["plain_text_needs_split_size"] =
+                    serde_json::to_value(refusal).expect("refusal serializes");
+            }
+            FeError::EditSessionOpen(refusal) => {
+                body["edit_session_open"] =
                     serde_json::to_value(refusal).expect("refusal serializes");
             }
             _ => {}
@@ -358,8 +384,10 @@ fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
         IngestError::LanguageServerMissing(missing) => FeError::LanguageServerMissing(missing),
         IngestError::Unparseable(refusal) => FeError::Unparseable(refusal),
         IngestError::UnsupportedLanguage(refusal) => FeError::UnsupportedLanguage(refusal),
+        IngestError::Refused(refusal) => FeError::Refused(refusal),
         IngestError::TypeDoesNotCover(refusal) => FeError::TypeDoesNotCover(refusal),
         IngestError::TypeSplitMismatch(refusal) => FeError::TypeSplitMismatch(refusal),
+        IngestError::EditSessionOpen(refusal) => FeError::EditSessionOpen(refusal),
         IngestError::TextRoute(refusal) => FeError::TextRoute(refusal),
         IngestError::PlainTextNeedsSplitSize(refusal) => FeError::PlainTextNeedsSplitSize(refusal),
         IngestError::Split(refusal) => FeError::Split(refusal),
@@ -790,10 +818,12 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
                 idle_timeout_ms,
                 max_idle_sessions,
                 query_parallelism,
+                query_in_flight,
             }) => servers.with_session_pool_policy(hylla_ingest::SessionPoolPolicy {
                 idle_timeout: std::time::Duration::from_millis(idle_timeout_ms),
                 max_idle: max_idle_sessions as usize,
                 query_parallelism,
+                query_in_flight,
             }),
             None => servers,
         })
@@ -843,6 +873,8 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> hylla_ingest::Se
         experimental_capabilities,
         ready_signals,
         ready_failures,
+        private_home,
+        workspace,
     } = declared;
     hylla_ingest::ServerCandidate {
         command: command.clone(),
@@ -869,6 +901,23 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> hylla_ingest::Se
                 mode: hylla_ingest::ReadyMode::Latest,
             })
             .collect(),
+        private_home: *private_home,
+        linked_dirs: workspace
+            .as_ref()
+            .map(|w| w.linked_dirs.clone())
+            .unwrap_or_default(),
+        projects: workspace
+            .as_ref()
+            .and_then(|w| w.projects.as_ref())
+            .map(|p| hylla_ingest::ProjectDiscovery {
+                locate: p.locate.clone(),
+                option: p.option.clone(),
+            }),
+        build_dir: workspace.as_ref().and_then(|w| w.build_dir.clone()),
+        restart_on: workspace
+            .as_ref()
+            .map(|w| w.restart_on.clone())
+            .unwrap_or_default(),
     }
 }
 
@@ -1628,7 +1677,10 @@ impl FeApi for LiveFeApi {
     }
 }
 
+// Every ingest here goes through the real prompt-declaration port, which the
+// `work-board` feature builds; the gates run this crate with all features.
 #[cfg(test)]
+#[cfg(feature = "work-board")]
 mod tests {
     use std::num::NonZeroU32;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1720,6 +1772,26 @@ mod tests {
             r: &ArtifactRef,
         ) -> Result<Vec<SnapshotVersion>, StorageError> {
             self.inner.snapshot_versions(r).await
+        }
+        async fn snapshot_time(
+            &self,
+            scope: &Scope,
+            snapshot: Snapshot,
+        ) -> Result<Option<hylla_storage::SnapshotTime>, StorageError> {
+            self.inner.snapshot_time(scope, snapshot).await
+        }
+        async fn row_window_times(
+            &self,
+            uuid: &str,
+        ) -> Result<Option<hylla_storage::RowWindowTimes>, StorageError> {
+            self.inner.row_window_times(uuid).await
+        }
+        async fn node_windows(
+            &self,
+            scope: &Scope,
+            id: &NodeId,
+        ) -> Result<Vec<hylla_storage::RowWindowTimes>, StorageError> {
+            self.inner.node_windows(scope, id).await
         }
         async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
             self.inner.apply(cs).await
@@ -1837,13 +1909,51 @@ mod tests {
     /// declared width with one declared model — and the shipped unit
     /// declaration a seeded settings.db holds, because without one an
     /// embedding ingest refuses every parser node.
-    fn embedding_api(storage: Arc<dyn Storage>) -> LiveFeApi {
+    async fn embedding_api(storage: Arc<dyn Storage>) -> LiveFeApi {
         LiveFeApi::new(storage)
             .with_content_embedding(Ok(hylla_ingest::testing::content_embedding_runtime()))
-            .with_language_server_source(Arc::new(FixedServers::new(
-                hylla_ingest::testing::serverless_languages(),
-            )))
-            .with_prompt_profile_gate(any_declaration())
+            .with_language_server_source(Arc::new(declared_languages().await))
+            .with_prompt_profile_gate(real_declaration().await)
+    }
+
+    /// The prompt-declaration port every host wires, over its own
+    /// `settings.db`: the shipped artifact types, and a `default` prompt set
+    /// serving `code` that holds every body the shipped taxonomy requires, so
+    /// an ingest here is type-checked and prompt-checked as a host's is.
+    async fn real_declaration() -> Arc<SettingsPromptGate> {
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        settings
+            .seed_default_artifact_types()
+            .await
+            .expect("seed types");
+        let default = hylla_settings::ProfileName::parse("default").expect("set name");
+        let code = hylla_settings::ProfileName::parse("code").expect("type name");
+        if !settings
+            .group_list(None)
+            .await
+            .expect("list sets")
+            .items
+            .iter()
+            .any(|g| g.name == default)
+        {
+            settings.group_create(&default).await.expect("create set");
+        }
+        for (node_type, action) in hylla_prompt::Taxonomy::shipped()
+            .expect("taxonomy")
+            .required_coordinates()
+        {
+            settings
+                .prompt_upsert(&[], &default, &node_type, &action, "Summarize this.")
+                .await
+                .expect("seed body");
+        }
+        settings
+            .prompt_group_types_set(&default, std::slice::from_ref(&code))
+            .await
+            .expect("serve code");
+        Arc::new(SettingsPromptGate::new(settings, None))
     }
 
     /// Persisted vectors, read back through the REAL index rather than a
@@ -1991,6 +2101,39 @@ mod tests {
         }
         assert_eq!(spy.node_streams(), 0, "refused scope opened a node drain");
         assert_eq!(spy.edge_streams(), 0, "refused scope opened an edge drain");
+    }
+
+    /// The spy answers snapshot times from the real store it wraps, never with
+    /// the trait's refusal.
+    #[tokio::test]
+    async fn the_drain_spy_forwards_snapshot_times() {
+        use hylla_test_support::fixtures::{make_changeset, make_node};
+
+        let spy = DrainSpy::new(store().await);
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let c1 = Snapshot::committed(1).expect("c1");
+        let node = make_node(&artifact, "dated", c1.value());
+        spy.apply(make_changeset(scope.clone(), vec![node.clone()]))
+            .await
+            .expect("apply");
+
+        let made = spy
+            .snapshot_time(&scope, c1)
+            .await
+            .expect("forwarded")
+            .expect("the written snapshot is dated");
+        let windows = spy
+            .node_windows(&scope, &node.core.id)
+            .await
+            .expect("forwarded");
+        assert_eq!(windows.len(), 1);
+        let found = spy
+            .row_window_times(&windows[0].uuid)
+            .await
+            .expect("forwarded")
+            .expect("the row's uuid is found");
+        assert_eq!(found.start, made);
     }
 
     #[tokio::test]
@@ -3158,7 +3301,7 @@ mod tests {
     #[tokio::test]
     async fn ingest_start_walks_and_parses_a_real_small_rust_fixture() {
         let storage = embedding_store().await;
-        let api = embedding_api(storage.clone());
+        let api = embedding_api(storage.clone()).await;
 
         let dir = TempDir::new().expect("tempdir");
         std::fs::write(
@@ -3220,9 +3363,9 @@ mod tests {
     }
 
     /// Records whether the host's settings lock was held at the moment ingest
-    /// wrote its prompt-set row.
+    /// wrote its prompt-set row, then writes it through the real port.
     struct LockWitness {
-        inner: Arc<FixedDeclaration>,
+        inner: Arc<SettingsPromptGate>,
         lock: Arc<tokio::sync::Mutex<()>>,
         held_at_record: Arc<std::sync::Mutex<Option<bool>>>,
     }
@@ -3238,16 +3381,20 @@ mod tests {
                 .ingest_declaration(artifact_type, prompt_set)
                 .await
         }
-        async fn record_prompt_set(&self, _: &ArtifactRef, _: &str) -> Result<(), FeError> {
+        async fn record_prompt_set(
+            &self,
+            artifact: &ArtifactRef,
+            set: &str,
+        ) -> Result<(), FeError> {
             let held = self.lock.try_lock().is_err();
             *self.held_at_record.lock().expect("witness") = Some(held);
-            Ok(())
+            self.inner.record_prompt_set(artifact, set).await
         }
         async fn ingest_choices(&self) -> Result<crate::dto::IngestChoices, FeError> {
             self.inner.ingest_choices().await
         }
-        async fn set_type_default(&self, _: &str, _: Option<&str>) -> Result<(), FeError> {
-            Ok(())
+        async fn set_type_default(&self, kind: &str, set: Option<&str>) -> Result<(), FeError> {
+            self.inner.set_type_default(kind, set).await
         }
     }
 
@@ -3258,8 +3405,9 @@ mod tests {
         let lock = Arc::new(tokio::sync::Mutex::new(()));
         let held_at_record = Arc::new(std::sync::Mutex::new(None));
         let api = embedding_api(embedding_store().await)
+            .await
             .with_prompt_profile_gate(Arc::new(LockWitness {
-                inner: any_declaration(),
+                inner: real_declaration().await,
                 lock: Arc::clone(&lock),
                 held_at_record: Arc::clone(&held_at_record),
             }))
@@ -3331,167 +3479,44 @@ mod tests {
     const ABSENT_SERVER: &str = "hylla-fe-api-absent-language-server";
     const INSTALL_HINT: &str = "cargo install hylla-fe-api-absent-language-server";
 
-    /// A declaration port that type-checks every ingest against a type covering
-    /// `covers` and runs no prompt check: these tests are about the pipeline
-    /// beneath the declaration, which the three-host tests prove over a real
-    /// settings.db.
-    struct FixedDeclaration {
-        covers: Vec<&'static str>,
-    }
-
-    struct NoPromptCheck;
-
-    impl hylla_ingest::PlanGate for NoPromptCheck {
-        fn check(&self, _plan: &hylla_ingest::IngestPlan) -> Result<(), hylla_ingest::PlanRefusal> {
-            Ok(())
-        }
-    }
-
-    #[async_trait]
-    impl PromptProfileGate for FixedDeclaration {
-        async fn ingest_declaration(
-            &self,
-            artifact_type: &str,
-            prompt_set: &str,
-        ) -> Result<IngestDeclared, FeError> {
-            Ok(IngestDeclared {
-                artifact_type: hylla_ingest::ArtifactTypeCover {
-                    name: artifact_type.to_owned(),
-                    covers: self.covers.iter().map(|c| (*c).to_owned()).collect(),
-                    split: hylla_model::TypeSplit {
-                        splitter: hylla_model::Splitter::Lines,
-                        max_chars: std::num::NonZeroUsize::new(4000).expect("positive"),
-                    },
-                },
-                gate: Arc::new(NoPromptCheck),
-                prompt_set: prompt_set.to_owned(),
-            })
-        }
-
-        async fn record_prompt_set(&self, _: &ArtifactRef, _: &str) -> Result<(), FeError> {
-            Ok(())
-        }
-
-        async fn ingest_choices(&self) -> Result<crate::dto::IngestChoices, FeError> {
-            Ok(crate::dto::IngestChoices {
-                artifact_types: Vec::new(),
-                prompt_sets: Vec::new(),
-                wait_timeout_ms: 1,
-            })
-        }
-
-        async fn set_type_default(&self, _: &str, _: Option<&str>) -> Result<(), FeError> {
-            Ok(())
-        }
-    }
-
-    /// Every kind a test fixture here produces.
-    fn any_declaration() -> Arc<FixedDeclaration> {
-        Arc::new(FixedDeclaration {
-            covers: vec![
-                "rust",
-                "go",
-                "typescript",
-                "python",
-                "markdown",
-                "json",
-                "toml",
-                "yaml",
-                "lockfile",
-                "dockerfile",
-                "github-actions",
-            ],
-        })
-    }
-
-    /// A fixed declaration standing in for the host's settings.db.
-    struct FixedServers {
-        servers: hylla_ingest::LanguageServers,
-        containers: hylla_ingest::builder::LanguageContainers,
-    }
-
-    impl FixedServers {
-        fn new(servers: hylla_ingest::LanguageServers) -> Self {
-            Self {
-                servers,
-                containers: hylla_ingest::builder::LanguageContainers::default(),
-            }
-        }
-
-        fn with_containers(
-            mut self,
-            containers: hylla_ingest::builder::LanguageContainers,
-        ) -> Self {
-            self.containers = containers;
-            self
-        }
-    }
-
-    #[async_trait]
-    impl LanguageServerSource for FixedServers {
-        async fn language_servers(&self) -> Result<hylla_ingest::LanguageServers, FeError> {
-            Ok(self.servers.clone())
-        }
-
-        async fn embedding_units(&self) -> Result<hylla_ingest::EmbeddingUnits, FeError> {
-            Ok(hylla_ingest::testing::shipped_embedding_units())
-        }
-
-        async fn language_containers(
-            &self,
-        ) -> Result<hylla_ingest::builder::LanguageContainers, FeError> {
-            Ok(self.containers.clone())
-        }
-
-        async fn skip_list(&self) -> Result<hylla_ingest::skiplist::SkipList, FeError> {
-            Ok(hylla_ingest::skiplist::SkipList::shipped())
-        }
-    }
-
-    /// The fixed servers, with the skip list read through settings.db's own
-    /// source impl: the one leg under test is the row reaching the walk.
-    #[cfg(feature = "work-board")]
-    struct SettingsSkipList {
-        fixed: FixedServers,
-        settings: hylla_settings::SettingsDb,
-    }
-
-    #[cfg(feature = "work-board")]
-    #[async_trait]
-    impl LanguageServerSource for SettingsSkipList {
-        async fn language_servers(&self) -> Result<hylla_ingest::LanguageServers, FeError> {
-            self.fixed.language_servers().await
-        }
-
-        async fn embedding_units(&self) -> Result<hylla_ingest::EmbeddingUnits, FeError> {
-            self.fixed.embedding_units().await
-        }
-
-        async fn language_containers(
-            &self,
-        ) -> Result<hylla_ingest::builder::LanguageContainers, FeError> {
-            self.fixed.language_containers().await
-        }
-
-        async fn skip_list(&self) -> Result<hylla_ingest::skiplist::SkipList, FeError> {
-            LanguageServerSource::skip_list(&self.settings).await
-        }
-    }
-
-    /// An FE api whose skip list is `row` in a fresh settings.db.
-    #[cfg(feature = "work-board")]
-    async fn api_with_skip_row(storage: Arc<dyn Storage>, row: serde_json::Value) -> LiveFeApi {
+    /// The language-server port every host wires, over its own settings.db:
+    /// the shipped unit rules, every shipped language declared as needing no
+    /// server and forming no container, and no server declared, so an ingest
+    /// here launches none. A test declares more on the db it gets back.
+    async fn declared_languages() -> hylla_settings::SettingsDb {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("open settings");
         settings
+            .seed_default_unit_rules()
+            .await
+            .expect("seed unit rules");
+        for language in hylla_settings::shipped_language_requirements()
+            .expect("shipped seed")
+            .keys()
+        {
+            settings
+                .unit_language_set_requires_server(language, false)
+                .await
+                .expect("needs no server");
+            settings
+                .unit_language_set_container(language, None)
+                .await
+                .expect("forms no container");
+        }
+        settings
+    }
+
+    /// An FE api whose skip list is `row` in its settings.db.
+    async fn api_with_skip_row(storage: Arc<dyn Storage>, row: serde_json::Value) -> LiveFeApi {
+        let settings = declared_languages().await;
+        settings
             .setting_set(hylla_config::SKIP_LIST_ROW, &row)
             .await
             .expect("write the skip-list row");
-        embedding_api(storage).with_language_server_source(Arc::new(SettingsSkipList {
-            fixed: FixedServers::new(hylla_ingest::testing::serverless_languages()),
-            settings,
-        }))
+        embedding_api(storage)
+            .await
+            .with_language_server_source(Arc::new(settings))
     }
 
     /// A VALID row is applied, not only read: the declared directory drops out
@@ -3595,17 +3620,21 @@ mod tests {
         assert!(declared.root_markers("python").is_empty());
     }
 
-    fn absent_rust_server() -> Arc<dyn LanguageServerSource> {
-        Arc::new(FixedServers::new(
-            hylla_ingest::LanguageServers::new([(
-                "rust".to_owned(),
-                vec![hylla_ingest::ServerCandidate {
-                    install_hint: Some(INSTALL_HINT.to_owned()),
-                    ..hylla_ingest::ServerCandidate::new(ABSENT_SERVER, vec![])
-                }],
-            )])
-            .with_language_requirements(hylla_ingest::testing::serverless_requirements()),
-        ))
+    /// Rust's declared server is a command this machine does not have.
+    async fn absent_rust_server() -> Arc<dyn LanguageServerSource> {
+        let settings = declared_languages().await;
+        let candidate = hylla_settings::LspCandidate {
+            install_hint: Some(INSTALL_HINT.to_owned()),
+            ..hylla_settings::LspCandidate::new(ABSENT_SERVER, vec![])
+        };
+        settings
+            .lsp_declare(
+                &hylla_settings::LspDeclaration::new("rust", vec![candidate], None)
+                    .expect("a usable declaration"),
+            )
+            .await
+            .expect("declare rust's server");
+        Arc::new(settings)
     }
 
     /// The desktop and devserver ingest refuses code whose declared server
@@ -3614,7 +3643,9 @@ mod tests {
     #[tokio::test]
     async fn ingest_with_missing_server_is_a_typed_fe_error_with_install_hint() {
         let storage = embedding_store().await;
-        let api = embedding_api(storage.clone()).with_language_server_source(absent_rust_server());
+        let api = embedding_api(storage.clone())
+            .await
+            .with_language_server_source(absent_rust_server().await);
         let dir = TempDir::new().expect("tempdir");
         std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
             .expect("write fixture");
@@ -3695,6 +3726,89 @@ mod tests {
         );
     }
 
+    /// An open GDD edit session refuses the desktop and devserver ingest with
+    /// the pipeline's own typed object, answered as a 409 whose body carries it
+    /// as data, and the edit stays open (DL-234).
+    #[tokio::test]
+    async fn ingest_over_an_open_edit_session_is_a_conflict_carrying_the_session() {
+        let storage = embedding_store().await;
+        let api = embedding_api(storage.clone()).await;
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("README.md"), "# Notes\n\nIntro.\n").expect("write");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        let artifact = ArtifactRef::new("github.com/hylla-io/fe-edit-session", "main").unwrap();
+        let request = |version: &str| IngestRequest {
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
+            repo: repo.clone(),
+            artifact: artifact.clone(),
+            version: version.into(),
+        };
+        api.ingest_start(request("0.0.1"))
+            .await
+            .expect("first ingest");
+
+        let original = storage
+            .nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            })
+            .map(|row| row.expect("node row"))
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .find(|n| n.core.locator.is_some())
+            .expect("a located node to edit");
+        let mut edited = original.clone();
+        edited.core.content = Some("EDITED".into());
+        storage
+            .advance_working(WorkingAdvance {
+                node: edited,
+                expected_snapshot: original.version.version_start,
+                expected_region_hash: original.core.locator.clone().unwrap().region_hash,
+            })
+            .await
+            .expect("open an edit session");
+
+        let error = api
+            .ingest_start(request("0.0.2"))
+            .await
+            .expect_err("an open edit session must refuse the ingest");
+        let FeError::EditSessionOpen(refusal) = &error else {
+            panic!("expected FeError::EditSessionOpen, got {error:?}");
+        };
+        assert_eq!(
+            refusal,
+            &hylla_ingest::EditSessionOpen {
+                artifact: artifact.clone(),
+                band: 1,
+                row_count: 2,
+            }
+        );
+        let data = serde_json::to_value(refusal).expect("serializes");
+
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let json: serde_json::Value = serde_json::from_slice(&body).expect("json envelope");
+        assert_eq!(json["edit_session_open"], data, "{json}");
+        assert!(
+            json["error"]
+                .as_str()
+                .is_some_and(|m| m.contains("has unsaved edits")),
+            "{json}"
+        );
+
+        let head = storage
+            .get_node(&Scope::Artifact(artifact), &original.core.id)
+            .await
+            .expect("the edited row is open");
+        assert_eq!(head.core.content.as_deref(), Some("EDITED"));
+    }
+
     /// A text-route, missing-size or split refusal is fixed by the caller —
     /// the file, the ignore list or a declared size — so each maps to its own
     /// variant and answers 400, and the missing-size refusal carries its file
@@ -3761,6 +3875,73 @@ mod tests {
         }
     }
 
+    /// The app's form has its own "Leave files out" box taking one pattern per
+    /// line, so a CLI `--ignore '<p>'` line pasted there is a wrong pattern:
+    /// the form's refusals name the patterns and carry no paste line, while
+    /// the error's own text (CLI and MCP) keeps it.
+    #[test]
+    fn form_refusals_name_patterns_and_carry_no_paste_line() {
+        let unparseable = hylla_ingest::Unparseable::from_files(&["src/solver.jl".into()], &[])
+            .expect("one unparseable file");
+        let unsupported = hylla_ingest::UnsupportedLanguage {
+            languages: vec![hylla_ingest::UnsupportedLanguageFiles {
+                language: "c".into(),
+                formats: vec!["c".into()],
+                files: vec!["src/vec.c".into()],
+            }],
+            supported: vec!["rust".into()],
+        };
+        let unserved = hylla_ingest::UnservedLayout {
+            language: "rust".into(),
+            files: vec!["loose/lib.rs".into()],
+            root_markers: vec!["Cargo.toml".into()],
+            committed_tree_only: false,
+        };
+        let refused = hylla_ingest::Refused::of(
+            Some(unparseable.clone()),
+            Some(unsupported.clone()),
+            vec![unserved],
+        )
+        .expect("three refusals");
+        let cases = [
+            (
+                "unparseable",
+                FeError::Unparseable(unparseable),
+                vec!["`*.jl`"],
+            ),
+            (
+                "unsupported language",
+                FeError::UnsupportedLanguage(unsupported),
+                vec!["`*.c`"],
+            ),
+            (
+                "refused",
+                FeError::Refused(Box::new(refused)),
+                vec!["`*.jl`", "`*.c`", "`loose/lib.rs`"],
+            ),
+        ];
+        for (case, error, patterns) in cases {
+            assert!(
+                error.to_string().contains("Ready to paste: --ignore"),
+                "{case}: the CLI and MCP text keeps its paste line: {error}"
+            );
+            let message = error.wire_body()["error"]
+                .as_str()
+                .expect("error is text")
+                .to_owned();
+            assert!(
+                !message.contains("Ready to paste") && !message.contains("--ignore"),
+                "{case}: the form's refusal carries a CLI paste line: {message}"
+            );
+            for pattern in patterns {
+                assert!(
+                    message.contains(pattern),
+                    "{case}: the form's refusal does not name {pattern}: {message}"
+                );
+            }
+        }
+    }
+
     /// Every OTHER variant keeps the status it had before the explicit
     /// `MissingEmbeddingDeclaration` arm: one added arm must not reclassify a
     /// neighbour by widening the match.
@@ -3816,10 +3997,8 @@ mod tests {
     async fn ingest_start_surfaces_the_typed_missing_embedding_declaration() {
         let storage = store().await;
         let api = LiveFeApi::new(storage.clone())
-            .with_language_server_source(Arc::new(FixedServers::new(
-                hylla_ingest::testing::serverless_languages(),
-            )))
-            .with_prompt_profile_gate(any_declaration());
+            .with_language_server_source(Arc::new(declared_languages().await))
+            .with_prompt_profile_gate(real_declaration().await);
 
         let dir = TempDir::new().expect("tempdir");
         std::fs::write(
@@ -3871,6 +4050,7 @@ mod tests {
             .await
             .expect("seed types");
         let api = embedding_api(storage.clone())
+            .await
             .with_prompt_profile_gate(Arc::new(SettingsPromptGate::new(settings.clone(), None)));
 
         let dir = TempDir::new().expect("tempdir");
@@ -3977,6 +4157,7 @@ mod tests {
             .await
             .expect("open settings");
         let api = embedding_api(storage.clone())
+            .await
             .with_prompt_profile_gate(Arc::new(SettingsPromptGate::new(settings.clone(), None)));
         let dir = TempDir::new().expect("tempdir");
         std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
@@ -4184,21 +4365,26 @@ mod tests {
             kinds
         };
 
-        let declared: hylla_ingest::builder::LanguageContainers = [(
-            "rust".to_owned(),
-            LanguageContainer::new("package", ContainerScope::Directory).expect("usable kind"),
-        )]
-        .into_iter()
-        .collect();
+        let declared = declared_languages().await;
+        assert!(
+            declared
+                .unit_language_set_container(
+                    "rust",
+                    Some(
+                        &LanguageContainer::new("package", ContainerScope::Directory)
+                            .expect("usable kind"),
+                    ),
+                )
+                .await
+                .expect("declare rust's container"),
+            "rust has a unit row to declare it on"
+        );
 
         let storage = embedding_store().await;
         let api = LiveFeApi::new(Arc::clone(&storage))
             .with_content_embedding(Ok(hylla_ingest::testing::content_embedding_runtime()))
-            .with_language_server_source(Arc::new(
-                FixedServers::new(hylla_ingest::testing::serverless_languages())
-                    .with_containers(declared),
-            ))
-            .with_prompt_profile_gate(any_declaration());
+            .with_language_server_source(Arc::new(declared))
+            .with_prompt_profile_gate(real_declaration().await);
         let grouped =
             ArtifactRef::new("github.com/hylla-io/fe-container-declared", "main").unwrap();
         api.ingest_start(IngestRequest {
@@ -4219,6 +4405,7 @@ mod tests {
 
         let flat = ArtifactRef::new("github.com/hylla-io/fe-container-undeclared", "main").unwrap();
         embedding_api(Arc::clone(&storage))
+            .await
             .ingest_start(IngestRequest {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
@@ -4440,7 +4627,7 @@ mod tests {
     #[tokio::test]
     async fn a_failing_ingest_start_is_logged_once_at_the_boundary() {
         let storage = embedding_store().await;
-        let api = embedding_api(storage.clone());
+        let api = embedding_api(storage.clone()).await;
 
         let dir = TempDir::new().expect("tempdir");
         let missing = dir.path().join("never-created");
@@ -4586,8 +4773,7 @@ mod tests {
         );
     }
 
-    /// NOT `HYLLA_`-prefixed: that namespace rejects as an invalid NAME before
-    /// the unset-variable path is reached.
+    /// A name nothing sets, so the unset-variable path is the one reached.
     const ABSENT: &str = "FE_API_TEST_ABSENT_EMBED_KEY";
 
     /// The refusal is produced by the SHARED resolver over a real cascade whose
@@ -4632,6 +4818,7 @@ mod tests {
         let neighbour =
             ArtifactRef::new("github.com/hylla-io/fe-unresolvable-neighbour", "main").unwrap();
         embedding_api(storage.clone())
+            .await
             .ingest_start(IngestRequest {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
@@ -4792,7 +4979,7 @@ mod tests {
         use hylla_model::ReleaseStamp;
         use hylla_model::release::Version;
         let storage = embedding_store().await;
-        let api = embedding_api(storage.clone());
+        let api = embedding_api(storage.clone()).await;
 
         let dir = TempDir::new().expect("tempdir");
         std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
@@ -4842,7 +5029,8 @@ mod tests {
     #[tokio::test]
     async fn fe_api_malformed_release_version_records_no_mapping_row() {
         let storage = store().await;
-        let api = LiveFeApi::new(storage.clone()).with_prompt_profile_gate(any_declaration());
+        let api =
+            LiveFeApi::new(storage.clone()).with_prompt_profile_gate(real_declaration().await);
 
         let dir = TempDir::new().expect("tempdir");
         std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
@@ -4887,7 +5075,7 @@ mod tests {
     #[tokio::test]
     async fn graph_head_grows_across_a_real_ingest() {
         let storage = embedding_store().await;
-        let api = embedding_api(storage.clone());
+        let api = embedding_api(storage.clone()).await;
         let artifact = ArtifactRef::new("github.com/hylla-io/head-fixture", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
 
@@ -4959,7 +5147,7 @@ mod tests {
         use hylla_model::release::Version;
 
         let storage = embedding_store().await;
-        let api = embedding_api(storage.clone());
+        let api = embedding_api(storage.clone()).await;
         let artifact =
             ArtifactRef::new("github.com/hylla-io/release-retry-fixture", "main").unwrap();
         let dir = TempDir::new().expect("tempdir");
@@ -5029,7 +5217,7 @@ mod tests {
     #[tokio::test]
     async fn changed_repo_cannot_replay_the_same_release() {
         let storage = embedding_store().await;
-        let api = embedding_api(storage.clone());
+        let api = embedding_api(storage.clone()).await;
         let artifact =
             ArtifactRef::new("github.com/hylla-io/release-digest-fixture", "main").unwrap();
         let dir = TempDir::new().expect("tempdir");
@@ -5137,6 +5325,7 @@ mod tests {
         let history_before = node_history(storage.as_ref(), &artifact).await;
 
         let error = embedding_api(storage.clone())
+            .await
             .ingest_start(IngestRequest {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
@@ -5186,7 +5375,7 @@ mod tests {
     #[tokio::test]
     async fn next_candidate_waits_for_durable_mapping_and_old_release_fails_loudly() {
         let storage = embedding_store().await;
-        let api = embedding_api(storage.clone());
+        let api = embedding_api(storage.clone()).await;
         let artifact =
             ArtifactRef::new("github.com/hylla-io/stale-release-fixture", "main").unwrap();
         let dir = TempDir::new().expect("tempdir");
@@ -5288,7 +5477,7 @@ mod tests {
         let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
 
         let error = LiveFeApi::new(storage.clone())
-            .with_prompt_profile_gate(any_declaration())
+            .with_prompt_profile_gate(real_declaration().await)
             .ingest_start(IngestRequest {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
@@ -5351,7 +5540,7 @@ mod tests {
     #[tokio::test]
     async fn ingest_start_persists_a_vector_row_per_eligible_content_node() {
         let storage = embedding_store().await;
-        let api = embedding_api(storage.clone());
+        let api = embedding_api(storage.clone()).await;
         let artifact = ArtifactRef::new("github.com/hylla-io/fe-embed-rows", "main").unwrap();
 
         let dir = TempDir::new().expect("tempdir");
@@ -5389,7 +5578,7 @@ mod tests {
     #[tokio::test]
     async fn a_declared_vector_mode_is_answered_by_the_vector_index() {
         let storage = embedding_store().await;
-        let api = embedding_api(storage.clone());
+        let api = embedding_api(storage.clone()).await;
         let artifact = ArtifactRef::new("github.com/hylla-io/fe-vector-leg", "main").unwrap();
 
         let dir = TempDir::new().expect("tempdir");
@@ -5457,7 +5646,7 @@ mod tests {
         use hylla_test_support::fixtures::{make_changeset, make_node};
 
         let storage = embedding_store().await;
-        let api = embedding_api(storage.clone());
+        let api = embedding_api(storage.clone()).await;
         let artifact = ArtifactRef::new("github.com/hylla-io/fe-vector-blend", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
         let mut refuted = make_node(&artifact, "a_refuted", 1);
@@ -5532,7 +5721,7 @@ mod tests {
         use hylla_test_support::fixtures::{make_changeset, make_node};
 
         let storage = embedding_store().await;
-        let api = embedding_api(storage.clone());
+        let api = embedding_api(storage.clone()).await;
         let artifact =
             ArtifactRef::new("github.com/hylla-io/fe-vector-structural", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
@@ -5609,7 +5798,7 @@ mod tests {
         use hylla_test_support::fixtures::{make_changeset, make_node};
 
         let storage = embedding_store().await;
-        let api = embedding_api(storage.clone());
+        let api = embedding_api(storage.clone()).await;
         let embedded =
             ArtifactRef::new("github.com/hylla-io/fe-unscoped-embedded", "main").unwrap();
         let structural =
@@ -5722,7 +5911,7 @@ mod tests {
     #[tokio::test]
     async fn zero_eligible_ingest_succeeds_and_mints_no_vector_row() {
         let storage = embedding_store().await;
-        let api = embedding_api(storage.clone());
+        let api = embedding_api(storage.clone()).await;
         let artifact = ArtifactRef::new("github.com/hylla-io/fe-zero-eligible", "main").unwrap();
 
         let dir = TempDir::new().expect("tempdir");

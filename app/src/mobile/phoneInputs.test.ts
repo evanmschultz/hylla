@@ -34,6 +34,20 @@ function unlayered(css: string): string {
   const { start, end, body } = floorBlock(css);
   return start < 0 ? css : css.slice(0, start) + body + css.slice(end);
 }
+/** The body of the first `@layer <name> {` block, braces matched; "" if none. */
+function layerBlock(css: string, name: string): string {
+  const open = `@layer ${name} {`;
+  const start = css.indexOf(open);
+  if (start < 0) return "";
+  let depth = 0;
+  for (let i = start + open.length - 1; i < css.length; i++) {
+    if (css[i] === "{") depth++;
+    else if (css[i] === "}" && --depth === 0)
+      return css.slice(start + open.length, i);
+  }
+  throw new Error(`${name} layer block never closes`);
+}
+
 const MAIN = readFileSync(resolve(__dirname, "main.tsx"), "utf8");
 const LAYERS = (() => {
   try {
@@ -169,12 +183,42 @@ describe("phone: every focusable text field renders >= 16px", () => {
     );
   });
 
+  // WebKit resets touch-action at every element that scrolls, so the root's
+  // value never reached the keys sheet's buttons and each tap there waited
+  // for a second one. The control under the finger has to say it itself.
+  // jsdom computes no WebKit "used" value; it shows what the button declares.
+  const SCROLLED_BUTTON =
+    '<div style="overflow-y:auto"><button data-probe>Control</button></div>';
+
+  it("a button inside a scroller declares manipulation itself", () => {
+    const base = layerBlock(CSS, "base");
+    expect(base).toMatch(/\*\s*\{\s*touch-action:\s*manipulation;\s*\}/);
+    const layered = document.createElement("style");
+    layered.textContent = base;
+    document.head.appendChild(layered);
+    try {
+      expect(getComputedStyle(mountCase(SCROLLED_BUTTON)).touchAction).toBe(
+        "manipulation",
+      );
+    } finally {
+      layered.remove();
+    }
+  });
+
+  it("control: the root's value alone leaves that button without it", () => {
+    expect(getComputedStyle(mountCase(SCROLLED_BUTTON)).touchAction).not.toBe(
+      "manipulation",
+    );
+  });
+
   // Panels and dialogs portal out of the shell, so without these they keep
   // the full layout viewport and the keyboard covers their lower part.
   it("panels and dialogs end where the keyboard starts", () => {
     const rules = [...(style.sheet?.cssRules ?? [])] as CSSStyleRule[];
     const rule = (selector: string) =>
-      rules.find((r) => r.selectorText.split(/,\s*/).includes(selector))?.style;
+      // A layer block is a rule with no selector of its own.
+      rules.find((r) => r.selectorText?.split(/,\s*/).includes(selector))
+        ?.style;
     const side = rule('[data-slot="sheet-content"][data-side="right"]');
     expect(side?.getPropertyValue("height")).toBe("var(--vv-height, 100dvh)");
     expect(side?.getPropertyValue("top")).toBe("var(--vv-top, 0px)");
@@ -183,11 +227,12 @@ describe("phone: every focusable text field renders >= 16px", () => {
         "height",
       ),
     ).toBe("var(--vv-height, 100dvh)");
+    const bottom = rule('[data-slot="sheet-content"][data-side="bottom"]');
+    expect(bottom?.getPropertyValue("bottom")).toBe("var(--vv-bottom, 0px)");
+    // Clear of the status bar: a tall sheet's close sat under the battery.
     expect(
-      rule('[data-slot="sheet-content"][data-side="bottom"]')?.getPropertyValue(
-        "bottom",
-      ),
-    ).toBe("var(--vv-bottom, 0px)");
+      (bottom?.getPropertyValue("max-height") ?? "").replace(/\s+/g, ""),
+    ).toBe("calc(var(--vv-height,100dvh)-var(--safe-top,0px))");
     for (const dialog of [
       '[data-slot="dialog-content"]',
       '[data-slot="alert-dialog-content"]',
@@ -204,6 +249,23 @@ describe("phone: every focusable text field renders >= 16px", () => {
     }
   });
 
+  // Folded to its one line, the keys sheet is a strip the reader keeps while
+  // using the screen; sat on the bottom edge it covered the tab bar.
+  it("the folded keys sheet stands above the tab bar", () => {
+    const rules = [...(style.sheet?.cssRules ?? [])] as CSSStyleRule[];
+    const folded = rules.find((r) =>
+      r.selectorText
+        ?.split(/,\s*/)
+        .includes(
+          '[data-slot="sheet-content"][data-side="bottom"][data-terminal-keys-sheet][data-folded]',
+        ),
+    )?.style;
+    const flat = (name: string) =>
+      (folded?.getPropertyValue(name) ?? "").replace(/\s+/g, "");
+    expect(flat("bottom")).toContain("var(--vv-bottom,0px)");
+    expect(flat("bottom")).toContain("var(--phone-tab-bar-height,0px)");
+  });
+
   // A height-only query also fires upright on a zoomed phone with the keyboard
   // up, where Send beside the box squeezes it to a sliver. jsdom evaluates no
   // container or media query, so this reads the nesting; the Playwright
@@ -213,7 +275,9 @@ describe("phone: every focusable text field renders >= 16px", () => {
     expect(code).toMatch(
       /@media \(orientation: landscape\) \{\s*@container card-panel \(max-height: 260px\) \{/,
     );
-    expect(code.match(/@container card-panel/g)).toHaveLength(1);
+    expect(
+      code.match(/@container card-panel \(max-height: 260px\)/g),
+    ).toHaveLength(1);
   });
 
   it("is loaded only by the phone entry", () => {

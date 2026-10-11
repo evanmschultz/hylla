@@ -22,9 +22,8 @@ use std::num::NonZeroU32;
 use anyhow::Context;
 use camino::Utf8Path;
 use hylla_config::{
-    Cascade, DataDirs, EMBED_BATCH_DEFAULTS_TOML, Layer, PathProvenance, Resolved, ResolvedPath,
-    STORAGE_WRITE_DEFAULTS_TOML, WEIGHTS_DEFAULTS_TOML, WORKFLOW_RUN_DEFAULTS_TOML, WeightsConfig,
-    models, resolve_data_dirs, resolve_git_identity, resolve_storage_write_contention,
+    Cascade, DataDirs, Layer, PathProvenance, Resolved, ResolvedPath, WeightsConfig, models,
+    resolve_data_dirs, resolve_git_identity, resolve_storage_write_contention,
     resolve_weights_config,
 };
 use hylla_mcp::{CommitIdentity, TrustGate};
@@ -45,9 +44,9 @@ pub fn own_gate() -> anyhow::Result<hylla_harness::GateProgram> {
 }
 
 /// Builds the shared cascade every subcommand uses: shipped definitions
-/// (`hylla-config`'s [`WEIGHTS_DEFAULTS_TOML`], [`EMBED_BATCH_DEFAULTS_TOML`] and
-/// their siblings, disjoint keys, folded as ONE conceptual defaults layer) < an
-/// optional `--config` TOML file < the process environment.
+/// ([`hylla_config::SHIPPED_DEFAULTS_TOML`], disjoint keys, folded as ONE
+/// conceptual defaults layer) < an optional `--config` TOML file < the process
+/// environment.
 ///
 /// No path is defaulted here (INV-010's one path authority): every on-disk
 /// location, the GDD write-ahead log included, resolves under the data root
@@ -63,7 +62,7 @@ pub fn own_gate() -> anyhow::Result<hylla_harness::GateProgram> {
 /// batch bound: `resolve_max_batch_tokens` reads the cascade and compiles no
 /// fallback, so a CLI that never pushed this layer could not ingest at all.
 ///
-/// [`WORKFLOW_RUN_DEFAULTS_TOML`] is here for the same reason and it is the only
+/// The workflow-run definition is here for the same reason and it is the only
 /// thing that makes those bounds real: `SpawnerComposition`/`RunComposition`
 /// take every bound as a caller-resolved declaration, and a definition that
 /// existed in `hylla-config` but was never folded in HERE would reach no binary
@@ -79,41 +78,7 @@ pub fn build_cascade(config_path: Option<&Utf8Path>) -> anyhow::Result<Cascade> 
 /// The folded shipped-definitions layer group, least specific in every cascade
 /// this crate builds.
 pub(crate) fn push_shipped_defaults(cascade: &mut Cascade) -> anyhow::Result<()> {
-    cascade
-        .push(Layer::defaults(WEIGHTS_DEFAULTS_TOML).context("build the weights defaults layer")?);
-    cascade.push(
-        Layer::defaults(EMBED_BATCH_DEFAULTS_TOML)
-            .context("build the embed-batch defaults layer")?,
-    );
-    cascade.push(
-        Layer::defaults(WORKFLOW_RUN_DEFAULTS_TOML)
-            .context("build the workflow-run defaults layer")?,
-    );
-    cascade.push(
-        Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML)
-            .context("build the storage-write defaults layer")?,
-    );
-    cascade.push(
-        Layer::defaults(hylla_config::SPLIT_DEFAULTS_TOML)
-            .context("build the content-split defaults layer")?,
-    );
-    cascade.push(
-        Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML)
-            .context("build the work-limits defaults layer")?,
-    );
-    cascade.push(
-        Layer::defaults(hylla_config::PDF_GATE_DEFAULTS_TOML)
-            .context("build the pdf-gate defaults layer")?,
-    );
-    cascade.push(
-        Layer::defaults(hylla_config::NOTIFY_DEFAULTS_TOML)
-            .context("build the question-notify defaults layer")?,
-    );
-    cascade.push(
-        Layer::defaults(hylla_config::INGEST_WAIT_DEFAULTS_TOML)
-            .context("build the ingest-wait defaults layer")?,
-    );
-    Ok(())
+    hylla_config::push_shipped_defaults(cascade).context("build the shipped defaults layers")
 }
 
 /// The corpus write-contention policy `cascade` declares, as the adapter's
@@ -438,6 +403,28 @@ pub async fn open_settings_db(config_path: Option<&Utf8Path>) -> anyhow::Result<
     db.seed_default_attachment_limits()
         .await
         .with_context(|| format!("seed the attachment size limit into {path}"))?;
+    // Insert-if-absent: an agent's file from outside the project is copied
+    // into the folder this declares, and without it nothing is copied.
+    db.seed_default_attachment_folder()
+        .await
+        .with_context(|| format!("seed the attachments folder into {path}"))?;
+    // Insert-if-absent: a marked copy is saved only where its keep is declared.
+    db.seed_default_unsent_upload_keep()
+        .await
+        .with_context(|| format!("seed the keep for unsent marked copies into {path}"))?;
+    // Insert-if-absent: board embeddings ship off, and a user's choice survives.
+    db.seed_default_board_search()
+        .await
+        .with_context(|| format!("seed the board search setting into {path}"))?;
+    // Insert-if-absent: what the person writes starts addressed to these.
+    db.seed_default_board_recipients()
+        .await
+        .with_context(|| format!("seed the default board recipients into {path}"))?;
+    // Insert-if-absent, as the desktop app seeds it: the terminal tools reach
+    // the desktop's terminals under these bounds, whichever host opens first.
+    db.seed_default_terminal_sessions()
+        .await
+        .with_context(|| format!("seed the terminal session bounds into {path}"))?;
     Ok(db)
 }
 
@@ -1327,7 +1314,11 @@ mod tests {
             panic!("the row turned notify on");
         };
         assert_eq!(
-            sink.url.provenance,
+            sink.ntfy
+                .as_ref()
+                .expect("the row declared ntfy")
+                .url
+                .provenance,
             Provenance::Settings("notify".to_owned())
         );
         assert_eq!(sink.timeout_ms.value.get(), 7, "env must outrank the row");
@@ -1477,7 +1468,7 @@ mod tests {
         let storage = open_storage(Some(&config)).await.expect("the corpus opens");
 
         let mut shipped = Cascade::new();
-        shipped.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).unwrap());
+        shipped.push(Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML).unwrap());
         let definition = resolve_storage_write_contention(&shipped).unwrap();
         let expected = hylla_storage_sqlite::WriteContention::from_millis(
             definition.busy_timeout_ms.value,

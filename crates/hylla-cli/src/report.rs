@@ -10,8 +10,8 @@
 use hylla_workflow::RunStatus;
 use serde::Serialize;
 
+use crate::cmd::board::BoardReport;
 use crate::cmd::config::ConfigReport;
-use crate::cmd::data::MigrateReport;
 use crate::cmd::ingest::IngestRunReport;
 use crate::cmd::lsp::LspReport;
 use crate::cmd::retraction::RetractionReport;
@@ -19,6 +19,7 @@ use crate::cmd::routes::RoutesReport;
 use crate::cmd::search::SearchCliReport;
 use crate::cmd::settings::SettingsReport;
 use crate::cmd::skill::SkillReport;
+use crate::cmd::terminal::TerminalReport;
 use crate::cmd::trust::TrustReport;
 use crate::cmd::workflow::WorkflowRunReport;
 
@@ -35,8 +36,6 @@ pub enum Report {
     Skill(SkillReport),
     /// `hylla config show`'s result.
     Config(ConfigReport),
-    /// `hylla data migrate`'s result — source→target paths + copied counts.
-    Migrate(MigrateReport),
     /// `hylla trust {list,add,revoke}`'s result.
     Trust(TrustReport),
     /// `hylla lsp {list,add,remove}`'s result.
@@ -47,6 +46,8 @@ pub enum Report {
     Settings(SettingsReport),
     /// `hylla search`'s result — ranked hits plus the drain/truncation state.
     Search(SearchCliReport),
+    /// `hylla terminal {list,close}`'s result.
+    Terminal(TerminalReport),
     /// `hylla ingest retractions`' result — real veracity-reconcile counts plus
     /// resolved conflicts + unmatched DOIs surfaced verbatim.
     Retraction(RetractionReport),
@@ -54,6 +55,8 @@ pub enum Report {
     /// it drove. Field contract and secret discipline live on
     /// [`WorkflowRunReport`].
     Workflow(WorkflowRunReport),
+    /// `hylla board`'s result: what the change left in place.
+    Board(BoardReport),
 }
 
 /// How many hits the HUMAN search line lists before it says it is previewing.
@@ -197,6 +200,21 @@ impl Report {
                         "; WARNING: NO body found for declaration(s), summaries above them are \
                          ungrounded: {}",
                         unlinked.join(", ")
+                    ));
+                }
+                // No edge from these is no evidence they call nothing.
+                if !r.ingest.call_hierarchy_gaps.is_empty() {
+                    let unplaced: Vec<&str> = r
+                        .ingest
+                        .call_hierarchy_gaps
+                        .iter()
+                        .map(|g| g.node_id.as_str())
+                        .collect();
+                    line.push_str(&format!(
+                        "; NO calls asked for {} declaration(s) the language server placed no \
+                         callable at: {}",
+                        unplaced.len(),
+                        unplaced.join(", ")
                     ));
                 }
                 // A re-export with no edge is summarised without what it exposes.
@@ -374,6 +392,8 @@ impl Report {
                 ),
             },
             Report::Settings(r) => r.human(),
+            Report::Board(r) => r.line.clone(),
+            Report::Terminal(r) => r.human(),
             Report::Routes(r) => match r {
                 RoutesReport::List { entries, truncated } => {
                     let mut out =
@@ -442,16 +462,6 @@ impl Report {
                 }
                 out
             }
-            Report::Migrate(r) => format!(
-                "migrated corpus db {} -> {} ({} bytes); {} blob(s) ({} bytes) {} -> {}; source left intact",
-                r.corpus_db_from,
-                r.corpus_db_to,
-                r.corpus_db_bytes,
-                r.blobs_copied,
-                r.blob_bytes,
-                r.blobs_from,
-                r.blobs_to,
-            ),
             Report::Retraction(r) => {
                 // L4: counts for ALL outcome vectors ALWAYS appear (a `0` is a
                 // truthful "none", never an omission), then every non-empty
@@ -644,36 +654,6 @@ mod tests {
         insta::assert_snapshot!(json);
     }
 
-    fn migrate_report() -> Report {
-        Report::Migrate(crate::cmd::data::MigrateReport {
-            corpus_db_from: "/proj/.hylla/db.sqlite3".to_string(),
-            corpus_db_to: "/data/io.hylla.app/hylla.db".to_string(),
-            corpus_db_bytes: 4096,
-            blobs_from: "/proj/.hylla/blobs".to_string(),
-            blobs_to: "/data/io.hylla.app/blobs".to_string(),
-            blobs_copied: 3,
-            blob_bytes: 512,
-        })
-    }
-
-    /// (d) Snapshot of `hylla data migrate --json` — the migration report shape
-    /// a scripting harness relies on; a field rename shows as a snapshot diff.
-    #[test]
-    fn migrate_report_json_shape_snapshot() {
-        let json = serde_json::to_string_pretty(&migrate_report()).unwrap();
-        insta::assert_snapshot!(json);
-    }
-
-    #[test]
-    fn migrate_human_output_names_both_ends_and_source_intact() {
-        assert_eq!(
-            migrate_report().human(),
-            "migrated corpus db /proj/.hylla/db.sqlite3 -> /data/io.hylla.app/hylla.db \
-             (4096 bytes); 3 blob(s) (512 bytes) /proj/.hylla/blobs -> \
-             /data/io.hylla.app/blobs; source left intact"
-        );
-    }
-
     fn trust_added_report() -> Report {
         Report::Trust(TrustReport::Added {
             path: "/w/proj".to_string(),
@@ -702,7 +682,7 @@ mod tests {
         assert_eq!(v["decision"], "trusted");
     }
 
-    /// Snapshot of `hylla trust add --json` (like Config/Migrate) — a field
+    /// Snapshot of `hylla trust add --json` (like Config) — a field
     /// rename or a reintroduced `kind` collision shows as a reviewable diff.
     #[test]
     fn trust_added_report_json_shape_snapshot() {
@@ -1401,6 +1381,27 @@ mod tests {
             line.contains("x@main::src/lib.rs/report (server placed it nowhere)"),
             "{line}"
         );
+    }
+
+    /// A declaration the server placed no callable at reaches the human line
+    /// by node id, so no edge from it is read as calling nothing.
+    #[test]
+    fn ingest_human_line_names_call_hierarchy_gaps() {
+        let report = ingest_report(crate::cmd::ingest::IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                call_hierarchy_gaps: vec![hylla_ingest::CallHierarchyGap {
+                    node_id: "x@main::src/lib.rs/windows_only".to_string(),
+                }],
+                ..Default::default()
+            },
+            doi_bind_error: None,
+        });
+        let line = report.human();
+        assert!(
+            line.contains("NO calls asked for 1 declaration(s)"),
+            "{line}"
+        );
+        assert!(line.contains("x@main::src/lib.rs/windows_only"), "{line}");
     }
 
     /// A re-export left unlinked reaches the human line by file and line.

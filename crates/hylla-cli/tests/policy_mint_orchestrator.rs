@@ -27,12 +27,20 @@ const CLIENT_NAME: &str = "orchestrator-policy-test";
 
 /// Every tool the orchestrator ceiling keeps. The corpus reads carry the full authority
 /// triple; the board tools and skill list touch no corpus.
-const KEPT: [&str; 17] = [
+const KEPT: [&str; 25] = [
+    "hylla_board_column_change",
+    "hylla_board_columns",
     "hylla_board_get",
+    "hylla_board_search",
+    "hylla_card_ack",
     "hylla_card_archive",
     "hylla_card_attach",
     "hylla_card_delete",
+    "hylla_card_edit",
+    "hylla_card_history",
     "hylla_card_move",
+    "hylla_card_pin",
+    "hylla_card_style",
     "hylla_card_unarchive",
     "hylla_concept_group",
     "hylla_god_nodes",
@@ -46,22 +54,37 @@ const KEPT: [&str; 17] = [
     "hylla_skill_list",
     "hylla_skill_run",
 ];
-const UNPINNED: [&str; 7] = [
+const UNPINNED: [&str; 15] = [
+    "hylla_board_column_change",
+    "hylla_board_columns",
     "hylla_board_get",
+    "hylla_board_search",
+    "hylla_card_ack",
     "hylla_card_archive",
     "hylla_card_attach",
     "hylla_card_delete",
+    "hylla_card_edit",
+    "hylla_card_history",
     "hylla_card_move",
+    "hylla_card_pin",
+    "hylla_card_style",
     "hylla_card_unarchive",
     "hylla_skill_list",
 ];
 /// The kept tools only an unbound serve answers.
-const ORCHESTRATOR_ONLY: [&str; 6] = [
+const ORCHESTRATOR_ONLY: [&str; 13] = [
+    "hylla_board_column_change",
+    "hylla_board_columns",
     "hylla_board_get",
+    "hylla_board_search",
     "hylla_card_archive",
     "hylla_card_attach",
     "hylla_card_delete",
+    "hylla_card_edit",
+    "hylla_card_history",
     "hylla_card_move",
+    "hylla_card_pin",
+    "hylla_card_style",
     "hylla_card_unarchive",
 ];
 const PINNED_ARGS: [&str; 3] = ["artifact_id", "branch", "version_pin"];
@@ -160,6 +183,7 @@ impl Fixture {
                     key: CARD.to_owned(),
                     author: Author::new("developer").expect("author"),
                     body: "wire the orchestrator".to_owned(),
+                    to: Vec::new(),
                 },
                 &[],
             )
@@ -171,6 +195,7 @@ impl Fixture {
                 key: "kc-comment".to_owned(),
                 author: Author::new("builder").expect("author"),
                 body: "tests red first".to_owned(),
+                to: Vec::new(),
             },
             &[(WorkEdgeKind::On, card.id)],
         )

@@ -13,7 +13,6 @@ import {
   screenGrid,
   steadyFontSize,
 } from "./gridFit";
-import { chordAction, ctrlChord, NO_MODS } from "./keys";
 import { viewportBox } from "./viewport";
 
 const CELL = { advance: 0.6, line: 1.25 };
@@ -309,32 +308,5 @@ describe("screenGrid at a whole number of cells", () => {
       screenGrid({ width: 378, height: 500 }, { advance: 0.6, line: 1.25 }, 14)
         ?.cols,
     ).toBe(45);
-  });
-});
-
-describe("key mapping", () => {
-  it("arrows follow DECCKM and Ctrl", () => {
-    const at = (applicationCursor: boolean) => ({
-      applicationCursor,
-      altScreen: true,
-      desktopIsMac: false,
-    });
-    const ctrl = { ...NO_MODS, ctrl: true };
-    const data = (a: ReturnType<typeof chordAction>) =>
-      a.kind === "bytes" ? a.data : a.kind;
-    expect(data(chordAction(NO_MODS, "up", at(false)))).toBe("\x1b[A");
-    expect(data(chordAction(NO_MODS, "up", at(true)))).toBe("\x1bOA");
-    expect(data(chordAction(ctrl, "left", at(true)))).toBe("\x1b[1;5D");
-    expect(data(chordAction(ctrl, "esc", at(false)))).toBe("\x1b");
-    expect(data(chordAction(NO_MODS, "tab", at(false)))).toBe("\t");
-  });
-
-  it("Ctrl chords map letters to C0 and refuse multi-char input", () => {
-    expect(ctrlChord("c")).toBe("\x03");
-    expect(ctrlChord("C")).toBe("\x03");
-    expect(ctrlChord(" ")).toBe("\x00");
-    expect(ctrlChord("?")).toBe("\x7f");
-    expect(ctrlChord("1")).toBeNull();
-    expect(ctrlChord("ab")).toBeNull();
   });
 });

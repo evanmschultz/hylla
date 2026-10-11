@@ -17,10 +17,19 @@ export type InApp = {
   text?: { title: string; body: string };
   /** The command ended with a failing status: the bell says failed. */
   failed?: boolean;
+  /**
+   * What the bell lists it as, when that differs from the kind the desktop
+   * routes it by: a comment travels as a question but is listed as itself.
+   */
+  bellKind?: NotificationKind;
   onOpen: () => void;
   /** Shows its own toast instead of the plain one. */
   showToast?: () => void;
 };
+
+/** What the person reads when a wait was pushed without checking the board. */
+export const BOARD_UNCHECKED =
+  "Couldn't check the board, so your device was told anyway.";
 
 const BELL_KIND: Record<NoticeRequest["kind"], NotificationKind> = {
   attention: "attention",
@@ -53,9 +62,10 @@ export async function sendNotice(
   useAgentStore.getState().pushNotification({
     source: "terminal",
     agent: inApp.agent,
-    kind: inApp.failed ? "error" : BELL_KIND[request.kind],
+    kind: inApp.failed ? "error" : (inApp.bellKind ?? BELL_KIND[request.kind]),
     tabId: target.kind === "terminal" ? target.tabId : 0,
     leafId: target.kind === "terminal" ? target.leafId : 0,
+    session: target.kind === "terminal" ? target.session : null,
     title: inApp.label,
     questionId: target.kind === "question" ? target.questionId : undefined,
     read: outcome.desktop === "seen",
@@ -71,10 +81,18 @@ export async function sendNotice(
       duration: 6000,
     });
   }
+  if (outcome.desktopError) {
+    toast.error("This computer's notice did not show.", {
+      description: outcome.desktopError,
+    });
+  }
   if (outcome.phone === "failed") {
-    toast.error("Your phone was not told.", {
+    toast.error("Your device was not told.", {
       description: outcome.phoneError ?? undefined,
     });
+  } else if (outcome.phone === "sent" && outcome.boardUnchecked) {
+    // The reason is technical and already in the desktop's log.
+    toast(BOARD_UNCHECKED);
   }
   return outcome;
 }

@@ -19,6 +19,7 @@ import {
   isAutoSaveMode,
 } from "@/modules/settings/autoSaveMode";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import {
   AUTO_SAVE_DELAY_MAX,
   AUTO_SAVE_DELAY_MIN,
@@ -39,10 +40,11 @@ import {
 import { useShortcutLabel } from "@/modules/shortcuts";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { LspServersGroup } from "../components/LspServersGroup";
 import { SectionHeader } from "../components/SectionHeader";
 import { SettingRow } from "../components/SettingRow";
+import { SizeSelect } from "./fontRows";
 
 const AUTO_SAVE_STEP_SECONDS = 0.1;
 
@@ -68,19 +70,12 @@ export function EditorSection() {
     <div className="flex flex-col gap-6">
       <SectionHeader
         title="Editor"
-        description="Editing behavior, saving, and language servers."
+        description="Editing, saving and language servers."
       />
 
       <div className="flex flex-col gap-2">
         <Label>Appearance</Label>
-        <SettingRow
-          title="Own font size for the editor"
-          description={
-            editorFontOverride
-              ? "On: the editor uses the size below."
-              : "Off: the editor follows Font size in General."
-          }
-        >
+        <SettingRow title="Own font size for the editor">
           <Switch
             aria-label="Own font size for the editor"
             data-testid="editor-font-override"
@@ -89,44 +84,21 @@ export function EditorSection() {
           />
         </SettingRow>
         {editorFontOverride && (
-          <SettingRow
-            title="Editor font size"
-            description="Code editor text only."
-          >
-            <Select
-              value={String(editorFontSize)}
-              onValueChange={(v) => void setEditorFontSize(Number(v))}
-            >
-              <SelectTrigger
-                aria-label="Editor font size"
-                data-testid="editor-font-size"
-                size="sm"
-                className="h-8 w-28 text-[0.75rem]"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {EDITOR_FONT_SIZES.map((size) => (
-                  <SelectItem
-                    key={size}
-                    value={String(size)}
-                    className="text-[0.75rem]"
-                  >
-                    {size} px
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+          <SettingRow title="Editor font size">
+            <SizeSelect
+              label="Editor font size"
+              testId="editor-font-size"
+              value={editorFontSize}
+              sizes={EDITOR_FONT_SIZES}
+              onChange={(v) => void setEditorFontSize(v)}
+            />
           </SettingRow>
         )}
       </div>
 
       <div className="flex flex-col gap-2">
         <Label>Editing</Label>
-        <SettingRow
-          title="Vim mode"
-          description="Enable Vim keybindings in the code editor."
-        >
+        <SettingRow title="Vim mode" description="Vim keys in the editor.">
           <Switch
             aria-label="Vim mode"
             checked={vimMode}
@@ -135,7 +107,7 @@ export function EditorSection() {
         </SettingRow>
         <SettingRow
           title="Word wrap"
-          description="Wrap long lines instead of scrolling horizontally."
+          description="Wrap long lines, no sideways scroll."
         >
           <Switch
             aria-label="Word wrap"
@@ -150,7 +122,7 @@ export function EditorSection() {
         <AutoSaveSettings />
         <SettingRow
           title="Format on save"
-          description="Format the file when it saves. Not when saving after a delay."
+          description="Not for saves after a delay."
         >
           <Switch
             aria-label="Format on save"
@@ -162,7 +134,7 @@ export function EditorSection() {
           <>
             <SettingRow
               title="Formatter"
-              description="Language server formats the buffer before writing; external tools run on the saved file from your PATH."
+              description="Tools run from your PATH."
             >
               <FormatterSelect
                 label="Formatter"
@@ -181,44 +153,88 @@ export function EditorSection() {
   );
 }
 
+/** Short enough to fit the control on a phone (DL-461). */
 const AUTO_SAVE_LABELS: Record<AutoSaveMode, string> = {
   off: "Off",
-  afterDelay: "After a short wait",
-  onFocusChange: "When you leave the editor",
-  onWindowChange: "When you leave the app",
+  afterDelay: "After a delay",
+  onFocusChange: "On editor leave",
+  onWindowChange: "On window leave",
 };
+
+/** How a person saves by hand: the phone has no Ctrl key, only its Save button. */
+type SaveWords = { without: string; only: string; leave: string };
+
+function saveWords(saveKey: string): SaveWords {
+  return isPhoneBuild()
+    ? {
+        without: "tapping Save",
+        only: "tap Save",
+        leave: "tap or move out of the editor",
+      }
+    : {
+        without: saveKey,
+        only: `press ${saveKey}`,
+        leave: "click or move out of the editor",
+      };
+}
+
+/** What each mode does, under the control: the label only names it. */
+function autoSaveHelp(mode: AutoSaveMode, words: SaveWords): string {
+  switch (mode) {
+    case "off":
+      return `Saves only when you ${words.only}.`;
+    case "afterDelay":
+      return "Saves a moment after you stop typing.";
+    case "onFocusChange":
+      return `Saves when you ${words.leave}.`;
+    case "onWindowChange":
+      return "Saves when you switch to another window or app.";
+  }
+}
 
 export function AutoSaveSettings() {
   const mode = usePreferencesStore((s) => s.editorAutoSaveMode);
   const delay = usePreferencesStore((s) => s.editorAutoSaveDelay);
-  const saveKey = fmtShortcut(...useShortcutLabel("editor.save").split(" "));
+  const words = saveWords(
+    fmtShortcut(...useShortcutLabel("editor.save").split(" ")),
+  );
+  const helpId = useId();
   return (
     <>
       <SettingRow
         title="Auto save"
-        description={`When to save without ${saveKey}.`}
+        description={`When to save without ${words.without}.`}
       >
-        <Select
-          value={mode}
-          onValueChange={(v) => {
-            if (isAutoSaveMode(v)) void setEditorAutoSaveMode(v);
-          }}
-        >
-          <SelectTrigger
-            size="sm"
-            className="h-8 w-48 text-[0.75rem]"
-            aria-label="Auto save"
+        <div className="flex w-48 max-w-full flex-col gap-1">
+          <Select
+            value={mode}
+            onValueChange={(v) => {
+              if (isAutoSaveMode(v)) void setEditorAutoSaveMode(v);
+            }}
           >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {AUTO_SAVE_MODES.map((m) => (
-              <SelectItem key={m} value={m} className="text-[0.75rem]">
-                {AUTO_SAVE_LABELS[m]}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+            <SelectTrigger
+              size="sm"
+              className="h-8 w-full text-label"
+              aria-label="Auto save"
+              aria-describedby={helpId}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {AUTO_SAVE_MODES.map((m) => (
+                <SelectItem key={m} value={m} className="text-label">
+                  {AUTO_SAVE_LABELS[m]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <p
+            id={helpId}
+            className="text-small leading-relaxed text-muted-foreground"
+          >
+            {autoSaveHelp(mode, words)}
+          </p>
+        </div>
       </SettingRow>
       {mode === "afterDelay" && (
         <AutoSaveDelayInput
@@ -248,7 +264,7 @@ function FormatterSelect({
 }) {
   return (
     <Select value={value} onValueChange={(v) => onChange(v as EditorFormatter)}>
-      <SelectTrigger className="h-8 w-40 text-[0.75rem]" aria-label={label}>
+      <SelectTrigger className="h-8 w-40 text-label" aria-label={label}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -273,7 +289,7 @@ function CustomFormatCommandInput() {
   return (
     <SettingRow
       title="Custom command"
-      description="Runs on the saved file; {file} is replaced with the quoted path (appended when omitted)."
+      description="{file} is the saved file's path."
     >
       <Input
         aria-label="Custom format command"
@@ -286,7 +302,7 @@ function CustomFormatCommandInput() {
         onKeyDown={(e) => {
           if (e.key === "Enter") e.currentTarget.blur();
         }}
-        className="h-8 w-64 font-mono text-[0.75rem] md:text-[0.75rem]"
+        className="h-8 w-64 font-mono text-label"
       />
     </SettingRow>
   );
@@ -304,12 +320,12 @@ function FormatterOverrides() {
     <>
       <SettingRow
         title="Language overrides"
-        description="Use a different formatter for specific languages (e.g. Ruff for Python)."
+        description="A formatter per language."
       >
         <button
           type="button"
           disabled={unused.length === 0}
-          className="h-8 rounded-md border border-border px-3 text-[0.75rem] text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+          className="h-8 rounded-md border border-border px-3 text-label text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
           onClick={() => {
             const first = unused[0];
             if (first) update({ ...byLang, [first.ext]: "lsp" });
@@ -334,7 +350,7 @@ function FormatterOverrides() {
             }}
           >
             <SelectTrigger
-              className="h-7 w-44 text-[0.75rem]"
+              className="h-7 w-44 text-label"
               aria-label="Override language"
             >
               <SelectValue />
@@ -356,7 +372,7 @@ function FormatterOverrides() {
           />
           <button
             type="button"
-            className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="rounded-sm p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
             title="Remove override"
             onClick={() => {
               const next = { ...byLang };
@@ -374,7 +390,7 @@ function FormatterOverrides() {
 
 function Label({ children }: { children: React.ReactNode }) {
   return (
-    <span className="text-[0.6875rem] font-medium tracking-tight text-muted-foreground">
+    <span className="text-section tracking-tight text-muted-foreground">
       {children}
     </span>
   );
@@ -405,10 +421,7 @@ function AutoSaveDelayInput({
   };
 
   return (
-    <SettingRow
-      title="Wait time"
-      description="How long to wait after you stop typing."
-    >
+    <SettingRow title="Wait time" description="After you stop typing.">
       <div className="flex items-center gap-2">
         <Input
           type="number"
@@ -424,9 +437,9 @@ function AutoSaveDelayInput({
               e.currentTarget.blur();
             }
           }}
-          className="h-8 w-20 rounded-md border border-border bg-background px-2.5 text-right text-[0.75rem] md:text-[0.75rem] tabular-nums outline-none focus:border-foreground/40 focus-visible:ring-0 focus-visible:border-foreground/40 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+          className="h-8 w-20 rounded-md border border-border bg-background px-2.5 text-right text-label tabular-nums outline-none focus:border-foreground/40 focus-visible:ring-0 focus-visible:border-foreground/40 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
         />
-        <span className="text-[0.6875rem] text-muted-foreground">sec</span>
+        <span className="text-small text-muted-foreground">sec</span>
       </div>
     </SettingRow>
   );

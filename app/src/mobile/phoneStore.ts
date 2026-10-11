@@ -30,7 +30,7 @@ export async function loadLinkDeclaration(): Promise<LinkDeclaration> {
     const get = (k: string) => read.get(k);
     return { retry: readRetryPolicy(get), alive: readAliveCheck(get) };
   } catch (e) {
-    const problem = `the phone's settings could not be read: ${e instanceof Error ? e.message : String(e)}`;
+    const problem = `this device's settings could not be read: ${e instanceof Error ? e.message : String(e)}`;
     return { retry: { ok: false, problem }, alive: { ok: false, problem } };
   }
 }

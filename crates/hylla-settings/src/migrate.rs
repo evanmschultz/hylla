@@ -76,7 +76,22 @@
 //! which the shipped language set no longer holds, then [`COLUMN_LABEL_STEP`]
 //! `workflow_board_columns.label`, the words a board shows for a column, then
 //! [`FILE_TRUST_STEP`] `file_trust`, the owner's answer to whether one file may
-//! be opened to view). Each
+//! be opened to view, then [`PHONE_LINK_REPAINT_STEP`] writes the shipped
+//! `tuning.repaint_hold_ms` into a `phone_link` row that predates it, then
+//! [`PHONE_LINK_REPLAY_STEP`] raises a `phone_link` replay size still at the
+//! earlier shipped value to the one this release ships, then
+//! [`LSP_IN_FLIGHT_STEP`] writes the shipped `query_in_flight` into an
+//! `lsp.session_pool` row that predates it, then [`LSP_QUERY_WAIT_STEP`]
+//! raises `lsp.session_bounds` request waits still at the earlier shipped
+//! value, then [`LSP_PRIVATE_HOME_STEP`] `lsp_servers.private_home`, whether a
+//! server runs with a home directory of its own, then [`LSP_WORKSPACE_STEP`]
+//! `lsp_servers.workspace`, what a server's workspace copy needs and how it is
+//! told its projects, then [`TERMINAL_SESSIONS_STEP`] writes the shipped
+//! `name_max_chars` and `close_grace_ms` into a `terminal.sessions` row that
+//! predates them, then [`BOARD_CONTROL_STEP`] the board's colours, card
+//! kinds and entry labels, each column's hidden, private and colour, the
+//! Drafts column, then [`WORKBENCH_CHOSEN_STEP`] each sidebar's chosen view
+//! into a `ui.workbench` row that predates it). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -91,7 +106,47 @@ use crate::db::{Connection, Query, Transaction, TransactionBehavior, Value};
 use crate::{SealDriverError, SettingsError, retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = FILE_TRUST_STEP;
+pub const SCHEMA_VERSION: i64 = WORKBENCH_CHOSEN_STEP;
+
+/// The version the step writing each sidebar's chosen view into a
+/// `ui.workbench` row that predates it stamps. ONE constant, so its place in
+/// the sequence moves in one place.
+pub(crate) const WORKBENCH_CHOSEN_STEP: i64 = BOARD_CONTROL_STEP + 1;
+
+/// The version the step adding the board registries, the column flags, the
+/// Drafts column stamps. ONE constant, so its place
+/// in the sequence moves in one place.
+pub(crate) const BOARD_CONTROL_STEP: i64 = TERMINAL_SESSIONS_STEP + 1;
+
+/// The version the step writing the shipped `name_max_chars` and
+/// `close_grace_ms` into a `terminal.sessions` row that predates them stamps.
+/// ONE constant, so its place in the sequence moves in one place.
+pub(crate) const TERMINAL_SESSIONS_STEP: i64 = LSP_WORKSPACE_STEP + 1;
+
+/// The version the step adding `lsp_servers.workspace` stamps. ONE constant,
+/// so its place in the sequence moves in one place.
+pub(crate) const LSP_WORKSPACE_STEP: i64 = LSP_PRIVATE_HOME_STEP + 1;
+
+/// The version the step adding `lsp_servers.private_home` stamps. ONE
+/// constant, so its place in the sequence moves in one place.
+pub(crate) const LSP_PRIVATE_HOME_STEP: i64 = LSP_QUERY_WAIT_STEP + 1;
+
+/// The version the step raising unedited `lsp.session_bounds` request waits
+/// stamps. ONE constant, so its place in the sequence moves in one place.
+pub(crate) const LSP_QUERY_WAIT_STEP: i64 = LSP_IN_FLIGHT_STEP + 1;
+
+/// The version the step writing the shipped `query_in_flight` into an
+/// `lsp.session_pool` row that predates it stamps. ONE constant, so its place
+/// in the sequence moves in one place.
+pub(crate) const LSP_IN_FLIGHT_STEP: i64 = PHONE_LINK_REPLAY_STEP + 1;
+
+/// The version the step raising an unedited `phone_link` replay size stamps.
+/// ONE constant, so its place in the sequence moves in one place.
+pub(crate) const PHONE_LINK_REPLAY_STEP: i64 = PHONE_LINK_REPAINT_STEP + 1;
+
+/// The version the `phone_link` `repaint_hold_ms` step stamps. ONE constant,
+/// so its place in the sequence moves in one place.
+pub(crate) const PHONE_LINK_REPAINT_STEP: i64 = FILE_TRUST_STEP + 1;
 
 /// The version the `file_trust` table step stamps. ONE constant, so its place
 /// in the sequence moves in one place.
@@ -1177,6 +1232,191 @@ UPDATE settings
  WHERE key = 'phone_link'
    AND json_type(value, '$.tuning') = 'object'
    AND json_type(value, '$.tuning.settings_recheck_ms') IS NULL
+"#;
+
+/// The [`PHONE_LINK_REPAINT_STEP`] step: as [`DDL_PHONE_LINK_RECHECK`], for
+/// `tuning.repaint_hold_ms`. `?1` the value, `?2` the timestamp.
+/// Self-idempotent. FROZEN once shipped.
+const DDL_PHONE_LINK_REPAINT: &str = r#"
+UPDATE settings
+   SET value = json_set(value, '$.tuning.repaint_hold_ms', ?1),
+       updated_at = ?2
+ WHERE key = 'phone_link'
+   AND json_type(value, '$.tuning') = 'object'
+   AND json_type(value, '$.tuning.repaint_hold_ms') IS NULL
+"#;
+
+/// The [`PHONE_LINK_REPLAY_STEP`] step: a `phone_link` row still holding
+/// 262144, the replay size every earlier release shipped, takes the size this
+/// release ships, so a shipped default change reaches an existing install. Any
+/// other value is a size the user chose and is left as it is. `?1` the value,
+/// `?2` the timestamp. Self-idempotent. FROZEN once shipped: the old size is
+/// history, so it is written here, never read from the seed.
+const DDL_PHONE_LINK_REPLAY: &str = r#"
+UPDATE settings
+   SET value = json_set(value, '$.tuning.replay_ring_bytes', ?1),
+       updated_at = ?2
+ WHERE key = 'phone_link'
+   AND json_type(value, '$.tuning.replay_ring_bytes') = 'integer'
+   AND json_extract(value, '$.tuning.replay_ring_bytes') = 262144
+"#;
+
+/// The [`LSP_IN_FLIGHT_STEP`] step: an `lsp.session_pool` row saved before
+/// `query_in_flight` existed takes the shipped window, so an existing install
+/// keeps reading cleanly; a row that still lacks it is refused by name. `?1`
+/// the value, `?2` the timestamp. Self-idempotent. FROZEN once shipped.
+const DDL_LSP_IN_FLIGHT: &str = r#"
+UPDATE settings
+   SET value = json_set(value, '$.query_in_flight', ?1),
+       updated_at = ?2
+ WHERE key = 'lsp.session_pool'
+   AND json_type(value) = 'object'
+   AND json_type(value, '$.query_in_flight') IS NULL
+"#;
+
+/// The [`LSP_QUERY_WAIT_STEP`] step, once per field: an `lsp.session_bounds`
+/// row still holding 30000, the value every earlier release shipped for
+/// `call_timeout_ms` and `query_deadline_ms`, takes the value this release
+/// ships, so a shipped default change reaches an existing install. Any other
+/// value is one the user chose and is left as it is. `?1` the JSON path, `?2`
+/// the value, `?3` the timestamp. Self-idempotent. FROZEN once shipped: the
+/// old value is history, so it is written here, never read from the seed.
+const DDL_LSP_QUERY_WAIT: &str = r#"
+UPDATE settings
+   SET value = json_set(value, ?1, ?2),
+       updated_at = ?3
+ WHERE key = 'lsp.session_bounds'
+   AND json_type(value, ?1) = 'integer'
+   AND json_extract(value, ?1) = 30000
+"#;
+
+/// The [`TERMINAL_SESSIONS_STEP`] step, once per field: a `terminal.sessions`
+/// row saved before the field existed takes the shipped value, so an existing
+/// install keeps reading cleanly and can see and edit it; a row that holds the
+/// field keeps its own. `?1` the JSON path, `?2` the value, `?3` the
+/// timestamp. Self-idempotent. FROZEN once shipped.
+const DDL_TERMINAL_SESSIONS_FIELD: &str = r#"
+UPDATE settings
+   SET value = json_set(value, ?1, ?2),
+       updated_at = ?3
+ WHERE key = 'terminal.sessions'
+   AND json_type(value) = 'object'
+   AND json_type(value, ?1) IS NULL
+"#;
+
+/// The [`WORKBENCH_CHOSEN_STEP`] step: a `ui.workbench` row saved before
+/// `chosen` existed takes its showing views as each sidebar's choice, the most
+/// the row knows of what the person chose, so an existing install keeps
+/// reading cleanly; a row that holds `chosen` keeps its own. `?1` the
+/// timestamp. Self-idempotent. FROZEN once shipped.
+const DDL_WORKBENCH_CHOSEN: &str = r#"
+UPDATE settings
+   SET value = json_set(value, '$.chosen', json(json_extract(value, '$.active'))),
+       updated_at = ?1
+ WHERE key = 'ui.workbench'
+   AND json_type(value) = 'object'
+   AND json_type(value, '$.active') = 'object'
+   AND json_type(value, '$.chosen') IS NULL
+"#;
+
+/// The [`LSP_PRIVATE_HOME_STEP`] column: `lsp_servers.private_home`, whether
+/// the PRIMARY candidate runs with a home directory of its own. DEFAULT 0,
+/// because every server so far inherited Hylla's home. FROZEN once shipped.
+const DDL_LSP_PRIVATE_HOME: &str = r#"
+ALTER TABLE lsp_servers ADD COLUMN private_home INTEGER NOT NULL DEFAULT 0
+    CHECK (private_home IN (0, 1));
+"#;
+
+/// The [`LSP_WORKSPACE_STEP`] column: `lsp_servers.workspace`, the PRIMARY
+/// candidate's JSON declaration of what its workspace copy needs and how it is
+/// told its projects. NULL, because no server so far declared either. FROZEN
+/// once shipped.
+const DDL_LSP_WORKSPACE: &str = r#"
+ALTER TABLE lsp_servers ADD COLUMN workspace TEXT
+    CHECK (workspace IS NULL OR json_valid(workspace));
+"#;
+
+/// The [`BOARD_CONTROL_STEP`] registries: the colours a board offers, the
+/// kinds a card may be, and the labels a thread entry may carry (DL-452 items
+/// 2-3, DL-582 item 2). Each is the user's: seeded below, every row editable.
+/// A kind's or a label's colour must be an offered colour, so a colour still in
+/// use cannot be withdrawn. FROZEN once shipped.
+fn board_registries_ddl() -> String {
+    // The total mint, as on `trust_requests`.
+    let uuid = UUID_V4_SQL.replace("abs(random()) % 4", "random() & 3");
+    let name = "TEXT PRIMARY KEY NOT NULL CHECK (length(trim(name)) > 0 AND trim(name) = name)";
+    let label = "TEXT CHECK (label IS NULL OR length(trim(label)) > 0)";
+    format!(
+        "CREATE TABLE IF NOT EXISTS board_colours (
+    name     {name},
+    position INTEGER NOT NULL,
+    uuid     TEXT NOT NULL UNIQUE DEFAULT {uuid}
+);
+CREATE TABLE IF NOT EXISTS board_card_kinds (
+    name     {name},
+    label    {label},
+    colour   TEXT REFERENCES board_colours(name),
+    position INTEGER NOT NULL,
+    uuid     TEXT NOT NULL UNIQUE DEFAULT {uuid}
+);
+CREATE TABLE IF NOT EXISTS board_entry_labels (
+    name     {name},
+    label    {label},
+    colour   TEXT REFERENCES board_colours(name),
+    position INTEGER NOT NULL,
+    uuid     TEXT NOT NULL UNIQUE DEFAULT {uuid}
+);
+"
+    )
+}
+
+/// The [`BOARD_CONTROL_STEP`] seed: the shipped colours, card kinds and entry
+/// labels. `INSERT OR IGNORE` keeps a row the user already declared under a
+/// shipped name. FROZEN once shipped.
+const DDL_BOARD_REGISTRIES_SEED: &str = r#"
+INSERT OR IGNORE INTO board_colours (name, position) VALUES
+    ('red', 0), ('orange', 1), ('yellow', 2), ('green', 3), ('teal', 4),
+    ('blue', 5), ('purple', 6), ('pink', 7), ('grey', 8);
+INSERT OR IGNORE INTO board_card_kinds (name, label, colour, position) VALUES
+    ('question', 'Question', 'blue', 0),
+    ('note', 'Note', 'grey', 1),
+    ('command', 'Command', 'purple', 2),
+    ('attention', 'Attention', 'red', 3);
+INSERT OR IGNORE INTO board_entry_labels (name, label, colour, position) VALUES
+    ('question', 'Question', 'blue', 0),
+    ('escalation', 'Escalation', 'red', 1),
+    ('note', 'Note', 'grey', 2);
+"#;
+
+/// The [`BOARD_CONTROL_STEP`] columns on `workflow_board_columns`: whether the
+/// board hides the column (DL-531 item 3), whether its cards are the person's
+/// alone, which no agent reads (DL-574 item 3), and its colour. FROZEN once
+/// shipped.
+const DDL_BOARD_COLUMN_FLAGS: [(&str, &str); 3] = [
+    (
+        "hidden",
+        "ALTER TABLE workflow_board_columns ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0 \
+         CHECK (hidden IN (0, 1));",
+    ),
+    (
+        "private",
+        "ALTER TABLE workflow_board_columns ADD COLUMN private INTEGER NOT NULL DEFAULT 0 \
+         CHECK (private IN (0, 1));",
+    ),
+    (
+        "colour",
+        "ALTER TABLE workflow_board_columns ADD COLUMN colour TEXT \
+         REFERENCES board_colours(name);",
+    ),
+];
+
+/// The [`BOARD_CONTROL_STEP`] column seed: "Drafts", the person's scratch pad,
+/// private and placed after every column the file holds (DL-568 item 1). Rides
+/// the column guard, so a user who later removes it does not get it back.
+/// FROZEN once shipped.
+const DDL_BOARD_DRAFTS_SEED: &str = r#"
+INSERT OR IGNORE INTO workflow_board_columns (name, position, label, private)
+SELECT 'drafts', COALESCE(MAX(position), -1) + 1, 'Drafts', 1 FROM workflow_board_columns;
 "#;
 
 /// The [`PROFILE_ENV_NAMES_STEP`] column: `harness_profiles.env_names`, the
@@ -2320,6 +2560,148 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
         from if from == FILE_TRUST_STEP - 1 => {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
             tx.execute_batch(&file_trust_ddl()).seal()?;
+        }
+        from if from == PHONE_LINK_REPAINT_STEP - 1 => {
+            // TABLE guard as on the `PHONE_LINK_RECHECK_STEP` arm.
+            if table_exists(tx, "settings")? {
+                let shipped = crate::shipped_phone_link()?.tuning.repaint_hold_ms;
+                let shipped = i64::try_from(shipped).map_err(|e| {
+                    SettingsError::CorruptRow(format!(
+                        "shipped phone_link repaint_hold_ms {shipped}: {e}"
+                    ))
+                })?;
+                tx.execute(
+                    DDL_PHONE_LINK_REPAINT,
+                    [Value::Integer(shipped), Value::Text(util::now_rfc3339()?)],
+                )
+                .seal()?;
+            }
+        }
+        from if from == PHONE_LINK_REPLAY_STEP - 1 => {
+            // TABLE guard as on the `PHONE_LINK_RECHECK_STEP` arm.
+            if table_exists(tx, "settings")? {
+                let shipped = crate::shipped_phone_link()?.tuning.replay_ring_bytes;
+                let shipped = i64::try_from(shipped).map_err(|e| {
+                    SettingsError::CorruptRow(format!(
+                        "shipped phone_link replay_ring_bytes {shipped}: {e}"
+                    ))
+                })?;
+                tx.execute(
+                    DDL_PHONE_LINK_REPLAY,
+                    [Value::Integer(shipped), Value::Text(util::now_rfc3339()?)],
+                )
+                .seal()?;
+            }
+        }
+        from if from == LSP_IN_FLIGHT_STEP - 1 => {
+            // TABLE guard as on the `PHONE_LINK_RECHECK_STEP` arm.
+            if table_exists(tx, "settings")? {
+                let shipped = crate::shipped_lsp_session_pool()?.query_in_flight.get();
+                let shipped = i64::try_from(shipped).map_err(|e| {
+                    SettingsError::CorruptRow(format!(
+                        "shipped lsp.session_pool query_in_flight {shipped}: {e}"
+                    ))
+                })?;
+                tx.execute(
+                    DDL_LSP_IN_FLIGHT,
+                    [Value::Integer(shipped), Value::Text(util::now_rfc3339()?)],
+                )
+                .seal()?;
+            }
+        }
+        from if from == LSP_QUERY_WAIT_STEP - 1 => {
+            // TABLE guard as on the `PHONE_LINK_RECHECK_STEP` arm.
+            if table_exists(tx, "settings")? {
+                let shipped = crate::shipped_lsp_session_bounds()?;
+                let now = util::now_rfc3339()?;
+                for (path, value) in [
+                    ("$.call_timeout_ms", shipped.call_timeout_ms),
+                    ("$.query_deadline_ms", shipped.query_deadline_ms),
+                ] {
+                    let value = i64::try_from(value).map_err(|e| {
+                        SettingsError::CorruptRow(format!(
+                            "shipped lsp.session_bounds {path} {value}: {e}"
+                        ))
+                    })?;
+                    tx.execute(
+                        DDL_LSP_QUERY_WAIT,
+                        [
+                            Value::Text(path.to_owned()),
+                            Value::Integer(value),
+                            Value::Text(now.clone()),
+                        ],
+                    )
+                    .seal()?;
+                }
+            }
+        }
+        from if from == LSP_PRIVATE_HOME_STEP - 1 => {
+            // TABLE guard as on the `21` arm, then a column probe as on the
+            // `LSP_STATUS_STEP` arm: `ALTER ADD COLUMN` is not self-idempotent.
+            if table_exists(tx, "lsp_servers")?
+                && !column_exists(tx, "lsp_servers", "private_home")?
+            {
+                tx.execute_batch(DDL_LSP_PRIVATE_HOME).seal()?;
+            }
+        }
+        from if from == LSP_WORKSPACE_STEP - 1 => {
+            // As on the `LSP_PRIVATE_HOME_STEP` arm.
+            if table_exists(tx, "lsp_servers")? && !column_exists(tx, "lsp_servers", "workspace")? {
+                tx.execute_batch(DDL_LSP_WORKSPACE).seal()?;
+            }
+        }
+        from if from == TERMINAL_SESSIONS_STEP - 1 => {
+            // TABLE guard as on the `PHONE_LINK_RECHECK_STEP` arm.
+            if table_exists(tx, "settings")? {
+                let shipped = crate::shipped_terminal_sessions()?;
+                let now = util::now_rfc3339()?;
+                for (path, value) in [
+                    ("$.name_max_chars", shipped.name_max_chars),
+                    ("$.close_grace_ms", shipped.close_grace_ms),
+                ] {
+                    let value = i64::try_from(value.get()).map_err(|e| {
+                        SettingsError::CorruptRow(format!(
+                            "shipped terminal.sessions {path} {value}: {e}"
+                        ))
+                    })?;
+                    tx.execute(
+                        DDL_TERMINAL_SESSIONS_FIELD,
+                        [
+                            Value::Text(path.to_owned()),
+                            Value::Integer(value),
+                            Value::Text(now.clone()),
+                        ],
+                    )
+                    .seal()?;
+                }
+            }
+        }
+        from if from == BOARD_CONTROL_STEP - 1 => {
+            // The registries are CREATE IF NOT EXISTS and their seed is OR
+            // IGNORE: both self-idempotent. Each column is probed, as on the
+            // `LSP_STATUS_STEP` arm, and the Drafts seed rides the probe of the
+            // `private` column, so a replay never brings back a column the user
+            // removed.
+            tx.execute_batch(&board_registries_ddl()).seal()?;
+            tx.execute_batch(DDL_BOARD_REGISTRIES_SEED).seal()?;
+            if table_exists(tx, "workflow_board_columns")? {
+                let seed_drafts = !column_exists(tx, "workflow_board_columns", "private")?;
+                for (column, ddl) in DDL_BOARD_COLUMN_FLAGS {
+                    if !column_exists(tx, "workflow_board_columns", column)? {
+                        tx.execute_batch(ddl).seal()?;
+                    }
+                }
+                if seed_drafts {
+                    tx.execute_batch(DDL_BOARD_DRAFTS_SEED).seal()?;
+                }
+            }
+        }
+        from if from == WORKBENCH_CHOSEN_STEP - 1 => {
+            // TABLE guard as on the `PHONE_LINK_RECHECK_STEP` arm.
+            if table_exists(tx, "settings")? {
+                tx.execute(DDL_WORKBENCH_CHOSEN, [Value::Text(util::now_rfc3339()?)])
+                    .seal()?;
+            }
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
@@ -6062,9 +6444,21 @@ mod tests {
                 RETIRED_LANGUAGES_STEP,
                 COLUMN_LABEL_STEP,
                 FILE_TRUST_STEP,
+                PHONE_LINK_REPAINT_STEP,
+                PHONE_LINK_REPLAY_STEP,
+                LSP_IN_FLIGHT_STEP,
+                LSP_QUERY_WAIT_STEP,
+                LSP_PRIVATE_HOME_STEP,
+                LSP_WORKSPACE_STEP,
+                TERMINAL_SESSIONS_STEP,
+                BOARD_CONTROL_STEP,
+                WORKBENCH_CHOSEN_STEP,
                 SCHEMA_VERSION,
             ],
-            [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 47],
+            [
+                35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
+                56, 56
+            ],
             "a shipped step number never moves; a new step appends"
         );
     }
@@ -6234,6 +6628,149 @@ mod tests {
         let uuid: String = rows.next().expect("one row").get(0).expect("uuid");
         assert_eq!(uuid.len(), 36, "a v4 uuid: {uuid}");
         assert_every_uuid_mint_is_total(db.conn()).await;
+    }
+
+    /// A file left just before the private-home step gains the column, and a
+    /// server it already declared reads back inheriting Hylla's home, which is
+    /// what it ran with.
+    #[tokio::test]
+    async fn private_home_step_upgrades_a_file_to_inherited_homes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let early = Connection::open(path.as_std_path()).await.expect("open");
+        for from in 0..LSP_PRIVATE_HOME_STEP - 1 {
+            advance(&early, from).await.expect("earlier step");
+        }
+        assert!(
+            !column_exists(&early, "lsp_servers", "private_home")
+                .await
+                .expect("probe"),
+            "the prior-version file must lack the column, or this test proves nothing"
+        );
+        early
+            .execute(
+                "INSERT INTO lsp_servers (language, command, args, updated_at)
+                 VALUES ('typescript', 'tsc', '[\"--lsp\",\"--stdio\"]', '2026-01-01T00:00:00Z')",
+                (),
+            )
+            .await
+            .expect("server row");
+        drop(early);
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        let decl = db.lsp_declaration("typescript").await.expect("reads");
+        assert!(!decl.candidates()[0].private_home);
+    }
+
+    /// A file left just before the workspace step gains the column, and a
+    /// server it already declared reads back declaring no workspace needs,
+    /// which is what it ran with.
+    #[tokio::test]
+    async fn workspace_step_upgrades_a_file_to_servers_declaring_none() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let early = Connection::open(path.as_std_path()).await.expect("open");
+        for from in 0..LSP_WORKSPACE_STEP - 1 {
+            advance(&early, from).await.expect("earlier step");
+        }
+        assert!(
+            !column_exists(&early, "lsp_servers", "workspace")
+                .await
+                .expect("probe"),
+            "the prior-version file must lack the column, or this test proves nothing"
+        );
+        early
+            .execute(
+                "INSERT INTO lsp_servers (language, command, args, updated_at)
+                 VALUES ('rust', 'rust-analyzer', '[]', '2026-01-01T00:00:00Z')",
+                (),
+            )
+            .await
+            .expect("server row");
+        drop(early);
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        let decl = db.lsp_declaration("rust").await.expect("reads");
+        assert_eq!(decl.candidates()[0].workspace, None);
+    }
+
+    /// A file main's build left at its own schema, holding the session rows and
+    /// a server exactly as that build seeded them, takes every later step in
+    /// one open: the pool row gains the shipped window, request waits still at
+    /// the old shipped value are raised, the server inherits Hylla's home, and
+    /// every row reads back through the reader each ingest uses.
+    #[tokio::test]
+    async fn a_file_at_mains_schema_with_its_seeded_rows_upgrades_cleanly() {
+        assert_eq!(
+            PHONE_LINK_REPLAY_STEP, 49,
+            "main's schema version; a shipped step number never moves"
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let early = Connection::open(path.as_std_path()).await.expect("open");
+        for from in 0..PHONE_LINK_REPLAY_STEP {
+            advance(&early, from).await.expect("shipped step");
+        }
+        assert_eq!(user_version(&early).await.expect("uv"), 49);
+        // Main's seeds, verbatim: no `query_in_flight`, request waits at 30 s.
+        let mains_pool =
+            r#"{"idle_timeout_ms":600000,"max_idle_sessions":4,"query_parallelism":4}"#;
+        let mains_bounds = r#"{"initialize_timeout_ms":30000,"call_timeout_ms":30000,
+            "rename_deadline_ms":30000,"rename_retry_ms":300,"query_deadline_ms":30000,
+            "query_retry_ms":300,"ready_deadline_ms":120000,"ready_retry_ms":500,
+            "shutdown_timeout_ms":2000,"exit_deadline_ms":3000,"exit_poll_ms":50}"#;
+        for (key, value) in [
+            ("lsp.session_pool", mains_pool),
+            ("lsp.session_bounds", mains_bounds),
+        ] {
+            early
+                .execute(
+                    "INSERT INTO settings (key, value, updated_at)
+                     VALUES (?1, json(?2), '2026-10-06T00:00:00Z')",
+                    [key, value],
+                )
+                .await
+                .expect("main's row");
+        }
+        early
+            .execute(
+                "INSERT INTO lsp_servers (language, command, args, updated_at)
+                 VALUES ('typescript', 'tsc', '[\"--lsp\",\"--stdio\"]', '2026-10-06T00:00:00Z')",
+                (),
+            )
+            .await
+            .expect("main's server row");
+        drop(early);
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        let shipped_pool = crate::shipped_lsp_session_pool().expect("seed parses");
+        assert_eq!(
+            db.lsp_session_pool().await.expect("pool reads cleanly"),
+            Some(crate::LspSessionPoolPolicy {
+                idle_timeout_ms: 600_000,
+                max_idle_sessions: 4,
+                query_parallelism: std::num::NonZeroUsize::new(4).expect("nonzero"),
+                query_in_flight: shipped_pool.query_in_flight,
+            })
+        );
+        let mut raised: serde_json::Value = serde_json::from_str(mains_bounds).expect("json");
+        raised["call_timeout_ms"] = serde_json::json!(120_000);
+        raised["query_deadline_ms"] = serde_json::json!(120_000);
+        assert_eq!(
+            db.lsp_session_bounds()
+                .await
+                .expect("bounds read cleanly")
+                .map(|b| serde_json::to_value(b).expect("json")),
+            Some(raised)
+        );
+        let decl = db.lsp_declaration("typescript").await.expect("reads");
+        assert!(!decl.candidates()[0].private_home);
     }
 
     /// A file a released build left at the lsp-status step gains `trust_requests`,

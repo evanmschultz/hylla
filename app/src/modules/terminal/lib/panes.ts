@@ -13,7 +13,50 @@ export type PaneNode =
       id: PaneId;
       dir: SplitDir;
       children: PaneNode[];
+      /**
+       * The share of each child, in percent and in order, as the person last
+       * dragged them (DL-606); absent, the panes share the room evenly.
+       */
+      sizes?: number[];
     };
+
+/** A split's children, with the sizes the person gave them gone: a pane
+ * joining or leaving lays the split out anew. */
+function withChildren(
+  split: Extract<PaneNode, { kind: "split" }>,
+  children: PaneNode[],
+): PaneNode {
+  const { sizes: _gone, ...rest } = split;
+  return children.length === split.children.length
+    ? { ...split, children }
+    : { ...rest, children };
+}
+
+/**
+ * Sets the sizes the person gave split `splitId`. The tree is returned as it
+ * was when they did not change, or when they do not fit its panes.
+ */
+export function setSplitSizes(
+  tree: PaneNode,
+  splitId: PaneId,
+  sizes: number[],
+): PaneNode {
+  if (isLeaf(tree)) return tree;
+  if (tree.id === splitId) {
+    if (sizes.length !== tree.children.length) return tree;
+    const was = tree.sizes;
+    if (was?.length === sizes.length && was.every((s, i) => s === sizes[i]))
+      return tree;
+    return { ...tree, sizes: [...sizes] };
+  }
+  let changed = false;
+  const children = tree.children.map((c) => {
+    const u = setSplitSizes(c, splitId, sizes);
+    if (u !== c) changed = true;
+    return u;
+  });
+  return changed ? { ...tree, children } : tree;
+}
 
 export function isLeaf(n: PaneNode): n is Extract<PaneNode, { kind: "leaf" }> {
   return n.kind === "leaf";
@@ -97,14 +140,11 @@ export function splitLeaf(
     );
     if (idx >= 0) {
       const newLeaf: PaneNode = { kind: "leaf", id: newLeafId, cwd: newCwd };
-      return {
-        ...tree,
-        children: [
-          ...tree.children.slice(0, idx + 1),
-          newLeaf,
-          ...tree.children.slice(idx + 1),
-        ],
-      };
+      return withChildren(tree, [
+        ...tree.children.slice(0, idx + 1),
+        newLeaf,
+        ...tree.children.slice(idx + 1),
+      ]);
     }
   }
   if (isLeaf(tree)) {
@@ -138,7 +178,7 @@ export function removeLeaf(tree: PaneNode, targetId: PaneId): PaneNode | null {
   }
   if (newChildren.length === 0) return null;
   if (newChildren.length === 1) return newChildren[0];
-  return { ...tree, children: newChildren };
+  return withChildren(tree, newChildren);
 }
 
 export function nextLeafId(

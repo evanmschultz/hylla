@@ -168,18 +168,52 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "ai-chat-hidden.spec.ts": "not-readiness",
   "artifacts.spec.ts": "not-readiness",
   "backend.ts": "not-readiness",
+  // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
+  "bell-place.spec.ts": "not-readiness",
   "board-answer-header.spec.ts": "not-readiness",
   "board-attachments.spec.ts": "not-readiness",
   "board-card.spec.ts": "not-readiness",
+  // Its `ready` is the board's Ready column, never the graph renderer.
+  "board-card-actions.spec.ts": "not-readiness",
   "board-card-delete.spec.ts": "not-readiness",
+  // Its `ready` is the board's Ready column, never the graph renderer.
+  "board-card-in-place.spec.ts": "not-readiness",
+  "board-card-load-error.spec.ts": "not-readiness",
+  "board-card-markdown.spec.ts": "not-readiness",
+  "board-control-client.spec.ts": "not-readiness",
+  // Its `ready` is `document.fonts.ready`, never the graph renderer.
+  "board-finder-narrow.spec.ts": "not-readiness",
+  "board-fold-keys.spec.ts": "not-readiness",
+  // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
+  "board-full-card.spec.ts": "not-readiness",
   "board-long-question.spec.ts": "not-readiness",
+  // Its `Ready` is the markup sheet's own words, never the graph renderer.
+  "board-markup.spec.ts": "not-readiness",
+  "board-new-attachment.spec.ts": "not-readiness",
   "board-open-card-stays.spec.ts": "not-readiness",
+  // Its `Ready` is a comment's own words, never the graph renderer.
+  "board-phone-compose.spec.ts": "not-readiness",
+  "board-poll.spec.ts": "not-readiness",
+  // Its `unready` names a board-search screenshot, never the graph renderer.
+  "board-search-timing.spec.ts": "not-readiness",
+  "board-send.spec.ts": "not-readiness",
+  "board-send-once.spec.ts": "not-readiness",
+  // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
+  "board-send-sidebar.spec.ts": "not-readiness",
+  "board-sort-filter.spec.ts": "not-readiness",
+  // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
+  "board-typed-line.spec.ts": "not-readiness",
+  // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
+  "board-way-back.spec.ts": "not-readiness",
+  "card-box.ts": "not-readiness",
+  "client-routes.spec.ts": "not-readiness",
   "concept-groups.spec.ts": "not-readiness",
   "concept-pane.spec.ts": "not-readiness",
   "console-collectors.ts": "not-readiness",
   "console-errors.spec.ts": "not-readiness",
   "corpus-scope.ts": "not-readiness",
   "cors.spec.ts": "not-readiness",
+  "entry-head.ts": "not-readiness",
   "fake-keyboard.ts": "not-readiness",
   "fixtures/ask-first-desktop-1280x800.pdf": "not-readiness",
   "fixtures/ask-first-mobile-375x667.pdf": "not-readiness",
@@ -188,6 +222,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "fixtures/make-ask-first.py": "not-readiness",
   "fixtures/make-twelve-pages.py": "not-readiness",
   "fixtures/twelve-pages.pdf": "not-readiness",
+  "fold-bars.ts": "not-readiness",
   "fonts.spec.ts": "not-readiness",
   "graph-canvas.spec.ts": "not-readiness",
   "graph-data.spec.ts": claimant(1),
@@ -211,46 +246,82 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "kanban-reachable.spec.ts": "not-readiness",
   "kanban.spec.ts": "not-readiness",
   "keyring-toast.spec.ts": "not-readiness",
+  "mount/boardFinder.tsx": "not-readiness",
+  "mount/compose.tsx": "not-readiness",
   "mount/editorProbe.tsx": "not-readiness",
+  "mount/keyboardBar.tsx": "not-readiness",
   "mount/phoneDrawer.tsx": "not-readiness",
+  "mount/phoneFiles.tsx": "not-readiness",
   "mount/phoneNav.tsx": "not-readiness",
   "mount/settingsSheet.tsx": "not-readiness",
+  "mount/statusBar.tsx": "not-readiness",
+  "mount/terminalCover.tsx": "not-readiness",
+  "mount/terminalEdit.tsx": "not-readiness",
+  "mount/terminalEditIpc.ts": "not-readiness",
   "mount/terminalKeys.tsx": "not-readiness",
   "mount/terminalOwner.tsx": "not-readiness",
+  "mount/terminalSelect.tsx": "not-readiness",
   "palette-focus.spec.ts": "not-readiness",
   "palette.ts": "not-readiness",
+  "panel-sizes.spec.ts": "not-readiness",
+  "phone-compose.spec.ts": "not-readiness",
+  // Its `ready` is `document.fonts.ready`, never the graph renderer.
+  "phone-files.spec.ts": "not-readiness",
+  "phone-keyboard-bar.spec.ts": "not-readiness",
   "phone-keyboard-typing.spec.ts": "not-readiness",
+  "phone-link-refused.spec.ts": "not-readiness",
   "phone-nav.spec.ts": "not-readiness",
   "phone-select-copy.spec.ts": "not-readiness",
   "phone-status-strip.spec.ts": "not-readiness",
+  "phone-terminal-cover.spec.ts": "not-readiness",
+  "phone-terminal-drag.spec.ts": "not-readiness",
+  // Its `ready` is `document.fonts.ready`, never the graph renderer.
+  "phone-terminal-edit.spec.ts": "not-readiness",
   "phone-terminal-keys.spec.ts": "not-readiness",
+  // Its `ready` is `document.fonts.ready`, never the graph renderer.
+  "phone-terminal-select.spec.ts": "not-readiness",
   "phone-terminal-typing.spec.ts": "not-readiness",
+  // Its `ready` is `document.fonts.ready`, never the graph renderer.
+  "phone-text-sizes.spec.ts": "not-readiness",
+  "phone-vite.ts": "not-readiness",
+  "picture.ts": "not-readiness",
+  "press-on.ts": "not-readiness",
   // The anchored entry is a readiness literal the bound check cannot reach. It is
   // declared, not blessed: the declaration is what a dropped bound-check filter
   // would silently invalidate.
   "readiness-bound-lock.ts": claimant(1, ["renderer:\\s*ready"]),
+  // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
+  "resize-loop.spec.ts": "not-readiness",
   "run-workflow.spec.ts": "not-readiness",
   "search.spec.ts": "not-readiness",
   "select-option.ts": "not-readiness",
   "settings-about.spec.ts": "not-readiness",
   "settings-algo-models.spec.ts": "not-readiness",
   "settings-attachment-limit.spec.ts": "not-readiness",
+  "settings-board-search.spec.ts": "not-readiness",
   "settings-embedding-route.spec.ts": "not-readiness",
   "settings-harness.spec.ts": "not-readiness",
   "settings-models.spec.ts": "not-readiness",
   "settings-prompts.spec.ts": "not-readiness",
+  "settings-search.spec.ts": "not-readiness",
   "settings-shipped-defaults.spec.ts": "not-readiness",
   "settings-trust.spec.ts": "not-readiness",
   "settled-summary.spec.ts": "fixture",
   "sidebars.spec.ts": "not-readiness",
   "smoke.spec.ts": "not-readiness",
   "standalone-repo.ts": "not-readiness",
+  // Its `ready` is `document.fonts.ready`, never the graph renderer.
+  "status-bar-path.spec.ts": "not-readiness",
   "steady.ts": "not-readiness",
   "tauri-shell-bridge.ts": "not-readiness",
   "tauri-stub.ts": "not-readiness",
+  "text-roles.spec.ts": "not-readiness",
   "transport-timeout.spec.ts": "not-readiness",
   "trust-gate.spec.ts": "not-readiness",
   "trust.spec.ts": "not-readiness",
+  "typed-line.ts": "not-readiness",
+  // Presses a view's Minimize or To sidebar; it reads no renderer state.
+  "view-dock.ts": "not-readiness",
   "work-writes.ts": "not-readiness",
   "zoom.spec.ts": "not-readiness",
 };
@@ -607,12 +678,26 @@ const UNBOUNDED = String.raw`nodes:\s*([1-9]\d*)\s*·\s*edges:\s*\d+\s*·\s*rend
 /** The flags that carry a cursor, plus the flagless control. */
 const STATEFUL_FLAGS = ["", "g", "y"];
 
+/**
+ * What the tripwire would say about an undeclared file, so the failure names
+ * the decision rather than only the file. A hint, never an entry: the reader
+ * still opens the file and decides, because a clean probe is evidence of
+ * nothing.
+ */
+function undeclaredHint(file: string): string {
+  const hit = READINESS_CLAIM.exec(sourceOf(file));
+  return hit === null
+    ? `${file}: no readiness bytes; if reading it confirms it asserts no renderer readiness, add "${file}": "not-readiness"`
+    : `${file}: reads ${JSON.stringify(hit[0])}; declare claimant(<matchers>, [<unaccounted>]), or rewrite it if it is not a readiness read`;
+}
+
 test("settled-summary ledger covers the spec directory", () => {
   const onDisk = entriesUnder(SPEC_DIR);
   const declared = Object.keys(LEDGER).sort();
+  const undeclared = onDisk.filter((name) => !(name in LEDGER));
   expect(
-    onDisk.filter((name) => !(name in LEDGER)),
-    "spec files with no LEDGER disposition; decide claimant or not-readiness",
+    undeclared,
+    `spec files with no disposition in settled-summary.spec.ts's LEDGER; decide each:\n${undeclared.map(undeclaredHint).join("\n")}`,
   ).toEqual([]);
   expect(
     declared.filter((name) => !onDisk.includes(name)),

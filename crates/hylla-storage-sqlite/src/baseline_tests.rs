@@ -1,24 +1,16 @@
-//! The answers recorded on the committed legacy corpora reproduce on this
-//! adapter: exact vector search returns the same ids in the same order at the
-//! same distances, and full-text search returns the same rows at the same
-//! scores.
+//! The answers recorded on the committed corpus reproduce on this adapter:
+//! exact vector search returns the same ids in the same order at the same
+//! distances, and full-text search returns the same rows at the same scores.
 //!
-//! The corpora were written by the engine this adapter replaced, with real
-//! `openai/text-embedding-3-small` vectors, and `baseline.json` holds what
-//! that engine answered. Each test works on a scratch copy and never opens a
-//! committed file.
-//!
-//! The copy's first operation migrates it ([`crate::legacy_corpus`]), so every
-//! answer below is given by a migrated corpus: the stored bytes came across
-//! unchanged, and each distance is computed from the vectors the recorded
-//! answers were computed from.
+//! The corpus holds real `openai/text-embedding-3-small` vectors, and
+//! `baseline.json` holds the recorded answers. Each test works on a scratch
+//! copy and never opens a committed file.
 
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use hylla_model::{ArtifactRef, Scope, SearchQuery};
 use hylla_storage::{Storage, VectorIndex};
-use rusqlite::Connection;
 use serde_json::Value as Json;
 
 use crate::SqliteStorage;
@@ -37,7 +29,7 @@ const VECTOR_TOLERANCE: f64 = 1e-6;
 const STORED_VECTORS: i64 = 17;
 
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../hylla-test-support/fixtures/legacy")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../hylla-test-support/fixtures")
 }
 
 fn baseline() -> Json {
@@ -81,36 +73,11 @@ fn f32_from_le_hex(hex: &str) -> Vec<f32> {
     floats.iter().map(|c| f32::from_le_bytes(*c)).collect()
 }
 
-/// A scratch copy of one committed corpus, opened by this adapter and
-/// migrated by the schema call that is its first operation.
-///
-/// `indexed` is whether the committed file carries the replaced engine's
-/// vector index, read from the schema table alone: stock SQLite misreads a
-/// table while an index it cannot evaluate covers it.
-async fn open_copy(corpus: &str, indexed: bool) -> (tempfile::TempDir, SqliteStorage) {
+/// A scratch copy of the committed corpus, opened by this adapter.
+async fn open_copy() -> (tempfile::TempDir, SqliteStorage) {
     let scratch = tempfile::tempdir().expect("tempdir");
     let path = scratch.path().join("hylla.db");
-    std::fs::copy(fixtures().join(corpus).join("hylla.db"), &path).expect("copy the corpus");
-
-    {
-        let raw = Connection::open(&path).expect("raw connection");
-        let indexes: Vec<String> = raw
-            .prepare(
-                "SELECT name FROM sqlite_master
-                  WHERE type = 'index' AND tbl_name = 'node_embeddings' AND sql IS NOT NULL",
-            )
-            .expect("prepare")
-            .query_map((), |row| row.get(0))
-            .expect("declared indexes")
-            .collect::<Result<_, _>>()
-            .expect("index names");
-        assert_eq!(
-            indexes.len(),
-            usize::from(indexed),
-            "{corpus}: the committed corpus is not the shape this test was written for: \
-             {indexes:?}"
-        );
-    }
+    std::fs::copy(fixtures().join("data/hylla.db"), &path).expect("copy the corpus");
 
     let storage = SqliteStorage::open_local(&path).await.expect("open");
     storage
@@ -144,11 +111,12 @@ async fn stored_vectors(storage: &SqliteStorage) -> Vec<(String, String, i64, Op
     out
 }
 
-/// Asserts the corpus answers every recorded question as recorded.
-async fn assert_answers_as_recorded(corpus: &str, indexed: bool) {
-    let baseline = baseline();
-    let recorded = &baseline["corpora"][corpus];
-    let (_scratch, storage) = open_copy(corpus, indexed).await;
+/// The corpus answers every recorded question as recorded.
+#[tokio::test]
+async fn the_corpus_answers_as_recorded() {
+    let corpus = "data/hylla.db";
+    let recorded = baseline();
+    let (_scratch, storage) = open_copy().await;
     let scope = scope();
 
     // The vectors searched are the recorded ones: same identities, same
@@ -381,26 +349,16 @@ fn the_baseline_is_the_real_model_at_this_width() {
     assert_eq!(baseline["embeddings"]["dim"], DIM);
 }
 
-#[tokio::test]
-async fn the_index_free_corpus_answers_as_recorded() {
-    assert_answers_as_recorded("corpus-exact", false).await;
-}
-
-#[tokio::test]
-async fn the_indexed_corpus_answers_as_recorded_once_its_index_is_dropped() {
-    assert_answers_as_recorded("data", true).await;
-}
-
 /// The comparison can fail: one component of the question nudged moves a
 /// recorded distance past the tolerance, so a green run above is the vectors
 /// agreeing and not the check accepting anything.
 #[tokio::test]
 async fn a_moved_vector_is_seen_by_the_comparison() {
     let baseline = baseline();
-    let question = &baseline["corpora"]["corpus-exact"]["exact"][0];
+    let question = &baseline["exact"][0];
     let nearest = &question["sql_distances"][0];
     let vector = f32_from_le_hex(text(&question["vector_f32_le_hex"]));
-    let (_scratch, storage) = open_copy("corpus-exact", false).await;
+    let (_scratch, storage) = open_copy().await;
 
     let distance = |storage: SqliteStorage, vector: Vec<f32>, node_id: String| async move {
         let mut rows = storage

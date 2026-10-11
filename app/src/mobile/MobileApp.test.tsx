@@ -3,14 +3,10 @@
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import { foldOpen } from "@/components/ui/fold-bar.test-support";
+import { FakeDesktop } from "@/lib/remote/fakeDesktop.test-support";
 import { FakeNativeLink } from "@/lib/remote/nativeLinkFake.test-support";
-import {
-  type DesktopFrame,
-  decodePhoneFrame,
-  encodeDesktopFrame,
-  type PhoneFrame,
-} from "@/lib/remote/rpcFrames";
-import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -20,33 +16,24 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  type Mock,
+  vi,
+} from "vitest";
 // Transforms the graph `freshMobileApp` re-imports while collecting, where no
 // test timeout runs; cold, it costs seconds under load inside the first spec.
 import "./MobileApp";
-
-// Every invoke any source module attempts, before the phone's routing decides
-// where it goes: a refusal further down must not hide an attempt.
-const attempted = vi.hoisted(() => [] as string[]);
-
-// Stands in for the mobile-mode Vite redirect, which vitest does not run: the
-// same routing the shim (`ipc/core.ts`) applies, behind the real module.
-vi.mock("@tauri-apps/api/core", async (importOriginal) => {
-  const real = await importOriginal<typeof import("@tauri-apps/api/core")>();
-  return {
-    ...real,
-    invoke: async (
-      cmd: string,
-      args?: import("@tauri-apps/api/core").InvokeArgs,
-      options?: import("@tauri-apps/api/core").InvokeOptions,
-    ) => {
-      attempted.push(cmd);
-      // Resolved per call: a mock outlives `vi.resetModules`, the routes module does not.
-      const { route } = await import("./ipc/routes");
-      return route(real.invoke, cmd, args, options);
-    },
-  };
-});
+import {
+  mockPhoneShell,
+  PHONE_STORE,
+  type ShellCall,
+  stubBrowserGaps,
+} from "./phoneShell.test-support";
 
 const KEY = "0123456789abcdef".repeat(4);
 const SECRET = "fedcba9876543210".repeat(4);
@@ -54,55 +41,28 @@ const LINK = `http://192.168.1.20:4953/#v=2&k=${KEY}&p=${SECRET}`;
 const V1_LINK = `http://192.168.1.20:4953/#t=${KEY}`;
 const PINNED = { host: "192.168.1.20:4953", fingerprint: "ab12-cd34-ef56" };
 
-type Call = { cmd: string; args: unknown };
+type Call = ShellCall;
 
 /**
- * The phone's own commands: its native link (`link`) and its store plugin.
- * `disk` survives only what `plugin:store|save` flushes; `set` lands in a
- * per-load memory copy, as the real plugin does with autoSave off.
+ * The phone shell with `disk` as its own store file and `link` as its native
+ * link, before it has a desktop to reach.
  */
 function mockPhone(
   disk: Record<string, unknown>,
   link: FakeNativeLink = new FakeNativeLink(),
   camera?: (args: unknown) => unknown,
 ): Call[] {
-  const calls: Call[] = [];
-  let memory: Record<string, unknown> = {};
-  mockIPC((cmd, args) => {
-    calls.push({ cmd, args });
-    // A paired app dials the desktop at once; the phone's LAN is not reachable here.
-    if (cmd === "link_open") return new Promise(() => {});
-    if (camera && cmd === "plugin:barcode-scanner|scan") return camera(args);
-    const linked = link.handle(cmd, args);
-    if (linked !== undefined) return linked;
-    const a = (args ?? {}) as { key?: string; value?: unknown };
-    switch (cmd) {
-      case "plugin:store|load":
-        memory = structuredClone(disk);
-        return 1;
-      case "plugin:store|get":
-        return a.key && a.key in memory ? [memory[a.key], true] : [null, false];
-      case "plugin:store|has":
-        return Boolean(a.key && a.key in memory);
-      case "plugin:store|set":
-        if (a.key) memory[a.key] = a.value;
-        return null;
-      case "plugin:store|delete": {
-        const had = Boolean(a.key && a.key in memory);
-        if (a.key) delete memory[a.key];
-        return had;
-      }
-      case "plugin:store|save":
-        for (const k of Object.keys(disk)) delete disk[k];
-        Object.assign(disk, structuredClone(memory));
-        return null;
-      case "plugin:app|name":
-        return "Hylla Dev";
-      default:
-        throw new Error(`unanswered IPC command: ${cmd}`);
-    }
+  return mockPhoneShell({
+    files: { [PHONE_STORE]: disk },
+    link,
+    answer: (cmd, args) => {
+      // A paired app dials the desktop at once; the phone's LAN is not reachable here.
+      if (cmd === "link_open") return new Promise(() => {});
+      if (camera && cmd === "plugin:barcode-scanner|scan") return camera(args);
+      if (cmd === "plugin:app|name") return "Hylla Dev";
+      return undefined;
+    },
   });
-  return calls;
 }
 
 /**
@@ -133,14 +93,22 @@ async function freshMobileApp() {
   return (await import("./MobileApp")).MobileApp;
 }
 
+/**
+ * What the link says in the sidebar now, read from the same fresh module the
+ * app just loaded.
+ */
+async function linkLabel(): Promise<string | undefined> {
+  return (await import("@/lib/remote/linkStatus")).linkPanel()?.label;
+}
+
 /** Pastes under More, as a phone with no camera does. */
 async function pairWith(value: string, label?: string): Promise<void> {
-  const more = (await screen.findByText("More")).closest("details");
-  if (more && !more.open) more.open = true;
+  const more = await screen.findByTestId("pair-more");
+  if (!foldOpen(more)) fireEvent.click(within(more).getByText("More"));
   const input = await screen.findByLabelText(/pairing link/i);
   fireEvent.change(input, { target: { value } });
   if (label !== undefined) {
-    fireEvent.change(screen.getByRole("textbox", { name: /phone name/i }), {
+    fireEvent.change(screen.getByRole("textbox", { name: /device name/i }), {
       target: { value: label },
     });
   }
@@ -272,7 +240,7 @@ describe("mobile entry", () => {
           message: "no desktop address answered: 192.168.1.81:4960: x",
           hint: "local-network",
         },
-        /^Can't reach your computer\. Turn on Local Network for Hylla Dev in iPhone Settings, then scan again\.$/,
+        /^Can't reach your computer\. On this device, turn on Settings › Privacy & Security › Local Network › Hylla Dev\. Then scan again\.$/,
       ],
     ];
     const said: boolean[] = [];
@@ -292,6 +260,31 @@ describe("mobile entry", () => {
     }
 
     expect(said).toEqual([true, true, true, true, true]);
+  });
+
+  it("on an iPad, the Local Network line says iPad and never iPhone", async () => {
+    const platform = vi
+      .spyOn(Navigator.prototype, "platform", "get")
+      .mockReturnValue("iPad");
+    try {
+      const link = new FakeNativeLink();
+      link.refusePair = {
+        kind: "unreachable",
+        message: "no desktop address answered: 192.168.1.81:4960: x",
+        hint: "local-network",
+      } as typeof link.refusePair;
+      mockPhone({}, link);
+      const MobileApp = await freshMobileApp();
+      render(<MobileApp />);
+      await pairWith(LINK);
+      const said = (await screen.findByRole("alert")).textContent ?? "";
+      expect(said).toContain(
+        "On this iPad, turn on Settings › Privacy & Security › Local Network › Hylla Dev.",
+      );
+      expect(said).not.toMatch(/iPhone/);
+    } finally {
+      platform.mockRestore();
+    }
   });
 
   it("waits on 'Approve on your computer' with the native side's match code, and Cancel returns to the first screen with no error", async () => {
@@ -331,9 +324,9 @@ describe("mobile entry", () => {
     const MobileApp = await freshMobileApp();
 
     render(<MobileApp />);
-    const more = (await screen.findByText("More")).closest("details");
-    if (more) more.open = true;
-    fireEvent.change(screen.getByRole("textbox", { name: /phone name/i }), {
+    const more = await screen.findByTestId("pair-more");
+    fireEvent.click(within(more).getByText("More"));
+    fireEvent.change(screen.getByRole("textbox", { name: /device name/i }), {
       target: { value: "Evan's iPhone" },
     });
     fireEvent.click(screen.getByRole("button", { name: /scan qr code/i }));
@@ -443,7 +436,7 @@ describe("mobile entry", () => {
     await screen.findByText(/connecting to desktop/i);
     const lost = "Typing in desktop 7 was not sent.";
     act(() => notices.sayLinkNotice("pty:7", lost));
-    const shownBeforeForget = screen.queryByText(lost) !== null;
+    const shownBeforeForget = (await screen.findByText(lost)) !== null;
 
     fireEvent.click(screen.getByRole("button", { name: /^connecting$/i }));
     fireEvent.click(screen.getByRole("button", { name: /forget desktop/i }));
@@ -588,7 +581,7 @@ describe("mobile entry", () => {
     render(<MobileApp />);
 
     expect((await screen.findByRole("alert")).textContent).toMatch(
-      /can't read this phone's pairing/i,
+      /can't read this device's pairing/i,
     );
   });
 
@@ -717,84 +710,18 @@ describe("mobile entry", () => {
   }, 240_000);
 });
 
+let desktop: FakeDesktop;
+
 /**
- * The desktop's `/rpc` as the phone sees it through its native sealed link:
- * CALL frames each answered by id; any other frame fails its decode. Like the running desktop today,
- * it answers `get_launch_dir` and refuses the rest as undeclared.
+ * Every command the phone's routing refused, read from where it says so: a
+ * refusal rejects its caller, which may swallow it.
  */
-class NativeDesktop {
-  readonly link = new FakeNativeLink();
-  readonly calls: PhoneFrame[] = [];
-  /**
-   * What `remote_sessions` reports. Empty by default, so only a spec that is
-   * about mirroring pays for a desktop terminal to mirror.
-   */
-  sessions: { id: number; cols: number; rows: number; shell_pid: number }[] =
-    [];
-  /**
-   * The id `pty_open` hands the phone's own shell; null refuses it, so only a
-   * spec about the phone's own terminal pays for one.
-   */
-  ownShell: number | null = null;
-  /** Terminals this desktop no longer has, as a restart leaves them. */
-  readonly goneShells = new Set<number>();
-
-  constructor() {
-    this.link.onSend = (frame) => {
-      const call = decodePhoneFrame(frame);
-      this.calls.push(call);
-      const reply = encodeDesktopFrame(this.answer(call));
-      queueMicrotask(() => {
-        if (this.link.live) this.link.deliver(reply);
-      });
-    };
-  }
-
-  private answer(call: PhoneFrame): DesktopFrame {
-    const { id } = call;
-    switch (call.cmd) {
-      case "get_launch_dir":
-        return { kind: "OK_JSON", id, value: "/work" };
-      case "remote_sessions":
-        return { kind: "OK_JSON", id, value: this.sessions };
-      case "remote_pty_attach":
-        // The desktop's size and its declared resend bound, as `attach` in
-        // `src-tauri/src/modules/remote/rpc/pty.rs` answers.
-        return {
-          kind: "OK_JSON",
-          id,
-          value: { cols: 80, rows: 24, typingWaitLimitMs: 10_000 },
-        };
-      case "pty_open":
-        if (this.ownShell === null) break;
-        return { kind: "OK_JSON", id, value: this.ownShell };
-      // A close of a terminal already gone answers Ok, as `remote_close` does.
-      case "pty_resize":
-      case "pty_close":
-        if (this.ownShell === null) break;
-        return { kind: "OK_JSON", id, value: null };
-      case "pty_write": {
-        if (this.ownShell === null || call.kind !== "CALL_RAW") break;
-        const pty = Number(call.headers.find(([k]) => k === "x-pty-id")?.[1]);
-        // `gone` in `src-tauri/src/modules/pty/mod.rs`.
-        return this.goneShells.has(pty)
-          ? {
-              kind: "ERR",
-              id,
-              message: `pty-gone: pty_write: terminal ${pty} is gone; the desktop no longer has it`,
-            }
-          : { kind: "OK_JSON", id, value: null };
-      }
-    }
-    return {
-      kind: "ERR",
-      id,
-      message: `"${call.cmd}" is not declared in Settings > Pairing > What the phone may start`,
-    };
-  }
-}
-
-let desktop: NativeDesktop;
+let refusals: Mock<(...args: unknown[]) => void>;
+const refused = (): string[] =>
+  refusals.mock.calls.flatMap(([line]) => {
+    const m = /never runs `([^`]+)`/.exec(String(line));
+    return m ? [m[1] as string] : [];
+  });
 
 /** What WKWebView reports as the app leaves and re-enters the foreground. */
 function setVisibility(state: DocumentVisibilityState): void {
@@ -809,53 +736,20 @@ function setVisibility(state: DocumentVisibilityState): void {
   document.dispatchEvent(new Event("visibilitychange"));
 }
 
-class MemoryStorage implements Storage {
-  readonly #items = new Map<string, string>();
-  get length() {
-    return this.#items.size;
-  }
-  clear() {
-    this.#items.clear();
-  }
-  getItem(key: string) {
-    return this.#items.get(key) ?? null;
-  }
-  key(index: number) {
-    return [...this.#items.keys()][index] ?? null;
-  }
-  removeItem(key: string) {
-    this.#items.delete(key);
-  }
-  setItem(key: string, value: string) {
-    this.#items.set(key, String(value));
-  }
-}
-
-/** Plugins the phone answers itself; the native link holds the pin. */
+/**
+ * The phone shell under a paired app: its own store holding `disk`, the native
+ * link to `desktop`, no Apple push side, and its platform plugins.
+ */
 function mockPhoneLocal(disk: Record<string, unknown>): void {
-  mockIPC(
-    (cmd, args) => {
-      const linked = desktop.link.handle(cmd, args);
-      if (linked !== undefined) return linked;
-      const a = (args ?? {}) as { key?: string };
-      switch (cmd) {
-        case "plugin:store|load":
-          return 1;
-        case "plugin:store|get":
-          return a.key && a.key in disk ? [disk[a.key], true] : [null, false];
-        case "plugin:store|entries":
-          return Object.entries(disk);
-        case "plugin:store|keys":
-          return Object.keys(disk);
-        case "plugin:store|values":
-          return Object.values(disk);
-        default:
-          return null;
-      }
-    },
-    { shouldMockEvents: true },
-  );
-  mockWindows("main");
+  mockPhoneShell({
+    files: { [PHONE_STORE]: disk },
+    answer: (cmd, args) =>
+      cmd === "push_device_token"
+        ? Promise.reject({ kind: "unsupported", message: "not an iPhone" })
+        : desktop.link.handle(cmd, args),
+    platformAnswersNull: true,
+    events: true,
+  });
 }
 
 /** The declarations the phone shell seeds into an empty store at launch. */
@@ -890,42 +784,11 @@ async function bootPaired() {
 
 describe("phone boot", () => {
   beforeEach(() => {
-    attempted.length = 0;
-    desktop = new NativeDesktop();
-    // Node's own flag-gated `localStorage` global shadows jsdom's with undefined.
-    vi.stubGlobal("localStorage", new MemoryStorage());
-    // jsdom implements neither; the desktop shell reads both on mount.
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addEventListener() {},
-      removeEventListener() {},
-      addListener() {},
-      removeListener() {},
-      dispatchEvent: () => false,
-    }));
-    Element.prototype.scrollIntoView ??= () => {};
-    Object.defineProperty(document, "fonts", {
-      configurable: true,
-      value: {
-        ready: Promise.resolve(),
-        load: async () => [],
-        check: () => true,
-        add() {},
-        addEventListener() {},
-        removeEventListener() {},
-      },
-    });
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
+    desktop = new FakeDesktop();
+    stubBrowserGaps();
     vi.stubEnv("MODE", "mobile");
+    // Spied, not silenced: everything else the app logs still shows.
+    refusals = vi.spyOn(console, "error");
   });
 
   afterEach(async () => {
@@ -933,6 +796,7 @@ describe("phone boot", () => {
     // mocked runtime before the file-level teardown removes it.
     cleanup();
     await new Promise((r) => setTimeout(r, 50));
+    refusals.mockRestore();
     vi.unstubAllEnvs();
     // The own properties shadow jsdom's prototype getters; removing them restores those.
     const doc = document as { visibilityState?: unknown; hidden?: unknown };
@@ -956,7 +820,7 @@ describe("phone boot", () => {
       "pty_reattach",
     ]) {
       expect(remote, cmd).not.toContain(cmd);
-      expect(attempted, cmd).not.toContain(cmd);
+      expect(refused(), cmd).not.toContain(cmd);
     }
     expect(screen.queryByText(/insecure: plaintext/i)).toBe(null);
   }, 90_000);
@@ -1009,7 +873,7 @@ describe("phone boot", () => {
     );
     const forbidden = (c: string) =>
       c.startsWith("secrets_") || c.startsWith("ai_http_");
-    expect(attempted.filter(forbidden)).toEqual([]);
+    expect(refused().filter(forbidden)).toEqual([]);
     expect(socket.calls.map((c) => c.cmd).filter(forbidden)).toEqual([]);
   }, 90_000);
 
@@ -1090,42 +954,55 @@ describe("phone boot", () => {
     expect(document.querySelector("[data-phone-frame]")).toBe(null);
   });
 
-  it("names the link's state on the indicator, with the fingerprint one tap in", async () => {
-    const socket = await bootPaired();
-    const link = () =>
-      screen.getByLabelText("Encrypted link").textContent ?? "";
-    expect(link()).toContain("Connected");
-    // The address belongs in the detail, not in the line the dot is for.
-    expect(link()).not.toContain(PINNED.host);
+  /**
+   * The link as the sidebar shows it (DL-578 item 2): the bar's Sidebar item
+   * opens the drawer, whose foot holds the link's dot.
+   */
+  async function sidebarLink(): Promise<HTMLElement> {
+    const bar = await screen.findByRole("navigation", { name: "Main" });
+    if (screen.queryByRole("dialog", { name: "Sidebar" }) === null) {
+      fireEvent.click(within(bar).getByRole("button", { name: /^Sidebar/ }));
+    }
+    const drawer = await screen.findByRole("dialog", { name: "Sidebar" });
+    return within(drawer).getByTestId("phone-drawer-link");
+  }
 
-    fireEvent.click(screen.getByRole("button", { name: /^connected$/i }));
-    const detail = screen.getByRole("dialog").textContent ?? "";
+  it("shows nothing over the screen while connected, and names the link in the sidebar with the fingerprint one tap in", async () => {
+    const socket = await bootPaired();
+    // B3: no Connected strip while the link is up.
+    expect(document.querySelector("[data-link-row]")).toBe(null);
+    const link = await sidebarLink();
+    expect(link.textContent).toContain("Connected");
+    // The address belongs in the detail, not in the line the dot is for.
+    expect(link.textContent).not.toContain(PINNED.host);
+
+    fireEvent.click(within(link).getByRole("button", { name: /^connected$/i }));
+    const detail =
+      within(link).getByRole("dialog", { name: /detail/ }).textContent ?? "";
     expect(detail).toContain(PINNED.fingerprint);
     expect(detail).toContain(PINNED.host);
-    fireEvent.click(screen.getByRole("button", { name: /^connected$/i }));
 
     act(() => socket.link.end({ kind: "error", message: "desktop went away" }));
     await waitFor(
       () => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]),
       REDIAL,
     );
-    await waitFor(() => expect(link()).toContain("Connected"));
+    await waitFor(async () => expect(await linkLabel()).toBe("Connected"));
+    expect(document.querySelector("[data-link-row]")).toBe(null);
   }, 90_000);
 
-  // The indicator's own controls: hold the link now, and let it back.
-  it("pauses the link from the indicator and resumes it from the same place", async () => {
+  // The link's own controls, in the sidebar: hold the link now, and let it
+  // back from the same place.
+  it("pauses the link from the sidebar and resumes it from the same place", async () => {
     const socket = await bootPaired();
-    fireEvent.click(screen.getByRole("button", { name: /^connected$/i }));
-    fireEvent.click(screen.getByRole("button", { name: /^pause$/i }));
+    const link = await sidebarLink();
+    fireEvent.click(within(link).getByRole("button", { name: /^connected$/i }));
+    fireEvent.click(within(link).getByRole("button", { name: /^pause$/i }));
 
-    await waitFor(() =>
-      expect(screen.getByLabelText("Encrypted link").textContent).toContain(
-        "Paused",
-      ),
-    );
+    await waitFor(() => expect(link.textContent).toContain("Paused"));
 
-    fireEvent.click(screen.getByRole("button", { name: /^paused$/i }));
-    fireEvent.click(screen.getByRole("button", { name: /^resume$/i }));
+    fireEvent.click(within(link).getByRole("button", { name: /^paused$/i }));
+    fireEvent.click(within(link).getByRole("button", { name: /^resume$/i }));
 
     await waitFor(() => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]));
   }, 90_000);
@@ -1141,7 +1018,11 @@ describe("phone boot", () => {
       { name: /try again/i },
       { timeout: 60_000 },
     );
-    expect(screen.getByText(/can't reach the desktop/i)).toBeTruthy();
+    // Read on the band that owns the button: the App's own controls say the
+    // same words for why they are held back while the desktop is away.
+    expect(again.closest('[role="alert"]')?.textContent).toMatch(
+      /can't reach the desktop/i,
+    );
     // The tabs stay: a drop never unmounts the desktop's App.
     expect(screen.getByRole("contentinfo")).toBeTruthy();
     socket.link.unreachable = false;
@@ -1167,11 +1048,7 @@ describe("phone boot", () => {
       () => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]),
       REDIAL,
     );
-    await waitFor(() =>
-      expect(screen.getByLabelText("Encrypted link").textContent).toContain(
-        "Connected",
-      ),
-    );
+    await waitFor(async () => expect(await linkLabel()).toBe("Connected"));
     expect(screen.queryByRole("button", { name: /try again/i })).toBe(null);
   }, 90_000);
 
@@ -1228,7 +1105,7 @@ describe("phone boot", () => {
   }, 90_000);
 
   /** Every attach the phone made, oldest first. */
-  function attached(socket: NativeDesktop): unknown[] {
+  function attached(socket: FakeDesktop): unknown[] {
     return socket.calls
       .filter((c) => c.cmd === "remote_pty_attach")
       .map((c) => (c as { args: { id?: unknown } }).args.id);
@@ -1237,7 +1114,7 @@ describe("phone boot", () => {
   // The boot itself, not the helper: nothing else calls `syncDesktopTabs`,
   // so short-circuiting it is invisible to every other spec.
   it("opens on the desktop's newest terminal rather than a shell of its own", async () => {
-    desktop = new NativeDesktop();
+    desktop = new FakeDesktop();
     desktop.sessions = [
       { id: 3, cols: 80, rows: 24, shell_pid: 101 },
       { id: 11, cols: 80, rows: 24, shell_pid: 102 },
@@ -1249,16 +1126,20 @@ describe("phone boot", () => {
       timeout: 20_000,
     });
     expect(socket.calls.map((c) => c.cmd)).toContain("remote_sessions");
-    // The header and the status bar both name it, by the one name it has.
-    expect((await screen.findAllByText(/Terminal 11/)).length).toBeGreaterThan(
-      0,
-    );
+    // The terminal list names it, on screen, by the one name it has.
+    const bar = await screen.findByRole("navigation", { name: "Main" });
+    fireEvent.click(within(bar).getByRole("button", { name: /^Terminals/ }));
+    const drawer = await screen.findByRole("dialog", { name: "Sidebar" });
+    const onScreen = await within(drawer).findByRole("button", {
+      current: "page",
+    });
+    expect(onScreen.textContent).toMatch(/Terminal 11/);
   }, 90_000);
 
   // A drop and its redial through a REAL RpcClient: its close is what marks
   // the link lost, and only that lets the attached session reattach.
   it("reattaches the mirrored session after the link drops, with no tap anywhere", async () => {
-    desktop = new NativeDesktop();
+    desktop = new FakeDesktop();
     desktop.sessions = [{ id: 5, cols: 80, rows: 24, shell_pid: 200 }];
     const socket = await bootPaired();
     await waitFor(() => expect(attached(socket)).toEqual([5]), {
@@ -1279,7 +1160,7 @@ describe("phone boot", () => {
   // The desktop numbers its terminals afresh each launch: after a restart the
   // same number is another shell, and the phone's tab for the old one is dead.
   it("closes a tab whose desktop terminal is gone, says so, and mirrors the live one", async () => {
-    desktop = new NativeDesktop();
+    desktop = new FakeDesktop();
     desktop.sessions = [{ id: 5, cols: 80, rows: 24, shell_pid: 200 }];
     const socket = await bootPaired();
     await waitFor(() => expect(attached(socket)).toEqual([5]), {
@@ -1304,7 +1185,7 @@ describe("phone boot", () => {
   // handed out again, so the tab can only ask, be told, and close as a
   // mirrored one does.
   it("closes a tab of the phone's own shell the desktop no longer has, and says so", async () => {
-    desktop = new NativeDesktop();
+    desktop = new FakeDesktop();
     desktop.ownShell = 77;
     const socket = await bootPaired();
     await waitFor(
@@ -1322,9 +1203,13 @@ describe("phone boot", () => {
         ),
       { timeout: 20_000 },
     );
+    // Asked by taking its output back onto the new link, which a gone
+    // terminal refuses by name.
     const asked = socket.calls.filter(
       (c) =>
-        c.cmd === "pty_write" && c.kind === "CALL_RAW" && c.body.length === 0,
+        c.cmd === "remote_pty_reattach" &&
+        c.kind === "CALL" &&
+        c.args.id === 77,
     );
     expect(asked.length).toBeGreaterThanOrEqual(1);
   }, 90_000);

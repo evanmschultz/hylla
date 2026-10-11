@@ -1,23 +1,26 @@
-import { createHyllaClient } from "@/lib/hylla/client";
+import { sharedBoardReader } from "@/lib/boardReader";
 import type { KanbanBoard } from "@/lib/hylla/types";
 import { requestQuestion } from "@/lib/questionLink";
 import { type OpenTerminalDeps, openLinkedTerminal } from "@/lib/terminalLink";
 import type { Tab } from "@/modules/tabs";
-import { hasLeaf, leafIdForPty } from "@/modules/terminal";
+import { hasLeaf, leafIdForPty, type PaneNode } from "@/modules/terminal";
 import { toast } from "sonner";
 
 export const TERMINAL_GONE = "That terminal is closed.";
 export const TERMINAL_RESTARTED =
   "That terminal closed when Hylla restarted on your computer.";
-export const QUESTION_GONE = "That question is no longer on the board.";
 export const NOTICE_FROM_EARLIER =
   "That notice is from before Hylla restarted, so it cannot open anything.";
 export const NOTICE_TOO_OLD = "That notice is too old to open anything.";
 export const STAYED = "You are still where you were.";
 
-/** The board as notices read it; the client is built on first use. */
+/**
+ * The board as notices read it: through the app's shared reader, so a board
+ * already read for the board page is not read again, and an unchanged board
+ * costs only its mark.
+ */
 export const loadNoticeBoard = (): Promise<KanbanBoard> =>
-  createHyllaClient().kanbanBoard();
+  sharedBoardReader().read();
 
 /** Whether the terminal a notice names is still open. */
 export function terminalOpen(tabs: Tab[], tabId: number, leafId: number) {
@@ -107,6 +110,80 @@ export function noticeTerminal(
   return tab ? { tabId: tab.id, leafId } : null;
 }
 
+/** The leaf in `tree` still holding restored terminal `pty`, if any. */
+function leafHolding(tree: PaneNode, pty: number): number | null {
+  if (tree.kind === "leaf") return tree.pty === pty ? tree.id : null;
+  for (const child of tree.children) {
+    const found = leafHolding(child, pty);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+/**
+ * Where desktop terminal `session` is on this page: the pane bound to it, a
+ * restored pane not yet drawn that still holds it, or a tab mirroring it.
+ */
+function terminalBySession(
+  tabs: Tab[],
+  session: number,
+): { tabId: number; leafId: number } | null {
+  const bound = noticeTerminal(tabs, { tabId: 0, leafId: 0, session });
+  if (bound) return bound;
+  for (const t of tabs) {
+    if (t.kind !== "terminal") continue;
+    const leafId = leafHolding(t.paneTree, session);
+    if (leafId !== null) return { tabId: t.id, leafId };
+    if (t.remote?.sessionId === session) {
+      return { tabId: t.id, leafId: t.activeLeafId };
+    }
+  }
+  return null;
+}
+
+/**
+ * On the desktop: opens the terminal a bell notice another page kept names,
+ * by the desktop's terminal number, which never repeats. One the desktop no
+ * longer has, or a notice that names none, says so and the person stays put.
+ */
+export function openNoticeTerminal(
+  tabs: Tab[],
+  session: number | null,
+  go: (tabId: number, leafId: number) => void,
+): void {
+  if (session === null) {
+    toast.error(NOTICE_FROM_EARLIER, { description: STAYED });
+    return;
+  }
+  const found = terminalBySession(tabs, session);
+  if (!found) {
+    toast.error(TERMINAL_GONE, { description: STAYED });
+    return;
+  }
+  go(found.tabId, found.leafId);
+}
+
+/**
+ * On the phone: opens the desktop terminal a bell notice names with `open`,
+ * which checks the shell it ran is still the one there. A notice that names
+ * no terminal, or no shell, says it cannot and the person stays put.
+ */
+export function openNoticeOnPhone(
+  session: number | null,
+  shellPid: number | null,
+  open: (session: number, shellPid: number) => Promise<void>,
+): void {
+  if (session === null) {
+    toast.error(NOTICE_FROM_EARLIER, { description: STAYED });
+    return;
+  }
+  if (shellPid === null) {
+    toast.error(TERMINAL_GONE, { description: STAYED });
+    return;
+  }
+  void open(session, shellPid);
+}
+
 /**
  * On the phone: opens the desktop terminal a tapped push names, and offers
  * the way back to where the person was. One the desktop closed or restarted
@@ -135,30 +212,9 @@ export async function openTappedTerminal(
 }
 
 /**
- * Opens the board on the question a notice names, after a fresh read shows it
- * is still there; otherwise says so and stays put. True when it opened.
+ * Opens the board on the question a notice names. The board reads itself
+ * fresh for it, and says so there when the question is gone.
  */
-export async function openQuestion(
-  questionId: string,
-  loadBoard: () => Promise<KanbanBoard>,
-): Promise<boolean> {
-  let board: KanbanBoard;
-  try {
-    board = await loadBoard();
-  } catch (e) {
-    const why = e instanceof Error ? e.message : String(e);
-    toast.error("Could not read the board.", {
-      description: `${why} ${STAYED}`,
-    });
-    return false;
-  }
-  const there = [...board.cards, ...board.free_cards].some((card) =>
-    card.questions.some((q) => q.id === questionId),
-  );
-  if (!there) {
-    toast.error(QUESTION_GONE, { description: STAYED });
-    return false;
-  }
+export function openQuestion(questionId: string): void {
   requestQuestion(questionId);
-  return true;
 }

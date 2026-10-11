@@ -49,6 +49,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import reap  # noqa: E402
@@ -79,6 +80,15 @@ def common_dir(repo):
     """The shared git dir every worktree of this repository points at."""
     d = _git(repo, "rev-parse", "--git-common-dir").strip()
     return os.path.realpath(d if os.path.isabs(d) else os.path.join(repo, d))
+
+
+def main_checkout(checkout):
+    """The integration checkout for `checkout`, a `pathlib.Path`: a lane's copy of a tool acts for
+    `main/` beside its lanes dir, so a tool run from any checkout in the layout acts on the same
+    one, and no tool names this machine's path to it."""
+    if checkout.parent.name == "lanes":
+        return checkout.parent.parent / "main"
+    return checkout
 
 
 def lanes_root(repo):
@@ -179,11 +189,12 @@ def create(repo, job, base="HEAD", pid=None, tmp_root=None, env=None, free=None,
     return path
 
 
-def remove(repo, job, delete_branch=True, tmp_root=None):
+def remove(repo, job, delete_branch=True, tmp_root=None, prefix=None):
     """Remove the job's worktree, then its cargo target dirs; delete its branch only if fully merged.
 
     The target dirs go only once git no longer lists the worktree, and inside the lock, so a
-    concurrent `create` of the same name cannot have its fresh build dir reaped. Returns what it did.
+    concurrent `create` of the same name cannot have its fresh build dir reaped. `prefix` names
+    another repository's build dirs (`reap.lane_prefix`). Returns what it did.
     """
     _check_job(job)
     path = os.path.join(lanes_root(repo), PREFIX + job)
@@ -199,7 +210,7 @@ def remove(repo, job, delete_branch=True, tmp_root=None):
             done.append(f"KEPT target dirs of {job}: worktree still present")
         else:
             try:
-                report = reap.reap_lane(job, root=tmp_root, repo=repo)
+                report = reap.reap_lane(job, root=tmp_root, repo=repo, prefix=prefix)
                 done += [f"deleted {p}" for p in report["deleted"]]
                 done += [f"REFUSED {p}: {why}" for p, why in report["refused"]]
             except reap.ReapError as e:
@@ -209,7 +220,18 @@ def remove(repo, job, delete_branch=True, tmp_root=None):
                                capture_output=True, text=True)
             done.append(f"deleted branch {BRANCH_PREFIX + job}" if p.returncode == 0
                         else f"KEPT branch {BRANCH_PREFIX + job}: {(p.stderr or '').strip()}")
+        done += _drop_leftover_dispositions(repo)
     return done
+
+
+def _drop_leftover_dispositions(repo):
+    """`forget_settled`, as report lines; a failure is reported, never raised past a removal that
+    already happened."""
+    try:
+        return [f"dropped the leftover disposition of lane {j} (git config {LANE_SECTION}.{j}.*)"
+                for j in forget_settled(repo)]
+    except (WorktreeError, OSError) as e:
+        return [f"FAILED to drop leftover lane dispositions: {e}"]
 
 
 def _alive(pid):
@@ -257,8 +279,11 @@ def list_lanes(repo):
             if w.get("worktree", "").rsplit("/", 1)[-1].startswith(PREFIX)]
 
 
-def recover(repo, remove=False):
+def recover(repo, remove=False, prefix=None):
     """Clean up after crashed jobs: a lane goes only when its owner is PROVABLY gone and it is clean.
+
+    `prefix` names the build dirs of another repository's lanes (`reap.lane_prefix`); left out,
+    they are this repository's.
 
     THE KILLED-JOB CASE IS THE ONLY ONE THAT MATTERS HERE — a killed agent runs no handler, so the
     lock reason's pid is the single piece of evidence left. FOUR REFUSALS, each standing alone:
@@ -315,7 +340,7 @@ def recover(repo, remove=False):
             # The lane's cargo target dir is the disk; the worktree is a rounding error beside it.
             job = os.path.basename(path)[len(PREFIX):]
             try:
-                lane_report = reap.reap_lane(job, repo=repo)
+                lane_report = reap.reap_lane(job, repo=repo, prefix=prefix)
                 report["removed"] += lane_report["deleted"]
                 # A refusal here is the point, not noise: the worktree is gone and something still
                 # holds the target dir. Reporting it is what stops the next reader assuming it went.
@@ -325,6 +350,7 @@ def recover(repo, remove=False):
                 report["kept_dirty"].append(f"{path}: target dirs kept ({e})")
         if remove:
             _git(repo, "worktree", "prune")
+            report["dispositions"] = _drop_leftover_dispositions(repo)
         # EVERY worktree, not just prefixed lanes: a branch checked out anywhere is held, and
         # reporting a held branch as an orphan sends the next reader to delete live work.
         live = {w.get("branch", "").removeprefix("refs/heads/") for w in list_worktrees(repo)}
@@ -332,6 +358,11 @@ def recover(repo, remove=False):
                         f"refs/heads/{BRANCH_PREFIX}").split():
             if ref not in live:
                 report["orphan_branches"].append(ref)
+    # Read after the lock: a lane kept above as "unmerged" may be one nobody accounts for.
+    try:
+        report["unaccounted"] = unaccounted(repo)
+    except (WorktreeError, OSError) as e:
+        report["unaccounted"], report["unaccounted_error"] = [], str(e)
     return report
 
 
@@ -854,7 +885,7 @@ def stale(repo=None, base=None, delete=False, registry=None, remote=None, delete
     cache = {}
     with (_locked(repo) if delete else contextlib.nullcontext()):
         items = _classify(repo, base, base_sha, units, cache)
-        actions = _delete_merged(repo, items) if delete else []
+        actions = _delete_merged(repo, items) + _drop_leftover_dispositions(repo) if delete else []
     report = {"repo": repo, "base": base, "items": items, "actions": actions, "delete": delete,
               "remote": None, "remote_base": None, "remote_items": [], "remote_actions": [],
               "remote_error": None, "delete_remote": delete_remote}
@@ -912,8 +943,379 @@ def format_stale(report):
     return "\n".join(out)
 
 
+# ------------------------------------------------------------------ lane dispositions
+#
+# EVERY UNMERGED LANE HAS A DECLARED DISPOSITION, OR IT IS UNACCOUNTED. Committing a lane's work
+# took it off every other signal (clean, so not "parked"; unmerged, so not "to reap"), and a dead
+# owner pid says nothing about abandonment because every `claude --resume` kills it. So the
+# disposition is declared and stored where plain git reads it, the common config every worktree
+# shares: `lane.<job>.card` (the board card the lane serves, set at mint), `lane.<job>.lease` (a
+# day from the last mint, commit or lane command), and a KEEP (`keep` expiry, `keepcard`,
+# `keepruling`) for a lane meant to outlive its lease. A `work/*` branch holding commits main lacks,
+# with neither a standing lease nor a standing keep, is UNACCOUNTED: `lanes.py new` refuses over it,
+# the Stop hook will not let the orchestrator's turn end over it, and every listing names it.
+
+LANE_SECTION = "lane"
+LEASE_S = 24 * 3600
+KEEP_S = 7 * 24 * 3600
+# A board card key: what `lanes.py new --card` and `keep --card` record.
+_CARD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$")
+RULING_MAX = 200
+# A concurrent writer holds `config.lock` for milliseconds; git refuses rather than waits.
+CONFIG_TRIES = 40
+# Set to `off` to silence the Stop hook in a session that must end with a lane unaccounted.
+STOP_OFF_VAR = "HYLLA_UNLANDED_STOP"
+# The ways out, in the order a reader should consider them; {job} and {base} are filled in.
+WAYS_OUT = (
+    "land it:     python3 -B .claude/tools/land.py {job} -m \"type(scope): subject\"",
+    "discard it:  git tag archive/{job} work/{job} && python3 -B .claude/tools/land.py {job} --discard",
+    "keep it:     python3 -B .claude/tools/lanes.py keep {job} --card <key> --ruling <DL or card> "
+    "[--until YYYY-MM-DD]",
+    "still busy:  python3 -B .claude/tools/lanes.py renew {job} [--card <key>]",
+)
+
+
+def _config_file(repo):
+    return os.path.join(common_dir(repo), "config")
+
+
+def _config(repo, *args):
+    """`git config --file <common config> ...`, retried while another writer holds its lock."""
+    for _ in range(CONFIG_TRIES):
+        p = subprocess.run(["git", "config", "--file", _config_file(repo), *args],
+                           capture_output=True, text=True)
+        if "lock" not in p.stderr:
+            return p
+        time.sleep(0.05)
+    raise WorktreeError(f"git config {' '.join(args)}: {p.stderr.strip()}")
+
+
+def _set(repo, job, key, value):
+    p = _config(repo, f"{LANE_SECTION}.{job}.{key}", value)
+    if p.returncode:
+        raise WorktreeError(f"git config {LANE_SECTION}.{job}.{key}: {p.stderr.strip()}")
+
+
+def _iso(ts):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+
+
+def _parse_time(text):
+    """Epoch seconds of an ISO time or a date (the END of that day, UTC); None when unreadable."""
+    import datetime
+    text = (text or "").strip()
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+            day = datetime.datetime.strptime(text, "%Y-%m-%d").replace(tzinfo=datetime.timezone.utc)
+            return day.timestamp() + 24 * 3600 - 1
+        stamp = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if stamp.tzinfo is None:
+        return None
+    return stamp.timestamp()
+
+
+def _check_card(card):
+    if not isinstance(card, str) or not _CARD.fullmatch(card):
+        raise WorktreeError(f"card {card!r} is not a board card key (letters, digits, `._:/-`, no "
+                            "spaces): name the card this lane serves")
+
+
+def lane_config(repo):
+    """{job: {key: value}} for every `lane.<job>.*` in the common config."""
+    p = _config(repo, "--get-regexp", rf"^{LANE_SECTION}\.")
+    if p.returncode == 1:
+        return {}
+    if p.returncode:
+        raise WorktreeError(f"git config --get-regexp {LANE_SECTION}: {p.stderr.strip()}")
+    out = {}
+    for line in p.stdout.splitlines():
+        name, _, value = line.partition(" ")
+        rest = name[len(LANE_SECTION) + 1:]
+        job, _, key = rest.rpartition(".")
+        if job:
+            out.setdefault(job, {})[key] = value
+    return out
+
+
+def forget(repo, job):
+    """Drop the lane's whole disposition; nothing recorded is not an error."""
+    p = _config(repo, "--remove-section", f"{LANE_SECTION}.{job}")
+    if p.returncode and "no such section" not in p.stderr.lower():
+        raise WorktreeError(f"git config --remove-section {LANE_SECTION}.{job}: {p.stderr.strip()}")
+
+
+def forget_settled(repo, dry_run=False):
+    """Drop every disposition nothing still needs; returns the jobs dropped (or that would be).
+
+    A disposition answers for a lane's unmerged work, so it stays while its lane's worktree is
+    registered, or while `work/<job>` holds a commit the default branch lacks. Once the lane is
+    removed and its branch is gone or merged, it is left over, and a later lane of the same name
+    must not inherit it. The caller holds the worktrees lock, so no lane is mid-mint (`lanes.py`
+    registers the worktree before it records the card). When the default branch cannot be read,
+    only dispositions whose branch is gone are dropped.
+    """
+    conf = lane_config(repo)
+    if not conf:
+        return []
+    registered = {os.path.basename(w["worktree"])[len(PREFIX):] for w in list_lanes(repo)}
+    try:
+        base_sha = _branch_sha(repo, default_branch(repo))
+    except WorktreeError:
+        base_sha = None
+    dropped = []
+    for job in sorted(conf):
+        if job in registered:
+            continue
+        tip = _run(repo, "rev-parse", "--verify", "--quiet",
+                   f"refs/heads/{BRANCH_PREFIX}{job}^{{commit}}").stdout.decode().strip()
+        if tip and (base_sha is None or not _yes_no(repo, "merge-base", "--is-ancestor", tip,
+                                                     base_sha)):
+            continue
+        if not dry_run:
+            forget(repo, job)
+        dropped.append(job)
+    return dropped
+
+
+def record_mint(repo, job, card, now=None):
+    """A new lane's disposition: its card and a day's lease, replacing anything an earlier lane of
+    the same name left behind."""
+    _check_job(job)
+    _check_card(card)
+    now = time.time() if now is None else now
+    forget(repo, job)
+    _set(repo, job, "card", card)
+    _set(repo, job, "lease", _iso(now + LEASE_S))
+
+
+def renew(repo, job, card=None, now=None):
+    """Lease the lane for another day. Returns the new expiry. A lane with no card must name one."""
+    _check_job(job)
+    now = time.time() if now is None else now
+    if card is not None:
+        _check_card(card)
+        _set(repo, job, "card", card)
+    elif not lane_config(repo).get(job, {}).get("card"):
+        raise WorktreeError(f"lane {job} records no card: pass --card <the card it serves>")
+    until = now + LEASE_S
+    _set(repo, job, "lease", _iso(until))
+    return until
+
+
+def keep(repo, job, card, ruling, until=None, now=None):
+    """Keep an unmerged lane past its lease, by a card and a ruling, until a date (default seven
+    days). Returns the expiry. The expiry is written last, so a keep cut short is no keep."""
+    _check_job(job)
+    _check_card(card)
+    now = time.time() if now is None else now
+    if not isinstance(ruling, str) or not ruling.strip() or "\n" in ruling \
+            or len(ruling) > RULING_MAX:
+        raise WorktreeError("--ruling names the DL entry or card that rules this lane be kept, on "
+                            f"one line of at most {RULING_MAX} characters")
+    if until is None:
+        expiry = now + KEEP_S
+    else:
+        expiry = _parse_time(until)
+        if expiry is None:
+            raise WorktreeError(f"--until {until!r} is not a date (YYYY-MM-DD) or an ISO time with a "
+                                "zone")
+        if expiry <= now:
+            raise WorktreeError(f"--until {until!r} is already past")
+    if _run(repo, "rev-parse", "--verify", "--quiet",
+            f"refs/heads/{BRANCH_PREFIX}{job}").returncode:
+        raise WorktreeError(f"no branch {BRANCH_PREFIX}{job}: nothing to keep")
+    _set(repo, job, "keepcard", card)
+    _set(repo, job, "keepruling", ruling.strip())
+    _set(repo, job, "keep", _iso(expiry))
+    return expiry
+
+
+def job_of_checkout(repo, checkout):
+    """The job whose lane `checkout` is, or None for any other checkout."""
+    real = os.path.realpath(checkout)
+    name = os.path.basename(real)
+    if os.path.dirname(real) != os.path.realpath(lanes_root(repo)) or not name.startswith(PREFIX):
+        return None
+    return name[len(PREFIX):]
+
+
+def lease_from_checkout(checkout, now=None):
+    """What the post-commit hook runs: renew the lease of the lane `checkout` is. Returns the job,
+    or None when `checkout` is not a lane."""
+    job = job_of_checkout(checkout, checkout)
+    if job is None or not _JOB.fullmatch(job):
+        return None
+    now = time.time() if now is None else now
+    _set(checkout, job, "lease", _iso(now + LEASE_S))
+    return job
+
+
+def _squash_landed(repo, base_sha, tip, cache):
+    """True when `tip` is on base in content though not in history: no diff against base, or its
+    tree is one of base's first-parent trees since the merge-base.
+
+    WHY NOT `merged_reason`'s net-patch arm: it reads `git log -p` of base since each branch point,
+    measured at 0.2-5.8 s per unmerged branch here, and this runs at every turn's end. Landings
+    merge with --no-ff, so a squash merge is rare; one whose tree differs reads as unaccounted,
+    which refuses more, never less, and `land.py --discard` ends it.
+    """
+    if _yes_no(repo, "diff", "--quiet", *_DIFF, base_sha, tip):
+        return True
+    p = _run(repo, "merge-base", base_sha, tip)
+    if p.returncode:
+        return False
+    mb = p.stdout.decode().strip()
+    if (base_sha, mb) not in cache:
+        trees = {_git(repo, "rev-parse", f"{mb}^{{tree}}").strip()}
+        trees.update(line for line in _git(repo, "log", "--first-parent", "--format=%T",
+                                           f"{mb}..{base_sha}").split())
+        cache[(base_sha, mb)] = trees
+    return _git(repo, "rev-parse", f"{tip}^{{tree}}").strip() in cache[(base_sha, mb)]
+
+
+def unlanded(repo, now=None):
+    """Every `work/*` branch holding commits the default branch lacks, oldest last commit first.
+
+    Each item: job, branch, ahead, last (its tip's commit time), card, state, until, detail.
+    State is `leased` or `kept` while that disposition stands, else UNACCOUNTED. A branch with no
+    standing disposition is checked for a squash merge (`_squash_landed`) before it is called
+    unaccounted; a leased or kept one is not, since nothing refuses over it. Raises when the
+    default branch cannot be read: an unreadable merge state is never "nothing unlanded".
+    """
+    now = time.time() if now is None else now
+    base = default_branch(repo)
+    base_sha = _branch_sha(repo, base)
+    conf = lane_config(repo)
+    refs = _git(repo, "for-each-ref", "--format=%(objectname) %(committerdate:unix) %(refname)",
+                f"refs/heads/{BRANCH_PREFIX}")
+    cache, items = {}, []
+    for line in refs.splitlines():
+        tip, stamp, ref = line.split(" ", 2)
+        job = ref[len("refs/heads/" + BRANCH_PREFIX):]
+        if _yes_no(repo, "merge-base", "--is-ancestor", tip, base_sha):
+            continue
+        d = conf.get(job, {})
+        lease, kept = _parse_time(d.get("lease")), _parse_time(d.get("keep"))
+        if lease is not None and lease > now:
+            state, until = "leased", lease
+            detail = f"leased until {_iso(lease)}"
+        elif kept is not None and kept > now and d.get("keepcard") and d.get("keepruling"):
+            state, until = "kept", kept
+            detail = (f"kept until {_iso(kept)} by card {d['keepcard']}, ruling "
+                      f"{d['keepruling']}")
+        else:
+            if _squash_landed(repo, base_sha, tip, cache):
+                continue
+            state, until = "UNACCOUNTED", None
+            lapsed = [f"lease ended {_iso(lease)}" if lease is not None else "no lease"]
+            if kept is not None:
+                lapsed.append(f"keep ended {_iso(kept)}")
+            detail = "UNACCOUNTED (" + ", ".join(lapsed) + ")"
+        ahead = int(_git(repo, "rev-list", "--count", f"{base_sha}..{tip}").strip())
+        items.append({"job": job, "branch": BRANCH_PREFIX + job, "ahead": ahead, "base": base,
+                      "last": int(stamp), "card": d.get("card"), "state": state, "until": until,
+                      "detail": detail})
+    items.sort(key=lambda it: it["last"])
+    return items
+
+
+def unaccounted(repo, now=None):
+    return [it for it in unlanded(repo, now) if it["state"] == "UNACCOUNTED"]
+
+
+def _age(seconds):
+    seconds = max(0, int(seconds))
+    if seconds >= 2 * 86400:
+        return f"{seconds // 86400}d"
+    if seconds >= 3600:
+        return f"{seconds // 3600}h"
+    return f"{seconds // 60}m"
+
+
+def describe(item, now=None):
+    now = time.time() if now is None else now
+    return (f"{item['branch']}: {item['ahead']} commit(s) not in {item['base']}, last commit "
+            f"{_age(now - item['last'])} ago, card {item['card'] or 'none'}, {item['detail']}")
+
+
+def format_refusal(items, now=None):
+    """Each unaccounted lane, and every way out of it."""
+    lines = []
+    for it in items:
+        lines.append(describe(it, now))
+        lines += ["    " + w.format(job=it["job"]) for w in WAYS_OUT]
+    return "\n".join(lines)
+
+
+def format_session(items, now=None):
+    """What the SessionStart hook puts in the orchestrator's context; empty when nothing waits."""
+    if not items:
+        return ""
+    bad = [it for it in items if it["state"] == "UNACCOUNTED"]
+    head = (f"UNLANDED LANES: {len(items)} work/* branch(es) hold commits main lacks; "
+            f"{len(bad)} UNACCOUNTED (`lanes.py new` refuses while any is).")
+    lines = [head] + ["  " + describe(it, now) for it in items]
+    if bad:
+        lines.append("Ways out for each UNACCOUNTED lane:")
+        lines += ["    " + w.format(job="<job>") for w in WAYS_OUT]
+    return "\n".join(lines)
+
+
+def stop_decision(items, now=None):
+    """The Stop hook's block, or None when every unmerged lane is accounted for."""
+    bad = [it for it in items if it["state"] == "UNACCOUNTED"]
+    if not bad:
+        return None
+    return {"decision": "block",
+            "reason": (f"{len(bad)} lane(s) hold unmerged work with no standing lease or keep. "
+                       "Land, discard, keep or renew each before ending the turn (a keep that waits "
+                       "on the developer names his Q: card as its ruling):\n"
+                       + format_refusal(bad, now))}
+
+
+def hook(repo, which, stdin_text, environ=None):
+    """(exit status, stdout, stderr) for `unlanded --hook <which>`.
+
+    Stop BLOCKS when it cannot read the lanes, for any reason: a turn that ends over a lane list
+    nobody could read is the silent case this hook exists to end. It still blocks at most once per
+    stop, since `stop_hook_active` is read first. Input that is not a JSON object cannot say
+    whether this stop already continues from a block, so it is reported and never blocks: blocking
+    there could hold every stop forever.
+    """
+    environ = os.environ if environ is None else environ
+    if which == "stop":
+        try:
+            event = json.loads(stdin_text or "{}")
+            if not isinstance(event, dict):
+                raise ValueError("not a JSON object")
+        except ValueError as e:
+            return 1, "", f"unlanded stop hook: unreadable hook input ({e}); not blocking\n"
+        if event.get("stop_hook_active") or environ.get(STOP_OFF_VAR) == "off":
+            return 0, "", ""
+        try:
+            decision = stop_decision(unlanded(repo))
+        except Exception as e:  # noqa: BLE001 - every failure to read the lanes blocks, loudly
+            decision = {"decision": "block",
+                        "reason": (f"The unlanded-lane check cannot read the lanes of {repo} "
+                                   f"({type(e).__name__}: {e}), so whether a lane holds unmerged "
+                                   "work nobody accounts for is unknown. Run `python3 -B "
+                                   ".claude/tools/worktrees.py unlanded` and fix what it reports "
+                                   f"before ending the turn ({STOP_OFF_VAR}=off silences this "
+                                   "hook).")}
+        return 0, (json.dumps(decision) + "\n") if decision else "", ""
+    try:
+        text = format_session(unlanded(repo))
+    except (WorktreeError, OSError) as e:
+        text = f"UNLANDED LANES: could not be read ({e}); run `worktrees.py unlanded` by hand."
+    return 0, (text + "\n") if text else "", ""
+
+
 USAGE = ("usage: worktrees.py stale [--delete] [--delete-remote] [--repo PATH] [--base BRANCH] "
-         "[--remote NAME]\n       worktrees.py recover [--remove] [--repo PATH]")
+         "[--remote NAME]\n       worktrees.py recover [--remove] [--repo PATH]\n"
+         "       worktrees.py unlanded [--repo PATH] [--hook session-start|stop]\n"
+         "       worktrees.py lease --checkout DIR")
 
 
 def format_recover(report):
@@ -923,13 +1325,57 @@ def format_recover(report):
                      ("kept_unstamped", "lock reason names no pid: not this tooling's to remove"),
                      ("kept_dirty", "uncommitted changes")):
         lines += [f"keep {p}: {why}" for p in report[key]]
-    lines += [f"keep {p} (unmerged work; a dead pid alone never reaps it)"
-              for p in report["kept_unmerged"]]
+    bad = {it["job"]: it for it in report.get("unaccounted", [])}
+    shown = set()
+    for entry in report["kept_unmerged"]:
+        path = entry.split(": ", 1)[0]
+        job = os.path.basename(path)[len(PREFIX):]
+        if job in bad:
+            shown.add(job)
+            lines.append(f"UNACCOUNTED {entry}: no standing lease or keep; land, discard, keep or "
+                         f"renew it (`worktrees.py unlanded` lists the ways out)")
+        else:
+            lines.append(f"keep {entry} (unmerged work; a dead pid alone never reaps it)")
+    lines += [f"UNACCOUNTED {describe(it)}" for job, it in sorted(bad.items()) if job not in shown]
+    if report.get("unaccounted_error"):
+        lines.append(f"UNACCOUNTED lanes could not be read: {report['unaccounted_error']}")
     lines += [f"orphan branch (never auto-deleted): {b}" for b in report["orphan_branches"]]
+    lines += report.get("dispositions", [])
     return "\n".join(lines) or "no crashed lanes, no orphan branches"
 
 
 def main(argv):
+    if argv and argv[0] in ("unlanded", "lease"):
+        opts, kw = list(argv[1:]), {}
+        while opts:
+            flag = opts.pop(0)
+            if flag in ("--repo", "--hook", "--checkout") and opts:
+                kw[flag[2:]] = opts.pop(0)
+            else:
+                print(USAGE, file=sys.stderr)
+                return 2
+        if argv[0] == "lease":
+            if set(kw) != {"checkout"}:
+                print(USAGE, file=sys.stderr)
+                return 2
+            lease_from_checkout(kw["checkout"])
+            return 0
+        if "checkout" in kw or kw.get("hook") not in (None, "session-start", "stop"):
+            print(USAGE, file=sys.stderr)
+            return 2
+        repo = kw.get("repo", reap.REPO)
+        if kw.get("hook"):
+            stdin_text = sys.stdin.read() if not sys.stdin.isatty() else ""
+            rc, out, err = hook(repo, kw["hook"], stdin_text)
+            sys.stdout.write(out)
+            sys.stderr.write(err)
+            return rc
+        items = unlanded(repo)
+        bad = [it for it in items if it["state"] == "UNACCOUNTED"]
+        print("\n".join(describe(it) for it in items) or "no unlanded lanes")
+        if bad:
+            print("\nWays out for each UNACCOUNTED lane:\n" + format_refusal(bad))
+        return 1 if bad else 0
     if argv and argv[0] == "recover":
         opts, kw = list(argv[1:]), {}
         while opts:
@@ -941,7 +1387,15 @@ def main(argv):
             else:
                 print(USAGE, file=sys.stderr)
                 return 2
-        print(format_recover(recover(kw.pop("repo", reap.REPO), **kw)))
+        repo = kw.pop("repo", reap.REPO)
+        # Another repository's lanes build into its own prefix; reaping them under this
+        # repository's would hand every same-named Hylla build dir to the deleter.
+        if kw.get("remove") and os.path.realpath(repo) != os.path.realpath(reap.REPO):
+            try:
+                kw["prefix"] = reap.lane_prefix(repo)
+            except reap.ReapError as e:
+                raise WorktreeError(str(e)) from e
+        print(format_recover(recover(repo, **kw)))
         return 0
     if not argv or argv[0] != "stale":
         print(USAGE, file=sys.stderr)

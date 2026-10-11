@@ -863,6 +863,17 @@ export interface KanbanColumn {
   /** The declared words to show for it; absent or `null` when none are declared. */
   label?: string | null;
   position: number;
+  /** The person hid it; Show brings it back. */
+  hidden?: boolean;
+  /** Its cards are the person's alone: no agent reads them. */
+  private?: boolean;
+  /** One of the board's colours; `null` for none. */
+  colour?: string | null;
+  /**
+   * Its cards' ids in "Your order", top first: pinned cards, then new
+   * arrivals newest first, then the cards in the order the person put them.
+   */
+  order?: string[];
 }
 
 /** One run node of the work graph — mirror of `hylla_fe_api::KanbanRun`. */
@@ -883,24 +894,73 @@ export interface KanbanCard {
   step_key: string;
   /** The column the card's open window records; may be undeclared. */
   column: string;
-  /** Files attached to the card itself, in id order. */
+  /** Files attached to the card itself, in the order they were added. */
   attachments?: KanbanAttachment[];
-  /** Comments on the card, in id order. */
+  /** Who created the card. */
+  author: string;
+  /** As {@link KanbanFreeCard.created_seq}. */
+  created_seq: number;
+  /** As {@link KanbanFreeCard.topped_seq}. */
+  topped_seq: number;
+  /** As {@link KanbanFreeCard.updated_seq}. */
+  updated_seq: number;
+  /** Comments on the card, in the order they were added. */
   comments: KanbanEntry[];
-  /** Every question on the card, answered or open, in id order. */
+  /** Every question on the card, answered or open, in the order they were added. */
   questions: KanbanQuestion[];
-  /** Outcomes recorded on the card, in id order. */
+  /** Outcomes recorded on the card, in the order they were added. */
   outcomes: KanbanEntry[];
+  /**
+   * Everyone who has written on the card, its maker first, each once: who
+   * "Respond all" addresses, and whom a write may name. Absent from a
+   * desktop that sends none.
+   */
+  writers?: string[];
+  /** As {@link KanbanFreeCard.position}. */
+  position?: number | null;
 }
+
+/** What a thread entry is — `hylla_fe_api::KanbanEntry::kind`. */
+export type KanbanEntryKind =
+  | "comment"
+  | "escalation"
+  | "board_change"
+  | "outcome"
+  | "answer"
+  | "question";
 
 /** One comment, outcome or answer — mirror of `hylla_fe_api::KanbanEntry`. */
 export interface KanbanEntry {
   /** Work-graph node id. */
   id: string;
+  /** What it is. Absent from a desktop that sends none. */
+  kind?: KanbanEntryKind;
+  /** Its declared label; `null` for none. */
+  label?: string | null;
+  /** Whether it notifies whoever `to` names; `null` when not recorded. */
+  notify?: boolean | null;
+  /**
+   * The board change a `board_change` line records: `action` (moved,
+   * reordered, pinned, unpinned, archived, restored, edited, styled) and its
+   * details.
+   */
+  change?: ({ action: string } & Record<string, unknown>) | null;
   author: string;
   body: string;
-  /** Files attached to it, in id order. */
+  /** Files attached to it, in the order they were added. */
   attachments?: KanbanAttachment[];
+  /**
+   * Who it was sent to; empty on an outcome and on anything that named no
+   * one, which is never sent. Absent from a desktop that sends none.
+   */
+  to?: string[];
+  /**
+   * When it was written, RFC 3339 in UTC; `null` when the time was not
+   * kept.
+   */
+  sent_at?: string | null;
+  /** How far it has got with each recipient, in the order recorded. */
+  receipts?: KanbanReceipt[];
 }
 
 /**
@@ -908,8 +968,7 @@ export interface KanbanEntry {
  * `hylla_fe_api::KanbanAttachment`. A reference, never a copy: its bytes are
  * read by `attachment_id` alone, and only while they still hash to `sha256`.
  * Optional on every holder because a desktop that serves no attachments sends
- * no field. No desktop path: the phone gets this same record, and the desktop
- * finds the file by id.
+ * no field. The file itself is read by id alone, on the desktop and the phone.
  */
 export interface KanbanAttachment {
   attachment_id: string;
@@ -920,7 +979,84 @@ export interface KanbanAttachment {
   sha256: string;
   /** e.g. `image/png`. */
   media_type: string;
+  /** Who attached it. */
   author: string;
+  /**
+   * When it was attached, RFC 3339 in UTC; `null` for a file attached before
+   * the time was kept, absent from a desktop that sends none.
+   */
+  added_at?: string | null;
+  /** The folder on the desktop the file is in: where it was saved. */
+  folder?: string;
+  /**
+   * The file this one is a marked copy of, always on the same card; absent
+   * for a file that is not a copy.
+   */
+  copy_of?: KanbanCopyOf | null;
+}
+
+/** The file a marked copy was made from — mirror of `hylla_fe_api::KanbanCopyOf`. */
+export interface KanbanCopyOf {
+  attachment_id: string;
+  /** The original's name, for "marked copy of …". */
+  file_name: string;
+}
+
+/**
+ * One marked copy sent with a comment — mirror of `hylla_fe_api::MarkupCopy`:
+ * the copy's path on the desktop and the file it was made from.
+ */
+export interface MarkupCopySend {
+  path: string;
+  original:
+    | { kind: "attachment"; attachment_id: string }
+    | { kind: "file"; path: string };
+}
+
+/**
+ * Where a new attachment made while working in one folder is saved — mirror
+ * of `hylla_fe_api::attachment_save::AttachmentPlace`.
+ */
+export interface AttachmentPlace {
+  /** The project's root: its git repository's, or the folder itself. */
+  project: string;
+  /** Whether the project is a git repository. */
+  in_repo: boolean;
+  /**
+   * Where a new file goes; `null` until one is chosen outside a repository,
+   * or while the folder set is not inside the project's `.hylla` folder.
+   */
+  folder: string | null;
+  /** Whether the project has a choice of its own, usable or not. */
+  chosen: boolean;
+  /**
+   * Where Hylla's file browser opens to choose a folder: the attachments
+   * folder inside the project's `.hylla` folder. It may not exist yet.
+   */
+  choose_in: string;
+}
+
+/**
+ * The project the desktop has open — mirror of the desktop's `OpenProject`.
+ */
+export interface OpenProject {
+  /** The project's root; absent or `null` when none is open. */
+  project?: string | null;
+}
+
+/**
+ * One new file saved on the desktop for attaching — mirror of
+ * `hylla_fe_api::attachment_save::SavedAttachment`.
+ */
+export interface SavedAttachment {
+  /** Absolute path on the desktop. */
+  path: string;
+  /** Its name, which can differ from the one sent when that was taken. */
+  file_name: string;
+  size: number;
+  sha256: string;
+  /** Read off the bytes, e.g. `image/png`. */
+  media_type: string;
 }
 
 /**
@@ -969,11 +1105,21 @@ export interface KanbanQuestion {
   /** One-line title; `null` for a question written without one. */
   title: string | null;
   body: string;
+  /** As {@link KanbanEntry.label}. */
+  label?: string | null;
+  /** As {@link KanbanEntry.notify}. */
+  notify?: boolean | null;
   /** Id of the question this one follows up, when it is a follow-up. */
   caused_by: string | null;
   answers: KanbanEntry[];
-  /** Files attached to the question, in id order. */
+  /** Files attached to the question, in the order they were added. */
   attachments?: KanbanAttachment[];
+  /** As {@link KanbanEntry.to}. */
+  to?: string[];
+  /** As {@link KanbanEntry.sent_at}. */
+  sent_at?: string | null;
+  /** As {@link KanbanEntry.receipts}. */
+  receipts?: KanbanReceipt[];
 }
 
 /** What an accepted answer wrote and how the resumed run ended — mirror of
@@ -985,6 +1131,38 @@ export interface CardAnswerOutcome {
   step_key: string | null;
   /** `completed`, `failed`, `cancelled` or `suspended`. */
   run_status: string | null;
+}
+
+/**
+ * A board card as a move or an archive left it — mirror of
+ * `hylla_fe_api::CardChangeOutcome`.
+ */
+export interface CardChangeOutcome {
+  card_id: string;
+  /** The card's version now. */
+  version: string;
+  /** The column it is in now. */
+  column: string;
+  /** Whether it is off the board. */
+  archived: boolean;
+  /** Whether it is pinned. Absent from a desktop that sends none. */
+  pinned?: boolean;
+  /** Its title now. */
+  title?: string | null;
+  /** Its kind now. */
+  kind?: string | null;
+  /** Its colour now. */
+  colour?: string | null;
+}
+
+/** What a card or comment the person wrote became — mirror of `hylla_fe_api::CardWriteOutcome`. */
+export interface CardWriteOutcome {
+  /** The card or comment written. */
+  node_id: string;
+  /** The card it is, or is on. */
+  card_id: string;
+  /** How many files were attached with it. */
+  attached: number;
 }
 
 /** What a card delete closed — mirror of `hylla_fe_api::CardDeleteOutcome`. */
@@ -1035,6 +1213,128 @@ export interface KanbanBoard {
   cards: KanbanCard[];
   /** Cards tied to no run, in id order. */
   free_cards: KanbanFreeCard[];
+  /**
+   * Who this desktop writes the person's cards, comments and replies as;
+   * `null` on a desktop that writes nothing as anyone. Absent from a desktop
+   * that sends none.
+   */
+  person?: string | null;
+  /**
+   * Who a new card, comment or reply goes to unless the person picks
+   * otherwise; empty when nothing is declared. Absent from a desktop that
+   * sends none.
+   */
+  recipients_default?: string[];
+  /** Cards off the board, the most recently archived first: the Archived lane. */
+  archived_cards?: KanbanFreeCard[];
+  /** Whether the person shows the Archived lane; it ships hidden. */
+  archived_lane_shown?: boolean;
+  /** The kinds a card may be, each with its colour. */
+  card_kinds?: KanbanTag[];
+  /** The labels a thread entry may carry, each with its colour. */
+  entry_labels?: KanbanTag[];
+  /** The colours the board offers, by the names the theme draws. */
+  colours?: string[];
+}
+
+/**
+ * What a board reader polls — mirror of `hylla_fe_api::KanbanBoardMark`. Two
+ * marks that differ mean the board may read differently. Opaque: compared,
+ * never taken apart.
+ */
+export interface KanbanBoardMark {
+  mark: string;
+}
+
+/**
+ * One card as the board shows it — mirror of `hylla_fe_api::KanbanCardRead`.
+ * At most one half is set; both are null when the card is not on the board.
+ */
+export interface KanbanCardRead {
+  card: KanbanCard | null;
+  free_card: KanbanFreeCard | null;
+}
+
+/** How a board search matches its words — mirror of `hylla_work::SearchMode`. */
+export type BoardSearchMode = "keyword" | "vector" | "mixed";
+
+/** A state a card is in — mirror of `hylla_work::CardState`. */
+export type BoardCardState = "active" | "archived" | "waiting";
+
+/**
+ * One board search — mirror of `hylla_work::BoardSearchRequest`. Every part
+ * is optional; together they keep only cards that pass all of them.
+ */
+export interface BoardSearchRequest {
+  query?: string;
+  /** `keyword` when absent. Vector and mixed need board embeddings on. */
+  mode?: BoardSearchMode;
+  /** A keyword match needs every word somewhere on the card or its thread. */
+  every_word?: boolean;
+  columns?: string[];
+  states?: BoardCardState[];
+  /** The most cards one page returns; absent returns every match. */
+  limit?: number;
+  /** The `next_cursor` of the page before. */
+  cursor?: string;
+}
+
+/** Why one card matched — mirror of `hylla_work::MatchReason`. */
+export interface BoardMatchReason {
+  via: "keyword" | "vector";
+  field:
+    | "title"
+    | "body"
+    | "step_key"
+    | "comment"
+    | "question"
+    | "answer"
+    | "outcome"
+    | "attachment";
+  /** The node holding the text: the card, or a node of its thread. */
+  node: string;
+  score: number;
+  terms: string[];
+}
+
+/** One card a board search returned — mirror of `hylla_work::CardHit`. */
+export interface BoardSearchHit {
+  /** Work-graph node id, as `KanbanFreeCard.id` and `KanbanCard.id`. */
+  id: string;
+  key: string;
+  score: number | null;
+  reasons: BoardMatchReason[];
+}
+
+/** One page of a board search — mirror of `hylla_work::BoardSearchAnswer`. */
+export interface BoardSearchAnswer {
+  at_seq: number;
+  cards: BoardSearchHit[];
+  /** Every card that matched, across all pages. */
+  matched: number;
+  /** True when more matches follow this page. */
+  truncated: boolean;
+  next_cursor: string | null;
+  /** The modes this host offers now; `keyword` alone while board embeddings are off. */
+  modes: BoardSearchMode[];
+}
+
+/**
+ * How the board is searched — mirror of `hylla_settings::BoardSearchSettings`,
+ * the `board.search` settings row. The desktop holds the one validation
+ * domain; a field it refuses is named in its message, with nothing written.
+ */
+export interface BoardSearchSettings {
+  /** Whether card text is embedded, so search by meaning is offered. */
+  embeddings: boolean;
+  /** The `models.<id>` row that embeds the board; needed while on. */
+  embedding_model?: string;
+  /** The least cosine similarity, -1 to 1, a card needs; needed while on. */
+  similarity_threshold?: number;
+  /** How much the word ranking counts in a mixed search, 0 to 1. */
+  keyword_weight: number;
+  /** How much the meaning ranking counts in a mixed search, 0 to 1. */
+  vector_weight: number;
 }
 
 /** One card tied to no run — mirror of `hylla_fe_api::KanbanFreeCard`. */
@@ -1047,13 +1347,128 @@ export interface KanbanFreeCard {
   /** The branch its work happens on, once linked. */
   branch: string | null;
   body: string;
-  /** Files attached to the card itself, in id order. */
+  /** Files attached to the card itself, in the order they were added. */
   attachments?: KanbanAttachment[];
   /** The card version this read saw; a new one on every change to the card. */
   version: string;
+  /** Who created the card. */
+  author: string;
+  /**
+   * The `work.db` write that created the card, counted from the first. It
+   * orders cards by age and is not a clock time: `work.db` records none.
+   */
+  created_seq: number;
+  /**
+   * The `work.db` write that put the card on top: its creation, or the latest
+   * escalation on it. "Newest first" orders by it.
+   */
+  topped_seq: number;
+  /**
+   * The latest `work.db` write to the card or its thread: an edit, a move, a
+   * comment, a question, an answer or an outcome. Files attached later do not
+   * count.
+   */
+  updated_seq: number;
   comments: KanbanEntry[];
   questions: KanbanQuestion[];
   outcomes: KanbanEntry[];
+  /** As {@link KanbanCard.writers}. */
+  writers?: string[];
+  /** As {@link KanbanEntry.to}: who the card was sent to when it was made. */
+  to?: string[];
+  /** As {@link KanbanEntry.sent_at}. */
+  sent_at?: string | null;
+  /** As {@link KanbanEntry.receipts}. */
+  receipts?: KanbanReceipt[];
+  /** Pinned to the top of its column in every sort. */
+  pinned?: boolean;
+  /** Its declared kind; `null` for none. */
+  kind?: string | null;
+  /** One of the board's colours; `null` for none. */
+  colour?: string | null;
+  /** Its place in its column's "Your order", from 0; `null` when archived. */
+  position?: number | null;
+  /** Off the board, in the Archived lane. */
+  archived?: boolean;
+}
+
+/** One declared card kind or entry label — mirror of `hylla_fe_api::KanbanTag`. */
+export interface KanbanTag {
+  /** The id a card or an entry stores. */
+  name: string;
+  /** The words to show; `null` shows the name. */
+  label: string | null;
+  /** One of the board's colours; `null` for none. */
+  colour: string | null;
+}
+
+/** One stored version of a card — mirror of `hylla_fe_api::KanbanCardVersion`. */
+export interface KanbanCardVersion {
+  version: string;
+  author: string;
+  title: string | null;
+  body: string;
+  column: string | null;
+  archived: boolean;
+  pinned: boolean;
+  kind: string | null;
+  colour: string | null;
+  /** The `work.db` write it was made at. */
+  written_seq: number;
+  /** The write that replaced it; `null` for the version now. */
+  replaced_seq: number | null;
+}
+
+/**
+ * One change the person makes to the board's columns — mirror of
+ * `hylla_fe_api::BoardColumnRequest`.
+ */
+export type BoardColumnRequest =
+  | { op: "add"; name: string; label?: string | null }
+  | { op: "rename"; name: string; label?: string | null }
+  | { op: "reorder"; names: string[] }
+  | { op: "hide"; name: string; hidden: boolean }
+  | { op: "private"; name: string; private: boolean }
+  | { op: "colour"; name: string; colour?: string | null }
+  | { op: "remove"; name: string };
+
+/**
+ * One change the person makes to the board's colours, card kinds or entry
+ * labels — mirror of `hylla_fe_api::BoardTagRequest`.
+ */
+export type BoardTagRequest =
+  | { op: "add_colour"; name: string }
+  | { op: "remove_colour"; name: string }
+  | {
+      op: "set_kind";
+      name: string;
+      label?: string | null;
+      colour?: string | null;
+    }
+  | { op: "remove_kind"; name: string }
+  | {
+      op: "set_label";
+      name: string;
+      label?: string | null;
+      colour?: string | null;
+    }
+  | { op: "remove_label"; name: string };
+
+/**
+ * How far one item has got with one of its recipients — mirror of
+ * `hylla_fe_api::KanbanReceipt`. Written once per stage and never changed.
+ */
+export interface KanbanReceipt {
+  /** The recipient. */
+  to: string;
+  /**
+   * `delivered`: handed to the recipient's session. `received`: the
+   * recipient said it read it. `pushed`: a push about it reached the
+   * recipient's phone.
+   */
+  stage: "delivered" | "received" | "pushed";
+  /** When, RFC 3339 in UTC. */
+  at: string;
 }
 
 /**
@@ -1084,6 +1499,8 @@ export interface WorkbenchLayout {
   };
   /** Showing view per sidebar; null is folded. */
   active: { primary: string | null; secondary: string | null };
+  /** The view last chosen per sidebar, kept while it is folded; null is none. */
+  chosen: { primary: string | null; secondary: string | null };
   /** Main-area views folded to their edge; a subset of `regions.main`. */
   minimized: string[];
   /** Sizes the user chose, in px, by name: sidebar widths by sidebar id, and

@@ -9,10 +9,16 @@ edition = "2021"
 # Excluded from the root workspace (root Cargo.toml `exclude`): iOS-only
 # targets and tauri-build scripts version independently; own Cargo.lock.
 
+[package.metadata.cargo-shear]
+ignored = ["rusqlite", "libsqlite3-sys"]
+reasons = { "rusqlite" = "the phone's settings.db engine (DL-363), linked into the app so tests/sqlite_ios.rs proves the shipped binary carries it", "libsqlite3-sys" = "same pin as the desktop so both run one SQLite; linked into the app for the same proof" }
+
 [lib]
 # `_lib` keeps the lib name distinct from the bin (cargo#8519 on Windows).
 name = "hylla_mobile_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# staticlib: Xcode links it into the iOS app. rlib: the host binary and the tests link it. No
+# cdylib: that is Android's, and this crate has no Android project.
+crate-type = ["staticlib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "=2.7.0", features = [] }
@@ -25,6 +31,8 @@ serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.151"
 # `client`: the phone's WebSocket adapter — PAIR, RESUME and sealed records over one socket.
 hylla-remote-link = { path = "../../crates/hylla-remote-link", features = ["client"] }
+# The Swift side of Apple push (registration and taps); on any other target it does nothing.
+hylla-push = { path = "push" }
 # WHY: the phone's own settings.db runs on stock SQLite (DL-363); bundled so iOS links no system lib.
 # Used today by tests/sqlite_ios.rs alone, which proves on a device target that the compiled-in
 # engine is the one that answers; the same pin and features as the desktop, so both run one SQLite.
@@ -35,8 +43,20 @@ libsqlite3-sys = { version = "=0.38.2" }
 security-framework = "=3.7.0"
 # WHY: the camera scans the desktop's pairing QR; the plugin supports no desktop target.
 tauri-plugin-barcode-scanner = "=2.4.6"
+# Apple's own viewer with its markup tools, opened on a file from a card (DL-577, DL-585).
+tauri-plugin-hylla-markup = { path = "plugins/hylla-markup" }
 
 [dev-dependencies]
 tauri = { version = "=2.12.0", features = ["test"] }
 # The shared in-process desktop responder the link command tests pair and resume against.
 hylla-remote-link = { path = "../../crates/hylla-remote-link", features = ["test-responder"] }
+
+# File:line backtraces and no full DWARF, the bulk of a target dir on macOS. `test` inherits it, so
+# a test build and the app build share every dependency unit.
+#
+# WHY NOT THE ROOT'S `debug = false` FOR DEPENDENCIES: cargo tells a build script DEBUG=false when
+# its package has no debuginfo, swift-rs then builds the Swift packages tauri's iOS plugins link in
+# their release configuration, and Xcode 27 keeps that runtime's exports local: the iOS simulator
+# link fails on `_retain_object` (measured). Line tables keep DEBUG=true at a fraction of the size.
+[profile.dev]
+debug = "line-tables-only"

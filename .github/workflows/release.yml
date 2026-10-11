@@ -4,8 +4,9 @@
 #   * cli   — cross-platform `hylla` CLI binaries via cargo-dist (`dist`).
 #   * tauri — cross-platform desktop bundles via tauri-apps/tauri-action.
 #
-# pdfium NOTE (load-bearing, per RUST_REWRITE_LESSONS.md §6): the pdfium native
-# shared library is NOT pure Rust and MUST be bundled per-platform for BOTH the
+# pdfium NOTE (load-bearing): PDF loading binds pdfium at runtime, so a binary
+# shipped without it cannot load any PDF. The pdfium native shared library is
+# NOT pure Rust and MUST be bundled per-platform for BOTH the
 # CLI (doc-load page render / page text) and the Tauri app. Each build job below
 # is where that platform-specific pdfium lib gets vendored/downloaded and placed
 # next to (or linked into) the binary — wire that into cargo-dist's build hooks
@@ -70,7 +71,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.98.1
+                  toolchain: 1.99.0
                   targets: ${{ matrix.target }}
 
             - name: Cache cargo build artifacts
@@ -159,7 +160,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.98.1
+                  toolchain: 1.99.0
                   targets: ${{ contains(matrix.os, 'macos') && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
             - name: Cache cargo build artifacts

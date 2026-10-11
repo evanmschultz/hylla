@@ -49,7 +49,8 @@ th,
  * button's label puts handles over the thing being pressed. After the rules
  * above, and reaching inside, so a paragraph in a button stays part of it.
  * The callout is the link-and-image preview sheet, which a control has no use
- * for either.
+ * for either. A fold bar is one button the size of the bar (DL-564), so its
+ * words are that button's label, whatever element holds them.
  */
 button,
 button *,
@@ -77,20 +78,28 @@ canvas,
 [role="slider"],
 [role="separator"],
 [draggable="true"],
-[draggable="true"] * {
+[draggable="true"] *,
+[data-fold-bar],
+[data-fold-bar] * {
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
 }
 
 /*
- * A terminal draws its own selection from the grid (`TerminalKeyBar`); the
- * system's would select the row elements behind it instead.
+ * A terminal's own elements are not what a person reads: the grid is drawn on
+ * a canvas. Its text is laid over the grid for the system to select instead
+ * (`textLayer.ts`), and only that selects.
  */
 .xterm,
 .xterm * {
   -webkit-user-select: none;
   user-select: none;
+}
+.xterm .hylla-term-text,
+.xterm .hylla-term-text * {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 /* A field inside any of the above is still a field. */

@@ -17,8 +17,10 @@ use std::time::Duration;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_fe_api::LanguageServerSource;
-use hylla_ingest::{DetectedServer, LspSessions, ServerCandidate, SessionBounds, SourceTree};
-use hylla_settings::{LspCandidate, LspDeclaration, SettingsDb};
+use hylla_ingest::{
+    DetectedServer, LspSessions, ProjectDirs, ServerCandidate, SessionBounds, SourceTree,
+};
+use hylla_settings::{LspCandidate, LspDeclaration, LspProjects, LspWorkspace, SettingsDb};
 use serde_json::{Value, json};
 
 /// Records the `initialize` params it is sent, answers the handshake, and
@@ -56,8 +58,8 @@ while True:
         break
     method = msg.get("method")
     if method == "initialize":
-        with open(dump, "w") as fh:
-            json.dump(msg.get("params"), fh)
+        with open(dump, "a") as fh:
+            fh.write(json.dumps(msg.get("params")) + "\n")
         write({"jsonrpc": "2.0", "id": msg["id"],
                "result": {"capabilities": {}}})
     elif method == "shutdown":
@@ -105,6 +107,21 @@ async fn handshake_params(
     send_process_id: bool,
     experimental: Option<Value>,
 ) -> Value {
+    let mut sent = handshake_params_with(options, send_process_id, experimental, None, &[]).await;
+    assert_eq!(sent.len(), 1, "one server per language: {sent:?}");
+    sent.remove(0)
+}
+
+/// [`handshake_params`] with a declared `workspace` and the root-relative
+/// directories, made in the source, its projects are asked for: the params of
+/// every server started, in the order each received its handshake.
+async fn handshake_params_with(
+    options: Option<Value>,
+    send_process_id: bool,
+    experimental: Option<Value>,
+    workspace: Option<LspWorkspace>,
+    project_dirs: &[&str],
+) -> Vec<Value> {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let stub = dir.path().join("stub_lsp.py");
     std::fs::write(&stub, STUB).expect("write stub");
@@ -120,6 +137,7 @@ async fn handshake_params(
                 initialization_options: options,
                 send_process_id,
                 experimental_capabilities: experimental,
+                workspace,
                 ..LspCandidate::new(
                     "python3",
                     vec![
@@ -147,6 +165,15 @@ async fn handshake_params(
 
     let source_dir = tempfile::TempDir::new().expect("tempdir");
     let base_dir = tempfile::TempDir::new().expect("tempdir");
+    for dir in project_dirs {
+        std::fs::create_dir_all(source_dir.path().join(dir)).expect("project dir");
+    }
+    let projects: ProjectDirs = [(
+        "rust".to_owned(),
+        project_dirs.iter().map(Utf8PathBuf::from).collect(),
+    )]
+    .into_iter()
+    .collect();
     let source = SourceTree::dir(utf8(source_dir.path()));
     let detected = [DetectedServer {
         language: "rust".to_owned(),
@@ -162,14 +189,24 @@ async fn handshake_params(
             .clone(),
         ..bounds()
     };
-    let mut sessions = LspSessions::start(&source, &utf8(base_dir.path()), &detected, &bounds)
-        .await
-        .expect("start");
+    let mut sessions = LspSessions::start(
+        &source,
+        &utf8(base_dir.path()),
+        "key",
+        &detected,
+        &bounds,
+        &projects,
+    )
+    .await
+    .expect("start");
     sessions.initialize().await.expect("handshake");
     sessions.close().await;
 
-    serde_json::from_str(&std::fs::read_to_string(&dump).expect("stub recorded initialize"))
-        .expect("params parse")
+    std::fs::read_to_string(&dump)
+        .expect("stub recorded initialize")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("params parse"))
+        .collect()
 }
 
 /// ACCEPT: a declared options blob arrives verbatim, and a declaration of no
@@ -227,5 +264,110 @@ async fn an_undeclared_handshake_sends_only_the_translators_defaults() {
         params.pointer("/capabilities/textDocument/hover/contentFormat"),
         Some(&json!(["markdown", "plaintext"])),
         "the translated bounds stopped declaring the hover formats: {params}"
+    );
+}
+
+/// The located workspace `sh` command: each directory names its own
+/// `Cargo.toml`, as `cargo locate-project` does for a nested workspace.
+fn located(build_dir: Option<&str>) -> LspWorkspace {
+    LspWorkspace {
+        projects: Some(LspProjects {
+            locate: [
+                "sh",
+                "-c",
+                "echo \"$(pwd -P)/Cargo.toml\"; echo ignored second line",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            option: "/linkedProjects".to_owned(),
+        }),
+        build_dir: build_dir.map(str::to_owned),
+        ..LspWorkspace::default()
+    }
+}
+
+/// ACCEPT: a declared project discovery runs its command in each directory
+/// asked, inside the server's workspace copy, and each distinct project gets
+/// a server of its own (DL-603 item 2), told that one project at the declared
+/// pointer beside the options declared with it. CONTROL is the test above:
+/// nothing declared, one server, no member sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_declared_project_gets_its_own_server_told_it_at_the_pointer() {
+    let sent = handshake_params_with(
+        Some(json!({"checkOnSave": false})),
+        true,
+        None,
+        Some(located(None)),
+        &["", "app/shell"],
+    )
+    .await;
+    assert_eq!(sent.len(), 2, "one server per project: {sent:?}");
+    let mut told = Vec::new();
+    for params in &sent {
+        assert_eq!(
+            params.pointer("/initializationOptions/checkOnSave"),
+            Some(&json!(false)),
+            "the declared options were dropped: {params}"
+        );
+        let linked = params
+            .pointer("/initializationOptions/linkedProjects")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("no project list sent: {params}"));
+        assert_eq!(linked.len(), 1, "one project per server: {linked:?}");
+        let root = params
+            .get("rootUri")
+            .and_then(Value::as_str)
+            .and_then(|uri| uri.strip_prefix("file://"))
+            .expect("rootUri");
+        let project = linked[0].as_str().expect("a path");
+        told.push(
+            project
+                .strip_prefix(root)
+                .expect("inside the copy")
+                .to_owned(),
+        );
+    }
+    told.sort();
+    assert_eq!(told, ["/Cargo.toml", "/app/shell/Cargo.toml"]);
+}
+
+/// ACCEPT: a declared build directory reaches each server at its pointer, an
+/// absolute directory outside the copy the server reads, one per project so
+/// two servers never wait on one build lock. CONTROL: declared without it, no
+/// member is sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declared_build_dir_reaches_each_server_one_per_project() {
+    let sent = handshake_params_with(
+        None,
+        true,
+        None,
+        Some(located(Some("/cargo/targetDir"))),
+        &["", "app/shell"],
+    )
+    .await;
+    let mut dirs = Vec::new();
+    for params in &sent {
+        let root = params
+            .get("rootUri")
+            .and_then(Value::as_str)
+            .and_then(|uri| uri.strip_prefix("file://"))
+            .expect("rootUri");
+        let dir = params
+            .pointer("/initializationOptions/cargo/targetDir")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("no build dir sent: {params}"))
+            .to_owned();
+        assert!(Utf8Path::new(&dir).is_absolute(), "{dir}");
+        assert!(!dir.starts_with(root), "a build dir inside the copy: {dir}");
+        dirs.push(dir);
+    }
+    assert_eq!(dirs.len(), 2);
+    assert_ne!(dirs[0], dirs[1], "two servers share one build dir");
+
+    let control = handshake_params_with(None, true, None, Some(located(None)), &[""]).await;
+    assert!(
+        control[0].pointer("/initializationOptions/cargo").is_none(),
+        "an undeclared build dir still sent a member: {:?}",
+        control[0]
     );
 }

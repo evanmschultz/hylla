@@ -1,0 +1,326 @@
+import { expect, test } from "@playwright/test";
+import { AxeBuilder } from "./a11y-scan";
+import { openCardHeader } from "./card-box";
+import { collectBrowserErrors } from "./console-collectors";
+import { workWrite, workWrites } from "./work-writes";
+
+/**
+ * CARD TEXT IS MARKDOWN (DL-464): agents write it so, and every piece of it
+ * is shown rendered, each switchable to its raw text and back. Against the
+ * LIVE devserver (HYLLA.md §9), at phone and desktop widths, in Chromium and
+ * WebKit (the engine the app renders with).
+ *
+ * The text is untrusted: an image in it is named, never fetched, and nothing
+ * in it runs.
+ */
+
+const KANBAN_URL = "/kanban.html";
+const ORCH = "e2e-orchestrator";
+const EVIL = "evil.example";
+
+/** A fence with no language, as agents paste a log. */
+const FENCED = ["embed: provider 503 after 30s", "embed: stopped, 0 rows"];
+const BODY = [
+  "# Plan",
+  "The strip needs **padding** on a phone.",
+  "## Steps",
+  "- one column at a time",
+  "- `snap-x` stays",
+  ["```", ...FENCED, "```"].join("\n"),
+  `![a chart](https://${EVIL}/pixel.png)`,
+  `<img src="https://${EVIL}/raw.png" alt="raw image">`,
+].join("\n\n");
+/** Starts below `#`, as agents often write: placed by its own top heading. */
+const SECOND_BODY =
+  "## Why\n\nThe strip needs **room**.\n\n### Detail\n\nOne column.";
+const QUESTION = "Pad by **12px** or `16px`?";
+const COMMENT = "_Measured_ on an **iPhone 17**.";
+const ANSWER = "**16px**, to match the cards.";
+
+test.describe("card text as Markdown (live devserver)", () => {
+  test("every piece is rendered, fetches nothing, and switches to raw and back", async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const project = testInfo.project.name;
+    const errors = collectBrowserErrors(page);
+    const fetched: string[] = [];
+    page.on("request", (r) => {
+      if (r.url().includes(EVIL)) fetched.push(r.url());
+    });
+
+    const key = `e2e-markdown-${project}-${Date.now().toString(36)}`;
+    const card = workWrite("hylla_card_create", {
+      card_id: key,
+      author: ORCH,
+      column: "backlog",
+      title: `Markdown ${project}`,
+      body: BODY,
+    }) as { node_id: string };
+    const asked = workWrite("hylla_question_ask", {
+      card_id: key,
+      author: ORCH,
+      title: QUESTION,
+      body: "Say which, and **why**.",
+    }) as { node_id: string };
+    // No board tool writes as the person, so another agent answers.
+    workWrite("hylla_question_answer", {
+      question_id: asked.node_id,
+      author: "reviewer",
+      body: ANSWER,
+    });
+    workWrites(
+      [
+        [
+          "hylla_card_comment",
+          { card_id: key, agent_id: "builder", body: COMMENT },
+        ],
+      ],
+      {
+        cardKey: key,
+        agentId: "builder",
+      },
+    );
+
+    await page.goto(KANBAN_URL);
+    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    await expect(opener).toBeAttached({ timeout: 30_000 });
+    await opener.scrollIntoViewIfNeeded();
+    await opener.click();
+    const detail = page.getByTestId("kanban-card-detail");
+    await expect(detail).toBeVisible();
+    // The title read whole, as the person opens it (DL-607 item 1).
+    await openCardHeader(detail);
+    await detail.getByRole("button", { name: "Show details" }).click();
+    await detail.getByRole("button", { name: /^Show full question/ }).click();
+
+    // Rendered: the marks are gone and what they mean is drawn.
+    const strong = detail.locator(
+      '[data-card-text="rendered"] [data-streamdown="strong"]',
+    );
+    await expect(strong.filter({ hasText: "padding" })).toBeVisible();
+    // The card's title stays the top heading: a `#` in its text goes one
+    // level under the title, and reads smaller than it.
+    await expect(
+      detail.getByRole("heading", { level: 3, name: "Plan" }),
+    ).toBeVisible();
+    await expect(
+      detail.getByRole("heading", { level: 4, name: "Steps" }),
+    ).toBeVisible();
+    const outline = await detail.evaluate((el) =>
+      [...el.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6")].map(
+        (h) => ({
+          level: Number(h.tagName[1]),
+          words: h.textContent ?? "",
+          markdown: h.hasAttribute("data-markdown-heading"),
+          px: Number.parseFloat(getComputedStyle(h).fontSize),
+        }),
+      ),
+    );
+    expect(outline[0]).toMatchObject({
+      level: 2,
+      words: `Markdown ${project}`,
+    });
+    expect(outline.slice(1).filter((h) => h.level <= 2)).toEqual([]);
+    for (const h of outline.filter((o) => o.markdown))
+      expect(h.px, h.words).toBeLessThan(outline[0].px);
+    // The questions lead the card at its sections' level.
+    await expect(
+      detail.getByRole("heading", { level: 3, name: "Pad by 12px or 16px?" }),
+    ).toBeVisible();
+    await expect(strong.filter({ hasText: "why" })).toBeVisible();
+    await expect(strong.filter({ hasText: "16px" })).toBeVisible();
+    await expect(
+      detail.locator('[data-card-text="rendered"] em', { hasText: "Measured" }),
+    ).toBeVisible();
+    const shown = await detail.evaluate((el) => {
+      const copy = el.cloneNode(true) as HTMLElement;
+      for (const sw of copy.querySelectorAll("[data-markdown-view]"))
+        sw.remove();
+      return copy.innerText;
+    });
+    expect(shown).not.toContain("**");
+    expect(shown).not.toContain("# Plan");
+
+    // A fence is a block, one line per line, never the inline pill that ran
+    // its lines together; and `code` in a line stays in the line.
+    const fence = detail.locator('[data-card-text="rendered"] pre', {
+      hasText: FENCED[0],
+    });
+    await expect(fence).toBeVisible();
+    expect(await fence.evaluate((el) => (el as HTMLElement).innerText)).toBe(
+      FENCED.join("\n"),
+    );
+    const lines = await fence.evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return new Set([...range.getClientRects()].map((r) => Math.round(r.top)))
+        .size;
+    });
+    expect(lines).toBeGreaterThanOrEqual(FENCED.length);
+    await expect(
+      detail.locator('[data-card-text="rendered"] li code', {
+        hasText: "snap-x",
+      }),
+    ).toBeVisible();
+    await fence.scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: testInfo.outputPath(`markdown-1b-fence-${project}.png`),
+      animations: "disabled",
+    });
+
+    // Untrusted: named, not loaded.
+    await expect(detail.locator("[data-unloaded-image]")).toHaveText([
+      "Image not loaded: a chart",
+      "Image not loaded: raw image",
+    ]);
+    await expect(detail.locator("img")).toHaveCount(0);
+
+    // It fits the board's place: nothing runs off the side.
+    expect(
+      await detail.evaluate((el) => {
+        const body = el.querySelector<HTMLElement>(
+          '[data-testid="kanban-card-body"]',
+        );
+        return body === null ? -1 : body.scrollWidth - body.clientWidth;
+      }),
+    ).toBeLessThanOrEqual(0);
+    const axe = await new AxeBuilder({ page })
+      .include('[data-testid="kanban-card-detail"]')
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+      .analyze();
+    expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
+    // Heading order is axe's best-practice rule, outside the WCAG tags above.
+    const order = await new AxeBuilder({ page })
+      .include('[data-testid="kanban-card-detail"]')
+      .withRules(["heading-order"])
+      .analyze();
+    expect(order.violations, JSON.stringify(order.violations, null, 2)).toEqual(
+      [],
+    );
+    // Every switch's choices are big enough to hit (WCAG 2.5.8).
+    const choices = detail.locator("[data-markdown-view] button");
+    await expect(choices).toHaveCount(8);
+    for (const box of await choices.evaluateAll((els) =>
+      els.map((el) => el.getBoundingClientRect()),
+    )) {
+      expect(box.height).toBeGreaterThanOrEqual(24);
+      expect(box.width).toBeGreaterThanOrEqual(24);
+    }
+    await page.screenshot({
+      path: testInfo.outputPath(`markdown-1-rendered-${project}.png`),
+      fullPage: true,
+      animations: "disabled",
+    });
+
+    // One piece to raw: its text as written, the others still rendered.
+    const comment = detail.getByRole("group", {
+      name: "Show comment by builder as",
+    });
+    await comment.getByRole("button", { name: "Raw" }).click();
+    await expect(comment.getByRole("button", { name: "Raw" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(detail.locator('[data-card-text="raw"]')).toHaveText([
+      COMMENT,
+    ]);
+    const question = detail.getByRole("group", {
+      name: "Show question by e2e-orchestrator as",
+    });
+    await question.getByRole("button", { name: "Raw" }).click();
+    await expect(detail.locator("h3").filter({ hasText: "12px" })).toHaveText(
+      QUESTION,
+    );
+    await expect(question.getByRole("button", { name: "Raw" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await comment.scrollIntoViewIfNeeded();
+    // Colour transitions finished, so the picture shows the state it is in.
+    await page.screenshot({
+      path: testInfo.outputPath(`markdown-2-raw-${project}.png`),
+      fullPage: true,
+      animations: "disabled",
+    });
+
+    // And back.
+    await comment.getByRole("button", { name: "Rendered" }).click();
+    await question.getByRole("button", { name: "Rendered" }).click();
+    await expect(detail.locator('[data-card-text="raw"]')).toHaveCount(0);
+    await expect(
+      detail.locator('[data-card-text="rendered"] em', { hasText: "Measured" }),
+    ).toBeVisible();
+
+    expect(fetched, fetched.join("\n")).toEqual([]);
+    await expect(page.locator('[role="alert"]')).toHaveCount(0);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("text that starts at `##` sits one level under the title, skipping none", async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const project = testInfo.project.name;
+    const errors = collectBrowserErrors(page);
+    const key = `e2e-markdown-h2-${project}-${Date.now().toString(36)}`;
+    const card = workWrite("hylla_card_create", {
+      card_id: key,
+      author: ORCH,
+      column: "backlog",
+      title: `Markdown from h2 ${project}`,
+      body: SECOND_BODY,
+    }) as { node_id: string };
+
+    await page.goto(KANBAN_URL);
+    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    await expect(opener).toBeAttached({ timeout: 30_000 });
+    await opener.scrollIntoViewIfNeeded();
+    await opener.click();
+    const detail = page.getByTestId("kanban-card-detail");
+    await expect(detail).toBeVisible();
+    await openCardHeader(detail);
+    await detail.getByRole("button", { name: "Show details" }).click();
+
+    await expect(
+      detail.getByRole("heading", { level: 3, name: "Why" }),
+    ).toBeVisible();
+    await expect(
+      detail.getByRole("heading", { level: 4, name: "Detail" }),
+    ).toBeVisible();
+    const outline = await detail.evaluate((el) =>
+      [...el.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6")].map(
+        (h) => ({
+          level: Number(h.tagName[1]),
+          words: h.textContent ?? "",
+          markdown: h.hasAttribute("data-markdown-heading"),
+          px: Number.parseFloat(getComputedStyle(h).fontSize),
+        }),
+      ),
+    );
+    expect(outline[0]).toMatchObject({
+      level: 2,
+      words: `Markdown from h2 ${project}`,
+    });
+    // Never more than one level deeper than the heading before it.
+    outline.slice(1).forEach((h, i) => {
+      expect(h.level, h.words).toBeLessThanOrEqual(outline[i].level + 1);
+    });
+    for (const h of outline.filter((o) => o.markdown))
+      expect(h.px, h.words).toBeLessThan(outline[0].px);
+    const order = await new AxeBuilder({ page })
+      .include('[data-testid="kanban-card-detail"]')
+      .withRules(["heading-order"])
+      .analyze();
+    expect(order.violations, JSON.stringify(order.violations, null, 2)).toEqual(
+      [],
+    );
+    await page.screenshot({
+      path: testInfo.outputPath(`markdown-3-from-h2-${project}.png`),
+      fullPage: true,
+      animations: "disabled",
+    });
+    await expect(page.locator('[role="alert"]')).toHaveCount(0);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+});

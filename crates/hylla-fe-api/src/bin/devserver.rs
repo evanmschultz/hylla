@@ -80,30 +80,23 @@ use hylla_workflow::EventEmitter;
 const DEFAULT_ADDR_TOML: &str = "fe_api_addr = \"127.0.0.1:4952\"\n";
 
 /// The least-specific layer of this process's cascade: the pinned address plus
-/// the shipped `hylla-config` definitions, disjoint keys folded into ONE
-/// defaults string.
+/// every shipped `hylla-config` definition, the same list the command line and
+/// the desktop app load, folded into ONE defaults string.
 ///
-/// The batch definition is what lets an ingest this server serves plan a request
-/// with NO declared bound — `resolve_max_batch_tokens` compiles no fallback.
 /// Carried as the `Cascade::standard` defaults argument so a `--config` file and
 /// the environment both outrank it by construction.
 fn shipped_defaults_toml() -> String {
     format!(
-        "{DEFAULT_ADDR_TOML}{}{}{}{}{}",
-        hylla_config::WEIGHTS_DEFAULTS_TOML,
-        hylla_config::EMBED_BATCH_DEFAULTS_TOML,
-        hylla_config::STORAGE_WRITE_DEFAULTS_TOML,
-        // A run an answer resumes is driven under these, and they compile no fallback.
-        hylla_config::WORKFLOW_RUN_DEFAULTS_TOML,
-        // Fallback `split` splits at this size and compiles none of its own.
-        hylla_config::SPLIT_DEFAULTS_TOML
+        "{DEFAULT_ADDR_TOML}{}",
+        hylla_config::shipped_defaults_document()
     )
 }
 
 /// The cascade key naming the data dir, declared as `HYLLA_DATA_DIR`.
 const DATA_DIR_KEY: &str = "data_dir";
 
-/// The author of every answer this server takes: its caller is the developer's own browser.
+/// The author of every answer, move and archive this server takes: its caller is the developer's
+/// own browser.
 const DEVELOPER: &str = "developer";
 
 /// The data dir this server's runs live under, only when the cascade DECLARES one.
@@ -187,7 +180,7 @@ async fn project_unprojected_runs(
     settings: &SettingsDb,
     emitter: &EventEmitter,
 ) -> Result<Vec<String>, BoxError> {
-    let projected: BTreeSet<String> = hylla_fe_api::work_board::kanban_board(work, settings)
+    let projected: BTreeSet<String> = hylla_fe_api::work_board::kanban_board(work, settings, None)
         .await?
         .runs
         .into_iter()
@@ -288,6 +281,28 @@ fn settings_db_path_arg() -> Result<Option<Utf8PathBuf>, BoxError> {
     Ok(None)
 }
 
+/// `--seed-fixture-dir <dir>`: the tree `--seed-fixture` ingests, relative to the working dir.
+/// Absent = [`seed_fixture_repo`], the fixture beside this crate's source. A devserver built in
+/// one checkout and run for another (a front-end lane on main's prebuilt binary) seeds the
+/// checkout it serves, whose fixture the build checkout may no longer hold.
+fn seed_fixture_dir_arg() -> Result<Option<Utf8PathBuf>, BoxError> {
+    let mut args = std::env::args();
+    while let Some(arg) = args.next() {
+        if arg == "--seed-fixture-dir" {
+            let value = args.next().ok_or(
+                "--seed-fixture-dir requires a path argument, e.g. --seed-fixture-dir \
+                 fixtures/e2e-seed",
+            )?;
+            let path = std::path::absolute(&value)
+                .map_err(|e| format!("--seed-fixture-dir {value}: {e}"))?;
+            return Utf8PathBuf::from_path_buf(path)
+                .map(Some)
+                .map_err(|p| format!("--seed-fixture-dir {}: not UTF-8", p.display()).into());
+        }
+    }
+    Ok(None)
+}
+
 /// `--work-db <path>`: the persistent `work.db` the kanban board reads. Absent =
 /// an in-memory work graph, empty until something writes to it.
 fn work_db_path_arg() -> Result<Option<Utf8PathBuf>, BoxError> {
@@ -368,7 +383,7 @@ use hylla_config::EMBED_CONTENT_ALGO;
 ///
 /// The width resolves from the SAME cascade BEFORE any `create_dir_all` or db
 /// open, and is configured on BOTH branches BEFORE `ensure_schema` renders the
-/// `F32_BLOB(n)` DDL (dim is a parameter, never a hardcoded constant) — so a
+/// vector column's DDL (dim is a parameter, never a hardcoded constant) — so a
 /// missing/invalid width fails loud before THIS CALL creates or opens the
 /// corpus parent directory or file (state from an earlier run is untouched),
 /// and an existing corpus reopened at the wrong width fails loud before
@@ -490,6 +505,24 @@ fn allow_origin_args() -> Result<Vec<String>, BoxError> {
     Ok(allowed)
 }
 
+/// Reads repeatable `--open-folder <dir>`: the folders this devserver treats as
+/// open, as the desktop treats the folders a person opened, so a new
+/// attachment is refused anywhere else. None declared refuses every one. A
+/// flag with no value, or a folder that does not exist, is a loud usage error.
+fn open_folder_args() -> Result<hylla_fe_api::attachment_save::OpenFolders, BoxError> {
+    let mut folders = Vec::new();
+    let mut args = std::env::args();
+    while let Some(arg) = args.next() {
+        if arg == "--open-folder" {
+            folders.push(std::path::PathBuf::from(args.next().ok_or(
+                "--open-folder requires a folder argument, e.g. --open-folder /tmp/project",
+            )?));
+        }
+    }
+    hylla_fe_api::attachment_save::OpenFolders::new(folders)
+        .map_err(|e| format!("--open-folder: {e}").into())
+}
+
 /// The whole CORS verdict: refuse iff the method is outside the safe list AND an
 /// `Origin` is PRESENT AND its value is not allowed.
 ///
@@ -573,8 +606,10 @@ async fn dev_cors(State(allowed): State<Arc<Vec<String>>>, req: Request, next: N
 /// Ingests [`seed_fixture_repo`] under [`seed_fixture_artifact`] through the
 /// same [`FeApi::ingest_start`] path a real FE-driven ingest uses, so
 /// `--seed-fixture` proves the exact code path Playwright will exercise.
-async fn seed_fixture(api: &dyn FeApi) -> Result<(), BoxError> {
-    let repo = seed_fixture_repo();
+async fn seed_fixture(api: &dyn FeApi, repo: Utf8PathBuf) -> Result<(), BoxError> {
+    if !repo.is_dir() {
+        return Err(format!("--seed-fixture: {repo} is not a directory to ingest").into());
+    }
     tracing::info!(%repo, "seeding fixture ingest");
     let summary = api
         .ingest_start(IngestRequest {
@@ -616,6 +651,14 @@ async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
     }
     // Insert-if-absent: an attachment read refuses without a declared limit.
     settings.seed_default_attachment_limits().await?;
+    // Insert-if-absent: a marked copy is saved only where its keep is declared.
+    settings.seed_default_unsent_upload_keep().await?;
+    // Insert-if-absent: a new attachment refuses without a declared folder.
+    settings.seed_default_attachment_folder().await?;
+    // Insert-if-absent: board embeddings ship off; a person's choice survives.
+    settings.seed_default_board_search().await?;
+    // Insert-if-absent: what the person writes starts addressed to these.
+    settings.seed_default_board_recipients().await?;
     Ok(())
 }
 
@@ -701,7 +744,16 @@ async fn main() -> Result<(), BoxError> {
         None => api,
     });
 
-    if std::env::args().any(|arg| arg == "--seed-fixture") {
+    let seed_dir = seed_fixture_dir_arg()?;
+    let seeding = std::env::args().any(|arg| arg == "--seed-fixture");
+    if seed_dir.is_some() && !seeding {
+        return Err(
+            "--seed-fixture-dir names what --seed-fixture ingests; pass --seed-fixture \
+                    too, or drop it"
+                .into(),
+        );
+    }
+    if seeding {
         // Refused here rather than deep in ingest: the seed is Rust, ingest is
         // language-server-first, and a server is rooted at a copy under the
         // data dir so it never writes into the checkout it reads. Undeclared,
@@ -714,7 +766,7 @@ async fn main() -> Result<(), BoxError> {
             )
             .into());
         }
-        seed_fixture(api.as_ref()).await?;
+        seed_fixture(api.as_ref(), seed_dir.unwrap_or_else(seed_fixture_repo)).await?;
     }
 
     // After the ingest: a concept is expressed BY nodes, so its members must
@@ -730,7 +782,10 @@ async fn main() -> Result<(), BoxError> {
 
     let state = hylla_fe_api::router::RouterState::new(api, settings.clone(), work)
         .await?
-        .with_settings_write_lock(settings_write);
+        .with_settings_write_lock(settings_write)
+        .with_open_folders(open_folder_args()?)
+        .with_board_person(Author::new(DEVELOPER)?)
+        .with_board_cascade(cascade.clone());
     // The run bounds are NOT required here: the runner refuses an answer naming whichever is
     // undeclared, so a devserver serving only the board still starts.
     let state = match dirs {
@@ -959,7 +1014,7 @@ mod tests {
         ];
         assert_eq!(
             placed(
-                hylla_fe_api::work_board::kanban_board(&work, &settings)
+                hylla_fe_api::work_board::kanban_board(&work, &settings, None)
                     .await
                     .expect("board")
             ),
@@ -972,7 +1027,7 @@ mod tests {
         assert!(again.is_empty(), "already projected: {again:?}");
         assert_eq!(
             placed(
-                hylla_fe_api::work_board::kanban_board(&work, &settings)
+                hylla_fe_api::work_board::kanban_board(&work, &settings, None)
                     .await
                     .expect("board")
             ),
@@ -1036,6 +1091,24 @@ mod tests {
                 "{name} must be unset for this test to be hermetic"
             );
         }
+    }
+
+    /// Every shipped definition the command line's serve loads, this server
+    /// loads too, key for key: a card edit sized by `work.limits` once failed
+    /// here with a missing key while the serve and the desktop had it.
+    #[test]
+    fn every_shipped_definition_the_serve_loads_is_loaded_here() {
+        let cascade =
+            Cascade::standard(&shipped_defaults_toml(), None).expect("the production defaults");
+        for toml in hylla_config::SHIPPED_DEFAULTS_TOML {
+            let layer = hylla_config::Layer::defaults(toml).expect("a shipped definition");
+            for key in layer.keys() {
+                cascade
+                    .resolve_raw(key)
+                    .unwrap_or_else(|e| panic!("the devserver lacks {key}: {e}"));
+            }
+        }
+        hylla_config::resolve_work_limits(&cascade).expect("a card edit's limits resolve");
     }
 
     /// An ingest this server serves plans a request off the SHIPPED definition

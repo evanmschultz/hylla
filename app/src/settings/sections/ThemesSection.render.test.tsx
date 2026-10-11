@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { ThemeProvider } from "@/modules/theme";
 import {
   LEGACY_THEME_FILE_EXT,
   THEME_IMPORT_ACCEPT,
@@ -10,80 +11,44 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-
-const prefs = vi.hoisted(() => ({
-  editorTheme: "auto",
-  backgroundKind: "none",
-  backgroundImageId: null,
-  backgroundOpacity: 0.5,
-  backgroundBlur: 0,
-}));
-const theme = vi.hoisted(() => ({
-  setThemeId: vi.fn(async (id: string) => id),
-  refreshThemeAuthority: vi.fn(async () => "terax-default"),
-}));
-const saveCustomTheme = vi.hoisted(() => vi.fn(async () => ({})));
-
-vi.mock("@/modules/settings/preferences", () => ({
-  usePreferencesStore: (select: (s: typeof prefs) => unknown) => select(prefs),
-}));
-vi.mock("@/modules/settings/store", () => ({
-  EDITOR_THEME_AUTO: "auto",
-  EDITOR_THEME_LABELS: {},
-  EDITOR_THEME_MODE: {},
-  EDITOR_THEMES: [],
-  setThemeId: vi.fn(),
-  setBackgroundBlur: vi.fn(),
-  setBackgroundImageId: vi.fn(),
-  setBackgroundKind: vi.fn(),
-  setBackgroundOpacity: vi.fn(),
-  setEditorTheme: vi.fn(),
-}));
-vi.mock("@/modules/theme", () => ({
-  useTheme: () => ({
-    themeId: "terax-default",
-    resolvedMode: "dark",
-    customThemes: [],
-    customThemeConflicts: [],
-    setThemeId: theme.setThemeId,
-    refreshThemeAuthority: theme.refreshThemeAuthority,
-  }),
-}));
-vi.mock("@/modules/theme/bgImageStore", () => ({
-  deleteBgImage: vi.fn(),
-  importBgImageFromFile: vi.fn(),
-}));
-vi.mock("@/modules/theme/customThemes", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/modules/theme/customThemes")>()),
-  deleteCustomTheme: vi.fn(),
-  repairCustomThemeIdentityConflicts: vi.fn(),
-  restoreCustomThemeDeletion: vi.fn(),
-  saveCustomTheme,
-  selectAuthoritativeTheme: vi.fn(),
-}));
-vi.mock("@/modules/theme/themeFiles", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/modules/theme/themeFiles")>()),
-  emitThemeEdit: vi.fn(),
-  themeFilePath: vi.fn(),
-}));
-vi.mock("@/modules/workspace", () => ({ currentWorkspaceEnv: vi.fn() }));
-vi.mock("@tauri-apps/api/core", () => ({
-  convertFileSrc: vi.fn(),
-  invoke: vi.fn(),
-}));
-vi.mock("@tauri-apps/api/webview", () => ({
-  getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }),
-}));
-vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: vi.fn() }));
-
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { settingsHost, themeAuthority } from "./settingsHost.test-support";
 import { ThemesSection } from "./ThemesSection";
 
-afterEach(() => {
-  cleanup();
-  saveCustomTheme.mockClear();
-  theme.setThemeId.mockClear();
+// The section, the theme provider, the custom-theme client and the settings
+// store run for real; only the native side answers, through Tauri's own IPC
+// mock, the theme list as the desktop's theme authority holds it. Installed
+// before any module loads: some ask the host as they import.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("settings");
+  mocks.mockIPC(() => null);
 });
+
+// One desktop for the whole file: the custom-theme client keeps the last
+// revision it saw for as long as the page lives, as it does in the app.
+const themes = themeAuthority();
+
+beforeEach(() => {
+  settingsHost(themes.answers);
+});
+
+afterEach(async () => {
+  cleanup();
+  await new Promise((r) => setTimeout(r, 0));
+  clearMocks();
+});
+
+async function themesSection() {
+  await act(async () => {
+    render(
+      <ThemeProvider>
+        <ThemesSection />
+      </ThemeProvider>,
+    );
+  });
+}
 
 function themeFile(name: string, id: string): File {
   return new File(
@@ -98,17 +63,17 @@ function themeFile(name: string, id: string): File {
   );
 }
 
-async function importThroughInput(file: File) {
+async function importThroughInput(file: File, id: string) {
   const input = screen.getByLabelText<HTMLInputElement>("Import theme file");
   await act(async () => {
     fireEvent.change(input, { target: { files: [file] } });
   });
-  await vi.waitFor(() => expect(theme.setThemeId).toHaveBeenCalled());
+  await vi.waitFor(() => expect(themes.state.selected).toBe(id));
 }
 
 describe("ThemesSection theme import", () => {
-  it("names the .hylla-theme extension and accepts both extensions", () => {
-    render(<ThemesSection />);
+  it("names the .hylla-theme extension and accepts both extensions", async () => {
+    await themesSection();
     expect(
       screen.getByRole("button", { name: "Import .hylla-theme" }),
     ).toBeTruthy();
@@ -125,23 +90,24 @@ describe("ThemesSection theme import", () => {
     expect(document.body.textContent).not.toContain(LEGACY_THEME_FILE_EXT);
   });
 
-  it("imports a .hylla-theme file through the real import handler", async () => {
-    render(<ThemesSection />);
-    await importThroughInput(themeFile("mine.hylla-theme", "mine"));
-    expect(saveCustomTheme).toHaveBeenCalledWith(
+  it("imports a .hylla-theme file, saved and selected on the desktop", async () => {
+    await themesSection();
+    await importThroughInput(themeFile("mine.hylla-theme", "mine"), "mine");
+    expect(themes.state.records).toContainEqual(
       expect.objectContaining({ id: "mine", name: "Theme mine" }),
     );
-    expect(theme.setThemeId).toHaveBeenCalledWith("mine");
     const alerts = screen.queryAllByRole("alert").map((a) => a.textContent);
     expect(alerts.join("\n")).not.toContain("mine.hylla-theme");
   });
 
-  it("imports a legacy theme file through the real import handler", async () => {
-    render(<ThemesSection />);
-    await importThroughInput(themeFile(`old${LEGACY_THEME_FILE_EXT}`, "old"));
-    expect(saveCustomTheme).toHaveBeenCalledWith(
+  it("imports a legacy theme file, saved and selected on the desktop", async () => {
+    await themesSection();
+    await importThroughInput(
+      themeFile(`old${LEGACY_THEME_FILE_EXT}`, "old"),
+      "old",
+    );
+    expect(themes.state.records).toContainEqual(
       expect.objectContaining({ id: "old" }),
     );
-    expect(theme.setThemeId).toHaveBeenCalledWith("old");
   });
 });

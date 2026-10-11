@@ -13,7 +13,10 @@ edition = "2021"
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "hylla_app_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# rlib only: the desktop binary and the tests link it, and nothing else does. The template's
+# staticlib and cdylib serve a phone build of THIS crate, which mobile/src-tauri replaces; each
+# relinked the whole dependency graph on every build (a 0.7-1.7 GB `.a`).
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "=2.7.0", features = [] }
@@ -76,6 +79,10 @@ hylla-storage = { path = "../../crates/hylla-storage" }
 hylla-storage-sqlite = { path = "../../crates/hylla-storage-sqlite" }
 hylla-search = { path = "../../crates/hylla-search" }
 hylla-config = { path = "../../crates/hylla-config" }
+# The terminal-session daemon, served from this executable so one install carries it (unix only,
+# since it serves a unix socket), and on every platform the replay ring and the terminal modes
+# every replay restores.
+hylla-sessions = { path = "../../crates/hylla-sessions" }
 # `main` answers `serve` through the CLI's own entry, so the agents this app spawns get their MCP
 # server from this binary and a desktop-only install needs no `hylla` on PATH (DL-399).
 hylla-cli = { path = "../../crates/hylla-cli" }
@@ -102,13 +109,14 @@ wdio = ["dep:tauri-plugin-wdio-webdriver"]
 [dev-dependencies]
 # WHY: decodes the rendered QR so a test proves it carries exactly the link the panel shows.
 rqrr = { version = "=0.11.0", default-features = false }
-# The resolver proof drives the real fixture rather than a hand-rolled double.
-hylla-test-support = { path = "../../crates/hylla-test-support" }
+# The resolver proof drives the real fixture rather than a hand-rolled double; `apns` is the
+# stand-in for Apple's push host the notice tests send to.
+hylla-test-support = { path = "../../crates/hylla-test-support", features = ["apns"] }
 # The app-serve proof mints the capability a developer presents, as `hylla capability mint` does.
 hylla-runtime = { path = "../../crates/hylla-runtime" }
-# DEV-only: pulls fe-api's `test-doubles` re-export so the test helper can
-# attach a real in-process embedding runtime. Not in the shipped dep graph.
-hylla-fe-api = { path = "../../crates/hylla-fe-api", features = ["test-doubles"] }
+# The test state embeds through Hylla's own embedding client, aimed at a loopback model, so no
+# test stands in for the client the app holds.
+hylla-llm = { path = "../../crates/hylla-llm" }
 # The real-app board proof seeds a card in the app's own work.db before launch.
 hylla-work = { path = "../../crates/hylla-work" }
 proptest = "=1.11.0"
@@ -123,15 +131,15 @@ rusqlite = { version = "=0.40.2", features = ["bundled", "functions"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.186"
-# The terminal-session daemon, served from this executable so one install
-# carries it; unix only, since it serves a unix socket.
-hylla-sessions = { path = "../../crates/hylla-sessions" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "=3.6.3", default-features = false, features = [
 	"apple-native",
 ] }
 objc2 = "=0.6.4"
+# WHY: a promised or temporary dropped file is copied inside AppKit's drop callback, before
+# macOS removes it; the callback takes a block (DL-542). Already in the build through wry.
+block2 = "=0.6.2"
 # NSUserNotification: a notice's click reaches our own delegate, which the notification plugin
 # drops (src/notices/macos.rs). NSProcessInfo: App Nap activity
 # (src/modules/remote/awake.rs).
@@ -143,10 +151,6 @@ objc2-foundation = { version = "=0.3.2", features = [
 	"NSUserDefaults",
 	"NSUserNotification",
 ] }
-
-# WebKitGTK can't read external clipboard copies; mac/win webviews can.
-[target.'cfg(target_os = "linux")'.dependencies]
-tauri-plugin-clipboard-manager = "=2.3.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "=3.6.3", default-features = false, features = [
@@ -164,11 +168,21 @@ windows-sys = { version = "=0.61.2", features = [
 ] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+# The terminal's copy and paste: WKWebView refuses a page's clipboard read, and
+# WebKitGTK cannot see copies made in other apps.
+tauri-plugin-clipboard-manager = "=2.3.2"
 tauri-plugin-autostart = "=2.5.1"
 tauri-plugin-window-state = "=2.4.1"
 
 [profile.dev]
 incremental = true
+# The root workspace's debug policy: file:line backtraces for our code, and full DWARF, the bulk
+# of a target dir on macOS, nowhere. `test` inherits both, so a test build and the app build share
+# every dependency unit.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 codegen-units = 1

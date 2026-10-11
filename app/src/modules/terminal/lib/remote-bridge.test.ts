@@ -1,14 +1,22 @@
-import { ConnectionError } from "@/lib/remote/connection";
-import { describe, expect, it, vi } from "vitest";
-import { attachRemote, type RemoteHandlers } from "./remote-bridge";
-import { fakeConnection } from "./remoteFake.test-support";
+// @vitest-environment jsdom
 
-const invoke = vi.hoisted(() =>
-  vi.fn(async (_cmd: string, _args?: unknown) => null as unknown),
-);
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: (cmd: string, args?: unknown) => invoke(cmd, args),
-}));
+import { ConnectionError } from "@/lib/remote/connection";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DesktopIpc, LinkedDesktop } from "../terminalBoundary.test-support";
+import { attachRemote, type RemoteHandlers } from "./remote-bridge";
+
+// The desktop's own commands, across IPC: a resize is the only one here.
+const ipc = new DesktopIpc().install();
+const desktopCommand = (cmd: string) => {
+  if (cmd === "pty_resize") return null;
+  throw new Error(`unexpected ${cmd}`);
+};
+
+let desktop: LinkedDesktop;
+beforeEach(() => {
+  ipc.reset();
+  desktop = new LinkedDesktop(ipc, desktopCommand);
+});
 
 function handlers(): RemoteHandlers & { order: string[] } {
   const order: string[] = [];
@@ -19,36 +27,44 @@ function handlers(): RemoteHandlers & { order: string[] } {
     ),
     onSize: vi.fn((c: number, r: number) => order.push(`size:${c}x${r}`)),
     onReplayBegin: vi.fn((t: boolean) => order.push(`replay-begin:${t}`)),
+    onReplayEnd: vi.fn(() => order.push("replay-end")),
     onClose: vi.fn(),
   };
 }
 
+/** Whether the link has been closed by this phone, once the native queue ran. */
+const linkClosed = () => vi.waitFor(() => expect(desktop.link.closes).toBe(1));
+
 describe("attachRemote", () => {
-  it("attaches the declared session and routes frames in stream order", () => {
-    const conn = fakeConnection();
+  it("attaches the declared session and routes frames in stream order", async () => {
+    const connection = await desktop.open();
     const h = handlers();
-    const pty = attachRemote({ connection: conn, sessionId: 7 }, h);
-    expect(conn.attach).toHaveBeenCalledWith(7);
+    const pty = attachRemote({ connection, sessionId: 7 }, h);
     expect(pty.id).toBe(7);
-    conn.emit("frame", { kind: "replay-begin", truncated: true });
-    conn.emit("frame", {
-      kind: "output",
-      data: new TextEncoder().encode("snap"),
-    });
-    conn.emit("frame", { kind: "replay-end" });
-    conn.emit("frame", { kind: "size", cols: 100, rows: 30 });
-    expect(h.order).toEqual(["replay-begin:true", "data:snap", "size:100x30"]);
+    await vi.waitFor(() => expect(desktop.attached()).toEqual([7]));
+    desktop.send({ kind: "replay-begin", truncated: true });
+    desktop.send({ kind: "output", data: new TextEncoder().encode("snap") });
+    desktop.send({ kind: "replay-end" });
+    desktop.send({ kind: "size", cols: 100, rows: 30 });
+    expect(h.order).toEqual([
+      "replay-begin:true",
+      "data:snap",
+      "replay-end",
+      "size:100x30",
+    ]);
   });
 
   it("close() detaches without sending a kill", async () => {
-    const conn = fakeConnection();
+    const connection = await desktop.open();
     const h = handlers();
-    const pty = attachRemote({ connection: conn, sessionId: 1 }, h);
+    const pty = attachRemote({ connection, sessionId: 1 }, h);
     await pty.close();
     await pty.close();
-    expect(conn.sendInput).not.toHaveBeenCalled();
-    expect(conn.close).toHaveBeenCalledTimes(1);
-    expect(conn.listenerCount()).toBe(0);
+    await linkClosed();
+    // The link's own close reached the connection, and nothing heard it here:
+    // the attach let go of every listener when it closed.
+    expect(connection.state).toBe("closed");
+    expect(desktop.typed()).toEqual([]);
     expect(h.onClose).not.toHaveBeenCalled();
   });
 
@@ -57,102 +73,116 @@ describe("attachRemote", () => {
    * phone takes control; it is never typed into the terminal.
    */
   it("resize tells the desktop this phone's screen and types nothing", async () => {
-    invoke.mockClear();
-    const conn = fakeConnection();
-    const pty = attachRemote({ connection: conn, sessionId: 1 }, handlers());
+    const connection = await desktop.open();
+    const pty = attachRemote({ connection, sessionId: 1 }, handlers());
     await pty.resize(43, 28);
     await pty.close();
     await pty.resize(50, 30);
-    expect([
-      invoke.mock.calls,
-      conn.sendInput.mock.calls.length,
-      conn.close.mock.calls.length,
-    ]).toEqual([[["pty_resize", { id: 1, cols: 43, rows: 28 }]], 0, 1]);
+    await linkClosed();
+    expect([ipc.argsOf("pty_resize"), desktop.typed()]).toEqual([
+      [{ id: 1, cols: 43, rows: 28 }],
+      [],
+    ]);
   });
 
   it("write forwards input and never emits an empty frame", async () => {
-    const conn = fakeConnection();
-    const pty = attachRemote({ connection: conn, sessionId: 1 }, handlers());
+    const connection = await desktop.open();
+    const pty = attachRemote({ connection, sessionId: 1 }, handlers());
     await pty.write("");
     await pty.write("ls\r");
-    expect(conn.sendInput.mock.calls).toEqual([["ls\r"]]);
+    await vi.waitFor(() => expect(desktop.typed()).toEqual(["ls\r"]));
   });
 
   it("a keystroke after the socket closed resolves instead of rejecting", async () => {
-    const conn = fakeConnection();
-    conn.sendInput.mockImplementation(() => {
-      if (conn.state !== "attached") throw new ConnectionError("state", "x");
-    });
-    const pty = attachRemote({ connection: conn, sessionId: 1 }, handlers());
-    conn.close();
+    const connection = await desktop.open();
+    const pty = attachRemote({ connection, sessionId: 1 }, handlers());
+    connection.close();
     await expect(pty.write("ls\r")).resolves.toBeUndefined();
-    expect(conn.sendInput).not.toHaveBeenCalled();
+    await linkClosed();
+    expect(desktop.typed()).toEqual([]);
   });
 
-  it("a send that throws resolves, ends the attach and reaches onClose", async () => {
-    const conn = fakeConnection();
+  /**
+   * The native side refuses the frame after the write has returned: the link
+   * fails, and the attach ends with the link's error, never a rejection the
+   * caller's fire-and-forget would leave unhandled.
+   */
+  it("a send the link refuses resolves, ends the attach and reaches onClose", async () => {
+    const connection = await desktop.open();
     const h = handlers();
-    const boom = new ConnectionError("transport", "socket send failed");
-    conn.sendInput.mockImplementation(() => {
-      throw boom;
-    });
-    const pty = attachRemote({ connection: conn, sessionId: 1 }, h);
+    desktop.link.onSend = (frame) => {
+      if (decodeKind(frame) === "input") throw "socket send failed";
+    };
+    const pty = attachRemote({ connection, sessionId: 1 }, h);
     await expect(pty.write("ls\r")).resolves.toBeUndefined();
-    expect(h.onClose).toHaveBeenCalledTimes(1);
-    expect(h.onClose).toHaveBeenCalledWith(null, boom);
-    expect(conn.close).toHaveBeenCalledTimes(1);
-    expect(conn.listenerCount()).toBe(0);
-    await expect(pty.write("more")).resolves.toBeUndefined();
-    expect(conn.sendInput).toHaveBeenCalledTimes(1);
-  });
-
-  it("a non-ConnectionError send throw reaches onClose as a ConnectionError", async () => {
-    const conn = fakeConnection();
-    const h = handlers();
-    conn.sendInput.mockImplementation(() => {
-      throw new TypeError("seal failed");
-    });
-    const pty = attachRemote({ connection: conn, sessionId: 1 }, h);
-    await expect(pty.write("ls\r")).resolves.toBeUndefined();
+    await vi.waitFor(() => expect(h.onClose).toHaveBeenCalledTimes(1));
     const [info, err] = (h.onClose as ReturnType<typeof vi.fn>).mock.calls[0];
-    expect(info).toBeNull();
+    expect(info).toMatchObject({ kind: "abnormal", code: 1006 });
+    expect((info as { reason: string }).reason).toContain("socket send failed");
     expect(err).toBeInstanceOf(ConnectionError);
-    expect((err as ConnectionError).message).toContain("seal failed");
+    expect((err as ConnectionError).kind).toBe("transport");
+    // Nothing more goes once the attach is over.
+    await expect(pty.write("more")).resolves.toBeUndefined();
+    expect(desktop.typed()).toEqual(["ls\r"]);
   });
 
-  it("a desktop-side close reaches onClose with the last error", () => {
-    const conn = fakeConnection();
+  it("a desktop-side close reaches onClose with the last error", async () => {
+    const connection = await desktop.open();
     const h = handlers();
-    attachRemote({ connection: conn, sessionId: 1 }, h);
-    const err = new ConnectionError("transport", "websocket error");
-    conn.emit("error", err);
-    const info = { kind: "session-ended" as const, code: 1001, reason: "" };
-    conn.emit("close", info);
-    expect(h.onClose).toHaveBeenCalledWith(info, err);
-    expect(conn.listenerCount()).toBe(0);
-  });
-
-  it("a failed attach leaves no listeners behind", () => {
-    const conn = fakeConnection();
-    conn.attach.mockImplementation(() => {
-      throw new ConnectionError("state", "cannot ATTACH in state connecting");
+    attachRemote({ connection, sessionId: 1 }, h);
+    desktop.end({ kind: "error", message: "websocket error" });
+    expect(h.onClose).toHaveBeenCalledTimes(1);
+    const [info, err] = (h.onClose as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect(info).toEqual({
+      kind: "abnormal",
+      code: 1006,
+      reason: "websocket error",
     });
-    expect(() =>
-      attachRemote({ connection: conn, sessionId: 1 }, handlers()),
-    ).toThrow(ConnectionError);
-    expect(conn.listenerCount()).toBe(0);
+    expect(err).toBeInstanceOf(ConnectionError);
+    expect((err as ConnectionError).kind).toBe("transport");
   });
 
-  it("a SESSIONS frame after attach is a protocol error surfaced through onClose", () => {
-    const conn = fakeConnection();
+  it("a desktop that ends the session says so through onClose, with no error", async () => {
+    const connection = await desktop.open();
     const h = handlers();
-    attachRemote({ connection: conn, sessionId: 1 }, h);
-    conn.emit("frame", { kind: "sessions", sessions: [] });
-    expect(conn.close).toHaveBeenCalledTimes(1);
-    const info = { kind: "normal" as const, code: 1000, reason: "" };
-    conn.emit("close", info);
-    const [, err] = (h.onClose as ReturnType<typeof vi.fn>).mock.calls[0];
+    attachRemote({ connection, sessionId: 1 }, h);
+    desktop.end({ kind: "close", code: 1001, reason: "" });
+    expect(h.onClose).toHaveBeenCalledWith(
+      { kind: "session-ended", code: 1001, reason: "" },
+      null,
+    );
+  });
+
+  it("a failed attach leaves no listeners behind", async () => {
+    // Before the desktop's SESSIONS, the connection cannot attach.
+    const { connect } = await import("@/lib/remote/connection");
+    const connection = connect();
+    const h = handlers();
+    expect(() => attachRemote({ connection, sessionId: 1 }, h)).toThrow(
+      ConnectionError,
+    );
+    // The connection goes on to end: nothing of the failed attach hears it.
+    connection.close();
+    await linkClosed();
+    expect(connection.state).toBe("closed");
+    expect(h.onClose).not.toHaveBeenCalled();
+  });
+
+  it("a SESSIONS frame after attach is a protocol error surfaced through onClose", async () => {
+    const connection = await desktop.open();
+    const h = handlers();
+    attachRemote({ connection, sessionId: 1 }, h);
+    desktop.send({ kind: "sessions", sessions: [] });
+    await linkClosed();
+    await vi.waitFor(() => expect(h.onClose).toHaveBeenCalledTimes(1));
+    const [info, err] = (h.onClose as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect(info).toMatchObject({ kind: "normal", code: 1000 });
     expect(err).toBeInstanceOf(ConnectionError);
     expect((err as ConnectionError).kind).toBe("protocol");
   });
 });
+
+/** The client frame's kind, read from its tag. */
+function decodeKind(frame: Uint8Array): "input" | "attach" | "other" {
+  return frame[0] === 0x00 ? "input" : frame[0] === 0x02 ? "attach" : "other";
+}

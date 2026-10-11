@@ -1,37 +1,48 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { emit } from "@tauri-apps/api/event";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PhoneLinkFault, type PhoneLinkFaultClient } from "./PhoneLinkFault";
+import { PhoneLinkFault } from "./PhoneLinkFault";
 
-afterEach(cleanup);
+/** Unmounts, then lets each listener's unlisten reach the mock before it goes. */
+async function unmountAll() {
+  cleanup();
+  await new Promise((r) => setTimeout(r, 0));
+  clearMocks();
+}
+
+afterEach(unmountAll);
 
 const FAULT =
   "Pairing is off: settings row `phone_link` cannot be read. Fix: save it again in Settings > Pairing.";
 
-/** Answers `now` on mount; `push` stands in for the backend's event. */
-function client(now: string | null) {
-  let listener: ((fault: string | null) => void) | null = null;
-  const c = {
-    fault: vi.fn(async () => now),
-    onFault: vi.fn(async (l: (fault: string | null) => void) => {
-      listener = l;
-      return () => {};
-    }),
-  } satisfies PhoneLinkFaultClient;
-  const push = async (fault: string | null) => {
-    await act(async () => listener?.(fault));
-  };
-  return { c, push };
+/** The desktop as the webview reaches it: `remote_link_fault` answers `now`. */
+function desktop(now: unknown) {
+  mockIPC(
+    (cmd) => {
+      if (cmd === "remote_link_fault") return now;
+      throw new Error(`unanswered command: ${cmd}`);
+    },
+    { shouldMockEvents: true },
+  );
+}
+
+/** The literal `src-tauri/src/lib.rs` emits, so a rename on either side fails here. */
+async function announce(fault: string | null) {
+  await act(async () => {
+    await emit("hylla:remote-terminal-fault", fault);
+  });
 }
 
 describe("PhoneLinkFault", () => {
   it("shows the launch's fault read on mount, opens settings, and clears when it clears", async () => {
-    const { c, push } = client(FAULT);
+    desktop(FAULT);
     const onOpenSettings = vi.fn();
     await act(async () => {
-      render(<PhoneLinkFault client={c} onOpenSettings={onOpenSettings} />);
+      render(<PhoneLinkFault onOpenSettings={onOpenSettings} />);
     });
     const announced = screen.getByRole("alert").textContent;
     const tone = screen
@@ -45,7 +56,7 @@ describe("PhoneLinkFault", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
     });
-    await push(null);
+    await announce(null);
 
     expect({
       announced,
@@ -63,16 +74,37 @@ describe("PhoneLinkFault", () => {
   });
 
   it("renders nothing while the link is fine, then a fault as it arrives", async () => {
-    const { c, push } = client(null);
+    desktop(null);
     await act(async () => {
-      render(<PhoneLinkFault client={c} onOpenSettings={() => {}} />);
+      render(<PhoneLinkFault onOpenSettings={() => {}} />);
     });
     const before = screen.queryByRole("alert");
-    await push(FAULT);
+    await announce(FAULT);
 
     expect({
       before,
       label: screen.getByRole("button", { name: "Pairing error" }) !== null,
-    }).toEqual({ before: null, label: true });
+      announced: screen.getByRole("alert").textContent,
+    }).toEqual({ before: null, label: true, announced: FAULT });
+  });
+
+  // A host with no runtime behind the command answers nothing, and a refused
+  // read is no fault the person can act on: both show nothing.
+  it("shows no fault for an answer that is not one, or a refused read", async () => {
+    desktop(undefined);
+    const quiet = render(<PhoneLinkFault onOpenSettings={() => {}} />);
+    await act(async () => {});
+    const nothing = quiet.container.innerHTML;
+    await unmountAll();
+    mockIPC(
+      (cmd) => {
+        throw `${cmd}: not allowed`;
+      },
+      { shouldMockEvents: true },
+    );
+    const refused = render(<PhoneLinkFault onOpenSettings={() => {}} />);
+    await act(async () => {});
+
+    expect([nothing, refused.container.innerHTML]).toEqual(["", ""]);
   });
 });

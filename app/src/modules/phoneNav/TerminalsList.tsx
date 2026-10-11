@@ -1,11 +1,15 @@
 import { Button } from "@/components/ui/button";
+import { linkStatus, onLinkStatus } from "@/lib/remote/linkStatus";
+// The store alone: the module's index pulls in the terminal, whose import
+// binds a Tauri listener.
+import { useAttentionByTab } from "@/modules/agents/store/attention";
 import { useDesktopSessions } from "@/modules/sidebar/DesktopSessions";
 import { desktopSession } from "@/modules/sidebar/lib/desktopSession";
-import type { HyllaSidebarPanel } from "@/modules/sidebar/panels";
 import {
   PhoneDrawerSection,
   terminalRows,
 } from "@/modules/sidebar/PhoneDrawerSection";
+import type { HyllaSidebarPanel } from "@/modules/sidebar/panels";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import { runsOn, useDesktopName } from "@/modules/terminal/lib/desktopName";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
@@ -14,7 +18,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useSyncExternalStore } from "react";
 import { TERMINALS_VIEW } from "./usePhoneDrawer";
 
-type Props = {
+export type TerminalsListProps = {
   /** The tabs on this phone that show a terminal, in tab order. */
   terminals: readonly Tab[];
   activeId: number;
@@ -47,23 +51,16 @@ export function TerminalsList({
   onNew,
   desktop,
   shells,
-}: Props) {
-  const computer = useDesktopName();
-  // A shell gets its number after its tab is drawn, so the rows are made
-  // again whenever any pane is bound. A string, so an unchanged read is equal.
-  const bound = useSyncExternalStore(shells.subscribe, () =>
-    terminals
-      .map((t) => (t.kind === "terminal" ? shells.of(t.activeLeafId) : null))
-      .join(","),
-  );
-  const { listing, refresh } = useDesktopSessions(
-    desktop !== null,
-    `${terminals.length}|${bound}`,
-  );
-  const rows = terminalRows(
+}: TerminalsListProps) {
+  const { computer, listing, refresh, rows } = useTerminalRows({
     terminals,
-    listing.kind === "ready" ? listing.sessions : [],
-    shells.of,
+    desktop,
+    shells,
+  });
+  const counts = useAttentionByTab();
+  const linkDown = useSyncExternalStore(
+    onLinkStatus,
+    () => linkStatus() === "lost",
   );
 
   return (
@@ -75,7 +72,7 @@ export function TerminalsList({
       {/* Wraps rather than clips: at a big zoom the button drops under the
           title instead of running off the drawer. */}
       <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-2 border-b border-border/60 pr-1 pl-4">
-        <h2 id="terminals-title" className="text-base font-semibold">
+        <h2 id="terminals-title" className="text-section">
           Terminals
         </h2>
         <Button
@@ -94,6 +91,7 @@ export function TerminalsList({
             rows={rows}
             activeId={activeId}
             computer={computer}
+            counts={counts}
             onPick={onPick}
             onOpen={(s) =>
               desktop?.onAttach({
@@ -104,19 +102,24 @@ export function TerminalsList({
             }
           />
         ) : desktop !== null && listing.kind === "loading" ? null : (
-          <p className="px-4 py-2 text-sm text-muted-foreground">
+          <p className="px-4 py-2 text-body text-muted-foreground">
             No terminals yet. New starts one {runsOn(computer)}.
           </p>
         )}
         {desktop === null ? null : listing.kind === "loading" ? (
-          <p role="status" className="px-4 py-2 text-sm text-muted-foreground">
+          <p
+            role="status"
+            className="px-4 py-2 text-body text-muted-foreground"
+          >
             Loading...
           </p>
-        ) : listing.kind === "failed" ? (
+        ) : listing.kind === "failed" && !linkDown ? (
+          // While the link is down the phone's band says so, once, with its
+          // way back; a read that failed for that reason says nothing more.
           <p
             role="alert"
             data-tone="error"
-            className="px-4 py-2 text-sm text-destructive"
+            className="px-4 py-2 text-body text-destructive"
           >
             Could not list the terminals {runsOn(computer)}: {listing.reason}
           </p>
@@ -127,7 +130,7 @@ export function TerminalsList({
             <button
               type="button"
               onClick={refresh}
-              className="min-h-11 rounded-md px-2 text-sm text-muted-foreground hover:text-foreground"
+              className="min-h-(--touch-target) rounded-md px-2 text-label text-muted-foreground hover:text-foreground"
             >
               Refresh
             </button>
@@ -139,10 +142,39 @@ export function TerminalsList({
 }
 
 /**
+ * Every running terminal as rows, for the drawer's list and the picker: the
+ * tabs on this phone and the computer's own listing, one row per terminal.
+ */
+export function useTerminalRows({
+  terminals,
+  desktop,
+  shells,
+}: Pick<TerminalsListProps, "terminals" | "desktop" | "shells">) {
+  const computer = useDesktopName();
+  // A shell gets its number after its tab is drawn, so the rows are made
+  // again whenever any pane is bound. A string, so an unchanged read is equal.
+  const bound = useSyncExternalStore(shells.subscribe, () =>
+    terminals
+      .map((t) => (t.kind === "terminal" ? shells.of(t.activeLeafId) : null))
+      .join(","),
+  );
+  const { listing, refresh } = useDesktopSessions(
+    desktop !== null,
+    `${terminals.length}|${bound}`,
+  );
+  const rows = terminalRows(
+    terminals,
+    listing.kind === "ready" ? listing.sessions : [],
+    shells.of,
+  );
+  return { computer, listing, refresh, rows };
+}
+
+/**
  * The list as one of the drawer's views, so it sits in the drawer's rail
  * beside the files and source control and opens where they open.
  */
-export function terminalsPanel(props: Props): HyllaSidebarPanel {
+export function terminalsPanel(props: TerminalsListProps): HyllaSidebarPanel {
   return {
     id: TERMINALS_VIEW,
     label: "Terminals",

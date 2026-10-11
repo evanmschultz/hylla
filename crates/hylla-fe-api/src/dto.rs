@@ -155,6 +155,11 @@ pub enum FeError {
     /// published.
     #[error(transparent)]
     UnsupportedLanguage(hylla_ingest::UnsupportedLanguage),
+    /// The walk found more than one kind of refusal, every one named with one
+    /// ignore list that leaves all of it out. Caller's to fix; zero nodes
+    /// published.
+    #[error(transparent)]
+    Refused(Box<hylla_ingest::Refused>),
     /// The walk found kinds the declared type does not cover. Caller's to fix;
     /// zero nodes published.
     #[error(transparent)]
@@ -163,6 +168,12 @@ pub enum FeError {
     /// Caller's to fix, the type or the size; zero nodes published.
     #[error(transparent)]
     TypeSplitMismatch(hylla_ingest::TypeSplitMismatch),
+    /// The artifact holds an open GDD edit session, so the ingest refused with
+    /// nothing written. The request is sound and the server healthy; the
+    /// conflict is with the artifact's own state, which the user ends by
+    /// saving or dropping the edits.
+    #[error(transparent)]
+    EditSessionOpen(hylla_ingest::EditSessionOpen),
     /// Files a text route reached are not what the route says: not UTF-8, a
     /// `.jsonl` line that is not one JSON value, or a character longer than
     /// the declared size. Caller's to fix, the file or the ignore list; zero
@@ -933,7 +944,7 @@ pub struct WorkflowEvent {
 ///
 /// A card whose column is not in `columns` is still listed, never dropped: the
 /// viewer must surface the mismatch loudly.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanBoard {
     /// Declared columns, ascending by declared position.
     pub columns: Vec<KanbanColumn>,
@@ -943,6 +954,55 @@ pub struct KanbanBoard {
     pub cards: Vec<KanbanCard>,
     /// Every card at HEAD tied to no run, ordered by id.
     pub free_cards: Vec<KanbanFreeCard>,
+    /// Who this host writes the person's cards, comments and answers as;
+    /// `None` on a host that writes nothing as anyone.
+    #[serde(default)]
+    pub person: Option<String>,
+    /// Who a new card, comment or answer is addressed to unless the person
+    /// picks otherwise, as `board.recipients` declares; empty when nothing is
+    /// declared, so the person picks every recipient.
+    #[serde(default)]
+    pub recipients_default: Vec<String>,
+    /// Cards off the board, the most recently archived first: the Archived
+    /// lane, last on the board, each with Restore.
+    #[serde(default)]
+    pub archived_cards: Vec<KanbanFreeCard>,
+    /// Whether the person shows the Archived lane; it ships hidden.
+    #[serde(default)]
+    pub archived_lane_shown: bool,
+    /// The kinds a card may be, each with its colour.
+    #[serde(default)]
+    pub card_kinds: Vec<KanbanTag>,
+    /// The labels a thread entry may carry, each with its colour.
+    #[serde(default)]
+    pub entry_labels: Vec<KanbanTag>,
+    /// The colours the board offers, by the names the theme draws.
+    #[serde(default)]
+    pub colours: Vec<String>,
+}
+
+/// One declared card kind or entry label.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanTag {
+    /// The id a card or entry stores.
+    pub name: String,
+    /// The words to show; `None` shows the name.
+    pub label: Option<String>,
+    /// One of the board's colours; `None` for none.
+    pub colour: Option<String>,
+}
+
+/// How far one item has got with one of its recipients.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanReceipt {
+    /// The recipient.
+    pub to: String,
+    /// `delivered`: handed to the recipient's session. `received`: the
+    /// recipient said it read it. `pushed`: a push about it reached the
+    /// recipient's phone.
+    pub stage: String,
+    /// When, RFC 3339 in UTC.
+    pub at: String,
 }
 
 /// One card tied to no run, at its current column.
@@ -958,26 +1018,67 @@ pub struct KanbanFreeCard {
     pub branch: Option<String>,
     /// Free text.
     pub body: String,
-    /// Files attached to the card itself, in id order.
+    /// Files attached to the card itself, in the order they were added.
     #[serde(default)]
     pub attachments: Vec<KanbanAttachment>,
     /// The card version this read saw; a new one on every change to the card.
     pub version: String,
-    /// Comments on the card, in id order.
+    /// Who created the card.
+    pub author: String,
+    /// The `work.db` write that created the card, counted from the first. It
+    /// orders cards by age and is not a clock time: `work.db` records none.
+    pub created_seq: i64,
+    /// The `work.db` write that put the card on top: its creation, or the
+    /// latest escalation on it. "Newest first" orders by it.
+    pub topped_seq: i64,
+    /// The latest `work.db` write to the card or to its thread: an edit, a
+    /// move, a comment, a question, an answer or an outcome. Files attached
+    /// later do not count.
+    pub updated_seq: i64,
+    /// Comments on the card, in the order they were added.
     pub comments: Vec<KanbanEntry>,
-    /// Every question on the card, answered or open, in id order.
+    /// Every question on the card, answered or open, in the order they were added.
     pub questions: Vec<KanbanQuestion>,
-    /// Outcomes recorded on the card, in id order.
+    /// Outcomes recorded on the card, in the order they were added.
     pub outcomes: Vec<KanbanEntry>,
+    /// Everyone who has written on the card, its maker first, each once, in
+    /// the order they first wrote: who "Respond all" addresses.
+    #[serde(default)]
+    pub writers: Vec<String>,
+    /// Who the card was sent to when it was made; empty when it named no one.
+    #[serde(default)]
+    pub to: Vec<String>,
+    /// When the card was made, RFC 3339 in UTC; `None` when not kept.
+    #[serde(default)]
+    pub sent_at: Option<String>,
+    /// How far the card has got with each recipient, in the order recorded.
+    #[serde(default)]
+    pub receipts: Vec<KanbanReceipt>,
+    /// Pinned to the top of its column in every sort.
+    #[serde(default)]
+    pub pinned: bool,
+    /// Its declared kind; `None` for none.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Its colour; `None` for none.
+    #[serde(default)]
+    pub colour: Option<String>,
+    /// Its place in its column's "Your order", counted from 0; `None` for an
+    /// archived card.
+    #[serde(default)]
+    pub position: Option<usize>,
+    /// Off the board, in the Archived lane.
+    #[serde(default)]
+    pub archived: bool,
 }
 
 /// A file on the desktop a card or its thread points at. A reference, never a
 /// copy: its bytes are read by `attachment_id` alone, and only while they still
 /// hash to `sha256`.
 ///
-/// It carries no desktop path. The same board read reaches the phone, where a
-/// path means nothing and tells whoever holds it how the desktop's folders are
-/// laid out; the desktop finds the file from the work graph by id.
+/// It names the folder the file is in, which the card shows as where it was
+/// saved, and never the file's own path: the file is read by id alone, on the
+/// desktop and on the phone alike.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanAttachment {
     /// Work-graph node id of the attachment.
@@ -992,6 +1093,26 @@ pub struct KanbanAttachment {
     pub media_type: String,
     /// Who attached it.
     pub author: String,
+    /// When it was attached, RFC 3339 in UTC; `None` for a file attached
+    /// before the time was kept.
+    #[serde(default)]
+    pub added_at: Option<String>,
+    /// The folder on the desktop the file is in: where it was saved.
+    #[serde(default)]
+    pub folder: String,
+    /// The file this one is a marked copy of, shown as "marked copy of …";
+    /// `None` for a file that is not a copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_of: Option<KanbanCopyOf>,
+}
+
+/// The file a marked copy was made from: always a file on the same card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanCopyOf {
+    /// Work-graph node id of the original attachment.
+    pub attachment_id: String,
+    /// The original's name, for "marked copy of …".
+    pub file_name: String,
 }
 
 /// One declared board column.
@@ -1003,6 +1124,21 @@ pub struct KanbanColumn {
     pub label: Option<String>,
     /// Declared display position.
     pub position: i64,
+    /// The person hid it; the board shows it again on Show.
+    #[serde(default)]
+    pub hidden: bool,
+    /// Its cards are the person's alone: no agent reads them, and nothing in
+    /// it reaches anyone until the person sends it.
+    #[serde(default)]
+    pub private: bool,
+    /// One of the board's colours; `None` for none.
+    #[serde(default)]
+    pub colour: Option<String>,
+    /// Its cards' ids in "Your order", top first: pinned cards, then new
+    /// arrivals newest first, then the cards in the order the person put
+    /// them. Empty for a column holding no card.
+    #[serde(default)]
+    pub order: Vec<String>,
 }
 
 /// One run node of the work graph.
@@ -1027,15 +1163,29 @@ pub struct KanbanCard {
     pub step_key: String,
     /// The column the card's open window records.
     pub column: String,
-    /// Files attached to the card itself, in id order.
+    /// Files attached to the card itself, in the order they were added.
     #[serde(default)]
     pub attachments: Vec<KanbanAttachment>,
-    /// Comments on the card, in id order.
+    /// Who created the card.
+    pub author: String,
+    /// As [`KanbanFreeCard::created_seq`].
+    pub created_seq: i64,
+    /// As [`KanbanFreeCard::topped_seq`].
+    pub topped_seq: i64,
+    /// As [`KanbanFreeCard::updated_seq`].
+    pub updated_seq: i64,
+    /// Comments on the card, in the order they were added.
     pub comments: Vec<KanbanEntry>,
-    /// Every question on the card, answered or open, in id order.
+    /// Every question on the card, answered or open, in the order they were added.
     pub questions: Vec<KanbanQuestion>,
-    /// Outcomes recorded on the card, in id order.
+    /// Outcomes recorded on the card, in the order they were added.
     pub outcomes: Vec<KanbanEntry>,
+    /// As [`KanbanFreeCard::writers`].
+    #[serde(default)]
+    pub writers: Vec<String>,
+    /// As [`KanbanFreeCard::position`].
+    #[serde(default)]
+    pub position: Option<usize>,
 }
 
 /// One comment, outcome or answer of the work graph.
@@ -1043,13 +1193,40 @@ pub struct KanbanCard {
 pub struct KanbanEntry {
     /// Work-graph node id.
     pub id: String,
+    /// What it is: `comment`, `escalation`, `board_change`, `outcome` or
+    /// `answer`.
+    #[serde(default)]
+    pub kind: String,
+    /// Its declared label; `None` for none.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Whether it notifies whoever `to` names; `None` on an entry written
+    /// before entries said so.
+    #[serde(default)]
+    pub notify: Option<bool>,
+    /// The board change a `board_change` line records: `action` (moved,
+    /// reordered, pinned, unpinned, archived, restored, edited, styled) and
+    /// its details.
+    #[serde(default)]
+    pub change: Option<serde_json::Value>,
     /// Who wrote it.
     pub author: String,
     /// Its text.
     pub body: String,
-    /// Files attached to it, in id order.
+    /// Files attached to it, in the order they were added.
     #[serde(default)]
     pub attachments: Vec<KanbanAttachment>,
+    /// Who it was sent to; empty on an outcome and on anything that named no
+    /// one, which is never sent.
+    #[serde(default)]
+    pub to: Vec<String>,
+    /// When it was written, RFC 3339 in UTC; `None` on an outcome and on
+    /// anything written before the time was kept.
+    #[serde(default)]
+    pub sent_at: Option<String>,
+    /// How far it has got with each recipient, in the order recorded.
+    #[serde(default)]
+    pub receipts: Vec<KanbanReceipt>,
 }
 
 /// One question on a card with the answers that settle it.
@@ -1063,13 +1240,29 @@ pub struct KanbanQuestion {
     pub title: Option<String>,
     /// The question.
     pub body: String,
+    /// Its declared label; `None` for none.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Whether it notifies whoever it is for; `None` on a question written
+    /// before entries said so.
+    #[serde(default)]
+    pub notify: Option<bool>,
     /// Id of the question this one follows up, when it is a follow-up.
     pub caused_by: Option<String>,
-    /// Answers, in id order; empty while the question is open.
+    /// Answers, in the order they were added; empty while the question is open.
     pub answers: Vec<KanbanEntry>,
-    /// Files attached to the question, in id order.
+    /// Files attached to the question, in the order they were added.
     #[serde(default)]
     pub attachments: Vec<KanbanAttachment>,
+    /// As [`KanbanEntry::to`].
+    #[serde(default)]
+    pub to: Vec<String>,
+    /// As [`KanbanEntry::sent_at`].
+    #[serde(default)]
+    pub sent_at: Option<String>,
+    /// As [`KanbanEntry::receipts`].
+    #[serde(default)]
+    pub receipts: Vec<KanbanReceipt>,
 }
 
 /// The developer's answer to one question on one card.
@@ -1081,6 +1274,17 @@ pub struct CardAnswerRequest {
     pub question_id: String,
     /// The answer; on a run's card it is also the value the waiting gate resumes with.
     pub text: String,
+    /// Who the answer goes to, by name, as the person picked them; an empty
+    /// pick is refused. Absent, it goes where the reply box sends an answer
+    /// left untouched: whoever asked, then the declared default recipients.
+    /// An app installed before recipients existed sends none, and a desktop
+    /// update must not stop it answering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Vec<String>>,
+    /// Absolute paths of files on the desktop to attach to the answer, each
+    /// checked before the answer is written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
 }
 
 /// What an accepted answer wrote and how the resumed run ended. The run fields are all `None` for
@@ -1110,6 +1314,371 @@ pub struct CardDeleteRequest {
     /// comments and outcomes. A thread that has changed since is refused, so
     /// nothing is deleted unseen.
     pub thread: Vec<String>,
+}
+
+/// What a board reader polls instead of the board. Two marks that differ mean
+/// the board may read differently; two that match mean it reads the same.
+/// Opaque: a reader compares it and never takes it apart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanBoardMark {
+    /// The latest `work.db` write and the declared columns, as one token.
+    pub mark: String,
+}
+
+/// One card as the board shows it. At most one half is set; both are empty
+/// when the card is not on the board.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanCardRead {
+    /// The card, when it is a run's step.
+    pub card: Option<KanbanCard>,
+    /// The card, when it is tied to no run.
+    pub free_card: Option<KanbanFreeCard>,
+}
+
+/// The person moves one board card to another declared column.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardMoveRequest {
+    /// Work-graph node id of the card, as [`KanbanFreeCard::id`].
+    pub card_id: String,
+    /// The card version the person was shown. A card changed since is
+    /// refused, so a move never lands on a card the person did not see.
+    pub card_version: String,
+    /// The declared column it goes to, by id; its own to reorder within it.
+    pub column: String,
+    /// Where in the column's "Your order" it goes, counted from 0 at the top;
+    /// past the end is the end. Absent: a card entering the column arrives on
+    /// top, and one already there stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<usize>,
+}
+
+/// The person pins a board card to the top of its column, or unpins it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardPinRequest {
+    /// Work-graph node id of the card.
+    pub card_id: String,
+    /// The card version the person was shown. A card changed since is refused.
+    pub card_version: String,
+    /// `true` pins it; `false` unpins it.
+    pub pinned: bool,
+}
+
+/// The person changes a board card's title, its text, or both. The earlier
+/// text stays in the card's history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardEditRequest {
+    /// Work-graph node id of the card.
+    pub card_id: String,
+    /// The card version the person was shown. A card changed since is refused.
+    pub card_version: String,
+    /// The new title, one line; absent leaves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The new text; absent leaves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+}
+
+/// The person sets a board card's kind or colour.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardStyleRequest {
+    /// Work-graph node id of the card.
+    pub card_id: String,
+    /// The card version the person was shown. A card changed since is refused.
+    pub card_version: String,
+    /// A declared card kind; `""` clears it; absent leaves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// One of the board's colours; `""` clears it; absent leaves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour: Option<String>,
+}
+
+/// One stored version of a card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanCardVersion {
+    /// The version's id.
+    pub version: String,
+    /// Who wrote it.
+    pub author: String,
+    /// Its title.
+    pub title: Option<String>,
+    /// Its text.
+    pub body: String,
+    /// Its column.
+    pub column: Option<String>,
+    /// Archived in this version.
+    pub archived: bool,
+    /// Pinned in this version.
+    pub pinned: bool,
+    /// Its kind.
+    pub kind: Option<String>,
+    /// Its colour.
+    pub colour: Option<String>,
+    /// The `work.db` write it was made at.
+    pub written_seq: i64,
+    /// The write that replaced it; `None` for the version now.
+    pub replaced_seq: Option<i64>,
+}
+
+/// One change the person makes to the board's columns. Column changes are the
+/// person's alone (DL-574 item 6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BoardColumnRequest {
+    /// Adds a column after every other.
+    Add {
+        /// The id cards store; it cannot change later.
+        name: String,
+        /// The words the board shows; absent shows the id.
+        #[serde(default)]
+        label: Option<String>,
+    },
+    /// Changes the words the board shows for a column.
+    Rename {
+        /// The column's id.
+        name: String,
+        /// The new words; absent shows the id.
+        #[serde(default)]
+        label: Option<String>,
+    },
+    /// Puts every column in this order.
+    Reorder {
+        /// Every column's id once, left to right.
+        names: Vec<String>,
+    },
+    /// Hides a column, or shows it again.
+    Hide {
+        /// The column's id.
+        name: String,
+        /// `true` hides it.
+        hidden: bool,
+    },
+    /// Makes a column's cards the person's alone, or open to agents.
+    Private {
+        /// The column's id.
+        name: String,
+        /// `true` makes it the person's alone.
+        private: bool,
+    },
+    /// Gives a column one of the board's colours, or none.
+    Colour {
+        /// The column's id.
+        name: String,
+        /// A colour the board offers; absent clears it.
+        #[serde(default)]
+        colour: Option<String>,
+    },
+    /// Removes a column; refused while any card sits in it.
+    Remove {
+        /// The column's id.
+        name: String,
+    },
+}
+
+/// The person shows or hides the Archived lane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArchivedLaneRequest {
+    /// `true` shows it.
+    pub shown: bool,
+}
+
+/// One change the person makes to the board's colours, card kinds or entry
+/// labels.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BoardTagRequest {
+    /// Offers one more colour.
+    AddColour {
+        /// The colour's name, as the theme knows it.
+        name: String,
+    },
+    /// Stops offering a colour.
+    RemoveColour {
+        /// The colour's name.
+        name: String,
+    },
+    /// Declares a card kind, or changes its words and colour.
+    SetKind {
+        /// Its id.
+        name: String,
+        /// Its words; absent shows the id.
+        #[serde(default)]
+        label: Option<String>,
+        /// One of the board's colours; absent for none.
+        #[serde(default)]
+        colour: Option<String>,
+    },
+    /// Removes a card kind.
+    RemoveKind {
+        /// Its id.
+        name: String,
+    },
+    /// Declares an entry label, or changes its words and colour.
+    SetLabel {
+        /// Its id.
+        name: String,
+        /// Its words; absent shows the id.
+        #[serde(default)]
+        label: Option<String>,
+        /// One of the board's colours; absent for none.
+        #[serde(default)]
+        colour: Option<String>,
+    },
+    /// Removes an entry label.
+    RemoveLabel {
+        /// Its id.
+        name: String,
+    },
+}
+
+/// The person archives one board card: it leaves the board, and nothing on it
+/// is deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardArchiveRequest {
+    /// Work-graph node id of the card, as [`KanbanFreeCard::id`].
+    pub card_id: String,
+    /// The card version the person was shown. A card changed since is refused.
+    pub card_version: String,
+}
+
+/// A board card as a move, an archive, a restore, a pin, an edit or a style
+/// change left it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardChangeOutcome {
+    /// Work-graph node id of the card.
+    pub card_id: String,
+    /// The card's version now, as [`KanbanFreeCard::version`].
+    pub version: String,
+    /// The column it is in now.
+    pub column: String,
+    /// Whether it is off the board.
+    pub archived: bool,
+    /// Whether it is pinned.
+    #[serde(default)]
+    pub pinned: bool,
+    /// Its title now.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Its kind now.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Its colour now.
+    #[serde(default)]
+    pub colour: Option<String>,
+}
+
+/// The person makes a board card, with any files they added in the composer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardCreateRequest {
+    /// A key the composer made for this card. The same key sent again is the
+    /// same card, so a send that got no reply is never saved twice.
+    pub key: String,
+    /// One plain line.
+    pub title: String,
+    /// The card's Details; may be blank.
+    #[serde(default)]
+    pub body: String,
+    /// The declared column it starts in, by id.
+    pub column: String,
+    /// Who the card goes to, as [`CardAnswerRequest::to`]; absent, the
+    /// declared default recipients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Vec<String>>,
+    /// Absolute paths of files on the desktop, each checked before the card is
+    /// written, attached to the card as it is made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
+}
+
+/// The person comments on a card, with any files they added in the composer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardCommentRequest {
+    /// Work-graph node id of the card.
+    pub card_id: String,
+    /// A key the composer made for this comment, as [`CardCreateRequest::key`].
+    pub key: String,
+    /// The comment; never blank.
+    pub text: String,
+    /// Who the comment goes to, as [`CardAnswerRequest::to`]; absent, the
+    /// declared default recipients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Vec<String>>,
+    /// Absolute paths of files on the desktop, each checked before the comment
+    /// is written, attached to the comment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
+    /// Marked copies sent with the comment, each attached to it and linked to
+    /// the file it was made from, in the same write as the comment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markups: Vec<MarkupCopy>,
+    /// One of the board's declared entry labels, shown with the comment and
+    /// in its notification; absent for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+impl CardCommentRequest {
+    /// Every desktop path the comment would attach: its files, each marked
+    /// copy, and each original not on the card yet. A host that only lets
+    /// files in from open folders checks all of them, not the first list alone.
+    #[must_use]
+    pub fn sent_paths(&self) -> Vec<String> {
+        let mut paths = self.attachments.clone();
+        for markup in &self.markups {
+            paths.push(markup.path.clone());
+            if let MarkupOriginal::File { path } = &markup.original {
+                paths.push(path.clone());
+            }
+        }
+        paths
+    }
+}
+
+/// One marked copy the person sends with a comment (DL-577, DL-585).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarkupCopy {
+    /// Absolute path of the marked copy on the desktop.
+    pub path: String,
+    /// The file it was made from.
+    pub original: MarkupOriginal,
+}
+
+/// The file a marked copy was made from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MarkupOriginal {
+    /// A file already on the card or in its thread, by attachment id.
+    Attachment {
+        /// Work-graph node id of the attachment.
+        attachment_id: String,
+    },
+    /// A file on the desktop that is not on the card yet: it is attached to
+    /// the comment beside its copy (DL-585 item 6).
+    File {
+        /// Absolute path of the original on the desktop.
+        path: String,
+    },
+}
+
+/// What a card or a comment the person wrote became.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardWriteOutcome {
+    /// Work-graph node id of the card or the comment written.
+    pub node_id: String,
+    /// Work-graph node id of the card it is, or is on.
+    pub card_id: String,
+    /// How many files were attached with it.
+    pub attached: usize,
 }
 
 /// What a delete closed.

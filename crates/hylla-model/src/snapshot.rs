@@ -4,8 +4,7 @@
 //!
 //! The Go MVP carried a `version_end`/open-end column on every row and
 //! filtered every query by it, but no write path ever closed a window —
-//! history rows never physically existed (`docs/archive/RUST_REWRITE_EVALUATION.md`
-//! "versioning honesty"). The locked ruling for this rebuild is REAL
+//! history rows never physically existed. The locked ruling for this rebuild is REAL
 //! time-travel: window-closing happens inside the atomic `apply()` (owned by
 //! `hylla-storage-sqlite`), and `as_of` (`SnapshotPredicate::At`) reads must
 //! see closed rows.

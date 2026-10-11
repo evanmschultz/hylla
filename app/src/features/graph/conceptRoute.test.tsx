@@ -6,11 +6,12 @@
  * a store someone else filled, and `client.test.ts` passes the flag in by hand.
  *
  * So both writers of `useGraphStore.view` are driven here through their real
- * code paths against a stub transport, and the recorded query is read back.
+ * code paths and Hylla's own client, on a desktop that records each query.
  * Flip either `include_concept_groups` to `false` and these two go red while
  * every other suite stays green — which is the state this file exists to end.
  */
 
+import { desktop } from "@/features/kanban/desktop.test-support";
 import type {
   ArtifactSummary,
   GraphHead,
@@ -19,9 +20,9 @@ import type {
   HyllaClient,
   Scope,
 } from "@/lib/hylla";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import { cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-
 import { useArtifacts } from "./useArtifacts";
 import { useGraphData } from "./useGraphData";
 
@@ -53,25 +54,28 @@ const VIEW: GraphView = {
   concept_groups: [],
 } as GraphView;
 
-/** Records every `graph_view` query the code under test issues. */
-function recorder(): { queries: GraphViewQuery[]; client: HyllaClient } {
-  const queries: GraphViewQuery[] = [];
-  const client = {
-    listArtifacts: async (): Promise<ArtifactSummary[]> => [
+/** A desktop holding one artifact, recording every `graph_view` query. */
+function recorder(): { queries: () => GraphViewQuery[]; client: HyllaClient } {
+  const d = desktop({
+    hylla_list_artifacts: (): ArtifactSummary[] => [
       { artifact: ARTIFACT, meta: {} } as ArtifactSummary,
     ],
-    graphHead: async (): Promise<GraphHead> => HEAD,
-    graphView: async (query: GraphViewQuery): Promise<GraphView> => {
-      queries.push(query);
-      return VIEW;
-    },
-    graphStats: async () => ({ node_count: 1, edge_count: 0 }),
-    enrichmentCoverage: async () => ({ coverage_ratio: 0 }),
-  } as unknown as HyllaClient;
-  return { queries, client };
+    hylla_graph_head: (): GraphHead => HEAD,
+    hylla_graph_view: (): GraphView => VIEW,
+    hylla_graph_stats: () => ({ node_count: 1, edge_count: 0 }),
+    hylla_enrichment_coverage: () => ({ coverage_ratio: 0 }),
+  });
+  return {
+    queries: () =>
+      d.calls("hylla_graph_view").map((c) => c.query as GraphViewQuery),
+    client: d.client,
+  };
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  clearMocks();
+});
 
 describe("the production graph_view route asks for concept groups", () => {
   it("does so on the graph window's own bootstrap", async () => {
@@ -82,9 +86,9 @@ describe("the production graph_view route asks for concept groups", () => {
     }
     render(<Probe />);
 
-    await waitFor(() => expect(queries.length).toBeGreaterThan(0));
+    await waitFor(() => expect(queries().length).toBeGreaterThan(0));
     expect(
-      queries[0].include_concept_groups,
+      queries()[0].include_concept_groups,
       "useGraphData bootstrap must request concept groups",
     ).toBe(true);
   });
@@ -101,9 +105,9 @@ describe("the production graph_view route asks for concept groups", () => {
     render(<Probe />);
 
     await waitFor(() =>
-      expect(queries.some((q) => q.scope !== undefined)).toBe(true),
+      expect(queries().some((q) => q.scope !== undefined)).toBe(true),
     );
-    const switched = queries.find(
+    const switched = queries().find(
       (q) => JSON.stringify(q.scope) === JSON.stringify(SCOPE),
     );
     expect(switched, "scope switch issues a graph_view").toBeDefined();

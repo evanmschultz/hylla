@@ -1,8 +1,8 @@
-//! `cargo xtask doctor`: is this machine able to run the local CI and the pre-push hook?
+//! `cargo xtask doctor`: is this machine able to run the local CI?
 //!
-//! REQUIRED items are what `cargo xtask ci-job changed` and the pre-push hook need on every push;
-//! any one missing exits non-zero. OPTIONAL items serve a narrower path — nightly coverage, or the
-//! act run the hook adds only for Linux-only changes — and are reported without failing, because
+//! REQUIRED items are what `cargo xtask ci-job changed` needs on every push; any one missing exits
+//! non-zero. OPTIONAL items serve a narrower path — nightly coverage, or the act run
+//! `ci-job pre-push` adds only for Linux-only changes — and are reported without failing, because
 //! that path STOPS by itself and names the gap when it is reached.
 
 use std::path::Path;
@@ -11,7 +11,6 @@ use std::process::{Command, Stdio};
 use anyhow::{Result, bail};
 
 use crate::act::{self, answers};
-use crate::hooks;
 
 pub struct Check {
     pub what: &'static str,
@@ -190,6 +189,15 @@ fn tsc_check(root: &Path) -> Result<String, String> {
     }
 }
 
+fn python_check(root: &Path) -> Result<String, String> {
+    let pin = &crate::ci_job::PYTHON;
+    match version_of(root, "python3", &["--version"]) {
+        Some(v) if crate::ci_job::probe(root, &pin.probe) => Ok(v),
+        Some(v) => Err(format!("python3 reports `{v}`; {}", pin.hint)),
+        None => Err(pin.hint.to_owned()),
+    }
+}
+
 fn on_path(names: &[&str], hint: &str) -> Result<String, String> {
     names
         .iter()
@@ -239,10 +247,13 @@ pub fn checks(root: &Path) -> Vec<Check> {
             "cargo-deny (duplicate crates, advisories, licences)",
             cargo_sub(root, "deny", "cargo install --locked cargo-deny@0.20.2"),
         ),
-        // Optional: a new tool awaiting approval (DL-382), and no gate runs it yet.
-        opt(
-            "cargo-shear (`cargo xtask unused-deps`; not a gate)",
-            cargo_sub(root, "shear", "cargo install --locked cargo-shear@1.14.0"),
+        req(
+            "cargo-shear (unused dependencies)",
+            cargo_sub(
+                root,
+                "shear",
+                "cargo install --locked cargo-shear --version =1.14.0",
+            ),
         ),
         opt(
             "cargo-bloat (size report's growth by crate)",
@@ -251,6 +262,7 @@ pub fn checks(root: &Path) -> Vec<Check> {
         req("node (app/package.json engines)", node_check(root)),
         req("pnpm (app/package.json packageManager)", pnpm_check(root)),
         req("TypeScript 7 (`tsc --version`)", tsc_check(root)),
+        req("python3, the pinned dev-tooling Python", python_check(root)),
         req(
             "rust-analyzer",
             version_of(root, "rust-analyzer", &["--version"])
@@ -278,12 +290,6 @@ pub fn checks(root: &Path) -> Vec<Check> {
         opt(
             "act, standalone or `gh act` (Linux-only changes)",
             act_check(),
-        ),
-        req(
-            "pre-push shim",
-            hooks::status(&hooks::Repo::new(root))
-                .map(|p| p.display().to_string())
-                .map_err(|e| format!("{e}; run: cargo xtask install-hooks")),
         ),
     ]
 }

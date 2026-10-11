@@ -2,6 +2,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { KEY_SEP } from "@/lib/platform";
 import type { EditorPaneHandle } from "@/modules/editor";
+import { tabFontSurface } from "@/modules/settings/fontSettings";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { getBindingTokens, SHORTCUTS } from "@/modules/shortcuts/shortcuts";
 import { Cancel01Icon, Search01Icon } from "@hugeicons/core-free-icons";
@@ -83,13 +84,9 @@ export const SearchInline = forwardRef<SearchInlineHandle, Props>(
 
     const baseLabel = target?.kind === "git-history" ? "Git search" : "Search";
 
-    const placeholder = useMemo(() => {
-      return shortcutText ? `${baseLabel} (${shortcutText})` : baseLabel;
-    }, [baseLabel, shortcutText]);
-
-    const tooltipTitle = useMemo(() => {
-      return shortcutText ? `${baseLabel} (${shortcutText})` : baseLabel;
-    }, [baseLabel, shortcutText]);
+    // A touch screen has no key to press, so its name carries none.
+    const label =
+      shortcutText && !touch ? `${baseLabel} (${shortcutText})` : baseLabel;
 
     const expanded = !compact || openInCompact;
     useEffect(() => {
@@ -153,6 +150,9 @@ export const SearchInline = forwardRef<SearchInlineHandle, Props>(
 
     return (
       <div
+        // A terminal's or an editor's find field is its chrome, drawn from
+        // that view's own size (DL-599).
+        data-font-surface={tabFontSurface(target?.kind)}
         className={
           fill && expanded
             ? "relative h-7 min-w-0 flex-1"
@@ -175,8 +175,8 @@ export const SearchInline = forwardRef<SearchInlineHandle, Props>(
             <Input
               ref={setInputRef}
               value={q}
-              placeholder={placeholder}
-              className="h-7 w-full bg-muted/80 pr-7 pl-7 text-[0.8125rem]! placeholder:text-muted-foreground/70 focus-visible:ring-0"
+              placeholder={label}
+              className="h-7 w-full rounded-full bg-muted/80 pr-7 pl-7 text-label! placeholder:text-muted-foreground/70 focus-visible:ring-0"
               onChange={(e) => {
                 const next = e.target.value;
                 setQ(next);
@@ -208,7 +208,7 @@ export const SearchInline = forwardRef<SearchInlineHandle, Props>(
                   clearTarget();
                   inputRef.current?.focus();
                 }}
-                className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+                className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded-sm p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
                 aria-label="Clear search"
               >
                 <HugeiconsIcon icon={Cancel01Icon} size={11} strokeWidth={2} />
@@ -222,7 +222,7 @@ export const SearchInline = forwardRef<SearchInlineHandle, Props>(
               size={touch ? "icon-touch" : "icon"}
               className={`${touch ? "" : "size-7"} rounded-md text-muted-foreground hover:bg-accent hover:text-foreground`}
               onClick={focus}
-              title={tooltipTitle}
+              title={label}
             >
               <HugeiconsIcon icon={Search01Icon} size={15} strokeWidth={1.75} />
             </Button>

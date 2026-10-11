@@ -1,5 +1,5 @@
-import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
+import { AxeBuilder } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
 import {
   installTauriShellBridge,
@@ -200,6 +200,12 @@ async function crowded(page: Page): Promise<string[]> {
         }
         return out;
       };
+      // A control's own words: inside it, or, for a fold's one button, on
+      // the bar it is the size of (DL-564), which are its words as shown.
+      const owns = (el: HTMLElement, n: Node) =>
+        el.contains(n) ||
+        (el.hasAttribute("data-fold-press") &&
+          el.parentElement?.contains(n) === true);
       const overlap = (a: Box, b: Box) =>
         Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
         Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
@@ -254,10 +260,10 @@ async function crowded(page: Page): Promise<string[]> {
           // took the rest of the row: the control belongs below the words.
           // A control's own name is laid out by the control, not beside one.
           const column = n.parentElement.getBoundingClientRect();
-          const own = controls.some(({ el }) => el.contains(n));
+          const own = controls.some(({ el }) => owns(el, n));
           if (!own && column.width < 112) {
             const beside = controls.find(({ el, at }) => {
-              if (el.contains(n)) return false;
+              if (owns(el, n)) return false;
               const b = el.getBoundingClientRect();
               return (
                 Math.min(b.bottom, column.bottom) -
@@ -275,7 +281,7 @@ async function crowded(page: Page): Promise<string[]> {
         }
         // Only words laid out under a control are worth the clipping walk.
         const under = controls.filter(
-          ({ el, at }) => !el.contains(n) && laid.some((r) => overlap(r, at)),
+          ({ el, at }) => !owns(el, n) && laid.some((r) => overlap(r, at)),
         );
         // Not the words' own box: a column squeezed to nothing still draws
         // its words, over whatever took its room.
@@ -335,7 +341,16 @@ const PHONE_SETTINGS: [string, number, number, number][] = [
 ];
 
 /** The settings tabs the phone shows that open without a backend of their own. */
-const PHONE_TABS = ["general", "editor", "themes", "shortcuts", "about"];
+const PHONE_TABS = [
+  "general",
+  "editor",
+  "terminals",
+  "sidebar",
+  "board",
+  "themes",
+  "shortcuts",
+  "about",
+];
 
 for (const [phone, width, height, zoom] of PHONE_SETTINGS) {
   test(`Settings on an ${phone} at ${zoom * 100}%: no control covers its words or runs off the edge`, async ({
@@ -393,10 +408,22 @@ for (const [phone, width, height, zoom] of PHONE_SETTINGS) {
           ),
         )
         .toBe(true);
-      // Folded sections open, so the rows inside them are measured too.
-      await sheet.locator("details").evaluateAll((all) => {
-        for (const d of all) (d as HTMLDetailsElement).open = true;
-      });
+      // Folded sections open, so the rows inside them are measured too:
+      // each from its own bar, as a person opens it.
+      // One opened can hold another, and a section drawn late arrives
+      // folded, so it runs until none is left for the whole wait, bounded so
+      // a fold that will not open fails here rather than hanging.
+      const folded = sheet.locator('[data-fold-press][aria-expanded="false"]');
+      await expect
+        .poll(
+          async () => {
+            const left = await folded.count();
+            if (left > 0) await folded.first().click();
+            return left;
+          },
+          { timeout: 30_000 },
+        )
+        .toBe(0);
       await page.evaluate(() => document.fonts.ready);
       for (const problem of await crowded(page))
         found.push(`${tab}: ${problem}`);
@@ -450,7 +477,7 @@ for (const [phone, width, height, zoom] of PHONE_SETTINGS) {
       await page.screenshot({
         path: info.outputPath(`settings-${tab}-${width}-${zoom * 100}.png`),
       });
-      if (tab === "general") {
+      if (tab === "terminals") {
         await sheet
           .getByText("Own font for the terminal", { exact: true })
           .scrollIntoViewIfNeeded();

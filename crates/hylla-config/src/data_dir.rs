@@ -1,8 +1,8 @@
 //! Data-directory resolution — the SOLE authority for where Hylla's on-disk
 //! state lives (INV-010).
 //!
-//! Kills the legacy cwd-relative `.hylla/db.sqlite3` default and Tauri's
-//! zero-persistence in-memory open: every db/blob path in the workspace
+//! One resolver means no surface can fall back to a cwd-relative db or an
+//! in-memory open that never persists: every db/blob path in the workspace
 //! resolves HERE, through the same fail-loud, provenance-tracked
 //! [`crate::Cascade`] that owns env/config reads.
 //!
@@ -271,7 +271,34 @@ impl DataDirs {
             provenance: PathProvenance::UnderRoot,
         }
     }
+
+    /// Where the desktop terminal keeps the init files it injects into every
+    /// shell it starts (`shell-integration/` beneath [`DataDirs::root`]).
+    ///
+    /// Under the root, never the home directory: two apps on two roots (an
+    /// installed one and a lane's test build) each run their own build's
+    /// files, and neither overwrites the other's.
+    pub fn shell_integration(&self) -> ResolvedPath {
+        ResolvedPath {
+            path: self.root.path.join("shell-integration"),
+            provenance: PathProvenance::UnderRoot,
+        }
+    }
+
+    /// The socket of the terminal service that holds this root's terminals
+    /// (`sessions.sock` beneath [`DataDirs::root`]): one service per root, so
+    /// the desktop app, the CLI and MCP on one root list and close the same
+    /// terminals, and never another root's.
+    pub fn terminal_sessions_socket(&self) -> ResolvedPath {
+        ResolvedPath {
+            path: self.root.path.join(TERMINAL_SESSIONS_SOCKET),
+            provenance: PathProvenance::UnderRoot,
+        }
+    }
 }
+
+/// The file name of [`DataDirs::terminal_sessions_socket`] beneath a root.
+pub const TERMINAL_SESSIONS_SOCKET: &str = "sessions.sock";
 
 /// Resolve all Hylla data paths from a config cascade plus an optional
 /// Tauri-fed base directory.
@@ -829,6 +856,31 @@ mod tests {
                 PathProvenance::UnderRoot
             )
         );
+    }
+
+    /// A test app runs on a fixture root under a fixture or the real HOME; its
+    /// shells must run its own init files, never another app's, so the files
+    /// live under the root and never under the home directory.
+    #[test]
+    fn shell_integration_is_under_the_data_root_never_the_home_dir() {
+        let fixture = "/fixture/lane/data";
+        let cascade = cascade_from(&[
+            (DATA_DIR_VAR, fixture),
+            ("HYLLA_STORAGE__DB_PATH", "/elsewhere/corpus.sqlite3"),
+        ]);
+        let dir = resolve_data_dirs(&cascade, None)
+            .expect("ok")
+            .shell_integration();
+        assert_eq!(
+            (dir.path.as_str(), dir.provenance),
+            (
+                "/fixture/lane/data/shell-integration",
+                PathProvenance::UnderRoot
+            )
+        );
+        if let Some(home) = dirs::home_dir() {
+            assert!(!dir.path.as_std_path().starts_with(&home), "{}", dir.path);
+        }
     }
 
     /// The step-cache root lands under the resolved root and is NOT moved by a

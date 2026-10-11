@@ -5,13 +5,17 @@
 //! the ingested tree — the standard library, an uningested dependency — gets no
 //! node and no edge: it is not in the graph, so nothing is fabricated to stand
 //! in for it.
+//!
+//! A use the server cannot follow out of its own file at all — a package that
+//! is not installed, a server without that resolution — is never a refusal
+//! (DL-567): it is reported per file as an [`UnresolvedImport`].
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use bage::facts::Resolution;
-use bage::lsp::{Client, LspError, byte_offset, position_at};
+use bage::lsp::Client;
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeId, Scope, Snapshot, SnapshotWindow,
@@ -19,10 +23,11 @@ use hylla_model::{
 use thiserror::Error;
 
 use crate::embedding::{EmbeddingPlanError, EmbeddingUnits};
-use crate::lsp::session::LspSessions;
-use crate::lsp::symbols::ContainmentDepth;
+use crate::lsp::documents::{Document, Documents};
+use crate::lsp::ready::{PassFailure, Probe, ReadyGates};
+use crate::lsp::session::{LspSessions, SessionScope};
+use crate::lsp::symbols::{ContainmentDepth, SymbolError};
 use crate::parser::FileFacts;
-use crate::source::SourceTree;
 
 /// Provenance of every edge this pass builds.
 pub const LSP_IMPORTS_PROVENANCE: &str = "lsp.definition@0.1.0";
@@ -79,6 +84,25 @@ pub struct ImportEdges {
     /// ingested tree, with how many uses reached each: an uningested
     /// dependency the graph deliberately holds no node for.
     pub external: BTreeMap<String, usize>,
+    /// Every use the server placed nowhere outside its own file, in path and
+    /// line order.
+    pub unresolved: Vec<UnresolvedImport>,
+}
+
+/// One use of an imported name its server could not follow out of the file
+/// using it: no answer, or every answer back inside that file. The usual cause
+/// is a package the server cannot find; the import carries no edge and its
+/// target is unknown, so it is named rather than read as importing nothing.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub struct UnresolvedImport {
+    /// Root-relative file holding the use.
+    pub path: Utf8PathBuf,
+    /// One-based line of the use.
+    pub line: u32,
+    /// The imported name used there.
+    pub name: String,
+    /// Parser language name.
+    pub language: String,
 }
 
 #[derive(Debug, Clone)]
@@ -94,7 +118,7 @@ struct Unit {
 /// units tiling it.
 #[derive(Debug, Clone)]
 struct FileIndex {
-    text: String,
+    document: Arc<Document>,
     file_id: NodeId,
     units: Vec<Unit>,
 }
@@ -105,15 +129,44 @@ struct Query {
     from: NodeId,
     from_file: NodeId,
     path: Utf8PathBuf,
+    document: Arc<Document>,
     line: u32,
     character: u32,
+    /// The imported name used there.
+    name: String,
 }
 
-/// One language's work: where readiness is probed, then every query.
+/// One language's work: every query, in file order, and where each of its
+/// files declares a name.
 #[derive(Debug, Default)]
 struct Plan {
-    probe: Option<(Utf8PathBuf, u32, u32)>,
     queries: Vec<Query>,
+    /// Per root-relative file, the byte offset of every declaration's name. An
+    /// answer landing on one inside the asking file is that file's own
+    /// declaration, which an import of a sibling module legitimately reaches;
+    /// any other answer inside it is the import statement itself.
+    declared: HashMap<Utf8PathBuf, HashSet<u64>>,
+}
+
+impl Plan {
+    /// The queries about files `scope` answers for, in the same order, with
+    /// the declarations of those files.
+    fn within(&self, scope: &SessionScope) -> Self {
+        Self {
+            queries: self
+                .queries
+                .iter()
+                .filter(|q| scope.serves(&q.path))
+                .cloned()
+                .collect(),
+            declared: self
+                .declared
+                .iter()
+                .filter(|(path, _)| scope.serves(path))
+                .map(|(path, names)| (path.clone(), names.clone()))
+                .collect(),
+        }
+    }
 }
 
 /// One definition as the server reported it, against the query that asked.
@@ -129,9 +182,9 @@ struct Definition {
 /// and turns the answers into `imports` edges.
 ///
 /// `root` is the absolute directory the servers were opened at, holding the
-/// same bytes `source` reads. Each server is gated by [`Client::await_ready`]
-/// at the first position it will be asked about: an empty answer from a server
-/// that has not loaded the project would otherwise read as "defined nowhere".
+/// same bytes `documents` reads. Each server first passes its readiness gate
+/// (`ready`): an empty answer from a server that has not loaded the project
+/// would otherwise read as "defined nowhere".
 ///
 /// # Errors
 /// [`ImportEdgeError`] naming the file or server that failed.
@@ -141,7 +194,9 @@ pub async fn build(
     root: &Utf8Path,
     parallelism: NonZeroUsize,
     units: &EmbeddingUnits,
-    source: &SourceTree,
+    documents: &Documents,
+    ready: &Arc<ReadyGates>,
+    names: &HashMap<NodeId, u64>,
     facts: &[FileFacts],
     artifact: &ArtifactRef,
     version: Snapshot,
@@ -149,6 +204,15 @@ pub async fn build(
     depth: &ContainmentDepth,
 ) -> Result<ImportEdges, ImportEdgeError> {
     let served: HashSet<String> = sessions.languages().map(str::to_owned).collect();
+    let mut declared: HashMap<Utf8PathBuf, HashSet<u64>> = HashMap::new();
+    for node in nodes {
+        if let (Some(locator), Some(&at)) = (&node.core.locator, names.get(&node.core.id)) {
+            declared
+                .entry(locator.file_path.clone())
+                .or_default()
+                .insert(at);
+        }
+    }
 
     // Which files each served language owns, and the unit tiling of every one.
     let mut language_files: BTreeMap<String, BTreeSet<Utf8PathBuf>> = BTreeMap::new();
@@ -165,11 +229,14 @@ pub async fn build(
         };
         let path = &locator.file_path;
         if !index.contains_key(path) {
-            let text = read_text(source, path)?;
+            let document = documents.get(path).map_err(|e| match e {
+                SymbolError::Read { path, cause } => ImportEdgeError::Read { path, cause },
+                SymbolError::Units(e) => ImportEdgeError::Units(e),
+            })?;
             index.insert(
                 path.clone(),
                 FileIndex {
-                    text,
+                    document,
                     file_id: crate::builder::code::file_node_id(artifact, path.as_str()),
                     units: Vec::new(),
                 },
@@ -221,6 +288,9 @@ pub async fn build(
             continue;
         };
         let plan = plans.entry(language.to_owned()).or_default();
+        if let Some(at) = declared.remove(path) {
+            plan.declared.insert(path.clone(), at);
+        }
         for occurrence in &scopes.occurrences {
             if occurrence.resolution != Resolution::ImportedName {
                 continue;
@@ -228,8 +298,7 @@ pub async fn build(
             let Ok(byte) = u64::try_from(occurrence.start_byte) else {
                 continue;
             };
-            let Ok((line, character)) = position_at(entry.text.as_bytes(), occurrence.start_byte)
-            else {
+            let Ok((line, character)) = entry.document.position_at(occurrence.start_byte) else {
                 continue;
             };
             plan.queries.push(Query {
@@ -237,47 +306,39 @@ pub async fn build(
                     .map_or_else(|| entry.file_id.clone(), |u| u.id.clone()),
                 from_file: entry.file_id.clone(),
                 path: path.clone(),
+                document: Arc::clone(&entry.document),
                 line,
                 character,
+                name: occurrence.name.clone(),
             });
         }
     }
-    for plan in plans.values_mut() {
-        plan.probe = plan
-            .queries
-            .first()
-            .map(|q| (q.path.clone(), q.line, q.character));
-    }
 
-    let texts: Arc<BTreeMap<Utf8PathBuf, String>> = Arc::new(
-        index
-            .iter()
-            .map(|(path, file)| (path.clone(), file.text.clone()))
-            .collect(),
-    );
     let plans = Arc::new(plans);
     let absolute = root.to_owned();
     let answers = {
-        let texts = Arc::clone(&texts);
         let plans = Arc::clone(&plans);
+        let ready = Arc::clone(ready);
         sessions
-            .run_each(parallelism, move |language, client| {
-                let Some(plan) = plans.get(language) else {
-                    return Ok(Vec::new());
+            .run_each(parallelism, move |scope, client| {
+                let Some(plan) = plans.get(scope.language()) else {
+                    return Ok((Vec::new(), Vec::new()));
                 };
-                definitions(client, &absolute, language, plan, &texts)
+                definitions(client, &absolute, scope, &plan.within(scope), &ready)
             })
             .await
     };
 
     let mut pairs: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
     let mut external: BTreeMap<String, usize> = BTreeMap::new();
+    let mut unresolved: Vec<UnresolvedImport> = Vec::new();
     for answer in answers {
-        let found = answer.output.map_err(|e| ImportEdgeError::Query {
+        let (found, stayed) = answer.output.map_err(|e| ImportEdgeError::Query {
             language: answer.language.clone(),
             command: answer.command.clone(),
             cause: e.to_string(),
         })?;
+        unresolved.extend(stayed);
         for definition in found {
             let Some((path, target)) = Utf8Path::new(&definition.path)
                 .strip_prefix(root)
@@ -291,18 +352,16 @@ pub async fn build(
             if target.file_id == definition.from_file {
                 continue;
             }
-            let byte = byte_offset(
-                target.text.as_bytes(),
-                definition.line,
-                definition.character,
-            )
-            .map_err(|e| ImportEdgeError::Position {
-                language: answer.language.clone(),
-                path: path.clone(),
-                line: definition.line,
-                character: definition.character,
-                cause: e.to_string(),
-            })? as u64;
+            let byte = target
+                .document
+                .byte_offset(definition.line, definition.character)
+                .map_err(|e| ImportEdgeError::Position {
+                    language: answer.language.clone(),
+                    path: path.clone(),
+                    line: definition.line,
+                    character: definition.character,
+                    cause: e.to_string(),
+                })? as u64;
             let to = innermost(&target.units, byte)
                 .map_or_else(|| target.file_id.clone(), |u| u.id.clone());
             pairs.insert((definition.from_file.clone(), target.file_id.clone()));
@@ -312,6 +371,7 @@ pub async fn build(
         }
     }
 
+    unresolved.sort();
     let scope = Scope::Artifact(artifact.clone());
     Ok(ImportEdges {
         edges: pairs
@@ -319,39 +379,40 @@ pub async fn build(
             .map(|(from, to)| imports_edge(from, to, &scope, version))
             .collect(),
         external,
+        unresolved,
     })
 }
 
-/// Runs on the blocking pool: gate, then every definition query of one language.
+/// Runs on the blocking pool: gate, then every definition query of one
+/// language. Returns the definitions found and the uses that found none
+/// outside their own file.
 fn definitions(
     client: &mut Client,
     root: &Utf8Path,
-    language: &str,
+    scope: &SessionScope,
     plan: &Plan,
-    texts: &BTreeMap<Utf8PathBuf, String>,
-) -> Result<Vec<Definition>, LspError> {
-    let text = |path: &Utf8Path| {
-        texts
-            .get(path)
-            .map(String::as_str)
-            .expect("every query's file text is held")
+    ready: &ReadyGates,
+) -> Result<(Vec<Definition>, Vec<UnresolvedImport>), PassFailure> {
+    let Some(first) = plan.queries.first() else {
+        return Ok((Vec::new(), Vec::new()));
     };
-    let Some((probe_path, probe_line, probe_char)) = plan.probe.clone() else {
-        return Ok(Vec::new());
+    let fallback = Probe {
+        path: first.path.clone(),
+        document: Arc::clone(&first.document),
+        line: first.line,
+        character: first.character,
     };
-    client.await_ready(
-        root.join(&probe_path).as_str(),
-        text(&probe_path),
-        probe_line,
-        probe_char,
-    )?;
+    ready.wait(scope, client, root, Some(&fallback))?;
     let mut found = Vec::new();
+    let mut stayed = Vec::new();
     let mut progress =
-        crate::lsp::symbols::QueryProgress::new("imports", language, plan.queries.len());
+        crate::lsp::symbols::QueryProgress::new("imports", scope.label(), plan.queries.len());
     for query in &plan.queries {
         progress.tick();
         let absolute = root.join(&query.path);
-        let here = text(&query.path);
+        let here = query.document.text();
+        // Reached a declaration: in another file, or one of this file's own.
+        let mut resolved = false;
         for at in client.definition(absolute.as_str(), here, query.line, query.character)? {
             // An answer inside the asking file says nothing about another file:
             // a package qualifier resolves to its own import declaration (gopls
@@ -364,6 +425,16 @@ fn definitions(
                 vec![at]
             };
             for at in answers {
+                resolved = resolved
+                    || !crate::lsp::ready::same_file(&at.path, &absolute)
+                    || query
+                        .document
+                        .byte_offset(at.start_line, at.start_char)
+                        .is_ok_and(|byte| {
+                            plan.declared
+                                .get(&query.path)
+                                .is_some_and(|names| names.contains(&(byte as u64)))
+                        });
                 found.push(Definition {
                     from: query.from.clone(),
                     from_file: query.from_file.clone(),
@@ -373,19 +444,16 @@ fn definitions(
                 });
             }
         }
+        if !resolved {
+            stayed.push(UnresolvedImport {
+                path: query.path.clone(),
+                line: query.line + 1,
+                name: query.name.clone(),
+                language: scope.language().to_owned(),
+            });
+        }
     }
-    Ok(found)
-}
-
-fn read_text(source: &SourceTree, path: &Utf8Path) -> Result<String, ImportEdgeError> {
-    let bytes = source.read(path).map_err(|e| ImportEdgeError::Read {
-        path: path.to_owned(),
-        cause: e.to_string(),
-    })?;
-    String::from_utf8(bytes).map_err(|e| ImportEdgeError::Read {
-        path: path.to_owned(),
-        cause: e.to_string(),
-    })
+    Ok((found, stayed))
 }
 
 /// The DEEPEST unit whose span holds `byte`, by containment.

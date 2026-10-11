@@ -124,12 +124,12 @@ function Band({
       role={role}
       data-tone={tone}
       data-testid="question-link-band"
-      className={`flex shrink-0 items-center gap-2 px-3 py-1 text-xs ${
+      className={`flex shrink-0 items-center gap-2 px-3 py-1 text-body ${
         tone === "error" ? "bg-destructive/15" : "bg-muted"
       }`}
     >
       <span className="min-w-0 flex-1">{text}</span>
-      <Button size="xs" variant="outline" onClick={onDismiss}>
+      <Button size="touch" variant="outline" onClick={onDismiss}>
         Dismiss
       </Button>
     </div>

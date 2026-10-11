@@ -34,9 +34,7 @@ export function ZoomSetting({ phone }: { phone: boolean }) {
   const shown = draft ?? (error ? applied : stored);
   const min = zoomMin();
   const percent = asPercent(shown);
-  // The same 12px text as the section's other controls.
-  const target =
-    "text-[0.75rem] aria-disabled:cursor-not-allowed aria-disabled:opacity-50";
+  const target = "aria-disabled:cursor-not-allowed aria-disabled:opacity-50";
   const size = phone ? "touch" : "sm";
   const keys = [
     [useShortcutLabel("view.zoomIn"), "bigger"],
@@ -52,27 +50,27 @@ export function ZoomSetting({ phone }: { phone: boolean }) {
   const atReset = shown === 1;
 
   return (
-    <div className="flex flex-col gap-2">
-      <span className="text-[0.6875rem] font-medium tracking-tight text-muted-foreground">
+    <div className="flex flex-col gap-2" data-setting-title="Zoom">
+      <span className="text-section tracking-tight text-muted-foreground">
         Zoom
       </span>
       <div className="flex flex-col gap-3 rounded-lg border border-border/60 p-3">
         <div className="flex items-baseline justify-between gap-3">
           <div className="flex flex-col gap-0.5">
-            <span className="text-[0.75rem] text-foreground">
+            <span className="text-body text-foreground">
               Size of all text and controls
             </span>
-            <span className="text-[0.6875rem] text-muted-foreground">
+            <span className="text-small text-muted-foreground">
               {phone ? "Sizes the whole app." : "Sizes every window."}
             </span>
             {!phone && keys && (
-              <span className="text-[0.6875rem] text-muted-foreground">
+              <span className="text-small text-muted-foreground">
                 Keys: {keys}
               </span>
             )}
           </div>
           <span
-            className="tabular-nums text-[0.75rem] text-foreground"
+            className="tabular-nums text-body text-foreground"
             data-testid="zoom-percent"
           >
             {percent}
@@ -137,7 +135,7 @@ export function ZoomSetting({ phone }: { phone: boolean }) {
             data-tone="error"
             className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/50 bg-destructive/10 px-2.5 py-2"
           >
-            <span className="text-[0.75rem] text-foreground">
+            <span className="text-body text-foreground">
               {error}. This window is at {asPercent(applied)}.
             </span>
             <Button

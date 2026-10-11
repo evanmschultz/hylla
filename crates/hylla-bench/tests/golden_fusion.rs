@@ -89,6 +89,48 @@ fn loopback(v: &mut serde_json::Value, dir: &Path, base_url: &str) -> String {
     text
 }
 
+/// Set only on the child [`in_declared_env`] spawns, so that child runs the test body
+/// instead of spawning again. Not `HYLLA_`-prefixed: the bench would refuse it.
+const DECLARED_ENV: &str = "GOLDEN_FUSION_DECLARED_ENV";
+
+/// Removes from `cmd` every `HYLLA_*` variable this process inherited from the calling
+/// shell, so the child sees only what the test declares on it.
+fn without_ambient_hylla(cmd: &mut Command) -> &mut Command {
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("HYLLA_") {
+            cmd.env_remove(name);
+        }
+    }
+    cmd
+}
+
+/// Runs the test named `test` in a child of this test binary with no `HYLLA_*` variable,
+/// and returns true once it passed; inside that child returns false, and the caller runs
+/// its body. The bench refuses a run while any `HYLLA_*` variable is set, and this process
+/// inherits whatever the calling shell exports (`HYLLA_TERMINAL` inside Hylla's own
+/// terminal), so a run in this process would check the shell, not the declaration.
+fn in_declared_env(test: &str) -> bool {
+    if std::env::var_os(DECLARED_ENV).is_some() {
+        return false;
+    }
+    let out = without_ambient_hylla(&mut Command::new(
+        std::env::current_exe().expect("this test binary"),
+    ))
+    // --include-ignored: a deliberately run ignored tier reaches its own body too.
+    .args([test, "--exact", "--include-ignored", "--test-threads=1"])
+    .env(DECLARED_ENV, "1")
+    .output()
+    .expect("spawn this test binary");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    // "1 passed", not just success: a misspelt name selects zero tests and exits 0.
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "{test} in its declared environment:\n{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    true
+}
+
 fn is_fusion(err: &BenchError, needle: &str) -> bool {
     matches!(err, BenchError::Fusion { reason } if reason.contains(needle))
 }
@@ -114,6 +156,11 @@ fn mean_over(record: &hylla_bench::RunRecord, prefix: &str, metric: &str) -> f64
 /// lost its cross-file edges), the graph has edges, and every hit maps back to a file.
 #[test]
 fn the_fusion_retriever_ranks_a_corpus_hylla_ingested_with_its_language_server() {
+    if in_declared_env(
+        "the_fusion_retriever_ranks_a_corpus_hylla_ingested_with_its_language_server",
+    ) {
+        return;
+    }
     let tmp = tempfile::tempdir().expect("tempdir");
     let record = run(&golden().join("fusion.json"), tmp.path(), "fusion");
     let fusion = manifest(&record).fusion.expect("fusion report recorded");
@@ -175,6 +222,9 @@ fn the_fusion_retriever_ranks_a_corpus_hylla_ingested_with_its_language_server()
 /// refused before the ingest writes anything there.
 #[test]
 fn a_route_that_moves_the_corpus_out_of_the_scratch_dir_is_refused() {
+    if in_declared_env("a_route_that_moves_the_corpus_out_of_the_scratch_dir_is_refused") {
+        return;
+    }
     let tmp = tempfile::tempdir().expect("tempdir");
     let outside = tmp.path().join("outside.db");
     let text = format!(
@@ -210,6 +260,9 @@ fn a_route_that_moves_the_corpus_out_of_the_scratch_dir_is_refused() {
 /// reach documents keyword alone never ranked.
 #[test]
 fn the_graph_part_is_measured_against_keyword_alone_on_the_same_judgments() {
+    if in_declared_env("the_graph_part_is_measured_against_keyword_alone_on_the_same_judgments") {
+        return;
+    }
     let tmp = tempfile::tempdir().expect("tempdir");
     let keyword = run(&golden().join("keyword.json"), tmp.path(), "keyword");
     let fusion = run(&golden().join("fusion.json"), tmp.path(), "fusion");
@@ -256,6 +309,9 @@ fn the_graph_part_is_measured_against_keyword_alone_on_the_same_judgments() {
 /// vectors the ingest wrote; the manifest names the route that ran.
 #[test]
 fn a_declared_route_asks_the_vector_part_and_the_manifest_records_it() {
+    if in_declared_env("a_declared_route_asks_the_vector_part_and_the_manifest_records_it") {
+        return;
+    }
     let tmp = tempfile::tempdir().expect("tempdir");
     let base = hylla_test_support::fixture_server::spawn_echo_embeddings_server(
         hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM,
@@ -301,6 +357,9 @@ enum Base {
 /// ingest that fails for its own reasons is not the guard firing.
 #[test]
 fn a_bad_fusion_declaration_is_refused_before_any_output() {
+    if in_declared_env("a_bad_fusion_declaration_is_refused_before_any_output") {
+        return;
+    }
     let tmp = tempfile::tempdir().expect("tempdir");
     let repo = repo(tmp.path());
     let (server, requests) =
@@ -461,7 +520,7 @@ fn an_ambient_hylla_variable_is_refused_before_any_output() {
         loopback(v, &tmp.path().join("route"), &server);
     });
     let run_dir = tmp.path().join("run");
-    let out = Command::new(env!("CARGO_BIN_EXE_hylla-bench"))
+    let out = without_ambient_hylla(&mut Command::new(env!("CARGO_BIN_EXE_hylla-bench")))
         .arg("--declaration")
         .arg(&decl)
         .arg("--run-dir")
@@ -492,11 +551,37 @@ fn an_ambient_hylla_variable_is_refused_before_any_output() {
     );
 }
 
+/// Whatever `HYLLA_*` variable the calling shell exports, a run's result is the one the
+/// test declared: the ranking test, run with `HYLLA_TERMINAL` set on its process, still
+/// passes every assertion it makes about the ranked golden set.
+#[test]
+fn an_ambient_hylla_variable_cannot_change_a_tests_result() {
+    let out = Command::new(std::env::current_exe().expect("this test binary"))
+        .args([
+            "the_fusion_retriever_ranks_a_corpus_hylla_ingested_with_its_language_server",
+            "--exact",
+            "--test-threads=1",
+        ])
+        .env("HYLLA_TERMINAL", "1")
+        .env_remove(DECLARED_ENV)
+        .output()
+        .expect("spawn this test binary");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// One ingest, every grid point ranked by the one scorer: the declared point's
 /// numbers equal the same weights' grid point, the best point is no worse than any,
 /// and both are written as full run directories.
 #[test]
 fn a_sweep_scores_every_grid_point_over_one_ingest() {
+    if in_declared_env("a_sweep_scores_every_grid_point_over_one_ingest") {
+        return;
+    }
     let tmp = tempfile::tempdir().expect("tempdir");
     let grid = tmp.path().join("grid.json");
     std::fs::write(
@@ -567,6 +652,9 @@ fn a_sweep_scores_every_grid_point_over_one_ingest() {
 /// declaration does not compute, a grid varying a part the declaration never asks.
 #[test]
 fn a_bad_sweep_is_refused_before_any_output() {
+    if in_declared_env("a_bad_sweep_is_refused_before_any_output") {
+        return;
+    }
     let tmp = tempfile::tempdir().expect("tempdir");
     let repo = repo(tmp.path());
     let grid = |name: &str, body: &str| {
@@ -685,6 +773,9 @@ fn the_openrouter_route_ranks_the_golden_set() {
     match std::env::var("OPENROUTER_API_KEY") {
         Ok(key) if !key.is_empty() => {}
         _ => panic!("OPENROUTER_API_KEY must be set to run the OpenRouter golden tier"),
+    }
+    if in_declared_env("the_openrouter_route_ranks_the_golden_set") {
+        return;
     }
     let tmp = tempfile::tempdir().expect("tempdir");
     let keyword = run(&golden().join("keyword.json"), tmp.path(), "keyword");

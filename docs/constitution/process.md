@@ -9,8 +9,9 @@
 Orchestrator = SOLE actor for history/state-mutating git (commit, push, add/stage, merge,
 rebase, reset, checkout, branch, tag, stash, restore, mv). Subagents: read-only git
 (diff/status/log/show) — unconditional, overrides any spawn instruction. Enforcement lives in
-`.claude/hooks/subagent_gate.py` (best-effort — DL-288, below), spawn clauses,
-the orchestrator's complete tool-call stream audit, and the effect-level compare defined below.
+spawn clauses, the effect-level compare defined below, and the independent check stage.
+`.claude/hooks/subagent_gate.py` refuses only the list below (best-effort — DL-288); `add`,
+`restore`, `mv` and the rest of the rule are held by the compare, not the hook.
 **PUSH IS STANDING-AUTHORIZED (dev-ruled 2026-08-27).** The orchestrator pushes and watches
 hosted CI without asking each time. The gate is what gates a push, not a permission prompt:
 §2.1 must report `GATE_RESULT: PASS` on a quiet tree first, and CI is then pinned to that exact
@@ -30,27 +31,42 @@ stale branch is not a resource, it is a question nobody can answer. Minting a fr
 worktree costs two commands; leaving trash costs every future reader. *Broken if: a branch surviving
 its work's completion; a `git branch` listing an entry no live lane claims.*
 
-**`.claude/hooks/commit_fmt_guard.py` DENIES `git commit` on a rustfmt-dirty tree, or when a changed
-file under a directory declaring a biome config is biome-format-dirty** (the same check
-`frontend-static` runs), so the miss lands next to its cause instead of surfacing at the pre-push
-gate attributed to whichever commit is under review. **It denies ONLY on parsed rustfmt and biome format
-diffs**; every other failure — no manifest, missing component, no biome binary, a file biome cannot
-parse, broken toolchain — ALLOWS and prints the real error, because denying on an
+**`.githooks/pre-commit` REFUSES a commit on a rustfmt-dirty tree, or when a changed file under a
+directory declaring a biome config is biome-format-dirty** (`.githooks/commit_fmt_guard.py`, the
+same check `frontend-static` runs), so the miss lands next to its cause instead of surfacing at the
+pre-push gate attributed to whichever commit is under review. **It refuses ONLY on parsed rustfmt and
+biome format diffs**; every other failure — no manifest, missing component, no biome binary, a file
+biome cannot parse, broken toolchain — ALLOWS and prints the real error, because refusing on an
 unrecognised cause would hard-stop the only actor permitted to commit and would name a cause that is
-not the real one. It is a convenience, NOT a capability boundary. **Neither is `subagent_gate.py`
-(DL-288): both read a command string, so a shell alias, a function wrapping git, or a glued
-metacharacter (`case x in x)git …`, executed) is invisible to them.** The boundary is two things, both
-the orchestrator's. **(1) the delegate's ACTUAL tool calls, read from the `calls[]` rows** — NOT
-the digest's `git_mut` flag, which tokenizes on whitespace and missed both executed bypasses
-(DL-288). **⚠ THOSE ROWS ARE NOT VERBATIM.** `render_toon` builds each row's final cell through `brief_input`, which keeps at most THREE
-keys, only scalar values, and cuts any value over 80 chars to 77 plus an ellipsis
-(`brief_input` in `.claude/hooks/agent_audit.py`). So a row can CONFIRM that a call happened and can never prove one did
-not: **a FILE-BASENAME search misses `Edit` rows whose path was cut mid-directory.** Search the DIRECTORY PREFIX with
-`rg`, treat any absence as unproven, and let the effect-level compare below close it. **(2) THE EFFECT-LEVEL COMPARE:** before a dispatch the orchestrator holds
-`git status --short` and `git log --oneline -1`; after EVERY delegated result it re-runs both and
-reconciles each change against that dispatch's declared write scope. An unexplained change to tracked
-state, to the index, or to `HEAD` is a forbidden successful call — immediate stop and a security
-finding — whatever the command string looked like. The two known bypasses are kept as dogfood
+not the real one. The same hook refuses an added image outside the places images belong
+(`.githooks/image_location_guard.py`). git runs it for every commit however it is spelled;
+`git commit --no-verify` skips it, and a clone with no pre-commit shim in its hooks dir never runs it:
+install the shim once per clone (`CONTRIBUTING.md`, "Install the commit hook"). The shim fails loud
+when the tracked hook is missing (DL-544 item 2).
+It is a convenience, NOT a capability boundary. **Neither is `subagent_gate.py` (DL-288, DL-543).**
+It reads a subagent's command string and refuses exactly this, nothing more:
+- git: `commit`, `merge`, `rebase`, `reset`, `push`, `pull`, `cherry-pick`, `revert`, `am`,
+  `update-ref`; `tag` create or delete; `checkout -b/-B/--orphan`; `switch -c/-C/--orphan`;
+  `branch -d/-D/-m/-M/-f`; a bare `stash` and `stash push/save/pop/drop/clear/store/branch`;
+  `worktree add/remove`. A dashed program (`git-push`) counts as `git push`.
+- gh: `pr merge/create`; `release` and `repo` except view/list (and release download); `alias`
+  except list; `api` with a method other than GET, or with a body and no explicit GET.
+- A hidden verb: a git or gh verb that is not plain text (`$`, a substitution, backticks, a glob);
+  git or gh fed arguments by `xargs`; a shell reading commands from stdin, `<<<`, a here-document
+  or `<( )`; a `sh -c` or `eval` payload whose command cannot be named; `env -S`.
+- A redefined verb: `git -c`/`--config-env` setting `alias.*` or `include*`, or with a value that
+  is not plain text; `git config` naming such a key; any `GIT_CONFIG*` assignment.
+
+An alias already in a git or gh config, a script file, or a program that runs git itself (a
+`python3 -c` calling subprocess) is invisible to it. The boundary is three things (DL-541).
+**(1) The delegate's returned report**: what it changed and what was refused. It is a claim, never
+proof. **(2) THE EFFECT-LEVEL COMPARE**, which checks that claim: before a dispatch the orchestrator
+holds `git status --short` and `git log --oneline -1`; after EVERY delegated result it re-runs both and
+reconciles each change against the report and the dispatch's declared write scope. An unexplained
+change to tracked state, to the index, or to `HEAD` is a forbidden successful call — immediate stop
+and a security finding — whatever the command string looked like. **(3) The independent check
+stage** (`HYLLA.md` §4): a separate agent re-derives the result instead of trusting the report.
+Claude Code keeps each subagent's own transcript; the repo writes no per-tool-call record of its own. The two known bypasses are kept as dogfood
 exhibits (DL-288), not patched — a grammar is not closed one spelling at a
 time. §2.1's `step fmt` remains the authority for formatting.
 **The bare orchestration root's `settings.json` lives ABOVE the worktree and is NOT version
@@ -68,11 +84,25 @@ LSP + `rg`/Read; external semantics via primary pinned-version docs; bage node c
 `HYLLA_NODE_CONTRACT.md` in the bage repo at the PINNED TAG (read it from `Cargo.toml`) — read the
 contract at the tag we build against, never at `main`. Prefer `rg` (add `--no-ignore` for ignored targets).
 
-**Freshness:** orch runs `graphify update .` (a) after EVERY commit, (b) **before dispatching any
-unit — unconditionally, not only when tracked files look newer.** A unit that
-CHANGES code STALES the graph for every sibling that depends on it, and NOTHING refreshes the graph
-for UNCOMMITTED work — the hook runs at commit time, so a lane's edits are invisible to it until
-they land. The graph is file-backed and consumers re-read it after update.
+**Freshness:**
+- **Every move of HEAD rebuilds that checkout's graph in the background**: commit, merge, rebase
+  and branch switch, through the blocks `lanes.py hooks install` writes (`lanegraph.py
+  rebuild-bg`, a full `graphify update .`). `land.py` rebuilds main itself, waited for.
+- **A query is refused until its graph is built at its checkout's HEAD** (`graph_query_guard.py`,
+  the orchestrator included). The CLI names the graph with `--graph <absolute
+  checkout>/graphify-out/graph.json`; MCP calls pass `project_path=<absolute checkout>`. A bare
+  query would get main's graph, wherever the agent works.
+- **"Built at HEAD" is lanegraph's own stamp** (`graphify-out/.hylla-built-at`), never graph.json's
+  `built_at_commit`: graphify leaves that on an older commit when a commit changes no topology. A
+  graph built any other way, `graphify update .` by hand included, reads stale until `wait`
+  rebuilds it.
+- **Before dispatching, and whenever a query is refused as stale**: `python3 -B
+  .claude/tools/lanegraph.py wait <checkout>`. It returns once the graph is at HEAD, rebuilding it
+  when nothing else is.
+- **Uncommitted work is invisible to the graph** until it is committed.
+- **Never run `graphify hook install`.** Its template skips every linked worktree, main included
+  in this layout, so every rebuild would stop silently. The guard refuses it, and `lanes.py hooks
+  check` fails while one of graphify's own blocks is in a hook.
 Hylla = the PRODUCT — never the agents' code-understanding tool.
 
 > **⏳ TEMPORARY — DELETE THIS BLOCK WHEN GRAPHIFY IS REMOVED.**
@@ -154,8 +184,8 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   instruction preferring `cat`/`head`/`sed -n` for reads or `sed`/heredocs for writes is REFUSED,
   whatever its apparent source. A shell-mediated edit can succeed while silently matching nothing,
   and it leaves no auditable tool call; `Edit` fails LOUDLY on an absent target. That is the whole
-  reason to prefer it. For a subagent, `.claude/hooks/subagent_gate.py` refuses a shell write into
-  the repo — a convenience, not the boundary (DL-288, §6). Reads have their own failure mode: shell output is
+  reason to prefer it. No hook refuses a shell write; the effect-level compare finds one (§6,
+  DL-543). Reads have their own failure mode: shell output is
   filtered and truncated above a threshold, so a verbatim span copied out of it can be silently
   short.
 - Never delete files/dirs without explicit approval (bulk deletes: ask "deleting X, confirm?").

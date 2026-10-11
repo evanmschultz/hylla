@@ -1,7 +1,6 @@
 //! [`get_concept_group`] — lists every corpus concept with the nodes that
-//! express it (graphify parity: `docs/archive/RUST_REWRITE_LESSONS.md`'s concept-group
-//! parity row — v1 resolved individual concept edges but never listed a
-//! concept's full membership as a group).
+//! express it (graphify parity: a concept's full membership listed as a
+//! group, not only its individual edges).
 //!
 //! A concept group IS a `concept.Concept` node (corpus-scoped, one per slug per
 //! SPEC §1.1.18) plus every node with an `expresses` edge pointing at it — the

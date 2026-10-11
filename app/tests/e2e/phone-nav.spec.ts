@@ -1,5 +1,5 @@
-import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
+import { AxeBuilder } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 
@@ -10,11 +10,14 @@ import { installTauriShellBridge } from "./tauri-shell-bridge";
  * axe — at 100%, 150% and 200%. Terminals opens the sidebar on the list of
  * terminals.
  *
+ * What is new shows as a count on its item (DL-556 item 3), and news in two
+ * terminals or more asks "Which terminal?" in a bottom sheet (DL-578 item 3).
+ *
  * The phone build's own page needs a paired desktop, so this mounts the same
- * header, the same drawer and the same `PhoneNav` the phone build draws
- * (`mount/phoneNav.tsx`) on a page Vite serves, and drives them in Chromium
- * and WebKit. What the phone itself shows is seen on the simulator; this is
- * the gate that keeps it true.
+ * drawer and the same `PhoneNav` the phone build draws (`mount/phoneNav.tsx`)
+ * on a page Vite serves, and drives them in Chromium and WebKit. What the
+ * phone itself shows is seen on the simulator; this is the gate that keeps it
+ * true.
  */
 
 const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
@@ -30,7 +33,16 @@ function oneProjectPerEngine(info: TestInfo): void {
   );
 }
 
-async function mount(page: Page, zoom: number): Promise<void> {
+type News = { terminals: Record<number, number>; board: number };
+
+async function mount(
+  page: Page,
+  zoom: number,
+  {
+    field = false,
+    news = { terminals: {}, board: 0 },
+  }: { field?: boolean; news?: News } = {},
+): Promise<void> {
   // The phone lays its page out 1/zoom as wide and scales it up.
   await page.setViewportSize({
     width: Math.round(PHONE.width / zoom),
@@ -44,8 +56,7 @@ async function mount(page: Page, zoom: number): Promise<void> {
   await page.goto("/settings.html?tab=about", { waitUntil: "load" });
   await page.addScriptTag({
     type: "module",
-    content:
-      'import { mountPhoneNav } from "/tests/e2e/mount/phoneNav.tsx"; mountPhoneNav();',
+    content: `import { mountPhoneNav } from "/tests/e2e/mount/phoneNav.tsx"; mountPhoneNav(${JSON.stringify({ field, news })});`,
   });
   await expect(page.getByTestId("phone-chrome")).toBeVisible({
     timeout: 30_000,
@@ -121,17 +132,15 @@ for (const zoom of [1, 1.5, 2]) {
       });
       expect(problems).toEqual([]);
 
-      // The header names the open terminal whole, however big the zoom.
-      const title = page.getByRole("button", { name: /^Tabs \(/ });
-      await expect(title).toContainText("Terminal 1");
-      const cut = await title
-        .locator("span")
-        .first()
-        .evaluate((el) => el.scrollWidth > el.clientWidth + 1);
-      expect(cut, "the open tab's name is cut short").toBe(false);
-
-      // The header no longer carries a second, icon-only way to the sidebar.
-      await expect(page.getByRole("button", { name: "Menu" })).toHaveCount(0);
+      // No top bar (DL-556 item 1): where you are is the lit bar item, and
+      // nothing at the top offers a second search, bell or menu.
+      await expect(page.locator("[data-phone-header]")).toHaveCount(0);
+      await expect(page.getByRole("button", { name: /^Tabs \(/ })).toHaveCount(
+        0,
+      );
+      for (const name of ["More", "Menu", "Agent notifications"]) {
+        await expect(page.getByRole("button", { name })).toHaveCount(0);
+      }
 
       // One tap each, and the bar says where you are.
       await bar.getByRole("button", { name: "Board" }).click();
@@ -293,7 +302,6 @@ test("the phone's chrome passes axe, and the keyboard reaches the bar in order",
   const scan = await new AxeBuilder({ page })
     .include('[data-testid="phone-chrome"]')
     .withTags(WCAG_TAGS)
-    .withRules(["target-size"])
     .analyze();
   await info.attach(`axe-phone-nav-${info.project.name}.json`, {
     body: JSON.stringify(scan.violations, null, 2),
@@ -301,9 +309,10 @@ test("the phone's chrome passes axe, and the keyboard reaches the bar in order",
   });
   expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
 
-  // Focus runs top to bottom: the header, then the bar left to right. WebKit
-  // skips buttons on Tab unless told otherwise, so the order is read from the
-  // DOM's own sequential focus order rather than from key presses.
+  // Focus runs top to bottom, the screen, then the bar left to right, and
+  // the bar is last. WebKit skips buttons on Tab unless told otherwise, so
+  // the order is read from the DOM's own sequential focus order rather than
+  // from key presses.
   const order = await page
     .getByTestId("phone-chrome")
     .evaluate((root) =>
@@ -318,7 +327,7 @@ test("the phone's chrome passes axe, and the keyboard reaches the bar in order",
         ),
     );
   const barAt = order.indexOf(AREAS[0]);
-  expect(barAt).toBeGreaterThan(order.indexOf("More"));
+  expect(barAt).toBeGreaterThanOrEqual(0);
   expect(order.slice(barAt)).toEqual([...AREAS]);
 
   // And a keyboard user sees where focus is.
@@ -329,6 +338,204 @@ test("the phone's chrome passes axe, and the keyboard reaches the bar in order",
   const ring = await board.evaluate((el) => getComputedStyle(el).boxShadow);
   expect(ring).not.toBe("none");
 });
+
+/**
+ * The bar above the keyboard can stand with the keyboard down: an answer's
+ * Preview holds it, as does a hardware keyboard. It is then the bottom row,
+ * and the tab bar steps aside for it as it does for the keyboard, so neither
+ * sits under the other. Both are the app's own (`mount/phoneNav.tsx`).
+ */
+test("the tab bar steps aside while the bar above the keyboard stands", async ({
+  page,
+}, info) => {
+  oneProjectPerEngine(info);
+  await mount(page, 1, { field: true });
+  await page.setViewportSize({ width: 375, height: 667 });
+  const tabs = page.getByRole("navigation", { name: "Main" });
+  const keys = page.getByRole("toolbar", { name: "Keyboard keys" });
+  await expect(tabs).toBeVisible();
+  await expect(keys).toHaveCount(0);
+
+  await page.getByRole("textbox", { name: "Notes" }).click();
+  await expect(keys).toBeVisible();
+  await expect(tabs).toBeHidden();
+  // The bar is the bottom row, whole, and nothing is drawn over its keys.
+  await expect(keys).toBeInViewport({ ratio: 1 });
+  const hide = keys.getByRole("button", { name: "Hide keyboard" });
+  const onTop = await hide.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const top = document.elementFromPoint(
+      r.left + r.width / 2,
+      r.top + r.height / 2,
+    );
+    return top !== null && el.contains(top);
+  });
+  expect(onTop).toBe(true);
+  await page.screenshot({
+    path: info.outputPath(`bar-without-keyboard-${info.project.name}.png`),
+  });
+
+  // The bar gone, the tab bar is back.
+  await hide.click();
+  await expect(keys).toHaveCount(0);
+  await expect(tabs).toBeVisible();
+});
+
+/**
+ * What is new, as a dot on its item, never a count (DL-612): on the icon's
+ * corner, inside the screen, never over its word or another item, in the
+ * theme's own accent at 3:1 on the bar, and said in the item's name as
+ * "new". It goes once the reader goes there. With news in two terminals,
+ * Terminals asks which one in a bottom sheet with Cancel (DL-578 item 3), on
+ * every size.
+ */
+for (const [label, size] of [
+  ["iPhone SE", { width: 375, height: 667 }],
+  ["iPhone 17 Pro Max sideways", { width: 956, height: 440 }],
+  ["iPad Pro 13", { width: 1032, height: 1376 }],
+] as const) {
+  test(`${label}: dots sit on their icons, and two terminals with news ask which one`, async ({
+    page,
+  }, info) => {
+    oneProjectPerEngine(info);
+    test.setTimeout(90_000);
+    const errors = collectBrowserErrors(page);
+    await mount(page, 1, { news: { terminals: { 1: 2, 2: 1 }, board: 3 } });
+    await page.setViewportSize(size);
+    const bar = page.getByRole("navigation", { name: "Main" });
+    // The screen shows terminal 2, so only its news is seen; terminal 1's is new.
+    const terminals = bar.getByRole("button", { name: "Terminals, new" });
+    const board = bar.getByRole("button", { name: "Board, new" });
+    await expect(terminals).toBeVisible();
+    await expect(board).toBeVisible();
+    // No number anywhere on the bar.
+    await expect(bar.locator("[data-count-bubble]")).toHaveCount(0);
+    expect(await bar.textContent()).not.toMatch(/\d/);
+
+    // The dot draws the theme's dot token, at 3:1 or more on the bar.
+    const drawn = await bar.evaluate((nav) => {
+      const dot = nav.querySelector<HTMLElement>("[data-new-dot]");
+      if (dot === null) return null;
+      const probe = document.createElement("span");
+      probe.style.background = "var(--new-dot)";
+      document.body.append(probe);
+      const token = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return {
+        fill: getComputedStyle(dot).backgroundColor,
+        token,
+        bar: getComputedStyle(nav).backgroundColor,
+      };
+    });
+    if (drawn === null) throw new Error("no dot drawn");
+    expect(drawn.fill).toBe(drawn.token);
+    const lum = (css: string) => {
+      const [r, g, b] = (css.match(/[\d.]+/g) ?? []).slice(0, 3).map((v) => {
+        const c = Number(v) / 255;
+        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const [hi, lo] = [lum(drawn.fill), lum(drawn.bar)].sort((a, b) => b - a);
+    expect((hi + 0.05) / (lo + 0.05)).toBeGreaterThanOrEqual(3);
+
+    // Each dot is on its own item, whole, and covers none of its words.
+    const placed = await bar.evaluate((nav) => {
+      const out: string[] = [];
+      const screen = document.documentElement.clientWidth;
+      for (const item of nav.querySelectorAll("button")) {
+        const bubble = item.querySelector("[data-new-dot]");
+        if (bubble === null) continue;
+        const b = bubble.getBoundingClientRect();
+        // The item's word: its own child that is not the icon's box.
+        const word = [...item.children].find(
+          (s) => !s.hasAttribute("data-bar-icon"),
+        );
+        const w = word?.getBoundingClientRect();
+        const i = item.getBoundingClientRect();
+        if (b.left < 0 || b.right > screen)
+          out.push(`${item.textContent} off screen`);
+        if (b.left < i.left - 0.5 || b.right > i.right + 0.5)
+          out.push(`${item.textContent}'s dot leaves its item`);
+        if (
+          w &&
+          Math.min(b.right, w.right) - Math.max(b.left, w.left) > 0.5 &&
+          Math.min(b.bottom, w.bottom) - Math.max(b.top, w.top) > 0.5
+        )
+          out.push(`${item.textContent}'s dot covers its word`);
+      }
+      return out;
+    });
+    expect(placed).toEqual([]);
+    // The items share the bar: on an iPad they spread across it.
+    const widths = await bar.evaluate((nav) =>
+      [...nav.querySelectorAll("button")].map(
+        (b) => b.getBoundingClientRect().width,
+      ),
+    );
+    const barWidth = (await bar.boundingBox())?.width ?? 0;
+    expect(widths.reduce((a, b) => a + b, 0)).toBeGreaterThan(barWidth - 2);
+    await page.screenshot({
+      path: info.outputPath(`dots-${label.replaceAll(" ", "-")}.png`),
+    });
+
+    await terminals.click();
+    const sheet = page.getByRole("dialog", { name: "Which terminal?" });
+    await expect(sheet).toBeVisible();
+    // Gone there: the Terminals dot goes; the Board's stays.
+    await expect(
+      page.locator('[data-bar-item="terminals"] [data-new-dot]'),
+    ).toHaveCount(0);
+    await expect(
+      page.locator('[data-bar-item="board"] [data-new-dot]'),
+    ).toHaveCount(1);
+    // Settled: it slides up from the bottom edge.
+    await page.waitForFunction(() =>
+      document.getAnimations().every((a) => a.playState !== "running"),
+    );
+    // On the bottom edge, inside the screen, with Cancel in words.
+    const at = await sheet.boundingBox();
+    if (at === null) throw new Error("the sheet is not laid out");
+    expect(Math.abs(at.y + at.height - size.height)).toBeLessThanOrEqual(1);
+    const cancel = sheet.getByRole("button", { name: "Cancel" });
+    await expect(cancel).toBeInViewport({ ratio: 1 });
+    const rows = sheet.getByTestId("terminal-rows").getByRole("button");
+    await expect(rows).toHaveCount(2);
+    for (const box of await rows.evaluateAll((els) =>
+      els.map((e) => e.getBoundingClientRect().height),
+    )) {
+      expect(box).toBeGreaterThanOrEqual(44);
+    }
+    await page.waitForFunction(() =>
+      document.getAnimations().every((a) => a.playState !== "running"),
+    );
+    const scan = await new AxeBuilder({ page })
+      .include('[data-testid="terminal-picker"]')
+      .withTags(WCAG_TAGS)
+      .analyze();
+    expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+    await page.screenshot({
+      path: info.outputPath(`which-terminal-${label.replaceAll(" ", "-")}.png`),
+    });
+
+    await cancel.click();
+    await expect(sheet).toBeHidden();
+    expect(await routes(page)).toEqual([]);
+
+    // Still gone once the sheet shuts: nothing newer has come.
+    const seen = bar.getByRole("button", { name: "Terminals", exact: true });
+    await expect(seen).toBeVisible();
+    await seen.click();
+    await page
+      .getByRole("dialog", { name: "Which terminal?" })
+      .getByTestId("terminal-rows")
+      .getByRole("button", { name: /^Terminal 1/ })
+      .click();
+    await expect(sheet).toBeHidden();
+    expect(await routes(page)).toEqual(["jump 2"]);
+    expect(errors).toEqual([]);
+  });
+}
 
 // The tab bar is phone chrome, keyed to the phone build. A desktop window as
 // narrow as a phone is still the desktop app and must never grow one.

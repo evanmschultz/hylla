@@ -270,48 +270,6 @@ pub fn profile_for(shell: Option<&str>) -> (&'static str, &'static str) {
     }
 }
 
-/// Printed around the environment, each between NULs. Neither can be a variable, which holds an
-/// `=`, so what the user's startup files print before or after is never read as one.
-#[cfg(unix)]
-const ENV_BEGIN: &[u8] = b"\0HYLLA-ENV-BEGIN\0";
-#[cfg(unix)]
-const ENV_END: &[u8] = b"\0HYLLA-ENV-END\0";
-
-/// `shell`, started the way a macOS terminal starts it and told to print its environment.
-#[cfg(unix)]
-fn terminal_shell(shell: &str) -> std::process::Command {
-    let mut cmd = std::process::Command::new(shell);
-    // Interactive AND login, as Terminal, iTerm2 and Ghostty start it: zsh then reads
-    // `~/.zprofile` and `~/.zshrc`, bash `~/.bash_profile`. A login shell that is not interactive
-    // skips `~/.zshrc`, where most zsh users set PATH, and reports a PATH no terminal has.
-    cmd.args([
-        "-i",
-        "-l",
-        "-c",
-        "/usr/bin/printf '\\000%s\\000' HYLLA-ENV-BEGIN; /usr/bin/env -0; \
-         /usr/bin/printf '\\000%s\\000' HYLLA-ENV-END",
-    ]);
-    cmd
-}
-
-/// The environment `cmd` prints between the markers.
-#[cfg(unix)]
-fn read_terminal_env(cmd: &mut std::process::Command) -> Option<HashMap<String, String>> {
-    use crate::modules::lsp::env::{capture_stdout, parse_env0};
-    let out = capture_stdout(cmd, Some(ENV_END))?;
-    let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
-    let start = find(&out, ENV_BEGIN)? + ENV_BEGIN.len();
-    let len = find(&out[start..], ENV_END)?;
-    parse_env0(&out[start..start + len])
-}
-
-/// The environment a new terminal window has: its PATH, and the shell it runs.
-#[cfg(unix)]
-fn terminal_env() -> Option<HashMap<String, String>> {
-    let shell = crate::modules::pty::shell_init::login_shell_path();
-    read_terminal_env(&mut terminal_shell(&shell))
-}
-
 /// The page's view of `link`, given a terminal's environment when it could be read.
 pub fn status_at(
     link: &Path,
@@ -365,7 +323,7 @@ impl Host {
 
     fn status(&self) -> Result<CliStatus, String> {
         #[cfg(unix)]
-        let env = terminal_env();
+        let env = crate::terminal_env::terminal_env();
         #[cfg(not(unix))]
         let env: Option<HashMap<String, String>> = None;
         status_at(&self.link(), &self.exe, &self.home, env.as_ref()).map_err(|e| e.to_string())
@@ -663,7 +621,8 @@ mod tests {
     /// this process's environment, so the developer's own startup files never take part.
     #[cfg(target_os = "macos")]
     fn sandboxed_terminal_env(home: &Path) -> Option<HashMap<String, String>> {
-        let mut cmd = terminal_shell("/bin/zsh");
+        use hylla_config::login_shell::{read_terminal_env, terminal_shell, PRINT_ENV};
+        let mut cmd = terminal_shell("/bin/zsh", PRINT_ENV);
         cmd.env_clear()
             .env("HOME", home)
             .env("PATH", "/usr/bin:/bin")
@@ -715,20 +674,6 @@ mod tests {
         assert!(env.keys().all(|k| !k.contains("hello")), "{env:?}");
         let s = status_at(&b.link, &b.exe, &b.home, Some(&env)).unwrap();
         assert!(s.on_path, "PATH = {:?}", env.get("PATH"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn output_without_both_markers_is_not_an_environment() {
-        let mut no_end = std::process::Command::new("/bin/sh");
-        no_end.args([
-            "-c",
-            "/usr/bin/printf '\\000%s\\000' HYLLA-ENV-BEGIN; /usr/bin/env -0",
-        ]);
-        assert_eq!(read_terminal_env(&mut no_end), None);
-        let mut bare = std::process::Command::new("/bin/sh");
-        bare.args(["-c", "/usr/bin/env -0"]);
-        assert_eq!(read_terminal_env(&mut bare), None);
     }
 
     #[test]

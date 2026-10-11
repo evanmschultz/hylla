@@ -12,7 +12,8 @@
 //! How long a released entry stays warm and how many stay warm are the
 //! caller's declaration ([`SessionPoolPolicy`]). The pool lives as long as its
 //! owner holds it; dropping it, or a lease never released, kills every server
-//! and removes every workspace copy.
+//! and lets go of every workspace copy, which stays on disk keyed to its
+//! branch so the next ingest of it syncs rather than rebuilds.
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
@@ -22,9 +23,9 @@ use std::time::Duration;
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::ArtifactRef;
 
-use crate::lsp::detect::DetectedServer;
+use crate::lsp::detect::{DetectedServer, ProjectDirs};
 use crate::lsp::session::{
-    LanguageServerSessionError, LspSessions, SessionBounds, SessionCloseFailure,
+    Followed, LanguageServerSessionError, LspSessions, SessionBounds, SessionCloseFailure,
 };
 use crate::source::SourceTree;
 
@@ -41,6 +42,10 @@ pub struct SessionPoolPolicy {
     /// indexes in its own memory, so how many may work together is the host's
     /// trade, not the ingest's.
     pub query_parallelism: NonZeroUsize,
+    /// Most requests one server holds unanswered at once. A server answers
+    /// queries on its own worker threads, so one at a time leaves it idle
+    /// between the answer and the next question.
+    pub query_in_flight: NonZeroUsize,
 }
 
 /// What one pooled entry serves: one artifact branch read from one source
@@ -53,6 +58,44 @@ pub struct SessionKey {
     pub source_root: Utf8PathBuf,
 }
 
+impl SessionKey {
+    /// The directory this key's workspace copy and lasting builds live
+    /// under: readable at a glance, and one per key by a hash of all three
+    /// parts, so two repositories with one artifact id never share it.
+    #[must_use]
+    pub fn dir_name(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let readable = |s: &str| -> String {
+            s.chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '.' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .take(40)
+                .collect()
+        };
+        let mut hash = Sha256::new();
+        for part in [
+            self.artifact.artifact_id.as_str(),
+            self.artifact.branch.as_str(),
+            self.source_root.as_str(),
+        ] {
+            hash.update(part.as_bytes());
+            hash.update([0]);
+        }
+        let digest = hash.finalize();
+        let short: String = digest[..6].iter().map(|b| format!("{b:02x}")).collect();
+        format!(
+            "{}@{}-{short}",
+            readable(self.artifact.artifact_id.as_str()),
+            readable(self.artifact.branch.as_str())
+        )
+    }
+}
+
 /// An entry's sessions own the workspace copy they are rooted at, so nothing
 /// here holds a second handle to it.
 struct Entry {
@@ -60,21 +103,26 @@ struct Entry {
     commit: Option<String>,
     detected: Vec<DetectedServer>,
     bounds: SessionBounds,
+    projects: ProjectDirs,
 }
 
 impl Entry {
-    /// A directory source has no commit, so nothing proves its bytes are
-    /// unchanged and it is never reused.
-    fn serves(
+    /// Whether these servers were started for exactly `detected`, `bounds`
+    /// and `projects` on a committed tree, so a newer head of it can be
+    /// followed rather than started over. A directory source has no commit,
+    /// so nothing proves which bytes it holds and it is never reused.
+    fn started_as(
         &self,
         source: &SourceTree,
         detected: &[DetectedServer],
         bounds: &SessionBounds,
+        projects: &ProjectDirs,
     ) -> bool {
         self.commit.is_some()
-            && self.commit == source.commit()
+            && source.commit().is_some()
             && self.detected == detected
             && self.bounds == *bounds
+            && self.projects == *projects
     }
 
     async fn close(self) -> Vec<SessionCloseFailure> {
@@ -92,6 +140,24 @@ struct PoolState {
     idle: HashMap<SessionKey, Idle>,
     busy: HashSet<SessionKey>,
     releases: u64,
+    /// Project roots closed while an ingest held their servers: released,
+    /// those close instead of staying warm. A new lease opens the root again.
+    closed: HashSet<Utf8PathBuf>,
+}
+
+/// One set of servers a pool holds, as a surface shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WarmServers {
+    /// The artifact branch and source root they serve.
+    pub key: SessionKey,
+    /// The commit their copy holds; `None` while serving an ingest.
+    pub commit: Option<String>,
+    /// Each server's language and project.
+    pub servers: Vec<String>,
+    /// Each server's OS process id.
+    pub pids: Vec<u32>,
+    /// Whether an ingest holds them now; a warm set waits for the next.
+    pub serving: bool,
 }
 
 /// Warm language-server sessions, one entry per [`SessionKey`]. Shared by
@@ -115,6 +181,66 @@ impl LspSessionPool {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Every set of servers this pool holds, warm or serving an ingest, in
+    /// key order: what a surface shows of what is kept running.
+    #[must_use]
+    pub fn warm(&self) -> Vec<WarmServers> {
+        let state = self.lock();
+        let mut held: Vec<WarmServers> = state
+            .idle
+            .iter()
+            .map(|(key, idle)| WarmServers {
+                key: key.clone(),
+                commit: idle.entry.commit.clone(),
+                servers: idle
+                    .entry
+                    .sessions
+                    .scopes()
+                    .map(|s| s.label().to_owned())
+                    .collect(),
+                pids: idle.entry.sessions.server_pids(),
+                serving: false,
+            })
+            .chain(state.busy.iter().map(|key| WarmServers {
+                key: key.clone(),
+                commit: None,
+                servers: Vec::new(),
+                pids: Vec::new(),
+                serving: true,
+            }))
+            .collect();
+        held.sort_by(|a, b| {
+            (&a.key.artifact, &a.key.source_root).cmp(&(&b.key.artifact, &b.key.source_root))
+        });
+        held
+    }
+
+    /// Stops every server kept warm for the project at `source_root`: the
+    /// project was closed, so nothing will ask them again (DL-603 item 1).
+    /// Servers still serving an ingest close when it releases them. Returns
+    /// the sessions that did not shut down within their declared bounds;
+    /// each was killed regardless.
+    pub async fn close_root(&self, source_root: &Utf8Path) -> Vec<SessionCloseFailure> {
+        let closing: Vec<Entry> = {
+            let mut state = self.lock();
+            state.closed.insert(source_root.to_owned());
+            let keys: Vec<SessionKey> = state
+                .idle
+                .keys()
+                .filter(|k| k.source_root == source_root)
+                .cloned()
+                .collect();
+            keys.iter()
+                .filter_map(|k| state.idle.remove(k).map(|idle| idle.entry))
+                .collect()
+        };
+        let mut failures = Vec::new();
+        for entry in closing {
+            failures.extend(entry.close().await);
+        }
+        failures
+    }
+
     /// Every server this pool started and the root it was opened at, in
     /// start order.
     #[cfg(test)]
@@ -128,13 +254,15 @@ impl LspSessionPool {
     /// Leases the ready sessions of `key`: the warm entry when it serves
     /// `source`'s commit with the same servers and bounds, otherwise a fresh
     /// workspace copy of `source` under `workspace_root` with one server per
-    /// `detected` language, each handshake bounded by `bounds`. `policy`
-    /// governs the entry once the lease is released.
+    /// `detected` language, each handshake bounded by `bounds` and told the
+    /// projects of `projects`. `policy` governs the entry once the lease is
+    /// released.
     ///
     /// # Errors
     /// [`LanguageServerSessionError::SessionInUse`] while another lease holds
     /// `key`; the refusals of [`LspSessions::start`] and
     /// [`LspSessions::initialize`], after which nothing started survives.
+    #[allow(clippy::too_many_arguments)]
     pub async fn acquire(
         self: &Arc<Self>,
         key: SessionKey,
@@ -143,6 +271,7 @@ impl LspSessionPool {
         detected: &[DetectedServer],
         bounds: SessionBounds,
         policy: SessionPoolPolicy,
+        projects: &ProjectDirs,
     ) -> Result<SessionLease, LanguageServerSessionError> {
         let idle = {
             let mut state = self.lock();
@@ -153,6 +282,7 @@ impl LspSessionPool {
                     root: key.source_root.clone(),
                 });
             }
+            state.closed.remove(&key.source_root);
             state.idle.remove(&key)
         };
         let mut lease = SessionLease {
@@ -163,15 +293,50 @@ impl LspSessionPool {
             reused: false,
             released: false,
         };
-        if let Some(Idle { entry, .. }) = idle {
-            if entry.serves(source, detected, &bounds) {
-                lease.entry = Some(entry);
-                lease.reused = true;
-                return Ok(lease);
+        if let Some(Idle { mut entry, .. }) = idle {
+            if entry.started_as(source, detected, &bounds, projects) {
+                if entry.commit == source.commit() {
+                    lease.entry = Some(entry);
+                    lease.reused = true;
+                    return Ok(lease);
+                }
+                match entry.sessions.follow(source).await {
+                    Ok(Followed::Told { files }) => {
+                        tracing::info!(
+                            artifact = %lease.key.artifact,
+                            from = ?entry.commit,
+                            to = ?source.commit(),
+                            files,
+                            "language servers kept warm: told the files the new head changed"
+                        );
+                        entry.commit = source.commit();
+                        lease.entry = Some(entry);
+                        lease.reused = true;
+                        return Ok(lease);
+                    }
+                    Ok(Followed::Restart { because }) => tracing::info!(
+                        artifact = %lease.key.artifact,
+                        because,
+                        "language servers restart for the new head"
+                    ),
+                    Err(e) => tracing::warn!(
+                        artifact = %lease.key.artifact,
+                        error = %e,
+                        "language servers could not follow the new head; restarting them"
+                    ),
+                }
             }
             warn_close_failures(entry.close().await);
         }
-        let mut sessions = LspSessions::start(source, workspace_root, detected, &bounds).await?;
+        let mut sessions = LspSessions::start(
+            source,
+            workspace_root,
+            &lease.key.dir_name(),
+            detected,
+            &bounds,
+            projects,
+        )
+        .await?;
         #[cfg(test)]
         self.spawned
             .lock()
@@ -191,6 +356,7 @@ impl LspSessionPool {
             commit: source.commit(),
             detected: detected.to_vec(),
             bounds,
+            projects: projects.clone(),
         });
         Ok(lease)
     }
@@ -276,7 +442,10 @@ impl SessionLease {
         let (closing, kept) = {
             let mut state = self.pool.lock();
             state.busy.remove(&self.key);
-            if policy.idle_timeout.is_zero() || policy.max_idle == 0 {
+            if policy.idle_timeout.is_zero()
+                || policy.max_idle == 0
+                || state.closed.contains(&self.key.source_root)
+            {
                 (vec![entry], None)
             } else {
                 state.releases += 1;
@@ -386,6 +555,7 @@ mod tests {
             idle_timeout,
             max_idle,
             query_parallelism: NonZeroUsize::MIN,
+            query_in_flight: NonZeroUsize::MIN,
         }
     }
 
@@ -466,6 +636,7 @@ mod tests {
             &rust_analyzer(),
             bounds(),
             policy,
+            &ProjectDirs::new(),
         )
         .await
         .expect("session ready")
@@ -552,7 +723,11 @@ mod tests {
         assert!(!second.reused());
         assert_ne!(second.server_pids(), old_pids);
         assert!(!alive(old_pids[0]), "the stale server kept running");
-        assert!(!old_checkout.exists(), "the stale checkout was left behind");
+        assert_eq!(
+            second.checkout_root(),
+            old_checkout,
+            "one key keeps one copy, brought to the new head"
+        );
         assert_eq!(
             std::fs::read_to_string(second.checkout_root().join("lib.rs")).unwrap(),
             "pub fn moved() {}\n"
@@ -560,8 +735,159 @@ mod tests {
         second.release().await;
     }
 
+    /// Moves `feature` one commit on, its `lib.rs` now holding `body`.
+    fn advance_feature(root: &Utf8Path, body: &str) {
+        let repo = gix::open(root.as_std_path()).expect("open");
+        let parent = repo
+            .find_reference("refs/heads/feature")
+            .expect("feature ref")
+            .peel_to_commit()
+            .expect("commit")
+            .id;
+        let moved = tree_of(&repo, body);
+        repo.commit_as(sig(), sig(), "refs/heads/feature", "next", moved, [parent])
+            .expect("advance feature");
+    }
+
+    async fn lease_declaring(
+        pool: &std::sync::Arc<LspSessionPool>,
+        root: &Utf8Path,
+        base: &Utf8Path,
+        restart_on: &[&str],
+    ) -> SessionLease {
+        let source = SourceTree::open(root, "feature").expect("open branch");
+        let mut detected = rust_analyzer();
+        detected[0].server.restart_on = restart_on.iter().map(|s| (*s).to_owned()).collect();
+        pool.acquire(
+            key(root, "feature"),
+            &source,
+            base,
+            &detected,
+            bounds(),
+            keep(Duration::from_secs(60), 4),
+            &ProjectDirs::new(),
+        )
+        .await
+        .expect("session ready")
+    }
+
+    /// A server declaring which files reshape its project is kept warm across
+    /// a commit that changes none of them (DL-603 item 1): the same process
+    /// serves the new head, its copy brought to the new bytes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_moved_branch_that_reshapes_nothing_keeps_its_server_warm() {
+        let (_dir, _base_dir, root, base) = two_branch_repo();
+        let pool = LspSessionPool::new();
+        let first = lease_declaring(&pool, &root, &base, &["Cargo.toml"]).await;
+        let pids = first.server_pids();
+        first.release().await;
+
+        advance_feature(&root, "pub fn warm() {}\n");
+        let second = lease_declaring(&pool, &root, &base, &["Cargo.toml"]).await;
+        assert!(second.reused(), "a warm server was started over");
+        assert_eq!(second.server_pids(), pids);
+        assert_eq!(
+            std::fs::read_to_string(second.checkout_root().join("lib.rs")).unwrap(),
+            "pub fn warm() {}\n"
+        );
+        second.release().await;
+    }
+
+    /// The control: the same move restarts the server when the changed file
+    /// is one its declaration says reshapes the project.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_moved_branch_changing_a_declared_file_restarts_its_server() {
+        let (_dir, _base_dir, root, base) = two_branch_repo();
+        let pool = LspSessionPool::new();
+        let first = lease_declaring(&pool, &root, &base, &["lib.rs"]).await;
+        let pids = first.server_pids();
+        first.release().await;
+
+        advance_feature(&root, "pub fn cold() {}\n");
+        let second = lease_declaring(&pool, &root, &base, &["lib.rs"]).await;
+        assert!(!second.reused());
+        assert_ne!(second.server_pids(), pids);
+        assert!(!alive(pids[0]), "the restarted server kept running");
+        second.release().await;
+    }
+
+    /// What the pool keeps running is visible: a set serving an ingest, then
+    /// the same set kept warm with its commit, servers and processes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_pool_shows_what_it_keeps_running() {
+        let (_dir, _base_dir, root, base) = two_branch_repo();
+        let pool = LspSessionPool::new();
+        assert!(pool.warm().is_empty());
+        let held = lease(
+            &pool,
+            &root,
+            &base,
+            "main",
+            keep(Duration::from_secs(60), 4),
+        )
+        .await;
+        let pids = held.server_pids();
+        let serving = pool.warm();
+        assert_eq!(serving.len(), 1);
+        assert!(serving[0].serving && serving[0].key == key(&root, "main"));
+        held.release().await;
+        let warm = pool.warm();
+        assert_eq!(warm.len(), 1);
+        assert!(!warm[0].serving);
+        assert_eq!(warm[0].pids, pids);
+        assert_eq!(warm[0].servers, ["rust"]);
+        assert!(warm[0].commit.is_some());
+    }
+
+    /// Closing a project stops the servers kept warm for it at once, and a
+    /// set still serving an ingest when it closes stops at release instead of
+    /// staying warm. Another project's servers are left running.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn closing_a_project_stops_its_warm_servers() {
+        let (_dir, _base_dir, root, base) = two_branch_repo();
+        let (_other_dir, _other_base_dir, other_root, other_base) = two_branch_repo();
+        let pool = LspSessionPool::new();
+        let policy = keep(Duration::from_secs(60), 4);
+        let warm = lease(&pool, &root, &base, "main", policy).await;
+        let other = lease(&pool, &other_root, &other_base, "main", policy).await;
+        let busy = lease(&pool, &root, &base, "feature", policy).await;
+        let (warm_pids, other_pids, busy_pids) =
+            (warm.server_pids(), other.server_pids(), busy.server_pids());
+        warm.release().await;
+        other.release().await;
+
+        assert!(pool.close_root(&root).await.is_empty());
+        assert!(
+            !alive(warm_pids[0]),
+            "a closed project's warm server kept running"
+        );
+        assert!(alive(other_pids[0]), "another project's server was stopped");
+        assert!(
+            alive(busy_pids[0]),
+            "a server serving an ingest was pulled from it"
+        );
+        busy.release().await;
+        assert!(
+            !alive(busy_pids[0]),
+            "a closed project's server stayed warm after its ingest"
+        );
+        assert_eq!(pool.warm().len(), 1, "{:?}", pool.warm());
+    }
+
+    /// Whether nothing holds the keyed copy `checkout` sits in: a closed
+    /// session lets go of it, for the next ingest of its key to sync.
+    fn unheld(checkout: &Utf8Path) -> bool {
+        let lock = checkout.parent().expect("keyed dir").join("lock");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(lock.as_std_path())
+            .expect("lock file")
+            .try_lock()
+            .is_ok()
+    }
+
     /// A declared zero idle lifetime closes the session at release: server
-    /// reaped, checkout removed.
+    /// reaped, and its copy let go of, kept for the next ingest of the key.
     #[tokio::test(flavor = "multi_thread")]
     async fn zero_idle_lifetime_closes_server_and_checkout_at_release() {
         let (_dir, _base_dir, root, base) = two_branch_repo();
@@ -569,13 +895,17 @@ mod tests {
         let lease = lease(&pool, &root, &base, "feature", keep(Duration::ZERO, 4)).await;
         let (pids, checkout) = (lease.server_pids(), lease.checkout_root().to_owned());
         assert!(checkout.exists());
+        assert!(
+            !unheld(&checkout),
+            "the control: a live session holds its copy"
+        );
         lease.release().await;
         assert!(!alive(pids[0]), "released server still running");
-        assert!(!checkout.exists(), "checkout left as temp trash");
+        assert!(unheld(&checkout), "a closed session still holds its copy");
     }
 
     /// The declared idle lifetime is what evicts: an unused session closes
-    /// after it, server and checkout both gone.
+    /// after it, its server gone and its copy let go of.
     #[tokio::test(flavor = "multi_thread")]
     async fn declared_idle_lifetime_evicts_an_unused_session() {
         let (_dir, _base_dir, root, base) = two_branch_repo();
@@ -586,7 +916,7 @@ mod tests {
         lease.release().await;
         assert!(alive(pids[0]), "evicted before the declared lifetime");
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while (alive(pids[0]) || checkout.exists()) && std::time::Instant::now() < deadline {
+        while (alive(pids[0]) || !unheld(&checkout)) && std::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(
@@ -594,8 +924,8 @@ mod tests {
             "idle server outlived its declared lifetime"
         );
         assert!(
-            !checkout.exists(),
-            "idle checkout outlived its declared lifetime"
+            unheld(&checkout),
+            "idle checkout held past its declared lifetime"
         );
     }
 
@@ -613,7 +943,7 @@ mod tests {
         older.release().await;
         newer.release().await;
         assert!(!alive(older_pids[0]), "the oldest idle session was kept");
-        assert!(!older_checkout.exists());
+        assert!(unheld(&older_checkout));
         assert!(alive(newer_pids[0]), "the newest idle session was evicted");
     }
 
@@ -634,6 +964,7 @@ mod tests {
                 &rust_analyzer(),
                 bounds(),
                 policy,
+                &ProjectDirs::new(),
             )
             .await
             .err()
@@ -646,7 +977,7 @@ mod tests {
     }
 
     /// A lease dropped without release (a panicking or cancelled ingest)
-    /// still reaps its server and removes its checkout.
+    /// still reaps its server and lets go of its checkout.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_dropped_lease_reaps_server_and_checkout() {
         let (_dir, _base_dir, root, base) = two_branch_repo();
@@ -662,13 +993,14 @@ mod tests {
         let (pids, checkout) = (lease.server_pids(), lease.checkout_root().to_owned());
         drop(lease);
         assert!(!alive(pids[0]));
-        assert!(!checkout.exists());
+        assert!(unheld(&checkout));
         let again = self::lease(&pool, &root, &base, "main", keep(Duration::ZERO, 4)).await;
         assert!(!again.reused());
         again.release().await;
     }
 
-    /// Dropping the pool reaps every idle server and removes every checkout.
+    /// Dropping the pool reaps every idle server and lets go of every
+    /// checkout.
     #[tokio::test(flavor = "multi_thread")]
     async fn dropping_the_pool_reaps_idle_sessions() {
         let (_dir, _base_dir, root, base) = two_branch_repo();
@@ -686,6 +1018,6 @@ mod tests {
         assert!(alive(pids[0]));
         drop(pool);
         assert!(!alive(pids[0]));
-        assert!(!checkout.exists());
+        assert!(unheld(&checkout));
     }
 }

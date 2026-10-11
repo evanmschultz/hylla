@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { workWrite, workWrites } from "./work-writes";
 
@@ -43,7 +44,7 @@ function mint(project: string, what: string): Minted {
   return { key, nodeId: card.node_id, questionId: question.node_id };
 }
 
-/** Opens the card and types an answer without sending it. */
+/** Opens the card and types a reply without sending it. */
 async function openAndType(
   page: Page,
   card: Minted,
@@ -55,26 +56,27 @@ async function openAndType(
   const detail = page.getByTestId("kanban-card-detail");
   await expect(detail).toBeVisible();
   const box = detail.getByRole("textbox", {
-    name: `Your answer to: ${HEADLINE}`,
+    name: `Your reply to: ${HEADLINE}`,
   });
+  // The box starts folded (DL-605 item 3); the person opens it and writes.
+  await openPinnedBox(detail);
+  await box.click();
   await expect(box).toBeFocused();
   await box.fill(TYPED);
   return { detail, box };
 }
 
-/** The card as the orchestrator's own board read returns it. */
+/** The card as the orchestrator's own card read returns it. One card, not the
+ * whole board: other tests delete their cards while this one reads. */
 function readCard(key: string): {
   version: string;
   questions: { node_id: string; answers: { node_id: string }[] }[];
   comments: { node_id: string }[];
   outcomes: { node_id: string }[];
 } {
-  const board = workWrite("hylla_board_get", { include_archived: true }) as {
-    cards: ({ card_id: string } & ReturnType<typeof readCard>)[];
-  };
-  const card = board.cards.find((c) => c.card_id === key);
-  if (card === undefined) throw new Error(`${key} is not on the board`);
-  return card;
+  return workWrite("hylla_card_get", { card_id: key }) as ReturnType<
+    typeof readCard
+  >;
 }
 
 test.describe("an open card stays open (live devserver)", () => {
@@ -126,12 +128,14 @@ test.describe("an open card stays open (live devserver)", () => {
     ).toBeVisible({ timeout: 15_000 });
     await expect(box).toHaveValue(TYPED);
     await expect(box).toBeFocused();
-    // The new question has its own, empty, box.
+    // The pinned box stays on the question being typed for; the new one
+    // offers its own Reply.
+    await expect(detail.getByRole("textbox")).toHaveCount(1);
     await expect(
-      detail.getByRole("textbox", {
-        name: "Your answer to: And the floating buttons?",
-      }),
-    ).toHaveValue("");
+      detail
+        .getByRole("listitem", { name: "And the floating buttons?" })
+        .getByRole("button", { name: "Reply" }),
+    ).toBeVisible();
   });
 
   test("a move to another column shows the new column", async ({
@@ -139,6 +143,9 @@ test.describe("an open card stays open (live devserver)", () => {
   }, testInfo) => {
     const card = mint(testInfo.project.name, "move");
     const { detail, box } = await openAndType(page, card);
+    // Where the card is, in the header the person opens; the box keeps focus.
+    await openCardHeader(detail);
+    await expect(box).toBeFocused();
     await expect(detail).toContainText("In Backlog");
 
     workWrite("hylla_card_move", {
@@ -168,9 +175,7 @@ test.describe("an open card stays open (live devserver)", () => {
 
     const closed = detail.getByTestId("kanban-answer-closed");
     await expect(closed).toBeVisible({ timeout: 15_000 });
-    await expect(closed).toContainText(
-      "This question was answered or withdrawn.",
-    );
+    await expect(closed).toContainText("This question was closed.");
     await expect(closed).toContainText("Your text is kept here to copy.");
     await expect(closed).not.toContainText(/not sent|did not send|unsent/i);
     // The same box, still holding the text, still selectable.
@@ -187,7 +192,7 @@ test.describe("an open card stays open (live devserver)", () => {
       detail.getByText("Withdrawn: decided elsewhere."),
     ).toBeVisible();
     await expect(
-      detail.getByRole("button", { name: "Send answer" }),
+      detail.getByRole("button", { name: "Send reply" }),
     ).toHaveCount(0);
     await expect(
       detail.getByRole("button", { name: "Copy my text" }),
@@ -263,24 +268,24 @@ test.describe("an open card stays open (live devserver)", () => {
       const notice = detail.getByTestId("kanban-card-gone");
       await expect(notice).toContainText("no longer on the board");
       const box = detail.getByRole("textbox", {
-        name: `Your answer to: ${HEADLINE}`,
+        name: `Your reply to: ${HEADLINE}`,
       });
       await expect(box).toHaveValue(TYPED);
 
-      // What the notice says an answer does is what the desktop then does
+      // What the notice says a reply does is what the desktop then does
       // with one: an archived card's question takes it, a deleted card's
       // does not.
-      await expect(notice).toContainText("You can still send an answer.");
+      await expect(notice).toContainText("You can still send a reply.");
       await expect(notice).toContainText("An archived card saves it.");
       await expect(notice).toContainText(
         "A deleted card refuses it, and your text stays here.",
       );
       await expect(notice).not.toContainText("is refused");
-      await detail.getByRole("button", { name: "Send answer" }).click();
+      await detail.getByRole("button", { name: "Send reply" }).click();
       const item = detail.getByRole("listitem", { name: HEADLINE });
       if (how === "archived") {
         await expect(detail.getByTestId("kanban-answer-status")).toHaveText(
-          "Answer saved.",
+          "Reply saved.",
         );
         // Saved, by the orchestrator's own read of the archived card.
         expect(
@@ -288,8 +293,8 @@ test.describe("an open card stays open (live devserver)", () => {
         ).toEqual([1]);
         // And the card kept open says so: no question left reading Open.
         await expect(item).toHaveAttribute("data-question-open", "false");
-        await expect(item).toContainText("Answered");
-        await expect(item.getByRole("list", { name: "Answer" })).toContainText(
+        await expect(item).toContainText("Closed");
+        await expect(item.getByRole("list", { name: "Replies" })).toContainText(
           TYPED,
         );
         await expect(box).toHaveCount(0);
@@ -297,7 +302,7 @@ test.describe("an open card stays open (live devserver)", () => {
         await expect(page.locator('[role="alert"]')).toHaveCount(0);
       } else {
         const refused = detail.locator('[role="alert"][data-tone="error"]');
-        await expect(refused).toContainText("Answer refused");
+        await expect(refused).toContainText("Reply refused");
         await expect(refused).toContainText(`no card "${card.nodeId}"`);
         await expect(box).toHaveValue(TYPED);
         await expect(item).toHaveAttribute("data-question-open", "true");

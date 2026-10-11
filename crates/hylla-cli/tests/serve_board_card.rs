@@ -46,6 +46,22 @@ fn response_for(stdout: &str, id: i64) -> Value {
 /// Serves `initialize` then one `tools/call`, with `pin` appended to the serve
 /// argv, and returns that call's structured result.
 fn serve_one_call(config_path: &std::path::Path, pin: &[&str], name: &str, args: Value) -> Value {
+    let (response, stderr) = serve_one_response(config_path, pin, name, args);
+    assert!(
+        response.get("error").is_none(),
+        "{name} must succeed: {response} stderr={stderr}"
+    );
+    response["result"]["structuredContent"].clone()
+}
+
+/// As [`serve_one_call`], returning the whole response and stderr, so a
+/// refusal can be read.
+fn serve_one_response(
+    config_path: &std::path::Path,
+    pin: &[&str],
+    name: &str,
+    args: Value,
+) -> (Value, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
         .args([
             "--config",
@@ -87,12 +103,7 @@ fn serve_one_call(config_path: &std::path::Path, pin: &[&str], name: &str, args:
         .expect("wait for hylla serve to exit on stdin EOF");
     let stdout = String::from_utf8(output.stdout).expect("stdout utf8");
     let stderr = String::from_utf8(output.stderr).expect("stderr utf8");
-    let response = response_for(&stdout, 2);
-    assert!(
-        response.get("error").is_none(),
-        "{name} must succeed: {response} stderr={stderr}"
-    );
-    response["result"]["structuredContent"].clone()
+    (response_for(&stdout, 2), stderr)
 }
 
 /// The board's view of one card key.
@@ -138,6 +149,7 @@ async fn an_orchestrator_card_is_asked_answered_and_read_back_over_stdio() {
                     title: TITLE.to_owned(),
                     column: "todo".to_owned(),
                     body: "cards not tied to a run".to_owned(),
+                    to: Vec::new(),
                 },
                 &columns,
             )
@@ -158,6 +170,7 @@ async fn an_orchestrator_card_is_asked_answered_and_read_back_over_stdio() {
                 key: RUN_CARD.to_owned(),
                 author: orch(),
                 body: "todo".to_owned(),
+                to: Vec::new(),
             },
             &[],
         )
@@ -224,4 +237,60 @@ async fn an_orchestrator_card_is_asked_answered_and_read_back_over_stdio() {
             "a run's card carries no {field}: {run_card}"
         );
     }
+
+    // The orchestrator's unpinned serve reads one card by the start of its
+    // key, and gets the same card the board shows.
+    let one = serve_one_call(
+        &config_path,
+        &[],
+        "hylla_card_get",
+        json!({"card_id": "ka-free"}),
+    );
+    assert_eq!(one["card_id"], json!(FREE_CARD), "{one}");
+    assert_eq!(one["questions"], free["questions"], "{one}");
+    assert_eq!(one["updated_seq"], free["updated_seq"], "{one}");
+    let (shared, _) = serve_one_response(
+        &config_path,
+        &[],
+        "hylla_card_get",
+        json!({"card_id": "ka-"}),
+    );
+    assert_eq!(
+        shared["error"]["data"]["hylla_error"],
+        json!("card-key-ambiguous"),
+        "{shared}"
+    );
+    assert_eq!(
+        shared["error"]["data"]["matches"],
+        json!([FREE_CARD, RUN_CARD]),
+        "{shared}"
+    );
+
+    // An agent pinned to one card still reads no other.
+    let (refused, _) = serve_one_response(
+        &config_path,
+        &["--card-id", FREE_CARD, "--agent-id", "orchestrator"],
+        "hylla_card_get",
+        json!({"card_id": RUN_CARD}),
+    );
+    assert_eq!(
+        refused["error"]["data"]["hylla_error"],
+        json!("card-outside-pin"),
+        "{refused}"
+    );
+
+    // A narrowed board read carries only the named card, without its thread,
+    // and says what it left out.
+    let slim = serve_one_call(
+        &config_path,
+        &[],
+        "hylla_board_get",
+        json!({"card_ids": ["ka-free"], "include_threads": false}),
+    );
+    let cards = slim["cards"].as_array().expect("cards");
+    assert_eq!(cards.len(), 1, "{slim}");
+    assert_eq!(cards[0]["questions"], json!([]), "{slim}");
+    assert_eq!(cards[0]["counts"]["questions"], json!(1), "{slim}");
+    assert_eq!(slim["filtered"]["not_named"], json!(1), "{slim}");
+    assert_eq!(slim["filtered"]["threads_omitted"], json!(true), "{slim}");
 }

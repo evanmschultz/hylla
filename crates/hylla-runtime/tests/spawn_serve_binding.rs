@@ -352,7 +352,7 @@ async fn the_agent_server_gets_the_run_root_profile_and_effort() {
     );
 }
 
-/// The reserved prefix still holds: a route cannot name the root variable itself, so the root the
+/// The root's name stays reserved: a route cannot name the root variable itself, so the root the
 /// run hands over is never one a route chose.
 #[tokio::test]
 async fn a_route_naming_the_data_dir_variable_is_refused() {

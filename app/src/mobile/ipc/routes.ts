@@ -45,6 +45,15 @@ const LOCAL_COMMANDS = new Set([
   "phone_lock_state",
   // The link iOS opened THIS app with; the desktop never saw it.
   "question_link_take",
+  // Apple's viewer and the marked copies it saved live on the phone until
+  // they are sent (DL-585).
+  "markup_stage",
+  "markup_open",
+  "markup_pending",
+  "markup_read",
+  "markup_discard",
+  // THIS phone's Apple push token; the desktop is only told it.
+  "push_device_token",
 ]);
 // `emit` and `emit_to` reach phone-side listeners; `listen` rides the desktop.
 const LOCAL_PREFIXES = [
@@ -168,11 +177,23 @@ function unlistenOnDesktop(
     typeof args.eventId === "number"
       ? desktopListeners.get(args.eventId)
       : undefined;
-  if (entry === undefined) return remote<void>(cmd, args);
+  // Every desktop listener is made through `listenOnDesktop`, so an id the
+  // phone does not hold was refused or already removed: there is nothing to
+  // unlisten, and the id is the phone's own, which the desktop numbers apart.
+  if (entry === undefined) return Promise.resolve();
   desktopListeners.delete(args.eventId as number);
   // Not yet on this link: an in-flight registration unlistens itself.
   if (entry.remoteId === null) return Promise.resolve();
-  return remote<void>(cmd, { ...args, eventId: entry.remoteId });
+  // The desktop drops a connection's listeners with the connection, so a
+  // link that ends under the unlisten has removed the listener all the same.
+  // Its callers hold Tauri's `UnlistenFn`, typed `() => void`, and cannot hear
+  // a rejection.
+  return remote<void>(cmd, { ...args, eventId: entry.remoteId }).catch(
+    (e: unknown) => {
+      if (isLinkFailure(e)) return;
+      throw e;
+    },
+  );
 }
 
 /**
@@ -206,7 +227,7 @@ export class PhoneRefused extends Error {
   readonly command: string;
 
   constructor(command: string, why: string) {
-    super(`the phone never runs \`${command}\`: ${why}`);
+    super(`this device never runs \`${command}\`: ${why}`);
     this.name = "PhoneRefused";
     this.command = command;
   }
@@ -222,7 +243,7 @@ const NEVER_SENT = new Map([
 // Hylla's AI runs as harness agents; the API chat's keys and streams never cross the phone link.
 const NEVER_SENT_PREFIXES = [
   ["secrets_", "provider keys never leave the desktop"],
-  ["ai_http_", "the API chat is not part of the phone build"],
+  ["ai_http_", "the API chat is not part of the mobile build"],
 ] as const;
 
 function refusal(cmd: string): string | undefined {
@@ -239,7 +260,14 @@ export function route<T>(
   options?: InvokeOptions,
 ): Promise<T> {
   const why = refusal(cmd);
-  if (why !== undefined) return Promise.reject(new PhoneRefused(cmd, why));
+  if (why !== undefined) {
+    const refused = new PhoneRefused(cmd, why);
+    // Code on the phone reached for a command it must never run. Its caller
+    // may swallow the rejection, so the defect is also said where a developer
+    // reads the phone's console.
+    console.error(`hylla: ${refused.message}`);
+    return Promise.reject(refused);
+  }
   if (isPhoneLocal(cmd, args)) return local<T>(cmd, args, options);
   if (cmd === "plugin:event|listen") {
     return listenOnDesktop(args as DesktopListener["args"]) as Promise<T>;

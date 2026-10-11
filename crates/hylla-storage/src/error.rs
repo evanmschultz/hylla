@@ -2,9 +2,7 @@
 //! adapter returns.
 //!
 //! The Go MVP's storage adapter leaned on substring-matching driver error
-//! text to distinguish "not found" from "backend broke" (see
-//! `docs/archive/RUST_REWRITE_EVALUATION.md` storage-model DROP item: "string-substring
-//! error detection"). Every adapter-observable outcome this crate's callers
+//! text to distinguish "not found" from "backend broke". Every adapter-observable outcome this crate's callers
 //! need to branch on gets its own variant here instead: a missing artifact is
 //! never a zero-value `ArtifactMeta`, it is `StorageError::ArtifactNotFound`.
 //! Adapter-internal failures that callers cannot meaningfully branch on
@@ -856,6 +854,25 @@ pub enum StorageError {
     /// [`StorageError::ExternalFactsUnsupported`] fail-loud-default precedent.
     #[error("atomic advance_artifact_latest_version is not supported by this storage adapter")]
     ArtifactAdvanceUnsupported,
+
+    /// [`crate::traits::Storage::snapshot_time`] / `row_window_times`'s
+    /// DEFAULT reject: an adapter that keeps no snapshot times refuses rather
+    /// than answering "never made" for a snapshot that exists.
+    #[error("snapshot times are not supported by this storage adapter")]
+    SnapshotTimesUnsupported,
+
+    /// The store's schema version is newer than this build reads: a newer
+    /// build wrote it. Nothing was read or written.
+    #[error(
+        "the graph database is at schema version {found}, newer than the {supported} this build \
+         reads; nothing was read or written — open it with a newer Hylla"
+    )]
+    SchemaTooNew {
+        /// The version stamped on the store.
+        found: i64,
+        /// The newest version this build reads.
+        supported: i64,
+    },
 
     /// A read-only [`crate::traits::Storage`] VIEW refused `method`: the view
     /// answers content only AT ITS PIN, so a write, or a read it cannot pin,

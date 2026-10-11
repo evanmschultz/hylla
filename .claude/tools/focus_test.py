@@ -4,6 +4,7 @@ Nothing here launches an app or reads the real front app. The lsappinfo replies 
 measured output, byte for byte, so a parser change that stops reading them fails here first.
 """
 
+import json
 import os
 import plistlib
 import shutil
@@ -34,6 +35,26 @@ LANE = ("ASN:0x0-0x7058099:", '"CFBundleIdentifier"="app.hylla.test.nofocus"\n"p
 HUB = ("ASN:0x0-0x7058051:", '"CFBundleIdentifier"="com.apple.dt.Devices"\n"pid"=86756\n')
 # A cargo-built binary exec'd straight from a shell has no bundle id, only a pid.
 BARE = ("ASN:0x0-0x9990999:", '"CFBundleIdentifier"=[ NULL ]\n"pid"=4242\n')
+
+# macOS 27.0.1 prints the whole record for `-only`, every field it was not asked for NULL, and the
+# keys unquoted. Byte for byte from this host.
+NULL_FRONT = ("ASN:0x0-0x95095:",
+              "[ NULL ]  ASN:0x0-0x95095: (in front) \n    bundleID=\"app.hylla\"\n"
+              "    bundle path=[ NULL ] \n    executable path=[ NULL ] \n"
+              "    pid = 36694 !cgsConnection !signalled type=[ NULL ]  flavor=[ NULL ]  "
+              "Version=[ NULL ]  Arch=!!none \n\n")
+NULL_BARE = ("ASN:0x0-0x9990999:",
+             "[ NULL ]  ASN:0x0-0x9990999: (in front) \n    bundleID=[ NULL ] \n"
+             "    bundle path=[ NULL ] \n    executable path=[ NULL ] \n"
+             "    pid = 4242 !cgsConnection !signalled type=[ NULL ]  flavor=[ NULL ]  "
+             "Version=[ NULL ]  Arch=!!none \n\n")
+
+
+def null_pid_info(pid):
+    """`lsappinfo info -only pid` on macOS 27.0.1, as the gate captured it."""
+    return ("[ NULL ]  [ NULL ]  \n    bundleID=[ NULL ] \n    bundle path=[ NULL ] \n"
+            f"    executable path=[ NULL ] \n    pid = {pid} !cgsConnection !signalled "
+            "type=[ NULL ]  flavor=[ NULL ]  Version=[ NULL ]  Arch=!!none \n\n")
 
 
 class FakeFront:
@@ -85,6 +106,28 @@ got, err = attempt(lambda: focus.front(FakeFront([BARE])))
 check("front: an app with no bundle id is still identified by pid", got == (None, 4242),
       f"{got} {err}")
 
+got, err = attempt(lambda: focus.front(FakeFront([NULL_FRONT])))
+check("front: reads the NULL-field record macOS 27 prints", got == ("app.hylla", 36694),
+      f"{got} {err}")
+
+got, err = attempt(lambda: focus.front(FakeFront([NULL_BARE])))
+check("front: a NULL bundle id in the macOS 27 record is no bundle id", got == (None, 4242),
+      f"{got} {err}")
+
+full = ("ASN:0x0-0x42042:", '"Finder" ASN:0x0-0x42042: \n    bundleID="com.apple.finder"\n'
+        '    pid = 1746 token=[sess=100016 pid=9 uid:501,501,501] type="Foreground" \n')
+got, err = attempt(lambda: focus.front(FakeFront([full])))
+check("front: the pid FIELD is read, never the pid inside token=[...]",
+      got == ("com.apple.finder", 1746), f"{got} {err}")
+
+for name, text in [("no pid line", "[ NULL ]  [ NULL ]  \n    bundleID=[ NULL ] \n"),
+                   ("a NULL pid", "    pid = [ NULL ] \n"),
+                   ("only a token pid", "    token=[sess=1 pid=9]\n"),
+                   ("a longer key", "    pidfile = 12\n")]:
+    got, err = attempt(lambda: focus.front(FakeFront([("ASN:0x0-0x1:", text)])))
+    check(f"front: {name} raises, never guesses", isinstance(err, focus.FocusError),
+          f"{got} {err}")
+
 got, err = attempt(lambda: focus.front(FakeFront([None])))
 check("front: an unreadable front app raises, never guesses", isinstance(err, focus.FocusError),
       f"{got} {err}")
@@ -111,8 +154,23 @@ check("watch: an unwatched pid taking the front is not this job's failure", not 
       str(v))
 
 v, _ = run_watch([LANE, LANE], bundles=["app.hylla.test.nofocus"])
-check("watch: already frontmost at start is a note, never a pass or a fail",
+check("watch FIRES: a test app already in front when the watch begins is a failure",
+      focus.failed(v) and v["front_at_start"] == [("app.hylla.test.nofocus", 15262)], str(v))
+check("watch: the start failure says the app was in front and to drive nothing",
+      "IN FRONT WHEN THE WATCH BEGAN" in focus.describe(v) and "ok" not in focus.describe(v)[:3],
+      focus.describe(v))
+
+v, _ = run_watch([LANE, GHOSTTY], pids=[15262])
+check("watch FIRES: a watched pid in front at the start, even after it leaves the front",
+      focus.failed(v), str(v))
+
+v, _ = run_watch([HUB, HUB], bundles=focus.SIM_VIEWERS)
+check("watch: a shared simulator viewer in front at the start is a note (it may be his)",
       not focus.failed(v) and v["notes"] and "already frontmost" in v["notes"][0], str(v))
+
+v, _ = run_watch([GHOSTTY, GHOSTTY], bundles=["app.hylla.test.nofocus"])
+check("watch HOLDS: the developer's app in front throughout is a pass",
+      not focus.failed(v) and not v["front_at_start"], str(v))
 
 v, _ = run_watch([LANE, GHOSTTY, LANE], bundles=["app.hylla.test.nofocus"])
 check("watch FIRES: back in front after the developer left it", len(v["took"]) == 1, str(v))
@@ -143,6 +201,329 @@ v = w.stop()
 check("watch: the polling thread sees a change made while the caller sleeps", focus.failed(v),
       str(v))
 
+# ---------------------------------------------------------------- parking through the declared hook
+
+LANE_ID = "app.hylla.test.nopills"
+LANE_PID = 94376
+BG_ID = "app.hylla.test.bg-52311"
+BG_PID = 95001
+OTHER_ID = "app.hylla.test.other"
+OTHER_PID = 95002
+PARKED = "P"
+
+# The machine's window manager sits behind the hook, outside this repository, so the hook is the
+# true boundary and the stand-in is a real executable behind it: it keeps each pid's windows in
+# state.json, parks each on PARKED, says each move, and logs every call it is given.
+HOOK_SRC = '''import json, os, sys, time
+d = os.path.dirname(os.path.abspath(__file__))
+path = os.path.join(d, "state.json")
+with open(path) as fh:
+    state = json.load(fh)
+with open(os.path.join(d, "calls.log"), "a") as fh:
+    fh.write(" ".join(sys.argv[1:]) + "\\n")
+state["calls"] = state.get("calls", 0) + 1
+time.sleep(state.get("sleep", 0))
+pid = sys.argv[1]
+if pid in state.get("fail", []):
+    print("cannot reach the window manager", file=sys.stderr)
+    sys.exit(1)
+shown = state["calls"] > state.get("no_window_calls", 0)
+wins = state["windows"].get(pid, []) if shown else []
+for w in wins:
+    if w[1] != "P":
+        print(f"moved window {w[0]} from {w[1]} to P")
+        w[1] = "P"
+with open(path, "w") as fh:
+    json.dump(state, fh)
+sys.exit(0 if wins else 75)
+'''
+HOOK_DIRS = []
+
+
+class Hook:
+    """The stand-in hook in a folder of its own, declared through `env()`."""
+
+    def __init__(self, windows=None, **state):
+        self.dir = tempfile.mkdtemp(prefix="focus-hook-")
+        HOOK_DIRS.append(self.dir)
+        self.path = os.path.join(self.dir, "park-test-window")
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write(f"#!{sys.executable} -B\n{HOOK_SRC}")
+        os.chmod(self.path, 0o755)
+        self._save({"windows": {str(p): [list(w) for w in ws]
+                                for p, ws in (windows or {}).items()}, **state})
+
+    def _file(self):
+        return os.path.join(self.dir, "state.json")
+
+    def _save(self, state):
+        with open(self._file(), "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+
+    def _load(self):
+        with open(self._file(), encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def env(self):
+        return {focus.PARK_HOOK_VAR: self.path}
+
+    def calls(self):
+        log = os.path.join(self.dir, "calls.log")
+        if not os.path.exists(log):
+            return []
+        with open(log, encoding="utf-8") as fh:
+            return [line.split() for line in fh if line.strip()]
+
+    def ws(self, pid, window):
+        return {w: ws for w, ws in self._load()["windows"].get(str(pid), [])}.get(window)
+
+    def open(self, pid, window, ws="S"):
+        """The app opens another window, which the window manager places on `ws`."""
+        state = self._load()
+        state["windows"].setdefault(str(pid), []).append([window, ws])
+        self._save(state)
+
+
+def do_park(hook, wait_s=focus.PARK_WAIT_S):
+    ticks = iter(range(0, 1000))
+    return attempt(lambda: focus.park(LANE_PID, LANE_ID, sleep=lambda s: None,
+                                      clock=ticks.__next__, wait_s=wait_s,
+                                      environ=hook.env() if hook else {}))
+
+
+got, err = do_park(None)
+check("park: no hook declared parks nothing and says so",
+      err is None and focus.PARK_HOOK_VAR in got and "nothing to park" in got, f"{got} {err}")
+
+hook = Hook({LANE_PID: [(15195, "S")], 98446: [(14777, "S")]})
+got, err = do_park(hook)
+check("park: the hook is given the app's pid and bundle id, and only that app's window moves",
+      err is None and hook.calls() == [[str(LANE_PID), LANE_ID]]
+      and hook.ws(LANE_PID, 15195) == PARKED and hook.ws(98446, 14777) == "S",
+      f"{got} {err} {hook.calls()}")
+check("park: what the hook did is said", "moved window 15195 from S to P" in (got or ""), str(got))
+
+hook = Hook({LANE_PID: [(15195, "S")]}, no_window_calls=3)
+got, err = do_park(hook)
+check("park: waits for a window that appears after launch",
+      err is None and len(hook.calls()) == 4 and hook.ws(LANE_PID, 15195) == PARKED,
+      f"{got} {err} {hook.calls()}")
+
+hook = Hook({98446: [(14777, "S")]})
+got, err = do_park(hook, wait_s=5)
+check("park FIRES: an app the hook never finds a window of is a failure, not a pass",
+      isinstance(err, focus.FocusError) and "no window" in str(err), f"{got} {err}")
+
+hook = Hook({LANE_PID: [(15195, "S")]}, fail=[str(LANE_PID)])
+got, err = do_park(hook)
+check("park FIRES: a hook that fails is a failure, and its own words are said",
+      isinstance(err, focus.FocusError) and "cannot reach the window manager" in str(err),
+      f"{got} {err}")
+
+noexec = Hook()
+os.chmod(noexec.path, 0o644)
+for declared, why in (("park-test-window", "a relative path"),
+                      (os.path.join(noexec.dir, "missing"), "a file that does not exist"),
+                      (noexec.dir, "a folder"), (noexec.path, "a file that cannot run")):
+    got, err = attempt(lambda: focus.park(LANE_PID, LANE_ID, sleep=lambda s: None,
+                                          environ={focus.PARK_HOOK_VAR: declared}))
+    check(f"park FIRES: a hook declared as {why} is an error, never 'none declared'",
+          isinstance(err, focus.FocusError) and focus.PARK_HOOK_VAR in str(err), f"{got} {err}")
+
+hook = Hook({LANE_PID: [(15195, "S")]}, sleep=5)
+started = time.monotonic()
+code, lines, why = focus.call_hook(hook.path, LANE_PID, LANE_ID, timeout=0.5)
+check("park FIRES: a hook that runs past its timeout is a failure, and the wait is bounded",
+      why is not None and "ran past" in why and time.monotonic() - started < 4, f"{code} {why}")
+
+# ---------------------------------------------------------------- keeping later windows parked
+
+def app_record(n, bundle, pid):
+    """One app's record in `lsappinfo list`, laid out as macOS 27.0.1 prints it on this host."""
+    name = bundle or "universalaccessd"
+    ident = f'"{bundle}"' if bundle else "[ NULL ] "
+    return (f' {n}) "{name}" ASN:0x0-0x{n:x}0{n:x}: \n    bundleID={ident}\n'
+            f'    bundle path="/x/{name}.app"\n'
+            f'    executable path="/x/{name}.app/Contents/MacOS/{name}"\n'
+            f"    pid = {pid} token=[sess=100016 pid={pid} uid:501,501,501 g:20,20 pV:2266] "
+            'type="Foreground" flavor=3 Version="1" fileType="APPL" creator="????" Arch=ARM64 \n'
+            "    coalition: 708\n"
+            "    checkin time = 2026/10/04 09:42:12 ( 3 days, 8 hours, 42 minutes, 42.9544 "
+            "seconds ago )\n")
+
+
+# The developer's own Hylla and Terax, an app with no bundle id, and ids that only LOOK like a test
+# app's (another vendor's, or the developer's), beside one lane app.
+DEV_APPS = {98446: "app.hylla", 62377: "app.crynta.terax", 964: None, 25500: "app.hylla.test",
+            25501: "app.hylla.testing.x", 25502: "com.vendor.app.hylla.test.x",
+            LANE_PID: LANE_ID}
+# Every app's windows sit where the developer works, except the lane app's main window.
+DEV_WINDOWS = {98446: [(14777, "S")], 62377: [(25178, "S")], 25500: [(25500, "S")],
+               25501: [(25501, "S")], 25502: [(25502, "S")], LANE_PID: [(25465, PARKED)],
+               BG_PID: [(26001, "S")], OTHER_PID: [(26002, "B")]}
+
+
+class FakeApps:
+    """`lsappinfo list` over a table of running apps. `opens` maps a list call's number to apps
+    started just before it; `windows_at` to windows an app opens just before it; `fail_lists` are
+    list calls LaunchServices refuses."""
+
+    def __init__(self, hook, opens=None, windows_at=None, fail_lists=()):
+        self.hook, self.apps, self.calls, self.lists = hook, dict(DEV_APPS), [], 0
+        self.opens, self.windows_at = opens or {}, windows_at or {}
+        self.fail_lists = set(fail_lists)
+
+    def __call__(self, argv):
+        self.calls.append(list(argv))
+        if argv != ["lsappinfo", "list"]:
+            return (1, "", f"unexpected {argv}")
+        self.lists += 1
+        self.apps.update(self.opens.get(self.lists, {}))
+        for pid, window in self.windows_at.get(self.lists, []):
+            self.hook.open(pid, window)
+        if self.lists in self.fail_lists:
+            return (1, "", "lsappinfo: kLSServerCommunicationErr")
+        return (0, "".join(app_record(n, b, p) for n, (p, b) in
+                           enumerate(self.apps.items(), start=1)), "")
+
+
+def run_keep(hook, fake, polls=6, alive_s=0.0):
+    """keep_parked for `polls` sweeps on a fake clock, the app alive throughout, then gone."""
+    said, clock, asked = [], [0.0], [0]
+
+    def alive():
+        asked[0] += 1
+        return clock[0] < polls * focus.PARK_POLL_S
+
+    def sleep(s):
+        clock[0] += s
+    got, err = attempt(lambda: focus.keep_parked(
+        alive, hook.path, fake, lambda m, **kw: said.append(m), sleep=sleep,
+        clock=lambda: clock[0], alive_s=alive_s))
+    return got, err, said, asked[0]
+
+
+def called_pids(hook):
+    return {int(pid) for pid, _ in hook.calls()}
+
+
+# The defect, reproduced: park acts on what exists at launch; Settings opened later stays on S.
+hook = Hook({LANE_PID: [(25465, "S")]})
+do_park(hook)
+hook.open(LANE_PID, 25602)
+check("park alone FIRES: a window the app opens after park is left where the developer works",
+      hook.ws(LANE_PID, 25602) == "S" and hook.ws(LANE_PID, 25465) == PARKED, str(hook.calls()))
+
+hook = Hook(DEV_WINDOWS)
+fake = FakeApps(hook, windows_at={3: [(LANE_PID, 25602)]})
+got, err, said, _ = run_keep(hook, fake)
+check("keep: a Settings window the lane app opens later is parked",
+      err is None and got == 1 and hook.ws(LANE_PID, 25602) == PARKED, f"{got} {err} {said}")
+check("keep: each thing the hook did is logged with the app's pid and bundle id",
+      any(f"pid {LANE_PID} ({LANE_ID}): moved window 25602 from S to P" in s for s in said),
+      str(said))
+check("keep: the developer's own apps, and ids that only look like a test app's, are never given "
+      "to the hook", called_pids(hook) == {LANE_PID}
+      and all(hook.ws(p, w) == "S" for p, w in ((98446, 14777), (62377, 25178), (25500, 25500),
+                                                 (25501, 25501), (25502, 25502))),
+      str(hook.calls()))
+check("keep: the hook is given each test app's pid and its bundle id",
+      all(c == [str(LANE_PID), LANE_ID] for c in hook.calls()) and hook.calls(), str(hook.calls()))
+
+hook = Hook(DEV_WINDOWS)
+got, err, said, _ = run_keep(hook, FakeApps(hook, opens={2: {BG_PID: BG_ID}}))
+check("keep: a Tauri suite's background launch (app.hylla.test.bg-<port>) is parked too",
+      err is None and hook.ws(BG_PID, 26001) == PARKED, f"{got} {err} {said}")
+
+hook = Hook({**DEV_WINDOWS, LANE_PID: [(25465, PARKED), (25602, "S")]})
+got, err, said, _ = run_keep(hook, FakeApps(hook), polls=1)
+check("keep: a window already outside when the watcher starts is parked on its first sweep",
+      err is None and got == 1 and hook.ws(LANE_PID, 25602) == PARKED, f"{got} {err} {said}")
+
+hook = Hook(DEV_WINDOWS)
+got, err, said, _ = run_keep(hook, FakeApps(hook, opens={4: {OTHER_PID: OTHER_ID}}))
+check("keep: ANOTHER lane's test app is parked too",
+      err is None and hook.ws(OTHER_PID, 26002) == PARKED, f"{got} {err} {said}")
+
+hook = Hook(DEV_WINDOWS, fail=[str(BG_PID)])
+fake = FakeApps(hook, opens={2: {BG_PID: BG_ID}}, windows_at={5: [(LANE_PID, 25603)]})
+got, err, said, _ = run_keep(hook, fake, polls=8)
+failures = [s for s in said if f"NOT PARKED: pid {BG_PID}" in s]
+check("keep FIRES: a hook call that fails is said loudly, once, and other apps are still parked",
+      err is None and len(failures) == 1 and "cannot reach the window manager" in failures[0]
+      and hook.ws(LANE_PID, 25603) == PARKED, f"{err} {said}")
+
+hook = Hook(DEV_WINDOWS)
+fake = FakeApps(hook, fail_lists={1, 2, 3}, windows_at={2: [(LANE_PID, 25602)]})
+got, err, said, _ = run_keep(hook, fake)
+refusals = [s for s in said if "NOT PARKED" in s]
+check("keep FIRES: LaunchServices refusing the list is said loudly, once, and the watch goes on",
+      err is None and len(refusals) == 1 and any("recovered" in s for s in said)
+      and hook.ws(LANE_PID, 25602) == PARKED, f"{err} {said}")
+
+no_pid = app_record(1, LANE_ID, LANE_PID).replace(f"    pid = {LANE_PID} ", "    ")
+_, err = attempt(lambda: focus.running_test_apps(lambda a: (0, no_pid, "")))
+check("keep: a test app whose pid cannot be read raises inside a sweep, never guesses",
+      isinstance(err, focus.FocusError), repr(err))
+got, err = attempt(lambda: focus.running_test_apps(FakeApps(None)))
+check("keep: reads this host's `lsappinfo list` records: the test app and nothing else",
+      err is None and got == {LANE_PID: LANE_ID}, f"{got} {err}")
+
+hook = Hook(DEV_WINDOWS)
+fake = FakeApps(hook)
+got, err, said, asked = run_keep(hook, fake, polls=12, alive_s=1.0)
+check("keep: ends when what it serves ends, asking about that at most once a second",
+      err is None and got == 0 and 3 <= asked <= 5 and fake.lists == 12,
+      f"{got} {err} asked={asked} lists={fake.lists}")
+
+
+def run_watch_parked(environ, alive_for=2):
+    """watch_parked over FakeApps, alive for `alive_for` checks."""
+    said, ticks = [], iter(range(10_000))
+    fake = FakeApps(None)
+    got, err = attempt(lambda: focus.watch_parked(
+        lambda: next(ticks) < alive_for, "pid 1234", runner=fake, environ=environ,
+        say=lambda m, **kw: said.append(m), sleep=lambda s: None, alive_s=0.0))
+    return got, err, said, fake
+
+
+hook = Hook(DEV_WINDOWS)
+got, err, said, fake = run_watch_parked(hook.env())
+check("watcher: says what it calls and how often, and returns when what it serves ends",
+      err is None and "ended" in (got or "") and any(
+          hook.path in s and f"every {focus.PARK_POLL_S:g}s" in s for s in said)
+      and fake.lists >= 1, f"{got} {err} {said}")
+
+got, err, said, fake = run_watch_parked({})
+check("watcher: no hook declared lists nothing, calls nothing, and says so once",
+      err is None and "nothing to keep parked" in (got or "") and not fake.calls and not said,
+      f"{got} {err} {said}")
+
+got, err, said, fake = run_watch_parked({focus.PARK_HOOK_VAR: noexec.path})
+check("watcher FIRES: a declared hook that cannot run is a failure, not a silent watcher",
+      isinstance(err, focus.FocusError) and not fake.calls, repr(err))
+
+for d in HOOK_DIRS:
+    shutil.rmtree(d, ignore_errors=True)
+
+check("watcher: polls at most every 0.25 s", focus.PARK_POLL_S <= 0.25, str(focus.PARK_POLL_S))
+
+for argv, why in ((["keep-parked"], "names neither a lane nor a pid"),
+                  (["keep-parked", "--job", "x", "--pid", "1"], "names both"),
+                  (["keep-parked", "--job", "Not_A_Job"], "names an invalid lane")):
+    try:
+        focus.main(argv)
+        err = None
+    except SystemExit as e:  # argparse's refusal
+        err = e if e.code else None
+    except Exception as e:  # noqa: BLE001 - the check asserts a refusal of any kind
+        err = e
+    check(f"keep-parked REFUSES a call that {why}", err is not None, repr(err))
+
+got, err = attempt(lambda: focus.parker_argv("parkwin", "/r"))
+check("spawn_parker: the watcher serves the lane, under the lane's own scratch root",
+      got[-5:] == ["keep-parked", "--job", "parkwin", "--root", "/r"], str(got))
+
 # ---------------------------------------------------------------- the background launch
 
 argv = focus.open_argv("/x/Hylla Test a.app", {"HYLLA_DATA_DIR": "/d"}, "/l")
@@ -157,6 +538,21 @@ check("open: refuses a malformed variable name", isinstance(err, focus.FocusErro
 
 BOX = tempfile.mkdtemp(prefix="focus-test-")
 try:
+    # A stand-in for the developer's home, and a lane HOME beside it: no case reads either real one.
+    REAL = os.path.join(BOX, "Users", "dev")
+    os.makedirs(os.path.join(REAL, ".cargo", "bin"))
+    LANE = os.path.join(BOX, "hylla-lanetest-a", "home")
+    os.makedirs(os.path.join(LANE, "workspace"))
+
+    def home(**over):
+        env = {"HOME": LANE, "ZDOTDIR": LANE, "HISTFILE": os.path.join(LANE, ".zsh_history"),
+               "XDG_CONFIG_HOME": os.path.join(LANE, ".config"),
+               "XDG_CACHE_HOME": os.path.join(LANE, ".cache"),
+               "XDG_DATA_HOME": os.path.join(LANE, ".local", "share"),
+               "XDG_STATE_HOME": os.path.join(LANE, ".local", "state"), "HYLLA_DATA_DIR": "/d"}
+        env.update(over)
+        return {k: v for k, v in env.items() if v is not None}
+
     app = os.path.join(BOX, "Hylla Test a.app")
     os.makedirs(os.path.join(app, "Contents", "MacOS"))
     exe = os.path.join(app, "Contents", "MacOS", "Hylla Test a")
@@ -171,11 +567,12 @@ try:
 
         def __init__(self, before, after):
             self.before, self.after, self.opened, self.calls = before, after, False, []
+            self.open_env = None
 
-        def __call__(self, argv):
+        def __call__(self, argv, env=None):
             self.calls.append(list(argv))
             if argv[0] == "open":
-                self.opened = True
+                self.opened, self.open_env = True, env
                 return (0, "", "")
             if argv[:2] == ["lsappinfo", "find"]:
                 if argv[2] != "bundleid=app.t.a":
@@ -188,8 +585,8 @@ try:
             return (1, "", f"unexpected {argv}")
 
     fl = FakeLaunch([], [5150])
-    pid, err = attempt(lambda: focus.launch(app, {"HYLLA_DATA_DIR": "/d"}, None, runner=fl,
-                                            sleep=lambda s: None))
+    pid, err = attempt(lambda: focus.launch(app, home(), None, runner=fl, sleep=lambda s: None,
+                                            real=REAL))
     check("launch: returns the pid of the one app LaunchServices tracks under the bundle id",
           pid == 5150, f"{pid} {err}")
     check("launch: never matches by executable path (the session daemon shares it)",
@@ -197,23 +594,189 @@ try:
     check("launch: went through open -g", any(c[:2] == ["open", "-g"] for c in fl.calls),
           str(fl.calls))
 
+    class FakeLaunchNull(FakeLaunch):
+        """The same, answering `info` in the NULL-field record macOS 27.0.1 prints."""
+
+        def __call__(self, argv, env=None):
+            if argv[:2] == ["lsappinfo", "info"]:
+                self.calls.append(list(argv))
+                return (0, null_pid_info(int(argv[-1].split("-0x")[1].rstrip(":"), 16)), "")
+            return super().__call__(argv, env)
+
+    got, err = attempt(lambda: focus.app_pids("app.t.a", runner=FakeLaunchNull([4000, 61195], [])))
+    check("app_pids: reads every pid from the macOS 27 NULL-field record", got == [4000, 61195],
+          f"{got} {err}")
+    fl = FakeLaunchNull([], [5150])
+    pid, err = attempt(lambda: focus.launch(app, home(), runner=fl, sleep=lambda s: None,
+                                            real=REAL))
+    check("launch: finds the app when lsappinfo prints the macOS 27 record", pid == 5150,
+          f"{pid} {err}")
+
     fl = FakeLaunch([4000], [4000, 5150])
-    _, err = attempt(lambda: focus.launch(app, runner=fl, sleep=lambda s: None))
+    _, err = attempt(lambda: focus.launch(app, home(), runner=fl, sleep=lambda s: None, real=REAL))
     check("launch: refuses when the bundle id already runs (which pid is ours would be a guess)",
           isinstance(err, focus.FocusError) and not any(c[0] == "open" for c in fl.calls),
           f"{err} {fl.calls}")
 
     fl = FakeLaunch([], [])
     ticks = iter(range(0, 1000, 10))
-    _, err = attempt(lambda: focus.launch(app, runner=fl, sleep=lambda s: None, wait_s=30,
-                                          clock=ticks.__next__))
+    _, err = attempt(lambda: focus.launch(app, home(), runner=fl, sleep=lambda s: None, wait_s=30,
+                                          clock=ticks.__next__, real=REAL))
     check("launch: an app that never starts fails loud", isinstance(err, focus.FocusError),
           str(err))
 
     fl = FakeLaunch([], [1, 2])
-    _, err = attempt(lambda: focus.launch(app, runner=fl, sleep=lambda s: None))
+    _, err = attempt(lambda: focus.launch(app, home(), runner=fl, sleep=lambda s: None, real=REAL))
     check("launch: two processes after one launch fail loud", isinstance(err, focus.FocusError),
           str(err))
+
+    # ------------------------------------------------------------ never the developer's home
+
+    os.environ["FOCUS_TEST_LEAK"] = "a session token would ride along"
+    ws = os.path.join(LANE, "workspace")
+    fl = FakeLaunch([], [5150])
+    pid, err = attempt(lambda: focus.launch(app, home(), None, runner=fl, sleep=lambda s: None,
+                                            args=[ws], real=REAL))
+    opened = [c for c in fl.calls if c[0] == "open"]
+    argv = opened[0] if opened else []
+    check("home: the lane HOME, ZDOTDIR, HISTFILE and XDG dirs travel as --env",
+          pid == 5150 and all(f"{k}={v}" in argv for k, v in home().items()), f"{err} {argv}")
+    check("home: the app is launched on its folder, as the last argv",
+          argv[-2:] == ["--args", ws], str(argv))
+    env = fl.open_env or {}
+    check("home: `open` itself runs with the lane HOME, not this shell's",
+          env.get("HOME") == LANE and env.get("ZDOTDIR") == LANE, str(env))
+    check("home: `open` runs with the system PATH and none of this shell's other variables",
+          env.get("PATH") == focus.OPEN_PATH and "FOCUS_TEST_LEAK" not in env, str(env))
+    os.environ.pop("FOCUS_TEST_LEAK")
+
+    _, err = attempt(lambda: focus.check_inherited(home(), {"FOCUS_TEST_INHERITED": "made-up"},
+                                                   real=REAL))
+    check("inherit: a variable the app is not otherwise given passes (control)", err is None,
+          str(err))
+    _, err = attempt(lambda: focus.check_inherited(
+        home(FOCUS_TEST_GIVEN="declared-value"), {"FOCUS_TEST_GIVEN": "made-up-inherited"},
+        real=REAL))
+    check("inherit FIRES: a variable already given to the app is refused, naming it only",
+          isinstance(err, focus.FocusError) and "FOCUS_TEST_GIVEN" in str(err)
+          and "already given" in str(err) and "made-up-inherited" not in str(err), str(err))
+
+    real_cargo = os.path.join(REAL, ".cargo", "bin")
+    # The developer's home in another letter case: the same folder on a volume that ignores case.
+    upper = os.path.join(BOX, "USERS", "DEV")
+    # A symlink into the developer's home reached through a variable or argument, never HOME.
+    into = os.path.join(BOX, "link-into")
+    os.symlink(REAL, into)
+    # The folder holding the developer's home, spelled through the data volume: an existing folder.
+    holder = "/System/Volumes/Data" + os.path.realpath(os.path.dirname(REAL))
+    check("precondition: the data-volume spelling of the test home's folder exists",
+          os.path.isdir(holder), holder)
+    for name, env, args, log in [
+            ("HOME and its dirs are the developer's home in upper case",
+             home(**{v: os.path.join(upper, os.path.relpath(p, LANE)) if p != LANE else upper
+                     for v, p in home().items() if v in focus.HOME_VARS}), (), None),
+            ("a launch folder in the developer's home in upper case", home(),
+             [os.path.join(upper, "Desktop")], None),
+            ("HYLLA_DATA_DIR in the developer's home in upper case",
+             home(HYLLA_DATA_DIR=os.path.join(upper, "data")), (), None),
+            ("a variable carrying the home after `=`",
+             home(X="--root=" + os.path.join(REAL, "Desktop")), (), None),
+            ("a variable carrying `~` after `=`", home(X="--root=~/Desktop"), (), None),
+            ("a variable carrying the home after a space", home(X="--a " + REAL), (), None),
+            ("a file URL to the home", home(X="file://" + REAL), (), None),
+            ("a launch argument in option form", home(), ["--root=" + REAL], None),
+            ("a launch argument as a glued short option", home(), ["-R" + REAL], None),
+            ("HYLLA_DATA_DIR through a symlink into the developer's home",
+             home(HYLLA_DATA_DIR=os.path.join(into, "data")), (), None),
+            ("a launch argument through a symlink into the developer's home", home(), [into], None),
+            ("an option value through a symlink into the developer's home",
+             home(X="--root=" + os.path.join(into, "Desktop")), (), None),
+            ("no HOME at all (the app would get launchd's, the developer's)",
+             {"HYLLA_DATA_DIR": "/d"}, (), None),
+            ("HOME missing while the rest is set", home(HOME=None), (), None),
+            ("ZDOTDIR missing (zsh would read the developer's startup files)",
+             home(ZDOTDIR=None), (), None),
+            ("HISTFILE missing", home(HISTFILE=None), (), None),
+            ("HOME is the developer's home", home(HOME=REAL), (), None),
+            ("HOME is inside the developer's home", home(HOME=os.path.join(REAL, ".cargo")), (),
+             None),
+            ("HOME holds the developer's home", home(HOME=os.path.dirname(REAL)), (), None),
+            ("HOME is a symlink to the developer's home",
+             home(HOME=os.path.join(BOX, "link-home")), (), None),
+            ("ZDOTDIR outside the lane HOME", home(ZDOTDIR=BOX), (), None),
+            ("HISTFILE in the developer's home",
+             home(HISTFILE=os.path.join(REAL, ".zsh_history")), (), None),
+            ("an XDG dir outside the lane HOME", home(XDG_CONFIG_HOME="/tmp"), (), None),
+            ("PATH reaching into the developer's home",
+             home(PATH="/usr/bin:" + real_cargo), (), None),
+            ("a variable spelled with ~", home(HYLLA_DATA_DIR="~/data"), (), None),
+            ("a launch folder in the developer's home", home(), [REAL], None),
+            ("a log in the developer's home", home(), (), os.path.join(REAL, "app.log")),
+            # /usr/share/firmlinks maps /Users and /Volumes onto the data volume, and realpath
+            # does not follow a firmlink, so the data-volume spelling names the same folder.
+            ("a variable naming the home through the data volume",
+             home(X="/System/Volumes/Data" + REAL), (), None),
+            ("a launch folder in the home through the data volume, in upper case", home(),
+             ["/SYSTEM/Volumes/Data" + os.path.join(REAL, "Desktop")], None),
+            ("HOME and its dirs hold the developer's home through the data volume",
+             home(**{v: os.path.join(holder, os.path.relpath(p, LANE)) if p != LANE else holder
+                     for v, p in home().items() if v in focus.HOME_VARS}), (), None),
+            # `open_env` hands the app the account's real name as USER and LOGNAME.
+            ("a variable spelling the account as $USER",
+             home(HYLLA_DATA_DIR=os.path.dirname(REAL) + "/$USER/data"), (), None),
+            ("a launch folder spelling the account as ${LOGNAME}", home(),
+             [os.path.dirname(REAL) + "/${LOGNAME}"], None),
+            ("an option value spelling the account as ${USER}",
+             home(X="--root=" + os.path.dirname(REAL) + "/${USER}/Desktop"), (), None),
+            ("a variable carrying $HOME", home(X="--root=$HOME/Desktop"), (), None),
+            ("a file URL with host localhost", home(X="file://localhost" + REAL), (), None),
+            ("a launch folder as a file URL with host LOCALHOST", home(),
+             ["FILE://LOCALHOST" + os.path.join(REAL, "Desktop")], None),
+            ("a percent-encoded file URL", home(X="file://" + REAL.replace("dev", "d%65v")), (),
+             None),
+            ("a file URL with every slash percent-encoded", home(),
+             ["file://" + REAL.replace("/", "%2F")], None),
+            ("a launch folder relative to /", home(), [os.path.relpath(REAL, "/")], None),
+            ("a launch folder relative to /, even inside the lane", home(),
+             [os.path.relpath(ws, "/")], None)]:
+        if name.startswith("HOME is a symlink"):
+            os.symlink(REAL, os.path.join(BOX, "link-home"))
+        fl = FakeLaunch([], [5150])
+        _, err = attempt(lambda: focus.launch(app, env, log, runner=fl, sleep=lambda s: None,
+                                              args=args, real=REAL))
+        check(f"home REFUSES: {name}, before anything runs",
+              isinstance(err, focus.FocusError) and not fl.calls, f"{err} {fl.calls}")
+
+    # Control for the cases above: option forms and spaces naming lane folders still launch.
+    fl = FakeLaunch([], [5150])
+    pid, err = attempt(lambda: focus.launch(
+        app, home(X="--root=" + ws + " --b=" + LANE, PATH=focus.OPEN_PATH), runner=fl,
+        sleep=lambda s: None, args=["--root=" + ws, "-R" + ws], real=REAL))
+    check("home ACCEPTS: option forms and spaces that name only lane folders",
+          pid == 5150, f"{pid} {err}")
+
+    fl = FakeLaunch([], [5150])
+    _, err = attempt(lambda: focus.launch(app, home(HOME=focus.real_home()), runner=fl,
+                                          sleep=lambda s: None))
+    check("home REFUSES: this account's real home, read from the password database",
+          isinstance(err, focus.FocusError) and not fl.calls, f"{err} {fl.calls}")
+
+    _, err = attempt(lambda: focus.lane_env("a", {"HOME": LANE}))
+    check("lane_env: a caller's own HOME is refused, never merged over the lane's",
+          isinstance(err, focus.FocusError), str(err))
+    saved, err = sys.stderr, None
+    sys.stderr = open(os.devnull, "w")
+    try:
+        focus.main(["open-binary", "/x/hylla-app", "--bundle-id", "app.hylla.test.a"])
+    except SystemExit as e:  # argparse's refusal
+        err = e
+    except Exception as e:  # noqa: BLE001 - the check below names it
+        err = e
+    finally:
+        sys.stderr.close()
+        sys.stderr = saved
+    check("open-binary: refuses to run without --job, whose HOME it launches with",
+          isinstance(err, SystemExit) and err.code == 2, repr(err))
 
     fl = FakeLaunch([], [5150])
     got, err = attempt(lambda: focus.open_shared(app, runner=fl, sleep=lambda s: None))

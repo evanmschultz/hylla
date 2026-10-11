@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
-import { fireEvent } from "@testing-library/dom";
+import { createEvent, fireEvent } from "@testing-library/dom";
 import type { Terminal } from "@xterm/xterm";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { scrollHistory, takeRows, trackTouchScroll } from "./touchScroll";
 
 const ROW = 20;
@@ -258,6 +258,58 @@ describe("trackTouchScroll", () => {
     expect(wheels).toHaveLength(0);
   });
 
+  /** A move as the page hands it on, and whether it was kept from the page. */
+  function moveTo(el: HTMLElement, y: number): boolean {
+    const e = createEvent.touchMove(el, finger(y));
+    fireEvent(el, e);
+    return e.defaultPrevented;
+  }
+
+  // A selection's handle is dragged by the system, from the page's moves.
+  it("leaves a drag that starts on a selection's handle to the selection", () => {
+    const { term, wheels } = fakeTerm("alternate");
+    const el = document.createElement("div");
+    document.body.append(el);
+    trackTouchScroll(el, {
+      term: () => term,
+      rowHeight: () => ROW,
+      yields: (at) => at.y === 100,
+    });
+
+    fireEvent.touchStart(el, finger(100));
+    expect(moveTo(el, 150)).toBe(false);
+    expect(moveTo(el, 200)).toBe(false);
+    fireEvent.touchEnd(el, { touches: [] });
+    expect(wheels).toHaveLength(0);
+
+    // Anywhere else the same drag scrolls.
+    fireEvent.touchStart(el, finger(300));
+    expect(moveTo(el, 350)).toBe(true);
+    expect(moveTo(el, 400)).toBe(true);
+    fireEvent.touchEnd(el, { touches: [] });
+    expect(wheels.length).toBeGreaterThan(0);
+  });
+
+  // A long-press selects while the finger is still down; moving on widens it.
+  it("leaves the selection a drag whose long-press just made one", () => {
+    const { term, wheels } = fakeTerm("alternate");
+    const el = document.createElement("div");
+    document.body.append(el);
+    let selected = false;
+    trackTouchScroll(el, {
+      term: () => term,
+      rowHeight: () => ROW,
+      yields: () => selected,
+    });
+
+    fireEvent.touchStart(el, finger(100));
+    selected = true;
+    expect(moveTo(el, 150)).toBe(false);
+    expect(moveTo(el, 200)).toBe(false);
+    fireEvent.touchEnd(el, { touches: [] });
+    expect(wheels).toHaveLength(0);
+  });
+
   it("stops listening once unbound", () => {
     const { term, wheels } = fakeTerm("alternate");
     const el = document.createElement("div");
@@ -271,5 +323,66 @@ describe("trackTouchScroll", () => {
     drag(el, 100, 120, 200);
 
     expect(wheels).toHaveLength(0);
+  });
+});
+
+/** A touch `t` ms into the gesture, so the drag has the speed it is given. */
+function timed(
+  el: HTMLElement,
+  type: "touchStart" | "touchMove" | "touchEnd",
+  y: number | null,
+  t: number,
+): void {
+  const e = createEvent[type](el, y === null ? { touches: [] } : finger(y));
+  Object.defineProperty(e, "timeStamp", { value: t });
+  fireEvent(el, e);
+}
+
+/**
+ * A cover over the grid gives way while the rows are moving (DL-526), so the
+ * drag says when it starts and when the view comes to rest.
+ */
+describe("trackTouchScroll's drag signal", () => {
+  function tracked() {
+    const { term } = fakeTerm("alternate");
+    const el = document.createElement("div");
+    document.body.append(el);
+    const said: boolean[] = [];
+    trackTouchScroll(el, {
+      term: () => term,
+      rowHeight: () => ROW,
+      onDrag: (d) => said.push(d),
+    });
+    return { el, said };
+  }
+
+  it("says nothing for a tap", () => {
+    const { el, said } = tracked();
+    timed(el, "touchStart", 100, 0);
+    timed(el, "touchMove", 104, 100);
+    timed(el, "touchEnd", null, 100);
+    expect(said).toEqual([]);
+  });
+
+  it("says a slow drag starts, and ends where the finger lifts", () => {
+    const { el, said } = tracked();
+    timed(el, "touchStart", 100, 0);
+    timed(el, "touchMove", 140, 1000);
+    expect(said).toEqual([true]);
+    timed(el, "touchEnd", null, 1000);
+    expect(said).toEqual([true, false]);
+  });
+
+  it("keeps a flung view moving until its glide stops", async () => {
+    const { el, said } = tracked();
+    timed(el, "touchStart", 100, 0);
+    timed(el, "touchMove", 140, 20);
+    timed(el, "touchMove", 180, 40);
+    timed(el, "touchEnd", null, 40);
+    // Still gliding: the rows are still moving under the reader.
+    expect(said).toEqual([true]);
+    await vi.waitFor(() => expect(said).toEqual([true, false]), {
+      timeout: 5000,
+    });
   });
 });

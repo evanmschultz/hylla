@@ -107,11 +107,32 @@ pub fn plan_kinds(
     units: &EmbeddingUnits,
     containers: &LanguageContainers,
 ) -> Result<IngestPlan, BageBuildError<StorageError>> {
+    plan_of(
+        walked
+            .iter()
+            .map(|file| runner::minted_kinds(parser, read, file).map(|kinds| (file, kinds))),
+        units,
+        containers,
+    )
+}
+
+/// [`plan_kinds`] over kinds already read, one entry per walked file: an
+/// ingest plans from the parse it builds from, never from a second one.
+///
+/// # Errors
+/// The first entry's failure.
+pub(crate) fn plan_of<'w>(
+    minted: impl IntoIterator<
+        Item = Result<(&'w WalkedFile, MintedKinds), BageBuildError<StorageError>>,
+    >,
+    units: &EmbeddingUnits,
+    containers: &LanguageContainers,
+) -> Result<IngestPlan, BageBuildError<StorageError>> {
     let mut plan = IngestPlan::default();
     plan.add(ARTIFACT_KIND, &KindSource::Artifact);
 
-    for file in walked {
-        let kinds = runner::minted_kinds(parser, read, file)?;
+    for entry in minted {
+        let (file, kinds) = entry?;
         let (source, language) = match file.route {
             Route::Bage(lang) => (KindSource::Language(lang.name().to_owned()), Some(lang)),
             Route::Doc => (
@@ -183,12 +204,10 @@ mod tests {
 
     use camino::Utf8PathBuf;
     use hylla_model::{
-        ArtifactRef, ContainerScope, LanguageContainer, Node, NodeId, Scope, Snapshot, UnitClass,
-        UnitRules,
+        ArtifactRef, ContainerScope, LanguageContainer, Scope, Snapshot, UnitClass, UnitRules,
     };
 
     use super::*;
-    use crate::builder::registry::NodeLookup;
     use crate::builder::{
         CodeBuilder, MARKDOWN_FILE_KIND, MARKDOWN_SECTION_KIND, PAGE_CHUNK_KIND, PAGED_DOC_KIND,
         PAGED_PAGE_KIND,
@@ -305,17 +324,6 @@ mod tests {
         assert!(plan.sources("code.function_item").is_none());
     }
 
-    struct FreshStore;
-
-    #[async_trait::async_trait]
-    impl NodeLookup for FreshStore {
-        type Error = std::convert::Infallible;
-
-        async fn lookup(&self, _scope: &Scope, _id: &NodeId) -> Result<Option<Node>, Self::Error> {
-            Ok(None)
-        }
-    }
-
     const ACQUIRES: &str = "pub fn open() {\n    let _f = std::fs::File::open(\"x\");\n}\n";
 
     /// A user-declared tier-2 kind classed as a summarized unit plans under the
@@ -340,7 +348,13 @@ mod tests {
             .parse_bytes(Utf8Path::new("src/lib.rs"), ACQUIRES.as_bytes())
             .expect("parse");
         let artifact = ArtifactRef::new("github.com/me/acquires", "main").expect("artifact");
-        let built = CodeBuilder::new(&FreshStore)
+        // A first ingest's base: a real store holding nothing.
+        let store = crate::pipeline::StorageNodeLookup::holding(
+            &Scope::Artifact(artifact.clone()),
+            Vec::new(),
+        )
+        .await;
+        let built = CodeBuilder::new(&store)
             .build_file(
                 &artifact,
                 Snapshot::committed(1).expect("snapshot"),

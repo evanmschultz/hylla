@@ -1,6 +1,7 @@
-import AxeBuilder from "@axe-core/playwright";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
+import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL, backendRoute } from "./backend";
+import { cardActionsTrigger, openCardHeader } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 
 /**
@@ -26,14 +27,23 @@ async function boardCards(page: Page): Promise<FreeCard[]> {
   return ((await res.json()) as { free_cards: FreeCard[] }).free_cards;
 }
 
-/** This project's card to delete; `undefined` once it is gone. */
+/**
+ * This project's card to delete; `undefined` once it is gone. Its place in
+ * the column is left out: every project's seeded cards share Backlog, so the
+ * place moves while this card does not.
+ */
 async function deleteTarget(
   page: Page,
   project: string,
 ): Promise<FreeCard | undefined> {
-  return (await boardCards(page)).find((c) =>
+  const card = (await boardCards(page)).find((c) =>
     c.id.endsWith(`/e2e-delete-${project}`),
   );
+  if (card === undefined) return undefined;
+  const { position: _place, ...rest } = card as FreeCard & {
+    position?: unknown;
+  };
+  return rest;
 }
 
 async function openPanel(page: Page, card: FreeCard) {
@@ -47,15 +57,32 @@ async function openPanel(page: Page, card: FreeCard) {
   await page.keyboard.press("Enter");
   const detail = page.getByTestId("kanban-card-detail");
   await expect(detail).toBeVisible();
-  // Delete ends the card, closed until asked for; opened by keyboard, as a
-  // person without a pointer would.
-  const more = detail.getByText("Delete this card", { exact: true });
+  await openCardHeader(detail);
+  // Delete only in the card's one bar, named, never in its body.
   await expect(
-    detail.getByRole("button", { name: "Delete card" }),
-  ).toBeHidden();
-  await more.focus();
-  await page.keyboard.press("Enter");
+    detail.getByTestId("kanban-card-body").getByRole("button", {
+      name: /delete/i,
+    }),
+  ).toHaveCount(0);
   return { button, detail };
+}
+
+/**
+ * Asks to delete by keyboard, as a person without a pointer would: from the
+ * last row of the list the card's one ⋯ opens (DL-610 item 1).
+ *
+ * @returns the control that asked, where focus goes back to
+ */
+async function askToDelete(page: Page, detail: Locator) {
+  const trigger = await cardActionsTrigger(detail);
+  await trigger.focus();
+  await page.keyboard.press("Enter");
+  const row = page.getByRole("menu").getByRole("menuitem", { name: "Delete…" });
+  await expect(row).toBeVisible();
+  await page.keyboard.press("End");
+  await expect(row).toBeFocused();
+  await page.keyboard.press("Enter");
+  return trigger;
 }
 
 test.describe("board card delete (live devserver)", () => {
@@ -84,11 +111,11 @@ test.describe("board card delete (live devserver)", () => {
         }),
       });
     });
-    await detail.getByRole("button", { name: "Delete card" }).click();
+    await askToDelete(page, detail);
     const ask = page.getByRole("alertdialog", {
       name: `Delete “${card.title}”?`,
     });
-    await ask.getByRole("button", { name: "Delete" }).click();
+    await ask.getByRole("button", { name: "Delete card" }).click();
 
     const alert = detail.getByRole("alert");
     await expect(alert).toBeVisible();
@@ -117,16 +144,13 @@ test.describe("board card delete (live devserver)", () => {
       );
     const { detail } = await openPanel(page, card);
 
-    const del = detail.getByRole("button", { name: "Delete card" });
-    await del.scrollIntoViewIfNeeded();
-    await expect(del).toBeVisible();
+    await cardActionsTrigger(detail);
     await page.screenshot({
       path: testInfo.outputPath(`board-card-delete-panel-${project}.png`),
     });
 
     // Cancel first: nothing changes.
-    await del.focus();
-    await page.keyboard.press("Enter");
+    const actions = await askToDelete(page, detail);
     const ask = page.getByRole("alertdialog", {
       name: `Delete “${card.title}”?`,
     });
@@ -134,7 +158,7 @@ test.describe("board card delete (live devserver)", () => {
     await expect(ask).toContainText("This can't be undone.");
     // An empty card still says what a delete takes, in words, then the count.
     await expect(ask).toContainText(
-      "Its questions, answers, comments and outcomes go with it.",
+      "Its questions, replies, comments and outcomes go with it.",
     );
     await expect(ask).toContainText("On it now: none of these.");
     const cancel = ask.getByRole("button", { name: "Cancel" });
@@ -170,17 +194,20 @@ test.describe("board card delete (live devserver)", () => {
     });
     await page.keyboard.press("Enter");
     await expect(ask).toBeHidden();
+    // Back where the person was: the control that asked.
+    await expect(actions).toBeFocused();
     expect(await deleteTarget(page, project), "Cancel deletes nothing").toEqual(
       card,
     );
 
     // Now for real, by keyboard: Tab from Cancel to Delete.
-    await del.focus();
-    await page.keyboard.press("Enter");
+    await askToDelete(page, detail);
     await expect(ask).toBeVisible();
     await expect(cancel).toBeFocused();
     await page.keyboard.press("Tab");
-    await expect(ask.getByRole("button", { name: "Delete" })).toBeFocused();
+    await expect(
+      ask.getByRole("button", { name: "Delete card" }),
+    ).toBeFocused();
     await page.keyboard.press("Enter");
 
     await expect(detail).toBeHidden();

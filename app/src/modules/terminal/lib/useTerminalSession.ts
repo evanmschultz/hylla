@@ -1,15 +1,10 @@
 import { ensureMonoFontsLoaded } from "@/lib/fonts";
 import type { ConnectionError } from "@/lib/remote/connection";
 import type { CloseInfo } from "@/lib/remote/frames";
+import { onLinkStatus } from "@/lib/remote/linkStatus";
 import { isPtyGone } from "@/lib/remote/ptyGone";
-import { isLinkFailure } from "@/mobile/ipc/routes";
+import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { usePreferencesStore } from "@/modules/settings/preferences";
-import {
-  terminalBaseFontSize,
-  terminalFontFamilyOf,
-  terminalFontWeightOf,
-  terminalLetterSpacingOf,
-} from "@/modules/settings/store";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { SearchAddon } from "@xterm/addon-search";
@@ -25,6 +20,7 @@ import { clockMark, commandForgotten } from "./commandClock";
 import { DormantRing } from "./dormantRing";
 import { applyTypedModifiers } from "./keyBar";
 import { launchCommandFault } from "./launchCommand";
+import { TYPING_NOT_SENT } from "./linkAwayWords";
 import {
   type CommandMark,
   createShellIntegrationState,
@@ -39,25 +35,24 @@ import {
   type Reattached,
   type ReattachReply,
   type Replayed,
+  reattachOwnPty,
   reattachPty,
 } from "./pty-bridge";
 import { attachRemote, type RemoteTarget } from "./remote-bridge";
+import { noteTerminalActivity } from "./terminalNames";
 import "../block/block.css";
 import { ensureAgentActivityListener, isAgentActivePty } from "./agentActivity";
 import {
   acquireSlot,
   applyBackgroundActive,
   applyCursorBlink,
-  applyFontFamily,
-  applyFontSize,
-  applyFontWeight,
-  applyLetterSpacing,
   applyTheme as applyPoolTheme,
   applyScrollback,
   applyWebglPreference,
   configureRendererPool,
   discardRetainedSlot,
   disposeLeafSlot,
+  ensureTerminalFace,
   focusSlot,
   focusSlotOnShow,
   getLiveSlotForLeaf,
@@ -73,6 +68,7 @@ import {
 } from "./rendererPool";
 import { applySoftKeyboard, subscribeSoftKeyboard } from "./softKeyboard";
 import { ownedByAnother, type Screen, watchOwnership } from "./terminalOwner";
+import { selectedText } from "./textLayer";
 
 type Callbacks = {
   onSearchReady?: (addon: SearchAddon) => void;
@@ -140,6 +136,10 @@ type Session = {
   replyMute: number;
   // The replay went to the dormant ring, so the next bind parses it.
   replayInRing: boolean;
+  // The last replay was the desktop's newest part only: older output is there.
+  replayCut: boolean;
+  // A mirrored replay has begun and not yet ended; its answers are muted.
+  remoteReplaying: boolean;
   // The write failure last said in the pane, until a write lands again: one
   // line per fault, never one per keystroke.
   writeFault: string | null;
@@ -236,8 +236,7 @@ function writePty(
 
 // Link words are the phone's: RemoteNotConnected and a dropped link's
 // RemoteError only ever come from its router.
-const LINK_AWAY_WORDS =
-  "Not sent: the phone can't reach your computer. Type it again once it's back.";
+const LINK_AWAY_WORDS = `This device can't reach your computer. ${TYPING_NOT_SENT}`;
 
 function writeFailed(
   leafId: number,
@@ -252,6 +251,10 @@ function writeFailed(
     return;
   }
   const link = isLinkFailure(e);
+  // The link dropped under a write already sent: the shell may have run it,
+  // and the reattach replay shows what it printed. "Not sent" would be a
+  // guess, and a wrong one gets the command typed twice.
+  if (link && !neverSent(e)) return;
   const fault = link
     ? LINK_AWAY_WORDS
     : `Typing did not reach this shell: ${String(e)
@@ -278,24 +281,69 @@ function terminalGone(leafId: number, s: Session): void {
 }
 
 /**
- * Asks the desktop whether it still has each terminal this window opened
- * itself, by an empty write that types nothing. A mirrored leaf is the
- * desktop's own and is checked against its listing instead.
+ * Takes every terminal this window opened itself back onto the link that is
+ * up now. The dropped link ended their output channels, so each shell kept
+ * taking typing while its output reached nobody. The replay redraws the
+ * screen with what the shell printed meanwhile; the desktop answers "gone"
+ * for a terminal it no longer has. A mirrored leaf is the desktop's own, and
+ * its connection attaches again by itself.
  */
-export function probeOwnTerminals(): void {
+function reattachOwnTerminals(): void {
   for (const [leafId, s] of sessions) {
     const pty = s.pty;
     if (!pty || s.remote || s.shellExited || s.disposed) continue;
-    pty.write("").catch((e: unknown) => {
-      if (s.disposed || s.pty !== pty) return;
-      if (isPtyGone(e)) terminalGone(leafId, s);
-      // Nothing was typed, so a failed ask has nothing to un-type: the link
-      // dot says a link failure, and anything else is for the log.
-      else if (!isLinkFailure(e))
-        console.error("[hylla] could not ask after terminal", pty.id, e);
-    });
+    const gate = replayGate(leafId, s);
+    reattachOwnPty(pty.id, {
+      ...ownHandlers(leafId, s),
+      onData: gate.onData,
+    }).then(
+      (got) => {
+        if (s.disposed || s.pty !== pty) return;
+        s.pty = got.session;
+        // The screen already holds what the replay redraws; drawn over it,
+        // every line would show twice.
+        if (got.replayBytes > 0) resetForReplay(leafId, s);
+        gate.open(got);
+        const why = goneWords(got);
+        if (why !== null)
+          gate.whenReplayed(() => {
+            if (!s.disposed) sayGone(leafId, s, why);
+          });
+      },
+      (e: unknown) => {
+        if (s.disposed || s.pty !== pty) return;
+        if (isPtyGone(e)) {
+          terminalGone(leafId, s);
+          return;
+        }
+        // The link went again; the next one takes the output back.
+        if (isLinkFailure(e)) return;
+        const why = String(e)
+          .replace(/[\x00-\x1f\x7f]/g, " ")
+          .slice(0, 300);
+        deliverPtyBytes(
+          leafId,
+          textEncoder.encode(
+            `\r\n\x1b[31m[hylla] This terminal's output did not come back after the link returned: ${why}\x1b[0m\r\n`,
+          ),
+        );
+      },
+    );
   }
 }
+
+// Only a link that dropped and came back owes the reattach: the first link is
+// the one every terminal was opened on.
+let linkWasLost = false;
+onLinkStatus((status) => {
+  if (status === "lost") {
+    linkWasLost = true;
+    return;
+  }
+  if (status !== "live" || !linkWasLost) return;
+  linkWasLost = false;
+  reattachOwnTerminals();
+});
 
 export function writeToSession(leafId: number, data: string): boolean {
   const s = sessions.get(leafId);
@@ -343,7 +391,8 @@ export function clearLeafBlockSelection(leafId: number): boolean {
 }
 
 export function leafGridSelection(leafId: number): string | null {
-  const sel = getSlotForLeaf(leafId)?.term.getSelection() ?? "";
+  const term = getSlotForLeaf(leafId)?.term;
+  const sel = term ? selectedText(term) : "";
   return sel.length > 0 ? sel : null;
 }
 
@@ -466,6 +515,15 @@ export function ptyIdForLeaf(leafId: number): number | null {
   return sessions.get(leafId)?.pty?.id ?? null;
 }
 
+/**
+ * The desktop's own id for the shell behind `leafId`: the pty it opened
+ * here, or the desktop session this page mirrors. `null` when neither.
+ */
+export function desktopPtyForLeaf(leafId: number): number | null {
+  const s = sessions.get(leafId);
+  return s?.pty?.id ?? s?.remote?.sessionId ?? null;
+}
+
 export function subscribePtyId(leafId: number, cb: () => void): () => void {
   let set = ptyIdListeners.get(leafId);
   if (!set) {
@@ -478,6 +536,36 @@ export function subscribePtyId(leafId: number, cb: () => void): () => void {
     live?.delete(cb);
     if (live && live.size === 0) ptyIdListeners.delete(leafId);
   };
+}
+
+const replayCutListeners = new Map<number, Set<() => void>>();
+
+/**
+ * Whether the desktop sent `leafId` only the newest part of its terminal, so
+ * the top of this phone's history is not the top of the terminal's.
+ */
+export function leafReplayCut(leafId: number): boolean {
+  return sessions.get(leafId)?.replayCut ?? false;
+}
+
+export function subscribeReplayCut(leafId: number, cb: () => void): () => void {
+  let set = replayCutListeners.get(leafId);
+  if (!set) {
+    set = new Set();
+    replayCutListeners.set(leafId, set);
+  }
+  set.add(cb);
+  return () => {
+    const live = replayCutListeners.get(leafId);
+    live?.delete(cb);
+    if (live && live.size === 0) replayCutListeners.delete(leafId);
+  };
+}
+
+function setReplayCut(leafId: number, s: Session, cut: boolean): void {
+  if (s.replayCut === cut) return;
+  s.replayCut = cut;
+  for (const cb of replayCutListeners.get(leafId) ?? []) cb();
 }
 
 function leafBusy(s: Session): boolean {
@@ -554,6 +642,22 @@ ensureAgentActivityListener((ptyId) => {
   if (s) scheduleHiddenRelease(leafId, s);
 });
 
+/**
+ * Why typing sent now would reach no shell, or null when it would. The
+ * bridge below and xterm's disabled stdin both drop typing without a word, so
+ * a paste asks first and is never shown as done when it went nowhere.
+ */
+function typingRefusal(s: Session): string | null {
+  if (s.replyMute > 0)
+    return "it is redrawing its screen; try again in a moment";
+  if (s.spawnFailed)
+    return "its shell is not running; press Enter in it for a new shell";
+  if (s.shellExited) return "its shell has ended";
+  if (s.blocks && s.blockMode === "prompt")
+    return "at a prompt it takes typing in the input bar below";
+  return null;
+}
+
 configureRendererPool({
   resolveLeaf(leafId) {
     const s = sessions.get(leafId);
@@ -570,6 +674,7 @@ configureRendererPool({
         if (s.pty) writePty(leafId, s, s.pty, data);
         else queuePendingInput(s, data);
       },
+      inputRefusal: () => typingRefusal(s),
       resizePty: (cols, rows) => {
         // The desktop owns a remote session's size; only its Size frames set
         // it. A terminal another device took is theirs on the same terms, and
@@ -679,12 +784,16 @@ function ensureSession(
     ownerWatch: null,
     replyMute: 0,
     replayInRing: false,
+    replayCut: false,
+    remoteReplaying: false,
     writeFault: null,
   };
   sessions.set(leafId, session);
 
   session.ready = (async () => {
     await ensureMonoFontsLoaded();
+    // After detection, which decides what a blank face names.
+    await ensureTerminalFace();
     await document.fonts.ready;
   })();
 
@@ -726,7 +835,7 @@ function sayScreen(leafId: number, s: Session): void {
     deliverPtyBytes(
       leafId,
       new TextEncoder().encode(
-        `\r\n\x1b[31m[hylla] this phone's size was refused: ${String(e).replace(/[\x00-\x1f\x7f]/g, " ")}\x1b[0m\r\n`,
+        `\r\n\x1b[31m[hylla] this device's size was refused: ${String(e).replace(/[\x00-\x1f\x7f]/g, " ")}\x1b[0m\r\n`,
       ),
     );
   });
@@ -739,6 +848,7 @@ function deliverPtyBytes(leafId: number, bytes: Uint8Array): void {
   // leaves whose buffer was stolen or never bound.
   const slot = getLiveSlotForLeaf(leafId);
   if (slot) slot.term.write(bytes);
+  else if (s.remoteReplaying) s.dormantRing.pushWhole(bytes);
   else s.dormantRing.push(bytes);
 }
 
@@ -867,6 +977,17 @@ function sayGone(leafId: number, s: Session, why: string): void {
 
 const QUEUE_MARK = new Uint8Array(0);
 
+/**
+ * Whether `term` is still this leaf's grid. A reset queued behind a write runs
+ * from xterm's parse timer, which outlives the terminal's dispose (a closed
+ * pane, an idle reap); there it asks for a frame that reads a renderer that is
+ * gone. A snap queued outside the write queue may run after the grid has
+ * passed to another leaf.
+ */
+function isLeafGrid(leafId: number, term: Terminal): boolean {
+  return getLiveSlotForLeaf(leafId)?.term === term;
+}
+
 // The reset rides the write queue: a bare reset() runs before output already
 // queued is parsed, and that stale output would land on the fresh screen.
 function resetForReplay(leafId: number, s: Session): void {
@@ -874,7 +995,35 @@ function resetForReplay(leafId: number, s: Session): void {
   s.dormantRing = new DormantRing();
   s.altScreenAtRelease = false;
   const term = getLiveSlotForLeaf(leafId)?.term;
-  term?.write(QUEUE_MARK, () => term.reset());
+  term?.write(QUEUE_MARK, () => {
+    if (isLeafGrid(leafId, term)) term.reset();
+  });
+}
+
+/**
+ * A mirrored replay is muted as a reattach's is: it opens with the desktop
+ * terminal's modes and repeats its queries, and xterm answers both as if
+ * typed. Once per replay however many begin, since a link that drops
+ * mid-replay begins another and never ends the first.
+ */
+function muteRemoteReplay(s: Session): void {
+  if (s.remoteReplaying) return;
+  s.remoteReplaying = true;
+  s.replyMute++;
+}
+
+// Lifted once the replay parses: a grid draws it now, a ring when it binds.
+function unmuteRemoteReplay(leafId: number, s: Session): void {
+  if (!s.remoteReplaying) return;
+  s.remoteReplaying = false;
+  const term = getLiveSlotForLeaf(leafId)?.term;
+  if (!term) {
+    s.replayInRing = true;
+    return;
+  }
+  term.write(QUEUE_MARK, () => {
+    s.replyMute = Math.max(0, s.replyMute - 1);
+  });
 }
 
 function applyRemoteSize(
@@ -1012,7 +1161,7 @@ function writeReplay(
       if (back) term.resize(back[0], back[1]);
     });
   } else {
-    s.dormantRing.push(bytes);
+    s.dormantRing.pushWhole(bytes);
     s.replayInRing = true;
   }
   noteReplay(leafId, got.replayed);
@@ -1074,23 +1223,9 @@ function runRestoreLaunch(leafId: number, s: Session, pty: PtySession): void {
   writePty(leafId, s, pty, `${cmd}\r`);
 }
 
-async function openPtyForSession(
-  leafId: number,
-  s: Session,
-  cwd: string | undefined,
-): Promise<PtySession> {
-  if (s.remote) {
-    return attachRemote(s.remote, {
-      onData: (bytes) => deliverPtyBytes(leafId, bytes),
-      onSize: (cols, rows) => applyRemoteSize(leafId, s, cols, rows),
-      onReplayBegin: () => {
-        resetForReplay(leafId, s);
-        sayScreen(leafId, s);
-      },
-      onClose: (info, error) => endRemoteSession(leafId, s, info, error),
-    });
-  }
-  const handlers: PtyHandlers = {
+/** Where a shell this window opened itself delivers its output and its exit. */
+function ownHandlers(leafId: number, s: Session): PtyHandlers {
+  return {
     onData: (bytes) => deliverPtyBytes(leafId, bytes),
     onExit: (code) => {
       releaseOwnerWatch(s);
@@ -1117,6 +1252,28 @@ async function openPtyForSession(
       else s.pendingExit = code;
     },
   };
+}
+
+async function openPtyForSession(
+  leafId: number,
+  s: Session,
+  cwd: string | undefined,
+): Promise<PtySession> {
+  if (s.remote) {
+    return attachRemote(s.remote, {
+      onData: (bytes) => deliverPtyBytes(leafId, bytes),
+      onSize: (cols, rows) => applyRemoteSize(leafId, s, cols, rows),
+      onReplayBegin: (truncated) => {
+        resetForReplay(leafId, s);
+        muteRemoteReplay(s);
+        setReplayCut(leafId, s, truncated);
+        sayScreen(leafId, s);
+      },
+      onReplayEnd: () => unmuteRemoteReplay(leafId, s),
+      onClose: (info, error) => endRemoteSession(leafId, s, info, error),
+    });
+  }
+  const handlers = ownHandlers(leafId, s);
   const live = restoredPty.get(leafId);
   if (live !== undefined) {
     // Once: a respawn after this shell exits must start a new one.
@@ -1272,6 +1429,8 @@ function bindLeafToSlot(leafId: number, s: Session): void {
         (running, mark) => {
           onLeafCommandState(leafId, running);
           clockCommand(leafId, s, running, mark);
+          // A program started or ended: the terminal's name says which runs.
+          if (!replaying()) noteTerminalActivity();
         },
       );
       const cwd = registerCwdHandler(
@@ -1282,6 +1441,7 @@ function bindLeafToSlot(leafId: number, s: Session): void {
           if (s.lastCwd === next) return;
           s.lastCwd = next;
           s.callbacks.onCwd?.(next);
+          noteTerminalActivity();
         },
         shellState,
       );
@@ -1342,7 +1502,7 @@ function lockRemoteGrid(leafId: number, s: Session): void {
   if (!s.remote || !term) return;
   const sub = term.onResize(() => {
     queueMicrotask(() => {
-      if (s.disposed || getLiveSlotForLeaf(leafId)?.term !== term) return;
+      if (s.disposed || !isLeafGrid(leafId, term)) return;
       snapToDesktopSize(s, term);
     });
   });
@@ -1633,26 +1793,7 @@ export function useTerminalSession({
     };
   }, [leafId, blocks]);
 
-  const fontSize = usePreferencesStore(terminalBaseFontSize);
-  useEffect(() => {
-    applyFontSize(fontSize);
-  }, [fontSize]);
-
-  const fontFamily = usePreferencesStore(terminalFontFamilyOf);
-  useEffect(() => {
-    applyFontFamily(fontFamily);
-  }, [fontFamily]);
-
-  const fontWeight = usePreferencesStore(terminalFontWeightOf);
-  useEffect(() => {
-    applyFontWeight(fontWeight);
-  }, [fontWeight]);
-
-  const letterSpacing = usePreferencesStore(terminalLetterSpacingOf);
-  useEffect(() => {
-    applyLetterSpacing(letterSpacing);
-  }, [letterSpacing]);
-
+  // The font follows the settings in the pool itself, for every slot.
   const scrollback = usePreferencesStore((p) => p.terminalScrollback);
   useEffect(() => {
     applyScrollback(scrollback);
@@ -1736,11 +1877,10 @@ export function useTerminalSession({
     [leafId],
   );
 
-  const getSelection = useCallback((): string | null => {
-    const slot = getSlotForLeaf(leafId);
-    const sel = slot?.term.getSelection() ?? "";
-    return sel.length > 0 ? sel : null;
-  }, [leafId]);
+  const getSelection = useCallback(
+    (): string | null => leafGridSelection(leafId),
+    [leafId],
+  );
 
   const applyTheme = useCallback(() => {
     applyPoolTheme();

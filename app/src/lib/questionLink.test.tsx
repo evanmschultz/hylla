@@ -3,6 +3,7 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  forgetLinkedReturn,
   leaveLinkedQuestion,
   pendingQuestion,
   requestQuestion,
@@ -21,14 +22,58 @@ function Shell({
   boardShown,
   openBoard,
   leaving,
+  restored = true,
 }: {
   boardShown: boolean;
   openBoard: () => void;
   leaving: () => () => void;
+  restored?: boolean;
 }) {
-  useOpenBoardOnLinkedQuestion(openBoard, boardShown, leaving);
+  useOpenBoardOnLinkedQuestion(openBoard, boardShown, leaving, restored);
   return null;
 }
+
+describe("a question tapped before the workbench is restored", () => {
+  /**
+   * A cold start from a tapped push: the link is taken before the saved tabs
+   * come back, and putting them back sets the saved front tab. A board opened
+   * before that is replaced under the reader, so it waits.
+   */
+  it("brings the board forward only once the saved tabs are back", () => {
+    const back = vi.fn();
+    const leaving = vi.fn(() => back);
+    const openBoard = vi.fn();
+    const view = render(
+      <Shell
+        boardShown={false}
+        openBoard={openBoard}
+        leaving={leaving}
+        restored={false}
+      />,
+    );
+    act(() => requestQuestion("q1"));
+    const early = {
+      opened: openBoard.mock.calls.length,
+      asked: leaving.mock.calls.length,
+    };
+
+    view.rerender(
+      <Shell boardShown={false} openBoard={openBoard} leaving={leaving} />,
+    );
+
+    expect({
+      early,
+      opened: openBoard.mock.calls.length,
+      asked: leaving.mock.calls.length,
+      pending: pendingQuestion()?.id,
+    }).toEqual({
+      early: { opened: 0, asked: 0 },
+      opened: 1,
+      asked: 1,
+      pending: "q1",
+    });
+  });
+});
 
 describe("leaving a question a tap opened", () => {
   it("goes back to the screen the tap took the reader from, once", () => {
@@ -82,5 +127,30 @@ describe("leaving a question a tap opened", () => {
     leaveLinkedQuestion();
     expect(first).toHaveBeenCalledTimes(1);
     expect(second).not.toHaveBeenCalled();
+  });
+
+  it("keeps the first screen when a second tap lands on the board the first one opened", () => {
+    const back = vi.fn();
+    const leaving = vi.fn(() => back);
+    const openBoard = vi.fn();
+    const view = render(
+      <Shell boardShown={false} openBoard={openBoard} leaving={leaving} />,
+    );
+    act(() => requestQuestion("q1"));
+    view.rerender(<Shell boardShown openBoard={openBoard} leaving={leaving} />);
+    act(() => requestQuestion("q2"));
+    leaveLinkedQuestion();
+    expect(back).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes nowhere once the reader went elsewhere on their own", () => {
+    const back = vi.fn();
+    render(
+      <Shell boardShown={false} openBoard={vi.fn()} leaving={() => back} />,
+    );
+    act(() => requestQuestion("q1"));
+    forgetLinkedReturn();
+    leaveLinkedQuestion();
+    expect(back).not.toHaveBeenCalled();
   });
 });

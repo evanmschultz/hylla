@@ -557,14 +557,33 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::Sm,
         planned: false,
     },
+    // The desktop's terminals, as its Settings and the phone list and close
+    // them (DL-429). `Sm`: a terminal runs anything its user can, so only the
+    // orchestrator's unpinned serve sees or ends one.
+    ToolSpec {
+        wire_name: "hylla_terminal_list",
+        summary: "Orch-only: lists the desktop's terminals with name, foreground program, folder, age and idle time.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_terminal_close",
+        summary: "Orch-only: ends one of the desktop's terminals by number, hanging up its shell and everything in it.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
     // Kanban card surface over work.db. card_id and agent_id are pinned per
     // spawn and checked against the serve's own pin: the read is `O`, the three
-    // writes `Wc`. A comment or outcome also answers the orchestrator's unpinned
-    // serve, for a card it names. The board is `Sm`: only the orchestrator's
-    // unpinned serve reads it whole.
+    // writes `Wc`. The read, a comment and an outcome also answer the
+    // orchestrator's unpinned serve, for a card it names. The board is `Sm`:
+    // only the orchestrator's unpinned serve reads it.
     ToolSpec {
         wire_name: "hylla_card_get",
-        summary: "Reads the pinned kanban card with its comments, questions (and answers) and outcomes.",
+        summary: "Reads one kanban card with its comments, questions (and answers) and outcomes. A card-pinned agent reads only its pinned card. The orchestrator reads any card, by its whole key or the start of exactly one key; a start several keys share is refused naming them.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::O,
@@ -572,7 +591,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_comment",
-        summary: "Adds a comment to a kanban card. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author.",
+        summary: "Adds a comment to a kanban card and notifies the developer as a question does, unless he wrote it or the card is archived, when notify says archived. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author, and with escalate true sends it as an escalation, which also puts the card back on top of its column; an escalation on an archived card, or written as developer, is refused. The body is Markdown, shown rendered.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Wc,
@@ -580,7 +599,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_ask",
-        summary: "Raises a question on the pinned kanban card as the pinned agent.",
+        summary: "Raises a question on the pinned kanban card as the pinned agent. The body is Markdown, shown rendered.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Wc,
@@ -588,7 +607,18 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_outcome",
-        summary: "Records an outcome on a kanban card. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author.",
+        summary: "Records an outcome on a kanban card. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author. The body is Markdown, shown rendered.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Wc,
+        planned: false,
+    },
+    // A receipt is a work-card write held to the serve's own channel author and,
+    // on a pinned serve, its own card; it names the card `card_key` so the
+    // orchestrator's unpinned ceiling can keep it.
+    ToolSpec {
+        wire_name: "hylla_card_ack",
+        summary: "Records that you read one board item a channel event brought you: pass the event's card_id as card_key and its item_id. Only a serve started with --board-channel can, only for an item on that card addressed to its author, and a pinned serve only on its own card. Once recorded the item is never offered to a session again; a second call writes nothing and returns the first receipt.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Wc,
@@ -596,9 +626,36 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_board_get",
-        summary: "Orch-only: lists every kanban card with its comments, open questions and outcomes. Archived cards are left out unless include_archived is true.",
+        summary: "Orch-only: lists kanban cards with their comments, questions and outcomes. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out.",
         category: ToolCategory::Work,
         mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    // One search over the board, and the setting that turns board embeddings
+    // on. `Sm` like the board read: the board is the orchestrator's. The search
+    // is mutating because a vector or mixed search first embeds what is missing.
+    ToolSpec {
+        wire_name: "hylla_board_search",
+        summary: "Orch-only: searches the board in one call. Filters keep cards in any given columns and any given states (active, archived, waiting); omit both for every card. A query matches by keyword (any word in titles, text, comments, questions, answers, outcomes or file names, ranked by relevance), vector (nearest meaning) or mixed (both, fused by the corpus query's weighted fusion); vector and mixed are offered only while board embeddings are on, and first embed any card text not yet embedded. Each card says why it matched; filtered counts what was left out; limit pages with a cursor.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_board_search_get",
+        summary: "Orch-only: reads the board search setting: whether board embeddings are on, which declared models.<id> row makes them, and how much keyword and meaning each count in a mixed search.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_board_search_set",
+        summary: "Orch-only: turns board embeddings on or off (off by default). On names a declared models.<id> embedding row; the model is resolved and the board's vector index made before the setting is written, so an unusable model writes nothing.",
+        category: ToolCategory::Settings,
+        mutating: true,
         authority: AuthorityClass::Sm,
         planned: false,
     },
@@ -606,7 +663,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // the author is a free argument rather than a pin.
     ToolSpec {
         wire_name: "hylla_card_create",
-        summary: "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. A column declared needs_human makes the card ask the developer: a question from its title and text, pushed like any question.",
+        summary: "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. The text is Markdown, shown rendered. A column declared needs_human makes the card ask the developer: a question from its title and text, pushed like any question.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -617,7 +674,55 @@ pub const REGISTRY: &[ToolSpec] = &[
     // for its own card.
     ToolSpec {
         wire_name: "hylla_card_move",
-        summary: "Orch-only: moves a board card to a declared column. Refuses an undeclared column. Entering a column declared needs_human makes the card ask the developer, once while that question is open.",
+        summary: "Orch-only: moves a board card to a declared column, or to another place in its own column with position (0 is the top of the column's order). Without position a card entering a column arrives on top. Refuses an undeclared column and a column private to the person. Writes a line in the card's thread saying who moved it. Entering a column declared needs_human makes the card ask the developer, once while that question is open.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_card_pin",
+        summary: "Orch-only: pins a board card to the top of its column, or unpins it. Pinned cards stay on top in every sort. Writes a line in the card's thread saying who did it.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_card_edit",
+        summary: "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. The earlier text stays in the card's history, and a line in its thread says who changed what. A version from the caller's last read refuses a card changed since as drift.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_card_style",
+        summary: "Orch-only: sets a board card's kind or colour, each one the board declares; an empty string clears it. Writes a line in the card's thread.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_card_history",
+        summary: "Orch-only: every stored version of a board card, oldest first, with who wrote each and the write it was made at.",
+        category: ToolCategory::Work,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_board_columns",
+        summary: "Orch-only: the board's declarations, all the person's: columns in order with their words and whether each is hidden, private or asks the developer; the card kinds, entry labels and colours on offer; and whether the Archived lane shows.",
+        category: ToolCategory::Work,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_board_column_change",
+        summary: "Orch-only: adds, renames, reorders, hides, shows, colours or removes one of the person's board columns, only with their yes: approved_by is the node_id of the person's answer, beginning with \"yes\", to a question (hylla_question_ask) whose text names the action and then each column and new value, in order. One answer approves one change; the change is a line in that question's card's thread. Anything less is refused naming what is missing, with the person's reason when they said no.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -641,7 +746,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_attach",
-        summary: "Orch-only: attaches files on this machine to a board card, or to a comment, question, answer or outcome on it. Each file is recorded by absolute path, size, SHA-256 and media type, never copied; a missing or unreadable file refuses the call before anything is written.",
+        summary: "Orch-only: attaches files on this machine to a board card, or to a comment, question, answer or outcome on it. Each file is recorded by absolute path, size, SHA-256 and media type: a file inside the project where it lies, any other as a copy saved in the project's attachments folder. A missing or unreadable file, or a copy that fails, refuses the call before anything is written.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -657,7 +762,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_question_ask",
-        summary: "Orch-only: asks a question on a card, with a one-line title for notifications, a full explanation, and optional refs to corpus nodes and work nodes.",
+        summary: "Orch-only: asks a question on a card, with a one-line title for notifications, a full explanation, and optional refs to corpus nodes and work nodes. Title and explanation are Markdown, shown rendered.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -668,7 +773,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // batch writes only onto the pinned card as the pinned agent, so it is `Wc`.
     ToolSpec {
         wire_name: "hylla_board_batch",
-        summary: "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask, comment, outcome, attach), each with its single tool's arguments and checks. Every item is checked before any is written, so one bad item writes nothing. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed.",
+        summary: "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask, comment, outcome, attach), each with its single tool's arguments and checks; a comment notifies the developer as a question does unless its card is archived, and escalate true also puts its card back on top of its column. Every item is checked before any is written, so one bad item writes nothing. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -676,7 +781,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_batch",
-        summary: "Adds many comments, questions and outcomes to the pinned kanban card as the pinned agent, in order. Every item is checked before any is written; each gets its own audit row and outcome, and a write that fails midway stops the batch and the error lists which items landed.",
+        summary: "Adds many comments, questions and outcomes to the pinned kanban card as the pinned agent, in order. Every item is checked before any is written; each gets its own audit row and outcome, and a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Wc,
@@ -684,7 +789,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_question_answer",
-        summary: "Orch-only: answers a question (one answer each), or with follow_up records a clarifying question linked to it by caused_by; the original stays open.",
+        summary: "Orch-only: answers a question (one answer each), or with follow_up records a clarifying question linked to it by caused_by; the original stays open. The reply is Markdown, shown rendered.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -1222,9 +1327,20 @@ mod tests {
             "hylla_admin_routes_list",
             "hylla_admin_phone_link_get",
             "hylla_admin_phone_link_set",
+            "hylla_terminal_list",
+            "hylla_terminal_close",
             "hylla_board_get",
+            "hylla_board_search",
+            "hylla_settings_board_search_get",
+            "hylla_settings_board_search_set",
             "hylla_card_create",
             "hylla_card_move",
+            "hylla_card_pin",
+            "hylla_card_edit",
+            "hylla_card_style",
+            "hylla_card_history",
+            "hylla_board_columns",
+            "hylla_board_column_change",
             "hylla_card_archive",
             "hylla_card_unarchive",
             "hylla_card_attach",
@@ -1289,6 +1405,7 @@ mod tests {
             "hylla_card_ask",
             "hylla_card_outcome",
             "hylla_card_batch",
+            "hylla_card_ack",
         ]
         .into_iter()
         .collect();
@@ -1371,13 +1488,25 @@ mod tests {
             ("hylla_admin_routes_list", Sm),
             ("hylla_admin_phone_link_get", Sm),
             ("hylla_admin_phone_link_set", Sm),
+            ("hylla_terminal_list", Sm),
+            ("hylla_terminal_close", Sm),
             ("hylla_card_get", O),
             ("hylla_card_comment", Wc),
             ("hylla_card_ask", Wc),
             ("hylla_card_outcome", Wc),
+            ("hylla_card_ack", Wc),
             ("hylla_board_get", Sm),
+            ("hylla_board_search", Sm),
+            ("hylla_settings_board_search_get", Sm),
+            ("hylla_settings_board_search_set", Sm),
             ("hylla_card_create", Sm),
             ("hylla_card_move", Sm),
+            ("hylla_card_pin", Sm),
+            ("hylla_card_edit", Sm),
+            ("hylla_card_style", Sm),
+            ("hylla_card_history", Sm),
+            ("hylla_board_columns", Sm),
+            ("hylla_board_column_change", Sm),
             ("hylla_card_archive", Sm),
             ("hylla_card_unarchive", Sm),
             ("hylla_card_attach", Sm),
@@ -1602,6 +1731,63 @@ mod tests {
             report.missing_warning,
             BTreeMap::new(),
             "a marked warning is missing from its registry summary"
+        );
+    }
+
+    /// Whether a JSON schema names a property `body` anywhere in it,
+    /// including the item shapes a batch refers to.
+    fn names_a_body(schema: &serde_json::Value) -> bool {
+        match schema {
+            serde_json::Value::Object(map) => {
+                map.get("properties")
+                    .and_then(serde_json::Value::as_object)
+                    .is_some_and(|p| p.contains_key("body"))
+                    || map.values().any(names_a_body)
+            }
+            serde_json::Value::Array(items) => items.iter().any(names_a_body),
+            _ => false,
+        }
+    }
+
+    /// Card text is Markdown (DL-464), and agents write it so. An agent knows
+    /// only what a tool's description and its catalogue summary say, so every
+    /// routed board write that takes text says it is Markdown in both. Ranges
+    /// over the router: a new board write that takes a body is checked the
+    /// moment it is routed.
+    #[test]
+    fn every_board_write_that_takes_text_says_it_is_markdown() {
+        let router = crate::HyllaServer::combined_tool_router();
+        let mut writes_text = BTreeSet::new();
+        let mut silent = BTreeMap::new();
+        for tool in router.list_all() {
+            let spec = find(&tool.name).unwrap_or_else(|| panic!("{} is routed", tool.name));
+            let schema = serde_json::Value::Object((*tool.input_schema).clone());
+            if spec.category != ToolCategory::Work || !spec.mutating || !names_a_body(&schema) {
+                continue;
+            }
+            writes_text.insert(tool.name.to_string());
+            let description = tool.description.as_deref().unwrap_or_default();
+            if !description.contains("Markdown") || !spec.summary.contains("Markdown") {
+                silent.insert(tool.name.to_string(), spec.summary);
+            }
+        }
+        // The population, so a range that matched nothing cannot pass.
+        for write in [
+            "hylla_card_comment",
+            "hylla_card_ask",
+            "hylla_card_outcome",
+            "hylla_card_create",
+            "hylla_question_ask",
+            "hylla_question_answer",
+            "hylla_board_batch",
+            "hylla_card_batch",
+        ] {
+            assert!(writes_text.contains(write), "{write} takes card text");
+        }
+        assert_eq!(
+            silent,
+            BTreeMap::new(),
+            "these take card text and never say it is Markdown"
         );
     }
 }

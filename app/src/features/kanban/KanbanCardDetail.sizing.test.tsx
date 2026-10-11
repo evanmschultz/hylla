@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
 
-import type { HyllaClient, KanbanFreeCard } from "@/lib/hylla";
-import { GROW_SHARE } from "@/components/ui/textarea";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
-import { initWorkbench, uiSize } from "@/modules/workbench/store";
+import type { KanbanFreeCard } from "@/lib/hylla";
+import { initWorkbench } from "@/modules/workbench/store";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
-  act,
   cleanup,
   fireEvent,
   render,
@@ -13,19 +12,24 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  ANSWER_HEIGHT_KEY,
-  ANSWER_GROW_MIN_PX,
-  ANSWER_MIN_PX,
-  answerLimits,
-  chosenBoxHeight,
-  KanbanCardDetail,
-  QUESTION_MIN_PX,
-  SHEET_DEFAULT_PX,
-  SHEET_WIDTH_KEY,
-} from "./KanbanCardDetail";
+import { COMPOSER_MAX_LINES } from "./Composer";
+import { desktop } from "./desktop.test-support";
+import { KanbanCardDetail } from "./KanbanCardDetail";
+import { openPinnedBox } from "./pinnedBox.test-support";
 
-const BOX = "Your answer to: Which name should the release use?";
+// The card and Hylla's own client run for real; only the desktop answers,
+// through Tauri's own IPC mock (`desktop.test-support.ts`). Installed before
+// any module loads: some ask the desktop as they import.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  // Until a test's own desktop answers, a command is refused, never null.
+  mocks.mockIPC((cmd) => {
+    throw `the test's desktop has no ${cmd}`;
+  });
+});
+
+const BOX = "Your reply to: Which name should the release use?";
 
 function longCard(): KanbanFreeCard {
   return {
@@ -35,6 +39,10 @@ function longCard(): KanbanFreeCard {
     branch: null,
     body: "",
     version: "v-long",
+    author: "orchestrator",
+    created_seq: 1,
+    topped_seq: 1,
+    updated_seq: 1,
     comments: [],
     questions: [
       {
@@ -51,119 +59,72 @@ function longCard(): KanbanFreeCard {
 }
 
 function renderPanel() {
-  return render(
+  const shown = render(
     <KanbanCardDetail
       card={longCard()}
-      client={{} as HyllaClient}
+      client={desktop({}).client}
       onAnswered={vi.fn()}
       onClose={vi.fn()}
       onDeleted={vi.fn()}
+      onArchived={vi.fn()}
+      onMoved={vi.fn()}
     />,
   );
+  // The box starts folded; the person opens it to write.
+  openPinnedBox();
+  return shown;
 }
 
-/** The panel's chosen width, as the style it sets. */
-function sheetWidth(): string {
-  const panel = screen.getByTestId("kanban-card-detail");
-  return panel.style.getPropertyValue("--card-sheet-w");
-}
+/** One line of text, and the box's padding around its lines. */
+const LINE_PX = 24;
+const PAD_PX = 24;
+const ONE_LINE_PX = LINE_PX + PAD_PX;
+const CAP_PX = COMPOSER_MAX_LINES * LINE_PX + PAD_PX;
 
-/** The form's own rows around the box: grip, label, Send. */
-const CHROME_PX = 101;
-
-/** One line of text and its padding, as the box measures it. */
-const ONE_LINE_PX = ANSWER_MIN_PX;
-/** The window's height here; the box grows to `GROW_SHARE` of it. */
-const WINDOW_PX = 900;
-const SHARE_PX = Math.floor(WINDOW_PX * GROW_SHARE);
-
-let textPx = 0;
 let scrollerHeight = 0;
 
 beforeEach(async () => {
   // A fresh session: no size chosen yet, nothing persisted.
   await initWorkbench({ persist: false });
-  // jsdom lays nothing out. What the box's text needs and the scroller's
-  // height are set by each test; an empty box needs one line; the form is its
-  // box plus its fixed rows.
-  textPx = 0;
+  // jsdom lays nothing out: a box's text takes a line per line of it, plus
+  // the padding around them, and the scroller is as tall as each test says.
   scrollerHeight = 800;
   vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(
     function (this: HTMLElement) {
       if (!(this instanceof HTMLTextAreaElement)) return 0;
-      return this.value === "" ? ONE_LINE_PX : Math.max(ONE_LINE_PX, textPx);
+      return this.value.split("\n").length * LINE_PX + PAD_PX;
     },
   );
-  const px = (el: HTMLElement | null) =>
-    Number.parseFloat(el?.style.height ?? "") || 0;
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
     function (this: HTMLElement) {
       if (this.dataset.testid === "kanban-card-body") return scrollerHeight;
-      return this instanceof HTMLTextAreaElement ? px(this) : 0;
+      return 0;
     },
   );
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
-    function (this: HTMLElement) {
-      if (this.dataset.testid === "kanban-answer-form")
-        return CHROME_PX + px(this.querySelector("textarea"));
-      return this instanceof HTMLTextAreaElement ? px(this) : 0;
-    },
-  );
-  // An unsent answer is kept on the device: each test gets a store of its own.
+  // An unsent reply is kept on the device: each test gets a store of its own.
   stubDraftStorage();
-  vi.stubGlobal("innerHeight", WINDOW_PX);
+  vi.stubGlobal("innerHeight", 900);
   vi.stubGlobal("innerWidth", 1400);
 });
 
 // vitest here does not clean up after itself.
 afterEach(() => {
   cleanup();
+  clearMocks();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
-describe("chosenBoxHeight", () => {
-  it("is nothing until the developer drags the box, which then grows by itself", () => {
-    expect(chosenBoxHeight(null, 450)).toBe(null);
+describe.each([
+  ["the desktop build", "development"],
+  ["the phone build", "mobile"],
+])("the pinned box on %s", (_build, mode) => {
+  beforeEach(() => {
+    vi.stubEnv("MODE", mode);
   });
 
-  it("a chosen height is the height, within the smallest and the cap", () => {
-    expect(chosenBoxHeight(300, 450)).toBe(300);
-    expect(chosenBoxHeight(120, 450)).toBe(120);
-    expect(chosenBoxHeight(10, 450)).toBe(ANSWER_MIN_PX);
-    expect(chosenBoxHeight(700, 450)).toBe(450);
-  });
-});
-
-describe("answerLimits", () => {
-  it("pins the box while the question keeps its minimum above it", () => {
-    expect(answerLimits(800, 101)).toEqual({
-      pinned: true,
-      cap: 800 - 101 - QUESTION_MIN_PX,
-    });
-    const tightest = 101 + ANSWER_GROW_MIN_PX + QUESTION_MIN_PX;
-    expect(answerLimits(tightest, 101)).toEqual({
-      pinned: true,
-      cap: ANSWER_GROW_MIN_PX,
-    });
-  });
-
-  it("lets the box scroll with the question where a pinned one could not grow past a line or two", () => {
-    const tightest = 101 + ANSWER_GROW_MIN_PX + QUESTION_MIN_PX;
-    expect(answerLimits(tightest - 1, 101)).toEqual({
-      pinned: false,
-      cap: tightest - 1 - 101,
-    });
-    // However short, a box that scrolls with the question can still grow.
-    expect(answerLimits(120, 101)).toEqual({
-      pinned: false,
-      cap: ANSWER_GROW_MIN_PX,
-    });
-  });
-});
-
-describe("KanbanCardDetail sizing", () => {
-  it("the answer box starts as one line, grows with what is typed, and shrinks back", () => {
+  it("starts as one line, grows with what is typed, and shrinks back", () => {
     renderPanel();
     const box = screen.getByLabelText(BOX) as HTMLTextAreaElement;
     expect(box.rows).toBe(1);
@@ -171,181 +132,89 @@ describe("KanbanCardDetail sizing", () => {
     // All of a short text shows, so the box draws no scroll bar.
     expect(box.style.overflowY).toBe("hidden");
 
-    textPx = 180;
-    fireEvent.change(box, { target: { value: "a\nb\nc\nd\ne\nf" } });
-    expect(box.style.height).toBe("180px");
-
-    // Past its share of the screen the text scrolls inside the box.
-    textPx = 5000;
-    fireEvent.change(box, { target: { value: "very long" } });
-    expect(box.style.height).toBe(`${SHARE_PX}px`);
-    expect(box.style.overflowY).toBe("auto");
+    fireEvent.change(box, { target: { value: "a\nb\nc" } });
+    expect(box.style.height).toBe(`${3 * LINE_PX + PAD_PX}px`);
 
     fireEvent.change(box, { target: { value: "" } });
     expect(box.style.height).toBe(`${ONE_LINE_PX}px`);
   });
 
-  it("the answer box grows no taller than the room the panel leaves the question", () => {
-    scrollerHeight = 400;
+  it(`stops at ${COMPOSER_MAX_LINES} lines and scrolls inside, however much room the panel has`, () => {
+    // A tall panel on a tall window: room for far more than the cap.
+    scrollerHeight = 2000;
+    vi.stubGlobal("innerHeight", 2400);
     renderPanel();
     const box = screen.getByLabelText(BOX) as HTMLTextAreaElement;
-    textPx = 5000;
-    fireEvent.change(box, { target: { value: "very long" } });
-    const room = 400 - CHROME_PX - QUESTION_MIN_PX;
-    expect(room).toBeLessThan(SHARE_PX);
-    expect(box.style.height).toBe(`${room}px`);
-  });
-
-  it("the answer box shrinks below its text's height, and then scrolls inside", () => {
-    renderPanel();
-    const box = screen.getByLabelText(BOX) as HTMLTextAreaElement;
-    textPx = 900;
     fireEvent.change(box, { target: { value: "line\n".repeat(40) } });
-    expect(box.style.height).toBe(`${SHARE_PX}px`);
-
-    const handle = screen.getByRole("separator", {
-      name: "Resize answer box",
-    });
-    expect(handle.getAttribute("aria-valuenow")).toBe(String(SHARE_PX));
-    fireEvent.keyDown(handle, { key: "ArrowDown" });
-    expect(box.style.height).toBe(`${SHARE_PX - 16}px`);
-    // A height of the developer's own scrolls whatever does not fit it.
-    expect(box.style.overflowY).toBe("");
-    fireEvent.keyDown(handle, { key: "Home" });
-    expect(box.style.height).toBe(`${ANSWER_MIN_PX}px`);
-    expect(handle.getAttribute("aria-valuenow")).toBe(String(ANSWER_MIN_PX));
-    // The text is all still there, reached by scrolling the box.
-    expect(box.value).toBe("line\n".repeat(40));
-    expect(box.className).toMatch(/\boverflow-y-auto\b/);
+    expect(box.style.height).toBe(`${CAP_PX}px`);
+    expect(box.style.overflowY).toBe("auto");
+    // Six lines is what the developer asked for: "about six".
+    expect(COMPOSER_MAX_LINES).toBe(6);
   });
 
-  it("the answer box resizes by keyboard, and the size is remembered", () => {
+  it.each([
+    120, 400, 800, 2000,
+  ])("is pinned under the thread, outside what scrolls, with a %ipx thread", (height) => {
+    scrollerHeight = height;
     renderPanel();
-    const handle = screen.getByRole("separator", {
-      name: "Resize answer box",
-    });
-    handle.focus();
-    fireEvent.keyDown(handle, { key: "ArrowUp", shiftKey: true });
-    fireEvent.keyDown(handle, { key: "ArrowUp", shiftKey: true });
-    fireEvent.keyDown(handle, { key: "ArrowUp", shiftKey: true });
-    const chosen = ANSWER_MIN_PX + 3 * 64;
-    const box = screen.getByLabelText(BOX) as HTMLTextAreaElement;
-    expect(box.style.height).toBe(`${chosen}px`);
-    expect(uiSize(ANSWER_HEIGHT_KEY)).toBe(chosen);
-
-    // Reopened, it comes back at the chosen size.
-    cleanup();
-    renderPanel();
-    expect(
-      (screen.getByLabelText(BOX) as HTMLTextAreaElement).style.height,
-    ).toBe(`${chosen}px`);
-  });
-
-  it("the answer box never covers the last of the question on screen", () => {
-    renderPanel();
-    const handle = screen.getByRole("separator", {
-      name: "Resize answer box",
-    });
-    fireEvent.keyDown(handle, { key: "End" });
-    const cap = 800 - CHROME_PX - QUESTION_MIN_PX;
-    expect(
-      (screen.getByLabelText(BOX) as HTMLTextAreaElement).style.height,
-    ).toBe(`${cap}px`);
-    expect(handle.getAttribute("aria-valuemax")).toBe(String(cap));
-  });
-
-  it("a scroller too short for both lets the box scroll with the question", () => {
-    // Too short for the form's rows, a one-line box and the question's share.
-    scrollerHeight = 120;
-    renderPanel();
+    const body = screen.getByTestId("kanban-card-body");
+    const dock = screen
+      .getByTestId("kanban-card-detail")
+      .querySelector<HTMLElement>("[data-card-dock]");
+    if (dock === null) throw new Error("no pinned box");
     const form = screen.getByTestId("kanban-answer-form");
-    expect(form.className).not.toMatch(/\bsticky\b/);
-    const handle = screen.getByRole("separator", {
-      name: "Resize answer box",
-    });
-    fireEvent.keyDown(handle, { key: "End" });
-    expect(handle.getAttribute("aria-valuemax")).toBe(
-      String(ANSWER_GROW_MIN_PX),
+    // A sibling after the thread, never inside it and never over it.
+    expect(dock.parentElement).toBe(body.parentElement);
+    expect(body.nextElementSibling).toBe(dock);
+    expect(body.contains(form)).toBe(false);
+    expect(dock.contains(form)).toBe(true);
+    expect(`${dock.className} ${form.className}`).not.toMatch(
+      /\b(sticky|fixed|absolute)\b/,
     );
-
-    // Taller again, it pins once more.
-    scrollerHeight = 800;
-    act(() => {
-      window.dispatchEvent(new Event("resize"));
-    });
-    expect(form.className).toMatch(/\bsticky\b/);
+    // The thread asks for four lines of the room; in a short window it and
+    // the box's area give way together, each scrolling. The layout itself is
+    // measured in the browser (`board-long-question.spec.ts`).
+    expect(body.className).toMatch(/\bflex-\[1_1_6rem\]/);
+    expect(dock.className).toMatch(/\bmin-h-0\b/);
+    expect(dock.className).toMatch(/\boverflow-y-auto\b/);
   });
 
-  it("the answer form is pinned to the bottom of the panel's scroller", () => {
+  // Six lines and a file left the thread a sliver on a phone. The thread
+  // keeps a floor of its own, in rem, and the box scrolls inside what is left.
+  it("leaves the thread a usable least height however tall the box grows", () => {
     renderPanel();
-    const form = screen.getByTestId("kanban-answer-form");
-    expect(form.className).toMatch(/\bsticky\b/);
-    expect(form.className).toMatch(/\bbottom-0\b/);
-    // Opaque, so the question scrolling under it cannot show through.
-    expect(form.className).toMatch(/\bbg-popover\b/);
-    expect(
-      within(form).getByRole("button", { name: "Send answer" }),
-    ).toBeTruthy();
+    const thread = screen.getByTestId("kanban-card-body");
+    expect(thread.className).toMatch(/\bmin-h-\[min\(\d+(\.\d+)?rem,\d+%\)\]/);
+    expect(thread.className).not.toMatch(/\bmin-h-0\b/);
   });
 
-  it("the panel widens by keyboard, and the width is remembered", () => {
+  it("has no drag handle, so no remembered height can open it tall", () => {
     renderPanel();
-    expect(sheetWidth()).toBe(`${SHEET_DEFAULT_PX}px`);
-    const handle = screen.getByRole("separator", { name: "Resize panel" });
-    expect(handle.getAttribute("aria-orientation")).toBe("vertical");
-    fireEvent.keyDown(handle, { key: "ArrowLeft", shiftKey: true });
-    expect(sheetWidth()).toBe(`${SHEET_DEFAULT_PX + 64}px`);
-    expect(uiSize(SHEET_WIDTH_KEY)).toBe(SHEET_DEFAULT_PX + 64);
-
-    cleanup();
-    renderPanel();
-    expect(sheetWidth()).toBe(`${SHEET_DEFAULT_PX + 64}px`);
+    expect(screen.queryByRole("separator")).toBe(null);
   });
 
-  it("the panel never widens past the window, less a strip of the board", () => {
+  it("keeps its text off its edges, and the thread's text off the thread's", () => {
     renderPanel();
-    const handle = screen.getByRole("separator", { name: "Resize panel" });
-    fireEvent.keyDown(handle, { key: "End" });
-    expect(sheetWidth()).toBe(`${1400 - 48}px`);
-  });
-
-  it("the limits follow the window as it is resized", () => {
-    renderPanel();
-    const panel = screen.getByRole("separator", { name: "Resize panel" });
-    const box = screen.getByRole("separator", { name: "Resize answer box" });
-    expect(panel.getAttribute("aria-valuemax")).toBe(String(1400 - 48));
-
-    vi.stubGlobal("innerWidth", 1000);
-    scrollerHeight = 400;
-    act(() => {
-      window.dispatchEvent(new Event("resize"));
-    });
-    expect(panel.getAttribute("aria-valuemax")).toBe(String(1000 - 48));
-    expect(box.getAttribute("aria-valuemax")).toBe(
-      String(400 - CHROME_PX - QUESTION_MIN_PX),
+    const box = screen.getByLabelText(BOX);
+    // Wider than the rounded ends, so no letter runs into the curve.
+    expect(box.className).toMatch(/\bpx-4\b/);
+    const item = within(screen.getByTestId("kanban-questions")).getByRole(
+      "listitem",
+      { name: "Which name should the release use?" },
     );
+    expect(item.className).toMatch(/\bpx-4\b/);
+    expect(item.className).toMatch(/\bpy-3\b/);
   });
 });
 
-describe("KanbanCardDetail sizing on the phone build", () => {
-  beforeEach(() => {
-    vi.stubEnv("MODE", "mobile");
-  });
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
-
-  it("the phone's full-screen panel has no width handle; the answer box still resizes", () => {
+describe("KanbanCardDetail size", () => {
+  // The card takes the board's own area (DL-460): the board's box sizes it,
+  // so there is no width of its own to choose or remember.
+  it("fills the box it is placed in, with no width or handle of its own", () => {
     renderPanel();
-    expect(screen.queryByRole("separator", { name: "Resize panel" })).toBe(
-      null,
-    );
-    expect(sheetWidth()).toBe("");
-    expect(
-      screen.getByRole("separator", { name: "Resize answer box" }),
-    ).toBeTruthy();
-    expect(screen.getByTestId("kanban-answer-form").className).toMatch(
-      /\bsticky\b/,
-    );
+    const card = screen.getByTestId("kanban-card-detail");
+    expect(card.className).toMatch(/\bflex-1\b/);
+    expect(card.getAttribute("style")).toBeNull();
+    expect(screen.queryByRole("separator")).toBe(null);
   });
 });

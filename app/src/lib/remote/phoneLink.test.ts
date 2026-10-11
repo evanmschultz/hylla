@@ -1,24 +1,33 @@
 // @vitest-environment jsdom
 
-import { afterEach, describe, expect, it, vi } from "vitest";
-
-const tauri = vi.hoisted(() => ({
-  invoke: vi.fn(async (_cmd: string, _args?: unknown) => null),
-  listen: vi.fn(async (_event: string, _handler?: unknown) => () => {}),
-}));
-
-vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: tauri.listen }));
-
+import { emit } from "@tauri-apps/api/event";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   REMOTE_CONNECTIONS_EVENT,
   REMOTE_PAUSED_EVENT,
   tauriPhoneLinkClient,
 } from "./phoneLink";
 
+/** Every command the webview sent over Tauri IPC, with its arguments. */
+let calls: [string, unknown][] = [];
+
+beforeEach(() => {
+  calls = [];
+  mockIPC(
+    (cmd, args) => {
+      calls.push([cmd, args]);
+      if (cmd === "remote_connections") return [];
+      if (cmd === "remote_paused") return false;
+      if (cmd === "remote_set_paused") return true;
+      throw new Error(`unanswered command: ${cmd}`);
+    },
+    { shouldMockEvents: true },
+  );
+});
+
 afterEach(() => {
-  tauri.invoke.mockClear();
-  tauri.listen.mockClear();
+  clearMocks();
 });
 
 /**
@@ -28,29 +37,47 @@ afterEach(() => {
  * stale pause looks like.
  */
 describe("the phone-link client's wire names", () => {
-  it("subscribes to the exact event names the desktop emits", async () => {
-    await tauriPhoneLinkClient.onConnections(() => {});
-    await tauriPhoneLinkClient.onPaused(() => {});
+  it("hears the exact event names the desktop emits", async () => {
+    const connections: unknown[] = [];
+    const paused: boolean[] = [];
+    const stops = [
+      await tauriPhoneLinkClient.onConnections((live) =>
+        connections.push(live),
+      ),
+      await tauriPhoneLinkClient.onPaused((now) => paused.push(now)),
+    ];
+    const row = { connection: 7, deviceId: "d-1", label: "phone" };
 
-    expect(tauri.listen.mock.calls.map((c) => c[0])).toEqual([
-      "hylla:remote-connections",
-      "hylla:remote-paused",
-    ]);
+    await emit("hylla:remote-connections", [row]);
+    await emit("hylla:remote-paused", true);
+    for (const stop of stops) stop();
+    // Heard nothing once stopped: the handle is the real unlisten.
+    await emit("hylla:remote-paused", false);
+
+    expect({ connections, paused }).toEqual({
+      connections: [[row]],
+      paused: [true],
+    });
     expect([REMOTE_CONNECTIONS_EVENT, REMOTE_PAUSED_EVENT]).toEqual([
       "hylla:remote-connections",
       "hylla:remote-paused",
     ]);
   });
 
-  it("calls the exact commands the desktop registers", async () => {
-    await tauriPhoneLinkClient.connections();
-    await tauriPhoneLinkClient.paused();
-    await tauriPhoneLinkClient.setPaused(true);
+  it("calls the exact commands the desktop registers and returns their answers", async () => {
+    const answers = [
+      await tauriPhoneLinkClient.connections(),
+      await tauriPhoneLinkClient.paused(),
+      await tauriPhoneLinkClient.setPaused(true),
+    ];
 
-    expect(tauri.invoke.mock.calls).toEqual([
-      ["remote_connections"],
-      ["remote_paused"],
-      ["remote_set_paused", { paused: true }],
-    ]);
+    expect({ calls, answers }).toEqual({
+      calls: [
+        ["remote_connections", {}],
+        ["remote_paused", {}],
+        ["remote_set_paused", { paused: true }],
+      ],
+      answers: [[], false, true],
+    });
   });
 });

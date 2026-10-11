@@ -15,7 +15,8 @@ use portable_pty::CommandBuilder;
 
 /// The daemon's socket and log, in the data directory: one daemon per data
 /// directory, so a test app with its own directory never meets the user's.
-const SOCKET_FILE: &str = "sessions.sock";
+/// The CLI and MCP find the same socket through `DataDirs`.
+const SOCKET_FILE: &str = hylla_config::TERMINAL_SESSIONS_SOCKET;
 const LOG_FILE: &str = "sessions-daemon.log";
 
 /// Between checks for a daemon this app just started.
@@ -138,7 +139,7 @@ pub(crate) mod test_support {
 /// phone's, which nothing can.
 pub(crate) fn session_name(owner: super::Owner, id: u32) -> String {
     match owner {
-        super::Owner::Desktop => format!("desktop-{id}"),
+        super::Owner::Desktop => hylla_sessions::terminals::session_name(id),
         super::Owner::Remote(_) => format!("phone-{id}"),
     }
 }
@@ -153,13 +154,11 @@ pub(crate) enum Named {
 
 /// The inverse of [`session_name`]; `None` for a name this app never gives.
 pub(crate) fn parse_name(name: &str) -> Option<(Named, u32)> {
-    if let Some(id) = name.strip_prefix("desktop-") {
-        return id.parse().ok().map(|id| (Named::Desktop, id));
-    }
-    name.strip_prefix("phone-")?
-        .parse()
-        .ok()
-        .map(|id| (Named::Phone, id))
+    use hylla_sessions::terminals::{parse, Opener};
+    parse(name).map(|(opener, id)| match opener {
+        Opener::Desktop => (Named::Desktop, id),
+        Opener::Phone => (Named::Phone, id),
+    })
 }
 
 impl Link {
@@ -303,14 +302,44 @@ impl Link {
         })
     }
 
-    /// Ends `name` in the daemon without attaching to it. A daemon that is not
-    /// running, or that no longer holds the session, has nothing left to end,
-    /// so neither starts a daemon nor fails.
+    /// Ends `name` in the daemon without attaching to it: its shell is hung
+    /// up, and whatever is still running in its session after the declared
+    /// `close_grace_ms` is killed (DL-429). A daemon that is not running, or
+    /// that no longer holds the session, has nothing left to end, so neither
+    /// starts a daemon nor fails.
     pub(crate) fn dismiss(&self, name: &str) -> Result<(), String> {
-        match hylla_sessions::dismiss(&self.socket, name, self.timeout()) {
+        let grace = Duration::from_millis(self.bounds.close_grace_ms.get());
+        match hylla_sessions::dismiss(&self.socket, name, grace, self.timeout()) {
             Ok(_) | Err(ClientError::DaemonNotRunning { .. }) => Ok(()),
             Err(e) => Err(self.say(e)),
         }
+    }
+
+    /// Gives `name` the person's own label, or takes it away. False when the
+    /// daemon holds no such session; a label past the declared
+    /// `name_max_chars` is refused, naming the limit.
+    pub(crate) fn rename(&self, name: &str, label: Option<&str>) -> Result<bool, String> {
+        self.ensure()?;
+        let max = self.bounds.name_max_chars.get();
+        match hylla_sessions::rename(&self.socket, name, label, max, self.timeout()) {
+            // The daemon's own words, which name the limit, for the person
+            // who typed the name.
+            Err(ClientError::Refused(why)) => Err(why),
+            got => got.map_err(|e| self.say(e)),
+        }
+    }
+
+    /// Writes the prompt reset into `name`'s output, for every viewer and
+    /// every later replay. False when the daemon holds no such session.
+    pub(crate) fn reset_modes(&self, name: &str) -> Result<bool, String> {
+        self.ensure()?;
+        hylla_sessions::reset_modes(&self.socket, name, self.timeout()).map_err(|e| self.say(e))
+    }
+
+    /// The daemon's socket, which names the service in a listing: one per
+    /// data directory.
+    pub(crate) fn service(&self) -> &Path {
+        &self.socket
     }
 
     fn say(&self, e: ClientError) -> String {
@@ -607,6 +636,8 @@ mod tests {
             open_timeout_ms: ms(4222),
             input_timeout_ms: ms(4333),
             handover_timeout_ms: ms(4444),
+            name_max_chars: ms(120),
+            close_grace_ms: ms(1000),
         };
         let link = test_support::starting(dir.path(), bounds, exe.clone());
         let started = Instant::now();
@@ -647,6 +678,10 @@ mod tests {
     /// frames for the first frame it sent, until `n` connections are served
     /// or ten seconds pass, so a test expecting more than came never hangs.
     /// Returns what each connection sent first.
+    ///
+    /// Kept because what it plays is a daemon this build cannot be: one of
+    /// another protocol version, or an older build whose move failed; the real
+    /// daemon of this build answers in `hylla-sessions`' own suites.
     fn stand_in(
         link: &Link,
         n: usize,

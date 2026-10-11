@@ -1,0 +1,548 @@
+"""`lanes.py pair` against a fake desktop in THIS process and stand-in `idb` and `xcrun`.
+
+The desktop is `lanes_declare_test.FakeDesktop`, taught the pairing commands: this process listens
+on its port and holds the lane's settings.db open, so the real `lsof` the verb runs sees it. The
+stand-ins sit first on the child's PATH, answer from a device list and a label map this suite
+writes, and append every call they get to one event log the fake desktop appends to as well, so
+the ORDER of steps across desktop and phone is read from what each side received. The keeper that
+owns the simulator is a real `sleep` lanetest spawns and records, as `lanes.py sim` does.
+
+Every case runs the real CLI in a child process, so exit codes are the ones an agent sees. Every
+scratch root is under the declare suite's BOX, and CASCADE_REAP_CONFINE_ROOT makes any path
+outside it raise. No cargo, no app, no simulator.
+
+    python3 -B .claude/tools/lanes_pair_test.py
+"""
+
+import contextlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, TOOLS)
+import lanes_declare_test as dt  # noqa: E402
+import lanetest  # noqa: E402
+import reap  # noqa: E402
+
+LANES = os.path.join(TOOLS, "lanes.py")
+LOG_VAR = "LANES_PAIR_TEST_LOG"
+CONF_VAR = "LANES_PAIR_TEST_CONF"
+# A one-time secret: no output of the verb may hold it, or any part of its fragment.
+LINK = "http://127.0.0.1:4973/#v=2&k=SECRETKEYMATERIAL0123&p=PINSECRET987&h=5000"
+SECRETS = (LINK, "SECRETKEYMATERIAL0123", "PINSECRET987")
+RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-26-4"
+LANE_UDID = "AAAAAAAA-1111-2222-3333-444444444444"
+PRO_UDID = "BBBBBBBB-1111-2222-3333-444444444444"
+# A developer's own simulators, made up: no list of them is declared, so pair refuses them for
+# their names alone.
+OWN_PHONES = ("Dev Phone", "Dev Phone Small")
+# Where each label sits on the stand-in phone's centre column. The pair screen's "More" is a fold
+# bar, met at its centre as its one button, named "Show more".
+LABELS = {"Show more": 24, "No camera? Paste the pairing link": 60, "Pair": 120, "Unlock": 180}
+SCREEN = {"width": 200, "height": 240}
+
+failures = []
+ran = []
+
+STUB = r'''#!{python} -B
+import json, os, sys
+who = os.path.basename(sys.argv[0])
+argv = sys.argv[1:]
+conf = json.load(open(os.environ["{conf}"]))
+def log(**kw):
+    with open(os.environ["{log}"], "a") as fh:
+        fh.write(json.dumps({{"who": who, "argv": argv, **kw}}) + "\n")
+if who == "xcrun":
+    if argv[:3] == ["simctl", "list", "devices"]:
+        log()
+        print(json.dumps({{"devices": conf["devices"]}}))
+        sys.exit(0)
+    if argv[:2] == ["simctl", "spawn"] and "notifyutil" in argv:
+        log()
+        sys.exit(0)
+    if argv[:2] == ["simctl", "io"] and argv[3] == "screenshot":
+        log()
+        open(argv[4], "wb").write(b"\x89PNG\r\n\x1a\n")
+        sys.exit(0)
+    log(unexpected=True)
+    print("stub xcrun: unexpected " + " ".join(argv), file=sys.stderr)
+    sys.exit(2)
+if argv[:2] == ["ui", "describe-all"]:
+    print(json.dumps([{{"frame": {{"x": 0, "y": 0, **conf["screen"]}}}}]))
+    sys.exit(0)
+if argv[:2] == ["ui", "describe-point"]:
+    y = int(argv[-1])
+    for label, at in conf["labels"].items():
+        if at <= y < at + 12:
+            print(json.dumps({{"AXLabel": label,
+                               "frame": {{"x": 50, "y": at, "width": 100, "height": 12}}}}))
+            sys.exit(0)
+    print(json.dumps({{"AXLabel": None}}))
+    sys.exit(0)
+if argv[:2] == ["ui", "tap"]:
+    y = int(argv[-1])
+    hit = [l for l, at in conf["labels"].items() if at <= y < at + 12]
+    log(label=hit[0] if hit else None)
+    sys.exit(0)
+if argv[:2] == ["ui", "text"]:
+    log()
+    if conf.get("text_fails"):
+        print("idb: could not type " + argv[-1], file=sys.stderr)
+        sys.exit(1)
+    sys.exit(0)
+log(unexpected=True)
+print("stub idb: unexpected " + " ".join(argv), file=sys.stderr)
+sys.exit(2)
+'''
+
+
+def fail(msg):
+    failures.append(msg)
+
+
+def case(fn):
+    ran.append(fn)
+    return fn
+
+
+class PairDesktop(dt.FakeDesktop):
+    """The declare suite's desktop, plus the pairing commands, logging what it is asked."""
+
+    def __init__(self, identifier, log, **kw):
+        self.log = log
+        self.devices, self.requests, self.shows = [], [], 0
+        self.lock = threading.Lock()
+        super().__init__(identifier, **kw)
+        self.current["enabled"], self.current["listen"] = False, None
+        self.listening = False
+
+    def answer(self, cmd, args):
+        with self.lock:
+            with open(self.log, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"who": "desktop", "cmd": cmd, "args": args}) + "\n")
+            if cmd == "remote_link_settings_save":
+                self.listening = bool(args["settings"].get("enabled"))
+                return super().answer(cmd, args)
+            if cmd == "remote_pairing_show":
+                if not self.current.get("enabled"):
+                    return {"view": {"state": "off"}}
+                self.shows += 1
+                # The phone asks once the link it was given has been minted and read once more.
+                if self.shows == 2 and not self.devices:
+                    self.requests = [{"id": "req-1", "label": "iPhone"}]
+                return {"view": self.pairing()}
+            if cmd == "remote_pairing_decide":
+                if args != {"id": "req-1", "allow": True} or not self.requests:
+                    return {"error": f"bad decide {args}"}
+                self.requests = []
+                self.devices = [{"id": "dev-1", "label": "iPhone", "fingerprint": "ab:cd"}]
+                return {"view": self.pairing()}
+            return super().answer(cmd, args)
+
+    def pairing(self):
+        return {"state": "on", "link": LINK, "fingerprint": "1c10:5009", "qrSvg": "<svg/>",
+                "devices": list(self.devices), "requests": list(self.requests),
+                "autoRevoked": []}
+
+
+@contextlib.contextmanager
+def rig(job="x", identifier=None, devices=None, keeper=True, text_fails=False, **lane_kw):
+    """A lane test dir, a fake desktop holding its settings.db, a recorded keeper, the stand-ins.
+
+    `devices` is the simulator list: a list of (name, udid, state), where "{keeper}" in a name is
+    the keeper's pid. Yields a dict with the desktop, root, keeper, env and a reader of the log."""
+    with dt.lane(job, **lane_kw) as root:
+        work = tempfile.mkdtemp(dir=dt.BOX, prefix="pair-")
+        log, conf = os.path.join(work, "events.jsonl"), os.path.join(work, "conf.json")
+        open(log, "w").close()
+        bindir = os.path.join(work, "bin")
+        os.makedirs(bindir)
+        for who in ("idb", "xcrun"):
+            exe = os.path.join(bindir, who)
+            with open(exe, "w", encoding="utf-8") as fh:
+                fh.write(STUB.format(python=sys.executable, conf=CONF_VAR, log=LOG_VAR))
+            os.chmod(exe, 0o755)
+        kpid = lanetest.spawn_keeper(job, 300, root) if keeper else None
+        if devices is None:
+            devices = [("cas-sim-%s-{keeper}" % job, LANE_UDID, "Booted")]
+        entries = [{"name": n.replace("{keeper}", str(kpid)), "udid": u, "state": s,
+                    "isAvailable": True} for n, u, s in devices]
+        with open(conf, "w", encoding="utf-8") as fh:
+            json.dump({"devices": {RUNTIME: entries}, "labels": LABELS, "screen": SCREEN,
+                       "text_fails": text_fails}, fh)
+        env = {**os.environ, "PATH": bindir + os.pathsep + os.environ["PATH"], LOG_VAR: log,
+               CONF_VAR: conf}
+        d = PairDesktop(f"app.hylla.test.{job}" if identifier is None else identifier, log)
+
+        def events():
+            with open(log, encoding="utf-8") as fh:
+                return [json.loads(line) for line in fh if line.strip()]
+        try:
+            yield {"desktop": d, "root": root, "keeper": kpid, "env": env, "events": events,
+                   "work": work}
+        finally:
+            d.close()
+            if kpid:
+                with contextlib.suppress(ProcessLookupError, ChildProcessError):
+                    os.kill(kpid, signal.SIGTERM)
+                    os.waitpid(kpid, 0)
+
+
+def pair(r, *argv):
+    p = subprocess.run([sys.executable, "-B", LANES, "pair", "x", "--port",
+                        str(r["desktop"].port), *argv], capture_output=True, text=True,
+                       timeout=300, env=r["env"])
+    return p.returncode, p.stdout, p.stderr
+
+
+def expect(label, got, want_code, *needles):
+    code, out, err = got
+    if code != want_code:
+        fail(f"{label}: exit {code}, not {want_code}\nstdout: {out}\nstderr: {err}")
+    for n in needles:
+        if n not in err:
+            fail(f"{label}: stderr lacks {n!r}: {err}")
+    leaked = [s for s in SECRETS if s in out or s in err]
+    if leaked:
+        fail(f"{label}: printed the pairing link (or part of it): {leaked}")
+
+
+def phone_calls(r):
+    """Every call that acts on a device: anything but a listing or a look."""
+    return [e for e in r["events"]() if e["who"] in ("idb", "xcrun")
+            and e["argv"][:3] != ["simctl", "list", "devices"]]
+
+
+def expect_untouched(label, r, asked=True):
+    """Nothing saved, no device acted on, and (when `asked` is False) the app never asked."""
+    d = r["desktop"]
+    if d.saves():
+        fail(f"{label}: saved {d.saves()}")
+    if phone_calls(r):
+        fail(f"{label}: acted on a device: {phone_calls(r)}")
+    if not asked and (d.opened or d.invoked):
+        fail(f"{label}: the app was asked anyway: {d.opened} {d.invoked}")
+    if d.opened != d.closed:
+        fail(f"{label}: sessions opened {d.opened}, ended {d.closed}")
+
+
+@case
+def refuses_every_desktop_but_the_jobs_lane_test_app():
+    for ident in ("app.hylla", "app.hylla.dev", "app.hylla.test.y", "io.hylla.mobile.test.x"):
+        with rig(identifier=ident) as r:
+            expect(f"identifier {ident}", pair(r), 3, f"'{ident}'",
+                   "not the lane test app app.hylla.test.x")
+            expect_untouched(f"identifier {ident}", r)
+
+
+SHARED = "app.hylla.test.shared"
+
+
+@case
+def pairs_the_shared_backend_only_when_it_is_the_jobs_own_recorded_app():
+    """`lanes.py app --backend main` runs main's shared binary, which names itself
+    app.hylla.test.shared. Taken only when the process on the port is the app `lanes.py app x`
+    launched and recorded; the same identifier from any other process is refused."""
+    with rig(identifier=SHARED) as r:
+        lanetest.record("x", os.getpid(), "app", r["root"])
+        got = pair(r)
+        expect("shared backend, recorded as x's app", got, 0)
+        if got[0] == 0 and steps_of(r) != PAIR_STEPS:
+            fail("shared backend: steps out of order or missing:\n  "
+                 + "\n  ".join(map(str, steps_of(r))))
+    with rig(identifier=SHARED) as r:
+        lanetest.record("x", os.getpid(), "app", r["root"])
+        expect("shared backend, then --declare", pair(r, "--declare", "full-app", "--lane",
+                                                       dt.LANE), 0)
+    with rig(identifier=SHARED) as r:
+        expect("shared backend, nothing recorded", pair(r), 3, f"'{SHARED}'",
+               "not the lane test app app.hylla.test.x")
+        expect_untouched("shared backend, nothing recorded", r)
+    with rig(identifier=SHARED) as r:
+        lanetest.record("x", os.getpid(), "frontend", r["root"])
+        expect("shared backend, recorded in another role", pair(r), 3, f"'{SHARED}'")
+        expect_untouched("shared backend, recorded in another role", r)
+    with rig(identifier=SHARED) as r:
+        lanetest.ensure("y", r["root"])
+        lanetest.record("y", os.getpid(), "app", r["root"])
+        expect("shared backend, another job's app", pair(r), 3, f"'{SHARED}'")
+        expect_untouched("shared backend, another job's app", r)
+    with rig(identifier=SHARED) as r:
+        lanetest.record("x", os.getpid(), "app", r["root"])
+        rewrite_record(r, os.getpid(), comm="/bin/not-the-app")
+        expect("shared backend, pid reused", pair(r), 3, f"'{SHARED}'")
+        expect_untouched("shared backend, pid reused", r)
+
+
+def rewrite_record(r, pid, **change):
+    path = os.path.join(lanetest.testdir("x", r["root"]), lanetest.PIDS)
+    with open(path, encoding="utf-8") as fh:
+        recs = json.load(fh)
+    for rec in recs:
+        if rec.get("pid") == pid and rec.get("role") == "app":
+            rec.update(change)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(recs, fh)
+
+
+@case
+def refuses_a_desktop_holding_another_settings_db_and_never_asks_it():
+    with rig(held=("data", "elsewhere")) as r:
+        expect("held elsewhere", pair(r), 3, "outside")
+        expect_untouched("held elsewhere", r, asked=False)
+
+
+@case
+def refuses_without_a_lane_test_dir():
+    with rig(minted=False, keeper=False, held=("elsewhere",)) as r:
+        expect("no lane test dir", pair(r), 3, "hylla-lanetest-x", "does not exist")
+        expect_untouched("no lane test dir", r, asked=False)
+
+
+@case
+def refuses_a_simulator_not_minted_for_the_job():
+    for devices, needle in (
+            ([("cas-sim-y-{keeper}", LANE_UDID, "Booted")], "no booted simulator"),
+            ([(f"cas-sim-x-{os.getpid()}", LANE_UDID, "Booted")], "no booted simulator"),
+            ([("cas-sim-x-{keeper}", LANE_UDID, "Shutdown")], "no booted simulator"),
+            ([("hylla-selfpair-x", LANE_UDID, "Booted")], "no booted simulator")):
+        with rig(devices=devices) as r:
+            expect(f"devices {devices}", pair(r), 3, needle, "lanes.py sim x")
+            expect_untouched(f"devices {devices}", r, asked=False)
+    # Named by --udid, each says why it is not the job's.
+    for devices, needle in (
+            ([(f"cas-sim-x-{os.getpid()}", LANE_UDID, "Booted")], "no live keeper"),
+            ([("cas-sim-x-{keeper}", LANE_UDID, "Shutdown")], "not booted"),
+            ([("cas-sim-y-{keeper}", LANE_UDID, "Booted")], "not cas-sim-x-<pid>")):
+        with rig(devices=devices) as r:
+            expect(f"--udid on {devices}", pair(r, "--udid", LANE_UDID), 3, needle)
+            expect_untouched(f"--udid on {devices}", r, asked=False)
+    with rig(keeper=False, devices=[("cas-sim-x-999999", LANE_UDID, "Booted")]) as r:
+        expect("no keeper recorded", pair(r), 3, "no booted simulator")
+        expect_untouched("no keeper recorded", r, asked=False)
+
+
+def rewrite_keeper(r, **change):
+    """Change the recorded keeper's identity, as if its pid now names another process."""
+    path = os.path.join(lanetest.testdir("x", r["root"]), lanetest.PIDS)
+    with open(path, encoding="utf-8") as fh:
+        recs = json.load(fh)
+    for rec in recs:
+        if rec.get("pid") == r["keeper"]:
+            rec.update(change)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(recs, fh)
+
+
+@case
+def refuses_a_simulator_whose_recorded_keeper_no_longer_runs_as_recorded():
+    """The keeper was recorded, but has died or its pid now names another process."""
+    def died(r):
+        os.kill(r["keeper"], signal.SIGTERM)
+        os.waitpid(r["keeper"], 0)
+    breaks = (("keeper died", died),
+              ("pid reused: other start",
+               lambda r: rewrite_keeper(r, start="Thu Jan  1 00:00:00 1970")),
+              ("pid reused: other command",
+               lambda r: rewrite_keeper(r, comm="/bin/not-the-keeper")))
+    for label, broken in breaks:
+        for argv, needle in (((), "no booted simulator"), (("--udid", LANE_UDID), "no live keeper")):
+            with rig() as r:
+                broken(r)
+                expect(f"{label} {argv}", pair(r, *argv), 3, needle, "lanes.py sim x")
+                expect_untouched(f"{label} {argv}", r, asked=False)
+
+
+@case
+def refuses_the_developers_own_phones():
+    """His own booted simulators: never chosen, and refused when named."""
+    for name in OWN_PHONES:
+        with rig(devices=[(name, PRO_UDID, "Booted")]) as r:
+            expect(f"only {name} booted", pair(r), 3, "no booted simulator")
+            expect_untouched(f"only {name} booted", r, asked=False)
+        with rig(devices=[("cas-sim-x-{keeper}", LANE_UDID, "Booted"),
+                          (name, PRO_UDID, "Booted")]) as r:
+            expect(f"--udid {name}", pair(r, "--udid", PRO_UDID), 3, f"'{name}'")
+            expect_untouched(f"--udid {name}", r, asked=False)
+            if any(PRO_UDID in json.dumps(e) for e in r["events"]() if e["who"] == "idb"):
+                fail(f"--udid {name}: idb was pointed at it")
+
+
+@case
+def refuses_two_lane_simulators_without_a_udid():
+    with rig(devices=[("cas-sim-x-{keeper}", LANE_UDID, "Booted"),
+                      ("cas-sim-x-{keeper}", PRO_UDID, "Booted")]) as r:
+        expect("two of x's", pair(r), 3, "--udid")
+        expect_untouched("two of x's", r, asked=False)
+
+
+@case
+def refuses_a_list_that_does_not_ship_before_anything_else():
+    with rig() as r:
+        expect("--declare board", pair(r, "--declare", "board"), 3,
+               "the one that ships is full-app")
+        expect_untouched("--declare board", r, asked=False)
+    with rig() as r:
+        expect("--declare with no lane checkout", pair(r, "--declare", "full-app"), 3,
+               "no lane checkout", f"{os.sep}wt-x")
+        expect_untouched("--declare with no lane checkout", r, asked=False)
+
+
+def steps_of(r):
+    """The log reduced to the steps that matter, in the order they happened."""
+    out = []
+    for e in r["events"]():
+        if e["who"] == "desktop":
+            out.append(("desktop", e["cmd"]))
+        elif e["who"] == "idb" and e["argv"][:2] == ["ui", "tap"]:
+            out.append(("tap", e.get("label")))
+        elif e["who"] == "idb" and e["argv"][:2] == ["ui", "text"]:
+            out.append(("text", e["argv"][-1] == LINK))
+        elif e["who"] == "xcrun" and "notifyutil" in e["argv"]:
+            out.append(("notify", " ".join(e["argv"][e["argv"].index("notifyutil") + 1:])))
+        elif e["who"] == "xcrun" and e["argv"][:2] == ["simctl", "io"]:
+            out.append(("shot", e["argv"][2]))
+    return out
+
+
+PAIR_STEPS = [
+    ("desktop", "plugin:app|identifier"),
+    ("desktop", "remote_link_settings_show"),
+    ("desktop", "remote_link_settings_save"),
+    ("desktop", "remote_pairing_show"),
+    ("tap", "Show more"),
+    ("tap", "No camera? Paste the pairing link"),
+    ("text", True),
+    ("tap", "Pair"),
+    ("desktop", "remote_pairing_show"),
+    ("desktop", "remote_pairing_decide"),
+    ("desktop", "remote_pairing_show"),
+    ("notify", "-s com.apple.BiometricKit.enrollmentChanged 1"),
+    ("notify", "-p com.apple.BiometricKit.enrollmentChanged"),
+    ("tap", "Unlock"),
+    ("notify", "-p com.apple.BiometricKit_Sim.pearl.match"),
+]
+
+
+@case
+def pairs_in_order_on_the_lane_simulator_and_never_prints_the_link():
+    with rig(devices=[("cas-sim-x-{keeper}", LANE_UDID, "Booted"),
+                      (OWN_PHONES[0], PRO_UDID, "Booted")]) as r:
+        shot = os.path.join(r["work"], "terminal.png")
+        got = pair(r, "--shot", shot)
+        expect("pair", got, 0)
+        code, out, err = got
+        if code:
+            return
+        steps = steps_of(r)
+        if steps != PAIR_STEPS + [("shot", LANE_UDID)]:
+            fail("pair: steps out of order or missing:\n  "
+                 + "\n  ".join(map(str, steps)))
+        for e in r["events"]():
+            if e["who"] == "idb" and e["argv"][2:4] != ["--udid", LANE_UDID]:
+                fail(f"pair: an idb call not pinned to the lane simulator: {e['argv']}")
+            if e["who"] == "xcrun" and "notifyutil" in e["argv"] and LANE_UDID not in e["argv"]:
+                fail(f"pair: a simctl call not on the lane simulator: {e['argv']}")
+        saved = r["desktop"].saves()
+        if len(saved) != 1:
+            return fail(f"pair saved {len(saved)} times: {saved}")
+        row = saved[0]
+        host, _, port = (row.get("listen") or "").partition(":")
+        if row.get("enabled") is not True or host != "127.0.0.1" or not port.isdigit() \
+                or int(port) == r["desktop"].port:
+            fail(f"pair did not turn the link on at a loopback port of its own: {row}")
+        if row.get("tuning") != {"settings_recheck_ms": 1000} or row.get("commands") != []:
+            fail(f"pair did not keep the rest of the row: {row}")
+        if not os.path.isfile(shot) or shot not in out:
+            fail(f"pair took no screenshot at {shot}, or did not name it: {out}")
+        d = r["desktop"]
+        if d.opened != d.closed or len(d.opened) != 1:
+            fail(f"pair did not open and end one session: {d.opened} {d.closed}")
+        for word in ("link on at 127.0.0.1:", "pairing link minted", "link entered",
+                     "allowed", "paired", "unlocked"):
+            if word not in out:
+                fail(f"pair did not report the step {word!r}: {out}")
+
+
+@case
+def a_failing_phone_step_fails_loud_without_the_link():
+    """idb echoing the link in its error: exit 1, the step named, the link redacted."""
+    with rig(text_fails=True) as r:
+        got = pair(r)
+        expect("idb text fails", got, 1, "ui text", "<pairing link>")
+        if any(s == ("tap", "Pair") for s in steps_of(r)):
+            fail("idb text fails: went on to tap Pair")
+        if r["desktop"].opened != r["desktop"].closed:
+            fail("idb text fails: the session was left open")
+
+
+@case
+def declare_runs_after_pairing_through_the_declare_verb():
+    with rig() as r:
+        got = pair(r, "--declare", "full-app", "--lane", dt.LANE)
+        expect("pair --declare full-app", got, 0)
+        code, out, _ = got
+        if code:
+            return
+        saved = r["desktop"].saves()
+        if len(saved) != 2 or saved[1].get("commands") != dt.SHIPPED:
+            return fail(f"pair --declare: saves {saved}")
+        if [saved[1]["enabled"], saved[1]["listen"]] != [True, saved[0]["listen"]]:
+            fail(f"pair --declare did not keep the link it turned on: {saved}")
+        if f"declared full-app on app.hylla.test.x: {len(dt.SHIPPED)} commands" not in out:
+            fail(f"pair --declare did not report the declaration: {out}")
+        # The declaration re-proves the desktop on its own session, after pairing ended its own.
+        d = r["desktop"]
+        if len(d.opened) != 2 or d.opened != d.closed:
+            fail(f"pair --declare: sessions opened {d.opened}, ended {d.closed}")
+        cmds = [c for c, _ in d.invoked]
+        if cmds.count("plugin:app|identifier") != 2:
+            fail(f"pair --declare: the app was not asked who it is twice: {cmds}")
+
+
+@case
+def pair_hands_the_declaration_to_the_one_declare_function():
+    """In-process, with `lanes.declare` replaced: pair calls it, once, with the job and port."""
+    import lanes
+    calls = []
+
+    def fake_declare(repo, job, name, port, root=None):
+        calls.append((repo, job, name, port))
+        return {"identifier": "app.hylla.test.x", "pid": os.getpid(), "data": "d",
+                "seed": "s", "commands": ["a"]}
+    with rig() as r:
+        saved_env, real = dict(os.environ), lanes.declare
+        os.environ.update({k: r["env"][k] for k in ("PATH", LOG_VAR, CONF_VAR)})
+        lanes.declare = fake_declare
+        try:
+            lanes.pair(reap.REPO, "x", r["desktop"].port, declare_list="full-app",
+                       out=lambda _msg: None)
+        except Exception as e:  # noqa: BLE001 - reported as a failure
+            fail(f"in-process pair crashed: {type(e).__name__}: {e}")
+        finally:
+            lanes.declare = real
+            os.environ.clear()
+            os.environ.update(saved_env)
+        if calls != [(reap.REPO, "x", "full-app", r["desktop"].port)]:
+            fail(f"pair called declare {calls}")
+
+
+def main():
+    for fn in ran:
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
+            fail(f"{fn.__name__} crashed: {type(e).__name__}: {e}")
+    for f in failures:
+        print(f)
+    print(f"lanes_pair: {len(ran)} case(s), {len(failures)} failure(s)")
+    return 1 if failures or not ran else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

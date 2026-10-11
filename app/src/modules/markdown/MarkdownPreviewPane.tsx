@@ -1,9 +1,8 @@
-import { MarkdownCode } from "@/components/ai-elements/markdown-code";
 import { cn } from "@/lib/utils";
 import { currentWorkspaceEnv } from "@/modules/workspace";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
-import { Streamdown } from "streamdown";
+import { MarkdownText } from "./MarkdownText";
 import { MarkdownViewToggle } from "./MarkdownViewToggle";
 
 type ReadResult =
@@ -23,8 +22,6 @@ type Props = {
   visible: boolean;
   onSetView: (mode: "rendered" | "raw") => void;
 };
-
-const components = { code: MarkdownCode };
 
 export function MarkdownPreviewPane({ path, visible, onSetView }: Props) {
   const [status, setStatus] = useState<Status>({ kind: "loading" });
@@ -65,32 +62,25 @@ export function MarkdownPreviewPane({ path, visible, onSetView }: Props) {
       <div className="flex-1 overflow-auto">
         <div className="px-8 py-6">
           {status.kind === "loading" && (
-            <p className="text-[0.75rem] text-muted-foreground">Loading…</p>
+            <p className="text-body text-muted-foreground">Loading…</p>
           )}
           {status.kind === "error" && (
-            <p className="text-[0.75rem] text-destructive">
+            <p className="text-body text-destructive">
               Failed to read file: {status.message}
             </p>
           )}
           {status.kind === "binary" && (
-            <p className="text-[0.75rem] text-muted-foreground">
+            <p className="text-body text-muted-foreground">
               Binary file — cannot render as markdown.
             </p>
           )}
           {status.kind === "toolarge" && (
-            <p className="text-[0.75rem] text-muted-foreground">
+            <p className="text-body text-muted-foreground">
               File is {status.size} bytes; limit {status.limit}.
             </p>
           )}
           {status.kind === "ready" && (
-            <Streamdown
-              className="select-text [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
-              components={components}
-              mode="static"
-              parseIncompleteMarkdown={false}
-            >
-              {status.content}
-            </Streamdown>
+            <MarkdownText className="select-text" text={status.content} />
           )}
         </div>
       </div>

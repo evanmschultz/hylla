@@ -18,7 +18,11 @@ export function ViewFrame({
   return (
     <div className="flex h-full min-h-0 flex-col" data-view-frame={label}>
       <div className="flex h-8 shrink-0 items-center gap-2 border-b border-border/60 pr-1 pl-3">
-        <span className="min-w-0 flex-1 shrink-0 text-xs font-medium whitespace-nowrap text-muted-foreground">
+        {/* The view's title: a panel title, the size of every panel's. */}
+        <span
+          data-panel-title=""
+          className="min-w-0 flex-1 shrink-0 text-panel whitespace-nowrap text-muted-foreground"
+        >
           {label}
         </span>
         {actions}
@@ -33,7 +37,7 @@ export function ViewFrame({
 
 /** One look for every view control, so a menu trigger matches its buttons. */
 export const FRAME_BUTTON_CLASS =
-  "inline-flex h-6 min-w-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[0.6875rem] font-medium text-muted-foreground outline-none hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-default disabled:opacity-50";
+  "inline-flex h-6 min-w-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-label text-muted-foreground outline-none hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-default disabled:opacity-50";
 
 /** Icon plus a short word; the accessible name says which view it acts on. */
 export function FrameButton({

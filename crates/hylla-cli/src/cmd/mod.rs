@@ -17,10 +17,10 @@
 //! `cmd::ingest`'s and `cmd::skill`'s own tests) — `anyhow` layers
 //! human-readable context without erasing them.
 
+pub mod board;
 pub mod capability;
 pub mod common;
 pub mod config;
-pub mod data;
 pub mod ingest;
 pub mod lsp;
 pub mod policy;
@@ -30,6 +30,7 @@ pub mod search;
 pub mod serve;
 pub mod settings;
 pub mod skill;
+pub mod terminal;
 pub mod trust;
 pub mod workflow;
 
@@ -79,12 +80,6 @@ pub enum Commands {
         #[command(subcommand)]
         action: config::ConfigAction,
     },
-    /// On-disk data management (legacy `.hylla/` migration).
-    Data {
-        /// Which data action to run.
-        #[command(subcommand)]
-        action: data::DataAction,
-    },
     /// Trust-store inspection + editing (the GDD/edit consent gate — WAVE2 T3).
     Trust(trust::TrustArgs),
     /// BYO language-server registry the code-language GDD write gate reads.
@@ -95,6 +90,11 @@ pub enum Commands {
     Settings(settings::SettingsArgs),
     /// Keyword search over the corpus; omit a pin for open windows only.
     Search(search::SearchArgs),
+    /// The board: columns, card kinds, labels, colours, and card moves, pins,
+    /// archive, restore, edits and looks.
+    Board(board::BoardArgs),
+    /// The desktop's terminals: list them, or close one by its number.
+    Terminal(terminal::TerminalArgs),
     /// Workflow surface: run a DECLARED workflow definition by id.
     Workflow {
         /// Which workflow action to run.
@@ -150,10 +150,6 @@ pub enum WorkflowAction {
 pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
     let json = cli.json;
     let config_path = cli.config.as_deref();
-    // Startup probe: one stderr warning iff legacy `.hylla/` data
-    // sits unmigrated at the default location; advisory-only + silent otherwise
-    // (see `data::warn_if_legacy_present`), so it never gates the subcommand.
-    data::warn_if_legacy_present(config_path);
     match cli.command {
         Commands::Serve(args) => {
             serve::run(config_path, &args).await?;
@@ -185,11 +181,14 @@ pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
             }
         },
         Commands::Config { action } => Ok(Some(Report::Config(config::run(config_path, action)?))),
-        Commands::Data { action } => Ok(Some(Report::Migrate(data::run(config_path, action)?))),
         Commands::Trust(args) => Ok(Some(Report::Trust(trust::run(config_path, args).await?))),
         Commands::Lsp(args) => Ok(Some(Report::Lsp(lsp::run(config_path, args).await?))),
         Commands::Routes(args) => Ok(Some(Report::Routes(routes::run(config_path, args).await?))),
         Commands::Search(args) => Ok(Some(Report::Search(search::run(config_path, args).await?))),
+        Commands::Board(args) => Ok(Some(Report::Board(board::run(config_path, args).await?))),
+        Commands::Terminal(args) => Ok(Some(Report::Terminal(
+            terminal::run(config_path, args).await?,
+        ))),
         Commands::Settings(args) => Ok(Some(Report::Settings(
             settings::run(config_path, args).await?,
         ))),
@@ -611,6 +610,23 @@ mod tests {
         ])
         .expect_err("an empty workflow id must be rejected");
         assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
+    }
+
+    #[test]
+    fn parses_terminal_list_and_a_confirmed_close() {
+        assert!(matches!(
+            Cli::parse_from(["hylla", "terminal", "list"]).command,
+            Commands::Terminal(terminal::TerminalArgs {
+                action: terminal::TerminalAction::List
+            })
+        ));
+        assert!(matches!(
+            Cli::parse_from(["hylla", "terminal", "close", "7", "--yes"]).command,
+            Commands::Terminal(terminal::TerminalArgs {
+                action: terminal::TerminalAction::Close { id: 7, yes: true }
+            })
+        ));
+        assert!(Cli::try_parse_from(["hylla", "terminal", "close", "seven"]).is_err());
     }
 
     #[test]

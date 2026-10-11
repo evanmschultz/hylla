@@ -8,6 +8,7 @@ import { getName } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import * as React from "react";
 import { RPC_PATH } from "./desktopLink";
+import { localNetworkFix } from "./localNetwork";
 import { LockScreen, PrivacyCover } from "./LockScreen";
 import { PairScreen } from "./PairScreen";
 import { PhoneDesktop } from "./PhoneDesktop";
@@ -79,7 +80,10 @@ type State =
  * developer reads it, and never onto the screen.
  */
 function failed(e: unknown, stuck = false): State {
-  console.error("hylla: the phone's stored pairing is unreadable:", message(e));
+  console.error(
+    "hylla: this device's stored pairing is unreadable:",
+    message(e),
+  );
   return { kind: "failed", stuck };
 }
 
@@ -99,7 +103,7 @@ function message(e: unknown): string {
 /** `PAIRING_DECLINED` in `crates/hylla-remote-link/src/record.rs`. */
 const PAIRING_DECLINED = 4009;
 
-/** This app as iPhone Settings lists it; "Hylla" when the name can't be read. */
+/** This app as iOS Settings lists it; "Hylla" when the name can't be read. */
 async function appName(): Promise<string> {
   try {
     return await getName();
@@ -132,7 +136,7 @@ export function pairFailure(e: unknown, app = "Hylla"): string | null {
   // iOS answers a LAN dial it blocks with "No route to host", and the first
   // dial after install is refused while its permission prompt is still up.
   if (kind === "unreachable" && hint === "local-network") {
-    return `Can't reach your computer. Turn on Local Network for ${app} in iPhone Settings, then scan again.`;
+    return `Can't reach your computer. ${localNetworkFix(app)} Then scan again.`;
   }
   if (kind === "unreachable") {
     return "Can't reach your computer. Check it's on Tailscale or the same Wi-Fi.";
@@ -269,7 +273,7 @@ function usePhoneZoom(): void {
   const init = usePreferencesStore((s) => s.init);
   React.useEffect(() => {
     init().catch((e: unknown) => {
-      console.error("hylla: the phone's settings could not be read:", e);
+      console.error("hylla: this device's settings could not be read:", e);
     });
   }, [init]);
   useApplyZoom();
@@ -392,16 +396,16 @@ function UnreadablePairing({
   return (
     <main className="flex flex-1 flex-col justify-center gap-4 p-6">
       <Alert variant="destructive" data-tone="error">
-        <AlertTitle>Hylla can't read this phone's pairing</AlertTitle>
+        <AlertTitle>Hylla can't read this device's pairing</AlertTitle>
         <AlertDescription>
           The saved link to your desktop is damaged. Forget it and pair again
           from the desktop's pairing panel.
         </AlertDescription>
       </Alert>
       {stuck ? (
-        <p role="alert" data-tone="error" className="text-sm">
+        <p role="alert" data-tone="error" className="text-body">
           Forgetting the link didn't work either. Close Hylla and open it again;
-          if it still can't, delete Hylla from this phone and install it again.
+          if it still can't, delete Hylla from this device and install it again.
         </p>
       ) : null}
       <Button

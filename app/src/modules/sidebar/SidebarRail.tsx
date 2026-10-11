@@ -120,6 +120,7 @@ export function SidebarRail({
       // tablist with roving tabindex is owed and is its own unit.
       role="toolbar"
       aria-label={label}
+      data-sidebar-rail
       data-labels={iconsOnly ? "hidden" : "shown"}
       className={cn(
         "flex shrink-0 items-stretch gap-1 border-t border-border/60 bg-card/85 px-1.5 py-1 backdrop-blur",
@@ -142,7 +143,9 @@ export function SidebarRail({
               aria-pressed={isActive}
               onClick={() => onSelectView(item.id)}
               className={cn(
-                "group relative flex min-h-7 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-1.5 text-[0.6875rem] font-medium whitespace-nowrap outline-none transition-colors duration-[var(--dur-base)]",
+                // `wrap` is the touch drawer's fit: a finger needs 44 pt.
+                fit === "wrap" ? "min-h-(--touch-target)" : "min-h-7",
+                "group relative flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-1.5 text-label whitespace-nowrap outline-none transition-colors duration-[var(--dur-base)]",
                 "focus-visible:ring-2 focus-visible:ring-primary/40",
                 iconsOnly && "min-w-7",
                 isActive
@@ -158,7 +161,7 @@ export function SidebarRail({
               />
               {iconsOnly ? null : <span>{item.label}</span>}
               {showBadge ? (
-                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 bg-card px-1 text-[0.5625rem] font-semibold leading-none tabular-nums text-muted-foreground/95">
+                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 bg-card px-1 text-small leading-none tabular-nums text-muted-foreground/95">
                   {badge > 99 ? "99+" : badge}
                 </span>
               ) : null}

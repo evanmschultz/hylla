@@ -2871,9 +2871,7 @@ impl HyllaServer {
         // the write lock, so a row appearing between this pre-check and the fold
         // is still caught LOUD (`AlreadyOpen`), leaving at most the same
         // file-first residual `edit_region` accepts.
-        if self.storage().get_node(&scope, &node_id).await.is_ok() {
-            return Err(GddToolError::Exists { path });
-        }
+        self.refuse_open_identity(&scope, &node_id, &path).await?;
 
         // S1: RESERVE the trusted-root bind immediately before the disk write — a
         // rival artifact loses the CAS and is rejected here, pre-mutation.
@@ -3155,9 +3153,7 @@ impl HyllaServer {
         // V7 divergence guard (as `create_file`): reject a move whose
         // DESTINATION identity already has an open row BEFORE bage relocates on
         // disk, so a graph-leg conflict never strands relocated bytes.
-        if self.storage().get_node(&scope, &to_id).await.is_ok() {
-            return Err(GddToolError::Exists { path: to });
-        }
+        self.refuse_open_identity(&scope, &to_id, &to).await?;
 
         // S1: RESERVE both endpoints' binds immediately before the disk move — a
         // rival loses the CAS, rejected pre-mutation. A failed SECOND reserve
@@ -3321,11 +3317,8 @@ impl HyllaServer {
         // V7 divergence guard: an identity that already has an open row is a
         // LOUD `Exists`, never a silent clobber (the atomic Open re-checks under
         // the write lock).
-        if self.storage().get_node(&scope, &node_id).await.is_ok() {
-            return Err(GddToolError::Exists {
-                path: node_id.to_string(),
-            });
-        }
+        self.refuse_open_identity(&scope, &node_id, node_id.as_str())
+            .await?;
 
         // OPEN above any CLOSED history this identity holds (a prior
         // add→remove), never blindly at seq 1 (V2b-F1).
@@ -3821,6 +3814,28 @@ impl HyllaServer {
         }
     }
 
+    /// The V7 divergence pre-check a minting leg runs before it touches disk:
+    /// [`GddToolError::Exists`] naming `path` when `id` already has an open row.
+    ///
+    /// Only the typed [`StorageError::NodeNotFound`] reads as "absent". Any other
+    /// read failure passes up as itself, because reading it as absent lets the
+    /// leg land bytes on disk over an identity the graph may still hold — the
+    /// disk/graph split this check exists to prevent.
+    async fn refuse_open_identity(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        path: &str,
+    ) -> Result<(), GddToolError> {
+        match self.storage().get_node(scope, id).await {
+            Ok(_) => Err(GddToolError::Exists {
+                path: path.to_owned(),
+            }),
+            Err(StorageError::NodeNotFound { .. }) => Ok(()),
+            Err(other) => Err(GddToolError::Storage(other)),
+        }
+    }
+
     /// The next WORKING snapshot a whole-file close/insert leg lands at:
     /// `working(band, seq)` in the artifact's current committed `band`, with
     /// `seq` one past the highest working sub-seq CONSUMED in `band` by either
@@ -4021,7 +4036,7 @@ impl HyllaServer {
     /// `docs` = **exempt** · `config` grammars = grammar-**only** (exempt) ·
     /// `code` grammars = grammar **+ LSP** (gated). Refuses a CODE-language GDD
     /// write leg whose language has NO server in the BYO L1 registry — placed
-    /// AFTER [`Self::trust_gate`] (docs/archive/GROUP_D_PLAN.md:51) and BEFORE any reserve/
+    /// AFTER [`Self::trust_gate`] and BEFORE any reserve/
     /// disk/graph mutation, so a refusal leaves nothing pinned (the trust gate
     /// itself takes no reserve).
     ///
@@ -4063,7 +4078,7 @@ impl HyllaServer {
     /// code legs — `edit_region`, `create_file`, and a `move_file` DESTINATION.
     /// REMOVAL legs (`delete_file`, `move_file` SOURCE) are NOT gated: removing
     /// bytes / vacating a path makes no structural claim and needs no server, so
-    /// docs/archive/GROUP_D_PLAN.md:51's "every write leg → lsp_gate" reads as "every code-
+    /// the ruled "every write leg → lsp_gate" reads as "every code-
     /// EDITING leg" — a delete of code whose LSP is unregistered still succeeds.
     ///
     /// The grammar-load-failure half of the ratified gate is DROPPED (no reachable
@@ -14530,6 +14545,404 @@ mod tests {
 
     fn repo(dir: &tempfile::TempDir) -> String {
         dir.path().to_str().unwrap().to_string()
+    }
+
+    // ---- G1b: a minting leg's pre-check never reads a failed read as absent ----
+
+    /// A server over a FILE-backed corpus, so a test can damage a row through a
+    /// second connection, plus the checkout `artifact` is recorded at. Returns
+    /// the checkout, the corpus file, and the dir holding it (kept alive).
+    async fn file_backed_server(
+        artifact: &ArtifactRef,
+    ) -> (
+        HyllaServer,
+        tempfile::TempDir,
+        std::path::PathBuf,
+        tempfile::TempDir,
+    ) {
+        let repo = tempfile::tempdir().unwrap();
+        let db_dir = tempfile::tempdir().unwrap();
+        let db = db_dir.path().join("hylla.db");
+        let storage = SqliteStorage::open_local(&db).await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_trust(temp_trust().await);
+        record_root(&server, artifact, repo.path()).await;
+        (server, repo, db, db_dir)
+    }
+
+    /// The read failure the corrupted row raises, passed up as itself.
+    fn assert_corrupt_row_read(err: &GddToolError) {
+        assert!(
+            matches!(err, GddToolError::Storage(StorageError::Backend(_))),
+            "a failed pre-check read must pass up as the storage error, got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("structural_only"),
+            "the real cause is named: {err}"
+        );
+    }
+
+    /// `create_file` over an identity whose open row cannot be read refuses
+    /// with that read's error, and creates nothing on disk.
+    #[tokio::test]
+    async fn tools_gdd_create_file_preflight_read_failure_is_typed_and_writes_nothing() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let (server, repo, db, _db_dir) = file_backed_server(&artifact).await;
+        let id = NodeIdBuilder::new(&artifact).segment("notes.txt").build();
+        seed_committed_node(&server, &scope, &id, "doc.File").await;
+        assert_eq!(
+            hylla_test_support::fixtures::corrupt_open_node_row(&db, id.as_str()),
+            1
+        );
+
+        let err = server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::CreateFile {
+                    path: "notes.txt".into(),
+                    content: "notes\n".into(),
+                },
+            ))
+            .await
+            .expect_err("an unreadable identity must refuse the create");
+        assert_corrupt_row_read(&err);
+        assert!(
+            !repo.path().join("notes.txt").exists(),
+            "a refused create wrote nothing"
+        );
+    }
+
+    /// `move_file` onto a destination whose open row cannot be read refuses with
+    /// that read's error, and moves nothing.
+    #[tokio::test]
+    async fn tools_gdd_move_file_preflight_read_failure_is_typed_and_moves_nothing() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let (server, repo, db, _db_dir) = file_backed_server(&artifact).await;
+        let dest = NodeIdBuilder::new(&artifact).segment("b.go").build();
+        seed_committed_node(&server, &scope, &dest, "code.source_file").await;
+        create(&server, &artifact, "a.go", SRC).await;
+        assert_eq!(
+            hylla_test_support::fixtures::corrupt_open_node_row(&db, dest.as_str()),
+            1
+        );
+
+        let err = server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::MoveFile {
+                    from: "a.go".into(),
+                    to: "b.go".into(),
+                    expected_raw_hash: RAW_HASH.into(),
+                },
+            ))
+            .await
+            .expect_err("an unreadable destination must refuse the move");
+        assert_corrupt_row_read(&err);
+        assert!(repo.path().join("a.go").exists(), "the source stayed");
+        assert!(
+            !repo.path().join("b.go").exists(),
+            "nothing reached the destination"
+        );
+    }
+
+    /// `add_node` over an identity whose open row cannot be read refuses with
+    /// that read's error, and opens no row.
+    #[tokio::test]
+    async fn tools_gdd_add_node_preflight_read_failure_is_typed_and_opens_nothing() {
+        let artifact = ArtifactRef::new("github.com/me/A", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let (server, checkout, db, _db_dir) = file_backed_server(&artifact).await;
+        let id = NodeIdBuilder::new(&artifact).segment("meta/a").build();
+        seed_committed_node(&server, &scope, &id, "doc.Note").await;
+        assert_eq!(
+            hylla_test_support::fixtures::corrupt_open_node_row(&db, id.as_str()),
+            1
+        );
+
+        let err = server
+            .run_add_node(cr_add_node(&repo(&checkout), "github.com/me/A", "meta/a"))
+            .await
+            .expect_err("an unreadable identity must refuse the mint");
+        assert_corrupt_row_read(&err);
+        assert!(
+            server
+                .storage()
+                .working_band_state(&artifact)
+                .await
+                .expect("band state")
+                .is_none(),
+            "a refused mint opened no working row"
+        );
+    }
+
+    // ---- G5: a Markdown edit keeps every section it does not delete ----
+
+    /// Three levels of nesting, two siblings at each of the lower two.
+    const GUIDE_MD: &str = "# Guide\n\nIntro.\n\n## Install\n\nRun it.\n\n### Linux\n\nUse apt.\n\n### Mac\n\nUse brew.\n\n## Usage\n\nCall it.\n";
+
+    /// A server that ingests `GUIDE_MD` for real (the shipped Markdown builder,
+    /// real bage, real SQLite) and may then edit it through the GDD legs: one
+    /// settings.db is both the ingest's declarations and the trust table, so
+    /// the checkout the ingest records is the one the edit leg resolves.
+    async fn ingested_markdown_server() -> (HyllaServer, tempfile::TempDir, ArtifactRef) {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("configure the declared test vector width");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let settings = crate::testing::unit_declared_settings().await;
+        let canon = std::fs::canonicalize(std::env::temp_dir()).expect("canonicalize temp dir");
+        settings
+            .trust_set(
+                &Utf8PathBuf::from_path_buf(canon).expect("utf8 temp dir"),
+                TrustKind::Dir,
+                TrustDecision::Trusted,
+            )
+            .await
+            .expect("trust temp dir");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_settings(settings.clone())
+            .with_trust(TrustGate::new(settings));
+
+        let repo = tempfile::tempdir().expect("repo");
+        std::fs::write(repo.path().join("guide.md"), GUIDE_MD).expect("write guide.md");
+        let artifact = ArtifactRef::new("github.com/hylla-io/gdd-markdown", "main").unwrap();
+        ingest_markdown(&server, &repo, &artifact).await;
+        (server, repo, artifact)
+    }
+
+    /// Ingests the checkout `repo` as `artifact` through the real MCP ingest.
+    async fn ingest_markdown(
+        server: &HyllaServer,
+        repo: &tempfile::TempDir,
+        artifact: &ArtifactRef,
+    ) {
+        let blobs = tempfile::tempdir().expect("blobs");
+        server
+            .run_ingest(crate::tools::ingest::IngestParams {
+                repo: repo.path().to_str().unwrap().to_string(),
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: "main".into(),
+                version: "0.0.1".into(),
+                blob_root: Some(blobs.path().to_str().unwrap().to_string()),
+                mode: crate::tools::ingest::IngestMode::Embeddings,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
+                split_max_chars: None,
+            })
+            .await
+            .expect("ingest the markdown checkout");
+    }
+
+    /// Each open section of `artifact` as (heading, span, region hash): what a
+    /// later edit anchors on.
+    async fn section_spans(
+        server: &HyllaServer,
+        artifact: &ArtifactRef,
+    ) -> Vec<(String, u64, u64, String)> {
+        open_sections(server, artifact)
+            .await
+            .into_iter()
+            .map(|n| {
+                let loc = n.core.locator.expect("a section is located");
+                (
+                    n.core.name.to_string(),
+                    loc.start_byte,
+                    loc.end_byte,
+                    loc.region_hash.as_str().to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    /// Every OPEN `doc.Section` row of `artifact`, by heading.
+    async fn open_sections(server: &HyllaServer, artifact: &ArtifactRef) -> Vec<ModelNode> {
+        let mut out: Vec<ModelNode> = server
+            .storage()
+            .nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            })
+            .map(|row| row.expect("node row"))
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .filter(|n| n.core.kind.as_str() == "doc.Section")
+            .collect();
+        out.sort_by(|a, b| a.core.name.as_str().cmp(b.core.name.as_str()));
+        out
+    }
+
+    /// Edits the section headed `heading` through the real `edit_region` leg,
+    /// replacing `from` with `to` inside it, and returns the new file bytes.
+    async fn edit_section(
+        server: &HyllaServer,
+        repo: &tempfile::TempDir,
+        artifact: &ArtifactRef,
+        heading: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<String, GddToolError> {
+        let section = open_sections(server, artifact)
+            .await
+            .into_iter()
+            .find(|n| n.core.name.as_str() == heading)
+            .unwrap_or_else(|| panic!("section {heading} is open"));
+        let loc = section.core.locator.clone().expect("a section is located");
+        let text = &std::fs::read_to_string(repo.path().join("guide.md")).unwrap()
+            [loc.start_byte as usize..loc.end_byte as usize];
+        assert!(
+            text.contains(from),
+            "{from:?} not in section {heading}: {text:?}"
+        );
+        server
+            .run_graph_edit(params(
+                artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: section.core.id.to_string(),
+                    new_text: text.replace(from, to),
+                },
+            ))
+            .await?;
+        Ok(std::fs::read_to_string(repo.path().join("guide.md")).unwrap())
+    }
+
+    /// The graph after an edit is the graph a fresh ingest of the edited file
+    /// builds: the same headings, each open once, at the same spans with the
+    /// same region hashes. The fresh ingest is a second artifact over the same
+    /// checkout, so the oracle is the shipped builder, not this test.
+    async fn assert_sections_match_fresh_ingest(
+        server: &HyllaServer,
+        repo: &tempfile::TempDir,
+        artifact: &ArtifactRef,
+        fresh_id: &str,
+        expected: &[&str],
+    ) {
+        let edited = section_spans(server, artifact).await;
+        let names: Vec<&str> = edited.iter().map(|s| s.0.as_str()).collect();
+        assert_eq!(names, expected, "every section open exactly once");
+        let fresh = ArtifactRef::new(fresh_id, "main").unwrap();
+        ingest_markdown(server, repo, &fresh).await;
+        assert_eq!(
+            edited,
+            section_spans(server, &fresh).await,
+            "the edited graph is what a fresh ingest of the same bytes builds"
+        );
+    }
+
+    /// An edit inside a LEAF sub-section leaves its parent, its sibling and the
+    /// other sections open once each, every span matching the file.
+    #[tokio::test]
+    async fn tools_gdd_markdown_leaf_section_edit_keeps_parent_and_siblings() {
+        let (server, repo, artifact) = ingested_markdown_server().await;
+        let all = ["Guide", "Install", "Linux", "Mac", "Usage"];
+        assert_eq!(
+            section_spans(&server, &artifact)
+                .await
+                .iter()
+                .map(|s| s.0.as_str())
+                .collect::<Vec<_>>(),
+            all,
+            "the ingest minted every section"
+        );
+
+        let disk = edit_section(
+            &server,
+            &repo,
+            &artifact,
+            "Linux",
+            "Use apt.",
+            "Use apt or dnf.",
+        )
+        .await
+        .expect("a leaf section edit lands");
+        assert!(disk.contains("Use apt or dnf."), "{disk}");
+        assert_sections_match_fresh_ingest(
+            &server,
+            &repo,
+            &artifact,
+            "github.com/hylla-io/fresh-leaf",
+            &all,
+        )
+        .await;
+    }
+
+    /// An edit to a section that HOLDS sub-sections keeps those sub-sections
+    /// open: three nested levels, all open once each after the edit.
+    #[tokio::test]
+    async fn tools_gdd_markdown_parent_section_edit_keeps_nested_sections() {
+        let (server, repo, artifact) = ingested_markdown_server().await;
+        let all = ["Guide", "Install", "Linux", "Mac", "Usage"];
+
+        let disk = edit_section(
+            &server,
+            &repo,
+            &artifact,
+            "Install",
+            "Run it.",
+            "Run it now.",
+        )
+        .await
+        .expect("a parent section edit lands");
+        assert!(disk.contains("Run it now."), "{disk}");
+        assert_sections_match_fresh_ingest(
+            &server,
+            &repo,
+            &artifact,
+            "github.com/hylla-io/fresh-parent",
+            &all,
+        )
+        .await;
+
+        let disk = edit_section(
+            &server,
+            &repo,
+            &artifact,
+            "Guide",
+            "Intro.",
+            "Intro, longer.",
+        )
+        .await
+        .expect("a top section edit lands");
+        assert!(disk.contains("Intro, longer."), "{disk}");
+        assert_sections_match_fresh_ingest(
+            &server,
+            &repo,
+            &artifact,
+            "github.com/hylla-io/fresh-top",
+            &all,
+        )
+        .await;
+    }
+
+    /// An edit that removes ONE sub-section closes that sub-section alone:
+    /// its parent and its sibling stay open, matching a fresh ingest.
+    #[tokio::test]
+    async fn tools_gdd_markdown_edit_dropping_a_sub_section_closes_only_it() {
+        let (server, repo, artifact) = ingested_markdown_server().await;
+        let disk = edit_section(
+            &server,
+            &repo,
+            &artifact,
+            "Install",
+            "### Mac\n\nUse brew.\n\n",
+            "",
+        )
+        .await
+        .expect("an edit dropping a sub-section lands");
+        assert!(!disk.contains("### Mac"), "{disk}");
+        assert_sections_match_fresh_ingest(
+            &server,
+            &repo,
+            &artifact,
+            "github.com/hylla-io/fresh-drop",
+            &["Guide", "Install", "Linux", "Usage"],
+        )
+        .await;
     }
 
     /// AC2 + F(planned-ghost/apply-bypass): `add_node` mints a LOCATOR-LESS

@@ -2,10 +2,7 @@
 //!
 //! A git root is read from the DECLARED branch's committed tree, never from
 //! the work tree: an ingest records one branch, and bytes that exist only on
-//! disk are not part of it. [`SourceTree::checkout_divergence`] names every
-//! tracked file whose disk bytes differ from the declared head, and ingest
-//! refuses on any. Untracked files are outside the branch and outside that
-//! check.
+//! disk — an edit to a tracked file, or an untracked one — are not part of it.
 //!
 //! Language servers read a [`SourceTree::materialize`] copy rather than the
 //! checkout, because a server writes into the tree it is rooted at.
@@ -60,15 +57,6 @@ pub enum SourceError {
         branch: String,
         /// The raw path, lossily rendered for the operator.
         path: String,
-    },
-    /// A tracked file on disk could not be read for the checkout comparison.
-    #[error("read checkout file {path}: {source}")]
-    ReadCheckout {
-        /// The disk path.
-        path: Utf8PathBuf,
-        /// The I/O cause.
-        #[source]
-        source: io::Error,
     },
     /// A file could not be written into the language-server workspace copy.
     #[error("write language-server workspace file {path}: {source}")]
@@ -468,66 +456,118 @@ impl SourceTree {
         Ok(())
     }
 
-    /// Every tracked path whose checkout on disk differs from the declared
-    /// head: changed bytes, missing, a different file type, or a different
-    /// symlink target. Empty for a directory source. Untracked files are not
-    /// consulted.
+    /// Brings `into`, a copy an earlier sync of this source wrote, to the
+    /// declared head: writes only what differs from it, and removes each of
+    /// `previous` — the paths the earlier sync wrote — that the head no longer
+    /// holds. Anything else in `into` is left as it is.
+    ///
+    /// A file the head did not change keeps its bytes and its mtime, so a
+    /// build a server keyed to this copy stays fresh for it. `None` for a
+    /// directory source, which has no head to sync to.
     ///
     /// # Errors
-    /// [`SourceError::ReadCheckout`] for a disk read failure other than
-    /// absence; [`SourceError::ReadBlob`] when a head blob cannot be read.
-    pub fn checkout_divergence(&self) -> Result<Vec<Utf8PathBuf>, SourceError> {
+    /// [`SourceError::Materialize`] for a path that is not plain relative, or
+    /// any read, write or removal failure.
+    pub fn sync_into(
+        &self,
+        into: &Utf8Path,
+        previous: &BTreeSet<Utf8PathBuf>,
+    ) -> Option<Result<SyncReport, SourceError>> {
         let Self::Git(git) = self else {
-            return Ok(Vec::new());
+            return None;
         };
-        let mut diverged = Vec::new();
-        for (path, blob) in &git.files {
-            if !git.file_matches(path, blob)? {
-                diverged.push(path.clone());
-            }
-        }
-        for (path, blob) in &git.links {
-            if !git.link_matches(path, blob)? {
-                diverged.push(path.clone());
-            }
-        }
-        diverged.sort();
-        Ok(diverged)
+        Some(git.sync_into(into, previous))
     }
 }
 
-impl GitSource {
-    fn file_matches(&self, path: &Utf8Path, blob: &[u8]) -> Result<bool, SourceError> {
-        let disk = self.root.join(path);
-        match std::fs::symlink_metadata(disk.as_std_path()) {
-            Ok(meta) if meta.file_type().is_file() => {}
-            Ok(_) => return Ok(false),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(source) => return Err(SourceError::ReadCheckout { path: disk, source }),
-        }
-        let bytes = std::fs::read(disk.as_std_path())
-            .map_err(|source| SourceError::ReadCheckout { path: disk, source })?;
-        Ok(bytes == blob)
-    }
+/// What one [`SourceTree::sync_into`] did.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SyncReport {
+    /// Every path the copy now holds from the head, in path order.
+    pub paths: BTreeSet<Utf8PathBuf>,
+    /// Paths written because they were absent or differed, in path order.
+    pub written: Vec<Utf8PathBuf>,
+    /// Paths removed because the head no longer holds them, in path order.
+    pub removed: Vec<Utf8PathBuf>,
+}
 
-    fn link_matches(&self, path: &Utf8Path, blob: &[u8]) -> Result<bool, SourceError> {
-        let disk = self.root.join(path);
-        let target = match std::fs::read_link(disk.as_std_path()) {
-            Ok(target) => target,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::InvalidInput
-                ) =>
-            {
-                return Ok(false);
+impl GitSource {
+    fn sync_into(
+        &self,
+        into: &Utf8Path,
+        previous: &BTreeSet<Utf8PathBuf>,
+    ) -> Result<SyncReport, SourceError> {
+        let failed = |path: &Utf8Path| {
+            let path = path.to_owned();
+            move |source| SourceError::Materialize { path, source }
+        };
+        let mut report = SyncReport::default();
+        // Removals first: a path the head turned from a file into a directory
+        // (or back) needs the old entry gone before the new one is written.
+        let held: BTreeSet<&Utf8PathBuf> = self.files.keys().chain(self.links.keys()).collect();
+        for path in previous.iter().filter(|p| !held.contains(p)) {
+            let disk = checkout_path(into, path)?;
+            remove_any(&disk).map_err(failed(&disk))?;
+            report.removed.push(path.clone());
+        }
+        for (path, blob) in &self.files {
+            let disk = checkout_path(into, path)?;
+            let executable = self.executables.contains(path);
+            if !file_holds(&disk, blob, executable).map_err(failed(&disk))? {
+                // A link or directory in the way is replaced, never written
+                // through.
+                remove_any(&disk).map_err(failed(&disk))?;
+                std::fs::write(&disk, blob).map_err(failed(&disk))?;
+                if executable {
+                    set_executable(&disk).map_err(failed(&disk))?;
+                }
+                report.written.push(path.clone());
             }
-            Err(source) => return Err(SourceError::ReadCheckout { path: disk, source }),
-        };
-        let Ok(target) = Utf8PathBuf::try_from(target) else {
+            report.paths.insert(path.clone());
+        }
+        for (path, target) in &self.links {
+            let disk = checkout_path(into, path)?;
+            let current = std::fs::read_link(disk.as_std_path()).ok();
+            if current.as_ref().and_then(|t| t.to_str()).map(str::as_bytes) != Some(target) {
+                remove_any(&disk).map_err(failed(&disk))?;
+                write_link(target, &disk).map_err(failed(&disk))?;
+                report.written.push(path.clone());
+            }
+            report.paths.insert(path.clone());
+        }
+        report.written.sort();
+        Ok(report)
+    }
+}
+
+/// Whether `disk` is a regular file holding exactly `blob`, executable when
+/// `executable` says so. Absent, or any other type, is `false`.
+fn file_holds(disk: &Utf8Path, blob: &[u8], executable: bool) -> io::Result<bool> {
+    let meta = match std::fs::symlink_metadata(disk.as_std_path()) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if !meta.is_file() || meta.len() != blob.len() as u64 {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if (meta.permissions().mode() & 0o111 != 0) != executable {
             return Ok(false);
-        };
-        Ok(target.as_str().as_bytes() == blob)
+        }
+    }
+    Ok(std::fs::read(disk.as_std_path())? == blob)
+}
+
+/// Removes whatever sits at `disk`; absence is fine.
+fn remove_any(disk: &Utf8Path) -> io::Result<()> {
+    match std::fs::symlink_metadata(disk.as_std_path()) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(disk.as_std_path()),
+        Ok(_) => std::fs::remove_file(disk.as_std_path()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
     }
 }
 
@@ -619,21 +659,6 @@ pub(crate) mod tests {
         );
         let absent = source.read(Utf8Path::new("untracked.py")).unwrap_err();
         assert_eq!(absent.kind(), io::ErrorKind::NotFound);
-    }
-
-    #[test]
-    fn divergence_names_changed_and_missing_tracked_files_only() {
-        let (_d, root) = repo_with(&[("a.py", "a\n"), ("b.py", "b\n"), ("c.py", "c\n")], &[]);
-        let source = SourceTree::open(&root, "main").expect("open");
-        assert!(source.checkout_divergence().unwrap().is_empty());
-
-        std::fs::write(root.join("a.py"), "changed\n").expect("edit");
-        std::fs::remove_file(root.join("c.py")).expect("delete");
-        std::fs::write(root.join("new.py"), "untracked\n").expect("untracked");
-        assert_eq!(
-            source.checkout_divergence().unwrap(),
-            vec![Utf8PathBuf::from("a.py"), Utf8PathBuf::from("c.py")]
-        );
     }
 
     #[test]
@@ -739,7 +764,6 @@ pub(crate) mod tests {
         let source = SourceTree::open(&root, "main").expect("open");
         assert!(matches!(source, SourceTree::Dir(_)));
         assert!(source.tracked_files().is_none());
-        assert!(source.checkout_divergence().unwrap().is_empty());
         assert_eq!(source.read(Utf8Path::new("a.md")).unwrap(), b"# a\n");
         assert!(source.read(Utf8Path::new("../a.md")).is_err());
     }

@@ -8,8 +8,11 @@ import {
 } from "react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 import {
+  chooseView,
+  chosenView,
   saveSidebar,
   saveSize,
+  seedChosen,
   seedSidebar,
   seedSize,
   workbenchBoot,
@@ -101,6 +104,11 @@ export function useSidebarLayout<Ctx>(
   const [initial] = useState(() => {
     const start = startingLayout(panels);
     seedSidebar(start.layout);
+    // A row saved with a choice keeps it; otherwise the showing view is the choice.
+    for (const group of SIDEBAR_GROUP_IDS) {
+      const showing = start.layout.active[group];
+      if (showing !== null) seedChosen(group, showing);
+    }
     return start;
   });
   useEffect(() => {
@@ -146,8 +154,24 @@ export function useSidebarLayout<Ctx>(
     saveSidebar(next);
   }, []);
 
+  /**
+   * What an unfolding sidebar shows: the view last chosen in it, kept in the
+   * saved row so it outlives a fold and a relaunch, while it still holds it;
+   * never the first in its rail when a choice is known.
+   */
+  const unfoldTo = useCallback(
+    (prev: SidebarLayout, group: SidebarGroupId): SidebarViewId | null => {
+      const last = chosenView(group);
+      return last !== null && prev.groups[group].includes(last)
+        ? last
+        : (prev.groups[group][0] ?? null);
+    },
+    [],
+  );
+
   const setActive = useCallback(
     (group: SidebarGroupId, view: SidebarViewId | null) => {
+      if (view !== null) chooseView(group, view);
       setLayoutState((prev) => {
         const next = { ...prev, active: { ...prev.active, [group]: view } };
         saveSidebar(next);
@@ -208,14 +232,14 @@ export function useSidebarLayout<Ctx>(
       if (isCollapsed(group)) {
         expand(group);
         if (layout.active[group] === null) {
-          setActive(group, layout.groups[group][0] ?? null);
+          setActive(group, unfoldTo(layout, group));
         }
         return;
       }
       refs[group].current?.collapse();
       setActive(group, null);
     },
-    [expand, isCollapsed, layout, setActive, refs],
+    [expand, isCollapsed, layout, setActive, refs, unfoldTo],
   );
 
   const persistWidth = useCallback(
@@ -235,14 +259,14 @@ export function useSidebarLayout<Ctx>(
           ...prev,
           active: {
             ...prev.active,
-            [group]: collapsed ? null : (prev.groups[group][0] ?? null),
+            [group]: collapsed ? null : unfoldTo(prev, group),
           },
         };
         saveSidebar(next);
         return next;
       });
     },
-    [],
+    [unfoldTo],
   );
 
   const byId = useMemo(() => new Map(panels.map((p) => [p.id, p])), [panels]);

@@ -25,10 +25,11 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::daemon::{
-    Core, Daemon, DaemonError, ExitSource, Host, Session, Timeouts, Waiter, lock, log,
+    About, Core, Daemon, DaemonError, ExitSource, Host, Session, Timeouts, Waiter, lock, log,
     start_reader, start_waiter,
 };
 use crate::exits::Watcher;
+use crate::modes::Modes;
 use crate::proto::{self, Exited, Handover, HandoverResult, PROTOCOL, ProtoError, Tag};
 use crate::ring::Ring;
 
@@ -167,6 +168,10 @@ struct Carried {
     truncated: bool,
     written: u64,
     ring_len: u64,
+    /// The modes in force where the ring begins, as the header a client
+    /// reads them from. Absent from a daemon that kept none.
+    #[serde(default)]
+    front: Vec<u8>,
     /// The exit the old daemon already recorded.
     exited: Option<Exited>,
     /// An exit the old daemon knows but has not recorded yet: the shell's
@@ -176,6 +181,12 @@ struct Carried {
     /// The offset its moved client had reached; its output is held until
     /// that client attaches again.
     moved: Option<u64>,
+    /// Its name, command and start. Absent from a daemon that kept none.
+    #[serde(default)]
+    about: About,
+    /// When it last printed anything; 0 if never.
+    #[serde(default)]
+    output_ms: u64,
 }
 
 fn failed(reason: impl Into<String>) -> HandoverResult {
@@ -462,6 +473,7 @@ fn run_give(
             truncated: sink.ring.truncated(),
             written: sink.ring.written(),
             ring_len: bytes.len() as u64,
+            front: sink.ring.front().header(),
             exited: sink.exited,
             status: sink
                 .exited
@@ -470,6 +482,8 @@ fn run_give(
                 .flatten(),
             closed: session.closed.load(Ordering::Acquire),
             moved: moved.get(name).copied(),
+            about: lock(&session.about).clone(),
+            output_ms: session.output_ms.load(Ordering::Relaxed),
         });
         rings.push(bytes);
     }
@@ -1031,9 +1045,18 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
             (None, Some(_)) if carried.exited.is_none() => ExitSource::Unwatched,
             _ => ExitSource::Watched,
         };
-        let ring = Ring::restore(carried.ring_cap, carried.truncated, carried.written, ring);
+        let mut front = Modes::default();
+        front.feed(&carried.front);
+        let ring = Ring::restore(
+            carried.ring_cap,
+            carried.truncated,
+            carried.written,
+            ring,
+            front,
+        );
         let (session, output) = Session::new(
             carried.pid,
+            carried.about,
             File::from(master),
             ring,
             source,
@@ -1041,6 +1064,9 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
         )
         .map_err(|e| fail(format!("{}: {e}", carried.name)))?;
         session.closed.store(carried.closed, Ordering::Release);
+        session
+            .output_ms
+            .store(carried.output_ms, Ordering::Relaxed);
         if carried.moved.is_some() {
             session.reader.hold();
         }

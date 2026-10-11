@@ -1,65 +1,43 @@
 // @vitest-environment jsdom
 
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { FakeNativeLink } from "@/lib/remote/nativeLinkFake.test-support";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mockPhoneShell, type ShellCall } from "./phoneShell.test-support";
 
-const calls: { cmd: string; args: unknown }[] = [];
+let calls: ShellCall[] = [];
 
-vi.mock("@tauri-apps/api/event", () => ({
-  emit: async () => {},
-  listen: async () => () => {},
-}));
-vi.mock("@/lib/hylla/transport", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/hylla/transport")>()),
-  isTauriRuntime: () => true,
-}));
-vi.mock("@/modules/settings/settingsSheet", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/modules/settings/settingsSheet")
-  >()),
-  isPhoneBuild: () => true,
-}));
-vi.mock("@/lib/appStore", () => ({
-  appStore: () => ({
-    async set() {},
-    async save() {},
-    async has() {
-      return false;
-    },
-    async delete() {
-      return false;
-    },
-    async entries() {
-      return [["zoomLevel", 1.5]];
-    },
-  }),
-}));
+// The phone build: its settings live in the phone's own store files.
+vi.stubEnv("MODE", "mobile");
+// jsdom has no ResizeObserver; WKWebView does, and the phone watches its
+// iOS text size with one.
+vi.stubGlobal(
+  "ResizeObserver",
+  class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+);
 
 const { MobileApp } = await import("./MobileApp");
 
 beforeEach(() => {
-  calls.length = 0;
   // mobile.html's own viewport, which the zoom rescales.
   document.head.innerHTML =
     '<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">';
-  mockIPC((cmd, args) => {
-    calls.push({ cmd, args });
-    switch (cmd) {
-      // Never paired: the pairing screen is what shows.
-      case "link_status":
-        return null;
-      case "plugin:store|load":
-        return 1;
-      case "plugin:store|has":
-        return false;
-      default:
-        return null;
-    }
+  // Never paired, so the pairing screen is what shows; the stored zoom is
+  // the person's own setting, in the settings store's phone file.
+  calls = mockPhoneShell({
+    files: { "hylla-settings.json": { zoomLevel: 1.5 } },
+    link: new FakeNativeLink(),
+    events: true,
   });
 });
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  await new Promise((r) => setTimeout(r, 20));
   clearMocks();
   document.head.innerHTML = "";
   document.documentElement.style.removeProperty("--app-zoom");

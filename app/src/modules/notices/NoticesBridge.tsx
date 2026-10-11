@@ -18,6 +18,7 @@ import {
   type NoticeTarget,
   noticesGet,
 } from "./api";
+import { dropAnsweredQuestions } from "./bell";
 import {
   NOTICE_FROM_EARLIER,
   NOTICE_TOO_OLD,
@@ -30,9 +31,12 @@ import {
 } from "./open";
 import { sendNotice } from "./send";
 import {
+  type BoardComment,
+  COMMENT_HEADING,
   commandNotice,
-  newQuestions,
+  newItems,
   openQuestions,
+  othersComments,
   privateNotice,
   SHIPPED_QUESTION_POLL_MS,
 } from "./text";
@@ -76,6 +80,7 @@ function onCommand(c: FinishedCommand, ref: { current: Ctx }): void {
       windowFocused: ctx.focused,
       looking: ctx.activeId === tab.id,
       private: isPrivate,
+      idle: false,
     },
     {
       agent: "shell",
@@ -107,11 +112,40 @@ function onQuestion(q: KanbanQuestion, ref: { current: Ctx }): void {
       windowFocused: ctx.focused,
       looking: board?.kind === "kanban",
       private: false,
+      idle: false,
     },
     {
       agent: q.author,
       label: title,
-      onOpen: () => void openQuestion(q.id, ref.current.loadBoard),
+      onOpen: () => openQuestion(q.id),
+    },
+  );
+}
+
+/**
+ * A comment someone else wrote goes out as a question does: the same kind, so
+ * the same choice governs it, and the board has already told the phone.
+ */
+function onComment(c: BoardComment, ref: { current: Ctx }): void {
+  const ctx = ref.current;
+  const board = ctx.tabs.find((t) => t.id === ctx.activeId);
+  void sendNotice(
+    {
+      kind: "question",
+      title: COMMENT_HEADING,
+      body: c.card,
+      durationMs: null,
+      target: { kind: "question", questionId: c.id },
+      windowFocused: ctx.focused,
+      looking: board?.kind === "kanban",
+      private: false,
+      idle: false,
+    },
+    {
+      agent: c.author,
+      label: c.card,
+      bellKind: "comment",
+      onOpen: () => openQuestion(c.id),
     },
   );
 }
@@ -133,7 +167,8 @@ async function onOpen(
     opened = at !== null && openTerminal(tabs, at.tabId, at.leafId, onActivate);
     if (at === null) toast.error(TERMINAL_GONE, { description: STAYED });
   } else {
-    opened = await openQuestion(target.questionId, ref.current.loadBoard);
+    openQuestion(target.questionId);
+    opened = true;
   }
   if (opened) offerWayBack(() => ref.current.onShowTab(back));
 }
@@ -163,8 +198,8 @@ function listenFor<T>(event: string, handle: (payload: T) => void) {
 }
 
 /**
- * The desktop's notices: long commands, board questions, and clicks on a
- * notice. Terminal attention goes through the agents bridge, which already
+ * The desktop's notices: long commands, board questions and comments, and
+ * clicks on a notice. Terminal attention goes through the agents bridge, which already
  * hears it.
  */
 export function NoticesBridge({
@@ -215,6 +250,7 @@ export function NoticesBridge({
     let busy = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let known: Set<string> | null = null;
+    let knownComments: Set<string> | null = null;
     let failedBeforeBaseline = false;
     // The cadence a failed read of the setting retries at, so the loop never
     // ends on one: the last one declared, or the shipped one before any read.
@@ -246,11 +282,22 @@ export function NoticesBridge({
       // which says so on its page and wakes this loop.
       if (!alive || wait <= 0) return;
       try {
-        const open = openQuestions(await ctxRef.current.loadBoard());
-        for (const q of newQuestions(open, known, failedBeforeBaseline)) {
+        const board = await ctxRef.current.loadBoard();
+        dropAnsweredQuestions(board);
+        const open = openQuestions(board);
+        for (const q of newItems(open, known, failedBeforeBaseline)) {
           onQuestion(q, ctxRef);
         }
         known = new Set(open.map((q) => q.id));
+        // The first read that lands is the baseline even after a failed one:
+        // the board holds every comment ever written on it, and calling them
+        // all new would bury the person in notices. The card's bubble still
+        // marks one written meanwhile.
+        const comments = othersComments(board);
+        for (const c of newItems(comments, knownComments, false)) {
+          onComment(c, ctxRef);
+        }
+        knownComments = new Set(comments.map((c) => c.id));
       } catch (e) {
         if (known === null) failedBeforeBaseline = true;
         console.error("[hylla] notices: reading the board failed:", e);

@@ -191,8 +191,10 @@ describe("desktop sessions in the drawer", () => {
       throw new Error("no attached terminal tab");
     }
     // One shell, one name: the row it was picked from and the tab it opens.
-    expect(attached.customTitle).toBe(named?.textContent);
-    expect(attached.customTitle).toBe("Terminal 7");
+    // It is the terminal's own name, never one the reader gave this tab.
+    expect(attached.sessionTitle).toBe(named?.textContent);
+    expect(attached.sessionTitle).toBe("Terminal 7");
+    expect(attached.customTitle).toBeUndefined();
     expect(tabs.result.current.activeId).toBe(attached.id);
     expect(attached.remote.sessionId).toBe(7);
 
@@ -201,6 +203,7 @@ describe("desktop sessions in the drawer", () => {
       onData: (bytes) => seen.push(`data:${new TextDecoder().decode(bytes)}`),
       onSize: (c, r) => seen.push(`size:${c}x${r}`),
       onReplayBegin: (t) => seen.push(`replay:${t}`),
+      onReplayEnd: () => seen.push("replay-end"),
       onClose: (info) => seen.push(`close:${info?.kind}`),
     });
     const call = invoke.mock.calls.find(([c]) => c === "remote_pty_attach");
@@ -280,6 +283,7 @@ describe("desktop sessions in the drawer", () => {
         onData: () => {},
         onSize: () => {},
         onReplayBegin: () => {},
+        onReplayEnd: () => {},
         onClose: () => {},
       },
     );

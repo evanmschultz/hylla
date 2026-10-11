@@ -1,0 +1,1156 @@
+/**
+ * The one box the person writes on the board with (DL-540 item 3): an
+ * answer to a question, a comment on a card, and a new card's Details. Each
+ * has the same text box, the same Write and Preview and Markdown keys on the
+ * bar above the phone's keyboard (DL-497), the same "+" for files (DL-532),
+ * the same list of files waiting to go, the same "To" row of who it goes to
+ * (DL-554), and the same Send. What each one sends, and what it says about
+ * the send, is its caller's.
+ *
+ * A box starts as one line, grows with its text to `maxLines`, then scrolls
+ * inside. Plain Enter keeps its newline; Ctrl+Enter or ⌘+Enter sends.
+ *
+ * Pinned under a card's thread it folds away from its label line (DL-564),
+ * leaving that line, so the thread gets the room.
+ */
+
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { FoldBar } from "@/components/ui/fold-bar";
+import { More } from "@/components/ui/fold-more";
+import { Label } from "@/components/ui/label";
+import { RemovableChip } from "@/components/ui/removable-chip";
+import { Textarea } from "@/components/ui/textarea";
+import { AddFiles } from "@/features/attachments/AddFiles";
+import {
+  type HyllaClient,
+  HyllaClientError,
+  type SavedAttachment,
+} from "@/lib/hylla";
+import { useWorkingFolder } from "@/lib/workingFolder";
+import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
+import { useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
+import type { HeadingLevel } from "@/modules/markdown/MarkdownText";
+import { applyMark, type MarkdownMark } from "@/modules/markdown/markdownMarks";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
+import { useTap } from "@/modules/terminal/lib/useTap";
+import {
+  ArrowDown01Icon,
+  Cancel01Icon,
+  CheckListIcon,
+  HeadingIcon,
+  LeftToRightListBulletIcon,
+  Link01Icon,
+  QuoteDownIcon,
+  SourceCodeIcon,
+  TextBoldIcon,
+  TextItalicIcon,
+  UserAdd01Icon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import {
+  type CSSProperties,
+  type Dispatch,
+  type FormEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactElement,
+  type ReactNode,
+  type Ref,
+  type SetStateAction,
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { formatSize, LinkMark } from "./Attachments";
+import { CardText } from "./CardText";
+
+/** Marks every composer, so the card treats typing in any of them alike. */
+export const COMPOSER = "[data-composer]";
+
+/**
+ * The most lines a comment or reply box grows to; past them its text scrolls
+ * inside. Any taller and the box takes the thread it sits under.
+ */
+export const COMPOSER_MAX_LINES = 6;
+
+/**
+ * What is held at the top of a pinned box's area covers the box scrolled
+ * under it, its focus ring too: the ring is drawn outside the box, and a
+ * cover only as wide as the box left its sides showing beside the held
+ * lines.
+ */
+const HELD_COVERS = "-mx-1 bg-card px-1";
+
+/**
+ * The Send row of a pinned box is not drawn while the card leaves the box
+ * too little room (`data-card-tight`, `markTightPanel`), nothing in the box
+ * has focus and nothing is written in it, as in a short window with the
+ * card's header open: there the card's foot cut Send in half. The label,
+ * who it goes to and the box show whole. Moving into the box, or to anything
+ * in it, brings the row back, and the header folds for the writing where it
+ * must (`useCardHeader`). Only an empty box's: its Send cannot be pressed,
+ * so the row never goes from under a press, as WebKit moving focus to the
+ * card on a press of Send would make it. A menu opened from the box's area,
+ * as who it goes to opens, takes focus into the menu but keeps the row: gone,
+ * it moved the menu's button and the menu under the press that opened it,
+ * and the release picked a name.
+ *
+ * Decided by the stylesheet, so `markTightPanel` measures with the row in
+ * place and the row comes back in the frame focus moves.
+ */
+const SEND_ROW_AWAY_AT_REST =
+  "[[data-card-tight]_[data-card-dock]:not(:focus-within):not(:has([aria-haspopup=menu][aria-expanded=true]))_[data-composer-empty]_&]:hidden";
+
+/** The bar's Markdown keys over a composer, in the order they show. */
+const MARKDOWN_KEYS: readonly {
+  mark: MarkdownMark;
+  label: string;
+  icon: IconSvgElement;
+}[] = [
+  { mark: "bold", label: "Bold", icon: TextBoldIcon },
+  { mark: "italic", label: "Italic", icon: TextItalicIcon },
+  { mark: "heading", label: "Heading", icon: HeadingIcon },
+  { mark: "list", label: "List", icon: LeftToRightListBulletIcon },
+  { mark: "checkbox", label: "Checkbox", icon: CheckListIcon },
+  { mark: "code", label: "Code", icon: SourceCodeIcon },
+  { mark: "link", label: "Link", icon: Link01Icon },
+  { mark: "quote", label: "Quote", icon: QuoteDownIcon },
+];
+
+function setRef<T>(ref: Ref<T> | undefined, value: T | null): void {
+  if (typeof ref === "function") ref(value);
+  else if (ref != null) (ref as { current: T | null }).current = value;
+}
+
+/**
+ * Where what is held at the top of a pinned box's area ends, on screen: the
+ * label line and the "To" row as drawn now. The box's scroll margin can say
+ * more, as it keeps the row's room while the phone's keyboard hides the row.
+ */
+export function heldFoot(box: HTMLElement, area: HTMLElement): number {
+  const areaTop = area.getBoundingClientRect().top + area.clientTop;
+  let foot = areaTop;
+  for (const el of box
+    .closest(COMPOSER)
+    ?.querySelectorAll<HTMLElement>("[data-composer-held]") ?? [])
+    if (el.offsetHeight > 0)
+      foot = Math.max(foot, el.getBoundingClientRect().bottom);
+  return foot;
+}
+
+/**
+ * Scrolls `area`, and only `area`, so the box's last line, where the caret
+ * is as text is typed, shows clear of what is held over the area's top, and
+ * `send` shows under it, moving the area as little as it can. Where both do
+ * not fit, the typed line wins.
+ *
+ * `scrollIntoView` scrolls every box around it as well, and WebKit scrolled
+ * the card's thread with it: the thread jumped under the person typing.
+ */
+export function revealTyping(
+  box: HTMLElement,
+  send: HTMLElement | null,
+  area: HTMLElement,
+): void {
+  const style = getComputedStyle(box);
+  const r = box.getBoundingClientRect();
+  const lineTop =
+    r.bottom -
+    (Number.parseFloat(style.paddingBottom) || 0) -
+    (Number.parseFloat(style.lineHeight) || 0);
+  const foot = Math.max(r.bottom, send?.getBoundingClientRect().bottom ?? 0);
+  const top = heldFoot(box, area);
+  const bottom =
+    area.getBoundingClientRect().top + area.clientTop + area.clientHeight;
+  // Down far enough for the foot, never so far the typed line goes under
+  // what is held at the top.
+  if (foot > bottom) area.scrollTop += Math.min(foot - bottom, lineTop - top);
+  else if (lineTop < top) area.scrollTop -= top - lineTop;
+}
+
+/**
+ * Focus a text box with the caret after its text: a kept draft is carried on
+ * from where it stopped, and WebKit would put the caret before its first word.
+ */
+export function focusComposerBox(box: HTMLTextAreaElement): void {
+  box.focus();
+  const end = box.value.length;
+  box.setSelectionRange(end, end);
+}
+
+/**
+ * A key for one card or comment a composer sends, kept until it is saved:
+ * the desktop refuses the same key twice, so a send that got no reply can be
+ * sent again and is never saved twice.
+ */
+export function newKey(): string {
+  const b = new Uint8Array(16);
+  crypto.getRandomValues(b);
+  // A version 4 UUID, the shape every other card key has.
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+/** Why a send did not land, or that nobody can tell. */
+export interface SendFailure {
+  /** The desktop's words, or what went wrong on the way. */
+  message: string;
+  /** The full text behind "More". */
+  detail?: string;
+  /** No reply came, so it may have been saved. */
+  unsure: boolean;
+}
+
+export function sendFailure(err: unknown): SendFailure {
+  if (err instanceof HyllaClientError) {
+    const detail = err.body?.detail;
+    const unsure =
+      err.timeoutMs !== undefined ||
+      (isLinkFailure(err.cause) && !neverSent(err.cause));
+    return {
+      message: err.message,
+      ...(typeof detail === "string" ? { detail } : {}),
+      unsure,
+    };
+  }
+  return {
+    message: err instanceof Error ? err.message : String(err),
+    unsure: false,
+  };
+}
+
+/**
+ * A send that did not land, under the box whose text is kept. `what` names
+ * what was sent: "Comment", "Card". `kept` says what is still there to send
+ * again, where more than the text is.
+ */
+export function SendRefused({
+  what,
+  failure,
+  onDismiss,
+  kept = "Your text is kept.",
+}: {
+  what: string;
+  failure: SendFailure;
+  onDismiss: () => void;
+  kept?: string;
+}): ReactElement {
+  const more = failure.unsure ? failure.message : failure.detail;
+  const dismissTap = useTap(onDismiss);
+  return (
+    <Alert
+      variant="destructive"
+      data-tone="error"
+      className="flex items-start gap-2"
+    >
+      <div className="min-w-0 flex-1">
+        <AlertTitle>
+          {failure.unsure ? "No reply yet" : `${what} not saved`}
+        </AlertTitle>
+        <AlertDescription>
+          {failure.unsure ? (
+            <>
+              Hylla cannot tell if it was saved.
+              <br />
+              {kept} Sending again never saves it twice.
+            </>
+          ) : (
+            <>
+              {failure.message}
+              <br />
+              {kept}
+            </>
+          )}
+          {more !== undefined && <More title="More">{more}</More>}
+        </AlertDescription>
+      </div>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-touch"
+        aria-label="Dismiss this error"
+        // As the refused file's does (`AddFiles`): the press keeps focus in
+        // the box being typed in, so the phone's keyboard stays, and a tap
+        // iOS ends with no click still dismisses it, once.
+        onMouseDown={(e) => e.preventDefault()}
+        {...dismissTap}
+      >
+        <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
+      </Button>
+    </Alert>
+  );
+}
+
+/**
+ * Who a composer's text goes to (DL-554): picked in the interface, never read
+ * from the text.
+ */
+export interface ComposerRecipients {
+  /** Who it goes to now, in the order picked. */
+  picked: readonly string[];
+  /** Everyone who may be picked, in the order offered. */
+  choices: readonly string[];
+  onChange: (picked: string[]) => void;
+}
+
+/** Says, beside the "To" row, why Send waits when no one is picked. */
+export const PICK_RECIPIENT = "Pick who gets this.";
+
+/** Every name, in words: "a", "a and b", "a, b and c". */
+export function namesInWords(names: readonly string[]): string {
+  if (names.length < 2) return names.join("");
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/** Who a composer's text goes to, every name, in one sentence. */
+function toWords(picked: readonly string[]): string {
+  return picked.length === 0 ? PICK_RECIPIENT : `To ${namesInWords(picked)}`;
+}
+
+/** What follows the first name where the rest are behind one press. */
+export function andMore(picked: readonly string[]): string {
+  return picked.length < 2 ? "" : ` and ${picked.length - 1} more`;
+}
+
+/**
+ * Whether a row's items run onto a second line: an item starts below the
+ * first one's bottom. Items of a line can differ in height, so their tops
+ * alone cannot say.
+ */
+export function wrapsLines(items: readonly HTMLElement[]): boolean {
+  const first = items[0];
+  // Not laid out, as while hidden: nothing can be said to wrap.
+  if (first === undefined || first.offsetHeight === 0) return false;
+  const firstBottom = first.offsetTop + first.offsetHeight;
+  return items.some((el) => el !== first && el.offsetTop >= firstBottom);
+}
+
+/**
+ * The "To" row: each recipient a chip that takes them off, and "Add", which
+ * offers everyone who may be picked with a tick by each one picked.
+ *
+ * `oneLine`, for a box pinned under a thread: where the chips would take a
+ * second line, the row is one button instead, "orchestrator and 2 more",
+ * which opens the same list. A taller row pushed the box out of the pinned
+ * area, which then scrolled the "To" and the first names out of sight, so a
+ * send could go to someone the person never saw. One name and "Add" can
+ * take two lines in a narrow pane too, so one name folds as well.
+ */
+function ToRow({
+  recipients,
+  disabled,
+  oneLine,
+}: {
+  recipients: ComposerRecipients;
+  disabled: boolean;
+  oneLine: boolean;
+}): ReactElement {
+  const toId = useId();
+  const { picked, choices, onChange } = recipients;
+  // A name picked by a button stays offered, so it can be taken off here too.
+  const offered = [...choices, ...picked.filter((n) => !choices.includes(n))];
+
+  // Folded for this set of names only: a new set is tried in full first.
+  const names = picked.join("\n");
+  const [foldedFor, setFoldedFor] = useState<string | null>(null);
+  const folded = oneLine && picked.length > 0 && foldedFor === names;
+  const row = useRef<HTMLFieldSetElement | null>(null);
+  const label = useRef<HTMLSpanElement | null>(null);
+  const items = useRef<HTMLDivElement | null>(null);
+  // The row's width the chips took on one line, when they last did not fit.
+  const needs = useRef(0);
+  const [, remeasure] = useState(0);
+  // Every render, before paint: a fold or unfold never shows for a frame.
+  useLayoutEffect(() => {
+    if (!oneLine || folded || picked.length === 0) return;
+    const r = row.current;
+    const l = label.current;
+    const list = items.current;
+    if (r === null || l === null || list === null) return;
+    const shown = [...list.children] as HTMLElement[];
+    if (!wrapsLines(shown)) return;
+    const gap = (el: Element) =>
+      Number.parseFloat(getComputedStyle(el).columnGap) || 0;
+    const width =
+      l.offsetWidth +
+      gap(r) +
+      shown.reduce((sum, el) => sum + el.offsetWidth, 0) +
+      gap(list) * (shown.length - 1);
+    // It did not fit at this width, whatever the sum says: never unfold back
+    // into a row that wraps again.
+    needs.current = Math.max(Math.ceil(width), r.clientWidth + 1);
+    setFoldedFor(names);
+  });
+  useLayoutEffect(() => {
+    const r = row.current;
+    if (!oneLine || r === null || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (r.dataset.composerToFolded === undefined) remeasure((n) => n + 1);
+      else if (r.clientWidth >= needs.current) setFoldedFor(null);
+    });
+    observer.observe(r);
+    return () => observer.disconnect();
+  }, [oneLine]);
+
+  const menu = (trigger: ReactElement) => (
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-auto">
+        {offered.map((name) => (
+          <DropdownMenuCheckboxItem
+            key={name}
+            checked={picked.includes(name)}
+            // Stays open, so several can be picked in one go.
+            onSelect={(e) => e.preventDefault()}
+            onCheckedChange={(on) =>
+              onChange(
+                on === true
+                  ? [...picked.filter((n) => n !== name), name]
+                  : picked.filter((n) => n !== name),
+              )
+            }
+          >
+            {name}
+          </DropdownMenuCheckboxItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
+  return (
+    // Named by its visible "To" rather than a legend, which a flex row cannot
+    // lay out beside the chips. Every name is on the row itself, shown or
+    // folded, for whoever needs to read who it goes to.
+    <fieldset
+      ref={row}
+      aria-labelledby={toId}
+      data-composer-to=""
+      data-composer-to-folded={folded ? "" : undefined}
+      data-recipients={JSON.stringify(picked)}
+      data-testid="composer-to"
+      className="m-0 flex min-w-0 items-start gap-2 border-0 p-0"
+    >
+      {/* The height of a chip, so "To" sits level with the first one. */}
+      <span
+        ref={label}
+        id={toId}
+        className="flex h-(--touch-target) shrink-0 items-center text-label"
+      >
+        To
+      </span>
+      {folded ? (
+        menu(
+          <Button
+            type="button"
+            variant="outline"
+            size="touch"
+            disabled={disabled}
+            aria-label={`${toWords(picked)}. Change who gets this`}
+            data-testid="composer-to-folded"
+            // It shrinks to the room beside "To", its first name cut short
+            // there; a button keeps its width otherwise and runs off the edge.
+            className="min-w-0 max-w-full shrink justify-start"
+          >
+            {/* One part of the button, so its gap does not double the space
+                before "and". */}
+            <span className="flex min-w-0">
+              <span className="min-w-0 truncate">{picked[0]}</span>
+              <span className="shrink-0 whitespace-pre">{andMore(picked)}</span>
+            </span>
+            <HugeiconsIcon
+              icon={ArrowDown01Icon}
+              aria-hidden="true"
+              className="shrink-0"
+            />
+          </Button>,
+        )
+      ) : (
+        // Its own wrapping list beside "To", so a second line starts under
+        // the first chip, never under "To".
+        <div
+          ref={items}
+          className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
+        >
+          {/* In the list's own flow, so "Add" follows the last chip rather
+              than taking a line of its own on a phone. */}
+          {picked.map((name) => (
+            <RemovableChip
+              key={name}
+              data-recipient={name}
+              removeLabel={`Remove ${name}`}
+              disabled={disabled}
+              onRemove={() => onChange(picked.filter((n) => n !== name))}
+            >
+              {name}
+            </RemovableChip>
+          ))}
+          {menu(
+            <Button
+              type="button"
+              variant="outline"
+              size="touch"
+              disabled={disabled}
+              aria-label="Add recipient"
+              data-testid="composer-to-add"
+            >
+              <HugeiconsIcon icon={UserAdd01Icon} aria-hidden="true" />
+              Add
+            </Button>,
+          )}
+          {picked.length === 0 && (
+            <p data-testid="composer-to-none" className="text-body">
+              {PICK_RECIPIENT}
+            </p>
+          )}
+        </div>
+      )}
+    </fieldset>
+  );
+}
+
+/**
+ * A file waiting to go with what is being written, and the way to leave it
+ * out. Pressed while the phone's keyboard is up, the press keeps focus in the
+ * box and acts on the finger's lift: focus leaving the box drops the keyboard
+ * and moves the button from under the finger before its click, so the first
+ * press only closed the keyboard.
+ */
+function WaitingFile({
+  file,
+  disabled,
+  onRemove,
+}: {
+  file: SavedAttachment;
+  disabled: boolean;
+  onRemove: () => void;
+}): ReactElement {
+  const tap = useTap(onRemove);
+  return (
+    <li className="flex min-h-11 max-w-full items-center gap-2 rounded-md border pl-3 text-body">
+      <LinkMark size={16} />
+      <span className="truncate">{file.file_name}</span>
+      <span className="shrink-0 text-small text-muted-foreground">
+        {formatSize(file.size)}
+      </span>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-touch"
+        aria-label={`Do not send ${file.file_name}`}
+        disabled={disabled}
+        onMouseDown={(e) => e.preventDefault()}
+        {...tap}
+      >
+        <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
+      </Button>
+    </li>
+  );
+}
+
+export interface ComposerProps {
+  client: HyllaClient;
+  /** The form's test id. */
+  testId: string;
+  /** The box's visible label, on one line. */
+  label: ReactNode;
+  /** Controls on the label's line, after it, such as "Comment instead". */
+  labelExtra?: ReactNode;
+  /**
+   * Heard after `lead` as the box's name, in place of `label`: the words of
+   * the element with this id, as a reply's box is named by its question.
+   */
+  namedBy?: { lead: string; id: string };
+  /**
+   * The label's whole line folds the box, for a box pinned under a thread:
+   * folded, only that line shows. `what` names the box in the fold's name.
+   */
+  fold?: { folded: boolean; onToggle: () => void; what: string };
+  /** Fields above the box, such as a new card's title and column. */
+  fields?: ReactNode;
+  /**
+   * Who it goes to, as a "To" row above the box. Send waits while no one is
+   * picked: an item addressed to no one reaches no one.
+   */
+  recipients?: ComposerRecipients;
+  text: string;
+  setText: (text: string) => void;
+  files: SavedAttachment[];
+  setFiles: Dispatch<SetStateAction<SavedAttachment[]>>;
+  /** The list of files waiting to go: its name and test id. */
+  filesLabel: string;
+  filesTestId: string;
+  /** A send is on its way: the box and its files are held. */
+  sending: boolean;
+  /** Whether Send may be pressed now. */
+  sendable: boolean;
+  /** Send's words, which say a send is on its way. */
+  sendLabel: string;
+  onSend: () => void;
+  /**
+   * The box holds text that can no longer be sent: no keys, no files, and
+   * `footer` in place of Send.
+   */
+  closed?: boolean;
+  /** What the caller says about a send, under Send. */
+  notices?: ReactNode;
+  /** In place of the row with Send. */
+  footer?: ReactNode;
+  /** What the preview is of, as "Preview of {previewOf}". */
+  previewOf: string;
+  /** The heading level the box's text is shown under once sent. */
+  previewUnder: HeadingLevel;
+  maxLines: number;
+  /**
+   * The "+" in full, on its own line above Send: its words, where files are
+   * saved and the way to change that, for the composer that is the card's
+   * own way to add a file. Compact, it is the button alone beside Send, for
+   * a box under a question that needs its room.
+   */
+  filesInFull?: boolean;
+  /**
+   * Where files dropped from Finder join the files waiting to go, such as
+   * the whole card a box is pinned under. The box itself when not given.
+   */
+  dropRegion?: HTMLElement | null;
+  formRef?: Ref<HTMLFormElement>;
+  boxRef?: Ref<HTMLTextAreaElement>;
+  className?: string;
+  /**
+   * The key the comment or card is sent under: its files are saved for it,
+   * so one taken out before sending is removed from the project once it
+   * lands.
+   */
+  sendKey?: string;
+}
+
+export function Composer({
+  client,
+  testId,
+  label,
+  labelExtra,
+  namedBy,
+  fold,
+  fields,
+  recipients,
+  text,
+  setText,
+  files,
+  setFiles,
+  filesLabel,
+  filesTestId,
+  sending,
+  sendable: callerSendable,
+  sendLabel,
+  onSend,
+  closed = false,
+  notices,
+  footer,
+  previewOf,
+  previewUnder,
+  maxLines,
+  filesInFull = false,
+  dropRegion,
+  formRef,
+  boxRef,
+  className = "",
+  sendKey,
+}: ComposerProps): ReactElement {
+  const boxId = useId();
+  const sendable =
+    callerSendable &&
+    (recipients === undefined || recipients.picked.length > 0);
+  const workingFolder = useWorkingFolder((s) => s.folder);
+  const box = useRef<HTMLTextAreaElement | null>(null);
+  // A keyboard shortcut is no use where there is no keyboard to press it on.
+  const shortcutHint = !isPhoneBuild();
+  const attachBox = useCallback(
+    (el: HTMLTextAreaElement | null) => {
+      box.current = el;
+      setRef(boxRef, el);
+    },
+    [boxRef],
+  );
+  const [formEl, setFormEl] = useState<HTMLFormElement | null>(null);
+  const attachForm = useCallback(
+    (el: HTMLFormElement | null) => {
+      setFormEl(el);
+      setRef(formRef, el);
+    },
+    [formRef],
+  );
+
+  const onSubmit = (e: FormEvent): void => {
+    e.preventDefault();
+    if (sendable && !closed) onSend();
+  };
+  // On a finger's lift, not on the click after it: iOS WebKit can hold that
+  // click back or never send it, and by then the press has moved focus off
+  // the box, which takes the keyboard and the bar above it away under the
+  // finger. A mouse, a key or a screen reader still sends with the click.
+  const tap = useTap(() => {
+    if (sendable && !closed) onSend();
+  });
+  const onSendClick = (e: MouseEvent<HTMLButtonElement>): void => {
+    // The submit the click would also start is this same send.
+    e.preventDefault();
+    tap.onClick(e);
+  };
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      if (sendable && !closed) onSend();
+    }
+  };
+
+  // The bar above the phone's keyboard helps write the Markdown and shows it
+  // as the card will. It carries no Send: the form's own is the one Send.
+  const [previewing, setPreviewing] = useState(false);
+  const preview = useRef<HTMLElement | null>(null);
+  // Where focus goes once the render that shows it has landed.
+  const focusNext = useRef<"preview" | "box" | null>(null);
+  useLayoutEffect(() => {
+    const next = focusNext.current;
+    focusNext.current = null;
+    if (next === "preview") preview.current?.focus();
+    else if (next === "box" && box.current !== null)
+      focusComposerBox(box.current);
+  });
+  const switchTo = (next: "write" | "preview"): void => {
+    focusNext.current = next === "preview" ? "preview" : "box";
+    setPreviewing(next === "preview");
+  };
+  const mark = (m: MarkdownMark) => (): void => {
+    if (box.current !== null) setText(applyMark(box.current, m));
+  };
+  // Declared on the box and its preview only: a field beside them, such as a
+  // new card's title, is plain text and gets no Markdown keys.
+  const declareKeys = useKeyboardKeys(
+    closed
+      ? []
+      : [
+          {
+            id: "write",
+            label: "Write",
+            pressed: !previewing,
+            run: () => switchTo("write"),
+          },
+          {
+            id: "preview",
+            label: "Preview",
+            title: `Preview ${previewOf} as the card will show it`,
+            pressed: previewing,
+            disabled: sending,
+            run: () => switchTo("preview"),
+          },
+          ...MARKDOWN_KEYS.map(({ mark: m, label: name, icon }) => ({
+            id: m,
+            label: name,
+            icon,
+            disabled: previewing || sending,
+            run: mark(m),
+          })),
+        ],
+  );
+
+  // The one "+" (DL-532). Compact, it sits beside Send on a line the form
+  // already has, so the text keeps its room above a raised keyboard. What it
+  // refuses is said above the box: under Send, a box pinned over the phone's
+  // keyboard puts it out of sight.
+  const [alerts, setAlerts] = useState<HTMLDivElement | null>(null);
+  // A compact "+" says on the line under Send where files go and how to
+  // change it, or why it is held back, never squeezed to a word a line.
+  const [note, setNote] = useState<HTMLDivElement | null>(null);
+  const addFiles = (
+    <AddFiles
+      client={client}
+      dir={workingFolder}
+      pasteFrom={box}
+      disabled={sending}
+      compact={!filesInFull}
+      alertsIn={alerts}
+      noteIn={note}
+      dropRegion={dropRegion === undefined ? formEl : dropRegion}
+      dropSays={`Drop files to send with ${previewOf}`}
+      send={sendKey}
+      // The same file added twice for one send is the one file saved for it.
+      onSaved={(saved) =>
+        setFiles((was) =>
+          was.some((f) => f.path === saved.path) ? was : [...was, saved],
+        )
+      }
+    />
+  );
+
+  const pinned = fold !== undefined;
+  const toRow = recipients !== undefined && !closed && (
+    <ToRow recipients={recipients} disabled={sending} oneLine={pinned} />
+  );
+  // Pinned, the label line and the "To" row stay at the top of the pinned
+  // area while what is under them scrolls, so who it goes to is always in
+  // sight. The box keeps clear of them when focus brings it into view.
+  //
+  // Held there only while the box's first line still shows under them. Where
+  // both leave it no room, as in a short desktop window, the "To" row alone
+  // is held and the label's line scrolls away: who it goes to matters more
+  // than the box's name. Where even the row leaves it none, as on a sideways
+  // phone's strip, nothing is held: held, it would cover the box itself.
+  const [top, setTop] = useState<HTMLDivElement | null>(null);
+  const [heldHeight, setHeldHeight] = useState(0);
+  // Laid out in full until measured otherwise, as it is where nothing is laid
+  // out to measure.
+  const [held, setHeld] = useState<"both" | "row" | "none">("both");
+  // The "To" row's height and the gap above it, when it was last shown: the
+  // phone's keyboard hides it (`phoneInputs.css`).
+  const rowRoom = useRef(0);
+  // The box at its shortest, one line: a box that grows as text is typed
+  // must not move the "To" about under the person's eyes.
+  const boxRoom = useRef(Number.POSITIVE_INFINITY);
+  useLayoutEffect(() => {
+    const form = top?.parentElement;
+    const area = form?.parentElement;
+    if (
+      top === null ||
+      form === null ||
+      form === undefined ||
+      area === null ||
+      area === undefined ||
+      typeof ResizeObserver === "undefined"
+    )
+      return;
+    const place = () => {
+      const gap = Number.parseFloat(getComputedStyle(form).rowGap) || 0;
+      const row = form.querySelector<HTMLElement>("[data-composer-to]");
+      if (row !== null && row.offsetHeight > 0)
+        rowRoom.current = row.offsetHeight + gap;
+      const box = form.querySelector("textarea");
+      if (box !== null && box.offsetHeight > 0)
+        boxRoom.current = Math.min(boxRoom.current, box.offsetHeight + gap);
+      const under = Number.isFinite(boxRoom.current) ? boxRoom.current : 0;
+      const headLine = top.querySelector<HTMLElement>("[data-composer-head]");
+      const headRoom = (headLine?.offsetHeight ?? 0) + gap;
+      const room = area.clientHeight;
+      const next =
+        room >= headRoom + rowRoom.current + under
+          ? "both"
+          : room >= rowRoom.current + under
+            ? "row"
+            : "none";
+      setHeld(next);
+      setHeldHeight(
+        next === "both"
+          ? headRoom + rowRoom.current
+          : next === "row"
+            ? rowRoom.current
+            : 0,
+      );
+    };
+    const observer = new ResizeObserver(place);
+    // The form too: the "To" row outside `top` changes height as it folds.
+    observer.observe(top);
+    observer.observe(form);
+    observer.observe(area);
+    place();
+    return () => observer.disconnect();
+  }, [top]);
+  const stuck = pinned && held !== "none";
+  // While the box is written in, its last line, where the caret is, and Send
+  // stay in sight in the pinned area: as the box grows with the text, as the
+  // area grows or shrinks when the card's header folds or opens, and as what
+  // is held at the area's top changes. A box that grows past the area's foot
+  // would otherwise take the line being typed out of sight, and the browser
+  // brings the caret into view before the box has grown, not after.
+  const [sendButton, setSendButton] = useState<HTMLButtonElement | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when what is held changes, as well as on every resize it watches.
+  useLayoutEffect(() => {
+    const b = box.current;
+    const area = top?.parentElement?.parentElement;
+    if (!pinned || b === null || area == null) return;
+    const keep = () => {
+      if (document.activeElement !== b) return;
+      // Text put in by the page, as a Markdown key does, moves no caret into
+      // view inside the box the way a typed key does: with the caret at the
+      // end, the box's own text is scrolled to its end.
+      if (b.selectionEnd === b.value.length) b.scrollTop = b.scrollHeight;
+      revealTyping(b, sendButton, area);
+    };
+    keep();
+    // Moving into the box: the browser shows the box, not Send under it.
+    b.addEventListener("focus", keep);
+    // A key typed once the box is at its most lines grows nothing, and
+    // WebKit then brings the caret into view by scrolling the area too,
+    // to just the caret: Send goes under the area's foot. Put right once
+    // that has happened, a frame on.
+    let frame = 0;
+    const typed = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(keep);
+    };
+    b.addEventListener("input", typed);
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(keep);
+    observer?.observe(b);
+    observer?.observe(area);
+    return () => {
+      cancelAnimationFrame(frame);
+      b.removeEventListener("focus", keep);
+      b.removeEventListener("input", typed);
+      observer?.disconnect();
+    };
+  }, [pinned, top, sendButton, held, heldHeight]);
+
+  const labelLine = (
+    <Label
+      htmlFor={boxId}
+      className="block min-w-0 flex-1 truncate leading-normal [&_*]:whitespace-nowrap!"
+    >
+      {label}
+    </Label>
+  );
+  const toSummary = recipients !== undefined && !closed && (
+    // Shown in place of the "To" row while the box is typed in above a
+    // phone's keyboard (`phoneInputs.css`): the thread needs that row's
+    // room, and who it goes to is still said, on a line already drawn.
+    // The first name and how many more, never a name cut off unsaid;
+    // every name is the box's description, so a screen reader hears them.
+    <span
+      data-composer-to-summary=""
+      className="hidden max-w-[55%] min-w-0 shrink text-small text-muted-foreground"
+    >
+      <span id={`${boxId}-recipients`} className="sr-only">
+        {toWords(recipients.picked)}
+      </span>
+      <span aria-hidden="true" className="flex min-w-0">
+        {recipients.picked.length === 0 ? (
+          <span className="truncate">{PICK_RECIPIENT}</span>
+        ) : (
+          <>
+            <span className="min-w-0 truncate">To {recipients.picked[0]}</span>
+            <span className="shrink-0 whitespace-pre">
+              {andMore(recipients.picked)}
+            </span>
+          </>
+        )}
+      </span>
+    </span>
+  );
+  const head =
+    fold === undefined ? (
+      <div data-composer-head="" className="flex min-w-0 items-center gap-2">
+        {labelLine}
+        {toSummary}
+        {labelExtra}
+      </div>
+    ) : (
+      // The whole label line folds the box (DL-564).
+      <FoldBar
+        data-composer-head=""
+        folded={fold.folded}
+        onToggle={fold.onToggle}
+        what={fold.what}
+        foldsTo="bottom"
+        bodyId={`${boxId}-body`}
+        controls={labelExtra}
+        pressTestId="composer-fold"
+        className="flex-nowrap gap-x-2"
+      >
+        {labelLine}
+        {toSummary}
+      </FoldBar>
+    );
+
+  return (
+    <form
+      ref={attachForm}
+      onSubmit={onSubmit}
+      data-testid={testId}
+      data-composer=""
+      data-composer-empty={text.trim() === "" ? "" : undefined}
+      // Positioned: the sign for files dragged over it covers it.
+      className={`relative flex flex-col gap-1.5 ${className}`}
+      style={
+        stuck
+          ? ({ "--composer-top": `${heldHeight}px` } as CSSProperties)
+          : undefined
+      }
+    >
+      {fields}
+      {pinned ? (
+        <>
+          <div
+            ref={setTop}
+            data-composer-top=""
+            data-composer-held={held === "both" ? "" : undefined}
+            className={`flex flex-col gap-1.5 ${held === "both" ? `sticky top-0 z-10 ${HELD_COVERS}` : ""}`}
+          >
+            {head}
+            {/* Folded, only the label line shows. */}
+            {held === "both" && !fold.folded && toRow}
+          </div>
+          {/* A child of the form itself: held, it stays in sight for as long
+              as the form scrolls under it. */}
+          {held !== "both" && !fold.folded && toRow !== false && (
+            <div
+              data-composer-held={held === "row" ? "" : undefined}
+              className={
+                held === "row" ? `sticky top-0 z-10 ${HELD_COVERS}` : ""
+              }
+            >
+              {toRow}
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          {/* Above the label, so the label sits right over its box. */}
+          {toRow}
+          {head}
+        </>
+      )}
+      {namedBy !== undefined && (
+        <span id={`${boxId}-to`} hidden>
+          {namedBy.lead}
+        </span>
+      )}
+      {/* Takes no room until something is said in it. */}
+      <div
+        ref={setAlerts}
+        data-composer-alerts=""
+        // Brought up with the box over the phone's keyboard (`viewport.ts`).
+        data-shown-with-field=""
+        className="flex flex-col gap-1.5 empty:hidden"
+      />
+      <div
+        id={`${boxId}-body`}
+        data-composer-body=""
+        hidden={fold?.folded === true}
+        className="flex flex-col gap-1.5"
+      >
+        <div ref={declareKeys} data-composer-box="" className="flex flex-col">
+          <Textarea
+            id={boxId}
+            ref={attachBox}
+            aria-labelledby={
+              namedBy === undefined ? undefined : `${boxId}-to ${namedBy.id}`
+            }
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={onKeyDown}
+            disabled={sending}
+            aria-describedby={
+              [
+                recipients !== undefined && !closed && `${boxId}-recipients`,
+                shortcutHint && !closed && `${boxId}-hint`,
+              ]
+                .filter(Boolean)
+                .join(" ") || undefined
+            }
+            // One line until there is more to say, so what it answers stays in view.
+            maxLines={maxLines}
+            // Wider than the box's own sides: its rounded ends would otherwise
+            // run the first and last letters into the curve of the border.
+            // Brought into view clear of the pinned label line and "To" row.
+            className="min-h-0 scroll-mt-[var(--composer-top,0px)] px-4"
+            hidden={previewing}
+          />
+          {previewing && (
+            // The card's own rendering of the same text, so it shows nothing
+            // the card would not. It holds focus, and with it the bar and its
+            // way back; focus going anywhere else is the reader done with it,
+            // and the text comes back.
+            <section
+              ref={preview}
+              aria-label={`Preview of ${previewOf}`}
+              tabIndex={-1}
+              data-keeps-keyboard-bar=""
+              onBlur={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null))
+                  setPreviewing(false);
+              }}
+              className="max-h-60 overflow-y-auto rounded-md border px-4 py-3 focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              {text.trim() === "" ? (
+                <p className="text-muted-foreground">Nothing to preview yet.</p>
+              ) : (
+                <CardText text={text} shownAs="rendered" under={previewUnder} />
+              )}
+            </section>
+          )}
+        </div>
+        {!closed && files.length > 0 && (
+          <ul
+            aria-label={filesLabel}
+            data-testid={filesTestId}
+            className="flex flex-wrap gap-2"
+          >
+            {files.map((f) => (
+              <WaitingFile
+                key={f.path}
+                file={f}
+                disabled={sending}
+                onRemove={() =>
+                  setFiles((was) => was.filter((x) => x.path !== f.path))
+                }
+              />
+            ))}
+          </ul>
+        )}
+        {!closed && filesInFull && addFiles}
+        {footer ?? (
+          // Send and the "+" share one part of the row that never wraps, so
+          // the "+" keeps its place beside Send. The words after them stay on
+          // the row where it has room for them, and wrap under it where not.
+          <div
+            data-composer-send-row=""
+            className={`flex flex-wrap items-center gap-x-3 gap-y-1 ${pinned ? SEND_ROW_AWAY_AT_REST : ""}`}
+          >
+            <span className="flex shrink-0 items-center gap-x-3">
+              <Button
+                ref={setSendButton}
+                type="submit"
+                disabled={!sendable}
+                {...tap}
+                onClick={onSendClick}
+              >
+                {sendLabel}
+              </Button>
+              {!filesInFull && addFiles}
+            </span>
+            {!filesInFull && (
+              // Beside Send where its row has room. Where files go, with the
+              // way to change it, takes a line of its own under Send: beside
+              // it in a narrow box, a folder's name broke a few letters a
+              // line.
+              <div
+                ref={setNote}
+                data-composer-note=""
+                className="flex min-w-0 flex-[1_1_8rem] flex-wrap items-center gap-x-1 empty:hidden has-[[data-add-files-change]]:basis-full"
+              />
+            )}
+            {shortcutHint && (
+              <p
+                id={`${boxId}-hint`}
+                data-composer-hint=""
+                className="min-w-0 flex-[1_1_10rem] text-small text-muted-foreground"
+              >
+                Ctrl+Enter or ⌘+Enter sends.
+              </p>
+            )}
+          </div>
+        )}
+        {/* Under Send, so Send stays right under the box it sends. */}
+        {notices}
+      </div>
+    </form>
+  );
+}

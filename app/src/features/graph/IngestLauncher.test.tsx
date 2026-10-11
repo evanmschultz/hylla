@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 
+import { foldOpen } from "@/components/ui/fold-bar.test-support";
 import {
-  type HyllaClient,
-  HyllaClientError,
-  type IngestChoices,
-} from "@/lib/hylla";
+  type Answer,
+  desktop,
+  type TestDesktop,
+} from "@/features/kanban/desktop.test-support";
+import type { HyllaClient, IngestChoices } from "@/lib/hylla";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -22,7 +25,10 @@ import {
   spokenDuration,
 } from "./IngestLauncher";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  clearMocks();
+});
 
 const INSTALL_HINT = "rustup component add rust-analyzer";
 
@@ -56,20 +62,36 @@ const CHOICES: IngestChoices = {
   wait_timeout_ms: 1_800_000,
 };
 
-function clientWith(ingestStart: HyllaClient["ingestStart"]) {
-  const ingestTypeDefaultSet = vi.fn(async () => undefined);
-  const client = {
-    trustCheck: vi.fn(async () => {
-      throw new Error("ingest has no trust gate");
-    }),
-    trustSet: vi.fn(async () => {
-      throw new Error("ingest has no trust gate");
-    }),
-    ingestChoices: vi.fn(async () => CHOICES),
-    ingestTypeDefaultSet,
-    ingestStart,
-  } as unknown as HyllaClient;
-  return { client, ingestTypeDefaultSet };
+/** The test sends no ingest; one sent is a fault in the page. */
+const NO_INGEST: Answer = () => {
+  throw "the test sends no ingest";
+};
+
+/**
+ * Hylla's own client on a desktop offering `choices`, where `hylla_ingest_start`
+ * answers with `ingest`. The desktop has no trust commands: an ingest that
+ * asked for one would be refused.
+ */
+function desktopWith(
+  ingest: Answer = NO_INGEST,
+  choices: IngestChoices = CHOICES,
+): TestDesktop & { sent: () => unknown[] } {
+  const d = desktop({
+    hylla_ingest_choices: () => choices,
+    hylla_ingest_type_default_set: () => null,
+    hylla_ingest_start: ingest,
+  });
+  return {
+    ...d,
+    sent: () => d.calls("hylla_ingest_start").map((c) => c.request),
+  };
+}
+
+/** The desktop refusing the ingest with `body`, as `FeError` crosses IPC. */
+function refusing(body: unknown): Answer {
+  return () => {
+    throw body;
+  };
 }
 
 async function renderLauncher(client: HyllaClient) {
@@ -99,28 +121,31 @@ async function choose(testId: string, value: string) {
 
 describe("IngestLauncher", () => {
   it("says not to ingest untrusted code, with the reason one click away", async () => {
-    const { client } = clientWith(vi.fn() as never);
+    const { client } = desktopWith();
     await renderLauncher(client);
     const warning = screen.getByTestId("ingest-untrusted-warning");
-    expect(warning.querySelector("summary")?.textContent).toBe(
+    expect(warning.querySelector("[data-fold-bar]")?.textContent).toBe(
       "Do not ingest untrusted code.",
     );
-    expect(warning.hasAttribute("open")).toBe(false);
-    expect(warning.textContent).toContain("run code from the repo");
+    const reason = within(warning).getByText(/run code from the repo/);
+    expect(foldOpen(reason)).toBe(false);
+    expect(reason.closest("[hidden]")).not.toBeNull();
+    fireEvent.click(within(warning).getByText("Do not ingest untrusted code."));
+    expect(foldOpen(reason)).toBe(true);
+    expect(reason.closest("[hidden]")).toBeNull();
   });
 
   it("ingests with no trust check and no trust dialog", async () => {
-    const ingestStart = vi.fn(async () => ({
+    const d = desktopWith(() => ({
       nodes_written: 3,
       not_read: { groups: [] },
     }));
-    const { client } = clientWith(ingestStart as never);
-    await renderLauncher(client);
+    await renderLauncher(d.client);
     await choose("ingest-type", "code");
     await ingest("/work/never-trusted");
-    expect(ingestStart).toHaveBeenCalledTimes(1);
-    expect(client.trustCheck).not.toHaveBeenCalled();
-    expect(client.trustSet).not.toHaveBeenCalled();
+    expect(d.sent()).toHaveLength(1);
+    expect(d.calls("hylla_trust_check")).toEqual([]);
+    expect(d.calls("hylla_trust_set")).toEqual([]);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByTestId("ingest-status").textContent).toContain(
       "Ingested 3 nodes from /work/never-trusted.",
@@ -128,8 +153,7 @@ describe("IngestLauncher", () => {
   });
 
   it("starts with nothing chosen and cannot ingest until both are", async () => {
-    const ingestStart = vi.fn(async () => ({ nodes_written: 3 }));
-    const { client } = clientWith(ingestStart as never);
+    const { client } = desktopWith();
     await renderLauncher(client);
 
     expect(select("ingest-type").value).toBe("");
@@ -148,9 +172,8 @@ describe("IngestLauncher", () => {
   });
 
   it("fills the prompt set only from the user's saved choice for the type", async () => {
-    const ingestStart = vi.fn(async () => ({ nodes_written: 3 }));
-    const { client } = clientWith(ingestStart as never);
-    await renderLauncher(client);
+    const d = desktopWith(() => ({ nodes_written: 3 }));
+    await renderLauncher(d.client);
 
     await choose("ingest-type", "code");
     expect(select("ingest-prompt-set").value).toBe("rust-project");
@@ -159,14 +182,13 @@ describe("IngestLauncher", () => {
     );
 
     await ingest("/work/rust-fixture");
-    expect(ingestStart).toHaveBeenCalledWith(
+    expect(d.sent()).toEqual([
       expect.objectContaining({
         artifact_type: "code",
         prompt_profile: "rust-project",
         ignore: [],
       }),
-      CHOICES.wait_timeout_ms,
-    );
+    ]);
 
     // Nothing saved for ebook: the field stays empty rather than picking one.
     await choose("ingest-type", "ebook");
@@ -177,7 +199,7 @@ describe("IngestLauncher", () => {
   });
 
   it("filters prompt sets by the chosen type", async () => {
-    const { client } = clientWith(vi.fn() as never);
+    const { client } = desktopWith();
     await renderLauncher(client);
     const sets = () =>
       Array.from(select("ingest-prompt-set").options)
@@ -192,10 +214,11 @@ describe("IngestLauncher", () => {
   });
 
   it("saves a new choice for the type only when asked", async () => {
-    const { client, ingestTypeDefaultSet } = clientWith(vi.fn() as never);
-    await renderLauncher(client);
+    const d = desktopWith();
+    await renderLauncher(d.client);
     await choose("ingest-type", "code");
     expect(screen.queryByTestId("ingest-save-default")).toBeNull();
+    expect(d.calls("hylla_ingest_type_default_set")).toEqual([]);
     await act(async () => {
       fireEvent.change(select("ingest-prompt-set"), {
         target: { value: "default" },
@@ -204,16 +227,14 @@ describe("IngestLauncher", () => {
     await act(async () => {
       fireEvent.click(screen.getByTestId("ingest-save-default"));
     });
-    expect(ingestTypeDefaultSet).toHaveBeenCalledWith({
-      artifact_type: "code",
-      prompt_set: "default",
-    });
+    expect(d.calls("hylla_ingest_type_default_set")).toEqual([
+      { request: { artifact_type: "code", prompt_set: "default" } },
+    ]);
   });
 
   it("sends the ignore list one pattern per line", async () => {
-    const ingestStart = vi.fn(async () => ({ nodes_written: 1 }));
-    const { client } = clientWith(ingestStart as never);
-    await renderLauncher(client);
+    const d = desktopWith(() => ({ nodes_written: 1 }));
+    await renderLauncher(d.client);
     await choose("ingest-type", "code");
     const hint = screen.getByLabelText("Patterns to leave out");
     expect(hint.getAttribute("placeholder")).toBeNull();
@@ -225,10 +246,9 @@ describe("IngestLauncher", () => {
       target: { value: "*.jl\n\n  LICENSE  \n" },
     });
     await ingest("/work/julia");
-    expect(ingestStart).toHaveBeenCalledWith(
+    expect(d.sent()).toEqual([
       expect.objectContaining({ ignore: ["*.jl", "LICENSE"] }),
-      CHOICES.wait_timeout_ms,
-    );
+    ]);
   });
 
   it("names every file the walk left out after an ingest lands", async () => {
@@ -255,7 +275,7 @@ describe("IngestLauncher", () => {
         ],
       },
     }));
-    const { client } = clientWith(ingestStart as never);
+    const { client } = desktopWith(ingestStart);
     await renderLauncher(client);
     await choose("ingest-type", "code");
     await ingest("/work/julia");
@@ -284,7 +304,7 @@ describe("IngestLauncher", () => {
         { language: "typescript", command: "tsc" },
       ],
     }));
-    const { client } = clientWith(ingestStart as never);
+    const { client } = desktopWith(ingestStart);
     await renderLauncher(client);
     await choose("ingest-type", "code");
     await ingest("/work/mixed");
@@ -299,7 +319,7 @@ describe("IngestLauncher", () => {
         .slice(0, 2)
         .map((li) => li.textContent),
     ).toEqual(["python (pyright-langserver)", "typescript (tsc)"]);
-    expect(warning.querySelector("details")?.hasAttribute("open")).toBe(false);
+    expect(foldOpen(within(warning).getByText("What this means"))).toBe(false);
     expect(warning.textContent).toContain(
       "hylla lsp add <language> --ready-signal",
     );
@@ -314,7 +334,7 @@ describe("IngestLauncher", () => {
       not_read: { groups: [] },
       servers_without_ready_signal: [],
     }));
-    const { client } = clientWith(ingestStart as never);
+    const { client } = desktopWith(ingestStart);
     await renderLauncher(client);
     await choose("ingest-type", "code");
     await ingest("/work/rust");
@@ -335,7 +355,7 @@ describe("IngestLauncher", () => {
         ],
       },
     }));
-    const { client } = clientWith(ingestStart as never);
+    const { client } = desktopWith(ingestStart);
     await renderLauncher(client);
     await choose("ingest-type", "code");
     await ingest("/work/rust");
@@ -345,61 +365,33 @@ describe("IngestLauncher", () => {
   });
 
   it("opens the ignore box when the type does not cover a file", async () => {
-    const { client } = clientWith(
-      vi.fn(async () => {
-        const body = {
-          error: "The type `code` does not cover 1 file.",
-          type_does_not_cover: { artifact_type: "code" },
-        };
-        throw new HyllaClientError(
-          "http",
-          `400 /ingest: ${JSON.stringify(body)}`,
-          { body },
-        );
-      }) as never,
+    const { client } = desktopWith(
+      refusing({
+        error: "The type `code` does not cover 1 file.",
+        type_does_not_cover: { artifact_type: "code" },
+      }),
     );
     await renderLauncher(client);
     await choose("ingest-type", "code");
     await ingest("/work/mixed");
     await screen.findByRole("alert");
-    expect(
-      (
-        screen
-          .getByLabelText("Patterns to leave out")
-          .closest("details") as HTMLDetailsElement
-      ).open,
-    ).toBe(true);
+    expect(foldOpen(screen.getByLabelText("Patterns to leave out"))).toBe(true);
   });
 
   it("opens the ignore box from the typed refusal, never from its words", async () => {
-    const { client } = clientWith(
-      vi.fn(async () => {
-        throw new HyllaClientError("tauri", UNPARSEABLE);
-      }) as never,
-    );
+    const { client } = desktopWith(refusing(UNPARSEABLE));
     await renderLauncher(client);
     await choose("ingest-type", "code");
     await ingest("/work/julia");
     await screen.findByRole("alert");
-    expect(
-      (
-        screen
-          .getByLabelText("Patterns to leave out")
-          .closest("details") as HTMLDetailsElement
-      ).open,
-    ).toBe(false);
+    expect(foldOpen(screen.getByLabelText("Patterns to leave out"))).toBe(
+      false,
+    );
   });
 
   it("renders the refusal as an alert with a short first line", async () => {
-    const { client } = clientWith(
-      vi.fn(async () => {
-        const body = { error: UNPARSEABLE, unparseable: { formats: [] } };
-        throw new HyllaClientError(
-          "http",
-          `400 /ingest: ${JSON.stringify(body)}`,
-          { body },
-        );
-      }) as never,
+    const { client } = desktopWith(
+      refusing({ error: UNPARSEABLE, unparseable: { formats: [] } }),
     );
     await renderLauncher(client);
     await choose("ingest-type", "code");
@@ -412,13 +404,7 @@ describe("IngestLauncher", () => {
     );
     expect(alert.textContent).toContain("solver.jl");
     expect(alert.textContent).not.toContain("{");
-    expect(
-      (
-        screen
-          .getByLabelText("Patterns to leave out")
-          .closest("details") as HTMLDetailsElement
-      ).open,
-    ).toBe(true);
+    expect(foldOpen(screen.getByLabelText("Patterns to leave out"))).toBe(true);
   });
 
   it("waits the declared time and counts up while the ingest runs", async () => {
@@ -431,15 +417,14 @@ describe("IngestLauncher", () => {
             land = resolve;
           }),
       );
-      const { client } = clientWith(ingestStart as never);
-      await renderLauncher(client);
+      const d = desktopWith(ingestStart);
+      await renderLauncher(d.client);
       await choose("ingest-type", "code");
       await ingest("/work/slow");
 
-      expect(ingestStart).toHaveBeenCalledWith(
+      expect(d.sent()).toEqual([
         expect.objectContaining({ repo: "/work/slow" }),
-        1_800_000,
-      );
+      ]);
       const progress = screen.getByTestId("ingest-progress");
       expect(within(progress).getByRole("status").textContent).toBe(
         "Ingesting…",
@@ -470,18 +455,23 @@ describe("IngestLauncher", () => {
   });
 
   it("a wait that runs out says the ingest may still be running, not that it was blocked", async () => {
-    const { client } = clientWith(
-      vi.fn(async () => {
-        throw new HyllaClientError(
-          "network",
-          "request to /ingest timed out after 2000ms",
-          { timeoutMs: 2000 },
-        );
-      }) as never,
-    );
+    // The declared wait is the client's own deadline on a desktop that never
+    // answers.
+    const { client } = desktopWith(() => new Promise(() => {}), {
+      ...CHOICES,
+      wait_timeout_ms: 2_000,
+    });
     await renderLauncher(client);
     await choose("ingest-type", "code");
-    await ingest("/work/slow");
+    vi.useFakeTimers();
+    try {
+      await ingest("/work/slow");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
 
     const alert = await screen.findByRole("alert");
     expect(alert.getAttribute("data-testid")).toBe("ingest-timeout");
@@ -493,8 +483,10 @@ describe("IngestLauncher", () => {
     expect(alert.textContent).toContain("The ingest may still be running.");
     expect(alert.textContent).not.toContain("Ingest blocked");
     expect(alert.textContent).not.toContain("timed out after");
-    const how = alert.querySelector("details") as HTMLDetailsElement;
-    expect(how.open).toBe(false);
+    const how = within(alert)
+      .getByText("How to wait longer")
+      .closest("[data-fold]") as HTMLElement;
+    expect(foldOpen(how)).toBe(false);
     expect(how.textContent).toContain(
       `hylla settings set ingest.wait '{"timeout_ms": 4000}'`,
     );
@@ -502,11 +494,7 @@ describe("IngestLauncher", () => {
   });
 
   it("shows a missing language server as an alert naming the language and install hint", async () => {
-    const { client } = clientWith(
-      vi.fn(async () => {
-        throw new HyllaClientError("tauri", REFUSAL);
-      }) as never,
-    );
+    const { client } = desktopWith(refusing(REFUSAL));
     await renderLauncher(client);
     await choose("ingest-type", "code");
     await ingest("/work/rust-fixture");
@@ -580,11 +568,7 @@ describe("refusal headings", () => {
   it("renders each section heading outside the bullet list", async () => {
     const message =
       "Hylla cannot parse 1 file. Nothing was ingested.\n- .jl: 1 file\nNot read: 1 file.\n- Dot paths: 1 file: `.config/tool.jl`.\nRead another way: 1 file.\n- As dependency data: 1 file: `Cargo.lock`.";
-    const { client } = clientWith(
-      vi.fn(async () => {
-        throw new HyllaClientError("tauri", message);
-      }) as never,
-    );
+    const { client } = desktopWith(refusing(message));
     await renderLauncher(client);
     await choose("ingest-type", "code");
     await ingest("/work/julia");
@@ -603,11 +587,7 @@ describe("refusal headings", () => {
   it("renders a line that heads no items as a plain line", async () => {
     const message =
       "Hylla cannot parse 1 file. Nothing was ingested.\n- .jl: 1 file\nOr split them as plain text: declare `plain_text` on this call.\nNot read: 1 file.\n- Dot paths: 1 file: `.config/tool.jl`.";
-    const { client } = clientWith(
-      vi.fn(async () => {
-        throw new HyllaClientError("tauri", message);
-      }) as never,
-    );
+    const { client } = desktopWith(refusing(message));
     await renderLauncher(client);
     await choose("ingest-type", "code");
     await ingest("/work/julia");

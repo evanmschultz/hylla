@@ -1,4 +1,13 @@
+import { toast } from "sonner";
 import { create } from "zustand";
+import {
+  type BellNotice,
+  bellAdd,
+  bellClear,
+  bellList,
+  bellRead,
+  PAGE_ORIGIN,
+} from "../lib/bellApi";
 import type {
   AgentNotification,
   AgentSession,
@@ -6,9 +15,63 @@ import type {
   LocalAgentState,
 } from "../lib/types";
 
-const MAX_NOTIFICATIONS = 50;
+/*
+ * The bell's notices are kept by the desktop in work.db (`src-tauri/src/bell.rs`)
+ * and every page shows that one list. A change shows at once here, then is
+ * written; the writes go one after another, so a clear never reaches the
+ * desktop before the notice it clears.
+ */
 
-let notifSeq = 0;
+let writes: Promise<unknown> = Promise.resolve();
+
+/** Changes shown here and not yet written: a list read meanwhile keeps them. */
+const unsaved = new Map<string, AgentNotification>();
+const uncleared = new Set<string>();
+const unread = new Set<string>();
+
+/** Resolves once every change made so far has been written, or has failed. */
+export function bellSettled(): Promise<void> {
+  return writes.then(() => {});
+}
+
+function write(
+  what: string,
+  run: () => Promise<unknown>,
+  done: () => void,
+): void {
+  writes = writes.then(run).then(done, (e: unknown) => {
+    done();
+    const why = e instanceof Error ? e.message : String(e);
+    console.error(`[hylla] bell: notices could not be ${what}:`, why);
+    toast.error(`Your notifications could not be ${what}.`, {
+      description: why,
+    });
+    // What shows must be what is kept.
+    void useAgentStore.getState().loadNotifications();
+  });
+}
+
+function shown(b: BellNotice): AgentNotification {
+  const here = b.origin === PAGE_ORIGIN;
+  return {
+    id: b.id,
+    source: b.source,
+    agent: b.agent,
+    kind: b.kind,
+    tabId: here ? b.tabId : 0,
+    leafId: here ? b.leafId : 0,
+    at: Date.parse(b.at),
+    read: b.read || unread.has(b.id),
+    title: b.title ?? undefined,
+    questionId: b.questionId ?? undefined,
+    session: b.session,
+    shellPid: b.shellPid,
+    ...(here ? {} : { elsewhere: true }),
+  };
+}
+
+/** Only the newest list read is shown, whichever answer comes back last. */
+let reading = 0;
 
 type AgentStoreState = {
   sessions: Record<number, AgentSession>;
@@ -27,10 +90,21 @@ type AgentStoreState = {
   releaseAttention: (leafId: number) => void;
   /** `read`: the person was already looking at what it is about. */
   pushNotification: (
-    n: Omit<AgentNotification, "id" | "at" | "read"> & { read?: boolean },
+    n: Omit<AgentNotification, "id" | "at" | "read" | "elsewhere"> & {
+      read?: boolean;
+    },
   ) => void;
+  /** Shows the notices the desktop keeps. */
+  loadNotifications: () => Promise<void>;
   markAllRead: () => void;
+  /** The person opened this terminal tab: what it said is now read. */
+  markTabRead: (tabId: number) => void;
+  /** Takes out every notice shown: the bell's Clear all. */
   clearNotifications: () => void;
+  /** Takes one notice out of the bell: the person opened it. */
+  dismissNotification: (id: string) => void;
+  /** Takes out every notice about these questions. */
+  dropQuestionNotifications: (questionIds: readonly string[]) => void;
 };
 
 function withAttention(
@@ -115,24 +189,137 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       return { localAgent: state };
     }),
 
-  pushNotification: (n) =>
-    set((s) => ({
-      notifications: [
-        { ...n, id: `n${++notifSeq}`, at: Date.now(), read: n.read ?? false },
-        ...s.notifications,
-      ].slice(0, MAX_NOTIFICATIONS),
-    })),
+  pushNotification: (n) => {
+    const note: AgentNotification = {
+      ...n,
+      id: crypto.randomUUID(),
+      at: Date.now(),
+      read: n.read ?? false,
+    };
+    unsaved.set(note.id, note);
+    set((s) => ({ notifications: [note, ...s.notifications] }));
+    write(
+      "saved",
+      () =>
+        bellAdd({
+          id: note.id,
+          source: note.source,
+          agent: note.agent,
+          kind: note.kind,
+          tabId: note.tabId,
+          leafId: note.leafId,
+          session: note.session ?? null,
+          title: note.title ?? null,
+          questionId: note.questionId ?? null,
+          origin: PAGE_ORIGIN,
+          read: note.read,
+        }),
+      () => unsaved.delete(note.id),
+    );
+  },
 
-  markAllRead: () =>
-    set((s) => {
-      if (!s.notifications.some((n) => !n.read)) return s;
-      return {
-        notifications: s.notifications.map((n) => ({ ...n, read: true })),
-      };
-    }),
+  loadNotifications: async () => {
+    const mine = ++reading;
+    let kept: BellNotice[];
+    try {
+      kept = await bellList();
+      if (!Array.isArray(kept)) {
+        throw new Error(`the desktop answered ${JSON.stringify(kept)}`);
+      }
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      console.error("[hylla] bell: notices could not be loaded:", why);
+      toast.error("Your notifications could not be loaded.", {
+        description: why,
+      });
+      return;
+    }
+    if (mine !== reading) return;
+    const listed = kept.filter((b) => !uncleared.has(b.id)).map(shown);
+    const known = new Set(listed.map((n) => n.id));
+    const waiting = [...unsaved.values()]
+      .filter((n) => !known.has(n.id) && !uncleared.has(n.id))
+      .map((n) => (unread.has(n.id) ? { ...n, read: true } : n));
+    set({
+      notifications: [...waiting, ...listed].sort((a, b) => b.at - a.at),
+    });
+  },
 
-  clearNotifications: () => set({ notifications: [] }),
+  markAllRead: () => {
+    const ids = get()
+      .notifications.filter((n) => !n.read)
+      .map((n) => n.id);
+    markRead(ids);
+  },
+
+  markTabRead: (tabId) => {
+    // A board notice is read on the board, never by looking at a terminal.
+    const ids = get()
+      .notifications.filter(
+        (n) =>
+          n.source === "terminal" &&
+          n.tabId === tabId &&
+          !n.elsewhere &&
+          !n.read &&
+          n.kind !== "question" &&
+          n.kind !== "comment",
+      )
+      .map((n) => n.id);
+    markRead(ids);
+  },
+
+  clearNotifications: () => clear(get().notifications.map((n) => n.id)),
+
+  dismissNotification: (id) => clear([id]),
+
+  dropQuestionNotifications: (questionIds) => {
+    if (questionIds.length === 0) return;
+    const drop = new Set(questionIds);
+    clear(
+      get()
+        .notifications.filter(
+          (n) => n.questionId !== undefined && drop.has(n.questionId),
+        )
+        .map((n) => n.id),
+    );
+  },
 }));
+
+/** Shows `ids` read at once, then writes it. */
+function markRead(ids: string[]): void {
+  if (ids.length === 0) return;
+  const these = new Set(ids);
+  for (const id of ids) unread.add(id);
+  useAgentStore.setState((s) => ({
+    notifications: s.notifications.map((n) =>
+      these.has(n.id) ? { ...n, read: true } : n,
+    ),
+  }));
+  write(
+    "marked read",
+    () => bellRead(ids),
+    () => {
+      for (const id of ids) unread.delete(id);
+    },
+  );
+}
+
+/** Takes `ids` out at once, then writes it. */
+function clear(ids: string[]): void {
+  if (ids.length === 0) return;
+  const these = new Set(ids);
+  for (const id of ids) uncleared.add(id);
+  useAgentStore.setState((s) => ({
+    notifications: s.notifications.filter((n) => !these.has(n.id)),
+  }));
+  write(
+    "cleared",
+    () => bellClear(ids),
+    () => {
+      for (const id of ids) uncleared.delete(id);
+    },
+  );
+}
 
 /** The tab/leaf of the agent that most recently entered the waiting state, for
  *  the keyboard jump-to-attention shortcut. Null when none is waiting. */

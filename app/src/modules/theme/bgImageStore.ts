@@ -150,6 +150,8 @@ export async function deleteBgImage(id: string): Promise<void> {
     tx.objectStore(STORE).delete(id);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
+    // A commit that fails, as on a full disk, aborts without an error event.
+    tx.onabort = () => reject(tx.error);
   });
 }
 

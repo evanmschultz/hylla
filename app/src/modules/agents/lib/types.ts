@@ -9,11 +9,38 @@ export type AgentSignalKind =
   | "finished"
   | "exited";
 
-export type AgentSignal = {
-  id: number;
-  kind: AgentSignalKind;
-  agent: string | null;
-};
+/** Where an agent stands between signals: the last one's kind. */
+export type AgentState = "working" | "attention" | "finished";
+
+/**
+ * What `hylla:agent-signal` carries (`AgentSignal` and `AgentNowSignal` in
+ * `src-tauri/src/modules/pty/agent_detect.rs`).
+ */
+export type AgentSignal =
+  | {
+      id: number;
+      kind: AgentSignalKind;
+      agent: string | null;
+      /** An `attention` that is the agent's idle prompt: nothing was asked. */
+      idle: boolean;
+      /**
+       * The phone that opened the terminal, null for the desktop's. Only the
+       * desktop's windows see it; the phone link takes it off.
+       */
+      opener?: number[] | null;
+    }
+  | {
+      id: number;
+      /**
+       * The whole of where the terminal's agent stands, told to a phone that
+       * was away for the signals that put it there.
+       */
+      kind: "now";
+      /** null while no agent runs in the terminal. */
+      agent: string | null;
+      state: AgentState | null;
+      idle: boolean;
+    };
 
 export type AgentSession = {
   leafId: number;
@@ -38,17 +65,30 @@ export type AgentNotification = {
   read: boolean;
   /** What the row says, for a notice that is not about one agent. */
   title?: string;
-  /** The board question a `question` row opens. */
+  /** The board question, or comment, a `question` or `comment` row opens. */
   questionId?: string;
+  /** The desktop terminal it is about; its number never repeats. */
+  session?: number | null;
+  /** The shell that terminal ran when the notice was kept. */
+  shellPid?: number | null;
+  /**
+   * Kept by another page, whose tab and pane numbers mean nothing here
+   * (`tabId` and `leafId` are 0): its terminal is found by `session`.
+   */
+  elsewhere?: boolean;
 };
 
-/** `command`: a long command ended. `question`: a board question waits. */
+/**
+ * `command`: a long command ended. `question`: a board question waits.
+ * `comment`: someone else commented on a board card.
+ */
 export type NotificationKind =
   | "attention"
   | "finished"
   | "error"
   | "command"
-  | "question";
+  | "question"
+  | "comment";
 
 export type LocalAgentState = {
   agent: string;

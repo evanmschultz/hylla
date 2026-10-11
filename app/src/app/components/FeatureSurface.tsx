@@ -1,6 +1,7 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Spinner } from "@/components/ui/spinner";
 import { VIEW_NAME } from "@/lib/viewNames";
+import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import type { FeatureKind } from "@/modules/tabs";
 import * as React from "react";
 import { holdFocus } from "./holdFocus";
@@ -45,13 +46,17 @@ const SHOW_WAIT_FRAMES = 30;
 /**
  * Focuses `el` once it is on screen. A view asked into a folded sidebar is
  * adopted only after the sidebar has unfolded, and focus on a detached node
- * goes nowhere.
+ * goes nowhere. Focus the view itself has put somewhere inside it by then
+ * stays there: a question opened from a notice has its answer box focused,
+ * and taking focus to the view's edge would lose it.
  */
-function focusWhenShown(el: HTMLElement | null): () => void {
+export function focusWhenShown(el: HTMLElement | null): () => void {
   let frame = 0;
   let left = SHOW_WAIT_FRAMES;
   const tryFocus = () => {
     if (el?.isConnected && el.getClientRects().length > 0) {
+      if (el.contains(document.activeElement) && document.activeElement !== el)
+        return;
       holdFocus(el);
       return;
     }
@@ -75,6 +80,10 @@ type Props = {
    * must not take focus from the terminal at startup.
    */
   focusKey?: number | null;
+  /** Opens a file where every file opens; a board card's files go there. */
+  onOpenFile?: (path: string, linked: LinkedFile) => void;
+  /** Whether the view is on screen now, rather than kept behind a tab. */
+  shown?: boolean;
 };
 
 /**
@@ -83,7 +92,13 @@ type Props = {
  * the height overrides keep its viewport-tall roots inside the box instead of
  * under the header and status bar.
  */
-export function FeatureSurface({ kind, actions, focusKey = null }: Props) {
+export function FeatureSurface({
+  kind,
+  actions,
+  focusKey = null,
+  onOpenFile,
+  shown = true,
+}: Props) {
   const title = FEATURE_TITLE[kind];
   const ref = React.useRef<HTMLElement>(null);
   React.useEffect(() => {
@@ -101,7 +116,11 @@ export function FeatureSurface({ kind, actions, focusKey = null }: Props) {
     </div>
   );
   const page =
-    kind === "kanban" ? <PAGES.kanban actions={actions} /> : <PAGES.graph />;
+    kind === "kanban" ? (
+      <PAGES.kanban actions={actions} onOpenFile={onOpenFile} shown={shown} />
+    ) : (
+      <PAGES.graph />
+    );
   const body = (
     <FeatureCrash kind={kind}>
       <React.Suspense fallback={loading}>{page}</React.Suspense>
@@ -115,6 +134,8 @@ export function FeatureSurface({ kind, actions, focusKey = null }: Props) {
       tabIndex={-1}
       aria-label={title}
       data-feature-surface={kind}
+      // The view's own text size, when the person gave it one.
+      data-font-surface={kind === "kanban" ? "board" : "graph"}
       className="@container absolute inset-0 overflow-auto bg-background outline-none [transform:translateZ(0)] [&_.h-dvh]:h-full [&_.min-h-dvh]:min-h-full"
     >
       {framed ? (

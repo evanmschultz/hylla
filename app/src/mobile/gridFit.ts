@@ -114,6 +114,32 @@ export function pinScrollTop(
 }
 
 /**
+ * scrollTop with something standing over the view's bottom: the keyboard, the
+ * keys sheet or Compose. The view keeps the bottom edge it had at `restHeight`
+ * with nothing over it (`restTop`), so the picture slides up by what covers it
+ * and the lines that were at the bottom stay the bottom lines (DL-458). Never
+ * past `extent`, the height of what the view scrolls over.
+ *
+ * Never further than puts `contentBottom`, the bottom edge of the row the view
+ * rests on, at the view's bottom edge: under a few written lines the rest of
+ * the screen is empty, and sliding that up takes the prompt off the top.
+ */
+export function slideScrollTop(
+  restTop: number,
+  restHeight: number,
+  viewHeight: number,
+  extent: number,
+  contentBottom: number = Number.POSITIVE_INFINITY,
+): number {
+  const max = Math.max(0, extent - viewHeight);
+  const slid = Math.min(
+    restTop + restHeight - viewHeight,
+    contentBottom - viewHeight,
+  );
+  return Math.min(max, Math.max(0, slid));
+}
+
+/**
  * scrollLeft that keeps the cursor's column in view, moving as little as it
  * can: a pan that re-centred on every keystroke would be unusable.
  *

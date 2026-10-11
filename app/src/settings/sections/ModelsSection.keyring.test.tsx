@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { KEYRING_SERVICE } from "@/modules/ai/config";
+import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
   act,
   cleanup,
@@ -7,127 +9,133 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ModelsSection } from "./ModelsSection";
+import { type Call, settingsHost } from "./settingsHost.test-support";
 
-const prefs = vi.hoisted(() => ({ customEndpoints: [{ id: "ep1" }] }));
-const keyring = vi.hoisted(() => ({
-  getAllKeys: vi.fn<() => Promise<unknown>>(),
-  getAllCustomEndpointKeys: vi.fn<() => Promise<unknown>>(),
-  reportKeyringError: vi.fn(),
-  reportKeyringWriteError: vi.fn(),
-  clearKey: vi.fn(),
-  clearCustomEndpointKey: vi.fn(),
-  setKey: vi.fn(),
-  setCustomEndpointKey: vi.fn(),
-}));
+// The section, the keychain client, the preferences and the model panels run
+// for real; only the native side answers, through Tauri's own IPC mock.
+// Installed before any module loads: some ask the host as they import.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("settings");
+  mocks.mockIPC(() => null);
+});
 
-// The shipped value is false; the keychain cases below cover the kept chat code
-// as it runs once a build turns the chat back on.
-const availability = vi.hoisted(() => ({ chat: true }));
-
+// The shipped build has the in-app chat off (`ModelsSection.shipped.test`).
+// The chat's keychain code is kept for a build that turns it back on, and is
+// reachable only with that compiled switch on, so this file turns it on.
 vi.mock("@/modules/ai/lib/availability", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/modules/ai/lib/availability")>()),
-  get AI_CHAT_ON_THIS_BUILD() {
-    return availability.chat;
-  },
+  AI_CHAT_ON_THIS_BUILD: true,
 }));
-vi.mock("@/modules/ai/lib/keyring", () => keyring);
-vi.mock("@/modules/settings/preferences", () => ({
-  usePreferencesStore: (select: (s: typeof prefs) => unknown) => select(prefs),
-}));
-vi.mock("@/modules/settings/store", () => ({}));
-vi.mock("@/modules/ai/store/chatStore", () => ({ useChatStore: {} }));
-vi.mock("@/settings/sections/AlgoModelsPanel", () => ({
-  AlgoModelsPanel: () => <p>algo models panel</p>,
-}));
-vi.mock("@/settings/sections/EmbeddingRoutePanel", () => ({
-  EmbeddingRoutePanel: () => <p>embedding route panel</p>,
-}));
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
-
-import { ModelsSection } from "./ModelsSection";
 
 /** A read that never answers, so only the other one decides the screen. */
 const never = () => new Promise<never>(() => {});
 
+/** The keychain's `secrets_get_all`: one answer for provider keys, one for endpoints. */
+let keychain: {
+  providers: (accounts: string[]) => unknown;
+  endpoints: (accounts: string[]) => unknown;
+};
+let calls: Call[];
+
+/** The keychain reads the section made, by what they read. */
+const reads = (what: "providers" | "endpoints") =>
+  calls.filter(
+    (c) =>
+      c.cmd === "secrets_get_all" &&
+      c.args.service === KEYRING_SERVICE &&
+      (c.args.accounts as string[]).some((a) => a.startsWith("compat-")) ===
+        (what === "endpoints"),
+  );
+
 beforeEach(() => {
-  availability.chat = true;
-  for (const fn of Object.values(keyring)) fn.mockReset();
-});
-afterEach(cleanup);
-
-describe("a build without the in-app AI chat", () => {
-  it("shows only Hylla's own models and never reads the keychain", async () => {
-    availability.chat = false;
-    keyring.getAllKeys.mockResolvedValue({});
-    keyring.getAllCustomEndpointKeys.mockResolvedValue({});
-
-    render(<ModelsSection />);
-
-    expect(screen.getByText("embedding route panel")).toBeTruthy();
-    expect(screen.getByText("algo models panel")).toBeTruthy();
-    // Nothing that belongs to the chat: providers, default model, voice.
-    expect(screen.queryByText("Providers")).toBeNull();
-    expect(screen.queryByRole("button", { name: /add provider/i })).toBeNull();
-    expect(screen.queryByText(/keychain/i)).toBeNull();
-    expect(screen.queryByText("Loading…")).toBeNull();
-    await act(async () => {});
-    expect(keyring.getAllKeys).not.toHaveBeenCalled();
-    expect(keyring.getAllCustomEndpointKeys).not.toHaveBeenCalled();
+  usePreferencesStore.setState({
+    customEndpoints: [
+      {
+        id: "ep1",
+        name: "Local",
+        baseURL: "http://127.0.0.1:11434/v1",
+        modelId: "llama3",
+        contextLimit: 8192,
+      },
+    ],
   });
+  keychain = {
+    providers: (accounts) => accounts.map(() => null),
+    endpoints: (accounts) => accounts.map(() => null),
+  };
+  ({ calls } = settingsHost({
+    secrets_get_all: ({ accounts }) => {
+      const list = accounts as string[];
+      return list.some((a) => a.startsWith("compat-"))
+        ? keychain.endpoints(list)
+        : keychain.providers(list);
+    },
+  }));
+});
+afterEach(async () => {
+  cleanup();
+  await new Promise((r) => setTimeout(r, 0));
+  clearMocks();
+});
 
-  it("control: the same render with the chat on reads the keychain", async () => {
-    keyring.getAllKeys.mockImplementation(never);
-    keyring.getAllCustomEndpointKeys.mockImplementation(never);
+describe("the chat's keys, on a build that has the chat", () => {
+  it("reads the keychain, and waits on it", async () => {
+    keychain.providers = never;
+    keychain.endpoints = never;
 
     render(<ModelsSection />);
 
-    await waitFor(() => expect(keyring.getAllKeys).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(reads("providers")).toHaveLength(1));
     expect(screen.getByText("Loading…")).toBeTruthy();
   });
 });
 
 describe("a keychain that cannot be read", () => {
   it("says so instead of showing no keys", async () => {
-    const failure = new Error("keychain locked");
-    keyring.getAllKeys.mockRejectedValue(failure);
-    keyring.getAllCustomEndpointKeys.mockImplementation(never);
+    keychain.providers = () => {
+      throw "keychain locked";
+    };
+    keychain.endpoints = never;
 
     render(<ModelsSection />);
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Saved API keys could not be read");
-    expect(keyring.reportKeyringError).toHaveBeenCalledWith(failure);
     expect(screen.queryByText("Loading…")).toBeNull();
   });
 
   it("treats a failed endpoint read the same way", async () => {
-    const failure = new Error("keychain locked");
-    keyring.getAllKeys.mockImplementation(never);
-    keyring.getAllCustomEndpointKeys.mockRejectedValue(failure);
+    keychain.providers = never;
+    keychain.endpoints = () => {
+      throw "keychain locked";
+    };
 
     render(<ModelsSection />);
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Saved API keys could not be read");
-    expect(keyring.reportKeyringError).toHaveBeenCalledWith(failure);
   });
 
   it("reads again on Try again", async () => {
-    keyring.getAllKeys.mockRejectedValue(new Error("keychain locked"));
-    keyring.getAllCustomEndpointKeys.mockImplementation(never);
+    keychain.providers = () => {
+      throw "keychain locked";
+    };
+    keychain.endpoints = never;
 
     render(<ModelsSection />);
     const retry = await screen.findByRole("button", { name: "Try again" });
-    expect(keyring.getAllKeys).toHaveBeenCalledTimes(1);
+    expect(reads("providers")).toHaveLength(1);
 
     await act(async () => {
       fireEvent.click(retry);
     });
 
-    await waitFor(() => expect(keyring.getAllKeys).toHaveBeenCalledTimes(2));
-    expect(keyring.getAllCustomEndpointKeys).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(reads("providers")).toHaveLength(2));
+    expect(reads("endpoints")).toHaveLength(2);
     await screen.findByRole("alert");
   });
 });

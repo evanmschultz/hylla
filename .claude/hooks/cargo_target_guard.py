@@ -7,8 +7,8 @@ rule in a brief did not stop agents building into session scratch, so the rule s
 ONLY AN INVOCATION IS JUDGED. The command is lexed the way a POSIX shell reads it (quotes, escapes,
 `$(...)`, backticks, heredocs, separators, reserved words) and the executable position of every
 simple command is found, after env assignments and through the wrappers in WRAPPERS, `sh -c`,
-`eval`, `find -exec` and `rustup run`. `cargo` and `cargo-<sub>` binaries (`cargo-nextest`,
-`cargo-clippy`) there, by any path, are invocations. A word that merely NAMES cargo — `rg cargo`,
+`eval`, `find -exec`, `rustup run` and the value of an `alias`. `cargo` and `cargo-<sub>` binaries
+(`cargo-nextest`, `cargo-clippy`) there, by any path, are invocations. A word that merely NAMES cargo — `rg cargo`,
 `git commit -m "... cargo ..."`, a heredoc body inside `$(...)`, a `${X:-cargo}` default — is not,
 and passes.
 
@@ -18,14 +18,29 @@ string alias is replaced by a deeper one and by the env var; a string meeting an
 Chains are followed, and a name cargo builds in is never expanded, so `cargo fmt` aliased to a
 build is judged as that build. `--config alias.*` is refused.
 
-AN INVOCATION MUST LAND INSIDE THE ROOT. Overrides are read from the RAW string (every flag in
-TARGET_FLAGS, the same keys under `--config`, an assignment of any name in TARGET_VARS) and from
-this process's environment; every one must be an absolute path inside the marker-verified root. A
+AN INVOCATION MUST LAND INSIDE THE ROOT. Overrides are read from each invocation's own words (every
+flag in TARGET_FLAGS, the same keys under `--config`), from an assignment of any name in TARGET_VARS
+in the raw string, and from this process's environment; every one must be an absolute path inside
+the marker-verified root. Words cargo never reads are skipped: everything after an
+OWN_FLAG_EXTERNALS subcommand (`cargo deny --config deny.toml`), and after `--` for
+PROGRAM_ARG_SUBS (`cargo run -- --config x`). After `--` for anything else (`rustc`, `clippy`) the
+words are still read, since the compiler writes where they say, and so is an assigned value of
+any name ending in RUSTFLAGS or RUSTDOCFLAGS. The subcommand is found the way clap reads a short
+cluster: `-vC deny build` gives `deny` to `-C` and runs `build`. An invocation with a word this
+cannot evaluate in cargo's part, or one `xargs` feeds, has the raw string read as well. A
 target-dir override (CARGO_TARGET_DIR, CARGO_BUILD_TARGET_DIR, `--target-dir`, `--config
 build.target-dir`) is coverage. Without one, cargo's config decides: the config file cargo reads in
 each directory from the cwd up, then CARGO_HOME (`config` over `config.toml` when both exist),
 `include`s followed, the deepest string per key winning. Its `build.target-dir` must land inside
 the root, and a `build.build-dir` or `build.artifact-dir` any config sets must too.
+
+`cargo clean` WRITES NOTHING, so a line whose every invocation is a typed `cargo clean` leaves that
+rule; an alias that expands to clean does not, and one build on the line judges the whole line as
+builds. So does a line whose raw text, nested quotes included, holds anything in RENAMING_TEXT or a
+dot command, or that defines an alias or function the lexer sees: any of those can rename a
+command. Clean removes the WHOLE dir it is given, files cargo never wrote included, so every location
+it would clean must be under the root, a `<dir with a Cargo.toml>/target`, a dir holding cargo's
+CACHEDIR.TAG, or not there yet. With no override and no config, it cleans the default `target/`.
 
 A COMPILING INVOCATION MUST NAME A JOB BOUND. Cargo defaults to one job per core, so every lane
 demands the whole machine and N lanes thrash it. Every invocation that can start rustc (anything
@@ -63,6 +78,10 @@ KNOWN OPEN, and this list is the ones that have been LOOKED FOR, never a proof t
 - a command that relocates into an UNCOVERED directory while it also carries a target-dir override,
   whose config `build-dir` / `artifact-dir` is then not read; after any relocation, aliases are read
   from the tool call's cwd, not the directory cargo runs in;
+- an OWN_FLAG_EXTERNALS entry is trusted to keep its words to itself and never compile; a release
+  of it that started forwarding them to a build would not be seen;
+- rustc's own output options (`-o`, `--emit <kind>=<path>`, an `@argfile`) after `cargo rustc --`
+  or in RUSTFLAGS, and RUSTFLAGS-style values exported in the environment, are not read;
 - a payload that is not JSON, which is allowed.
 `reap.py sweep` remains the backstop.
 """
@@ -112,6 +131,16 @@ NON_COMPILING_SUBS = frozenset({
     "remove", "report", "search", "tree", "uninstall", "update", "vendor", "verify-project",
     "version", "yank"})
 JOBS_VAR = "CARGO_BUILD_JOBS"
+# External subcommands whose every word after the subcommand is their own and that never start
+# rustc. cargo-deny's `--config` is its deny.toml, and it reads the graph through `cargo metadata`
+# alone. An external absent here keeps the full reading: its words are scanned as cargo's.
+OWN_FLAG_EXTERNALS = frozenset({"deny"})
+# Subcommands that hand every word after `--` to the program they build, never to cargo or rustc.
+# `rustc`, `rustdoc` and `clippy` are absent on purpose: rustc writes artefacts where those words say.
+PROGRAM_ARG_SUBS = frozenset({"run", "test", "bench"})
+# Names whose value rustc or rustdoc reads as its own arguments (RUSTFLAGS, CARGO_ENCODED_RUSTFLAGS,
+# CARGO_BUILD_RUSTDOCFLAGS, CARGO_TARGET_<triple>_RUSTFLAGS, ...), so a location flag there is read.
+RUSTC_FLAG_SUFFIXES = ("RUSTFLAGS", "RUSTDOCFLAGS")
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 ASSIGN_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
 RESERVED = frozenset({"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for",
@@ -119,6 +148,8 @@ RESERVED = frozenset({"if", "then", "else", "elif", "fi", "do", "done", "while",
 SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "ash"})
 # Shell options that take a value, so the value is not mistaken for a script path.
 SHELL_ARG_OPTS = frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"})
+# Long shell options that read an rc or profile file, whose aliases and functions are not read here.
+RC_OPTS = frozenset({"--rcfile", "--init-file", "--login"})
 # wrapper -> (options taking a value, positionals before the wrapped command)
 WRAPPERS = {
     "time": ({"-f", "-o", "--format", "--output"}, 0),
@@ -498,6 +529,8 @@ class Analysis:
         self.unset = set()
         self.expanded = []        # invocations with aliases expanded, once the target rule ran
         self.assigned = {}        # the command's own assignments
+        self.fed = False          # a cargo invocation takes more words at runtime (`xargs`)
+        self.defines = []         # ways this line can rename a command: an alias, a function, eval
 
 
 def _substitutions(body):
@@ -553,7 +586,12 @@ def _split_wrapper(name, args):
         if a == "--":
             i += 1
             break
-        if ASSIGN_WORD.match(a) and name in ("env", "sudo"):
+        if ASSIGN_WORD.match(a) and name == "sudo":
+            i += 1
+            continue
+        # env reads every non-option word holding `=` as an assignment, whatever precedes it, so
+        # `X%%=1` or a `BASH_FUNC_name%%=...` export is skipped and the command after it judged.
+        if name == "env" and "=" in a and not _is_option(a):
             i += 1
             continue
         if name == "env" and a == "-":
@@ -591,9 +629,10 @@ def _split_wrapper(name, args):
             i += 1
     rest = args[i + positionals:]
     # `time` is a reserved word and binds a following assignment as a prefix; reading every
-    # wrapper that way only ever finds more invocations, never fewer.
+    # wrapper that way only ever finds more invocations, never fewer. `--` ends env's options but
+    # not its assignments, so any word holding `=` is still skipped there.
     k = 0
-    while k < len(rest) and ASSIGN_WORD.match(rest[k]):
+    while k < len(rest) and (ASSIGN_WORD.match(rest[k]) or (name == "env" and "=" in rest[k])):
         k += 1
     return rest[k:], opts, unknown
 
@@ -613,7 +652,7 @@ def _dispatch(argv, assigned, out, depth):
             for a in args:
                 if a == "--":
                     break
-                if a == "-C" or a.startswith("--chdir") or (a.startswith("-C") and len(a) > 2):
+                if _relocates(a):
                     out.relocates = True
         return
     if base in RELOCATORS:
@@ -632,7 +671,27 @@ def _dispatch(argv, assigned, out, depth):
             out.unset.update(a.split("=", 1)[0] for a in args if a[:1] not in ("-", "+"))
         return
     if base == "eval":
+        out.defines.append("`eval`")
         _analyze(" ".join(args), assigned, out, depth + 1)
+        return
+    if base == "alias":
+        # An alias is the command it stands for: `alias x='cargo build'` then `x` builds, and
+        # `alias cargo='cargo build #'` turns a typed `cargo clean` into one.
+        out.defines.append("`alias`")
+        for a in args:
+            name, eq, value = a.partition("=")
+            if eq and not _is_option(name):
+                if UNKNOWN in value:
+                    out.undecidable.append(f"the alias `{name}` stands for a value this cannot "
+                                           "evaluate")
+                else:
+                    _analyze(value, assigned, out, depth + 1)
+        return
+    if base in ("source", "."):
+        out.defines.append(f"`{base}`, whose file can define aliases and functions")
+        return
+    if base == "shopt" and "expand_aliases" in args:
+        out.defines.append("`shopt expand_aliases`")
         return
     if base in SHELLS:
         _shell(args, assigned, out, depth)
@@ -674,6 +733,8 @@ def _dispatch(argv, assigned, out, depth):
             return
         before = len(out.invocations)
         _dispatch(rest, assigned, out, depth)
+        if base == "xargs" and len(out.invocations) > before:
+            out.fed = True
         if unknown and len(out.invocations) == before \
                 and any(CARGO_BIN.fullmatch(os.path.basename(a)) for a in args):
             out.undecidable.append(f"`{base}` was given an option this cannot read, ahead of cargo")
@@ -687,8 +748,13 @@ def _shell(args, assigned, out, depth):
             i += 1
             break
         if a in SHELL_ARG_OPTS:
+            if a == "-O" and args[i + 1:i + 2] == ["expand_aliases"] or a in RC_OPTS:
+                out.defines.append(f"a shell started with `{a} {args[i + 1]}`")
             i += 2
             continue
+        if a in RC_OPTS or a[:1] == "-" and not a.startswith("--") and set(a[1:]) & set("il"):
+            # An interactive or login shell reads rc files whose aliases and functions are unread.
+            out.defines.append(f"a shell started with `{a}`, which reads an rc file")
         if a[:1] in "-+" and len(a) > 1:
             if not a.startswith("--") and "c" in a[1:]:
                 script = next((x for x in args[i + 1:] if not _is_option(x)), None)
@@ -732,6 +798,9 @@ def _analyze(command, assigned, out, depth):
                 redirect_next = True
                 heredoc_ops.append(tok)
                 continue
+            if tok == "(" and len(_after_reserved(simple)) == 1:
+                # `name ( )` can only be a function definition, which can rename `cargo`.
+                out.defines.append("a shell function definition")
             close()
             continue
         for sub in tok.subs:
@@ -743,12 +812,31 @@ def _analyze(command, assigned, out, depth):
     close()
 
 
+def _plain(word):
+    """Whether no runtime value shaped `word`, so its text is what the shell reads."""
+    return not word.dynamic and "${" not in word.template
+
+
+def _after_reserved(words):
+    """`words` from the first one a shell does not read as a reserved word."""
+    k = 0
+    while k < len(words) and _plain(words[k]) and words[k].text in RESERVED:
+        k += 1
+    return words[k:]
+
+
 def _simple(words, redirects, assigned, out, depth):
+    rest = _after_reserved(words)
+    lead = [w.text for w in words[:len(words) - len(rest)]]
+    if "function" in lead:
+        # `function name { body`: the name is defined, never run, and the body is a command.
+        out.defines.append("a shell function definition")
+        _simple(rest[1:], redirects, assigned, out, depth)
+        return
     argv = []
     for w in words:
         if not argv:
-            plain = not w.dynamic and "${" not in w.template
-            if plain and w.text in RESERVED:
+            if _plain(w) and w.text in RESERVED:
                 continue
             if ASSIGN_WORD.match(w.text):
                 continue
@@ -849,14 +937,14 @@ def _config_sources(raw, assigned):
     return out
 
 
-def overrides(command, assigned=None):
-    """Every artefact location this command names, as (source, value, reason).
+def env_overrides(assigned):
+    """Every artefact location the command's assignments and this environment name, as (source,
+    value, reason).
 
     The flag outranks the environment and the environment outranks the config file, so all three are
     read and none is trusted to lose. A source this cannot resolve carries its reason instead of a
     value, and a reason denies.
     """
-    assigned = _assignments(command) if assigned is None else assigned
     out = []
     for name in TARGET_VARS:
         if name in assigned:
@@ -865,11 +953,75 @@ def overrides(command, assigned=None):
                        if value is None else (name, value, None))
         elif name in os.environ:
             out.append((f"{name} (environment)", os.environ[name], None))
-    return out + flag_overrides(command, assigned)
+    return out
+
+
+def _flag_value(word, flag, nxt):
+    """(whether `word` is `flag`, its value or None, whether the next word was taken)."""
+    if word == flag:
+        return True, nxt, True
+    if word.startswith(flag + "="):
+        return True, word[len(flag) + 1:], False
+    return False, None, False
+
+
+def argv_overrides(words, assigned):
+    """The artefact locations the flags and `--config` values in `words` name, read word by word.
+
+    `words` are the texts cargo (or rustc after `--`) receives. A word holding whitespace is also read
+    split, since an unquoted expansion reaches cargo as several words.
+    """
+    out, i = [], 0
+    while i < len(words):
+        a = words[i]
+        nxt = words[i + 1] if i + 1 < len(words) else None
+        step = 1
+        for flag in TARGET_FLAGS + ("--config",):
+            hit, value, took = _flag_value(a, flag, nxt)
+            if not hit:
+                continue
+            step = 2 if took else 1
+            if value is None:
+                out.append((flag, None, f"`{flag}` was given no value"))
+            elif UNKNOWN in value:
+                out.append((flag, None, f"`{flag}` was given a value this cannot evaluate"))
+            elif flag == "--config":
+                out.extend(_config_sources(value, assigned))
+            else:
+                out.append(_resolve(flag, value, assigned))
+            break
+        else:
+            if len(a.split()) > 1:
+                out.extend(argv_overrides(a.split(), assigned))
+        i += step
+    return out
+
+
+def _cargo_words(name, args):
+    """The words of this invocation that cargo, or a compiler it starts, reads as flags.
+
+    An OWN_FLAG_EXTERNALS subcommand owns every word after it; `run`/`test`/`bench` hand the words
+    after `--` to the built program. Every other invocation is read whole.
+    """
+    if name.startswith("cargo-") and name[len("cargo-"):] in OWN_FLAG_EXTERNALS:
+        return []
+    if name != "cargo":
+        return args
+    sub, k = _subcommand(args)
+    if sub in OWN_FLAG_EXTERNALS:
+        return args[:k]
+    if sub in PROGRAM_ARG_SUBS:
+        end = next((j for j in range(k + 1, len(args)) if args[j] == "--"), len(args))
+        return args[:end]
+    return args
 
 
 def flag_overrides(command, assigned):
-    """The artefact locations the flags and `--config` values in `command` name."""
+    """The artefact locations the flags and `--config` values anywhere in the raw `command` name.
+
+    The fallback for an invocation that takes words this cannot see: a substitution in cargo's own
+    words, or words `xargs` adds at runtime. It over-reads, which only ever refuses more.
+    """
     out = []
     for m in FLAG.finditer(command):
         flag, raw = m.group(1), m.group(2)
@@ -877,6 +1029,27 @@ def flag_overrides(command, assigned):
                    else _resolve(flag, raw, assigned))
     for m in CONFIG_FLAG.finditer(command):
         out.extend(_config_sources(_unquote(m.group(1) or ""), assigned))
+    return out
+
+
+def rustc_flag_overrides(command, assigned):
+    """The artefact locations an assigned RUSTFLAGS-style value names.
+
+    rustc reads those words as its own arguments, the same as words after `cargo rustc --`. A value
+    this cannot evaluate has its raw text scanned instead, which only ever refuses more.
+    """
+    out = []
+    for m in ASSIGN.finditer(command):
+        if not m.group(1).endswith(RUSTC_FLAG_SUFFIXES):
+            continue
+        raw = _unquote(m.group(2))
+        try:
+            # str.split() also splits on \x1f, CARGO_ENCODED_RUSTFLAGS' separator.
+            words = _expand(raw, assigned).split()
+        except Undecidable:
+            out.extend(flag_overrides(raw, assigned))
+            continue
+        out.extend(argv_overrides(words, assigned))
     return out
 
 
@@ -1080,7 +1253,29 @@ BUILTINS = frozenset({
     "vendor", "verify-project", "version", "yank"})
 # Global options that take a value, so the value is not read as the subcommand.
 CARGO_VALUE_OPTS = frozenset({"--config", "-Z", "-C", "--color", "--explain"})
+# The global short options among them, which a short cluster can end in (`-vC <dir>`).
+GLOBAL_SHORT_VALUE_OPTS = frozenset("CZ")
 ALIAS_ENV = "CARGO_ALIAS_"
+
+
+def _short_value(word, letters):
+    """(the first letter of `letters` in the short cluster `word`, whether it takes the NEXT word).
+
+    clap reads a cluster left to right; at the first value-taking letter the rest of the word is
+    its value, or the next word when nothing is left. (None, False) when `word` is no short cluster
+    or holds none of `letters`.
+    """
+    if word[:1] != "-" or word[1:2] in ("", "-"):
+        return None, False
+    for k in range(1, len(word)):
+        if word[k] in letters:
+            return word[k], k + 1 == len(word)
+    return None, False
+
+
+def _relocates(word):
+    """Whether this cargo word moves the directory cargo runs in (`-C`, inside a cluster too)."""
+    return word.startswith("--chdir") or _short_value(word, SHORT_VALUE_OPTS)[0] == "C"
 
 
 def _subcommand(args):
@@ -1092,6 +1287,10 @@ def _subcommand(args):
             break
         if a in CARGO_VALUE_OPTS:
             i += 2
+            continue
+        letter, takes_next = _short_value(a, GLOBAL_SHORT_VALUE_OPTS)
+        if letter:
+            i += 2 if takes_next else 1
             continue
         if _is_option(a):
             i += 1
@@ -1151,9 +1350,10 @@ def _compiles(name, args):
     """Whether this invocation can start rustc. An unknown subcommand counts: an external
     `cargo-<x>` may build, and refusing a command that does not costs one assignment."""
     if name != "cargo":
-        return name not in READ_ONLY_BINS
+        return name not in READ_ONLY_BINS and name[len("cargo-"):] not in OWN_FLAG_EXTERNALS
     sub, _ = _subcommand(args)
-    return sub is not None and sub not in READ_ONLY_SUBS and sub not in NON_COMPILING_SUBS
+    return sub is not None and sub not in READ_ONLY_SUBS and sub not in NON_COMPILING_SUBS \
+        and sub not in OWN_FLAG_EXTERNALS
 
 
 def _jobs_problem(value):
@@ -1217,8 +1417,9 @@ def _documented(key):
                for k in CONFIG_KEYS)
 
 
-def _config_values(args):
-    """Every `--config` value in `args`, up to `--`."""
+def _config_values(name, args):
+    """Every `--config` value cargo itself reads in this invocation, up to `--`."""
+    args = _cargo_words(name, args)
     for i, a in enumerate(args):
         if a == "--":
             return
@@ -1307,7 +1508,7 @@ def _job_flags(name, args):
     """
     start, sure = _nextest_at(name, args)
     out = []
-    for value in _config_values(args):
+    for value in _config_values(name, args):
         jobs, why = _config_jobs(value)
         if why:
             return out, f"{why}, and it outranks CARGO_BUILD_JOBS"
@@ -1412,6 +1613,56 @@ def _config_file_problem(value, cwd, relocates):
     return None
 
 
+# The first line of the CACHEDIR.TAG cargo writes into every target dir it builds.
+CACHEDIR_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55"
+
+
+# Text that can make a typed `cargo clean` run something else: an alias, a function, an rc file, a
+# sourced file. Read from the WHOLE raw string, so no shell spelling or nesting hides it; a hit
+# only takes the clean exemption away, which refuses more and never less.
+RENAMING_TEXT = ("alias", "eval", "function", "shopt", "source", "-O", "BASH_FUNC", "()",
+                 "--rcfile", "--init-file", "-i ", "-l ", "--login")
+DOT_COMMAND = re.compile(r"(?:^|[\s;&|(){}`'\"])\. ")
+
+
+def _can_rename(command):
+    """Whether the raw `command` holds text that can rename a command, so a typed clean may not be
+    the clean that runs."""
+    return any(t in command for t in RENAMING_TEXT) or bool(DOT_COMMAND.search(command))
+
+
+def _cleans(name, args):
+    """Whether this invocation is `cargo clean` as typed. An alias that expands to clean is not:
+    an alias is judged as the command it stands for, by the build rule."""
+    return name == "cargo" and _subcommand(args)[0] == "clean"
+
+
+def _clean_problem(source, target, root):
+    """Why `cargo clean` must not remove `target`, or None.
+
+    Clean writes nothing, so the root rule does not bind it; but it removes the WHOLE target dir,
+    files cargo never wrote included (measured with `cargo clean --dry-run`). So a location outside
+    the root is cleanable only where it is cargo's: the default `target/` beside a Cargo.toml, a dir
+    cargo tagged, or one not there yet.
+    """
+    real = os.path.realpath(target)
+    if not os.path.lexists(real) or _inside(real, root):
+        return None
+    if os.path.basename(real) == "target" \
+            and os.path.isfile(os.path.join(os.path.dirname(real), "Cargo.toml")):
+        return None
+    try:
+        with open(os.path.join(real, "CACHEDIR.TAG"), encoding="utf-8") as fh:
+            if fh.read(len(CACHEDIR_SIGNATURE)) == CACHEDIR_SIGNATURE:
+                return None
+    except (OSError, UnicodeDecodeError):
+        pass
+    return (f"{source}={target!r} is not a cargo target dir, and `cargo clean` deletes the whole "
+            "directory it is given, files cargo never wrote included. Clean runs anywhere on a "
+            "`<dir with a Cargo.toml>/target`, a dir holding cargo's CACHEDIR.TAG, or a dir under "
+            f"{root}.")
+
+
 def _target_verdict(command, cwd, found):
     if found.undecidable:
         return (f"whether this command runs cargo cannot be read: {found.undecidable[0]}. Name the "
@@ -1425,8 +1676,14 @@ def _target_verdict(command, cwd, found):
     root, root_error = _scratch_root()
     assigned = _assignments(command)
     found.assigned = assigned
-    named = overrides(command, assigned)
+    named = env_overrides(assigned) + rustc_flag_overrides(command, assigned)
     invocations = []
+    unseen = found.fed
+    # Only a line whose every invocation is a typed `cargo clean` leaves the root rule; one build
+    # beside it and the whole line is judged as builds, the clean's own override included. So is a
+    # line that can rename `cargo` itself, since then the typed clean may not be what runs.
+    clean_only = not found.defines and not _can_rename(command) \
+        and all(_cleans(name, args) for name, args in found.invocations)
     for name, args in found.invocations:
         if name == "cargo":
             try:
@@ -1434,23 +1691,31 @@ def _target_verdict(command, cwd, found):
             except Undecidable as e:
                 return (f"what this cargo command runs cannot be read: {e}. Run the subcommand the "
                         f"alias stands for, with {VAR}=<root>/hylla-gate-lane-<lane>.")
-            if added:
-                named += [(f"alias {s}", t, w) for s, t, w in flag_overrides(" ".join(added),
-                                                                               assigned)]
-                if any(a == "-C" or a.startswith("-C") or a.startswith("--chdir") for a in added):
-                    found.relocates = True
+            if any(_relocates(a) for a in added):
+                found.relocates = True
         invocations.append((name, args))
+        words = _cargo_words(name, args)
+        named += argv_overrides(words, assigned)
+        unseen = unseen or any(UNKNOWN in w for w in words)
+    if unseen:
+        named += flag_overrides(command, assigned)
     found.expanded = invocations
     for source, target, why in named:
         if why:
-            return (f"{source} could not be resolved: {why}. Pass it as a literal absolute "
-                    "path under the declared scratch root.")
+            return (f"{source} could not be resolved: {why}. A target location must be a literal "
+                    "absolute path under the declared scratch root; a cargo config FILE given to "
+                    "cargo's own `--config` is not allowed, so pass each setting as KEY=VALUE.")
         if root_error:
             return (f"{source}={target!r} cannot be checked: the declared scratch root does "
                     f"not resolve: {root_error}.")
         if not os.path.isabs(target):
             return (f"{source}={target!r} is relative: it resolves against a working dir this "
                     f"cannot see. Use an absolute path under {root}.")
+        if clean_only:
+            why = _clean_problem(source, target, root)
+            if why:
+                return why
+            continue
         if not _inside(target, root):
             return (f"{source}={target!r} is outside the declared scratch root {root}. Build "
                     "scratch goes on the declared volume and nowhere else — a target dir "
@@ -1460,7 +1725,7 @@ def _target_verdict(command, cwd, found):
         return None
     for name, args in invocations:
         if not _read_only(name, args):
-            for value in _config_values(args):
+            for value in _config_values(name, args):
                 why = _config_file_problem(value, cwd, found.relocates)
                 if why:
                     return why
@@ -1485,6 +1750,18 @@ def _target_verdict(command, cwd, found):
         return ("this command moves the working directory, so the cargo config that would "
                 f"carry the default cannot be read from here. Set {VAR} to a dir under {root} "
                 "on this command.")
+    if clean_only:
+        # With no override, clean takes the location from config, else the default `target/`.
+        merged, why = merged_config(cwd)
+        if why:
+            return f"{why}. Set {VAR} to the target dir to clean on this command."
+        for key in FILE_KEYS:
+            if key in merged:
+                path, config = merged[key]
+                why = _clean_problem(f"{config} build.{key}", path, root)
+                if why:
+                    return why
+        return None
     state, why = config_state(cwd, root)
     if why:
         return (f"{why}. A build must land under the declared scratch root. Set "

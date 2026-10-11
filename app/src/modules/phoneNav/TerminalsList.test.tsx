@@ -8,6 +8,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setLinkStatus } from "@/lib/remote/linkStatus";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import { forgetDesktopName } from "@/modules/terminal/lib/desktopName";
 import { rememberMyConnection } from "@/modules/terminal/lib/terminalOwner";
@@ -318,9 +319,39 @@ describe("the phone's terminal list", () => {
 
     // Refresh asks again, and the answer replaces the error.
     computer.sessions = [session(2, 200), session(3, 300)];
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    const refresh = screen.getByRole("button", { name: "Refresh" });
+    // 44 pt at any zoom: `min-h-11` is 44 CSS px, under 44 pt on a zoomed-out phone.
+    expect(refresh.className.split(/\s+/)).toContain("min-h-(--touch-target)");
+    fireEvent.click(refresh);
     await waitFor(() => expect(allLines()).toHaveLength(2));
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  // DL-578 item 2: a dropped link is said once, by the phone's band, with
+  // its way back. A listing that failed because of it says nothing more.
+  it("says nothing of a failed listing while the link is down, and says it once the link is back", async () => {
+    computer.sessions = new Error("link away");
+    setLinkStatus("lost");
+    try {
+      render(
+        <TerminalsList
+          terminals={[showing(2, 2, 200)]}
+          activeId={2}
+          onPick={vi.fn()}
+          onNew={vi.fn()}
+          desktop={DESKTOP}
+          shells={SHELLS}
+        />,
+      );
+      await waitFor(() => expect(screen.queryByText(/Loading/)).toBeNull());
+      expect(screen.queryByRole("alert")).toBeNull();
+      // Its rows stay: the phone still shows what it shows.
+      expect(allLines()[0][0]).toBe("Terminal 2");
+      act(() => setLinkStatus("live"));
+      expect(await screen.findByRole("alert")).toBeTruthy();
+    } finally {
+      setLinkStatus("connecting");
+    }
   });
 
   // The computer says nothing when a terminal opens or closes there. A list

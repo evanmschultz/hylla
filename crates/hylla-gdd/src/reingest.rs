@@ -28,6 +28,7 @@ use std::collections::BTreeMap;
 use bage::inspect::{self, Block, OpenedFile};
 use bage::parser::{Adapter, Lang, ParseError, ParserPort as _};
 use bage::region::{EditResult, hash_region};
+use hylla_ingest::builder::MARKDOWN_SECTION_KIND;
 use hylla_model::{
     ChangeSet, HashHex, HashHexError, LocatorError, ModelError, Node, Scope, Snapshot,
     SnapshotWindow,
@@ -165,11 +166,11 @@ pub enum ReingestError {
     /// A contained child's identity cannot be pinned to exactly one
     /// fully-qualified declaration inside the edited span: either several
     /// (scope-chain, name, kind)-matched declarations remain, or the node's
-    /// stored `kind` is not grammar-kind-shaped (legacy, e.g.
-    /// `code.Function`) so the kind filter cannot run and ANY same-named
-    /// survivor is unverifiable. Refuse to guess — silent wrong refresh (or
-    /// silent wrong close) breaks identity-triple integrity; mirrors bage's
-    /// own Ambiguous hard-reject.
+    /// stored `kind` is not one the re-parse carries (legacy, e.g.
+    /// `code.Function`) so the kind filter cannot run and neither a same-named
+    /// survivor nor the absence of one is verifiable (`count` may be 0).
+    /// Refuse to guess — silent wrong refresh (or silent wrong close) breaks
+    /// identity-triple integrity; mirrors bage's own Ambiguous hard-reject.
     #[error(
         "contained node {id} matches {count} fully-qualified declarations in the post-edit \
          region without a single verified winner — refusing to guess"
@@ -913,8 +914,34 @@ fn reingest_contained_group(
 /// One-shot re-parse of the live post-edit bytes into bage outline blocks —
 /// bage already parse-gated the commit, so a failure here means an external
 /// mutation between commit and fold.
+///
+/// bage's outline holds no Markdown sections, so a Markdown file's blocks are
+/// ingest's own sections under the kind ingest stores them as. Without them
+/// every section inside the changed range has no post-edit match, which reads
+/// as "deleted" and closes it.
 fn parse_post_blocks(edit: &EditResult, post_bytes: &[u8]) -> Result<Vec<Block>, ReingestError> {
     let lang = Lang::for_path(&edit.path);
+    if lang == Lang::Markdown {
+        let sections = hylla_ingest::builder::markdown_sections(post_bytes).map_err(|source| {
+            ReingestError::Parse {
+                path: edit.path.clone(),
+                source,
+            }
+        })?;
+        return Ok(sections
+            .into_iter()
+            .map(|s| Block {
+                kind: MARKDOWN_SECTION_KIND.to_owned(),
+                name: s.title,
+                start_line: s.start_line,
+                end_line: s.end_line,
+                start_byte: s.start_byte,
+                end_byte: s.end_byte,
+                region_hash: hash_region(post_bytes, s.start_byte, s.end_byte),
+                content: String::new(),
+            })
+            .collect());
+    }
     let tree = Adapter::new()
         .parse(lang, post_bytes)
         .map_err(|source| ReingestError::Parse {
@@ -951,21 +978,21 @@ fn qualified_candidates(
         .filter(|&i| block_name(&blocks[i]) == name)
         .collect();
 
-    // No same-named declaration of ANY kind survives — identity deleted;
-    // safe to close regardless of kind shape.
-    if name_matched.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    // Legacy non-grammar-shaped kinds can't be filtered: a zero-survivor
-    // there means "unmatchable label", never "deleted" — fail loud instead
-    // of silently closing OR silently refreshing unverified.
+    // A kind the re-parse cannot carry is unverifiable whatever the name
+    // count: zero survivors may only mean the parse emits nothing of that
+    // kind, so a close would delete a live node, and one survivor cannot be
+    // kind-checked. Fail loud before reading either as an answer.
     let kind = node.core.kind.as_str();
     if !has_grammar_kind(kind) {
         return Err(ReingestError::AmbiguousContained {
             id: node.core.id.clone(),
             count: name_matched.len(),
         });
+    }
+
+    // No same-named declaration of ANY kind survives — identity deleted.
+    if name_matched.is_empty() {
+        return Ok(Vec::new());
     }
     let kind_matched: Vec<usize> = name_matched
         .into_iter()
@@ -1274,8 +1301,12 @@ fn close_deleted(sibling: &Node, next_version: Snapshot) -> Result<Node, Reinges
 /// grammar kinds' shape (`struct_item`, `function_declaration`). Ingest
 /// mints `code.<grammar_kind>` so real nodes pass; hand-minted/legacy kinds
 /// (`code.Function`) fail and MUST NOT be kind-filtered — they would
-/// zero-match every block and read as "deleted".
+/// zero-match every block and read as "deleted". A Markdown section passes
+/// too: [`parse_post_blocks`] emits its blocks under that very kind.
 fn has_grammar_kind(node_kind: &str) -> bool {
+    if node_kind == MARKDOWN_SECTION_KIND {
+        return true;
+    }
     let suffix = node_kind
         .split_once('.')
         .map_or(node_kind, |(_, rest)| rest);
@@ -2194,9 +2225,9 @@ mod tests {
 
         let outer_id = outer.core.id.clone();
         let err = reingest_intersection_changeset(
-            Scope::Artifact(artifact),
+            Scope::Artifact(artifact.clone()),
             &outer_id,
-            &[outer, legacy],
+            &[outer.clone(), legacy.clone()],
             &edit,
             post.as_bytes(),
             Snapshot::new(2),
@@ -2204,6 +2235,33 @@ mod tests {
         .unwrap_err();
         assert!(
             matches!(err, ReingestError::AmbiguousContained { count: 1, .. }),
+            "{err}"
+        );
+
+        // NO same-named survivor: for a kind the re-parse cannot carry, that
+        // is no evidence of a deletion either — fail loud, never a close.
+        let renamed = src.replacen("fn m", "fn n", 1);
+        let edit = EditResult {
+            path: path.to_string(),
+            changed_start: 0,
+            changed_end: renamed.len(),
+            new_region_hash: hash_region(renamed.as_bytes(), 0, renamed.len()),
+            new_file_raw_hash: raw_hash(&XxHasher, renamed.as_bytes()),
+            new_file_norm_hash: norm_hash(&XxHasher, renamed.as_bytes()),
+            new_start_line: 1,
+            new_end_line: 7,
+        };
+        let err = reingest_intersection_changeset(
+            Scope::Artifact(artifact),
+            &outer_id,
+            &[outer, legacy],
+            &edit,
+            renamed.as_bytes(),
+            Snapshot::new(2),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ReingestError::AmbiguousContained { count: 0, .. }),
             "{err}"
         );
     }

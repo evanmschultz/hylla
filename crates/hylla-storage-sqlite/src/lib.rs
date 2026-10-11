@@ -37,7 +37,6 @@ pub mod cursor;
 mod distance;
 pub mod external_facts;
 pub mod ingest_checkpoint;
-pub mod legacy_corpus;
 pub mod mapping;
 pub mod page;
 pub mod promote;
@@ -45,6 +44,7 @@ pub mod reads;
 pub mod reconcile;
 pub mod schema;
 pub mod search;
+pub mod snapshot_time;
 mod text;
 pub mod vector;
 
@@ -520,6 +520,25 @@ pub enum SqliteError {
         snapshot: i64,
     },
 
+    /// The file's schema version is newer than this build's: a newer build
+    /// wrote it, and reading it through older column assumptions could
+    /// misread or damage it. Nothing was read or written. Mirrors
+    /// [`hylla_storage::StorageError::SchemaTooNew`].
+    #[error(
+        "the graph database is at schema version {found}, newer than the {supported} this build \
+         reads; nothing was read or written — open it with a newer Hylla"
+    )]
+    SchemaTooNew {
+        /// The version stamped on the file.
+        found: i64,
+        /// The newest version this build reads.
+        supported: i64,
+    },
+
+    /// A time that has no stored form, or stored text that is not that form.
+    #[error(transparent)]
+    Time(#[from] hylla_sqlite::utc::TimeError),
+
     /// [`crate::advance::SqliteStorage::advance_working`]'s compare-and-set did
     /// not hold (F5 substrate, DL-5): the GDD working-band edit's target open
     /// row drifted its working snapshot / `region_hash`, or was evicted /
@@ -944,13 +963,6 @@ pub enum SqliteError {
         attempted: i64,
     },
 
-    /// The file is a corpus the replaced engine wrote and it could not be
-    /// carried into the shape stock SQLite serves. The operation that found
-    /// it did not run, no later one will, and the file holds what it held
-    /// before.
-    #[error("legacy corpus not migrated: {0}")]
-    LegacyCorpus(#[from] legacy_corpus::LegacyCorpusError),
-
     /// [`crate::search::SqliteStorage::search`] was asked to filter by
     /// [`hylla_model::SearchQuery::language`], but this adapter's `nodes`
     /// schema (`crate::schema`) carries no `language` column to filter on
@@ -1006,6 +1018,9 @@ impl From<SqliteError> for hylla_storage::StorageError {
             }
             SqliteError::SnapshotVersionSchemeMissing { artifact, snapshot } => {
                 hylla_storage::StorageError::SnapshotVersionSchemeMissing { artifact, snapshot }
+            }
+            SqliteError::SchemaTooNew { found, supported } => {
+                hylla_storage::StorageError::SchemaTooNew { found, supported }
             }
             SqliteError::IngestCheckpointCorrupt { artifact, detail } => {
                 hylla_storage::StorageError::IngestCheckpointCorrupt { artifact, detail }
@@ -1443,6 +1458,35 @@ impl Storage for SqliteStorage {
         r: &ArtifactRef,
     ) -> Result<Vec<SnapshotVersion>, StorageError> {
         SqliteStorage::snapshot_versions(self, r)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn snapshot_time(
+        &self,
+        scope: &Scope,
+        snapshot: Snapshot,
+    ) -> Result<Option<hylla_storage::SnapshotTime>, StorageError> {
+        SqliteStorage::snapshot_time(self, scope, snapshot)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn row_window_times(
+        &self,
+        uuid: &str,
+    ) -> Result<Option<hylla_storage::RowWindowTimes>, StorageError> {
+        SqliteStorage::row_window_times(self, uuid)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn node_windows(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+    ) -> Result<Vec<hylla_storage::RowWindowTimes>, StorageError> {
+        SqliteStorage::node_windows(self, scope, id)
             .await
             .map_err(StorageError::from)
     }
