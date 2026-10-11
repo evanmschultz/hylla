@@ -482,6 +482,15 @@ async fn build_server(
         Some(identity) => server.with_commit_identity(identity),
         None => server,
     };
+    // An agent's harness starts this server in the project it works in, so
+    // that is the project its attachments are copied into.
+    let server = match std::env::current_dir() {
+        Ok(dir) => server.with_working_dir(dir),
+        Err(e) => {
+            tracing::warn!(error = %e, "the working folder is unreadable; attachments go to the desktop's open project");
+            server
+        }
+    };
     let server = match terminal_bounds {
         Some(bounds) => server.with_terminal_sessions(
             common::resolve_dirs(config_path)?

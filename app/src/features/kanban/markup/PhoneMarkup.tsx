@@ -21,7 +21,7 @@ import { copyMediaType, type PhoneMarkup, readCopy } from "./phoneMarkup";
 
 /** Said where a copy cannot be saved because nothing says where. */
 const NO_FOLDER =
-  "Hylla does not know where to save the marked copy. Open a terminal or folder.";
+  "Hylla does not know where to save the marked copy. Choose a project with the + under a card, then press Send again.";
 
 /**
  * A desktop refusal of a copy, reworded for the phone: the desktop's own

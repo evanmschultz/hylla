@@ -1037,6 +1037,14 @@ export interface AttachmentPlace {
 }
 
 /**
+ * The project the desktop has open — mirror of the desktop's `OpenProject`.
+ */
+export interface OpenProject {
+  /** The project's root; absent or `null` when none is open. */
+  project?: string | null;
+}
+
+/**
  * One new file saved on the desktop for attaching — mirror of
  * `hylla_fe_api::attachment_save::SavedAttachment`.
  */

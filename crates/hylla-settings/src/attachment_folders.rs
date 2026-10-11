@@ -22,6 +22,11 @@ pub const ATTACHMENT_FOLDER_DEFAULT_KEY: &str = "board.attachment_folder_default
 /// root path follows it.
 pub const ATTACHMENT_FOLDER_PROJECT_PREFIX: &str = "board.attachment_folder:";
 
+/// The `settings` key holding the project the desktop has open: the one a
+/// new file is saved into on every surface, the phone and agents included,
+/// and the one the desktop opens with again after a restart.
+pub const OPEN_PROJECT_KEY: &str = "board.open_project";
+
 const SEED_ATTACHMENT_FOLDER_DEFAULT: &str = include_str!("../seed/attachment_folders.json");
 
 /// The folder, inside a project's git repository, that a project with no
@@ -218,6 +223,50 @@ impl SettingsDb {
             None => self.setting_delete(&key).await.map(|_| ()),
         }
     }
+
+    /// The project the desktop has open, by its root; `None` when none is.
+    ///
+    /// # Errors
+    /// [`SettingsError::CorruptRow`] for a row that is not an absolute
+    /// folder; driver failures otherwise.
+    pub async fn open_project(&self) -> Result<Option<String>, SettingsError> {
+        let Some(entry) = self.setting_get(OPEN_PROJECT_KEY).await? else {
+            return Ok(None);
+        };
+        let corrupt = |e: &dyn std::fmt::Display| {
+            SettingsError::CorruptRow(format!("settings `{OPEN_PROJECT_KEY}`: {e}"))
+        };
+        let row: OpenProject = serde_json::from_value(entry.value).map_err(|e| corrupt(&e))?;
+        absolute("project", &row.project).map_err(|e| corrupt(&e))?;
+        Ok(Some(row.project))
+    }
+
+    /// Records `project` as the one the desktop has open; `None` records that
+    /// none is.
+    ///
+    /// # Errors
+    /// [`SettingsError::InvalidAttachmentFolder`] before any write, or
+    /// serialization, timestamp, or driver failures.
+    pub async fn open_project_set(&self, project: Option<&str>) -> Result<(), SettingsError> {
+        match project {
+            Some(project) => {
+                absolute("project", project)?;
+                let row = OpenProject {
+                    project: project.to_owned(),
+                };
+                self.setting_set(OPEN_PROJECT_KEY, &serde_json::to_value(row)?)
+                    .await
+            }
+            None => self.setting_delete(OPEN_PROJECT_KEY).await.map(|_| ()),
+        }
+    }
+}
+
+/// The open project, as its row stores it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenProject {
+    project: String,
 }
 
 #[cfg(test)]
@@ -339,6 +388,47 @@ mod tests {
             db.attachment_folder_for("/work/a").await.expect("read"),
             None
         );
+    }
+
+    /// The open project is one row: set, replaced, cleared; a relative path
+    /// is refused before any write, and one written behind the store's back
+    /// is corrupt, never followed.
+    #[tokio::test]
+    async fn the_open_project_is_one_absolute_row() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        assert_eq!(db.open_project().await.expect("read"), None);
+        db.open_project_set(Some("/work/a")).await.expect("a");
+        db.open_project_set(Some("/work/b")).await.expect("b");
+        assert_eq!(
+            db.open_project().await.expect("read").as_deref(),
+            Some("/work/b")
+        );
+        for bad in ["work/a", "/work/../etc"] {
+            let err = db.open_project_set(Some(bad)).await.expect_err(bad);
+            assert!(
+                matches!(
+                    err,
+                    SettingsError::InvalidAttachmentFolder {
+                        field: "project",
+                        ..
+                    }
+                ),
+                "{bad:?}: {err:?}"
+            );
+        }
+        assert_eq!(
+            db.open_project().await.expect("read").as_deref(),
+            Some("/work/b")
+        );
+        db.open_project_set(None).await.expect("clear");
+        assert_eq!(db.open_project().await.expect("read"), None);
+        db.setting_set(OPEN_PROJECT_KEY, &serde_json::json!({"project": "rel"}))
+            .await
+            .expect("write");
+        assert!(matches!(
+            db.open_project().await,
+            Err(SettingsError::CorruptRow(_))
+        ));
     }
 
     #[test]

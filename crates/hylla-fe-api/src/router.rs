@@ -318,6 +318,10 @@ pub fn router(state: RouterState) -> Router {
             "/attachment_place_choose",
             post(attachment_place_choose_route),
         )
+        .route(
+            "/open_project",
+            get(open_project_route).post(open_project_set_route),
+        )
         // The size limit is the declared one, read per request in the handler.
         .route(
             "/attachment_save",
@@ -1013,8 +1017,12 @@ async fn attachment_place_route(
     if let Some(refused) = outside_open_folder(&state, &q.dir) {
         return refused;
     }
-    match crate::attachment_save::attachment_place(&state.settings, std::path::Path::new(&q.dir))
-        .await
+    match crate::attachment_save::attachment_place(
+        &state.work,
+        &state.settings,
+        std::path::Path::new(&q.dir),
+    )
+    .await
     {
         Ok(place) => Json(place).into_response(),
         Err(e) => save_refused(&e),
@@ -1056,6 +1064,48 @@ async fn attachment_place_choose_route(
     .await
     {
         Ok(place) => Json(place).into_response(),
+        Err(e) => save_refused(&e),
+    }
+}
+
+/// `GET /open_project`: the project the desktop has open, `null` when none.
+async fn open_project_route(State(state): State<RouterState>) -> Response {
+    match crate::attachment_save::open_project(&state.work, &state.settings).await {
+        Ok(open) => Json(open).into_response(),
+        Err(e) => save_refused(&e),
+    }
+}
+
+/// `{ "dir", "chosen"? }` for `POST /open_project`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenProjectRequest {
+    dir: String,
+    /// The person chose `dir` in the project picker; absent is false.
+    #[serde(default)]
+    chosen: bool,
+}
+
+/// `POST /open_project`: opens the project `dir` is in and answers it; a
+/// folder in no project Hylla saves files in is refused, and so is one
+/// outside a git repository the person did not choose.
+async fn open_project_set_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<OpenProjectRequest>,
+) -> Response {
+    if let Some(refused) = outside_open_folder(&state, &req.dir) {
+        return refused;
+    }
+    let _write = state.settings_write.lock().await;
+    match crate::attachment_save::open_project_set(
+        &state.work,
+        &state.settings,
+        std::path::Path::new(&req.dir),
+        req.chosen,
+    )
+    .await
+    {
+        Ok((open, _)) => Json(open).into_response(),
         Err(e) => save_refused(&e),
     }
 }
@@ -1303,7 +1353,9 @@ fn write_refused(e: &crate::card_write::CardWriteError) -> Response {
 fn save_refused(e: &crate::attachment_save::AttachmentSaveError) -> Response {
     use crate::attachment_save::AttachmentSaveError as E;
     let status = match e {
-        E::Settings(_) | E::Board(_) | E::Io { .. } => StatusCode::INTERNAL_SERVER_ERROR,
+        E::Settings(_) | E::Board(_) | E::Io { .. } | E::Left { .. } => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
         E::Work(
             hylla_work::WorkError::AttachmentPath { .. }
             | hylla_work::WorkError::AttachmentTooLarge { .. },
@@ -1319,7 +1371,10 @@ fn save_refused(e: &crate::attachment_save::AttachmentSaveError) -> Response {
         | E::LimitsUndeclared
         | E::UnsentKeepUndeclared
         | E::TooLarge { .. }
-        | E::FolderRefused { .. } => StatusCode::CONFLICT,
+        | E::FolderRefused { .. }
+        | E::NotAProjectFolder { .. }
+        | E::NotWritable { .. }
+        | E::NotInRepository { .. } => StatusCode::CONFLICT,
     };
     (
         status,

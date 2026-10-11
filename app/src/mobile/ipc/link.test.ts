@@ -193,6 +193,35 @@ describe("mobile rpc link", () => {
     });
 
     /**
+     * The desktop drops a connection's listeners with the connection, so an
+     * unlisten the link dropped under has done what it was for. Rejected, it
+     * reaches a caller that cannot hear it: Tauri's `UnlistenFn` is typed
+     * `() => void`, and its promise goes unhandled.
+     */
+    it("an unlisten in flight when the link drops resolves, and the next link does not listen again", async () => {
+      const first = socketPair();
+      linked(first);
+      const listening = shim.invoke<number>("plugin:event|listen", {
+        event: OWNER,
+        handler: HANDLER,
+      });
+      answer(first, 41);
+      const id = await listening;
+      const off = shim
+        .invoke("plugin:event|unlisten", { event: OWNER, eventId: id })
+        .then(
+          () => "resolved",
+          (e: unknown) => e,
+        );
+      first.fire("error", new Error("the phone slept"));
+      expect(await off).toBe("resolved");
+
+      const second = socketPair();
+      linked(second);
+      expect(listens(second)).toEqual([]);
+    });
+
+    /**
      * A listener the desktop refused on a new link is gone from the phone, so
      * its caller's later unlisten has nothing to remove. Sent on, it would
      * name the phone's own id to a desktop that numbers its listeners apart —

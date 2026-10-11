@@ -746,7 +746,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_attach",
-        summary: "Orch-only: attaches files on this machine to a board card, or to a comment, question, answer or outcome on it. Each file is recorded by absolute path, size, SHA-256 and media type, never copied; a missing or unreadable file refuses the call before anything is written.",
+        summary: "Orch-only: attaches files on this machine to a board card, or to a comment, question, answer or outcome on it. Each file is recorded by absolute path, size, SHA-256 and media type: a file inside the project where it lies, any other as a copy saved in the project's attachments folder. A missing or unreadable file, or a copy that fails, refuses the call before anything is written.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,

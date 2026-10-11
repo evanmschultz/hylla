@@ -64,6 +64,7 @@ import type {
   ModelSettingWire,
   NodeDetail,
   NodeId,
+  OpenProject,
   Page,
   PromptTemplate,
   ProviderSettingWire,
@@ -809,6 +810,20 @@ export interface HyllaClient {
     folder: string | null,
   ): Promise<AttachmentPlace>;
   /**
+   * The project the desktop has open: where a new file is saved on every
+   * surface, the phone's included. `null` until one is opened or chosen.
+   */
+  openProject(): Promise<string | null>;
+  /**
+   * Opens the project `dir` is in, on the desktop and the paired phone at
+   * once, and resolves to it. A folder in no project Hylla saves files in,
+   * such as the home folder or one Hylla cannot write in, is refused with
+   * `choose_project` in the refusal's body, and the open project stays as it
+   * was. So is a folder outside any git repository unless `chosen`: the
+   * person picked it in the project picker, not a terminal moving there.
+   */
+  openProjectSet(dir: string, chosen?: boolean): Promise<string | null>;
+  /**
    * Saves `file` as a new attachment made while working in `dir`, sent in
    * parts so it fits the phone's link; resolves once the desktop holds all
    * of it. A refusal raises a {@link HyllaClientError} whose `body` carries
@@ -827,9 +842,14 @@ export interface HyllaClient {
   ): Promise<SavedAttachment>;
   /**
    * Saves a copy of `source`, a file dropped from the desktop's own folders,
-   * as a new attachment. Only the desktop window takes such a drop.
+   * as a new attachment. Only the desktop window takes such a drop. `send`
+   * is as {@link attachmentSave}'s.
    */
-  attachmentCopyIn(dir: string, source: string): Promise<SavedAttachment>;
+  attachmentCopyIn(
+    dir: string,
+    source: string,
+    send?: string,
+  ): Promise<SavedAttachment>;
   /**
    * Saves a copy of attachment `attachmentId` beside it, as
    * `<name>-markup`, for another app to mark up (DL-585 item 3). The file
@@ -1665,6 +1685,28 @@ class HyllaTransportClient implements HyllaClient {
     );
   }
 
+  async openProject(): Promise<string | null> {
+    const t = this.transport;
+    const open = await refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<OpenProject>("hylla_open_project")
+        : httpRequest<OpenProject>(t.baseUrl, "/open_project"),
+    );
+    return open.project ?? null;
+  }
+
+  async openProjectSet(dir: string, chosen = false): Promise<string | null> {
+    const t = this.transport;
+    const open = await refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<OpenProject>("hylla_open_project_set", { dir, chosen })
+        : httpRequest<OpenProject>(t.baseUrl, "/open_project", {
+            body: { dir, chosen },
+          }),
+    );
+    return open.project ?? null;
+  }
+
   async attachmentSave(
     dir: string,
     file: Blob,
@@ -1717,6 +1759,7 @@ class HyllaTransportClient implements HyllaClient {
   async attachmentCopyIn(
     dir: string,
     source: string,
+    send?: string,
   ): Promise<SavedAttachment> {
     const t = this.transport;
     if (t.kind !== "tauri") {
@@ -1726,7 +1769,11 @@ class HyllaTransportClient implements HyllaClient {
       );
     }
     return refusedInWords(() =>
-      tauriInvoke<SavedAttachment>("hylla_attachment_copy_in", { dir, source }),
+      tauriInvoke<SavedAttachment>("hylla_attachment_copy_in", {
+        dir,
+        source,
+        ...(send !== undefined ? { send } : {}),
+      }),
     );
   }
 

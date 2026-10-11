@@ -285,8 +285,59 @@ def hands_the_cli_only_the_lane_data_dir_whatever_the_caller_says():
             fail("a caller-only variable reached the CLI")
         if rec["argv"] != ["serve"]:
             fail(f"the CLI ran as {rec['argv']}, not `hylla serve`")
-        if os.path.realpath(rec["cwd"]) != os.path.realpath(testdir):
-            fail(f"the CLI ran in {rec['cwd']}, not the lane test dir {testdir}")
+        # The serve's project is a git repository inside the lane test dir, so an attached file
+        # from elsewhere is copied there, never into the caller's checkout.
+        project = os.path.join(testdir, "project")
+        if os.path.realpath(rec["cwd"]) != os.path.realpath(project):
+            fail(f"the CLI ran in {rec['cwd']}, not the lane test dir's project {project}")
+        if not os.path.isdir(os.path.join(project, ".git")):
+            fail(f"the lane test dir's project {project} is not a git repository")
+
+
+@case
+def mints_the_project_repository_in_the_lane_test_dir_whatever_git_the_caller_points_at():
+    """A git hook runs with GIT_DIR and GIT_WORK_TREE set; reaching `git init`, they would make it
+    init (or re-init) that repository instead of the seed's project folder."""
+    elsewhere = os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="callers-git-"))
+    callers = os.path.join(elsewhere, "repo.git")
+    with lane() as (root, bindir):
+        env = {**os.environ, "GIT_DIR": callers, "GIT_WORK_TREE": elsewhere,
+               "GIT_INDEX_FILE": os.path.join(elsewhere, "index")}
+        code, out, err = seed("x", batch_file(ONE_CARD), env=env)
+        if code != 0:
+            return fail(f"seed under a caller's GIT_DIR: exit {code}\n{out}{err}")
+        project = os.path.join(root, lanetest.TESTDIR_PREFIX + "x", "project")
+        if not os.path.isdir(os.path.join(project, ".git")):
+            fail(f"seed under a caller's GIT_DIR: {project} is not a git repository")
+        if os.listdir(elsewhere):
+            fail(f"seed under a caller's GIT_DIR: git wrote in the caller's repository "
+                 f"{elsewhere}: {os.listdir(elsewhere)}")
+        rec = record(bindir)
+        if rec is None or os.path.realpath(rec["cwd"]) != os.path.realpath(project):
+            fail(f"seed under a caller's GIT_DIR: the CLI ran in "
+                 f"{rec and rec['cwd']}, not {project}")
+
+
+@case
+def refuses_a_project_that_is_a_link_or_a_file_and_never_runs_the_cli():
+    """The project folder is where attached files are copied; a link there would send the copies
+    wherever it points, outside the lane test dir `release` deletes."""
+    target = os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="link-target-"))
+    for kind in ("link", "file"):
+        with lane() as (root, bindir):
+            project = os.path.join(root, lanetest.TESTDIR_PREFIX + "x", "project")
+            if kind == "link":
+                os.symlink(target, project)
+            else:
+                with open(project, "w", encoding="utf-8") as fh:
+                    fh.write("not a folder\n")
+            expect(f"project is a {kind}", seed("x", batch_file(ONE_CARD)), 1,
+                   "is not a directory; nothing was seeded")
+            if record(bindir) is not None:
+                fail(f"project is a {kind}: the CLI ran anyway")
+            if os.listdir(target):
+                fail(f"project is a {kind}: something was written through it: "
+                     f"{os.listdir(target)}")
 
 
 @case
@@ -608,6 +659,16 @@ def the_real_cli_lands_the_batch_in_the_lane_data_and_reports_its_refusals():
                               "--attach", shot)
         if code != 0 or "card seed-c" not in out or "landed 2 item(s)" not in out:
             fail(f"real CLI, create + attach: exit {code}\nstdout: {out}\nstderr: {err}")
+        # The shot is outside the seed's project, so it is copied into the project inside the
+        # lane test dir, where release deletes it, never linked where it lies.
+        copies = os.path.join(os.path.dirname(data), "project", ".hylla", "attachments")
+        landed = os.listdir(copies) if os.path.isdir(copies) else []
+        if len(landed) != 1:
+            fail(f"real CLI, create + attach: {copies} holds {landed}, not the one copy")
+        else:
+            with open(os.path.join(copies, landed[0]), "rb") as fh:
+                if fh.read() != b"\x89PNG\r\n\x1a\nbody":
+                    fail(f"real CLI, create + attach: the copy {landed[0]} differs from the shot")
         # A file that is not there refuses the whole batch, naming the attach item, and the card
         # the same batch would create does not land.
         missing = os.path.join(BOX, "no-such-shot.png")

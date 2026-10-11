@@ -195,8 +195,10 @@ lane data has no `models.embed_content` the verb declares an unreachable one the
 Rust suites serve with, `UNREACHABLE_EMBED_ROWS`) through `hylla settings set`, and says so; a
 route the lane declares itself is kept. A board write embeds nothing. It sends the file's items
 as one `hylla_board_batch` as the orchestrator; `--attach` adds one attach item, paths made
-absolute, so the cards and the files land together or not at all. It prints each created card
-id; a refusal from the server exits 1 with the server's message and code. A lane CLI older than
+absolute, so the cards and the files land together or not at all. The serve runs in the test dir's
+`project` folder, a git repository the verb mints, so a file from outside it is copied into
+`project/.hylla/attachments` (the shipped default folder) and `release` deletes the copy too.
+It prints each created card id; a refusal from the server exits 1 with the server's message and code. A lane CLI older than
 the lane data (the settings.db schema refusal) exits 3 and says to run `lanes.py cli <job>` first.
 
 THE SETS A REPOSITORY HAS are the ones whose Cargo.lock is committed at the base: `new` and `seed`
@@ -2495,6 +2497,11 @@ UNREACHABLE_EMBED_ROWS = (
 )
 EMBED_DIM_KEY = "models.embed_content.embedding_dim"
 SETTINGS_TIMEOUT_S = 120
+# The project `hylla serve` runs in, inside the lane test dir. A file from outside the project is
+# copied into the project's attachments folder, and the shipped default folder lives inside a git
+# repository, so this folder is one; the copies go wherever the test dir goes when `release` runs.
+SEED_PROJECT = "project"
+GIT_TIMEOUT_S = 60
 
 
 class BoardSeedRefused(LaneError):
@@ -2609,6 +2616,28 @@ def ensure_embedding_route(job, exe, data):
     return [key for key, _ in UNREACHABLE_EMBED_ROWS]
 
 
+def seed_project(data):
+    """The lane test dir's project folder, a git repository, minted when absent."""
+    path = os.path.join(os.path.dirname(data), SEED_PROJECT)
+    if os.path.islink(path) or (os.path.lexists(path) and not os.path.isdir(path)):
+        raise LaneError(f"{path} is not a directory; nothing was seeded")
+    if os.path.isdir(os.path.join(path, ".git")):
+        return path
+    os.makedirs(path, exist_ok=True)
+    # A caller's GIT_DIR or GIT_WORK_TREE (a git hook sets them) would make `git init` act on
+    # that repository instead of this folder.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        p = subprocess.run(["git", "init", "-q", path], capture_output=True, text=True, env=env,
+                           stdin=subprocess.DEVNULL, timeout=GIT_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise LaneError(f"`git init {path}` could not run ({e}); nothing was seeded") from None
+    if p.returncode:
+        raise LaneError(f"`git init {path}` failed (exit {p.returncode}); nothing was seeded:\n"
+                        f"{p.stderr.strip()}")
+    return path
+
+
 def _rpc_failure(what, error):
     data = error.get("data") if isinstance(error.get("data"), dict) else {}
     tag = data.get("hylla_error")
@@ -2641,6 +2670,7 @@ def board_seed(job, batch_path, attach=(), attach_card=None, root=None):
               f"in {data}/settings.db: `hylla serve` refuses data with no embedding model. An "
               "embed in this lane fails loud against it; `hylla settings set "
               "models.embed_content ...` there replaces it", flush=True)
+    project = seed_project(data)
     messages = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize",
          "params": {"protocolVersion": MCP_PROTOCOL, "capabilities": {},
@@ -2653,7 +2683,7 @@ def board_seed(job, batch_path, attach=(), attach_card=None, root=None):
     try:
         p = subprocess.run([exe, "serve"], input="".join(json.dumps(m) + "\n" for m in messages),
                            capture_output=True, text=True, timeout=SERVE_TIMEOUT_S,
-                           env=serve_env(data), cwd=os.path.dirname(data))
+                           env=serve_env(data), cwd=project)
     except subprocess.TimeoutExpired:
         raise LaneError(f"`{exe} serve` did not finish within {SERVE_TIMEOUT_S}s") from None
     except OSError as e:

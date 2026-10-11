@@ -940,6 +940,8 @@ mod tests {
             "hylla_board_column",
             "hylla_board_archived_lane",
             "hylla_board_tag",
+            "hylla_open_project",
+            "hylla_open_project_set",
         ]
         .map(|c| before_this.remove(c));
         assert_eq!(
@@ -950,7 +952,7 @@ mod tests {
                 added,
                 sets.contains(&before_this),
             ),
-            (13, 13, true, [true; 12], true)
+            (13, 13, true, [true; 14], true)
         );
     }
 

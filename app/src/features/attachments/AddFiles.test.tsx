@@ -27,7 +27,7 @@ import {
   AddFiles,
   folderLabel,
   HELD_UNTIL_SENT,
-  NO_FOLDER,
+  NO_PROJECT,
   NOT_IN_OWN,
   NOT_IN_REPO,
   pastedName,
@@ -87,6 +87,8 @@ const dir = (name: string): FakeEntry => ({ name, kind: "dir" });
  */
 function desktop(place: FakeAttachments): HyllaClient {
   const disk = new FakeDisk({
+    "": [dir("work")],
+    "/work": [dir("hylla")],
     [place.project]: [dir(".hylla"), dir("src")],
     [`${place.project}/.hylla`]: [],
     [`${place.project}/src`]: [],
@@ -104,8 +106,9 @@ function desktop(place: FakeAttachments): HyllaClient {
   return createHyllaClient({ transport: { kind: "tauri" } });
 }
 
+/** A repository in the home folder `/work`, where the project picker can go up to. */
 const repo = (options?: ConstructorParameters<typeof FakeAttachments>[2]) =>
-  new FakeAttachments("/work/hylla", true, options);
+  new FakeAttachments("/work/hylla", true, { home: "/work", ...options });
 
 /** What the desktop answers for a file saved whole in `folder`. */
 function savedAs(name: string, bytes: string, folder: string) {
@@ -314,32 +317,231 @@ describe("AddFiles", () => {
   it.each([
     [false],
     [true],
-  ])("with no folder open (compact %s), holds the + back and says why before anything is picked", (compact) => {
+  ])("with no project open (compact %s), says why and asks for a project before anything is picked", async (compact) => {
+    const place = repo();
     render(
       <AddFiles
-        client={desktop(repo())}
+        client={desktop(place)}
         dir={null}
         compact={compact}
         onSaved={vi.fn()}
       />,
     );
-    // No picker is offered that could only refuse what it picked.
-    const button = screen.getByTestId("add-files-button");
-    expect(button.hasAttribute("disabled")).toBe(true);
+    // No file picker is offered that could only refuse what it picked.
     expect(
       (screen.getByTestId("add-files-input") as HTMLInputElement).disabled,
     ).toBe(true);
     // The reason is drawn, compact too, and heard with the button.
-    const place = screen.getByTestId("add-files-place");
-    expect(place.textContent).toBe(NO_FOLDER);
-    expect(place.className).not.toContain("sr-only");
+    const why = screen.getByTestId("add-files-place");
+    expect(why.textContent).toBe(NO_PROJECT);
+    expect(why.className).not.toContain("sr-only");
+    const button = screen.getByTestId("add-files-button");
     expect(button.getAttribute("aria-describedby")?.split(" ")).toContain(
-      place.id,
+      why.id,
+    );
+    // The "+" asks for a project, where Hylla would never refuse to save.
+    expect(button.hasAttribute("disabled")).toBe(false);
+    // Its press keeps focus in the box being typed in: on the phone, focus
+    // leaving it dropped the keyboard and moved the "+" from under the
+    // finger, so the first tap did nothing.
+    expect(fireEvent.mouseDown(button)).toBe(false);
+    fireEvent.click(button);
+    const picker = await screen.findByTestId("project-picker");
+    fireEvent.click(
+      within(picker).getByRole("button", { name: "Open this project" }),
+    );
+    await waitFor(() => expect(place.opened).toBe("/work/hylla"));
+    expect(screen.queryByTestId("project-picker")).toBeNull();
+  });
+
+  // At the foot of a scrolling form it read "No project is open. Choose one
+  // to", cut off at the fold. A reason wholly below the fold is left there:
+  // nothing is shown cut, and the form does not move under the person.
+  it.each([
+    ["cut by the fold, is scrolled up just far enough to read whole", 90, 20],
+    ["wholly below the fold, is left where it is", 110, 0],
+    ["already whole, is left where it is", 60, 0],
+  ])("with no project open, a reason %s", (_, top, scrolled) => {
+    const rect = (t: number, b: number) =>
+      ({
+        top: t,
+        bottom: b,
+        left: 0,
+        right: 0,
+        width: 0,
+        height: b - t,
+        x: 0,
+        y: t,
+      }) as DOMRect;
+    const rects = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.dataset.testid === "form-pane") return rect(0, 100);
+        if (this.dataset.testid === "add-files-place")
+          return rect(top, top + 30);
+        return rect(0, 0);
+      });
+    const heights = vi
+      .spyOn(HTMLElement.prototype, "clientHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.dataset.testid === "form-pane" ? 100 : 0;
+      });
+    try {
+      render(
+        <div data-testid="form-pane" style={{ overflowY: "auto" }}>
+          <AddFiles client={desktop(repo())} dir={null} onSaved={vi.fn()} />
+        </div>,
+      );
+      expect(screen.getByTestId("add-files-place").textContent).toBe(
+        NO_PROJECT,
+      );
+      expect(screen.getByTestId("form-pane").scrollTop).toBe(scrolled);
+    } finally {
+      rects.mockRestore();
+      heights.mockRestore();
+    }
+  });
+
+  it("with the open project's folder gone, says so and asks for a project", async () => {
+    const place = repo();
+    place.gone = true;
+    render(
+      <AddFiles client={desktop(place)} dir="/work/hylla" onSaved={vi.fn()} />,
+    );
+    const why = screen.getByTestId("add-files-place");
+    await waitFor(() => expect(why.textContent).toBe(NO_PROJECT));
+    place.gone = false;
+    fireEvent.click(screen.getByTestId("add-files-button"));
+    const picker = await screen.findByTestId("project-picker");
+    fireEvent.click(
+      within(picker).getByRole("button", { name: "Open this project" }),
+    );
+    await waitFor(() => expect(place.opened).toBe("/work/hylla"));
+  });
+
+  // Moved or deleted while the box was open: the next time the person comes
+  // back to the window, or into the box, it says so, never a place Hylla
+  // would refuse.
+  it.each([
+    ["the window comes back", () => window.dispatchEvent(new Event("focus"))],
+    [
+      "the box is clicked into",
+      () => screen.getByTestId("add-files-button").focus(),
+    ],
+  ])("re-reads where files go when %s, and asks for a project once the folder has gone", async (_, back) => {
+    const place = repo();
+    render(
+      <AddFiles client={desktop(place)} dir="/work/hylla" onSaved={vi.fn()} />,
+    );
+    const why = screen.getByTestId("add-files-place");
+    await waitFor(() =>
+      expect(why.textContent).toBe("Saves to hylla/.hylla/attachments"),
+    );
+    place.gone = true;
+    act(back);
+    await waitFor(() => expect(why.textContent).toBe(NO_PROJECT));
+    // Put back, it is read as it is again.
+    place.gone = false;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() =>
+      expect(why.textContent).toBe("Saves to hylla/.hylla/attachments"),
     );
   });
 
-  it("refuses a pasted file when no folder is open, in the same words", async () => {
+  it("refuses a project Hylla would not save in, in the dialog, and keeps it open", async () => {
+    const place = repo({ startedIn: "/work", noProject: ["/work"] });
+    render(<AddFiles client={desktop(place)} dir={null} onSaved={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("add-files-button"));
+    const picker = await screen.findByTestId("project-picker");
+    fireEvent.click(
+      within(picker).getByRole("button", { name: "Open this project" }),
+    );
+    const alert = await within(picker).findByRole("alert");
+    expect(alert.textContent).toBe(
+      "That folder is not a project Hylla saves files in. Choose a project.",
+    );
+    expect(place.opened).toBeNull();
+    expect(screen.getByTestId("project-picker")).toBeTruthy();
+  });
+
+  it("compact, beside Send, shows where files go and lets the person change it before adding", async () => {
     const place = repo();
+    const onSaved = vi.fn();
+    const note = document.createElement("div");
+    document.body.append(note);
+    try {
+      render(
+        <AddFiles
+          client={desktop(place)}
+          dir="/work/hylla/src"
+          compact
+          noteIn={note}
+          onSaved={onSaved}
+        />,
+      );
+      const where = await screen.findByText(
+        "Saves to hylla/.hylla/attachments",
+      );
+      // Drawn on the line beside Send, not only heard with the "+".
+      expect(note.contains(where)).toBe(true);
+      expect(where.className).not.toContain("sr-only");
+      const change = screen.getByRole("button", {
+        name: "Change where files go",
+      });
+      // Its press keeps focus in the box being typed in, so the phone's
+      // keyboard stays and the button stays under the finger.
+      expect(fireEvent.mouseDown(change)).toBe(false);
+      fireEvent.click(change);
+      const picker = await screen.findByTestId("attachment-folder-picker");
+      fireEvent.click(
+        within(picker).getByRole("button", { name: "Use this folder" }),
+      );
+      await waitFor(() =>
+        expect(place.choices).toEqual(["/work/hylla/.hylla/attachments"]),
+      );
+      expect(screen.queryByTestId("attachment-folder-picker")).toBeNull();
+      // Nothing was added by choosing.
+      expect(onSaved).not.toHaveBeenCalled();
+    } finally {
+      note.remove();
+    }
+  });
+
+  it("in a bar of keys, keeps where files go heard only, with no change link", async () => {
+    render(
+      <AddFiles
+        client={desktop(repo())}
+        dir="/work/hylla"
+        compact
+        inBar
+        onSaved={vi.fn()}
+      />,
+    );
+    const where = await screen.findByText("Saves to hylla/.hylla/attachments");
+    expect(where.className).toContain("sr-only");
+    expect(screen.queryByTestId("add-files-change")).toBeNull();
+  });
+
+  it("in a bar of keys with no project open, says why only to the ear: drawn, it pushed the keys off the screen", () => {
+    render(
+      <AddFiles
+        client={desktop(repo())}
+        dir={null}
+        compact
+        inBar
+        onSaved={vi.fn()}
+      />,
+    );
+    const place = screen.getByTestId("add-files-place");
+    expect(place.textContent).toBe(NO_PROJECT);
+    expect(place.className).toContain("sr-only");
+  });
+
+  it("holds a file pasted with no project open until one is chosen, then saves it there", async () => {
+    const place = repo();
+    const onSaved = vi.fn();
     const box = createRef<HTMLTextAreaElement>();
     render(
       <>
@@ -348,20 +550,39 @@ describe("AddFiles", () => {
           client={desktop(place)}
           dir={null}
           pasteFrom={box}
-          onSaved={vi.fn()}
+          onSaved={onSaved}
         />
       </>,
     );
-    const pasted = new Event("paste", { bubbles: true, cancelable: true });
-    Object.defineProperty(pasted, "clipboardData", {
-      value: { files: [new File(["x"], "a.png")] },
-    });
-    act(() => {
-      box.current?.dispatchEvent(pasted);
-    });
+    const paste = () => {
+      const pasted = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(pasted, "clipboardData", {
+        value: { files: [new File(["x"], "a.png")] },
+      });
+      act(() => {
+        box.current?.dispatchEvent(pasted);
+      });
+    };
+    paste();
+    // Cancelled, nothing is saved, and that is said.
+    const first = await screen.findByTestId("project-picker");
+    fireEvent.click(within(first).getByRole("button", { name: "Cancel" }));
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toBe(`File not added${NO_FOLDER}`);
+    expect(alert.textContent).toBe(
+      "File not addedNot added: a.png. Hylla saves nothing until you choose a project.",
+    );
     expect(place.parts).toEqual([]);
+
+    paste();
+    const picker = await screen.findByTestId("project-picker");
+    fireEvent.click(
+      within(picker).getByRole("button", { name: "Open this project" }),
+    );
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(onSaved.mock.calls[0][0].path).toBe(
+      "/work/hylla/.hylla/attachments/a.png",
+    );
+    expect(place.parts.map((p) => p.dir)).toEqual(["/work/hylla"]);
   });
 
   it("draws a refusal where its caller says, and never moves the + for it", async () => {

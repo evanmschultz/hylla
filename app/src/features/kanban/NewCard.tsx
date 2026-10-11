@@ -208,6 +208,7 @@ export function NewCardPanel({
         <Composer
           client={client}
           testId="kanban-new-card-form"
+          sendKey={key}
           fields={fields}
           recipients={{ picked: to, choices, onChange: setTo }}
           label="Details"

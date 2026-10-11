@@ -355,6 +355,19 @@ pub(crate) enum CardToolError {
         hylla_settings::ATTACHMENT_LIMITS_KEY
     )]
     AttachmentLimitsUndeclared { tool: &'static str },
+    /// A file outside every project, with no project to copy it into: the
+    /// server works in none, and the desktop has none open.
+    #[error(
+        "`{tool}` refused: a file outside the project is copied into the project's attachments folder, and there is no project; start the server inside a project, or open one in Hylla"
+    )]
+    AttachmentNoProject { tool: &'static str },
+    /// A file outside the project could not be copied into it.
+    #[error("`{tool}` could not copy a file into the project: {source}")]
+    AttachmentCopy {
+        tool: &'static str,
+        #[source]
+        source: Box<hylla_work::new_file::NewFileError>,
+    },
     /// An attachment target that is neither the card nor something on it.
     #[error(
         "`{tool}` refused: `{target_id}` is not card `{card_id}` or a comment, question, answer or outcome on it"
@@ -607,6 +620,8 @@ impl CardToolError {
             Self::NotifyNotConfigured { .. } => "notify-not-configured",
             Self::TargetNotOnCard { .. } => "attachment-target-invalid",
             Self::AttachmentLimitsUndeclared { .. } => "attachment-limits-undeclared",
+            Self::AttachmentNoProject { .. } => "attachment-no-project",
+            Self::AttachmentCopy { .. } => "attachment-copy-refused",
             Self::Refused { code, .. } => code,
             Self::NeedsYouNotRaised { .. } => "needs-you-not-raised",
             Self::BatchItem { source, .. } => source.code(),
@@ -1327,8 +1342,10 @@ pub struct CardCreateParams {
     /// card carries out. Fixed at creation.
     pub parent_card_id: Option<String>,
     /// Absolute paths of files on this machine to attach. Each is recorded by
-    /// path, size and hash, never copied; a path that is not a readable file
-    /// refuses the whole call before anything is written.
+    /// path, size and hash: a file inside the project where it lies, any
+    /// other as a copy saved in the project's attachments folder. A path that
+    /// is not a readable file, or a copy that fails, refuses the whole call
+    /// before anything is written.
     #[serde(default)]
     pub attachments: Vec<String>,
 }
@@ -1345,7 +1362,8 @@ pub struct CardAttachParams {
     /// Who attaches them.
     pub author: String,
     /// Absolute paths of files on this machine. Recorded by path, size and
-    /// hash, never copied.
+    /// hash: a file inside the project where it lies, any other as a copy
+    /// saved in the project's attachments folder.
     pub paths: Vec<String>,
 }
 
@@ -1411,8 +1429,10 @@ pub struct QuestionAskParams {
     #[serde(default)]
     pub work_refs: Vec<String>,
     /// Absolute paths of files on this machine to attach to the question.
-    /// Recorded by path, size and hash, never copied; a path that is not a
-    /// readable file refuses the whole call before anything is written.
+    /// Recorded by path, size and hash: a file inside the project where it
+    /// lies, any other as a copy saved in the project's attachments folder.
+    /// A path that is not a readable file, or a copy that fails, refuses the
+    /// whole call before anything is written.
     #[serde(default)]
     pub attachments: Vec<String>,
 }
@@ -1595,8 +1615,9 @@ pub enum BoardBatchItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target_id: Option<String>,
         /// Absolute paths of files on this machine. Recorded by path, size and
-        /// hash, never copied; a path that is not a readable file refuses the
-        /// whole batch before anything is written.
+        /// hash: a file inside the project where it lies, any other as a copy
+        /// saved in the project's attachments folder. A path that is not a
+        /// readable file refuses the whole batch before anything is written.
         paths: Vec<String>,
     },
 }
@@ -2891,7 +2912,7 @@ impl HyllaServer {
             related,
             parent: parent.map(|(_, id)| id),
             asks,
-            files: Vec::new(),
+            files: ProbedFiles::default(),
         })
     }
 
@@ -3008,7 +3029,7 @@ impl HyllaServer {
                 terminal: self.terminal_identity().map(str::to_owned),
             },
             related,
-            files: Vec::new(),
+            files: ProbedFiles::default(),
         })
     }
 
@@ -3259,14 +3280,10 @@ impl HyllaServer {
         work: &WorkGraph,
         step: AttachStep,
     ) -> Result<CardAttachOutput, CardToolError> {
-        let attachments = attach_files(
-            work,
-            "hylla_card_attach",
-            &step.target,
-            &step.author,
-            step.files,
-        )
-        .await?;
+        const TOOL: &str = "hylla_card_attach";
+        let landed = land_files(work, TOOL, step.files).await?;
+        let attachments =
+            attach_files(work, TOOL, &step.target, &step.author, landed.files).await?;
         Ok(CardAttachOutput {
             card_id: step.card_key,
             target_id: step.target.to_string(),
@@ -3294,7 +3311,10 @@ impl HyllaServer {
         let author = step.new.author.clone();
         let column = step.new.column.clone();
         let columns = self.plan_columns(plan, TOOL).await?;
-        let card = work
+        // Copied in before the card is written, so a copy that fails writes
+        // no card.
+        let landed = land_files(work, TOOL, step.files).await?;
+        let card = match work
             .create_card_referencing(
                 step.new,
                 &columns.declared,
@@ -3304,10 +3324,16 @@ impl HyllaServer {
                 step.parent.as_ref(),
             )
             .await
-            .map_err(refuse)?;
+        {
+            Ok(card) => card,
+            Err(source) => {
+                landed.discard();
+                return Err(refuse(source));
+            }
+        };
         // Attached before any question is raised, so the card a tap opens
         // already shows them.
-        attach_files(work, TOOL, &card.id, &author, step.files).await?;
+        attach_files(work, TOOL, &card.id, &author, landed.files).await?;
         let needs_you = match notify {
             Some(notify) => Some(
                 self.raise_needs_you(TOOL, work, limits, notify, &key, &column, &card, author)
@@ -3399,12 +3425,21 @@ impl HyllaServer {
         let card = self.existing_card(work, TOOL, &step.card_key).await?;
         let key = step.question.key.clone();
         let author = step.question.author.clone();
-        let asked = work
+        // Copied in before the question is written, so a copy that fails
+        // writes no question.
+        let landed = land_files(work, TOOL, step.files).await?;
+        let asked = match work
             .ask(&card.id, step.question, limits, &step.related)
             .await
-            .map_err(refuse)?;
+        {
+            Ok(asked) => asked,
+            Err(source) => {
+                landed.discard();
+                return Err(refuse(source));
+            }
+        };
         // Attached before the push, so the question a tap opens already shows them.
-        attach_files(work, TOOL, &asked.id, &author, step.files).await?;
+        attach_files(work, TOOL, &asked.id, &author, landed.files).await?;
         let pushed = self.push_question(work, notify, &asked).await;
         Ok(CardWriteOutput {
             node_id: asked.id.to_string(),
@@ -4324,13 +4359,19 @@ impl HyllaServer {
     /// Every named file, sized against the declared limit, then hashed, before
     /// any write, so a bad path refuses the call with nothing written. No
     /// paths needs no limit.
+    ///
+    /// A file is linked where it lies only inside the project: the one this
+    /// server works in, else the one the desktop has open. Any other file is
+    /// copied into that project's attachments folder as it lands, so the card
+    /// never points outside the project; that folder is checked here too, and
+    /// with no project to copy into, the call is refused.
     async fn probe_files(
         &self,
         tool: &'static str,
         paths: Vec<String>,
-    ) -> Result<Vec<hylla_work::AttachmentFile>, CardToolError> {
+    ) -> Result<ProbedFiles, CardToolError> {
         if paths.is_empty() {
-            return Ok(Vec::new());
+            return Ok(ProbedFiles::default());
         }
         let db = self
             .settings_db()
@@ -4348,13 +4389,133 @@ impl HyllaServer {
             Some(work) => work.attach_policy(policy),
             None => policy,
         };
-        hylla_work::probe_all(
+        let files = hylla_work::probe_all(
             paths.into_iter().map(std::path::PathBuf::from).collect(),
             policy,
         )
         .await
-        .map_err(|source| CardToolError::refused_or_work(tool, source))
+        .map_err(|source| CardToolError::refused_or_work(tool, source))?;
+        let work = self
+            .work_graph()
+            .ok_or(CardToolError::WorkNotConfigured { tool })?;
+        let project = self.attach_project(tool, work, db).await?;
+        let inside = |file: &hylla_work::AttachmentFile| {
+            project
+                .as_deref()
+                .is_some_and(|root| std::path::Path::new(file.path()).starts_with(root))
+        };
+        let files: Vec<_> = files
+            .into_iter()
+            .map(|file| {
+                let copy = !inside(&file);
+                (file, copy)
+            })
+            .collect();
+        if !files.iter().any(|(_, copy)| *copy) {
+            return Ok(ProbedFiles { files, into: None });
+        }
+        let Some(project) = project else {
+            return Err(CardToolError::AttachmentNoProject { tool });
+        };
+        Ok(ProbedFiles {
+            files,
+            into: Some((project, db.clone())),
+        })
     }
+
+    /// The project files are copied into: the one this server works in, when
+    /// a new file there has a folder to go to, else the one the desktop has
+    /// open, on the same terms. A folder with no attachments folder, such as
+    /// a run's own folder outside any repository, is no such project.
+    async fn attach_project(
+        &self,
+        tool: &'static str,
+        work: &WorkGraph,
+        settings: &hylla_settings::SettingsDb,
+    ) -> Result<Option<String>, CardToolError> {
+        let open = settings
+            .open_project()
+            .await
+            .map_err(|source| CardToolError::Settings {
+                tool,
+                source: Box::new(source),
+            })?;
+        let candidates = self
+            .working_dir()
+            .map(std::path::Path::to_path_buf)
+            .into_iter()
+            .chain(open.map(std::path::PathBuf::from));
+        for dir in candidates {
+            if let Ok(place) = hylla_work::new_file::attachment_place(work, settings, &dir).await
+                && place.folder.is_some()
+            {
+                return Ok(Some(place.project));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Files checked for an attach, each with whether it is copied into the
+/// project as it lands rather than linked where it lies.
+#[derive(Default)]
+struct ProbedFiles {
+    files: Vec<(hylla_work::AttachmentFile, bool)>,
+    /// The project a copy goes into, and the settings that name its folder;
+    /// set whenever any file is copied.
+    into: Option<(String, hylla_settings::SettingsDb)>,
+}
+
+/// Files ready to attach: each where it lies, or its copy in the project.
+#[derive(Default)]
+struct LandedFiles {
+    files: Vec<hylla_work::AttachmentFile>,
+    /// The copies this call saved, removed again when what they were for is
+    /// not written.
+    copies: Vec<std::path::PathBuf>,
+}
+
+impl LandedFiles {
+    /// Removes every copy saved for a write that did not happen.
+    fn discard(&self) {
+        for copy in &self.copies {
+            if let Err(e) = hylla_work::new_file::remove_written(copy) {
+                // The copy holds bytes the caller named, in the project's
+                // own attachments folder; the refusal already says why.
+                tracing::warn!(path = %copy.display(), error = %e, "could not remove an unused attachment copy");
+            }
+        }
+    }
+}
+
+/// Saves the copy of every file that goes in as one, before anything else is
+/// written: a copy that fails then refuses the call with nothing written,
+/// and the copies already made are removed.
+async fn land_files(
+    work: &WorkGraph,
+    tool: &'static str,
+    probed: ProbedFiles,
+) -> Result<LandedFiles, CardToolError> {
+    let mut landed = LandedFiles::default();
+    for (file, copy) in probed.files {
+        let file = match (&probed.into, copy) {
+            (Some((project, settings)), true) => {
+                match copied_in(work, settings, tool, project, file.path()).await {
+                    Ok(copied) => {
+                        landed.copies.push(std::path::PathBuf::from(copied.path()));
+                        copied
+                    }
+                    Err(e) => {
+                        landed.discard();
+                        return Err(e);
+                    }
+                }
+            }
+            _ => file,
+        };
+        landed.files.push(file);
+    }
+    Ok(landed)
 }
 
 async fn attach_files(
@@ -4362,18 +4523,36 @@ async fn attach_files(
     tool: &'static str,
     target: &NodeId,
     author: &Author,
-    files: Vec<hylla_work::AttachmentFile>,
+    landed: Vec<hylla_work::AttachmentFile>,
 ) -> Result<Vec<AttachmentDto>, CardToolError> {
-    let mut written = Vec::with_capacity(files.len());
-    for file in files {
+    let mut written = Vec::with_capacity(landed.len());
+    for file in landed {
         let node = work
             .attach(target, author.clone(), file)
             .await
             .map_err(|source| CardToolError::refused_or_work(tool, source))?;
-        // A file attached here is never a copy: a copy rides its comment.
+        // A file attached here is never a markup copy: a markup copy rides its
+        // comment.
         written.extend(attachment_dto(&node, None));
     }
     Ok(written)
+}
+
+/// A copy of `source` saved into `project`'s attachments folder, read back as
+/// an attach reads it.
+async fn copied_in(
+    work: &WorkGraph,
+    settings: &hylla_settings::SettingsDb,
+    tool: &'static str,
+    project: &str,
+    source: &str,
+) -> Result<hylla_work::AttachmentFile, CardToolError> {
+    hylla_work::new_file::copy_into_project(work, settings, project, source)
+        .await
+        .map_err(|source| CardToolError::AttachmentCopy {
+            tool,
+            source: Box::new(source),
+        })
 }
 
 /// The declared columns, and the ones a card entering asks the developer in.
@@ -4435,7 +4614,7 @@ struct CreateStep {
     /// The column needs the developer.
     asks: bool,
     /// Files probed before any write, attached once the card lands.
-    files: Vec<hylla_work::AttachmentFile>,
+    files: ProbedFiles,
 }
 
 /// A checked `move`.
@@ -4463,7 +4642,7 @@ struct AskStep {
     question: NewQuestion,
     related: Vec<NodeId>,
     /// Files probed before any write, attached before the push.
-    files: Vec<hylla_work::AttachmentFile>,
+    files: ProbedFiles,
 }
 
 /// A checked attach.
@@ -4473,7 +4652,7 @@ struct AttachStep {
     target: NodeId,
     author: Author,
     /// Files probed before any write.
-    files: Vec<hylla_work::AttachmentFile>,
+    files: ProbedFiles,
 }
 
 /// A checked orchestrator board write.
@@ -4933,7 +5112,7 @@ impl HyllaServer {
     /// Attaches files on this machine to a card or to something on it.
     #[tool(
         name = "hylla_card_attach",
-        description = "Orch-only: attaches files on this machine to a board card, or to a comment, question, answer or outcome on it. Each file is recorded by absolute path, size, SHA-256 and media type, never copied; a missing or unreadable file refuses the call before anything is written."
+        description = "Orch-only: attaches files on this machine to a board card, or to a comment, question, answer or outcome on it. Each file is recorded by absolute path, size, SHA-256 and media type: a file inside the project where it lies, any other as a copy saved in the project's attachments folder. A missing or unreadable file, or a copy that fails, refuses the call before anything is written."
     )]
     async fn hylla_card_attach_tool(
         &self,
@@ -5613,6 +5792,7 @@ mod tests {
     async fn attach_asks_who_is_calling_before_it_records_a_file() {
         let dir = tempfile::tempdir().expect("tempdir");
         let files = tempfile::tempdir().expect("files");
+        std::fs::create_dir_all(files.path().join(".git")).expect("a repository");
         let png = files.path().join("shot.png");
         std::fs::write(&png, b"\x89PNG\r\n\x1a\nbody").expect("png");
         let settings = hylla_settings::SettingsDb::open_in_memory()
@@ -5622,6 +5802,10 @@ mod tests {
             .seed_default_attachment_limits()
             .await
             .expect("seed limits");
+        settings
+            .seed_default_attachment_folder()
+            .await
+            .expect("seed folder");
         let attach = || CardAttachParams {
             card_key: CARD.into(),
             target_id: None,
@@ -5642,7 +5826,8 @@ mod tests {
 
         let orch = server(Some(work_graph_reopen(&dir).await), None)
             .await
-            .with_settings(settings);
+            .with_settings(settings)
+            .with_working_dir(files.path());
         let attachments_on_card = || async {
             let board = orch
                 .run_board_get(BoardGetParams {
@@ -6077,6 +6262,124 @@ mod tests {
         }
     }
 
+    /// An agent's file from outside the project, such as a screenshot under a
+    /// build volume, is copied into the project's attachments folder and the
+    /// card links the copy, never the file where it lay; so it opens with no
+    /// "trust this file?" prompt once the project is trusted. With no project
+    /// the server works in, the desktop's open project takes it; with neither,
+    /// the call is refused and nothing is written.
+    #[tokio::test]
+    async fn a_file_from_outside_the_project_lands_as_a_copy_inside_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&dir).await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).expect("columns");
+        work.create_card(
+            hylla_work::NewCard {
+                key: "shots".into(),
+                author: Author::new("orchestrator").expect("author"),
+                title: "shots".into(),
+                column: "todo".into(),
+                body: "b".into(),
+                to: Vec::new(),
+            },
+            &cols,
+        )
+        .await
+        .expect("card");
+        let project = tempfile::tempdir().expect("project");
+        let project = std::fs::canonicalize(project.path())
+            .expect("real")
+            .join("repo");
+        std::fs::create_dir_all(project.join(".git")).expect("a repository");
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        let shot = elsewhere.path().join("evidence.png");
+        std::fs::write(&shot, b"\x89PNG\r\n\x1a\nelsewhere").expect("png");
+        let shot = shot.to_str().expect("utf8").to_owned();
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        settings
+            .seed_default_attachment_limits()
+            .await
+            .expect("limits");
+        settings
+            .seed_default_attachment_folder()
+            .await
+            .expect("folder");
+        let attach = || CardAttachParams {
+            card_key: "shots".into(),
+            target_id: None,
+            author: "orchestrator".into(),
+            paths: vec![shot.clone()],
+        };
+        let attachments_on_card = |orch: &HyllaServer| {
+            let orch = orch.clone();
+            async move {
+                orch.run_board_get(BoardGetParams {
+                    limit: None,
+                    include_archived: false,
+                    ..BoardGetParams::default()
+                })
+                .await
+                .expect("board")
+                .cards
+                .into_iter()
+                .find(|c| c.card_id == "shots")
+                .expect("the card")
+                .attachments
+            }
+        };
+
+        let nowhere = server(Some(work), None)
+            .await
+            .with_settings(settings.clone())
+            .with_working_dir(elsewhere.path());
+        let refused = nowhere.run_card_attach(attach()).await.unwrap_err();
+        assert_eq!(refused.code(), "attachment-no-project", "{refused:?}");
+        assert!(attachments_on_card(&nowhere).await.is_empty());
+        assert!(!project.join(".hylla").exists());
+
+        let working = server(Some(work_graph_reopen(&dir).await), None)
+            .await
+            .with_settings(settings.clone())
+            .with_working_dir(project.join("."));
+        let landed = working.run_card_attach(attach()).await.expect("copied in");
+        let copy = project.join(".hylla/attachments/evidence.png");
+        assert_eq!(landed.attachments[0].path, copy.display().to_string());
+        assert_eq!(
+            std::fs::read(&copy).expect("the copy"),
+            b"\x89PNG\r\n\x1a\nelsewhere"
+        );
+        assert!(
+            std::path::Path::new(&shot).exists(),
+            "the original is left where it was"
+        );
+
+        settings
+            .open_project_set(Some(&project.display().to_string()))
+            .await
+            .expect("the desktop opens the project");
+        let open = server(Some(work_graph_reopen(&dir).await), None)
+            .await
+            .with_settings(settings.clone());
+        let again = open.run_card_attach(attach()).await.expect("copied in");
+        assert_eq!(
+            again.attachments[0].path,
+            project
+                .join(".hylla/attachments/evidence (2).png")
+                .display()
+                .to_string()
+        );
+        let on_card = attachments_on_card(&open).await;
+        assert_eq!(on_card.len(), 2, "{on_card:?}");
+        assert!(
+            on_card
+                .iter()
+                .all(|a| a.path.starts_with(&project.display().to_string())),
+            "the card links only copies inside the project: {on_card:?}"
+        );
+    }
+
     /// Files attach to a card and to a comment on it, show on the board read,
     /// and never to a node on another card; a missing file writes nothing.
     #[tokio::test]
@@ -6121,7 +6424,9 @@ mod tests {
         };
         let mine = comment_on("shots", "mine").await;
         let theirs = comment_on("other", "theirs").await;
+        // The project the server works in: its files are linked where they lie.
         let files = tempfile::tempdir().expect("files");
+        std::fs::create_dir_all(files.path().join(".git")).expect("a repository");
         let png = files.path().join("shot.png");
         std::fs::write(&png, b"\x89PNG\r\n\x1a\nbody").expect("png");
         let png = png.to_str().expect("utf8").to_owned();
@@ -6139,6 +6444,7 @@ mod tests {
         let undeclared = server(Some(work_graph_reopen(&dir).await), None)
             .await
             .with_settings(settings.clone())
+            .with_working_dir(files.path())
             .run_card_attach(attach(None, vec![png.clone()]))
             .await
             .unwrap_err();
@@ -6152,9 +6458,14 @@ mod tests {
             .seed_default_attachment_limits()
             .await
             .expect("seed limits");
+        settings
+            .seed_default_attachment_folder()
+            .await
+            .expect("seed folder");
         let orch = server(Some(work), None)
             .await
-            .with_settings(settings.clone());
+            .with_settings(settings.clone())
+            .with_working_dir(files.path());
 
         let on_card = orch
             .run_card_attach(attach(None, vec![png.clone()]))
@@ -6587,13 +6898,20 @@ mod tests {
     #[tokio::test]
     async fn create_and_ask_attach_their_files_and_a_bad_path_writes_nothing() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let orch = board_server(&dir).await;
+        // The project the server works in: its files are linked where they lie.
+        let files = tempfile::tempdir().expect("files");
+        std::fs::create_dir_all(files.path().join(".git")).expect("a repository");
+        let orch = board_server(&dir).await.with_working_dir(files.path());
         orch.settings_db()
             .expect("settings")
             .seed_default_attachment_limits()
             .await
             .expect("limits");
-        let files = tempfile::tempdir().expect("files");
+        orch.settings_db()
+            .expect("settings")
+            .seed_default_attachment_folder()
+            .await
+            .expect("folder");
         let png = files.path().join("shot.png");
         std::fs::write(&png, b"\x89PNG\r\n\x1a\nbody").expect("png");
         let png = png.to_str().expect("utf8").to_owned();
@@ -6661,6 +6979,100 @@ mod tests {
         };
         assert_eq!(question.node_id, asked.node_id);
         assert_eq!(names(&question.attachments), ["shot.png"]);
+    }
+
+    /// A file from outside the project is copied in before the card or the
+    /// question is written: a copy that fails refuses the call with no card,
+    /// no question and no copy left behind.
+    #[tokio::test]
+    async fn a_copy_that_fails_writes_no_card_and_no_question() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = tempfile::tempdir().expect("project");
+        std::fs::create_dir_all(project.path().join(".git")).expect("a repository");
+        // `.hylla` as a file: the attachments folder below it cannot be made,
+        // so the copy fails after every check before it passed.
+        std::fs::write(project.path().join(".hylla"), b"not a folder").expect(".hylla");
+        let orch = board_server(&dir).await.with_working_dir(project.path());
+        let settings = orch.settings_db().expect("settings");
+        settings
+            .seed_default_attachment_limits()
+            .await
+            .expect("limits");
+        settings
+            .seed_default_attachment_folder()
+            .await
+            .expect("folder");
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        let shot = elsewhere.path().join("evidence.png");
+        std::fs::write(&shot, b"\x89PNG\r\n\x1a\nelsewhere").expect("png");
+        let shot = shot.to_str().expect("utf8").to_owned();
+
+        let refused = orch
+            .run_card_create(CardCreateParams {
+                card_id: Some("copyfail".into()),
+                author: "orchestrator".into(),
+                column: "backlog".into(),
+                title: "copyfail".into(),
+                body: "b".into(),
+                refs: Vec::new(),
+                work_refs: Vec::new(),
+                parent_card_id: None,
+                attachments: vec![shot.clone()],
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), "attachment-copy-refused", "{refused:?}");
+        let work = orch.work_for("hylla_card_create").expect("work");
+        let card = work.id_for(WorkNodeKind::Card, "copyfail").expect("id");
+        assert!(
+            work.node(&card).await.is_err(),
+            "a failed copy writes no card"
+        );
+
+        orch.run_card_create(CardCreateParams {
+            card_id: Some("asks".into()),
+            author: "orchestrator".into(),
+            column: "backlog".into(),
+            title: "asks".into(),
+            body: "b".into(),
+            refs: Vec::new(),
+            work_refs: Vec::new(),
+            parent_card_id: None,
+            attachments: Vec::new(),
+        })
+        .await
+        .expect("a card to ask on");
+        let refused = orch
+            .run_question_ask(QuestionAskParams {
+                card_id: "asks".into(),
+                author: "orchestrator".into(),
+                title: "Which shot?".into(),
+                body: "which?".into(),
+                refs: Vec::new(),
+                work_refs: Vec::new(),
+                attachments: vec![shot],
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), "attachment-copy-refused", "{refused:?}");
+        let board = orch
+            .run_board_get(BoardGetParams {
+                limit: None,
+                include_archived: false,
+                ..BoardGetParams::default()
+            })
+            .await
+            .expect("board");
+        let asks = board
+            .cards
+            .iter()
+            .find(|c| c.card_id == "asks")
+            .expect("card");
+        assert!(
+            asks.questions.is_empty(),
+            "a failed copy writes no question: {:?}",
+            asks.questions
+        );
     }
 
     /// A write that fails after every item passed its checks stops the batch;

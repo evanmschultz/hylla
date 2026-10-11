@@ -1,17 +1,23 @@
 import { randomUUID } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   DEFAULT_MAX_BYTES,
   FakeAttachments,
+  HOME_DIRECTORY,
 } from "../../src/features/attachments/attachmentBoundary.test-support";
 import { WebDriver } from "./webdriver";
 
@@ -60,6 +66,17 @@ describe.skipIf(!declared)("the real desktop app's attachment commands", () => {
     } catch (err) {
       return { err };
     }
+  }
+
+  /**
+   * The words of a refusal and the branch the client takes on it. The reason
+   * behind "More" is the desktop's own, from the system or its policy, so a
+   * comparison that holds the fake to the desktop compares only these.
+   */
+  function words(r: unknown) {
+    const err = (r as { err?: { error?: string; choose_project?: boolean } })
+      .err;
+    return { error: err?.error, choose_project: err?.choose_project };
   }
 
   /** One file sent whole, as the client sends it, on the desktop. */
@@ -240,6 +257,116 @@ describe.skipIf(!declared)("the real desktop app's attachment commands", () => {
     );
   });
 
+  it("the open project: a folder in a repository opens it, the home folder is no project", async () => {
+    const project = folder("repo", true);
+    const inner = path.join(project, "src");
+    mkdirSync(inner);
+    // The app's own home, where `HYLLA_REALAPP_HOME` is made: open in Hylla,
+    // and refused as a project, as a home folder always is. (The folder the
+    // spec works in is no home: outside a repository, it is a project.)
+    const home = realpathSync(path.dirname(HOME as string));
+    const fake = new FakeAttachments(project, true, { noProject: [home] });
+    expect(await wd.invoke("hylla_open_project_set", { dir: inner })).toEqual(
+      fakeSays(() => fake.openProjectSet(inner)),
+    );
+    expect(await wd.invoke("hylla_open_project", {})).toEqual({
+      ok: fake.openProject(),
+    });
+    const real = await wd.invoke("hylla_open_project_set", { dir: home });
+    const said = fakeSays(() => fake.openProjectSet(home));
+    expect(words(real)).toEqual(words(said));
+    expect(await wd.invoke("hylla_open_project", {})).toEqual({
+      ok: { project },
+    });
+  });
+
+  it("a terminal opens only a repository; a loose folder opens when chosen; a folder Hylla cannot write in never", async () => {
+    const loose = folder("loose");
+    const locked = folder("locked");
+    const home = realpathSync(path.dirname(HOME as string));
+    const fake = new FakeAttachments(loose, false, {
+      unwritable: [locked],
+      home,
+    });
+    const before = await wd.invoke("hylla_open_project", {});
+    expect(
+      await wd.invoke("hylla_open_project_set", { dir: loose }),
+      "a terminal in a folder outside any repository",
+    ).toEqual(fakeSays(() => fake.openProjectSet(loose)));
+    expect(
+      await wd.invoke("hylla_open_project", {}),
+      "the open project, after a terminal passed through a loose folder",
+    ).toEqual(before);
+    expect(
+      await wd.invoke("hylla_open_project_set", { dir: loose, chosen: true }),
+      "the same folder, chosen in the project picker",
+    ).toEqual(fakeSays(() => fake.openProjectSet(loose, true)));
+    expect(await wd.invoke("hylla_open_project", {})).toEqual({
+      ok: fake.openProject(),
+    });
+
+    chmodSync(locked, 0o555);
+    try {
+      for (const chosen of [false, true]) {
+        const real = await wd.invoke("hylla_open_project_set", {
+          dir: locked,
+          chosen,
+        });
+        expect(
+          words(real),
+          `a folder Hylla cannot write in, chosen ${chosen}`,
+        ).toEqual(words(fakeSays(() => fake.openProjectSet(locked, chosen))));
+        expect((real as { err?: { detail?: string } }).err?.detail).toContain(
+          `Hylla cannot write in ${locked}`,
+        );
+      }
+    } finally {
+      chmodSync(locked, 0o755);
+    }
+    expect(await wd.invoke("hylla_open_project", {})).toEqual({
+      ok: { project: loose },
+    });
+
+    // The home folder the project picker goes up to, as it asks for it.
+    const asked = await wd.invoke("plugin:path|resolve_directory", {
+      directory: HOME_DIRECTORY,
+    });
+    const named = await wd.invoke("workspace_authorize", {
+      path: (asked as { ok: string }).ok,
+    });
+    expect(named).toEqual({
+      ok: fake.handle("workspace_authorize", {
+        path: fake.handle("plugin:path|resolve_directory", {
+          directory: HOME_DIRECTORY,
+        }),
+      }),
+    });
+  });
+
+  it("the open project's folder gone: no place, no open project, and opening it again refused", async () => {
+    const project = folder("gone", true);
+    const fake = new FakeAttachments(project, true);
+    expect(await wd.invoke("hylla_open_project_set", { dir: project })).toEqual(
+      fakeSays(() => fake.openProjectSet(project)),
+    );
+    rmSync(project, { recursive: true, force: true });
+    fake.gone = true;
+    expect(
+      await wd.invoke("hylla_attachment_place", { dir: project }),
+      "where files go, in a folder that has gone",
+    ).toEqual(
+      fakeSays(() => fake.handle("hylla_attachment_place", { dir: project })),
+    );
+    expect(
+      await wd.invoke("hylla_open_project", {}),
+      "the open project, once its folder has gone",
+    ).toEqual({ ok: fake.openProject() });
+    expect(
+      await wd.invoke("hylla_open_project_set", { dir: project }),
+      "opening a folder that has gone",
+    ).toEqual(fakeSays(() => fake.openProjectSet(project)));
+  });
+
   it("a file dropped from this computer is copied in as a save of it would be", async () => {
     const dropped = path.join(folder("finder"), "drop me.png");
     writeFileSync(dropped, PNG);
@@ -251,7 +378,7 @@ describe.skipIf(!declared)("the real desktop app's attachment commands", () => {
     expect(
       await wd.invoke("hylla_attachment_copy_in", { dir: loose, source }),
       "a copy-in with nowhere to go",
-    ).toEqual(fakeSays(() => nowhere.copyIn(source)));
+    ).toEqual(fakeSays(() => nowhere.copyIn(source, loose)));
 
     const project = folder("repo", true);
     const fake = new FakeAttachments(project, true);
@@ -260,7 +387,7 @@ describe.skipIf(!declared)("the real desktop app's attachment commands", () => {
       expect(
         await wd.invoke("hylla_attachment_copy_in", { dir: project, source }),
         what,
-      ).toEqual(fakeSays(() => fake.copyIn(source)));
+      ).toEqual(fakeSays(() => fake.copyIn(source, project)));
     }
     expect(
       Array.from(readFileSync(`${project}/.hylla/attachments/drop me (2).png`)),
@@ -268,5 +395,165 @@ describe.skipIf(!declared)("the real desktop app's attachment commands", () => {
     expect(existsSync(source), "the dropped file is left where it was").toBe(
       true,
     );
+  });
+
+  it("a file dropped for a comment and dropped again for it is the file already copied in", async () => {
+    const dropped = path.join(folder("finder"), "drop again.png");
+    writeFileSync(dropped, PNG);
+    const source = realpathSync(dropped);
+    const project = folder("repo", true);
+    const own = `${project}/.hylla/attachments`;
+    const fake = new FakeAttachments(project, true);
+    fake.offer(source, PNG);
+    const send = randomUUID();
+    const copy = async (what: string, key?: string) =>
+      expect(
+        await wd.invoke("hylla_attachment_copy_in", {
+          dir: project,
+          source,
+          ...(key !== undefined ? { send: key } : {}),
+        }),
+        what,
+      ).toEqual(fakeSays(() => fake.copyIn(source, project, key)));
+
+    await copy("copied in for the comment", send);
+    // A send dropped before its comment landed, tried again.
+    await copy("dropped again for the same comment: the same file", send);
+    expect(existsSync(`${own}/drop again (2).png`)).toBe(false);
+    // Another comment's drop of the same file is a file of its own.
+    await copy("dropped for another comment", randomUUID());
+    expect(existsSync(`${own}/drop again (2).png`)).toBe(true);
+  });
+
+  it("a dropped file the desktop held for the drop is read where it was held, then removed", async () => {
+    const data = process.env.HYLLA_REALAPP_DATA;
+    expect(data, "the real-app tier names the app's data folder").toBeTruthy();
+    const drops = path.join(realpathSync(data as string), "drops");
+    const holding = path.join(drops, `1-${randomUUID().slice(0, 8)}`);
+    mkdirSync(holding, { recursive: true });
+    const held = path.join(holding, "Screenshot held.png");
+    writeFileSync(held, PNG);
+    const project = folder("repo", true);
+    const fake = new FakeAttachments(project, true, { heldIn: drops });
+    fake.offer(held, PNG);
+    expect(
+      await wd.invoke("hylla_attachment_copy_in", {
+        dir: project,
+        source: held,
+      }),
+      "a held copy, copied in",
+    ).toEqual(fakeSays(() => fake.copyIn(held, project)));
+    expect(existsSync(held), "the held copy goes once saved").toBe(false);
+    expect(fake.offered(held), "the fake's held copy goes too").toBe(false);
+  });
+
+  it("a folder outside the folders open in Hylla is refused by every command that names one", async () => {
+    // The app's own home is what it has open; the system's temporary folder
+    // is outside it.
+    const appHome = realpathSync(path.dirname(HOME as string));
+    const outside = realpathSync(
+      mkdtempSync(path.join(realpathSync(tmpdir()), "hylla-outside-")),
+    );
+    made.push(outside);
+    mkdirSync(path.join(outside, ".git"));
+    const dropped = path.join(folder("finder"), "outside.png");
+    writeFileSync(dropped, PNG);
+    const source = realpathSync(dropped);
+    const fake = new FakeAttachments(outside, true, { open: [appHome] });
+    fake.offer(source, PNG);
+    expect(
+      await wd.invoke("hylla_attachment_place", { dir: outside }),
+      "where files go",
+    ).toEqual(
+      fakeSays(() => fake.handle("hylla_attachment_place", { dir: outside })),
+    );
+    for (const chosen of [false, true]) {
+      expect(
+        await wd.invoke("hylla_open_project_set", { dir: outside, chosen }),
+        `opening it, chosen ${chosen}`,
+      ).toEqual(fakeSays(() => fake.openProjectSet(outside, chosen)));
+    }
+    expect(
+      await wd.invoke("hylla_attachment_copy_in", { dir: outside, source }),
+      "copying a file in there",
+    ).toEqual(fakeSays(() => fake.copyIn(source, outside)));
+
+    // Choosing a folder names two: the project and the folder in it. Either
+    // one outside is refused, by its own name.
+    const inside = folder("inside", true);
+    const outsideOwn = `${outside}/.hylla/attachments`;
+    for (const [project, chosen, what] of [
+      [outside, outsideOwn, "choosing a folder, both outside"],
+      [outside, null, "returning a project outside to its default"],
+      [inside, outsideOwn, "choosing a folder outside for a project inside"],
+    ] as const) {
+      expect(
+        await wd.invoke("hylla_attachment_place_choose", {
+          project,
+          folder: chosen,
+        }),
+        what,
+      ).toEqual(fakeSays(() => fake.choose(project, chosen)));
+    }
+
+    const saving = save(outside, "outside.png", PNG);
+    expect(await saving.real(), "saving a file there").toEqual(
+      fakeSays(() => fake.save(saving.part, PNG)),
+    );
+    expect(existsSync(path.join(outside, ".hylla"))).toBe(false);
+    expect(existsSync(path.join(inside, ".hylla"))).toBe(false);
+  });
+
+  it("an open project Hylla comes to refuse as no project is no longer open", async () => {
+    const data = process.env.HYLLA_REALAPP_DATA;
+    expect(data, "the real-app tier names the app's data folder").toBeTruthy();
+    const project = folder("refused", true);
+    const fake = new FakeAttachments(project, true);
+    expect(await wd.invoke("hylla_open_project_set", { dir: project })).toEqual(
+      fakeSays(() => fake.openProjectSet(project)),
+    );
+    // Its .hylla folder becomes a link into Hylla's own data folder, a place
+    // Hylla never saves in, so the project is one it refuses from now on.
+    const own = path.join(project, ".hylla");
+    symlinkSync(realpathSync(data as string), own);
+    try {
+      fake.noProject.push(project);
+      expect(
+        await wd.invoke("hylla_open_project", {}),
+        "the open project, once Hylla refuses it as no project",
+      ).toEqual({ ok: fake.openProject() });
+      expect(fake.openProject()).toEqual({ project: null });
+      const real = await wd.invoke("hylla_open_project_set", { dir: project });
+      expect(words(real), "opening it again").toEqual(
+        words(fakeSays(() => fake.openProjectSet(project))),
+      );
+      expect((real as { err?: { detail?: string } }).err?.detail).toContain(
+        `${project} is not a project Hylla can save attachments in`,
+      );
+      expect(await wd.invoke("hylla_open_project", {})).toEqual({
+        ok: { project: null },
+      });
+    } finally {
+      unlinkSync(own);
+    }
+  });
+
+  it("the open project Hylla can no longer write in is no longer open", async () => {
+    const project = folder("locked", true);
+    const fake = new FakeAttachments(project, true);
+    expect(await wd.invoke("hylla_open_project_set", { dir: project })).toEqual(
+      fakeSays(() => fake.openProjectSet(project)),
+    );
+    chmodSync(project, 0o555);
+    try {
+      fake.unwritable.push(project);
+      expect(
+        await wd.invoke("hylla_open_project", {}),
+        "the open project, once Hylla cannot write in it",
+      ).toEqual({ ok: fake.openProject() });
+      expect(fake.openProject()).toEqual({ project: null });
+    } finally {
+      chmodSync(project, 0o755);
+    }
   });
 });

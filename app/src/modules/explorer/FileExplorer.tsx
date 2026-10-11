@@ -100,6 +100,11 @@ type Props = {
    * acts outside it. Making a folder is the one thing it offers.
    */
   browseOnly?: boolean;
+  /**
+   * A folder below the root to open at, shown as the folder meant: the
+   * browser can still go up to the root. Read when the root is set.
+   */
+  openAt?: string;
 };
 
 /** How many folders above the path line names; the rest are in its menu. */
@@ -497,6 +502,7 @@ export const FileExplorer = memo(
       onFolderShown,
       drill = isPhoneBuild(),
       browseOnly = false,
+      openAt,
     },
     ref,
   ) {
@@ -504,7 +510,11 @@ export const FileExplorer = memo(
     const onAttachToAgent = AI_CHAT_ON_THIS_BUILD
       ? attachWhenChatOn
       : undefined;
-    const tree = useFileTree(rootPath, { onPathRenamed, onPathDeleted });
+    const tree = useFileTree(rootPath, {
+      onPathRenamed,
+      onPathDeleted,
+      openAt,
+    });
     const gitDecorations = usePreferencesStore((s) => s.explorerGitDecorations);
     const iconMode = useIconMode();
     const { lookup: lookupGitStatus } = useGitStatus(
@@ -713,12 +723,19 @@ export const FileExplorer = memo(
       }
     }, [entryIndexByPath, selectedPath]);
 
+    // The folder opened at is the one meant until the reader picks another.
+    // On the phone it is the folder on screen; in the tree it waits for its
+    // row to be listed, then is that row.
+    const [openAtWaiting, setOpenAtWaiting] = useState(
+      drill ? null : (openAt ?? null),
+    );
+
     // The folder a person choosing one means: the folder row they selected,
-    // or else the folder on screen.
+    // or else the folder opened at, or else the folder on screen.
     const folderShown =
       selectedPath !== null && isDirAt(selectedPath) === true
         ? selectedPath
-        : (listRoot ?? rootPath);
+        : (openAtWaiting ?? listRoot ?? rootPath);
     useEffect(() => {
       if (folderShown !== null) onFolderShown?.(folderShown);
     }, [folderShown, onFolderShown]);
@@ -883,6 +900,22 @@ export const FileExplorer = memo(
       },
       [entryIndexByPath, virtualizer],
     );
+
+    // In the tree, the folder opened at is marked, and brought into view,
+    // once its row is listed.
+    // A row the reader picked first is the one meant.
+    useEffect(() => {
+      const want = openAtWaiting;
+      if (want === null) return;
+      if (selectedPath !== null) {
+        setOpenAtWaiting(null);
+        return;
+      }
+      if (!entryIndexByPath.has(want)) return;
+      setOpenAtWaiting(null);
+      setSelectedPath(want);
+      requestAnimationFrame(() => scrollEntryIntoView(want));
+    }, [openAtWaiting, selectedPath, entryIndexByPath, scrollEntryIntoView]);
 
     const lastSyncedActivePathRef = useRef<string | null>(null);
     const pendingActiveRevealPathRef = useRef<string | null>(null);

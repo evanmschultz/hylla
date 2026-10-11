@@ -75,6 +75,11 @@ test.describe("app shell", () => {
           // terminal service holds none.
           case "pty_sessions":
             return [];
+          // No project is open, and this page opens none.
+          case "hylla_open_project":
+            return { project: null };
+          case "hylla_open_project_set":
+            throw { error: "this page opens no project", choose_project: true };
           default:
             return null;
         }

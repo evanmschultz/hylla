@@ -252,6 +252,18 @@ html[data-keyboard="open"]
 }
 
 /*
+ * Where files go, and the way to change it, give their line to the thread
+ * while the pinned box is typed in above the keyboard, as who it goes to
+ * does; they come back as the keyboard goes. Why the "+" is held back, and
+ * files waiting to be added, stay: those are not said anywhere else.
+ */
+html[data-keyboard="open"]
+  [data-card-panel]:has([data-composer-box] :focus)
+  [data-composer-note]:not(:has([data-add-files-why], [data-testid="add-files-held"])) {
+  display: none;
+}
+
+/*
  * With the keyboard up the box's shortcut hint names keys the keyboard on
  * screen has none of, and its line is one the thread needs.
  */

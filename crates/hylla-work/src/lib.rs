@@ -10,6 +10,8 @@ mod board;
 mod declared;
 mod embed;
 mod head;
+/// A new file saved into a project's own folder for attaching.
+pub mod new_file;
 mod search;
 
 use std::collections::BTreeMap;

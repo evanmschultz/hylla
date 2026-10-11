@@ -1468,6 +1468,7 @@ function CommentForm({
     <Composer
       client={client}
       testId="kanban-comment-form"
+      sendKey={key}
       label="Comment"
       fold={dock.fold}
       dropRegion={dock.dropRegion}

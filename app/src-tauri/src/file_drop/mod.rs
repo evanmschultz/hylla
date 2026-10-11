@@ -40,6 +40,11 @@ const PROMISE_WAIT: Duration = Duration::from_secs(60);
 /// on, and a day leaves the person time to find a path the app typed.
 pub const HELD_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// The holding folder every drop's copies are kept in until a page takes
+/// them, managed so a new attachment can tell a copy Hylla made from a file
+/// the person named.
+pub struct Holding(pub PathBuf);
+
 /// One dragged item, as the drop left it.
 #[derive(Debug)]
 pub enum Item {

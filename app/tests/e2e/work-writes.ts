@@ -50,11 +50,18 @@ function dataDir(): string {
 /**
  * Runs `calls` in order in one serve session and returns each structured
  * result. A refused call throws with the server's own message.
+ *
+ * Serve copies an attached file from outside the project it starts in into
+ * that project, so it starts in `cwd`: by default the data dir, which is no
+ * project, and never this checkout, whose own attachments folder a copy
+ * would land in.
  */
 export function workWrites(
   calls: readonly WorkCall[],
   /** A card's own agent, for the tools only a card-pinned serve answers. */
   pin?: { cardKey: string; agentId: string },
+  /** The folder serve starts in: the project an orchestrator works in. */
+  cwd: string = dataDir(),
 ): unknown[] {
   const lines = [
     {
@@ -87,6 +94,7 @@ export function workWrites(
     // board read late in a full suite runs past that.
     maxBuffer: SERVE_OUTPUT_BYTES,
     env: cliEnv(),
+    cwd,
   });
   // A cut-off, timed-out or unstarted serve says so, never a half-read line.
   if (run.error !== undefined)
@@ -111,10 +119,11 @@ export function workWrites(
   });
 }
 
-/** One call, for the common case. */
+/** One call, for the common case; `cwd` as {@link workWrites}'. */
 export function workWrite(
   tool: string,
   args: Record<string, unknown>,
+  cwd?: string,
 ): unknown {
-  return workWrites([[tool, args]])[0];
+  return workWrites([[tool, args]], undefined, cwd)[0];
 }

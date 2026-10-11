@@ -21,6 +21,8 @@ struct Env {
 
 fn env() -> Env {
     let dir = tempfile::tempdir().expect("tempdir");
+    // The project serve works in, so a file here is linked where it lies.
+    std::fs::create_dir_all(dir.path().join(".git")).expect("a repository");
     let data_dir = dir.path().join("state");
     std::fs::create_dir_all(&data_dir).expect("data dir");
     settings_rows::declare_embedding(&data_dir);
@@ -35,6 +37,11 @@ fn serve(data_dir: &Path, pin: &[&str], calls: &[(&str, Value)]) -> Vec<Value> {
     let mut child = settings_rows::hylla(data_dir)
         .arg("serve")
         .args(pin)
+        .current_dir(
+            data_dir
+                .parent()
+                .expect("the sandbox holds the data folder"),
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -361,6 +368,45 @@ fn a_batch_comments_attaches_and_records_an_outcome_on_a_card_it_creates() {
     assert_eq!(recorded.len(), 1, "{fresh}");
     assert_eq!(recorded[0]["body"], json!("landed"), "{fresh}");
     assert_eq!(recorded[0]["author"], json!(ORCH), "{fresh}");
+}
+
+/// The real binary, started in a project: a file an agent attaches from
+/// outside the project, as from a build volume, lands as a copy in the
+/// project's attachments folder, and the card links the copy.
+#[test]
+fn serve_copies_a_file_from_outside_its_project_into_it() {
+    let env = env();
+    declare_attachment_limit(&env.data_dir);
+    let elsewhere = tempfile::tempdir().expect("elsewhere");
+    let file = png_in(elsewhere.path(), "evidence.png");
+    let items = json!([
+        {"op": "create", "card_key": "proof", "column": "backlog", "title": "Proof",
+         "body": "b"},
+        {"op": "attach", "card_key": "proof", "paths": [file]},
+    ]);
+    let out = ok(
+        &env.data_dir,
+        "hylla_board_batch",
+        json!({"author": ORCH, "items": items}),
+    );
+    let project = std::fs::canonicalize(env.data_dir.parent().expect("sandbox")).expect("real");
+    let copy = project.join(".hylla/attachments/evidence.png");
+    assert_eq!(
+        out["items"][1]["result"]["attachments"][0]["path"],
+        json!(copy.display().to_string()),
+        "{out}"
+    );
+    assert_eq!(
+        std::fs::read(&copy).expect("the copy"),
+        b"\x89PNG\r\n\x1a\nbody"
+    );
+    let board = cards(&env.data_dir);
+    let proof = card(&board, "proof");
+    assert_eq!(
+        proof["attachments"][0]["path"],
+        json!(copy.display().to_string()),
+        "{proof}"
+    );
 }
 
 /// An attach item may name a comment already on the card as its target, as the

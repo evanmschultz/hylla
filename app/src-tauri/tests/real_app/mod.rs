@@ -156,6 +156,84 @@ impl RealApp {
         }
     }
 
+    /// The project the desktop has open, as `hylla_open_project` answers.
+    pub async fn opened_project(&self) -> Option<String> {
+        let answer = self
+            .run_async(
+                "const done = arguments[arguments.length - 1];
+                 window.__TAURI_INTERNALS__.invoke('hylla_open_project')
+                   .then((open) => done({ ok: true, open }), (e) => done({ ok: false, error: String(e) }));",
+            )
+            .await;
+        assert_eq!(answer["ok"], serde_json::Value::Bool(true), "{answer}");
+        answer["open"]["project"].as_str().map(str::to_owned)
+    }
+
+    /// Makes `dir`, the folder the app's terminal works in, a repository, as
+    /// `git init` does, and panics unless the app opens it as the project the
+    /// next time its window comes back, with nothing else done.
+    ///
+    /// The terminal's folder is offered at launch, refused while it is no
+    /// repository, and offered again when the window comes back. The window's
+    /// `focus` event is raised in the page: making the real window key would
+    /// take the developer's keyboard, which no test may do.
+    pub async fn make_repository_and_come_back(&self, dir: &Path) {
+        let want = dir.display().to_string();
+        let name = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("a named folder")
+            .to_owned();
+        // The terminal works in `dir`: the window is titled after it.
+        self.until_ok(
+            "the terminal works in the folder",
+            Duration::from_secs(30),
+            &format!(
+                "const done = arguments[arguments.length - 1];
+                 done({{ ok: document.title.startsWith({}), title: document.title }});",
+                serde_json::to_string(&name).expect("json")
+            ),
+        )
+        .await;
+        // Its offer answered by now; no repository, so not opened.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let before = self.opened_project().await;
+        assert_ne!(
+            before.as_deref(),
+            Some(want.as_str()),
+            "{want} opened before it was a repository"
+        );
+        std::fs::create_dir_all(dir.join(".git")).expect("a repository");
+        // A new repository sends no event: until the window comes back,
+        // what was open stays open.
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        assert_eq!(
+            self.opened_project().await,
+            before,
+            "the project changed with no moment to offer the folder again"
+        );
+        let raised = self
+            .run_async(
+                "const done = arguments[arguments.length - 1];
+                 window.dispatchEvent(new Event('focus'));
+                 done({ ok: true });",
+            )
+            .await;
+        assert_eq!(raised["ok"], serde_json::Value::Bool(true), "{raised}");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let open = self.opened_project().await;
+            if open.as_deref() == Some(want.as_str()) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the window came back and {want} is not the project: {open:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
     /// Writes the real window's pixels to `path`.
     ///
     /// Refuses when the page is not visible: WebKit stops painting a hidden or

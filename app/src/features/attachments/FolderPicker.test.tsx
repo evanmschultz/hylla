@@ -88,7 +88,7 @@ vi.mock("@tanstack/react-virtual", () => ({
   }),
 }));
 
-import FolderPicker from "./FolderPicker";
+import FolderPicker, { ProjectPicker } from "./FolderPicker";
 
 beforeAll(() => {
   globalThis.ResizeObserver ??= class {
@@ -184,8 +184,173 @@ describe("the attachments folder browser", () => {
       ),
     ).toBeTruthy();
     expect(screen.queryByRole("tree")).toBeNull();
+    // The box names the folder itself, never only a note.
+    expect(screen.getByTestId("attachment-folder-frame").textContent).toContain(
+      "proj/.hylla/attachments",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Use this folder" }));
     await waitFor(() => expect(onChosen).toHaveBeenCalledTimes(1));
     expect(place.choices).toEqual([`${PROJECT}/.hylla/attachments`]);
+  });
+});
+
+describe("the project chooser", () => {
+  let HOME = "";
+  beforeEach(() => {
+    HOME = `/case${cases}/home`;
+    PROJECT = `${HOME}/proj`;
+    place = new FakeAttachments(PROJECT, true, { home: HOME });
+  });
+
+  /** A home folder holding a repository and a loose folder of notes. */
+  function homeDisk(): FakeDisk {
+    return new FakeDisk(
+      {
+        "": [dir("home")],
+        "/home": [dir("notes"), dir("proj")],
+        "/home/notes": [],
+        "/home/proj": [dir(".git"), dir("src")],
+        "/home/proj/src": [],
+      },
+      (path) => path.replace(/^\/case\d+/, ""),
+    );
+  }
+
+  const rows = () =>
+    screen.getAllByRole("treeitem").map((r) => r.getAttribute("data-fs-path"));
+
+  function choose(onChosen = vi.fn()) {
+    render(
+      <ProjectPicker
+        client={createHyllaClient({ transport: { kind: "tauri" } })}
+        onChosen={onChosen}
+        onCancel={() => {}}
+      />,
+    );
+    return onChosen;
+  }
+
+  // A long path wrapped a few letters a line on the phone; the name is what
+  // a person knows a project by, and the path is there to check.
+  it("browses up to the home folder from wherever the desktop started, opened at that folder", async () => {
+    place = new FakeAttachments(PROJECT, true, {
+      home: HOME,
+      startedIn: `${PROJECT}/src`,
+    });
+    answerFrom(homeDisk());
+    const onChosen = choose();
+    // Home's own folders are on offer, with the way down to where the
+    // desktop started open and that folder shown.
+    await waitFor(() =>
+      expect(rows()).toEqual([
+        `${HOME}/notes`,
+        `${HOME}/proj`,
+        `${HOME}/proj/.git`,
+        `${HOME}/proj/src`,
+      ]),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("project-picker-path").textContent).toBe(
+        `${PROJECT}/src`,
+      ),
+    );
+    fireEvent.click(
+      document.querySelector(`[data-fs-path="${PROJECT}"]`) as Element,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("project-picker-path").textContent).toBe(
+        PROJECT,
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open this project" }));
+    await waitFor(() => expect(onChosen).toHaveBeenCalledWith(PROJECT));
+  });
+
+  it("opens a folder outside any repository, because the person chose it", async () => {
+    const notes = `${HOME}/notes`;
+    place = new FakeAttachments(notes, false, { home: HOME, startedIn: HOME });
+    answerFrom(homeDisk());
+    const onChosen = choose();
+    await waitFor(() => expect(rows()).toContain(notes));
+    fireEvent.click(
+      document.querySelector(`[data-fs-path="${notes}"]`) as Element,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("project-picker-path").textContent).toBe(notes),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open this project" }));
+    await waitFor(() => expect(onChosen).toHaveBeenCalledWith(notes));
+    expect(place.opens).toEqual([{ dir: notes, chosen: true }]);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("refuses a folder Hylla cannot write in, in plain words", async () => {
+    place = new FakeAttachments(PROJECT, true, {
+      home: HOME,
+      startedIn: HOME,
+      unwritable: [`${HOME}/notes`],
+    });
+    answerFrom(homeDisk());
+    const onChosen = choose();
+    await waitFor(() => expect(rows()).toContain(`${HOME}/notes`));
+    fireEvent.click(
+      document.querySelector(`[data-fs-path="${HOME}/notes"]`) as Element,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open this project" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Hylla cannot write in that folder, so it cannot be a project. Choose a folder of your own.",
+    );
+    expect(onChosen).not.toHaveBeenCalled();
+    // Choosing another folder takes the refusal away: it was about the folder
+    // left, and kept it reads as one about the folder now shown.
+    fireEvent.click(
+      document.querySelector(`[data-fs-path="${PROJECT}"]`) as Element,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("project-picker-path").textContent).toBe(
+        PROJECT,
+      ),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open this project" }));
+    await waitFor(() => expect(onChosen).toHaveBeenCalledWith(PROJECT));
+  });
+
+  it("names the project shown by its folder's name, with its full path under it", async () => {
+    answerFrom(homeDisk());
+    const onChosen = choose();
+    const chosen = await screen.findByTestId("attachment-folder-chosen");
+    await waitFor(() =>
+      expect(screen.getByTestId("project-picker-name").textContent).toBe(
+        "proj",
+      ),
+    );
+    const full = screen.getByTestId("project-picker-path");
+    expect(full.textContent).toBe(PROJECT);
+    expect(full.getAttribute("title")).toBe(PROJECT);
+    expect(full.className).toContain("truncate");
+    expect(chosen.textContent).toBe(`Project: proj${PROJECT}`);
+    fireEvent.click(screen.getByRole("button", { name: "Open this project" }));
+    await waitFor(() => expect(onChosen).toHaveBeenCalledWith(PROJECT));
+  });
+
+  it("says plainly when the desktop cannot say where to start, and never waits forever", async () => {
+    mockWindows("main");
+    mockIPC(() => {
+      throw "No such file or directory (os error 2)";
+    });
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    choose();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(
+      "Hylla could not find a folder to start from. Close this and try again.",
+    );
+    expect(screen.queryByText("Finding the folder…")).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Open this project" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    err.mockRestore();
   });
 });

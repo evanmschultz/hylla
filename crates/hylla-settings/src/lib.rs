@@ -85,7 +85,7 @@ pub use artifact_type::{
 };
 pub use attachment_folders::{
     ATTACHMENT_FOLDER_DEFAULT_KEY, ATTACHMENT_FOLDER_PROJECT_PREFIX, AttachmentFolderDefault,
-    attachment_folder_key, shipped_attachment_folder_default,
+    OPEN_PROJECT_KEY, attachment_folder_key, shipped_attachment_folder_default,
 };
 pub use attachment_limits::{ATTACHMENT_LIMITS_KEY, AttachmentLimits, shipped_attachment_limits};
 pub use board_control::{

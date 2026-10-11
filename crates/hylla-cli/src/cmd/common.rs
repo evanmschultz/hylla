@@ -403,6 +403,11 @@ pub async fn open_settings_db(config_path: Option<&Utf8Path>) -> anyhow::Result<
     db.seed_default_attachment_limits()
         .await
         .with_context(|| format!("seed the attachment size limit into {path}"))?;
+    // Insert-if-absent: an agent's file from outside the project is copied
+    // into the folder this declares, and without it nothing is copied.
+    db.seed_default_attachment_folder()
+        .await
+        .with_context(|| format!("seed the attachments folder into {path}"))?;
     // Insert-if-absent: a marked copy is saved only where its keep is declared.
     db.seed_default_unsent_upload_keep()
         .await

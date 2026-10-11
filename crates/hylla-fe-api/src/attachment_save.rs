@@ -22,8 +22,11 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use hylla_settings::{SettingsDb, SettingsError};
+use hylla_work::new_file::{self, Admitted, NewFileError};
 use hylla_work::{AttachPolicy, AttachmentFile, Author, WorkError, WorkGraph, WorkNodeKind};
 use serde::{Deserialize, Serialize};
+
+pub use hylla_work::new_file::AttachmentPlace;
 
 use crate::dto::KanbanAttachment;
 use crate::work_board::{KanbanBoardError, attachment_of};
@@ -37,19 +40,6 @@ const HELD_FOR: Duration = Duration::from_secs(120);
 /// declared size limit until it is whole, so this bounds what a sender that
 /// never finishes can hold; one more is refused in words, never dropped.
 const MAX_HELD: usize = 4;
-
-/// The longest file name most file systems take, in bytes.
-const MAX_NAME_BYTES: usize = 255;
-
-/// The folder under a project's root that holds Hylla's own files. A new
-/// attachment is saved only below it, never loose in the project's tree, so
-/// a file the person adds can never land at a worktree's root.
-const PROJECT_OWN: &str = ".hylla";
-
-/// Names tried for one file before saving refuses: `photo.png`, then
-/// `photo (2).png` and on. A folder holding this many files of one name is
-/// not one a person is choosing between.
-const MAX_SAME_NAME: u32 = 1000;
 
 /// Why a new attachment was not saved or attached. Every refusal names what
 /// it refused; none leaves a file behind.
@@ -76,6 +66,34 @@ pub enum AttachmentSaveError {
     OutsideOwnFolder {
         /// The project's root, which a new choice is remembered for.
         project: String,
+    },
+    /// The folder is in no project Hylla saves files in: the `.hylla` folder
+    /// at its root is one Hylla would refuse, as the home folder's is.
+    #[error("{dir} is not a project Hylla can save attachments in: {reason}")]
+    NotAProjectFolder {
+        /// The project's root as found from the folder given.
+        dir: String,
+        /// Why its own folder is refused.
+        reason: String,
+    },
+    /// Hylla cannot write in the project's folder, as in `/` or a system
+    /// folder.
+    #[error("Hylla cannot write in {dir}: {reason}")]
+    NotWritable {
+        /// The project's root as found from the folder given.
+        dir: String,
+        /// What the system said.
+        reason: String,
+    },
+    /// A folder outside any git repository, reached without the person
+    /// choosing it, as a terminal moving there: only a repository opens that
+    /// way, so a terminal passing through never changes the project.
+    #[error(
+        "{dir} is not in a git repository; only a folder chosen in the project picker opens without one"
+    )]
+    NotInRepository {
+        /// The folder as found.
+        dir: String,
     },
     /// The folder named as a project is not a project's root.
     #[error("{dir} is not a project's root folder; its project is {project}")]
@@ -140,6 +158,19 @@ pub enum AttachmentSaveError {
         #[source]
         source: std::io::Error,
     },
+    /// A saved file was refused and could not be removed: it is still there.
+    #[error(
+        "{path} was saved, refused as an attachment ({refused}), and could not be removed: {source}"
+    )]
+    Left {
+        /// The file left behind.
+        path: String,
+        /// Why it was refused.
+        refused: String,
+        /// Why it could not be removed.
+        #[source]
+        source: std::io::Error,
+    },
     /// The id names no card.
     #[error("{id:?} is not a card")]
     NotACard {
@@ -165,26 +196,50 @@ pub enum AttachmentSaveError {
     Board(#[from] KanbanBoardError),
 }
 
-/// Where new attachments for one project go, as the app shows it before the
-/// person adds a file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AttachmentPlace {
-    /// The project's root: its git repository's, or the folder itself when
-    /// it is in none.
-    pub project: String,
-    /// Whether the project is a git repository.
-    pub in_repo: bool,
-    /// Where a new file is saved; absent until the person chooses one for a
-    /// project outside any repository, or while the folder set for the
-    /// project is not inside its `.hylla` folder.
-    pub folder: Option<String>,
-    /// Whether the project has a choice of its own, usable or not, rather
-    /// than the default.
-    pub chosen: bool,
-    /// Where Hylla's file browser opens to choose a folder: the declared
-    /// attachments folder inside the project's `.hylla` folder, else that
-    /// `.hylla` folder itself. It may not exist yet.
-    pub choose_in: String,
+impl From<NewFileError> for AttachmentSaveError {
+    fn from(e: NewFileError) -> Self {
+        use NewFileError as N;
+        match e {
+            N::NotAFolder { dir, reason } => Self::NotAFolder { dir, reason },
+            N::NotAProjectFolder { dir, reason } => Self::NotAProjectFolder { dir, reason },
+            N::NotWritable { dir, reason } => Self::NotWritable { dir, reason },
+            N::NoFolder { project } => Self::NoFolder { project },
+            N::OutsideOwnFolder { project } => Self::OutsideOwnFolder { project },
+            N::DefaultUndeclared => Self::DefaultUndeclared,
+            N::LimitsUndeclared => Self::LimitsUndeclared,
+            N::TooLarge {
+                name,
+                size,
+                max_bytes,
+            } => Self::TooLarge {
+                name,
+                size,
+                max_bytes,
+            },
+            N::BadName { name, reason } => Self::BadName { name, reason },
+            N::FolderRefused { folder, reason } => Self::FolderRefused { folder, reason },
+            N::Io {
+                folder,
+                name,
+                source,
+            } => Self::Io {
+                folder,
+                name,
+                source,
+            },
+            N::Left {
+                path,
+                refused,
+                source,
+            } => Self::Left {
+                path,
+                refused,
+                source,
+            },
+            N::Settings(e) => Self::Settings(e),
+            N::Work(e) => Self::Work(e),
+        }
+    }
 }
 
 /// One file saved for attaching: where it is and what it held.
@@ -232,6 +287,10 @@ pub struct AttachmentSaveRefusal {
     /// another device, such as the phone, names it as the thing to open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_folder: Option<String>,
+    /// True when the folder given is no project Hylla saves files in, so the
+    /// person is asked to choose a project.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub choose_project: bool,
 }
 
 /// `e` in words the person adding a file can act on.
@@ -243,12 +302,14 @@ pub fn attachment_save_refusal(e: &AttachmentSaveError) -> AttachmentSaveRefusal
         detail: None,
         choose_folder_for: None,
         open_folder: None,
+        choose_project: false,
     };
     let with_detail = |error: String| AttachmentSaveRefusal {
         error,
         detail: Some(e.to_string()),
         choose_folder_for: None,
         open_folder: None,
+        choose_project: false,
     };
     match e {
         E::NoFolder { project } => AttachmentSaveRefusal {
@@ -257,12 +318,38 @@ pub fn attachment_save_refusal(e: &AttachmentSaveError) -> AttachmentSaveRefusal
             detail: Some(format!("Project: {project}")),
             choose_folder_for: Some(project.clone()),
             open_folder: None,
+            choose_project: false,
         },
         E::OutsideOwnFolder { project } => AttachmentSaveRefusal {
             error: "Files go in this project's .hylla folder. Choose a folder there.".to_owned(),
             detail: Some(format!("Project: {project}")),
             choose_folder_for: Some(project.clone()),
             open_folder: None,
+            choose_project: false,
+        },
+        E::NotAProjectFolder { .. } => AttachmentSaveRefusal {
+            error: "That folder is not a project Hylla saves files in. Choose a project."
+                .to_owned(),
+            detail: Some(e.to_string()),
+            choose_folder_for: None,
+            open_folder: None,
+            choose_project: true,
+        },
+        E::NotWritable { .. } => AttachmentSaveRefusal {
+            error: "Hylla cannot write in that folder, so it cannot be a project. Choose a folder of your own."
+                .to_owned(),
+            detail: Some(e.to_string()),
+            choose_folder_for: None,
+            open_folder: None,
+            choose_project: true,
+        },
+        E::NotInRepository { .. } => AttachmentSaveRefusal {
+            error: "That folder is not in a git repository. To use it as the project, choose it in the project picker."
+                .to_owned(),
+            detail: Some(e.to_string()),
+            choose_folder_for: None,
+            open_folder: None,
+            choose_project: true,
         },
         E::TooLarge {
             name,
@@ -293,9 +380,19 @@ pub fn attachment_save_refusal(e: &AttachmentSaveError) -> AttachmentSaveRefusal
             with_detail(format!("{name} did not arrive whole. Add it again."))
         }
         E::Io { name, .. } => with_detail(format!("Hylla could not save {name}.")),
-        E::NotAFolder { .. } | E::NotAProject { .. } => {
-            with_detail("Hylla cannot tell which project this is.".to_owned())
-        }
+        E::Left { .. } => with_detail(
+            "Hylla could not add this file, and could not remove the copy it saved.".to_owned(),
+        ),
+        // The folder named has gone, or never was one: the person is asked
+        // for a project, never left at a refusal with nothing to do.
+        E::NotAFolder { .. } => AttachmentSaveRefusal {
+            error: "That folder is gone, or is not one Hylla can use. Choose a project.".to_owned(),
+            detail: Some(e.to_string()),
+            choose_folder_for: None,
+            open_folder: None,
+            choose_project: true,
+        },
+        E::NotAProject { .. } => with_detail("Hylla cannot tell which project this is.".to_owned()),
         E::NotACard { .. } | E::TargetNotOnCard { .. } => {
             with_detail("This card changed, so the file was not attached.".to_owned())
         }
@@ -353,6 +450,7 @@ pub fn inside_open_folders(
             detail: Some(format!("{label}: {path}")),
             choose_folder_for: None,
             open_folder: Some(path.to_owned()),
+            choose_project: false,
         }),
     }
 }
@@ -409,118 +507,111 @@ impl OpenFolders {
     }
 }
 
-fn utf8(dir: &Path) -> Result<String, AttachmentSaveError> {
-    dir.to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| AttachmentSaveError::NotAFolder {
-            dir: dir.display().to_string(),
-            reason: "its path is not valid UTF-8".to_owned(),
-        })
+/// The root of the project `dir` is in, when it is one Hylla saves files in
+/// ([`new_file::project_for`]).
+///
+/// # Errors
+/// [`AttachmentSaveError::NotAFolder`] for a `dir` that is not an existing
+/// folder; [`AttachmentSaveError::NotAProjectFolder`] when Hylla would refuse
+/// to save in the root's `.hylla` folder.
+pub fn project_for(work: &WorkGraph, dir: &Path) -> Result<String, AttachmentSaveError> {
+    Ok(new_file::project_for(work, dir)?)
 }
 
-/// `dir`'s real path, its project's root, and its git repository's root when
-/// it is in one: the nearest folder at or above it holding `.git`, which a
-/// linked worktree holds as a file.
-fn project_of(dir: &Path) -> Result<(PathBuf, Option<PathBuf>), AttachmentSaveError> {
-    let not_a_folder = |reason: String| AttachmentSaveError::NotAFolder {
-        dir: dir.display().to_string(),
-        reason,
+/// The project the desktop has open, as every surface reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenProject {
+    /// The project's root; absent when none is open, and the person is asked
+    /// to choose one before a file can be added.
+    pub project: Option<String>,
+}
+
+/// The project the desktop has open. One whose folder has gone, or that
+/// Hylla would no longer save in, is no longer open, and its row goes.
+///
+/// # Errors
+/// Settings failures.
+pub async fn open_project(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+) -> Result<OpenProject, AttachmentSaveError> {
+    Ok(open_project_checked(work, settings).await?.0)
+}
+
+/// [`open_project`], and whether this read closed a project that had gone:
+/// a host tells its windows and the paired phone, which would otherwise keep
+/// offering a place Hylla refuses until they next asked.
+///
+/// # Errors
+/// Settings failures.
+pub async fn open_project_checked(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+) -> Result<(OpenProject, bool), AttachmentSaveError> {
+    let Some(project) = settings.open_project().await? else {
+        return Ok((OpenProject { project: None }, false));
     };
-    if !dir.is_absolute() {
-        return Err(not_a_folder("it is not an absolute path".to_owned()));
+    if project_for(work, Path::new(&project)).is_ok_and(|root| root == project) {
+        return Ok((
+            OpenProject {
+                project: Some(project),
+            },
+            false,
+        ));
     }
-    let real = std::fs::canonicalize(dir).map_err(|e| not_a_folder(e.to_string()))?;
-    if !real.is_dir() {
-        return Err(not_a_folder("it is not a folder".to_owned()));
-    }
-    let repo = real
-        .ancestors()
-        .find(|a| a.join(".git").exists())
-        .map(Path::to_path_buf);
-    Ok((repo.clone().unwrap_or_else(|| real.clone()), repo))
+    tracing::warn!(%project, "the open project is gone or refused; none is open now");
+    settings.open_project_set(None).await?;
+    Ok((OpenProject { project: None }, true))
 }
 
-/// Why `folder` is not below `project`'s own `.hylla` folder, or `None` when
-/// it is. `project` is a real path. `folder` is judged by its real path, as
-/// far as it exists, so a link below `.hylla` that leads out of it is
-/// outside; a `..` is refused outright, since below a part that does not
-/// exist yet it cannot be resolved. `.hylla` itself holds Hylla's own files,
-/// so only a folder below it is a place for attachments.
-fn own_folder_refusal(project: &Path, folder: &Path) -> Option<String> {
-    let own = project.join(PROJECT_OWN);
-    let refused = || Some(format!("it is not inside {}", own.display()));
-    if !folder.is_absolute()
-        || folder
-            .components()
-            .any(|part| matches!(part, Component::ParentDir))
-    {
-        return refused();
+/// Opens the project `dir` is in, and answers it with whether it changed. A
+/// folder in no project Hylla saves files in, such as the home folder or one
+/// Hylla cannot write in, is refused and leaves the open project as it was.
+///
+/// `chosen` says the person picked `dir` in the project picker. Without that,
+/// as when a terminal moves folders, only a folder in a git repository opens
+/// a project: a terminal passing through a loose folder never changes it.
+///
+/// # Errors
+/// As [`project_for`]; [`AttachmentSaveError::NotInRepository`] for a folder
+/// outside any repository not `chosen`; settings failures.
+pub async fn open_project_set(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    dir: &Path,
+    chosen: bool,
+) -> Result<(OpenProject, bool), AttachmentSaveError> {
+    let project = project_for(work, dir)?;
+    if !chosen && new_file::project_root(dir)?.1.is_none() {
+        return Err(AttachmentSaveError::NotInRepository { dir: project });
     }
-    let real = folder
-        .ancestors()
-        .find(|a| a.exists())
-        .and_then(|existing| {
-            let rest = folder.strip_prefix(existing).ok()?;
-            Some(std::fs::canonicalize(existing).ok()?.join(rest))
-        });
-    match real {
-        Some(real) if real.starts_with(&own) && real != own => None,
-        _ => refused(),
+    let before = open_project(work, settings).await?;
+    let changed = before.project.as_deref() != Some(project.as_str());
+    if changed {
+        settings.open_project_set(Some(&project)).await?;
     }
+    Ok((
+        OpenProject {
+            project: Some(project),
+        },
+        changed,
+    ))
 }
 
 /// Where a new attachment made while working in `dir` is saved.
 ///
 /// # Errors
 /// [`AttachmentSaveError::NotAFolder`] for a `dir` that is not an existing
-/// folder; [`AttachmentSaveError::DefaultUndeclared`] for a repository with
-/// no default declared and no folder of its own; settings failures.
+/// folder; [`AttachmentSaveError::NotAProjectFolder`] for a folder in no
+/// project Hylla saves files in; [`AttachmentSaveError::DefaultUndeclared`]
+/// for a repository with no default declared and no folder of its own;
+/// settings failures.
 pub async fn attachment_place(
+    work: &WorkGraph,
     settings: &SettingsDb,
     dir: &Path,
 ) -> Result<AttachmentPlace, AttachmentSaveError> {
-    let (root, repo) = project_of(dir)?;
-    let project = utf8(&root)?;
-    let default = settings.attachment_folder_default().await?;
-    let usable = |folder: PathBuf| {
-        own_folder_refusal(&root, &folder)
-            .is_none()
-            .then_some(folder)
-    };
-    let declared = default
-        .as_ref()
-        .and_then(|default| usable(root.join(&default.in_repo)));
-    let choose_in = utf8(&declared.clone().unwrap_or_else(|| root.join(PROJECT_OWN)))?;
-    if let Some(folder) = settings.attachment_folder_for(&project).await? {
-        // A row outside `.hylla` is the person's to replace, so it is kept;
-        // it is never used, and a save asks them to choose again.
-        let folder = usable(PathBuf::from(folder))
-            .map(|f| utf8(&f))
-            .transpose()?;
-        return Ok(AttachmentPlace {
-            project,
-            in_repo: repo.is_some(),
-            folder,
-            chosen: true,
-            choose_in,
-        });
-    }
-    let folder = match &repo {
-        Some(_) => {
-            if default.is_none() {
-                return Err(AttachmentSaveError::DefaultUndeclared);
-            }
-            declared.as_deref().map(utf8).transpose()?
-        }
-        None => None,
-    };
-    Ok(AttachmentPlace {
-        project,
-        in_repo: repo.is_some(),
-        folder,
-        chosen: false,
-        choose_in,
-    })
+    Ok(new_file::attachment_place(work, settings, dir).await?)
 }
 
 /// Records `folder` as where `project` saves new attachments, or removes the
@@ -537,8 +628,8 @@ pub async fn attachment_place_choose(
     folder: Option<&str>,
 ) -> Result<AttachmentPlace, AttachmentSaveError> {
     let given = Path::new(project);
-    let (root, _) = project_of(given)?;
-    let root_text = utf8(&root)?;
+    let root_text = project_for(work, given)?;
+    let root = PathBuf::from(&root_text);
     if std::fs::canonicalize(given).ok().as_deref() != Some(root.as_path()) {
         return Err(AttachmentSaveError::NotAProject {
             dir: project.to_owned(),
@@ -546,7 +637,7 @@ pub async fn attachment_place_choose(
         });
     }
     if let Some(folder) = folder {
-        if let Some(reason) = own_folder_refusal(&root, Path::new(folder)) {
+        if let Some(reason) = new_file::own_folder_refusal(&root, Path::new(folder)) {
             return Err(AttachmentSaveError::FolderRefused {
                 folder: folder.to_owned(),
                 reason,
@@ -564,130 +655,13 @@ pub async fn attachment_place_choose(
     settings
         .attachment_folder_for_set(&root_text, folder)
         .await?;
-    attachment_place(settings, &root).await
+    attachment_place(work, settings, &root).await
 }
 
-/// `name` as a file name to save under, or why it cannot be one. Nothing is
-/// changed silently: a name that would put the file anywhere but the folder,
-/// or hide it, is refused.
-fn file_name_of(name: &str) -> Result<String, AttachmentSaveError> {
-    let refuse = |reason| AttachmentSaveError::BadName {
-        name: name.to_owned(),
-        reason,
-    };
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return Err(refuse("it is empty"));
-    }
-    if trimmed.contains(['/', '\\', '\0']) {
-        return Err(refuse("a name cannot hold a slash"));
-    }
-    if trimmed.starts_with('.') {
-        return Err(refuse("a name starting with a dot hides the file"));
-    }
-    if trimmed.len() > MAX_NAME_BYTES {
-        return Err(refuse("it is longer than a file name can be"));
-    }
-    if Path::new(trimmed).components().count() != 1
-        || !matches!(
-            Path::new(trimmed).components().next(),
-            Some(Component::Normal(_))
-        )
-    {
-        return Err(refuse("it is not a plain file name"));
-    }
-    Ok(trimmed.to_owned())
-}
-
-/// `name`, then `stem (2).ext` and on, for the `n`th try.
-fn numbered(name: &str, n: u32) -> String {
-    if n == 1 {
-        return name.to_owned();
-    }
-    match name.rfind('.') {
-        Some(dot) if dot > 0 => format!("{} ({n}){}", &name[..dot], &name[dot..]),
-        _ => format!("{name} ({n})"),
-    }
-}
-
-/// Writes `bytes` as a new file in `folder` under `name`, or the first free
-/// numbered form of it. An existing file is never replaced.
-fn write_new(folder: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, AttachmentSaveError> {
-    let (path, file) = claim_new(folder, name)?;
-    write_claimed(folder, name, &path, file, bytes)?;
-    Ok(path)
-}
-
-/// Creates an empty new file in `folder` under `name`, or the first free
-/// numbered form of it, and answers it open for writing. An existing file is
-/// never replaced.
-fn claim_new(folder: &Path, name: &str) -> Result<(PathBuf, std::fs::File), AttachmentSaveError> {
-    let io = |source| AttachmentSaveError::Io {
-        folder: folder.display().to_string(),
-        name: name.to_owned(),
-        source,
-    };
-    std::fs::create_dir_all(folder).map_err(io)?;
-    for n in 1..=MAX_SAME_NAME {
-        let path = folder.join(numbered(name, n));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(file) => return Ok((path, file)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(io(e)),
-        }
-    }
-    Err(AttachmentSaveError::BadName {
-        name: name.to_owned(),
-        reason: "the folder already holds too many files of that name",
-    })
-}
-
-/// Writes `bytes` whole into `file`, claimed at `path`; a failed write removes
-/// the file.
-fn write_claimed(
-    folder: &Path,
-    name: &str,
-    path: &Path,
-    mut file: std::fs::File,
-    bytes: &[u8],
-) -> Result<(), AttachmentSaveError> {
-    if let Err(source) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        remove_written(path);
-        return Err(AttachmentSaveError::Io {
-            folder: folder.display().to_string(),
-            name: name.to_owned(),
-            source,
-        });
-    }
-    Ok(())
-}
-
-/// `candidate` is `name` or a numbered form of it, as [`claim_new`] names a
-/// file saved as `name`.
-fn named_as(candidate: &str, name: &str) -> bool {
-    if candidate == name {
-        return true;
-    }
-    let (stem, ext) = match name.rfind('.') {
-        Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
-        _ => (name, ""),
-    };
-    candidate
-        .strip_prefix(stem)
-        .and_then(|rest| rest.strip_prefix(" ("))
-        .and_then(|rest| rest.strip_suffix(ext))
-        .and_then(|rest| rest.strip_suffix(')'))
-        .and_then(|n| n.parse::<u32>().ok())
-        .is_some_and(|n| (2..=MAX_SAME_NAME).contains(&n) && numbered(name, n) == candidate)
-}
-
-/// Removes a file this module wrote and could not finish.
-fn remove_written(path: &Path) {
-    if let Err(e) = std::fs::remove_file(path) {
+/// Removes a file Hylla wrote and could not finish, or a holding copy it no
+/// longer needs.
+fn remove_logged(path: &Path) {
+    if let Err(e) = new_file::remove_written(path) {
         // A file left here holds bytes the person sent, never anyone else's;
         // the refusal already names the folder.
         tracing::warn!(path = %path.display(), error = %e, "could not remove an unfinished attachment");
@@ -696,11 +670,7 @@ fn remove_written(path: &Path) {
 
 /// The declared size limit, refused rather than defaulted when absent.
 async fn max_bytes(settings: &SettingsDb) -> Result<NonZeroU64, AttachmentSaveError> {
-    Ok(settings
-        .attachment_limits()
-        .await?
-        .ok_or(AttachmentSaveError::LimitsUndeclared)?
-        .max_bytes)
+    Ok(new_file::max_bytes(settings).await?)
 }
 
 /// Everything a save checks before a byte arrives: the name, the folder and
@@ -712,51 +682,7 @@ pub(crate) async fn admit(
     name: &str,
     total: u64,
 ) -> Result<Admitted, AttachmentSaveError> {
-    let name = file_name_of(name)?;
-    let place = attachment_place(settings, Path::new(dir)).await?;
-    let folder = match place.folder {
-        Some(folder) => folder,
-        // A folder is set but is not inside `.hylla`: a different question
-        // from a project that never had one.
-        None if place.chosen || place.in_repo => {
-            return Err(AttachmentSaveError::OutsideOwnFolder {
-                project: place.project,
-            });
-        }
-        None => {
-            return Err(AttachmentSaveError::NoFolder {
-                project: place.project,
-            });
-        }
-    };
-    let max = max_bytes(settings).await?;
-    if total > max.get() {
-        return Err(AttachmentSaveError::TooLarge {
-            name,
-            size: total,
-            max_bytes: max.get(),
-        });
-    }
-    let policy = work.attach_policy(AttachPolicy::new(max));
-    let folder = PathBuf::from(folder);
-    if let Some(reason) = policy.folder_refusal(&folder) {
-        return Err(AttachmentSaveError::FolderRefused {
-            folder: folder.display().to_string(),
-            reason,
-        });
-    }
-    Ok(Admitted {
-        name,
-        folder,
-        policy,
-    })
-}
-
-/// A save that passed every check made before its bytes.
-pub(crate) struct Admitted {
-    name: String,
-    folder: PathBuf,
-    policy: AttachPolicy,
+    Ok(new_file::admit(work, settings, dir, name, total).await?)
 }
 
 /// Saves `bytes` and reads the saved file back as an attachment would be, so
@@ -767,20 +693,14 @@ pub(crate) async fn save(
     bytes: Vec<u8>,
 ) -> Result<SavedAttachment, AttachmentSaveError> {
     tokio::task::spawn_blocking(move || {
-        let path = write_new(&admitted.folder, &admitted.name, &bytes)?;
-        match AttachmentFile::probe(&path, None, &admitted.policy) {
-            Ok(file) => Ok(SavedAttachment::from(&file)),
-            Err(e) => {
-                remove_written(&path);
-                Err(e.into())
-            }
-        }
+        new_file::save(&admitted, &bytes).map(|file| SavedAttachment::from(&file))
     })
     .await
     .map_err(|e| AttachmentSaveError::Upload {
         name: String::new(),
         reason: format!("the save stopped: {e}"),
     })?
+    .map_err(AttachmentSaveError::from)
 }
 
 /// One part of a file being sent, as the sender describes it.
@@ -981,10 +901,7 @@ async fn save_whole(
     bytes: Vec<u8>,
     part: &UploadPart,
 ) -> Result<SavedAttachment, AttachmentSaveError> {
-    match part.send.as_deref() {
-        Some(key) => save_for_send(work, settings, admitted, bytes, key).await,
-        None => save(admitted, bytes).await,
-    }
+    save_new(work, settings, admitted, bytes, part.send.as_deref()).await
 }
 
 /// Saves `bytes` for the send `key`, to be linked only by it.
@@ -1052,7 +969,7 @@ async fn save_recorded(
     }
 
     let (folder, name) = (admitted.folder.clone(), admitted.name.clone());
-    let (path, file) = tokio::task::spawn_blocking(move || claim_new(&folder, &name))
+    let (path, file) = tokio::task::spawn_blocking(move || new_file::claim_new(&folder, &name))
         .await
         .map_err(|e| AttachmentSaveError::Upload {
             name: String::new(),
@@ -1069,24 +986,19 @@ async fn save_recorded(
         }),
     };
     if let Err(e) = recorded {
-        remove_written(&path);
+        remove_logged(&path);
         return Err(e);
     }
     tokio::task::spawn_blocking(move || {
-        write_claimed(&admitted.folder, &admitted.name, &path, file, &bytes)?;
-        match AttachmentFile::probe(&path, None, &admitted.policy) {
-            Ok(file) => Ok(SavedAttachment::from(&file)),
-            Err(e) => {
-                remove_written(&path);
-                Err(e.into())
-            }
-        }
+        new_file::write_claimed(&admitted.folder, &admitted.name, &path, file, &bytes)?;
+        new_file::read_back(&admitted, &path).map(|file| SavedAttachment::from(&file))
     })
     .await
     .map_err(|e| AttachmentSaveError::Upload {
         name: String::new(),
         reason: format!("the save stopped: {e}"),
     })?
+    .map_err(AttachmentSaveError::from)
 }
 
 /// The file among `saved` that is this one, saved before for the same send:
@@ -1109,7 +1021,7 @@ fn already_saved(
         let named = path
             .file_name()
             .and_then(|n| n.to_str())
-            .is_some_and(|n| named_as(n, &admitted.name));
+            .is_some_and(|n| new_file::named_as(n, &admitted.name));
         if path.parent() != Some(admitted.folder.as_path()) || !named {
             continue;
         }
@@ -1152,25 +1064,127 @@ pub async fn copy_in(
     dir: &str,
     source: &str,
 ) -> Result<SavedAttachment, AttachmentSaveError> {
+    copy_in_for(work, settings, dir, source, None).await
+}
+
+/// Saves `bytes` as admitted: for the send `send` when one is named, so a
+/// file the send never links is removed when it lands, else as any new file.
+async fn save_new(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    admitted: Admitted,
+    bytes: Vec<u8>,
+    send: Option<&str>,
+) -> Result<SavedAttachment, AttachmentSaveError> {
+    match send {
+        Some(key) => save_for_send(work, settings, admitted, bytes, key).await,
+        None => save(admitted, bytes).await,
+    }
+}
+
+/// The key `send` names, refused unless it is one a send is written under.
+fn send_key(name: &str, send: Option<&str>) -> Result<(), AttachmentSaveError> {
+    match send {
+        Some(key) if !hylla_settings::is_send_key(key) => Err(AttachmentSaveError::Upload {
+            name: name.to_owned(),
+            reason: "its send is not 1 to 64 letters, digits or dashes".to_owned(),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// [`copy_in`], saved for the send `send` when one is named.
+async fn copy_in_for(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    dir: &str,
+    source: &str,
+    send: Option<&str>,
+) -> Result<SavedAttachment, AttachmentSaveError> {
     let name = Path::new(source)
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or_default()
         .to_owned();
-    let policy = work.attach_policy(AttachPolicy::new(max_bytes(settings).await?));
-    let source = PathBuf::from(source);
-    let (file, bytes) = tokio::task::spawn_blocking(move || {
-        let file = AttachmentFile::probe(&source, None, &policy)?;
-        let bytes = file.read_verified(&policy)?;
-        Ok::<_, WorkError>((file, bytes))
+    send_key(&name, send)?;
+    let (name, bytes) = new_file::read_for_copy(work, settings, source).await?;
+    let admitted = admit(work, settings, dir, &name, bytes.len() as u64).await?;
+    save_new(work, settings, admitted, bytes, send).await
+}
+
+/// Saves a file the person dropped as a new attachment made while working in
+/// `dir`. A screenshot's floating thumbnail, or a file Photos or Safari
+/// promised, is gone once the drag ends, so the drop catcher copied it into
+/// `held_in`, Hylla's holding folder; that folder is inside Hylla's own data
+/// folder, which every attach refuses to read. Such a copy is Hylla's own and
+/// holds only what the person dropped, so it is read where Hylla put it and
+/// removed once saved. Only a regular file whose real path is inside
+/// `held_in` counts: a link there, or any other file, goes through
+/// [`copy_in`] and every refusal it makes. `send` names the send the file is
+/// saved for, as [`UploadPart::send`] does.
+///
+/// # Errors
+/// As [`copy_in`]; for a held copy, a refusal of the save, or a read that
+/// fails.
+pub async fn copy_in_dropped(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    dir: &str,
+    source: &str,
+    held_in: &Path,
+    send: Option<&str>,
+) -> Result<SavedAttachment, AttachmentSaveError> {
+    let path = PathBuf::from(source);
+    let held = match (
+        std::fs::canonicalize(held_in),
+        std::fs::symlink_metadata(&path),
+        std::fs::canonicalize(&path),
+    ) {
+        (Ok(holding), Ok(meta), Ok(real)) if meta.is_file() && real.starts_with(&holding) => {
+            Some((real, meta.len()))
+        }
+        _ => None,
+    };
+    let Some((real, size)) = held else {
+        return copy_in_for(work, settings, dir, source, send).await;
+    };
+    let name = real
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_owned();
+    send_key(&name, send)?;
+    let admitted = admit(work, settings, dir, &name, size).await?;
+    let max = max_bytes(settings).await?.get();
+    let reading = real.clone();
+    let bytes = tokio::task::spawn_blocking(move || {
+        let mut bytes = Vec::new();
+        std::fs::File::open(&reading)
+            .and_then(|file| {
+                std::io::Read::read_to_end(&mut std::io::Read::take(file, max + 1), &mut bytes)
+            })
+            .map(|_| bytes)
     })
     .await
     .map_err(|e| AttachmentSaveError::Upload {
         name: name.clone(),
         reason: format!("the read stopped: {e}"),
-    })??;
-    let admitted = admit(work, settings, dir, &name, file.size()).await?;
-    save(admitted, bytes).await
+    })?
+    .map_err(|source| AttachmentSaveError::Io {
+        folder: held_in.display().to_string(),
+        name: name.clone(),
+        source,
+    })?;
+    if bytes.len() as u64 > max {
+        return Err(AttachmentSaveError::TooLarge {
+            name,
+            size: bytes.len() as u64,
+            max_bytes: max,
+        });
+    }
+    let saved = save_new(work, settings, admitted, bytes, send).await?;
+    remove_logged(&real);
+    Ok(saved)
 }
 
 /// Attaches files already on this computer to `card_id`, or to the node
@@ -1337,7 +1351,7 @@ mod tests {
     async fn a_file_in_a_repository_lands_in_its_declared_folder() {
         let (_root, repo) = repo();
         let (work, settings, uploads) = (work().await, settings().await, Uploads::default());
-        let place = attachment_place(&settings, &repo.join("src/deep"))
+        let place = attachment_place(&work, &settings, &repo.join("src/deep"))
             .await
             .expect("place");
         let folder = repo.join(".hylla/attachments");
@@ -1406,7 +1420,9 @@ mod tests {
             .join("notes");
         std::fs::create_dir_all(&plain).expect("plain");
         let (work, settings, uploads) = (work().await, settings().await, Uploads::default());
-        let place = attachment_place(&settings, &plain).await.expect("place");
+        let place = attachment_place(&work, &settings, &plain)
+            .await
+            .expect("place");
         assert_eq!((place.in_repo, place.folder.as_deref()), (false, None));
         // The browser opens where the folder would be, made or not.
         assert_eq!(
@@ -1489,7 +1505,7 @@ mod tests {
         .expect("the root");
         assert_eq!(place.folder, Some(mine.display().to_string()));
         assert!(place.chosen && place.in_repo);
-        let from_inside = attachment_place(&settings, &repo.join("src/deep"))
+        let from_inside = attachment_place(&work, &settings, &repo.join("src/deep"))
             .await
             .expect("place");
         assert_eq!(from_inside, place);
@@ -1564,7 +1580,9 @@ mod tests {
             .attachment_folder_for_set(&project, Some(&project))
             .await
             .expect("a row set before the rule");
-        let place = attachment_place(&settings, &repo).await.expect("place");
+        let place = attachment_place(&work, &settings, &repo)
+            .await
+            .expect("place");
         assert_eq!(
             place,
             AttachmentPlace {
@@ -1616,7 +1634,9 @@ mod tests {
             })
             .await
             .expect("declared");
-        let place = attachment_place(&settings, &repo).await.expect("place");
+        let place = attachment_place(&work, &settings, &repo)
+            .await
+            .expect("place");
         assert_eq!(place.folder, None);
         assert_eq!(place.choose_in, repo.join(".hylla").display().to_string());
         let refused = whole(&uploads, &work, &settings, &repo, "photo.png", b"x")
@@ -1740,6 +1760,185 @@ mod tests {
                 .expect("read"),
             None
         );
+    }
+
+    /// A folder whose own `.hylla` folder Hylla would refuse to save in, such
+    /// as the home folder or Hylla's data folder, is no project: Hylla never
+    /// offers it as where files go, so nothing is offered only to be refused.
+    #[tokio::test]
+    async fn a_folder_hylla_would_refuse_to_save_in_is_no_project() {
+        let data = tempfile::tempdir().expect("data");
+        let data_dir = std::fs::canonicalize(data.path()).expect("real");
+        std::fs::create_dir_all(data_dir.join(".git")).expect("git");
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped"));
+        let path = camino::Utf8PathBuf::from_path_buf(data_dir.join("work.db")).expect("utf8");
+        let work = WorkGraph::open_at(&path, &cascade).await.expect("work");
+        let settings = settings().await;
+        let refused = attachment_place(&work, &settings, &data_dir)
+            .await
+            .expect_err("no project");
+        assert!(
+            matches!(&refused, AttachmentSaveError::NotAProjectFolder { dir, .. } if *dir == data_dir.display().to_string()),
+            "{refused:?}"
+        );
+        let words = attachment_save_refusal(&refused);
+        assert!(words.choose_project, "{words:?}");
+        assert!(matches!(
+            project_for(&work, &data_dir),
+            Err(AttachmentSaveError::NotAProjectFolder { .. })
+        ));
+        let (_root, repo) = repo();
+        assert_eq!(
+            project_for(&work, &repo.join("src/deep")).expect("project"),
+            repo.display().to_string()
+        );
+    }
+
+    /// Choosing a folder in the project picker opens a loose folder, never
+    /// one Hylla would refuse to save in: the home folder and Hylla's own data
+    /// folder are refused even when chosen, and the open project stays.
+    #[tokio::test]
+    async fn the_home_folder_and_hyllas_data_folder_never_open_even_when_chosen() {
+        let data = tempfile::tempdir().expect("data");
+        let data_dir = std::fs::canonicalize(data.path()).expect("real");
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped"));
+        let path = camino::Utf8PathBuf::from_path_buf(data_dir.join("work.db")).expect("utf8");
+        let work = WorkGraph::open_at(&path, &cascade).await.expect("work");
+        let settings = settings().await;
+        let (_root, repo) = repo();
+        open_project_set(&work, &settings, &repo, false)
+            .await
+            .expect("a repository opens");
+        // The home folder the policy guards: `~/.hylla` is a hidden entry in it.
+        let home = hylla_config::user_ssh_dir()
+            .and_then(|ssh| ssh.parent().map(Path::to_path_buf))
+            .expect("this account has a home folder");
+        let home = std::fs::canonicalize(home).expect("real home");
+        for refused in [&home, &data_dir] {
+            let err = open_project_set(&work, &settings, refused, true)
+                .await
+                .expect_err("refused even when chosen");
+            assert!(
+                matches!(&err, AttachmentSaveError::NotAProjectFolder { dir, .. } if *dir == refused.display().to_string()),
+                "{}: {err:?}",
+                refused.display()
+            );
+            assert!(attachment_save_refusal(&err).choose_project, "{err:?}");
+            assert_eq!(
+                open_project(&work, &settings).await.expect("read").project,
+                Some(repo.display().to_string()),
+                "{}: a refusal leaves the open project as it was",
+                refused.display()
+            );
+        }
+    }
+
+    /// A terminal moving folders opens a project only inside a git
+    /// repository; a folder outside one opens only when the person chooses it
+    /// in the project picker. A refusal leaves the open project as it was.
+    #[tokio::test]
+    async fn only_a_repository_opens_unless_the_person_chooses_the_folder() {
+        let (_root, repo) = repo();
+        let (work, settings) = (work().await, settings().await);
+        let (open, _) = open_project_set(&work, &settings, &repo.join("src/deep"), false)
+            .await
+            .expect("a folder in a repository opens it");
+        assert_eq!(open.project, Some(repo.display().to_string()));
+
+        let loose = tempfile::tempdir().expect("loose");
+        let loose = std::fs::canonicalize(loose.path()).expect("real");
+        let refused = open_project_set(&work, &settings, &loose, false)
+            .await
+            .expect_err("a terminal in a folder outside any repository");
+        assert!(
+            matches!(&refused, AttachmentSaveError::NotInRepository { .. }),
+            "{refused:?}"
+        );
+        let words = attachment_save_refusal(&refused);
+        assert!(words.choose_project, "{words:?}");
+        assert_eq!(
+            open_project(&work, &settings).await.expect("read").project,
+            Some(repo.display().to_string()),
+            "a refusal leaves the open project as it was"
+        );
+
+        let (open, changed) = open_project_set(&work, &settings, &loose, true)
+            .await
+            .expect("chosen in the picker");
+        assert_eq!(
+            (open.project, changed),
+            (Some(loose.display().to_string()), true)
+        );
+    }
+
+    /// A folder Hylla cannot write in is never a project, whoever names it:
+    /// `/`, and a folder made read-only.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_hylla_cannot_write_in_is_never_a_project() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (work, settings) = (work().await, settings().await);
+        for chosen in [false, true] {
+            let refused = open_project_set(&work, &settings, Path::new("/"), chosen)
+                .await
+                .expect_err("/ is no project");
+            assert!(
+                matches!(&refused, AttachmentSaveError::NotWritable { dir, .. } if dir == "/"),
+                "chosen {chosen}: {refused:?}"
+            );
+            assert!(attachment_save_refusal(&refused).choose_project);
+        }
+
+        let (_root, repo) = repo();
+        std::fs::set_permissions(&repo, std::fs::Permissions::from_mode(0o555)).expect("read-only");
+        let refused = open_project_set(&work, &settings, &repo.join("src"), false).await;
+        let place = attachment_place(&work, &settings, &repo).await;
+        std::fs::set_permissions(&repo, std::fs::Permissions::from_mode(0o755))
+            .expect("writable again");
+        assert!(
+            matches!(&refused, Err(AttachmentSaveError::NotWritable { .. })),
+            "{refused:?}"
+        );
+        assert!(
+            matches!(&place, Err(AttachmentSaveError::NotWritable { .. })),
+            "{place:?}"
+        );
+        assert_eq!(
+            open_project(&work, &settings).await.expect("read").project,
+            None
+        );
+        // Writable once its `.hylla` folder is, even below a read-only root:
+        // that folder is where every file goes.
+        std::fs::create_dir_all(repo.join(".hylla")).expect("own folder");
+        std::fs::set_permissions(&repo, std::fs::Permissions::from_mode(0o555)).expect("read-only");
+        let opened = open_project_set(&work, &settings, &repo, false).await;
+        std::fs::set_permissions(&repo, std::fs::Permissions::from_mode(0o755))
+            .expect("writable again");
+        assert_eq!(
+            opened.expect("its .hylla folder is writable").0.project,
+            Some(repo.display().to_string())
+        );
+    }
+
+    /// A project whose folder has gone, as one moved away while it was open,
+    /// asks the person for a project rather than ending at a refusal.
+    #[tokio::test]
+    async fn a_project_folder_that_has_gone_asks_for_a_project() {
+        let (root, repo) = repo();
+        let (work, settings) = (work().await, settings().await);
+        std::fs::remove_dir_all(&repo).expect("the project goes");
+        let refused = attachment_place(&work, &settings, &repo)
+            .await
+            .expect_err("gone");
+        assert!(
+            matches!(refused, AttachmentSaveError::NotAFolder { .. }),
+            "{refused:?}"
+        );
+        assert!(attachment_save_refusal(&refused).choose_project);
+        drop(root);
     }
 
     /// A file larger than one part arrives whole only in order; a part out

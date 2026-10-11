@@ -36,12 +36,16 @@ function plainSize(bytes: number): string {
   return `${(bytes / GIB).toFixed(1)} GB`;
 }
 
+/** `BaseDirectory.Home`, as `homeDir()` names the folder it asks for. */
+export const HOME_DIRECTORY = 21;
+
 /** A refusal as a desktop command rejects with it. */
 export type Refusal = {
   error: string;
   detail?: string;
   choose_folder_for?: string;
   open_folder?: string;
+  choose_project?: boolean;
 };
 
 /** The `x-hylla-part` header of one part, as the client writes it. */
@@ -102,21 +106,161 @@ export class FakeAttachments {
   readonly maxBytes: number;
   /** The folders open in Hylla; every folder when absent. */
   open: string[] | undefined;
+  /** The project the desktop has open, as `hylla_open_project` answers. */
+  opened: string | null = null;
+  /** Where the desktop was started, as `workspace_current_dir` answers. */
+  readonly startedIn: string;
+  /**
+   * Folders the desktop refuses as no project, as it refuses the home folder
+   * and its own data folder: their `.hylla` folder is one it never saves in.
+   * A test adds one to refuse a folder from then on.
+   */
+  readonly noProject: string[];
+  /**
+   * Folders Hylla cannot write in, such as `/`: refused as a project
+   * whoever names them. A test adds one as the disk takes away Hylla's write.
+   */
+  readonly unwritable: string[];
+  /**
+   * Hylla's holding folder, where the desktop keeps a copy of a file whose
+   * original goes once the drag ends, as a screenshot's thumbnail does.
+   */
+  readonly heldIn: string | undefined;
+  /** The person's home folder, as the desktop names it (its real path). */
+  readonly home: string | undefined;
+  /** Every project opened, in order, and whether the person chose it. */
+  readonly opens: { dir: string; chosen: boolean }[] = [];
+  /** The project's folder has gone from the disk, moved or deleted. */
+  gone = false;
 
   /**
    * @param project the project's root, as the desktop names it (its real path).
-   * @param inRepo whether the project is a git repository.
+   * @param inRepo whether the project is a git repository; a test sets it
+   *   as `git init` makes the folder one.
    * @param options a choice already recorded for the project, usable or not,
-   *   the declared size limit, and the folders open in Hylla.
+   *   the declared size limit, the folders open in Hylla, where the desktop
+   *   was started (the project when absent), folders refused as no project,
+   *   folders Hylla cannot write in, the home folder, and Hylla's holding
+   *   folder for dropped files.
    */
   constructor(
     readonly project: string,
-    readonly inRepo: boolean,
-    options: { chosen?: string; maxBytes?: number; open?: string[] } = {},
+    public inRepo: boolean,
+    options: {
+      chosen?: string;
+      maxBytes?: number;
+      open?: string[];
+      startedIn?: string;
+      noProject?: string[];
+      unwritable?: string[];
+      home?: string;
+      heldIn?: string;
+    } = {},
   ) {
     this.chosen = options.chosen;
     this.maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
     this.open = options.open;
+    this.startedIn = options.startedIn ?? project;
+    this.noProject = [...(options.noProject ?? [])];
+    this.unwritable = [...(options.unwritable ?? [])];
+    this.home = options.home;
+    this.heldIn = options.heldIn;
+  }
+
+  /**
+   * The desktop's first check on every command that names a folder: it is
+   * one of the folders open in Hylla, or inside one.
+   */
+  private authorized(dir: string): void {
+    if (
+      this.open !== undefined &&
+      !this.open.some((f) => dir === f || dir.startsWith(`${f}/`))
+    ) {
+      throw {
+        error: "That folder is outside the folders open in Hylla.",
+        detail: `Folder: ${dir}`,
+        open_folder: dir,
+      } satisfies Refusal;
+    }
+  }
+
+  /**
+   * The project `dir` is in, as the desktop finds it, or its refusal: a
+   * folder refused as no project or one Hylla cannot write in, or the
+   * project's folder gone. Any other folder is one this fake does not hold,
+   * and a test that names one has a mistake in it: the desktop's answer
+   * there is not the fake's to guess (outside a repository it is a project
+   * of its own).
+   */
+  private projectOf(dir: string): string {
+    if (this.noProject.includes(dir)) {
+      throw {
+        error:
+          "That folder is not a project Hylla saves files in. Choose a project.",
+        detail: `${dir} is not a project Hylla can save attachments in`,
+        choose_project: true,
+      } satisfies Refusal;
+    }
+    if (this.unwritable.includes(dir)) {
+      throw {
+        error:
+          "Hylla cannot write in that folder, so it cannot be a project. Choose a folder of your own.",
+        detail: `Hylla cannot write in ${dir}`,
+        choose_project: true,
+      } satisfies Refusal;
+    }
+    if (dir !== this.project && !dir.startsWith(`${this.project}/`)) {
+      throw new Error(`the fake holds ${this.project}, not ${dir}`);
+    }
+    if (this.gone) {
+      throw {
+        error:
+          "That folder is gone, or is not one Hylla can use. Choose a project.",
+        detail: `${dir} is not a folder Hylla can save attachments for: No such file or directory (os error 2)`,
+        choose_project: true,
+      } satisfies Refusal;
+    }
+    return this.project;
+  }
+
+  /**
+   * What `hylla_open_project` answers: the open project, which is no longer
+   * open once Hylla would refuse it as a project: its folder gone, one Hylla
+   * can no longer write in, or one refused as no project.
+   */
+  openProject(): { project: string | null } {
+    if (this.opened !== null) {
+      try {
+        this.projectOf(this.opened);
+      } catch (e) {
+        if (e instanceof Error) throw e;
+        this.opened = null;
+      }
+    }
+    return { project: this.opened };
+  }
+
+  /**
+   * What `hylla_open_project_set` answers: a folder in the project opens it,
+   * but outside a repository only when the person `chosen` it in the
+   * project picker; a folder outside the folders open in Hylla, refused as
+   * no project, or gone, or outside a repository and not chosen, leaves the
+   * open one as it was.
+   */
+  openProjectSet(dir: string, chosen = false): { project: string } {
+    this.authorized(dir);
+    const project = this.projectOf(dir);
+    if (!this.inRepo && !chosen) {
+      throw {
+        error:
+          "That folder is not in a git repository. To use it as the project, choose it in the project picker.",
+        detail: `${project} is not in a git repository; only a folder chosen in the project picker opens without one`,
+        choose_project: true,
+      } satisfies Refusal;
+    }
+    this.opens.push({ dir, chosen });
+    this.opened = project;
+    return { project };
   }
 
   /** The project's own `.hylla` folder: only a folder below it is used. */
@@ -146,6 +290,8 @@ export class FakeAttachments {
 
   /** What `hylla_attachment_place_choose` answers, or rejects with. */
   choose(project: string, folder: string | null): AttachmentPlace {
+    this.authorized(project);
+    if (folder !== null) this.authorized(folder);
     if (project !== this.project) {
       throw new Error(`the fake holds ${this.project}, not ${project}`);
     }
@@ -172,16 +318,7 @@ export class FakeAttachments {
     this.parts.push(part);
     // Everything the desktop checks before a byte arrives, in its order:
     // the folder named is open in Hylla, where the file goes, then its size.
-    if (
-      this.open !== undefined &&
-      !this.open.some((f) => part.dir === f || part.dir.startsWith(`${f}/`))
-    ) {
-      throw {
-        error: "That folder is outside the folders open in Hylla.",
-        detail: `Folder: ${part.dir}`,
-        open_folder: part.dir,
-      } satisfies Refusal;
-    }
+    this.authorized(part.dir);
     const place = this.place();
     if (place.folder === null) {
       throw this.nowhere(place);
@@ -194,34 +331,45 @@ export class FakeAttachments {
     if (part.offset !== 0 || bytes.byteLength !== part.total) {
       throw new Error("the fake takes a file in one part");
     }
-    const folder = place.folder;
-    if (part.send === undefined) {
-      return { state: "saved", saved: this.keep(folder, part.name, bytes) };
-    }
+    return {
+      state: "saved",
+      saved: this.keepFor(place.folder, part.name, bytes, part.send),
+    };
+  }
+
+  /**
+   * Keeps `bytes` as `name` in `folder`, as every new file is kept; for a
+   * `send`, the file already kept for it is that file.
+   */
+  private keepFor(
+    folder: string,
+    name: string,
+    bytes: Uint8Array,
+    send: string | undefined,
+  ): SavedAttachment {
+    if (send === undefined) return this.keep(folder, name, bytes);
     // A file already saved for the same comment, in this folder under this
     // name or a numbered form of it, whose bytes begin these, is that file:
     // the same bytes are it again, and fewer are a save cut short, finished.
-    const mine = this.forSend.get(part.send) ?? [];
+    const mine = this.forSend.get(send) ?? [];
     const at = mine.findIndex(
       (f) =>
         f.saved.path === `${folder}/${f.saved.file_name}` &&
-        namedAs(f.saved.file_name, part.name) &&
+        namedAs(f.saved.file_name, name) &&
         f.bytes.byteLength <= bytes.byteLength &&
         f.bytes.every((b, i) => bytes[i] === b),
     );
     if (at >= 0) {
       const before = mine[at].saved;
-      if (mine[at].bytes.byteLength === bytes.byteLength) {
-        return { state: "saved", saved: before };
-      }
+      if (mine[at].bytes.byteLength === bytes.byteLength) return before;
       const saved = this.described(folder, before.file_name, bytes);
       this.saved[this.saved.indexOf(before)] = saved;
       mine[at] = { saved, bytes };
-      return { state: "saved", saved };
+      return saved;
     }
-    const saved = this.keep(folder, part.name, bytes);
-    this.forSend.set(part.send, [...mine, { saved, bytes }]);
-    return { state: "saved", saved };
+    const saved = this.keep(folder, name, bytes);
+    this.forSend.set(send, [...mine, { saved, bytes }]);
+    return saved;
   }
 
   /** Files on this computer a copy-in may read, by path. */
@@ -232,11 +380,19 @@ export class FakeAttachments {
     this.sources.set(path, bytes);
   }
 
+  /** Whether a file is still at `path` for a copy-in to read. */
+  offered(path: string): boolean {
+    return this.sources.has(path);
+  }
+
   /**
    * What `hylla_attachment_copy_in` answers: the file at `source`, copied in
-   * as a save of its bytes under its own name would be.
+   * while working in `dir` as a save of its bytes under its own name would
+   * be, for `send` when one is named. A copy in Hylla's holding folder is
+   * Hylla's own, so it is removed once saved; any other file stays.
    */
-  copyIn(source: string): SavedAttachment {
+  copyIn(source: string, dir: string, send?: string): SavedAttachment {
+    this.authorized(dir);
     const bytes = this.sources.get(source);
     if (bytes === undefined) {
       throw new Error(`the fake holds no file at ${source}`);
@@ -249,7 +405,11 @@ export class FakeAttachments {
     if (place.folder === null) {
       throw this.nowhere(place);
     }
-    return this.keep(place.folder, name, bytes);
+    const saved = this.keepFor(place.folder, name, bytes, send);
+    if (this.heldIn !== undefined && source.startsWith(`${this.heldIn}/`)) {
+      this.sources.delete(source);
+    }
+    return saved;
   }
 
   /** The refusal for a file with no folder to go in. */
@@ -311,11 +471,31 @@ export class FakeAttachments {
     const a = (args ?? {}) as Record<string, unknown>;
     switch (cmd) {
       case "hylla_attachment_place":
+        this.authorized(String(a.dir));
+        this.projectOf(String(a.dir));
         return this.place();
       case "hylla_attachment_place_choose":
         return this.choose(String(a.project), (a.folder as string) ?? null);
       case "hylla_attachment_copy_in":
-        return this.copyIn(String(a.source));
+        return this.copyIn(
+          String(a.source),
+          String(a.dir),
+          (a.send as string | undefined) ?? undefined,
+        );
+      case "hylla_open_project":
+        return this.openProject();
+      case "hylla_open_project_set":
+        return this.openProjectSet(String(a.dir), a.chosen === true);
+      case "workspace_current_dir":
+        return this.startedIn;
+      // The home folder as `homeDir()` asks for it, then as the desktop
+      // names it once opened.
+      case "plugin:path|resolve_directory":
+        return a.directory === HOME_DIRECTORY ? this.home : undefined;
+      case "workspace_authorize":
+        return this.home !== undefined && a.path === this.home
+          ? this.home
+          : undefined;
       case "hylla_attachment_save": {
         const header = options?.headers?.["x-hylla-part"];
         if (!header) throw new Error("a part with no x-hylla-part header");

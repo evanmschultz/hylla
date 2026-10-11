@@ -483,11 +483,13 @@ test.describe("the client's HTTP arm against the real backend", () => {
     writeFileSync(linked, "# Notes\n\nLinked by client-routes.spec.ts.\n");
     const [column] = await ownColumns(page, testInfo, 1);
     const card = { node_id: await personCard(page, key, column) };
-    workWrite("hylla_card_attach", {
-      card_key: key,
-      author: ORCH,
-      paths: [linked],
-    });
+    // Attached by an orchestrator working in the repository, so the file is
+    // linked where it lies rather than copied.
+    workWrite(
+      "hylla_card_attach",
+      { card_key: key, author: ORCH, paths: [linked] },
+      repo,
+    );
     await page.goto("/kanban.html");
     const got = await page.evaluate(
       async ({ backend, module, card, key, repo, loose, to, column }) => {

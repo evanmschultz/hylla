@@ -322,6 +322,41 @@ fn register_new_attachments<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
             )
         }
     });
+    // The phone saves where the desktop does: it reads the project the
+    // desktop has open, and a project it chooses opens on the desktop too.
+    let open_app = app.clone();
+    table.add("hylla_open_project", move |_args: Args, _| {
+        let app = open_app.clone();
+        async move {
+            let state = managed(&app)?;
+            let read = attachments::open_project_impl(&state).await;
+            if let Ok((open, true)) = &read {
+                attachments::announce_open_project(&app, open);
+            }
+            answer(read.map(|(open, _)| open))
+        }
+    });
+    let open_set_app = app.clone();
+    table.add("hylla_open_project_set", move |args: Args, _| {
+        let app = open_set_app.clone();
+        async move {
+            const CMD: &str = "hylla_open_project_set";
+            let dir: String = arg(CMD, "dir", &args)?;
+            let chosen: Option<bool> = arg(CMD, "chosen", &args)?;
+            let (state, registry) = (managed(&app)?, open_folders(&app)?);
+            let set = attachments::open_project_set_impl(
+                &state,
+                &registry,
+                &dir,
+                chosen.unwrap_or(false),
+            )
+            .await;
+            if let Ok((open, true)) = &set {
+                attachments::announce_open_project(&app, open);
+            }
+            answer(set.map(|(open, _)| open))
+        }
+    });
     // Raw, as the webview's own call is: the part's bytes are the body, and
     // which file they belong to rides in a header. One frame carries one
     // part, so a photo larger than a frame arrives in several.
@@ -1329,6 +1364,63 @@ mod tests {
         );
         assert_eq!(r.as_ref().map(|v| v["chosen"].clone()), Ok(json!(true)));
         pairs.push(("hylla_attachment_place_choose", r, d));
+        // The project the phone saves into is the one the desktop has open.
+        let r = p
+            .call("hylla_open_project_set", json!({"dir": in_git}))
+            .await;
+        let d = seen_typed(
+            attachments::open_project_set_impl(&st(), &open(), &in_git, false)
+                .await
+                .map(|(open, _)| open),
+        );
+        assert_eq!(r.as_ref().map(|v| v["project"].clone()), Ok(json!(in_git)));
+        pairs.push(("hylla_open_project_set", r, d));
+        let r = p.call("hylla_open_project", json!({})).await;
+        let d = seen_typed(
+            attachments::open_project_impl(&st())
+                .await
+                .map(|(open, _)| open),
+        );
+        pairs.push(("hylla_open_project", r, d));
+        // A loose folder opens from the phone only when the person chose it.
+        let r = p
+            .call("hylla_open_project_set", json!({"dir": plain}))
+            .await;
+        assert!(
+            matches!(&r, Err(m) if m.contains("project picker")),
+            "a loose folder, not chosen: {r:?}"
+        );
+        let r = p
+            .call(
+                "hylla_open_project_set",
+                json!({"dir": plain, "chosen": true}),
+            )
+            .await;
+        assert_eq!(r.as_ref().map(|v| v["project"].clone()), Ok(json!(plain)));
+        // A folder Hylla cannot write in is refused, chosen or not.
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = root.path().join("locked");
+            std::fs::create_dir_all(&locked).expect("locked");
+            let locked = std::fs::canonicalize(locked).expect("real");
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555))
+                .expect("read-only");
+            let r = p
+                .call(
+                    "hylla_open_project_set",
+                    json!({"dir": locked.display().to_string(), "chosen": true}),
+                )
+                .await;
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755))
+                .expect("writable again");
+            assert!(
+                matches!(&r, Err(m) if m.contains("Hylla cannot write in that folder")),
+                "a read-only folder: {r:?}"
+            );
+        }
+        p.call("hylla_open_project_set", json!({"dir": in_git}))
+            .await
+            .expect("back to the repository");
         let part = json!({"upload": "p-1", "dir": plain, "name": "a.png", "offset": 0, "total": 1});
         let r = p.save_part(&part, b"x").await;
         let d = seen_typed(

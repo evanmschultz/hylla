@@ -29,6 +29,8 @@ import {
   isTauriRuntime,
   type SavedAttachment,
 } from "@/lib/hylla";
+import { notAProject } from "@/lib/openProject";
+import { useWorkingFolder } from "@/lib/workingFolder";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { useTap } from "@/modules/terminal/lib/useTap";
 import { Add01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
@@ -50,6 +52,9 @@ import {
 import { createPortal } from "react-dom";
 
 const FolderPicker = lazy(() => import("./FolderPicker"));
+const ProjectPicker = lazy(() =>
+  import("./FolderPicker").then((m) => ({ default: m.ProjectPicker })),
+);
 
 /** Space between a bar and a refusal drawn above it. */
 const BAR_GAP_PX = 4;
@@ -83,11 +88,39 @@ export function pastedName(file: File, now: Date = new Date()): string {
 }
 
 /**
- * Why the "+" is held back: a new file is saved in the open folder's project,
- * and with none open there is nowhere to save it. Said before anything is
- * picked, so nothing is picked only to be refused.
+ * Why the "+" asks for a project first: a new file is saved in the open
+ * project, and with none open there is nowhere to save it. Said before
+ * anything is picked, so nothing is picked only to be refused.
  */
-export const NO_FOLDER = "Open a terminal or folder to add files.";
+export const NO_PROJECT = "No project is open. Choose one to add files.";
+
+/**
+ * Scrolls the box `line` scrolls in, and only that box, just far enough that
+ * a `line` cut by the box's bottom edge reads whole. A line wholly below the
+ * edge is left there: nothing of it shows cut, and moving the form further
+ * would take what the person is filling in away from them.
+ */
+function uncut(line: HTMLElement): void {
+  let area = line.parentElement;
+  while (
+    area !== null &&
+    !/(auto|scroll)/.test(getComputedStyle(area).overflowY)
+  ) {
+    area = area.parentElement;
+  }
+  if (area === null) return;
+  const r = line.getBoundingClientRect();
+  const top = area.getBoundingClientRect().top + area.clientTop;
+  const bottom = top + area.clientHeight;
+  // Never so far that the line's own top goes above the box.
+  if (
+    r.top < bottom &&
+    r.bottom > bottom &&
+    r.top - (r.bottom - bottom) >= top
+  ) {
+    area.scrollTop += r.bottom - bottom;
+  }
+}
 
 /**
  * Said of files dropped while what they are added to is being sent: added
@@ -146,34 +179,64 @@ export type PlaceState =
   | { kind: "none" }
   | { kind: "loading" }
   | { kind: "ready"; place: AttachmentPlace }
-  | { kind: "failed"; message: string };
+  | { kind: "failed"; message: string; noProject?: boolean };
 
 /**
  * Where a new file made while working in `dir` is saved, read from the
- * desktop whenever `dir` changes. The setter takes a place the person has
- * just chosen.
+ * desktop whenever `dir` changes, and again whenever the window comes back
+ * or focus comes into `around`: a project folder moved or deleted meanwhile
+ * then asks for a project, never shows a place Hylla would refuse. The
+ * setter takes a place the person has just chosen.
  */
 export function useAttachmentPlace(
   client: HyllaClient,
   dir: string | null,
+  around: HTMLElement | null = null,
 ): [PlaceState, (next: PlaceState) => void] {
   const [place, setPlace] = useState<PlaceState>({ kind: "none" });
+  const [asked, setAsked] = useState(0);
+  useEffect(() => {
+    const again = () => setAsked((n) => n + 1);
+    const onShown = () => {
+      if (document.visibilityState === "visible") again();
+    };
+    window.addEventListener("focus", again);
+    document.addEventListener("visibilitychange", onShown);
+    around?.addEventListener("focusin", again);
+    return () => {
+      window.removeEventListener("focus", again);
+      document.removeEventListener("visibilitychange", onShown);
+      around?.removeEventListener("focusin", again);
+    };
+  }, [around]);
+  // A read again keeps what is said until it answers: "Finding where files
+  // go…" on every return to the window would flicker.
+  const readFor = useRef<string | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `asked` is the trigger.
   useEffect(() => {
     if (dir === null) {
+      readFor.current = null;
       setPlace({ kind: "none" });
       return;
     }
     let live = true;
-    setPlace({ kind: "loading" });
+    if (readFor.current !== dir) setPlace({ kind: "loading" });
+    readFor.current = dir;
     client.attachmentPlace(dir).then(
       (p) => live && setPlace({ kind: "ready", place: p }),
       (e: unknown) =>
-        live && setPlace({ kind: "failed", message: refusalOf(e).message }),
+        live &&
+        setPlace({
+          kind: "failed",
+          message: refusalOf(e).message,
+          // A folder that has gone, or is no project, asks for a project.
+          noProject: notAProject(e),
+        }),
     );
     return () => {
       live = false;
     };
-  }, [client, dir]);
+  }, [client, dir, asked]);
   return [place, setPlace];
 }
 
@@ -271,6 +334,12 @@ export interface AddFilesProps {
   dropRegion?: HTMLElement | null;
   /** What a drop here does, on the sign over the drop region. */
   dropSays?: string;
+  /**
+   * The key of the comment or card the files are added to, when they go
+   * with one: a file taken out before it is sent is then removed from the
+   * project once it lands.
+   */
+  send?: string;
 }
 
 /** Marks each element whose drops one "+" takes. */
@@ -294,10 +363,9 @@ export function AddFiles({
   noteIn = null,
   dropRegion,
   dropSays = "Drop files here to add them",
+  send,
 }: AddFilesProps): ReactElement {
   const off = disabled;
-  // No folder, no project to save into: the "+" is held back, and why is said.
-  const noFolder = dir === null;
   const zone = useRef<HTMLFieldSetElement | null>(null);
   const [zoneEl, setZoneEl] = useState<HTMLFieldSetElement | null>(null);
   const attachZone = useCallback((el: HTMLFieldSetElement | null) => {
@@ -311,12 +379,19 @@ export function AddFiles({
   const input = useRef<HTMLInputElement>(null);
   const statusId = useId();
   const placeId = useId();
-  const [place, setPlace] = useAttachmentPlace(client, dir);
+  // Coming into the box being written is coming back to adding a file.
+  const [place, setPlace] = useAttachmentPlace(client, dir, region ?? zoneEl);
+  // No project to save into, or the one open has gone: the "+" asks for one
+  // first, and why is said.
+  const noProject =
+    dir === null || (place.kind === "failed" && place.noProject === true);
   const [status, setStatus] = useState("");
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [busy, setBusy] = useState(false);
-  // The project a folder is being chosen for, and what waits on the choice.
+  // The project a folder is being chosen for, whether a project is being
+  // chosen, and what waits on either choice.
   const [choosing, setChoosing] = useState<string | null>(null);
+  const [choosingProject, setChoosingProject] = useState(false);
   const waiting = useRef<NewFile[]>([]);
   const phone = isPhoneBuild();
   // In a bar, a refusal spans the screen just above the bar, wherever along
@@ -329,6 +404,14 @@ export function AddFiles({
   }, [inBar, refusal]);
   // On a finger's lift: iOS WebKit can hold the click back.
   const dismissTap = useTap(() => setRefusal(null));
+  const changeTap = useTap(() => {
+    if (place.kind === "ready") setChoosing(place.place.project);
+  });
+  // With no project open, the "+" asks for one before anything is picked.
+  const plusTap = useTap(() => {
+    if (noProject) setChoosingProject(true);
+    else input.current?.click();
+  });
   // Drawn where the caller said, it is brought into view as it lands: in a
   // short box over the phone's keyboard that place can be scrolled away.
   const refusalBox = useRef<HTMLDivElement | null>(null);
@@ -336,59 +419,79 @@ export function AddFiles({
     if (inBar || alertsIn === null || refusal === null) return;
     refusalBox.current?.scrollIntoView?.({ block: "nearest" });
   }, [inBar, alertsIn, refusal]);
+  // Why the "+" asks for a project, never left cut in half by the fold of
+  // the form it sits in: a part of it reads as the whole.
+  const placeLine = useRef<HTMLSpanElement | null>(null);
+  useLayoutEffect(() => {
+    if (noProject && placeLine.current !== null) uncut(placeLine.current);
+  }, [noProject]);
 
   // Read in the handlers below without making them change on every render.
-  const latest = useRef({ client, dir, onSaved, off });
-  latest.current = { client, dir, onSaved, off };
+  const latest = useRef({ client, dir, onSaved, off, send });
+  latest.current = { client, dir, onSaved, off, send };
   // Files dropped while held back, as while a comment sends: added then, they
   // would be cleared with what was sent. Added once it is let go.
   const [held, setHeld] = useState<NewFile[]>([]);
 
-  const add = useCallback(async (files: NewFile[]): Promise<void> => {
-    const { client, dir, onSaved } = latest.current;
-    if (files.length === 0) return;
-    setRefusal(null);
-    if (dir === null) {
-      setRefusal({ message: NO_FOLDER });
-      return;
-    }
-    setBusy(true);
-    try {
-      for (const [i, file] of files.entries()) {
-        const name = nameOf(file);
-        setStatus(`Saving ${name}…`);
-        let saved: SavedAttachment;
-        try {
-          saved =
-            file.kind === "bytes"
-              ? await client.attachmentSave(dir, file.blob, file.name)
-              : await client.attachmentCopyIn(dir, file.path);
-        } catch (e) {
-          const project = chooseFor(e);
-          if (project !== null) {
-            // This file and the ones after it wait for the folder.
-            waiting.current = files.slice(i);
+  const add = useCallback(
+    async (files: NewFile[], into?: string): Promise<void> => {
+      const { client, onSaved, send } = latest.current;
+      const dir = into ?? latest.current.dir;
+      if (files.length === 0) return;
+      setRefusal(null);
+      if (dir === null) {
+        // They wait for the project the person is asked for now.
+        waiting.current = files;
+        setChoosingProject(true);
+        return;
+      }
+      setBusy(true);
+      try {
+        for (const [i, file] of files.entries()) {
+          const name = nameOf(file);
+          setStatus(`Saving ${name}…`);
+          let saved: SavedAttachment;
+          try {
+            saved =
+              file.kind === "bytes"
+                ? await client.attachmentSave(dir, file.blob, file.name, send)
+                : await client.attachmentCopyIn(dir, file.path, send);
+          } catch (e) {
+            const project = chooseFor(e);
+            if (project !== null) {
+              // This file and the ones after it wait for the folder.
+              waiting.current = files.slice(i);
+              setStatus("");
+              setChoosing(project);
+              return;
+            }
+            if (notAProject(e)) {
+              // The open project has gone: they wait for the person to choose
+              // another.
+              waiting.current = files.slice(i);
+              setStatus("");
+              setChoosingProject(true);
+              return;
+            }
             setStatus("");
-            setChoosing(project);
+            setRefusal(refusalOf(e));
             return;
           }
-          setStatus("");
-          setRefusal(refusalOf(e));
-          return;
+          try {
+            await onSaved(saved);
+          } catch (e) {
+            setStatus("");
+            setRefusal(refusalOf(e));
+            return;
+          }
+          setStatus(`Added ${saved.file_name}.`);
         }
-        try {
-          await onSaved(saved);
-        } catch (e) {
-          setStatus("");
-          setRefusal(refusalOf(e));
-          return;
-        }
-        setStatus(`Added ${saved.file_name}.`);
+      } finally {
+        setBusy(false);
       }
-    } finally {
-      setBusy(false);
-    }
-  }, []);
+    },
+    [],
+  );
 
   // A drop is never refused for arriving while the "+" is held back: it waits.
   const addDrop = useCallback(
@@ -548,6 +651,24 @@ export function AddFiles({
       });
     }
   };
+  const projectChosen = (project: string): void => {
+    setChoosingProject(false);
+    // Every "+" saves into it from now on, here and on the paired device.
+    useWorkingFolder.getState().set(project);
+    const files = waiting.current;
+    waiting.current = [];
+    void add(files, project);
+  };
+  const cancelChoosingProject = (): void => {
+    const files = waiting.current;
+    waiting.current = [];
+    setChoosingProject(false);
+    if (files.length > 0) {
+      setRefusal({
+        message: `Not added: ${files.map(nameOf).join(", ")}. Hylla saves nothing until you choose a project.`,
+      });
+    }
+  };
 
   const ready = place.kind === "ready" ? place.place : null;
   const where = ready === null ? null : placeLabel(ready);
@@ -560,8 +681,34 @@ export function AddFiles({
   // a line.
   const beside = (note: ReactElement): ReactNode =>
     noteIn !== null ? createPortal(note, noteIn) : note;
+  // Compact anywhere but a bar of keys, where a file goes is drawn too, with
+  // the way to change it: the moment of adding is when a person picks.
+  const placeShown = !(compact && inBar);
   const noted = (note: ReactElement): ReactNode =>
-    compact && noFolder ? beside(note) : note;
+    compact && placeShown ? beside(note) : note;
+  const change = ready !== null && !(compact && inBar) && (
+    <Button
+      type="button"
+      variant="link"
+      size={phone ? "touch" : "xs"}
+      className="h-auto px-1"
+      data-testid="add-files-change"
+      // The line beside Send gives it a row of its own (`Composer`).
+      data-add-files-change=""
+      aria-label={
+        ready.folder === null
+          ? "Choose folder for files"
+          : "Change where files go"
+      }
+      // Under a box typed in over the phone's keyboard, the press keeps
+      // focus in the box and the lift acts: focus leaving drops the keyboard
+      // and moves this from under the finger, so the press did nothing.
+      onMouseDown={(e) => e.preventDefault()}
+      {...changeTap}
+    >
+      {ready.folder === null ? "Choose folder" : "Change"}
+    </Button>
+  );
   const heldSays =
     held.length === 0
       ? null
@@ -607,12 +754,17 @@ export function AddFiles({
                 ? "touch"
                 : "sm"
           }
-          disabled={disabled || busy || noFolder}
+          disabled={disabled || busy}
           aria-label={compact ? (busy ? "Adding…" : label) : undefined}
           title={compact ? label : undefined}
           aria-describedby={`${placeId} ${statusId}`}
           data-testid="add-files-button"
-          onClick={() => input.current?.click()}
+          // Under a box typed in over the phone's keyboard, the press keeps
+          // focus in the box and the lift acts: focus leaving it dropped the
+          // keyboard and moved the "+" from under the finger, so the first
+          // tap did nothing.
+          onMouseDown={(e) => e.preventDefault()}
+          {...plusTap}
         >
           <HugeiconsIcon
             icon={Add01Icon}
@@ -630,7 +782,7 @@ export function AddFiles({
           className="sr-only"
           tabIndex={-1}
           aria-hidden="true"
-          disabled={noFolder}
+          disabled={noProject}
           data-testid="add-files-input"
           onChange={(e) => {
             const files = Array.from(e.currentTarget.files ?? []);
@@ -642,20 +794,22 @@ export function AddFiles({
         />
         {noted(
           <span
+            ref={placeLine}
             id={placeId}
             data-testid="add-files-place"
-            // Compact: heard with the button, not drawn, unless it is why the
-            // button is held back; a reason nobody can see is no reason. A
-            // bar of keys has no room for words: there the terminal it types
-            // into always has a folder.
+            // Marks why the "+" is held back, which a line hidden while the
+            // keyboard is up keeps (`phoneInputs.css`).
+            data-add-files-why={noProject ? "" : undefined}
+            // A bar of keys has no room for words: there it is heard with the
+            // button, and the terminal it types into always has a folder.
             className={
-              compact && (!noFolder || inBar)
-                ? "sr-only"
-                : "min-w-0 text-small break-words text-muted-foreground"
+              placeShown
+                ? "min-w-0 text-small break-words text-muted-foreground"
+                : "sr-only"
             }
           >
-            {noFolder
-              ? NO_FOLDER
+            {noProject
+              ? NO_PROJECT
               : place.kind === "loading"
                 ? "Finding where files go…"
                 : place.kind === "failed"
@@ -669,17 +823,7 @@ export function AddFiles({
                         : NOT_IN_REPO}
           </span>,
         )}
-        {ready !== null && !compact && (
-          <Button
-            type="button"
-            variant="link"
-            size={phone ? "touch" : "xs"}
-            className="px-1"
-            onClick={() => setChoosing(ready.project)}
-          >
-            {ready.folder === null ? "Choose folder" : "Change"}
-          </Button>
-        )}
+        {compact ? change !== false && beside(change) : change}
       </div>
       {!phone && !compact && (
         <p className="text-small text-muted-foreground">
@@ -775,6 +919,15 @@ export function AddFiles({
             )}
           </Alert>,
         )}
+      {choosingProject && (
+        <Suspense fallback={null}>
+          <ProjectPicker
+            client={client}
+            onChosen={projectChosen}
+            onCancel={cancelChoosingProject}
+          />
+        </Suspense>
+      )}
       {choosing !== null && (
         <Suspense fallback={null}>
           <FolderPicker

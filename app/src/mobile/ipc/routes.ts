@@ -184,7 +184,16 @@ function unlistenOnDesktop(
   desktopListeners.delete(args.eventId as number);
   // Not yet on this link: an in-flight registration unlistens itself.
   if (entry.remoteId === null) return Promise.resolve();
-  return remote<void>(cmd, { ...args, eventId: entry.remoteId });
+  // The desktop drops a connection's listeners with the connection, so a
+  // link that ends under the unlisten has removed the listener all the same.
+  // Its callers hold Tauri's `UnlistenFn`, typed `() => void`, and cannot hear
+  // a rejection.
+  return remote<void>(cmd, { ...args, eventId: entry.remoteId }).catch(
+    (e: unknown) => {
+      if (isLinkFailure(e)) return;
+      throw e;
+    },
+  );
 }
 
 /**

@@ -519,6 +519,45 @@ function ToRow({
   );
 }
 
+/**
+ * A file waiting to go with what is being written, and the way to leave it
+ * out. Pressed while the phone's keyboard is up, the press keeps focus in the
+ * box and acts on the finger's lift: focus leaving the box drops the keyboard
+ * and moves the button from under the finger before its click, so the first
+ * press only closed the keyboard.
+ */
+function WaitingFile({
+  file,
+  disabled,
+  onRemove,
+}: {
+  file: SavedAttachment;
+  disabled: boolean;
+  onRemove: () => void;
+}): ReactElement {
+  const tap = useTap(onRemove);
+  return (
+    <li className="flex min-h-11 max-w-full items-center gap-2 rounded-md border pl-3 text-body">
+      <LinkMark size={16} />
+      <span className="truncate">{file.file_name}</span>
+      <span className="shrink-0 text-small text-muted-foreground">
+        {formatSize(file.size)}
+      </span>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-touch"
+        aria-label={`Do not send ${file.file_name}`}
+        disabled={disabled}
+        onMouseDown={(e) => e.preventDefault()}
+        {...tap}
+      >
+        <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
+      </Button>
+    </li>
+  );
+}
+
 export interface ComposerProps {
   client: HyllaClient;
   /** The form's test id. */
@@ -587,6 +626,12 @@ export interface ComposerProps {
   formRef?: Ref<HTMLFormElement>;
   boxRef?: Ref<HTMLTextAreaElement>;
   className?: string;
+  /**
+   * The key the comment or card is sent under: its files are saved for it,
+   * so one taken out before sending is removed from the project once it
+   * lands.
+   */
+  sendKey?: string;
 }
 
 export function Composer({
@@ -619,6 +664,7 @@ export function Composer({
   formRef,
   boxRef,
   className = "",
+  sendKey,
 }: ComposerProps): ReactElement {
   const boxId = useId();
   const sendable =
@@ -722,9 +768,8 @@ export function Composer({
   // refuses is said above the box: under Send, a box pinned over the phone's
   // keyboard puts it out of sight.
   const [alerts, setAlerts] = useState<HTMLDivElement | null>(null);
-  // With no folder open, a compact "+" says why it is held back beside it,
-  // where its row has room, else on the line under it, never squeezed to a
-  // word a line.
+  // A compact "+" says on the line under Send where files go and how to
+  // change it, or why it is held back, never squeezed to a word a line.
   const [note, setNote] = useState<HTMLDivElement | null>(null);
   const addFiles = (
     <AddFiles
@@ -737,7 +782,13 @@ export function Composer({
       noteIn={note}
       dropRegion={dropRegion === undefined ? formEl : dropRegion}
       dropSays={`Drop files to send with ${previewOf}`}
-      onSaved={(saved) => setFiles((was) => [...was, saved])}
+      send={sendKey}
+      // The same file added twice for one send is the one file saved for it.
+      onSaved={(saved) =>
+        setFiles((was) =>
+          was.some((f) => f.path === saved.path) ? was : [...was, saved],
+        )
+      }
     />
   );
 
@@ -1043,28 +1094,14 @@ export function Composer({
             className="flex flex-wrap gap-2"
           >
             {files.map((f) => (
-              <li
+              <WaitingFile
                 key={f.path}
-                className="flex min-h-11 max-w-full items-center gap-2 rounded-md border pl-3 text-body"
-              >
-                <LinkMark size={16} />
-                <span className="truncate">{f.file_name}</span>
-                <span className="shrink-0 text-small text-muted-foreground">
-                  {formatSize(f.size)}
-                </span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-touch"
-                  aria-label={`Do not send ${f.file_name}`}
-                  disabled={sending}
-                  onClick={() =>
-                    setFiles((was) => was.filter((x) => x.path !== f.path))
-                  }
-                >
-                  <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
-                </Button>
-              </li>
+                file={f}
+                disabled={sending}
+                onRemove={() =>
+                  setFiles((was) => was.filter((x) => x.path !== f.path))
+                }
+              />
             ))}
           </ul>
         )}
@@ -1090,10 +1127,14 @@ export function Composer({
               {!filesInFull && addFiles}
             </span>
             {!filesInFull && (
+              // Beside Send where its row has room. Where files go, with the
+              // way to change it, takes a line of its own under Send: beside
+              // it in a narrow box, a folder's name broke a few letters a
+              // line.
               <div
                 ref={setNote}
                 data-composer-note=""
-                className="flex min-w-0 flex-[1_1_8rem] empty:hidden"
+                className="flex min-w-0 flex-[1_1_8rem] flex-wrap items-center gap-x-1 empty:hidden has-[[data-add-files-change]]:basis-full"
               />
             )}
             {shortcutHint && (

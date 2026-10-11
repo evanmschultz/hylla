@@ -127,6 +127,7 @@ pub fn recipient_refusal(e: &RecipientError) -> AttachmentSaveRefusal {
         detail: Some(e.to_string()),
         choose_folder_for: None,
         open_folder: None,
+        choose_project: false,
     }
 }
 
@@ -211,6 +212,7 @@ pub fn card_write_refusal(e: &CardWriteError) -> AttachmentSaveRefusal {
         detail,
         choose_folder_for: None,
         open_folder: None,
+        choose_project: false,
     };
     match e {
         CardWriteError::BlankText => words("Write something first.", None),
@@ -295,7 +297,7 @@ pub async fn card_create(
     }
     let files = attachment_save::probe(work, settings, request.attachments).await?;
     let key = request.key;
-    let (card, attached) = work
+    let written = work
         .create_card_with_files(
             NewCard {
                 key: key.clone(),
@@ -308,8 +310,14 @@ pub async fn card_create(
             &columns,
             files,
         )
-        .await
-        .map_err(|e| already_saved("card", &key, e))?;
+        .await;
+    // The send under this key is over, whether it landed now or on an
+    // earlier try: a file saved for it that it did not link, one the person
+    // took out before sending, goes now.
+    if matches!(&written, Ok(_) | Err(WorkError::AlreadyExists { .. })) {
+        crate::unsent_upload::settle_logged(work, settings, &key).await;
+    }
+    let (card, attached) = written.map_err(|e| already_saved("card", &key, e))?;
     trust_all(settings, &attached).await?;
     Ok(CardWriteOutcome {
         node_id: card.id.as_str().to_owned(),
