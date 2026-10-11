@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -112,8 +112,26 @@ describe.skipIf(WEBDRIVER === undefined)(
         );
       }
       project = dir.ok;
-      // A repository's root, so new files have a declared place to go.
+      // A repository's root, so new files have a declared place to go. A new
+      // repository sends no event: the app offers its folder again when the
+      // window comes back, raised in the page so the real window never takes
+      // the developer's keyboard.
       mkdirSync(path.join(project, ".git"), { recursive: true });
+      const want = realpathSync(project);
+      await wd.until(
+        "the folder opened as the project",
+        async () => {
+          await wd.run(
+            "window.dispatchEvent(new Event('focus')); return true;",
+          );
+          const open = await wd.invoke("hylla_open_project");
+          return "ok" in open &&
+            (open.ok as { project?: string } | null)?.project === want
+            ? true
+            : null;
+        },
+        20_000,
+      );
       // The board, where it lives: the Hylla sidebar's Board tab.
       if (!(await wd.find("[data-board-page]"))) {
         const rail = await wd.find('button[aria-label="Show Hylla"]');
