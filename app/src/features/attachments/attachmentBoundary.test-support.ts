@@ -135,7 +135,8 @@ export class FakeAttachments {
 
   /**
    * @param project the project's root, as the desktop names it (its real path).
-   * @param inRepo whether the project is a git repository.
+   * @param inRepo whether the project is a git repository; a test sets it
+   *   as `git init` makes the folder one.
    * @param options a choice already recorded for the project, usable or not,
    *   the declared size limit, the folders open in Hylla, where the desktop
    *   was started (the project when absent), folders refused as no project,
@@ -144,7 +145,7 @@ export class FakeAttachments {
    */
   constructor(
     readonly project: string,
-    readonly inRepo: boolean,
+    public inRepo: boolean,
     options: {
       chosen?: string;
       maxBytes?: number;

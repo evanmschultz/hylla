@@ -80,6 +80,67 @@ describe("useOpenProjectSync", () => {
     err.mockRestore();
   });
 
+  // `git init` in the terminal's folder sends no event and moves no
+  // terminal: the folder is offered again at the moments the open project
+  // is read again, so the project opens there.
+  it("a terminal's folder that becomes a repository opens as the project when the window comes back", async () => {
+    const fake = new FakeAttachments("/work/notes", false);
+    const client = desktop(fake);
+    render(<Shell client={client} publish="/work/notes" />);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(useWorkingFolder.getState().folder).toBeNull();
+    fake.inRepo = true;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() =>
+      expect(useWorkingFolder.getState().folder).toBe("/work/notes"),
+    );
+    expect(fake.opens).toEqual([{ dir: "/work/notes", chosen: false }]);
+  });
+
+  it("a terminal's folder that becomes a repository opens when the phone's link comes up or the window is shown", async () => {
+    const fake = new FakeAttachments("/work/notes", false);
+    const client = desktop(fake);
+    render(<Shell client={client} publish="/work/notes" />);
+    await new Promise((r) => setTimeout(r, 20));
+    fake.inRepo = true;
+    setLinkStatus("lost");
+    act(() => setLinkStatus("live"));
+    await waitFor(() =>
+      expect(useWorkingFolder.getState().folder).toBe("/work/notes"),
+    );
+    setLinkStatus("connecting");
+    cleanup();
+    useWorkingFolder.getState().set(null);
+    const later = new FakeAttachments("/work/later", false);
+    render(<Shell client={desktop(later)} publish="/work/later" />);
+    await new Promise((r) => setTimeout(r, 20));
+    later.inRepo = true;
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await waitFor(() =>
+      expect(useWorkingFolder.getState().folder).toBe("/work/later"),
+    );
+  });
+
+  // A folder that already opened is not offered again: a project the person
+  // chose since stays theirs when the window comes back.
+  it("a folder that opened the project is not offered again when the window comes back", async () => {
+    const fake = new FakeAttachments("/work/hylla", true);
+    const client = desktop(fake);
+    render(<Shell client={client} publish="/work/hylla/src" />);
+    await waitFor(() =>
+      expect(useWorkingFolder.getState().folder).toBe("/work/hylla"),
+    );
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fake.opens).toEqual([{ dir: "/work/hylla/src", chosen: false }]);
+  });
+
   it("the phone starts on what the desktop has open and follows it live", async () => {
     const fake = new FakeAttachments("/work/hylla", true);
     fake.opened = "/work/hylla";

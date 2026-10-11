@@ -49,8 +49,17 @@ export function useOpenProjectSync(
   // moved or deleted meanwhile is closed by that read, which the desktop then
   // tells every window and the phone.
   const [asked, setAsked] = useState(0);
+  // The folder this window works in is offered again at those same moments
+  // while its last offer did not open it: a folder that became a repository
+  // since (`git init`) sends no event and moves no terminal. A folder that
+  // opened the project is not offered again, so a project chosen since stays.
+  const unopened = useRef(false);
+  const [offered, setOffered] = useState(0);
   useEffect(() => {
-    const again = () => setAsked((n) => n + 1);
+    const again = () => {
+      setAsked((n) => n + 1);
+      if (unopened.current) setOffered((n) => n + 1);
+    };
     const offLink = onLinkStatus((status) => {
       if (status === "live") again();
     });
@@ -104,15 +113,22 @@ export function useOpenProjectSync(
     };
   }, [client]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `take` only writes the store and a ref.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `take` only writes the store and a ref; `offered` is the trigger.
   useEffect(() => {
-    if (publish === null) return;
+    if (publish === null) {
+      unopened.current = false;
+      return;
+    }
     let live = true;
     client.openProjectSet(publish).then(
       (project) => {
-        if (live) take(project);
+        if (!live) return;
+        unopened.current = false;
+        take(project);
       },
       (e: unknown) => {
+        if (!live) return;
+        unopened.current = true;
         // A terminal in a folder that is no project keeps the open one.
         if (!notAProject(e)) {
           console.error("[hylla] open project publish failed:", e);
@@ -122,5 +138,5 @@ export function useOpenProjectSync(
     return () => {
       live = false;
     };
-  }, [client, publish]);
+  }, [client, publish, offered]);
 }

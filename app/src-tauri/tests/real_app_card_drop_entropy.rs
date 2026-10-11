@@ -237,8 +237,7 @@ async fn real_app_card_drop_entropy() {
     let card = seed_card(data.path()).await;
     let app = RealApp::launch(&bin, data.path()).await;
     let workspace = std::fs::canonicalize(app.app.home().join("workspace")).expect("launch folder");
-    std::fs::create_dir_all(workspace.join(".git")).expect("repo");
-    app.open_project(&workspace).await;
+    app.make_repository_and_come_back(&workspace).await;
     let saved = workspace.join(".hylla/attachments");
     open_card(&app, &card).await;
     app.until_ok(
@@ -424,8 +423,7 @@ async fn real_app_card_drop_entropy() {
     drop(app.end().await);
     let app = RealApp::launch(&bin, data.path()).await;
     let workspace = std::fs::canonicalize(app.app.home().join("workspace")).expect("launch folder");
-    std::fs::create_dir_all(workspace.join(".git")).expect("repo");
-    app.open_project(&workspace).await;
+    app.make_repository_and_come_back(&workspace).await;
     open_card(&app, &card).await;
     let (ok, s, _) = until_state(&app, &card, Duration::from_secs(30), |s| {
         s["thread"]
