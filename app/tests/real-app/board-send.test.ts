@@ -699,7 +699,7 @@ describe.skipIf(!declared)(
 
       // Back to the sidebar, where the other cases start: by its button, or,
       // in a main area too narrow for the button, from the view's one menu.
-      const more = await wd.until("the board's menu", () =>
+      await wd.until("the board's menu", () =>
         wd.find('button[aria-label="More for board"]'),
       );
       const direct = await wd.find(
@@ -707,7 +707,13 @@ describe.skipIf(!declared)(
       );
       if (direct !== null) await wd.click(direct);
       else {
-        await wd.click(more);
+        // The menu, opened from the keyboard: the in-app driver's click is
+        // the element's own, which a menu opened on a press never sees.
+        await wd.run(
+          "document.querySelector(arguments[0])?.focus();",
+          'button[aria-label="More for board"]',
+        );
+        await wd.press("");
         await wd.click(
           await wd.until("To sidebar in the menu", async () =>
             (await wd.run<boolean>(
