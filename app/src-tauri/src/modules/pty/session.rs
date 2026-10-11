@@ -10,7 +10,7 @@ use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize};
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
-use super::agent_detect::{AgentDetector, AgentSignal};
+use super::agent_detect::{AgentDetector, AgentNow, AgentNowSignal, AgentSignal};
 use super::da_filter::DaFilter;
 use super::fanout::{Fanout, FanoutLimits, ReplayRing};
 use super::shell_init;
@@ -19,8 +19,7 @@ use crate::modules::workspace::WorkspaceEnv;
 
 #[cfg(unix)]
 use super::daemon;
-
-const AGENT_EVENT: &str = "hylla:agent-signal";
+use super::AGENT_EVENT;
 
 // Flusher coalesces a short window after first-byte arrival so we send chunks,
 // not single bytes. MAX_IDLE is only a safety net for missed signals.
@@ -76,6 +75,9 @@ pub struct Session {
     /// Every resize takes this turn, so one that reads the size to choose the
     /// next can hold it across both and no other resize lands in between.
     resizing: Mutex<()>,
+    /// Where this terminal's agent stands. Each signal is reported while it
+    /// is held, so one read under it falls wholly before or after a signal.
+    agent: Arc<Mutex<Option<AgentNow>>>,
 }
 
 /// A turn at sizing one terminal: while it is held no other resize lands, so a
@@ -228,6 +230,13 @@ impl Session {
             #[cfg(unix)]
             Control::Ended { size, .. } => Some(*size),
         }
+    }
+
+    /// Hands `tell` where terminal `id`'s agent stands. No signal is reported
+    /// meanwhile, so a listener added before this call misses none after it.
+    pub(super) fn tell_agent(&self, id: u32, tell: impl FnOnce(AgentNowSignal)) {
+        let now = lock(&self.agent);
+        tell(AgentNowSignal::of(id, now.as_ref()));
     }
 
     /// The only way to resize: wait for the turn, then size through it.
@@ -510,7 +519,7 @@ pub fn spawn<R: Runtime>(
 ) -> Result<(Arc<Session>, PtySize), String> {
     let cascade = fanout_cascade(&app)?;
     let cmd = terminal_command(id, cwd, workspace, blocks, shell)?;
-    let host = app_host(app, id);
+    let host = app_host(app, id, owner);
     let size = PtySize {
         rows,
         cols,
@@ -586,13 +595,26 @@ fn fanout_cascade<R: Runtime>(app: &AppHandle<R>) -> Result<hylla_config::Cascad
         .cascade())
 }
 
-fn app_host<R: Runtime>(app: AppHandle<R>, id: u32) -> SessionHost {
+/// An agent signal as the app's event carries it: with whose terminal it is,
+/// which the phone link reads to choose who hears it.
+#[derive(Clone, serde::Serialize)]
+struct Emitted {
+    #[serde(flatten)]
+    signal: AgentSignal,
+    opener: Option<[u8; 32]>,
+}
+
+fn app_host<R: Runtime>(app: AppHandle<R>, id: u32, owner: Owner) -> SessionHost {
     let app_agent = app.clone();
     let app_lost = app.clone();
     SessionHost {
         // Emit fails only once the app is shutting down; nothing listens then.
         on_agent: Box::new(move |signal| {
-            let _ = app_agent.emit(AGENT_EVENT, signal);
+            let emitted = Emitted {
+                signal,
+                opener: owner.opener(),
+            };
+            let _ = app_agent.emit(AGENT_EVENT, emitted);
         }),
         on_lost: Box::new(move |message| {
             if let Err(e) = app_lost.emit(LOST_EVENT, LostShell { id, message }) {
@@ -697,7 +719,8 @@ pub(super) fn adopt<R: Runtime>(
     ring_bytes: usize,
 ) -> Result<Arc<Session>, String> {
     let fanout = declared_fanout(&fanout_cascade(app)?)?;
-    let host = app_host(app.clone(), id);
+    // Only the desktop's terminals are adopted.
+    let host = app_host(app.clone(), id, Owner::Desktop);
     adopt_with(link, id, client, fanout, host, ring_bytes)
 }
 
@@ -754,6 +777,7 @@ pub(super) fn ended(
             ..Sink::default()
         })),
         resizing: Mutex::default(),
+        agent: Arc::default(),
     })
 }
 
@@ -830,6 +854,7 @@ fn start_daemon_session(
             ended: None,
         })),
         resizing: Mutex::default(),
+        agent: Arc::default(),
     });
     start_threads(
         id,
@@ -973,6 +998,7 @@ pub(super) fn spawn_command(
             ended: None,
         })),
         resizing: Mutex::default(),
+        agent: Arc::default(),
     });
     start_threads(id, &session, host, Feed::Local(reader), Exit::Child(child));
     Ok((session, size))
@@ -998,10 +1024,16 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
     let pending_r = pending.clone();
     let writer_for_da = writer;
     let SessionHost {
-        on_agent,
+        on_agent: report,
         on_reaped,
         on_lost,
     } = host;
+    let agent_now = session.agent.clone();
+    let on_agent = move |signal: AgentSignal| {
+        let mut now = lock(&agent_now);
+        *now = AgentNow::after(now.take(), &signal);
+        report(signal);
+    };
     let first_byte_r = first_byte;
     let reader_thread = thread::Builder::new()
         .name("hylla-pty-reader".into())
@@ -1359,6 +1391,7 @@ mod tests {
             owner: Owner::Desktop,
             sink: Default::default(),
             resizing: Mutex::default(),
+            agent: Arc::default(),
         });
 
         assert!(
@@ -1415,6 +1448,7 @@ mod tests {
             owner: Owner::Desktop,
             sink: Default::default(),
             resizing: Mutex::default(),
+            agent: Arc::default(),
         });
 
         drop_session(session);

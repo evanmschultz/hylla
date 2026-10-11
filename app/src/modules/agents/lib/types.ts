@@ -9,13 +9,38 @@ export type AgentSignalKind =
   | "finished"
   | "exited";
 
-export type AgentSignal = {
-  id: number;
-  kind: AgentSignalKind;
-  agent: string | null;
-  /** An `attention` that is the agent's idle prompt: nothing was asked. */
-  idle: boolean;
-};
+/** Where an agent stands between signals: the last one's kind. */
+export type AgentState = "working" | "attention" | "finished";
+
+/**
+ * What `hylla:agent-signal` carries (`AgentSignal` and `AgentNowSignal` in
+ * `src-tauri/src/modules/pty/agent_detect.rs`).
+ */
+export type AgentSignal =
+  | {
+      id: number;
+      kind: AgentSignalKind;
+      agent: string | null;
+      /** An `attention` that is the agent's idle prompt: nothing was asked. */
+      idle: boolean;
+      /**
+       * The phone that opened the terminal, null for the desktop's. Only the
+       * desktop's windows see it; the phone link takes it off.
+       */
+      opener?: number[] | null;
+    }
+  | {
+      id: number;
+      /**
+       * The whole of where the terminal's agent stands, told to a phone that
+       * was away for the signals that put it there.
+       */
+      kind: "now";
+      /** null while no agent runs in the terminal. */
+      agent: string | null;
+      state: AgentState | null;
+      idle: boolean;
+    };
 
 export type AgentSession = {
   leafId: number;
