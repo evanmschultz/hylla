@@ -699,4 +699,68 @@ test.describe("the layout row in settings.db", () => {
       expect(reset.ok()).toBe(true);
     }
   });
+
+  /**
+   * The view chosen in a sidebar folded before a relaunch comes back when it
+   * is unfolded, never the first view in its rail.
+   */
+  test("a folded sidebar unfolds on the view chosen before the next launch", async ({
+    page,
+    request,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "desktop-1280x800",
+      "one shared row per backend: one project owns it",
+    );
+    test.setTimeout(120_000);
+    const row = `http://${BACKEND}/ui_layout`;
+    await request.delete(row);
+    try {
+      const hylla = await openShell(page, UI_LAYOUT_ROUTES);
+      const rail = hylla.getByRole("toolbar", { name: "Hylla panels" });
+      const views = rail.locator("button[data-panel-id]");
+      await expect(views).toHaveCount(2);
+      // The second view, so the rail's first can never pass for the choice.
+      const chosen = views.nth(1);
+      const id = await chosen.getAttribute("data-panel-id");
+      expect(id).not.toBeNull();
+      if ((await chosen.getAttribute("aria-pressed")) !== "true")
+        await chosen.click();
+      await expect(chosen).toHaveAttribute("aria-pressed", "true");
+      // Pressing the showing view folds its sidebar.
+      await chosen.click();
+      await expect(
+        hylla.getByRole("button", { name: "Show Hylla" }),
+      ).toBeVisible();
+
+      // The sidebar holding the view, as the settings.db row has it.
+      const saved = async () => {
+        const body = (await (await request.get(row)).json()) as {
+          regions: Record<string, string[]>;
+          active: Record<string, string | null>;
+          chosen: Record<string, string | null>;
+        } | null;
+        if (body === null) return "no row";
+        const group = Object.keys(body.regions).find(
+          (g) => id !== null && body.regions[g]?.includes(id),
+        );
+        if (group === undefined) return "no sidebar holds it";
+        return { showing: body.active[group], chosen: body.chosen[group] };
+      };
+      // Saved folded, with the choice kept.
+      await expect.poll(saved).toEqual({ showing: null, chosen: id });
+
+      await page.reload();
+      const show = hylla.getByRole("button", { name: "Show Hylla" });
+      await expect(show).toBeVisible();
+      await show.click();
+      await expect(
+        rail.locator(`button[data-panel-id="${id}"]`),
+      ).toHaveAttribute("aria-pressed", "true");
+      await shot(page, testInfo, "chosen-after-relaunch");
+    } finally {
+      const reset = await request.delete(row);
+      expect(reset.ok()).toBe(true);
+    }
+  });
 });

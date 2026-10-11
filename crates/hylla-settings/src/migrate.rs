@@ -90,7 +90,8 @@
 //! `name_max_chars` and `close_grace_ms` into a `terminal.sessions` row that
 //! predates them, then [`BOARD_CONTROL_STEP`] the board's colours, card
 //! kinds and entry labels, each column's hidden, private and colour, the
-//! Drafts column). Each
+//! Drafts column, then [`WORKBENCH_CHOSEN_STEP`] each sidebar's chosen view
+//! into a `ui.workbench` row that predates it). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -105,7 +106,12 @@ use crate::db::{Connection, Query, Transaction, TransactionBehavior, Value};
 use crate::{SealDriverError, SettingsError, retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = BOARD_CONTROL_STEP;
+pub const SCHEMA_VERSION: i64 = WORKBENCH_CHOSEN_STEP;
+
+/// The version the step writing each sidebar's chosen view into a
+/// `ui.workbench` row that predates it stamps. ONE constant, so its place in
+/// the sequence moves in one place.
+pub(crate) const WORKBENCH_CHOSEN_STEP: i64 = BOARD_CONTROL_STEP + 1;
 
 /// The version the step adding the board registries, the column flags, the
 /// Drafts column stamps. ONE constant, so its place
@@ -1296,6 +1302,21 @@ UPDATE settings
  WHERE key = 'terminal.sessions'
    AND json_type(value) = 'object'
    AND json_type(value, ?1) IS NULL
+"#;
+
+/// The [`WORKBENCH_CHOSEN_STEP`] step: a `ui.workbench` row saved before
+/// `chosen` existed takes its showing views as each sidebar's choice, the most
+/// the row knows of what the person chose, so an existing install keeps
+/// reading cleanly; a row that holds `chosen` keeps its own. `?1` the
+/// timestamp. Self-idempotent. FROZEN once shipped.
+const DDL_WORKBENCH_CHOSEN: &str = r#"
+UPDATE settings
+   SET value = json_set(value, '$.chosen', json(json_extract(value, '$.active'))),
+       updated_at = ?1
+ WHERE key = 'ui.workbench'
+   AND json_type(value) = 'object'
+   AND json_type(value, '$.active') = 'object'
+   AND json_type(value, '$.chosen') IS NULL
 "#;
 
 /// The [`LSP_PRIVATE_HOME_STEP`] column: `lsp_servers.private_home`, whether
@@ -2673,6 +2694,13 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
                 if seed_drafts {
                     tx.execute_batch(DDL_BOARD_DRAFTS_SEED).seal()?;
                 }
+            }
+        }
+        from if from == WORKBENCH_CHOSEN_STEP - 1 => {
+            // TABLE guard as on the `PHONE_LINK_RECHECK_STEP` arm.
+            if table_exists(tx, "settings")? {
+                tx.execute(DDL_WORKBENCH_CHOSEN, [Value::Text(util::now_rfc3339()?)])
+                    .seal()?;
             }
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
@@ -6424,11 +6452,12 @@ mod tests {
                 LSP_WORKSPACE_STEP,
                 TERMINAL_SESSIONS_STEP,
                 BOARD_CONTROL_STEP,
+                WORKBENCH_CHOSEN_STEP,
                 SCHEMA_VERSION,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-                55
+                56, 56
             ],
             "a shipped step number never moves; a new step appends"
         );

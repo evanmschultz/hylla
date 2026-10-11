@@ -447,7 +447,8 @@ impl UpstreamSession {
             "id": id,
             "method": "tools/call",
             "params": {"name": tool, "arguments": arguments},
-        }))?;
+        }))
+        .map_err(|fault| self.ended(fault))?;
         let answer = recv(&self.responses, self.ceiling).map_err(|fault| self.ended(fault))?;
         let refused = |message: String| UpstreamCallFault::Refused {
             tool: tool.to_owned(),
@@ -730,13 +731,16 @@ mod tests {
         assert!(stderr.contains("still held open"), "{stderr}");
     }
 
-    /// Answers `initialize` only after closing stdin, so the next write always meets a closed
-    /// pipe: the broken-pipe ordering, made deterministic.
-    fn closes_stdin_then_answers() -> String {
+    /// Closes stdin AND stdout before the probe's next write, then stays alive until the kill.
+    /// Measured on macOS under load: a small write straight after the child's close can still
+    /// succeed, because the pipe's read end is released a moment later. Closing stdout too means
+    /// the probe meets the end on the write or, failing that, on its next read, so the outcome
+    /// never depends on which comes first. `exec` leaves no shell behind to hold stderr.
+    fn closes_stdin_and_stdout_after_answering() -> String {
         format!(
             "read line; exec 0<&-; echo 'the reason' >&2; \
              echo '{{\"jsonrpc\":\"2.0\",\"id\":{INITIALIZE_ID},\"result\":{{}}}}'; \
-             sleep 0.3; exit 3"
+             exec 1>&-; exec sleep 3600"
         )
     }
 
@@ -745,35 +749,59 @@ mod tests {
     #[test]
     fn a_write_to_a_closed_stdin_reports_the_exit_and_its_stderr() {
         let err = probe_upstream_tools(
-            &declared("/bin/sh", &["-c", &closes_stdin_then_answers()]),
+            &declared(
+                "/bin/sh",
+                &["-c", &closes_stdin_and_stdout_after_answering()],
+            ),
             &scratch(),
             Duration::from_secs(5),
         )
         .expect_err("an upstream that closed stdin cannot be probed");
         let RuntimeError::UpstreamProbe {
-            fault: UpstreamProbeFault::Exited { stderr, .. },
+            fault: UpstreamProbeFault::Exited { status, stderr },
             ..
         } = &err
         else {
             panic!("expected an Exited fault, got {err:?}");
         };
         assert!(stderr.contains("the reason"), "{stderr}");
+        assert_killed_while_alive(status);
     }
 
-    /// The session path reports the same closed stdin the same way.
+    /// A session call whose upstream closed stdin reports the exit and its stderr, not a bare
+    /// broken pipe. The call carries more than any pipe buffer holds, so its write cannot finish
+    /// into a pipe nobody reads: it blocks until the read end is released and then fails,
+    /// whenever that release lands.
     #[test]
-    fn a_session_whose_upstream_closed_stdin_reports_the_exit_and_its_stderr() {
-        let err = UpstreamSession::open(
-            &declared("/bin/sh", &["-c", &closes_stdin_then_answers()]),
+    fn a_session_call_into_a_closed_stdin_reports_the_exit_and_its_stderr() {
+        let server = format!(
+            "read line; \
+             echo '{{\"jsonrpc\":\"2.0\",\"id\":{INITIALIZE_ID},\"result\":{{}}}}'; \
+             read line; exec 0<&-; echo 'the reason' >&2; exec sleep 3600"
+        );
+        let mut session = UpstreamSession::open(
+            &declared("/bin/sh", &["-c", &server]),
             &scratch(),
             Duration::from_secs(5),
         )
-        .err()
-        .expect("an upstream that closed stdin cannot hold a session");
-        let UpstreamProbeFault::Exited { stderr, .. } = &err else {
+        .unwrap_or_else(|err| panic!("the handshake completes: {err}"));
+        let err = session
+            .call_tool("anything", json!({"pad": "x".repeat(8 * 1024 * 1024)}))
+            .expect_err("a call into a closed stdin cannot succeed");
+        let UpstreamCallFault::Session(UpstreamProbeFault::Exited { status, stderr }) = &err else {
             panic!("expected an Exited fault, got {err:?}");
         };
         assert!(stderr.contains("the reason"), "{stderr}");
+        assert_killed_while_alive(status);
+    }
+
+    /// The fixture outlives the write that breaks, so the only way it ends is the kill: a status
+    /// naming its own exit would mean the write met a dead process, not a closed stdin.
+    fn assert_killed_while_alive(status: &str) {
+        assert!(
+            status.contains("SIGKILL"),
+            "the upstream ended on its own ({status}), so the closed stdin was never what broke"
+        );
     }
 
     /// Dropping a session whose server left a grandchild holding stderr returns within the

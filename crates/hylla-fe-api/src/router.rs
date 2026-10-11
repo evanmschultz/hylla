@@ -4768,6 +4768,7 @@ mod tests {
             "primarySide": "right",
             "regions": { "primary": ["explorer"], "secondary": ["board"], "main": ["terminal", "board"] },
             "active": { "primary": "explorer", "secondary": null },
+            "chosen": { "primary": "explorer", "secondary": "board" },
             "minimized": [],
             "sizes": { "primary": 300.0 }
         });

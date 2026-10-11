@@ -142,18 +142,8 @@ describe.skipIf(WEBDRIVER === undefined || KEY === undefined)(
           });
         }
         await ok("open_settings_window", { tab: "general" });
-        /** The open window whose page is `page`, by what it shows. */
-        const windowShowing = (page: RegExp) =>
-          wd.until(`the window on ${page}`, async () => {
-            for (const h of await wd.windowHandles()) {
-              await wd.switchTo(h);
-              if (page.test(await wd.run<string>("return location.pathname;")))
-                return h;
-            }
-            return null;
-          });
-        const settings = await windowShowing(/settings\.html$/);
-        const main = await windowShowing(/^\/(index\.html)?$/);
+        const settings = await wd.windowShowing(/settings\.html$/);
+        const main = await wd.windowShowing(/^\/(index\.html)?$/);
         await wd.switchTo(settings);
         // A Settings window left open by an earlier run shows what it read
         // then; read afresh.
