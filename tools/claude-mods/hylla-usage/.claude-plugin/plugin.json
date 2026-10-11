@@ -1,0 +1,26 @@
+{
+  "name": "hylla-usage",
+  "version": "0.1.0",
+  "description": "A band above the prompt with context, 5-hour and weekly use, and a pane that breaks the context down",
+  "author": { "name": "Evan Schultz" },
+  "license": "MIT",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "warn_percent": {
+      "type": "number",
+      "title": "Warn level (%)",
+      "description": "A figure at or above this percent shows in the warning colour",
+      "default": 70,
+      "min": 1,
+      "max": 100
+    },
+    "critical_percent": {
+      "type": "number",
+      "title": "Critical level (%)",
+      "description": "A figure at or above this percent shows in the error colour. Keep it above the warn level",
+      "default": 90,
+      "min": 1,
+      "max": 100
+    }
+  }
+}
