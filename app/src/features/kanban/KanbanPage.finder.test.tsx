@@ -176,6 +176,7 @@ describe("the board's finder (DL-517, DL-557)", () => {
   it("says what it sorts by, with an icon, under the order's own words", async () => {
     page();
     await openFinder();
+    fireEvent.click(await screen.findByTestId("kanban-filters-toggle"));
     const sort = await screen.findByTestId("kanban-sort");
     await waitFor(() =>
       expect(sort.textContent?.replace(/\s+/g, " ").trim()).toBe(
@@ -188,22 +189,29 @@ describe("the board's finder (DL-517, DL-557)", () => {
     expect(sort.querySelector("svg[aria-hidden='true']")).toBeTruthy();
   });
 
-  it("looks pressed while the filters are open, and shows each one on as a chip that takes it off", async () => {
+  // DL-557, DL-546 item 1: the search's options sit inside ONE fold under
+  // the field, folded at first, behind the shared arrow, on every size.
+  it("keeps sort and filters in one fold under the field, folded at first, and shows each filter on as a chip that takes it off", async () => {
     page();
     await openFinder();
-    const toggle = await screen.findByRole("button", { name: "Filters" });
-    expect(toggle.querySelector("svg[aria-hidden='true']")).toBeTruthy();
+    const toggle = await screen.findByTestId("kanban-filters-toggle");
+    expect(toggle.getAttribute("aria-label")).toBe("Show sort and filter");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    const bar = toggle.closest("[data-fold-bar]");
+    expect(bar?.querySelector("[data-fold-arrow]")).not.toBeNull();
+    // Folded: neither the sort nor a filter is drawn.
+    expect(screen.getByTestId("kanban-sort").closest("[hidden]")).not.toBe(
+      null,
+    );
     expect(screen.queryByTestId("kanban-filter-chips")).toBeNull();
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    const design = await loadAppDesign();
-    const pressed = [...toggle.classList]
-      .filter((c) => c.startsWith("aria-expanded:"))
-      .map((c) => design.candidatesToCss([c])[0] ?? "")
-      .join("\n");
-    expect(pressed).toMatch(/background-color/);
-    expect(pressed).toMatch(/border-color/);
+    expect(screen.getByTestId("kanban-sort").closest("[hidden]")).toBe(null);
+    // Under the field, never beside it in its row.
+    const field = screen.getByRole("searchbox", { name: "Search cards" });
+    expect(
+      field.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
 
     const group = screen.getByRole("group", { name: "Filters" });
     fireEvent.click(
@@ -302,8 +310,10 @@ describe("the search box asks the one board search (DL-531)", () => {
       modes: ["keyword", "vector", "mixed"],
     });
     page();
-    // Opened from its magnifier in the header row (DL-557 item 1).
+    // Opened from its magnifier in the header row (DL-557 item 1), its
+    // options from their fold.
     await searchBox();
+    fireEvent.click(await screen.findByTestId("kanban-filters-toggle"));
     const mode = await screen.findByTestId("kanban-search-mode");
     expect(mode.textContent?.replace(/\s+/g, " ").trim()).toBe(
       "Search by: Words",

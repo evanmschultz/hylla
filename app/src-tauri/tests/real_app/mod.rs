@@ -294,13 +294,41 @@ const SPEC_RUN_LIMIT: Duration = Duration::from_secs(900);
 /// parallel, and two specs driving one app's focus, windows and AppKit keys at
 /// once break each other.
 pub async fn run_specs(test: &str, specs: &[&str]) {
+    run_specs_as(test, specs, Writer::None).await;
+}
+
+/// Who besides the person changes what the specs read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Writer {
+    /// Nobody: the specs drive the app alone.
+    None,
+    /// An orchestrator, through `hylla serve` on the app's own data dir, as
+    /// the board specs write cards, questions and comments. The CLI is the
+    /// app binary itself under the name `hylla`, as "Install hylla command"
+    /// links it (`src/main.rs`), so it is built from the same tree.
+    Orchestrator,
+}
+
+/// [`run_specs`], with `writer` given what it needs: for an orchestrator,
+/// `HYLLA_REALAPP_DATA_DIR` (the app's data dir) and `HYLLA_REALAPP_CLI`.
+pub async fn run_specs_as(test: &str, specs: &[&str], writer: Writer) {
     let data = tempfile::tempdir().expect("data dir");
-    run_specs_on(test, specs, data.path(), &[]).await;
+    run_specs_in(test, specs, data.path(), &[], writer).await;
 }
 
 /// [`run_specs`] on `data`, a data dir the caller has already seeded, with
 /// `env` set for the specs as well.
 pub async fn run_specs_on(test: &str, specs: &[&str], data: &Path, env: &[(&str, &Path)]) {
+    run_specs_in(test, specs, data, env, Writer::None).await;
+}
+
+async fn run_specs_in(
+    test: &str,
+    specs: &[&str],
+    data: &Path,
+    env: &[(&str, &Path)],
+    writer: Writer,
+) {
     let bin = wdio_bin(test);
     let app = RealApp::launch(&bin, data).await;
     let base = app.base().to_owned();
@@ -308,6 +336,16 @@ pub async fn run_specs_on(test: &str, specs: &[&str], data: &Path, env: &[(&str,
     let workspace = app.app.home().join("workspace");
     // The specs open a session of their own.
     let mut running = app.end().await;
+    // Kept until the run ends: the CLI the specs spawn lives in it.
+    let cli_dir = tempfile::tempdir().expect("cli dir");
+    let cli = cli_dir.path().join("hylla");
+    if writer == Writer::Orchestrator {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&bin, &cli)
+            .unwrap_or_else(|e| panic!("link {} as {}: {e}", bin, cli.display()));
+        #[cfg(not(unix))]
+        panic!("NOT RUN {test}: the CLI-as-hylla link is unix-only");
+    }
 
     let app_dir = manifest_dir()
         .parent()
@@ -331,8 +369,15 @@ pub async fn run_specs_on(test: &str, specs: &[&str], data: &Path, env: &[(&str,
         .arg(format!("--outputFile.json={}", report.display()))
         .env("HYLLA_REALAPP_WEBDRIVER", &base)
         .env("HYLLA_REALAPP_HOME", &workspace)
+        .env_remove("HYLLA_REALAPP_DATA_DIR")
+        .env_remove("HYLLA_REALAPP_CLI")
         .env_remove("HYLLA_REALAPP_SHOTS")
         .env_remove("HYLLA_REALAPP_PICTURES");
+    if writer == Writer::Orchestrator {
+        command
+            .env("HYLLA_REALAPP_DATA_DIR", data)
+            .env("HYLLA_REALAPP_CLI", &cli);
+    }
     if let Ok(shots) = std::env::var(SHOT_DIR_ENV) {
         command.env("HYLLA_REALAPP_SHOTS", shots);
     }

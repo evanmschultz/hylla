@@ -159,14 +159,15 @@ async function outOfSight(form: Locator): Promise<string[]> {
 }
 
 test.describe("the board in a short window's sidebar (live devserver)", () => {
-  test("the card's header folds while the person writes, so the To row and the box both show", async ({
+  test("the To row, the box, Send and some of the thread all show while the person writes, down to the sidebar's narrowest", async ({
     page,
   }, info) => {
     test.setTimeout(120_000);
     const errors = collectBrowserErrors(page);
     const { id } = mint(info);
     const detail = await cardInSidebar(page, id);
-    await expect(detail).toHaveAttribute("data-card-head", "shown");
+    // Opened with nothing open on it (DL-605 item 3): one bar.
+    await expect(detail).toHaveAttribute("data-card-head", "hidden");
     await shot(page, info, "side-1-card-open");
 
     await detail
@@ -176,23 +177,32 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
       .click();
     const form = detail.getByTestId("kanban-comment-form");
     await expect(form.getByRole("textbox")).toBeFocused();
-    // Folded to its one line: the title, and the arrow that opens it.
     await expect(detail).toHaveAttribute("data-card-head", "hidden");
-    await expect(
-      detail.getByRole("button", { name: "Show header" }),
-    ).toBeVisible();
     // Something typed, so Send is live: a disabled button takes no pointer and
-    // so cannot be hit-tested as drawn on top.
-    await form.getByRole("textbox").fill("Looks right to me.");
-    await expect(detail).toHaveAttribute("data-card-head", "hidden");
-    await expect
-      .poll(() => outOfSight(form))
-      .toEqual([])
-      .catch(async (e) => {
-        await shot(page, info, "side-2-writing-out-of-sight");
-        throw e;
-      });
-    await shot(page, info, "side-2-writing");
+    // so cannot be hit-tested as drawn on top. Long enough to wrap and grow
+    // the box (card 652ef8a9 item 4).
+    await form
+      .getByRole("textbox")
+      .fill(
+        `${"Looks right to me. ".repeat(12)}\nA second line.\nA third line.`,
+      );
+    /** How much of the thread shows above the pinned box, px. */
+    const threadShown = () =>
+      detail.getByTestId("kanban-card-body").evaluate((el) => el.clientHeight);
+    const check = async (step: string) => {
+      await expect
+        .poll(() => outOfSight(form))
+        .toEqual([])
+        .catch(async (e) => {
+          await shot(page, info, `side-${step}-out-of-sight`);
+          throw e;
+        });
+      // At least two lines of the thread stay in sight (card 652ef8a9 items
+      // 4 and 5).
+      expect(await threadShown(), `${step}: the thread`).toBeGreaterThan(40);
+      await shot(page, info, `side-${step}`);
+    };
+    await check("2-writing");
     expect(
       (
         await new AxeBuilder({ page })
@@ -202,12 +212,41 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
       ).violations,
     ).toEqual([]);
 
-    // Back to the thread: the header opens again.
+    // The sidebar at its narrowest: Send is never cut at its edge (card
+    // 652ef8a9 items 2 and 3).
+    const handle = page.locator('[data-slot="resizable-handle"]').nth(1);
+    const grip = await handle.boundingBox();
+    if (grip === null) throw new Error("the Hylla sidebar has no handle");
+    const y = grip.y + grip.height / 2;
+    await page.mouse.move(grip.x + grip.width / 2, y);
+    await page.mouse.down();
+    // Its least open width is 220px: further folds it to its edge.
+    await page.mouse.move(800 - 222, y, { steps: 6 });
+    await page.mouse.up();
+    const aside = page.getByRole("complementary", { name: "Hylla" });
+    expect(
+      await aside.evaluate((el) =>
+        Math.round(el.getBoundingClientRect().width),
+      ),
+      "the sidebar at its narrowest, still open",
+    ).toBeLessThanOrEqual(230);
+    await check("3-narrowest");
+
+    // Back to the thread: the header stays as the person left it.
     await detail
       .locator("[data-entry-id]")
       .filter({ hasText: "Built it." })
       .focus();
-    await expect(detail).toHaveAttribute("data-card-head", "shown");
+    await page.waitForTimeout(200);
+    await expect(detail).toHaveAttribute("data-card-head", "hidden");
+    // The shared layout as it was, for the specs that follow.
+    const back = await handle.boundingBox();
+    if (back !== null) {
+      await page.mouse.move(back.x + back.width / 2, y);
+      await page.mouse.down();
+      await page.mouse.move(540, y, { steps: 6 });
+      await page.mouse.up();
+    }
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 
@@ -317,6 +356,81 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
     await delivery.screenshot({
       path: info.outputPath("side-5-delivery-times.png"),
     });
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  /**
+   * In the narrow sidebar the one bar holds back, the title cut to one line,
+   * then the view's own controls and the card's ONE "⋯" at its right, all on
+   * one row. Pressed, a long title takes the row beside back, whole, and the
+   * controls stand on the line under it, still at the right: the title is
+   * never squeezed to a word a line.
+   */
+  test("in the narrow sidebar, the bar keeps one ⋯ at its right, and an opened title its own row", async ({
+    page,
+  }, info) => {
+    test.setTimeout(120_000);
+    const errors = collectBrowserErrors(page);
+    const { id } = mint(info);
+    const detail = await cardInSidebar(page, id);
+    const rows = () =>
+      detail.evaluate((d) => {
+        const bar = d.querySelector("[data-card-head-bar]");
+        const title = d.querySelector("[data-card-head-toggle]");
+        const back = d.querySelector('[data-testid="kanban-card-back"]');
+        if (bar === null || title === null || back === null) return null;
+        const t = title.getBoundingClientRect();
+        const b = bar.getBoundingClientRect();
+        const mid = (el: Element) => {
+          const r = el.getBoundingClientRect();
+          return r.top + r.height / 2;
+        };
+        const controls = [...bar.querySelectorAll("button")].filter(
+          (x) => x.getClientRects().length > 0 && x !== title && x !== back,
+        );
+        const actions = controls.find(
+          (x) => x.getAttribute("aria-label") === "Card actions",
+        );
+        const range = document.createRange();
+        range.selectNodeContents(title);
+        const lines = new Set(
+          [...range.getClientRects()].map((r) => Math.round(r.top)),
+        ).size;
+        return {
+          controls: controls.length,
+          onBackRow: controls.map((x) => Math.abs(mid(x) - mid(back)) < 2),
+          actionsAtRight:
+            actions === undefined
+              ? null
+              : Math.round(b.right - actions.getBoundingClientRect().right),
+          inside: controls.every((x) => {
+            const r = x.getBoundingClientRect();
+            return r.left >= b.left - 1 && r.right <= b.right + 1;
+          }),
+          titleWidth: Math.round(t.width),
+          titleLines: lines,
+          titleOnBackRow:
+            Math.abs(t.top - back.getBoundingClientRect().top) < 2,
+        };
+      });
+    const folded = await rows();
+    expect(folded?.controls, "the view's controls and the ⋯").toBeGreaterThan(
+      1,
+    );
+    expect(folded?.onBackRow.every(Boolean), "folded: one row").toBe(true);
+    expect(folded?.actionsAtRight ?? 99).toBeLessThanOrEqual(1);
+    expect(folded?.titleLines).toBe(1);
+    expect(folded?.inside).toBe(true);
+    await detail.getByTestId("kanban-card-head-toggle").click();
+    await expect(detail).toHaveAttribute("data-card-head", "shown");
+    const open = await rows();
+    await shot(page, info, "side-6-header-open");
+    expect(open?.titleOnBackRow, "the title beside back").toBe(true);
+    expect(open?.onBackRow.some(Boolean), "the controls under it").toBe(false);
+    // Whole, a few words to a line: never a word or a letter a line.
+    expect(open?.titleWidth ?? 0).toBeGreaterThan(120);
+    expect(open?.actionsAtRight ?? 99).toBeLessThanOrEqual(1);
+    expect(open?.inside).toBe(true);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 });

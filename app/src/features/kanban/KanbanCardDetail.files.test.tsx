@@ -21,6 +21,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Answer, desktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
+import { openPinnedBox } from "./pinnedBox.test-support";
 
 // The panel, its file picker and Hylla's own client run for real; only the
 // desktop answers, through Tauri's own IPC mock. Its attachment commands are
@@ -137,6 +138,8 @@ function panel(c: HyllaClient, onStale = vi.fn()) {
       onStale={onStale}
     />,
   );
+  // The box starts folded; the person opens it to write.
+  openPinnedBox();
   return onStale;
 }
 

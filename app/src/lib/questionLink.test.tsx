@@ -3,6 +3,7 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  forgetLinkedReturn,
   leaveLinkedQuestion,
   pendingQuestion,
   requestQuestion,
@@ -126,5 +127,30 @@ describe("leaving a question a tap opened", () => {
     leaveLinkedQuestion();
     expect(first).toHaveBeenCalledTimes(1);
     expect(second).not.toHaveBeenCalled();
+  });
+
+  it("keeps the first screen when a second tap lands on the board the first one opened", () => {
+    const back = vi.fn();
+    const leaving = vi.fn(() => back);
+    const openBoard = vi.fn();
+    const view = render(
+      <Shell boardShown={false} openBoard={openBoard} leaving={leaving} />,
+    );
+    act(() => requestQuestion("q1"));
+    view.rerender(<Shell boardShown openBoard={openBoard} leaving={leaving} />);
+    act(() => requestQuestion("q2"));
+    leaveLinkedQuestion();
+    expect(back).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes nowhere once the reader went elsewhere on their own", () => {
+    const back = vi.fn();
+    render(
+      <Shell boardShown={false} openBoard={vi.fn()} leaving={() => back} />,
+    );
+    act(() => requestQuestion("q1"));
+    forgetLinkedReturn();
+    leaveLinkedQuestion();
+    expect(back).not.toHaveBeenCalled();
   });
 });

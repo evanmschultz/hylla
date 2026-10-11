@@ -77,13 +77,20 @@ async fn state(app: &RealApp, card: &str) -> serde_json::Value {
     .await
 }
 
+/// Opens `card` on the board and its comment box, which a card shows folded
+/// until the person opens it (DL-605 item 3).
 async fn open_card(app: &RealApp, card: &str) {
     app.until_ok(
-        "the card open on the real board",
+        "the card open on the real board, its comment box open",
         Duration::from_secs(60),
         &page(
             card,
-            "if (detail()?.dataset.cardId === card) { done({ ok: true }); return; }
+            "if (detail()?.dataset.cardId === card) {
+               const fold = form()?.querySelector('[data-testid=\"composer-fold\"]');
+               if (fold?.getAttribute('aria-expanded') === 'false') fold.click();
+               done({ ok: fold?.getAttribute('aria-expanded') === 'true' });
+               return;
+             }
              const button = document.querySelector(`[data-board-card-id=\"${card}\"]`);
              if (button) { button.click(); done({ ok: false }); return; }
              const board = document.querySelector('[data-panel-id=\"board\"]');

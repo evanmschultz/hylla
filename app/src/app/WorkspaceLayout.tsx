@@ -9,10 +9,17 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
-import type { PanelImperativeHandle, PanelSize } from "react-resizable-panels";
+import type {
+  Layout,
+  LayoutChangedMeta,
+  PanelImperativeHandle,
+  PanelSize,
+} from "react-resizable-panels";
+import { useGiveBack } from "./giveBack";
 
 /** Below 768 CSS px a docked sidebar leaves the workspace too narrow to use. */
 export const COMPACT_QUERY = "(max-width: 767.98px)";
@@ -111,9 +118,56 @@ export type DockedSidebar = {
   maxSize: string;
   /** Folded width. A thin edge stays clickable; 0 needs another way back. */
   collapsedSize: number;
+  /** Every size the panel is drawn at, whoever caused it. */
   onResize: (size: PanelSize) => void;
+  /** The size the person set by dragging or with the keys: the one to keep. */
+  onSizedByPerson: (size: PanelSize) => void;
+  /** The width the person last set, px, to draw it at whenever it fits. */
+  wantedPx: () => number;
+  /** The person left it open: a fold the window forced is undone with room. */
+  openByPerson: () => boolean;
   content: ReactNode;
 };
+
+/** The least share of the row the workspace keeps (its `minSize`). */
+const WORKSPACE_MIN_SHARE = 0.3;
+
+/**
+ * Keeps each sidebar at the width the person gave it (DL-606): only their own
+ * drag or key is kept as their size, and a width or a fold a narrow window
+ * forced is given back once there is room, never saved over theirs.
+ */
+function useSizesThePersonSet(
+  docked: readonly [DockedSidebar, DockedSidebar],
+  workspaceMinShare: number,
+): (layout: Layout, meta: LayoutChangedMeta) => void {
+  const latest = useRef(docked);
+  latest.current = docked;
+  const giveBack = useGiveBack();
+  return useCallback(
+    (_layout: Layout, meta: LayoutChangedMeta) => {
+      const panels = () =>
+        latest.current.flatMap((d) => {
+          const panel = d.panelRef.current;
+          return panel === null ? [] : [{ d, panel }];
+        });
+      if (meta.isUserInteraction) {
+        for (const { d, panel } of panels()) d.onSizedByPerson(panel.getSize());
+        return;
+      }
+      giveBack(
+        () =>
+          panels().map(({ d, panel }) => ({
+            panel,
+            wantPx: d.wantedPx(),
+            open: d.openByPerson(),
+          })),
+        workspaceMinShare,
+      );
+    },
+    [giveBack, workspaceMinShare],
+  );
+}
 
 type Props = {
   compact: boolean;
@@ -141,9 +195,14 @@ export function WorkspaceLayout({
   workspace,
 }: Props) {
   const [leading, trailing] = docked;
+  const onLayoutChanged = useSizesThePersonSet(docked, WORKSPACE_MIN_SHARE);
   return (
     <>
-      <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
+      <ResizablePanelGroup
+        orientation="horizontal"
+        className="min-h-0 flex-1"
+        onLayoutChanged={onLayoutChanged}
+      >
         {compact ? null : (
           <ResizablePanel
             id={leading.id}
@@ -153,6 +212,9 @@ export function WorkspaceLayout({
             maxSize={leading.maxSize}
             collapsible
             collapsedSize={leading.collapsedSize}
+            // The window growing or shrinking moves the workspace's edge,
+            // never the sidebar's width.
+            groupResizeBehavior="preserve-pixel-size"
             onResize={leading.onResize}
           >
             {/* The sidebars' own text size, when the person gave them one. */}
@@ -165,7 +227,7 @@ export function WorkspaceLayout({
         <ResizablePanel
           id="workspace"
           defaultSize={compact ? "100%" : "60%"}
-          minSize="30%"
+          minSize={`${WORKSPACE_MIN_SHARE * 100}%`}
         >
           {workspace}
         </ResizablePanel>
@@ -179,6 +241,7 @@ export function WorkspaceLayout({
             maxSize={trailing.maxSize}
             collapsible
             collapsedSize={trailing.collapsedSize}
+            groupResizeBehavior="preserve-pixel-size"
             onResize={trailing.onResize}
           >
             <div data-font-surface="sidebar" className="contents">

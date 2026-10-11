@@ -210,9 +210,11 @@ not match under an offset. `a11y.spec.ts` reads `HYLLA_FE_API_ADDR`, which the c
 (`concept-groups.spec.ts`). `--seed-board` writes the board cards
 `fixtures/e2e-seed-board.json` declares into `work.db` — one per viewport project, because a
 question takes one answer and `board-card.spec.ts` answers it — plus one card per viewport size
-holding a single long question, which `board-long-question.spec.ts` reads and never answers. That
-spec also runs in the `webkit-*` projects, the desktop app's engine, which need Playwright's WebKit
-browser installed (`pnpm exec playwright install webkit`). Specs
+holding a single long question, which specs such as `board-answer-header.spec.ts` read and never
+answer. `board-long-question.spec.ts` makes its own long question instead, sized from the window it
+runs in, so the thread scrolls however tall the window is. Specs in the `webkit-*` projects, the
+desktop app's engine, need Playwright's WebKit browser installed (`pnpm exec playwright install
+webkit`). Specs
 that deep-link `/graph.html` with no scope take the largest artifact and run against that.
 
 That fixture is a committed, dependency-free crate carrying its own `[workspace]`, and it has

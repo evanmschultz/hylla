@@ -3,6 +3,7 @@
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanFreeCard } from "@/lib/hylla";
 import { initWorkbench } from "@/modules/workbench/store";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   cleanup,
   fireEvent,
@@ -10,11 +11,11 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COMPOSER_MAX_LINES } from "./Composer";
 import { desktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
+import { openPinnedBox } from "./pinnedBox.test-support";
 
 // The card and Hylla's own client run for real; only the desktop answers,
 // through Tauri's own IPC mock (`desktop.test-support.ts`). Installed before
@@ -58,7 +59,7 @@ function longCard(): KanbanFreeCard {
 }
 
 function renderPanel() {
-  return render(
+  const shown = render(
     <KanbanCardDetail
       card={longCard()}
       client={desktop({}).client}
@@ -69,6 +70,9 @@ function renderPanel() {
       onMoved={vi.fn()}
     />,
   );
+  // The box starts folded; the person opens it to write.
+  openPinnedBox();
+  return shown;
 }
 
 /** One line of text, and the box's padding around its lines. */
@@ -194,7 +198,7 @@ describe.each([
     const box = screen.getByLabelText(BOX);
     // Wider than the rounded ends, so no letter runs into the curve.
     expect(box.className).toMatch(/\bpx-4\b/);
-    const item = within(screen.getByTestId("kanban-thread")).getByRole(
+    const item = within(screen.getByTestId("kanban-questions")).getByRole(
       "listitem",
       { name: "Which name should the release use?" },
     );

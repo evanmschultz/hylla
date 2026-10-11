@@ -44,6 +44,40 @@ export function terminalAttention(s: Counted): number {
   });
 }
 
+/** One thing that wants the reader, named so a visit to it can be kept. */
+export type NewsItem = {
+  /** The same wait or notice keeps the same key; a new one gets its own. */
+  key: string;
+  /** The terminal tab it is in, or null when it is in none. */
+  tabId: number | null;
+};
+
+/**
+ * Each thing {@link terminalAttention} counts, one by one: so a place can say
+ * what is new since the reader last went there, not just how much there is.
+ */
+export function terminalNewsItems(s: Counted): NewsItem[] {
+  const out: NewsItem[] = [];
+  for (const a of Object.values(s.sessions)) {
+    if (a.status !== "waiting") continue;
+    out.push({
+      key: `wait:${a.tabId}:${a.leafId}:${a.attentionSince ?? a.lastActivityAt}`,
+      tabId: a.tabId,
+    });
+  }
+  if (s.localAgent?.status === "waiting") {
+    out.push({ key: "wait:local", tabId: null });
+  }
+  for (const n of s.notifications) {
+    if (isBoardNotice(n) || !unread(n)) continue;
+    out.push({
+      key: `notice:${n.id}`,
+      tabId: n.source === "terminal" ? n.tabId : null,
+    });
+  }
+  return out;
+}
+
 /** The same count, per terminal tab. A tab with nothing is left out. */
 export function attentionByTab(
   s: Pick<Counted, "sessions" | "notifications">,

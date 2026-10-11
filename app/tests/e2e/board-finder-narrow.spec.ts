@@ -85,12 +85,23 @@ async function cuts(root: Locator, left: number, right: number) {
         n.closest(".sr-only") === null;
       const found: string[] = [];
 
+      // A fold bar's tint and ring start a little left of its words, which
+      // keep the text's line (DL-564): into the gutter, by that much only.
+      const bleed = (n: Element): number => {
+        const bar = n.closest("[data-fold-bar]");
+        return bar === null
+          ? 0
+          : Math.max(0, -Number.parseFloat(getComputedStyle(bar).marginLeft));
+      };
       for (const n of [el, ...el.querySelectorAll("*")]) {
         // An icon's own parts are judged as the icon.
         if (!shown(n) || n.parentElement?.closest("svg")) continue;
         const r = n.getBoundingClientRect();
         if (r.width === 0) continue;
-        if (r.left < lo - SLACK || r.right > hi + SLACK)
+        const from = n.matches("[data-fold-bar], [data-fold-press]")
+          ? lo - bleed(n)
+          : lo;
+        if (r.left < from - SLACK || r.right > hi + SLACK)
           found.push(
             `${name(n)} spans ${Math.round(r.left)}..${Math.round(r.right)}, panel ${lo}..${hi}`,
           );
@@ -225,9 +236,12 @@ async function mountFinder(page: Page, state: object): Promise<Locator> {
     content: `import { mountBoardFinder } from "/tests/e2e/mount/boardFinder.tsx"; mountBoardFinder(${JSON.stringify(state)});`,
   });
   const panel = page.getByTestId("finder-panel");
-  await expect(panel.getByTestId("kanban-search-mode")).toBeVisible({
+  await expect(panel.getByTestId("kanban-search")).toBeVisible({
     timeout: 30_000,
   });
+  // Its options in their one fold (DL-557), opened to be judged.
+  await panel.getByTestId("kanban-filters-toggle").click();
+  await expect(panel.getByTestId("kanban-search-mode")).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
   return panel;
 }
@@ -266,7 +280,6 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
         sort: "newest",
         mode: "keyword",
         error: null,
-        open: false,
       },
       {
         key: "everything-on",
@@ -289,17 +302,13 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
         },
         notice:
           "Search by meaning is off now, so the board searches by words. Turn it on in Settings › General › Board.",
-        open: true,
       },
     ];
     const found: string[] = [];
     for (const state of states) {
       const panel = await mountFinder(page, { ...state, width: WIDTHS[0] });
       const finder = panel.getByTestId("kanban-finder");
-      if (state.open) {
-        await panel.getByTestId("kanban-filters-toggle").click();
-        await expect(panel.getByTestId("kanban-filter-column")).toBeVisible();
-      }
+      await expect(panel.getByTestId("kanban-filter-column")).toBeVisible();
       // Opened as a person opening it would leave it. The panel is fixed to
       // the top of the page, so in a short viewport its foot cannot be
       // scrolled to and clicked; what is measured is its layout.

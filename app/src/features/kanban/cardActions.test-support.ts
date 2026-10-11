@@ -1,11 +1,12 @@
 import { fireEvent, screen, within } from "@testing-library/react";
 
 /**
- * Opens a card's one "Card actions" control as a keyboard does and picks
- * `item` in its menu: a plain row ("Delete…", "Move right to Done"), or a
- * column, in the window "Move to…" opens.
+ * Does `item` among a card's actions as a keyboard does (DL-610 item 1): the
+ * one "⋯" at the right of the card's bar opens the list; "Archive…",
+ * "Delete…" and a move ("Move right to Done", "Move left") are rows of it;
+ * anything else is a column, in the window its "Move to…" opens.
  *
- * @param scope where the card is, when more than one control is on screen
+ * @param scope where the card is, when more than one card is on screen
  */
 export async function pickCardAction(
   item: string,

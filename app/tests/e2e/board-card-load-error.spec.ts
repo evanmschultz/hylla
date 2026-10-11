@@ -1,5 +1,6 @@
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { BACKEND_URL, backendRoute } from "./backend";
+import { openPinnedBox } from "./card-box";
 
 /**
  * A card open on a small phone when the board stops loading, against the LIVE
@@ -69,6 +70,8 @@ test.describe("board read fails with a card open (live devserver)", () => {
       await opener.click();
       const detail = page.getByTestId("kanban-card-detail");
       const body = detail.getByTestId("kanban-card-body");
+      // A card opens with its reply folded; the person opens it to answer.
+      await openPinnedBox(detail);
       const box = detail.getByRole("textbox", {
         name: `Your reply to: ${HEADLINE}`,
       });

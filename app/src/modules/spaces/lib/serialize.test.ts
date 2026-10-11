@@ -26,6 +26,22 @@ function term(over: Partial<Extract<Tab, { kind: "terminal" }>>): Tab {
   } as Tab;
 }
 
+describe("relaunch keeps the Welcome tab (C9)", () => {
+  it("saves it, and brings it back as Welcome, never as a shell", () => {
+    const tabs: Tab[] = [
+      { id: 1, kind: "home", spaceId: "s1", title: "Welcome" },
+      term({ id: 3 }),
+    ];
+    const saved = serializeTabs(tabs);
+    expect(saved[0]).toEqual({ kind: "home" });
+    const back = hydrateTabs(saved, "s1", counter());
+    expect(back.map((t) => [t.kind, t.title])).toEqual([
+      ["home", "Welcome"],
+      ["terminal", "a"],
+    ]);
+  });
+});
+
 describe("relaunch keeps phone tabs", () => {
   it("restore_keeps_graph_and_kanban_tabs", () => {
     const tabs: Tab[] = [
@@ -240,6 +256,45 @@ describe("hydrateTabs", () => {
     expect(leaves).toContain(restored.activeLeafId);
     // active leaf was the second one, which carried /b
     expect(restored.cwd).toBe("/b");
+  });
+
+  // DL-606: a split keeps the sizes the person dragged it to, through a
+  // restart.
+  it("round-trips the sizes the person gave a split", () => {
+    const tree = {
+      kind: "split",
+      id: 10,
+      dir: "row",
+      sizes: [70, 30],
+      children: [
+        { kind: "leaf", id: 11, cwd: "/a" },
+        { kind: "leaf", id: 12, cwd: "/b" },
+      ],
+    } as PaneNode;
+    const [restored] = hydrateTabs(
+      serializeTabs([term({ paneTree: tree, activeLeafId: 11 })]),
+      "s2",
+      counter(),
+    );
+    if (restored.kind !== "terminal") throw new Error("not a terminal");
+    expect(restored.paneTree).toMatchObject({ kind: "split", sizes: [70, 30] });
+  });
+
+  it("drops stored sizes that do not fit the split's panes", () => {
+    const saved = [
+      {
+        kind: "terminal",
+        tree: {
+          kind: "split",
+          dir: "row",
+          sizes: [50, 30, 20],
+          children: [{ kind: "leaf", active: true }, { kind: "leaf" }],
+        },
+      },
+    ] as unknown as SerializedTab[];
+    const [restored] = hydrateTabs(saved, "s2", counter());
+    if (restored.kind !== "terminal") throw new Error("not a terminal");
+    expect(restored.paneTree).not.toHaveProperty("sizes");
   });
 
   it("allocates fresh, unique, monotonic ids across all tabs and leaves", () => {

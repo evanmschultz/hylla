@@ -84,6 +84,14 @@ async function openFinder(page: Page): Promise<void> {
   await expect(page.getByTestId("kanban-finder")).toBeVisible();
 }
 
+/** The search's options, in their one fold under the field (DL-557). */
+async function openOptions(page: Page): Promise<void> {
+  const toggle = page.getByTestId("kanban-filters-toggle");
+  if ((await toggle.getAttribute("aria-expanded")) === "false")
+    await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+}
+
 async function pickSort(page: Page, name: string): Promise<void> {
   await page.getByTestId("kanban-sort").click();
   await page.getByRole("option", { name, exact: true }).click();
@@ -99,6 +107,9 @@ test.describe("board sort and filter (live devserver)", () => {
     await page.goto(KANBAN_URL);
     await openFinder(page);
     await expect(page.locator("[data-board-card-id]").first()).toBeVisible();
+    // The options start folded (DL-557): nothing of them is drawn.
+    await expect(page.getByTestId("kanban-sort")).toBeHidden();
+    await openOptions(page);
 
     // Default: newest first, said as what the control does.
     await expect(page.getByTestId("kanban-sort")).toHaveText(
@@ -141,11 +152,13 @@ test.describe("board sort and filter (live devserver)", () => {
     const n = await titles.count();
     await expect(shown).toHaveText(new RegExp(`^${n} of \\d+ cards$`));
 
-    // A filter, reached and pressed from the keyboard. Named "Filters" with
-    // none on, and with how many are on once one is.
+    // A filter, reached and pressed from the keyboard, in the options' one
+    // fold, folded and opened again by its keys.
     const toggle = page.getByTestId("kanban-filters-toggle");
-    await expect(toggle).toHaveAccessibleName("Filters");
+    await expect(toggle).toHaveAccessibleName("Hide sort and filter");
     await toggle.focus();
+    await page.keyboard.press("Enter");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await page.keyboard.press("Enter");
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
     const waiting = page
@@ -157,8 +170,9 @@ test.describe("board sort and filter (live devserver)", () => {
     // No seeded "Linked files" card asks anything.
     await expect(titles).toHaveCount(0);
     await expect(shown).toHaveText(/^No cards match\. 0 of \d+ cards$/);
-    await expect(toggle).toHaveAccessibleName("Filters 1 on");
-    // Closed again, the filter that is on stays in view as a chip.
+    // The fold says how many are on.
+    await expect(toggle.locator("xpath=..").getByLabel("1 on")).toHaveText("1");
+    // Folded again, the filter that is on stays in view as a chip.
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     const chip = page
@@ -307,10 +321,7 @@ test.describe("board sort and filter (live devserver)", () => {
     await expect(
       page.getByRole("searchbox", { name: "Search cards" }),
     ).toBeInViewport();
-    await expect(page.getByTestId("kanban-sort")).toBeInViewport();
-    await expect(
-      page.getByRole("button", { name: "Filters", exact: true }),
-    ).toBeInViewport();
+    await expect(page.getByTestId("kanban-filters-toggle")).toBeInViewport();
     // Opaque: what scrolls under it does not show through.
     expect(
       await bar.evaluate((el) => getComputedStyle(el).backgroundColor),
@@ -337,7 +348,7 @@ test.describe("board sort and filter (live devserver)", () => {
     await page.evaluate(() =>
       document.documentElement.style.setProperty("--app-zoom", "2"),
     );
-    await page.getByRole("button", { name: "Filters", exact: true }).click();
+    await openOptions(page);
     await expect(page.getByTestId("kanban-filters")).toBeVisible();
     const height = (await bar.boundingBox())?.height ?? 0;
     expect(height, "Filters open makes the finder tall").toBeGreaterThan(
@@ -370,7 +381,7 @@ test.describe("board sort and filter (live devserver)", () => {
     // Control: closed again in a wider view, it is short and sticks.
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.setViewportSize({ width: 900, height: 341 });
-    await page.getByRole("button", { name: "Filters", exact: true }).click();
+    await page.getByTestId("kanban-filters-toggle").click();
     await expect(page.getByTestId("kanban-filters")).toBeHidden();
     await expect(bar).toHaveAttribute("data-sticky", "");
     await page.evaluate(() =>
@@ -391,8 +402,8 @@ test.describe("board sort and filter (live devserver)", () => {
     );
     await page.goto(KANBAN_URL);
     await openFinder(page);
-    const toggle = page.getByRole("button", { name: "Filters", exact: true });
-    await toggle.click();
+    const toggle = page.getByTestId("kanban-filters-toggle");
+    await openOptions(page);
     const width = page.viewportSize()?.width ?? 0;
     // "Board" stays in view beside the open search (DL-578 item 1).
     await expect(page.getByRole("heading", { name: "Board" })).toBeInViewport();

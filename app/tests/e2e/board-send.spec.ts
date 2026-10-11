@@ -10,6 +10,7 @@ import { HYLLA_CLI, pinnedBinary } from "../e2e-bins";
 import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
+import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { cliEnv, workWrite, workWrites } from "./work-writes";
 
@@ -98,6 +99,8 @@ async function openCard(page: Page, id: string): Promise<Locator> {
   await opener.click();
   const detail = page.getByTestId("kanban-card-detail");
   await expect(detail).toBeVisible();
+  // These cases write in the box, which the person opens first (DL-605).
+  await openPinnedBox(detail);
   return detail;
 }
 
@@ -474,12 +477,9 @@ test.describe("who the person's writes go to (live devserver)", () => {
       { timeout: 30_000 },
     );
 
-    // Not yet received: the filter finds the card. Back is the board
-    // header's arrow; the search, and its filters, open in that row.
-    await page
-      .locator("[data-board-header]")
-      .getByRole("button", { name: "Back" })
-      .click();
+    // Not yet received: the filter finds the card. Back leads the card's one
+    // bar; the search, and its options' fold, open in the board's row.
+    await page.getByTestId("kanban-card-back").click();
     await page.getByTestId("kanban-search-open").click();
     await page.getByTestId("kanban-filters-toggle").click();
     await page.getByTestId("kanban-filter-unreceived").click();
@@ -587,10 +587,7 @@ test.describe("who the person's writes go to (live devserver)", () => {
     }
 
     // Received: the filter no longer finds it.
-    await page
-      .locator("[data-board-header]")
-      .getByRole("button", { name: "Back" })
-      .click();
+    await page.getByTestId("kanban-card-back").click();
     await expect(opener).toHaveCount(0, { timeout: 30_000 });
     expect(errors, errors.join("\n")).toHaveLength(0);
   });

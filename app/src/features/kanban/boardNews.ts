@@ -1,9 +1,10 @@
 /**
- * The count on the phone's Board item (DL-556 item 3): how many cards hold a
- * question or a comment this reader has not seen, as each such card wears a
- * bubble on the board (`seen.ts`).
+ * What lights the dot on the phone's Board item (DL-556 item 3, DL-612): how
+ * many cards hold a question or a comment this reader has not seen, as each
+ * such card wears a bubble on the board (`seen.ts`). The item shows a dot
+ * while this is above zero, never the number.
  *
- * Going to the board clears the count, and only the count: each card keeps
+ * Going to the board clears the dot, and only the dot: each card keeps
  * its own bubble until it is opened, since that bubble says WHICH card is
  * new. What the board showed while the reader was on it stays cleared; a
  * question or comment that arrives later counts again. Held for this session

@@ -3,6 +3,7 @@ import path from "node:path";
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
+import { openPinnedBox } from "./card-box";
 import { entryHeadClashes } from "./entry-head";
 import {
   fakeKeyboard,
@@ -194,6 +195,7 @@ test.describe("the composer on a phone (live devserver)", () => {
     await opener.click();
     await mountPhoneHandling(page);
     const detail = page.getByTestId("kanban-card-detail");
+    await openPinnedBox(detail);
     const form = detail.getByTestId("kanban-comment-form");
     const box = form.getByRole("textbox", { name: "Comment" });
     await box.focus();
@@ -238,6 +240,7 @@ test.describe("the composer on a phone (live devserver)", () => {
     await opener.click();
     await mountPhoneHandling(page);
     const detail = page.getByTestId("kanban-card-detail");
+    await openPinnedBox(detail);
     const form = detail.getByTestId("kanban-comment-form");
     const box = form.getByRole("textbox", { name: "Comment" });
     await box.focus();

@@ -3,6 +3,7 @@
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { CardAnswerOutcome, KanbanFreeCard } from "@/lib/hylla";
 import { KeyboardBar } from "@/mobile/KeyboardKeysBar";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -11,10 +12,10 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AnswerDesk, replyDesktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
+import { openPinnedBox } from "./pinnedBox.test-support";
 
 // The card and Hylla's own client run for real; only the desktop answers,
 // through Tauri's own IPC mock (`desktop.test-support.ts`). Installed before
@@ -93,6 +94,8 @@ function open(answer: AnswerDesk, withBar = false) {
       />
     </>,
   );
+  // The box starts folded; the person opens it to write.
+  openPinnedBox();
   const box = screen.getByLabelText(BOX) as HTMLTextAreaElement;
   return { box };
 }
