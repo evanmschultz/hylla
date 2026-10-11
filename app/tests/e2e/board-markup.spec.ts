@@ -69,8 +69,15 @@ function repo(info: TestInfo): { root: string; shot: string } {
   return { root, shot };
 }
 
-/** A card with the screenshot on it, put there by the orchestrator. */
-function mint(info: TestInfo, shot: string): { key: string; nodeId: string } {
+/**
+ * A card with the screenshot on it, put there by an orchestrator working in
+ * `root`, so the screenshot is linked where it lies rather than copied.
+ */
+function mint(
+  info: TestInfo,
+  root: string,
+  shot: string,
+): { key: string; nodeId: string } {
   const key = `e2e-markup-${info.project.name}-${Date.now().toString(36)}`;
   const card = workWrite("hylla_card_create", {
     card_id: key,
@@ -79,11 +86,11 @@ function mint(info: TestInfo, shot: string): { key: string; nodeId: string } {
     title: "The title is cut off",
     body: "Minted by board-markup.spec.ts.",
   }) as { node_id: string };
-  workWrite("hylla_card_attach", {
-    card_key: key,
-    author: ORCH,
-    paths: [shot],
-  });
+  workWrite(
+    "hylla_card_attach",
+    { card_key: key, author: ORCH, paths: [shot] },
+    root,
+  );
   return { key, nodeId: card.node_id };
 }
 
@@ -120,8 +127,8 @@ test.describe("marking up a card's file (live devserver)", () => {
     page,
   }, info) => {
     const errors = collectBrowserErrors(page);
-    const { shot } = repo(info);
-    const card = mint(info, shot);
+    const { root, shot } = repo(info);
+    const card = mint(info, root, shot);
     const original = (await readCard(page, card.nodeId)).attachments[0];
     // The person has said they trust it, as the desktop asks before any open.
     const trust = await page.request.post(`${BACKEND_URL}/attachment_trust`, {

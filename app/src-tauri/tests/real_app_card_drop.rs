@@ -101,6 +101,7 @@ async fn real_app_adds_files_dropped_on_a_card() {
     let workspace =
         std::fs::canonicalize(app.app.home().join("workspace")).expect("the app's launch folder");
     std::fs::create_dir_all(workspace.join(".git")).expect("a repository");
+    app.open_project(&workspace).await;
     let saved = workspace.join(".hylla/attachments");
 
     open_card(&app, &card).await;
@@ -252,6 +253,7 @@ async fn real_app_keeps_a_file_dropped_while_a_comment_sends() {
     let workspace =
         std::fs::canonicalize(app.app.home().join("workspace")).expect("the app's launch folder");
     std::fs::create_dir_all(workspace.join(".git")).expect("a repository");
+    app.open_project(&workspace).await;
     let saved = workspace.join(".hylla/attachments");
 
     open_card(&app, &card).await;

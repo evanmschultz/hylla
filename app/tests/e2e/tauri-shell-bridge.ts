@@ -365,6 +365,17 @@ export async function installTauriShellBridge(
           // No Notices row for this context (see noticesUndeclared).
           case "hylla_notices_get":
             return notices;
+          // The devserver's open project is ONE row per backend, shared by
+          // every spec running at once, so no page opens one: none is open,
+          // and a folder the page offers is refused as the desktop refuses a
+          // folder it opens no project for.
+          case "hylla_open_project":
+            return { project: null };
+          case "hylla_open_project_set":
+            throw {
+              error: `e2e bridge opens no project (offered ${String(args?.dir)})`,
+              choose_project: true,
+            };
           // The desktop's terminal registers an installed font's file because
           // WKWebView's detached canvas draws only fonts macOS ships. This
           // page's canvas draws every installed font already, which is what

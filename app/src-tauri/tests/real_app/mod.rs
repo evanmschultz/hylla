@@ -156,6 +156,27 @@ impl RealApp {
         }
     }
 
+    /// Opens the project `dir` is in, as the desktop does when its terminal
+    /// works there, and panics unless the app answers that `dir` is now open.
+    /// The app offers its launch folder as the project once, at launch; a
+    /// folder made a repository only after that is opened here.
+    pub async fn open_project(&self, dir: &Path) {
+        let answer = self
+            .run_async_with(
+                "const done = arguments[arguments.length - 1];
+                 window.__TAURI_INTERNALS__.invoke('hylla_open_project_set', { dir: arguments[0] })
+                   .then((open) => done({ ok: true, open }), (e) => done({ ok: false, error: String(e) }));",
+                serde_json::json!([dir.display().to_string()]),
+            )
+            .await;
+        assert_eq!(
+            answer["open"]["project"].as_str(),
+            Some(dir.display().to_string().as_str()),
+            "the app opens {} as the project: {answer}",
+            dir.display()
+        );
+    }
+
     /// Writes the real window's pixels to `path`.
     ///
     /// Refuses when the page is not visible: WebKit stops painting a hidden or
