@@ -424,6 +424,42 @@ describe("a tapped phone push", () => {
     }).toEqual({ still: true, closable: true, did: ["attach 9", "back"] });
   });
 
+  // A question tapped earlier this launch keeps the launch mirror off the
+  // card; a terminal the person then taps still opens, with its way back.
+  it("for a terminal still opens it after a question was tapped this launch", async () => {
+    const { requestQuestion } = await import("@/lib/questionLink");
+    const { requestTerminal, useOpenLinkedTerminal } = await import(
+      "@/lib/terminalLink"
+    );
+    const { setLinkStatus } = await import("@/lib/remote/linkStatus");
+    held.sessions = [{ id: 9, shell_pid: 900 }];
+    const { did, deps } = workbench();
+    function Taps() {
+      useOpenLinkedTerminal(true, ({ id, pid }) =>
+        openTappedTerminal(id, pid, deps),
+      );
+      return null;
+    }
+    render(
+      <>
+        <Toaster />
+        <Taps />
+      </>,
+    );
+    act(() => {
+      setLinkStatus("live");
+      requestQuestion(Q1.id);
+    });
+    const asked = pendingQuestion();
+    if (asked) settleQuestion(asked);
+
+    act(() => requestTerminal(9, 900));
+    await screen.findByText("Opened from a notice.");
+    pressBack();
+
+    expect(did).toEqual(["attach 9", "back"]);
+  });
+
   it("for a terminal the desktop closed or restarted stays put and says so", async () => {
     render(<Toaster />);
     const said: (string | null | undefined)[] = [];

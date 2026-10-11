@@ -228,6 +228,7 @@ export default function App() {
     reorderTabByGap,
     newTabInSpace,
     removeTabsForSpace,
+    booted,
     markBooted,
     setActiveSpaceForNewTabs,
     newTab,
@@ -714,10 +715,13 @@ export default function App() {
     view: FEATURE_VIEW.kanban,
     inSidebar: LIVE_IN_SIDEBAR.kanban && isViewShowing(FEATURE_VIEW.kanban),
   });
+  // Not before the saved tabs are back: restoring them sets the saved front
+  // tab, which would replace a board a cold start's tap opened first.
   useOpenBoardOnLinkedQuestion(
     () => showFeature("kanban"),
     boardShown,
     compact ? () => tabTrail.returnHere() : undefined,
+    booted,
   );
 
   useEditorFileSync({ tabs, tabsRef, editorRefs });

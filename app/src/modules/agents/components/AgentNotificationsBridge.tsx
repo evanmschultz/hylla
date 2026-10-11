@@ -34,6 +34,7 @@ function route(
   session: AgentSession,
   kind: "attention" | "finished",
   ctx: Ctx,
+  idle = false,
 ): void {
   const info = tabInfo(ctx.tabs, session.leafId);
   const name = displayAgent(session.agent);
@@ -53,6 +54,7 @@ function route(
     tabId: session.tabId,
     leafId: session.leafId,
     private: info?.private ?? false,
+    idle,
     onActivate: () => ctx.onActivate(session.tabId, session.leafId),
   });
 }
@@ -78,7 +80,7 @@ function handleSignal(sig: AgentSignal, ctx: Ctx): void {
       // A wait they answered is reported as `working` before the next ask.
       if (!store.claimAttention(leafId)) return;
       const session = useAgentStore.getState().sessions[leafId];
-      if (session) route(session, "attention", ctx);
+      if (session) route(session, "attention", ctx, sig.idle);
       return;
     }
     case "finished": {

@@ -998,7 +998,8 @@ pub struct KanbanReceipt {
     /// The recipient.
     pub to: String,
     /// `delivered`: handed to the recipient's session. `received`: the
-    /// recipient said it read it.
+    /// recipient said it read it. `pushed`: a push about it reached the
+    /// recipient's phone.
     pub stage: String,
     /// When, RFC 3339 in UTC.
     pub at: String,

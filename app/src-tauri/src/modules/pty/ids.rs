@@ -10,18 +10,93 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 /// Holds the highest terminal id this data directory has handed out.
 const ID_FILE: &str = "terminal-ids";
 
+/// Holds this data directory's own name, a uuid written once. Ids repeat
+/// across data directories; the name in front of one makes it a terminal's
+/// name no other data directory hands out.
+const NAMESPACE_FILE: &str = "terminal-namespace";
+
 pub(crate) struct IdFile {
     path: PathBuf,
+    namespace_path: PathBuf,
     /// The highest id written, so a slower writer of a lower id never moves
     /// the file backwards.
     written: Mutex<u32>,
+    namespace: OnceLock<String>,
 }
 
 impl IdFile {
     pub(crate) fn at(data_root: &Path) -> Self {
         Self {
             path: data_root.join(ID_FILE),
+            namespace_path: data_root.join(NAMESPACE_FILE),
             written: Mutex::new(0),
+            namespace: OnceLock::new(),
+        }
+    }
+
+    /// The name of terminal `id`, unique across data directories: this
+    /// directory's uuid, then the id. Exported into the terminal's shell as
+    /// `hylla_config::TERMINAL_IDENTITY_VAR`.
+    pub(crate) fn identity(&self, id: u32) -> Result<String, String> {
+        Ok(format!("{}.{id}", self.namespace()?))
+    }
+
+    /// This data directory's uuid, written the first time it is asked for.
+    /// Two first askers racing both read the one that landed.
+    fn namespace(&self) -> Result<&str, String> {
+        if let Some(ns) = self.namespace.get() {
+            return Ok(ns);
+        }
+        let read = match std::fs::read_to_string(&self.namespace_path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.write_namespace()?;
+                std::fs::read_to_string(&self.namespace_path).map_err(|e| {
+                    format!("terminal names: {}: {e}", self.namespace_path.display())
+                })?
+            }
+            Err(e) => {
+                return Err(format!(
+                    "terminal names: {}: {e}",
+                    self.namespace_path.display()
+                ))
+            }
+        };
+        let ns = uuid::Uuid::parse_str(read.trim())
+            .map_err(|e| {
+                format!(
+                    "terminal names: {} holds {:?}, not a uuid ({e}); remove it only once no \
+                     terminal is running",
+                    self.namespace_path.display(),
+                    read.trim()
+                )
+            })?
+            .to_string();
+        Ok(self.namespace.get_or_init(|| ns))
+    }
+
+    /// Writes a fresh uuid unless one landed first: written whole beside the
+    /// file, then linked into place, which fails rather than replace one.
+    fn write_namespace(&self) -> Result<(), String> {
+        let tmp = self
+            .namespace_path
+            .with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        let fail = |e: std::io::Error| {
+            format!(
+                "terminal names: {} could not be written, so no terminal can be named: {e}",
+                self.namespace_path.display()
+            )
+        };
+        std::fs::write(&tmp, format!("{}\n", uuid::Uuid::new_v4())).map_err(fail)?;
+        let linked = std::fs::hard_link(&tmp, &self.namespace_path);
+        // The link holds the bytes now, or another writer's does.
+        if let Err(e) = std::fs::remove_file(&tmp) {
+            log::warn!("terminal names: {} was left behind: {e}", tmp.display());
+        }
+        match linked {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(e) => Err(fail(e)),
         }
     }
 
@@ -91,6 +166,11 @@ pub(crate) fn store() -> Result<&'static IdFile, String> {
     Ok(IDS.get().unwrap_or(&TEST))
 }
 
+/// The name of terminal `id` in the data directory this app holds.
+pub(crate) fn identity(id: u32) -> Result<String, String> {
+    store()?.identity(id)
+}
+
 /// Lifts `next` above every id `ids` ever handed out.
 pub(crate) fn lift(next: &AtomicU32, ids: &IdFile) -> Result<(), String> {
     let highest = ids.highest()?;
@@ -136,6 +216,44 @@ mod tests {
         ids.record(6).expect("six");
         ids.record(5).expect("five");
         assert_eq!(IdFile::at(dir.path()).highest().expect("read"), 6);
+    }
+
+    /// A terminal's name holds its id, stays the same across launches on one
+    /// data directory, and differs on another directory where the same id is
+    /// handed out again.
+    #[test]
+    fn a_terminal_name_is_stable_on_one_data_dir_and_differs_across_dirs() {
+        let one = tempfile::tempdir().expect("tempdir");
+        let other = tempfile::tempdir().expect("tempdir");
+        let name = IdFile::at(one.path()).identity(7).expect("name");
+        assert!(name.ends_with(".7"), "{name}");
+        assert_eq!(
+            hylla_config::terminal_identity_refusal(&name),
+            None,
+            "{name}"
+        );
+        assert_eq!(
+            IdFile::at(one.path()).identity(7).expect("name again"),
+            name,
+            "a relaunch renamed the terminal"
+        );
+        assert_ne!(
+            IdFile::at(other.path()).identity(7).expect("other dir"),
+            name,
+            "two data directories gave one terminal name"
+        );
+    }
+
+    #[test]
+    fn a_namespace_that_is_not_a_uuid_is_refused_loudly_and_kept() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join(NAMESPACE_FILE), "mine\n").expect("write");
+        let err = IdFile::at(dir.path()).identity(1).expect_err("garbage");
+        assert!(err.contains("not a uuid"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(NAMESPACE_FILE)).expect("read"),
+            "mine\n"
+        );
     }
 
     #[test]

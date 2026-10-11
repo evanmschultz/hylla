@@ -327,6 +327,7 @@ async fn real_app_client_commands_reach_the_stores_over_ipc() {
                 body: "One question.".into(),
                 refs: Vec::new(),
                 to: Vec::new(),
+                terminal: None,
             },
             &limits,
             &[],

@@ -102,6 +102,7 @@ async fn real_app_copies_a_cards_text() {
         &seeded,
         author,
         &WorkLimits::resolve(&cascade()).expect("limits"),
+        None,
     )
     .await
     .expect("seed the card's question");

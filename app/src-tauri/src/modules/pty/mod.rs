@@ -7,6 +7,9 @@ pub(crate) mod ids;
 mod session;
 pub(crate) mod shell_init;
 
+#[cfg(test)]
+pub(crate) use session::exported_terminal_name;
+
 use std::collections::HashMap;
 use std::io::Write;
 use std::sync::atomic::{AtomicU32, Ordering};

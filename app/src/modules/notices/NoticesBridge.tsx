@@ -80,6 +80,7 @@ function onCommand(c: FinishedCommand, ref: { current: Ctx }): void {
       windowFocused: ctx.focused,
       looking: ctx.activeId === tab.id,
       private: isPrivate,
+      idle: false,
     },
     {
       agent: "shell",
@@ -111,6 +112,7 @@ function onQuestion(q: KanbanQuestion, ref: { current: Ctx }): void {
       windowFocused: ctx.focused,
       looking: board?.kind === "kanban",
       private: false,
+      idle: false,
     },
     {
       agent: q.author,
@@ -137,6 +139,7 @@ function onComment(c: BoardComment, ref: { current: Ctx }): void {
       windowFocused: ctx.focused,
       looking: board?.kind === "kanban",
       private: false,
+      idle: false,
     },
     {
       agent: c.author,

@@ -11,6 +11,7 @@ const DEFAULT_AGENTS: &[&str] = &["claude", "codex", "gemini"];
 // 4-field `<marker><agent>;<event>` (Codex/Gemini). One source with the hook
 // writer, so what is installed is what is parsed.
 const HOOK_MARKER: &[u8] = crate::modules::agent::MARKER.as_bytes();
+const IDLE_EVENT: &[u8] = crate::modules::agent::IDLE_EVENT.as_bytes();
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum State {
@@ -28,9 +29,14 @@ enum Status {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Transition {
-    Started { agent: String },
+    Started {
+        agent: String,
+    },
     Working,
     Attention,
+    /// A wait the agent's hook marked as its idle prompt: the turn ended and
+    /// nothing was asked.
+    Idle,
     Finished,
     Exited,
 }
@@ -40,36 +46,25 @@ pub struct AgentSignal {
     pub id: u32,
     pub kind: &'static str,
     pub agent: Option<String>,
+    /// An `attention` that is the agent's idle prompt.
+    pub idle: bool,
 }
 
 impl Transition {
     pub fn into_signal(self, id: u32) -> AgentSignal {
-        match self {
-            Transition::Started { agent } => AgentSignal {
-                id,
-                kind: "started",
-                agent: Some(agent),
-            },
-            Transition::Working => AgentSignal {
-                id,
-                kind: "working",
-                agent: None,
-            },
-            Transition::Attention => AgentSignal {
-                id,
-                kind: "attention",
-                agent: None,
-            },
-            Transition::Finished => AgentSignal {
-                id,
-                kind: "finished",
-                agent: None,
-            },
-            Transition::Exited => AgentSignal {
-                id,
-                kind: "exited",
-                agent: None,
-            },
+        let (kind, agent, idle) = match self {
+            Transition::Started { agent } => ("started", Some(agent), false),
+            Transition::Working => ("working", None, false),
+            Transition::Attention => ("attention", None, false),
+            Transition::Idle => ("attention", None, true),
+            Transition::Finished => ("finished", None, false),
+            Transition::Exited => ("exited", None, false),
+        };
+        AgentSignal {
+            id,
+            kind,
+            agent,
+            idle,
         }
     }
 }
@@ -179,11 +174,17 @@ impl AgentDetector {
     }
 
     fn attention<F: FnMut(Transition)>(&mut self, emit: &mut F) {
+        self.wait(Transition::Attention, emit);
+    }
+
+    /// A wait, reported as `wait`: an answered one before it is over, so this
+    /// one reads as working first.
+    fn wait<F: FnMut(Transition)>(&mut self, wait: Transition, emit: &mut F) {
         if std::mem::take(&mut self.answered) {
             emit(Transition::Working);
         }
         self.status = Status::Waiting;
-        emit(Transition::Attention);
+        emit(wait);
     }
 
     fn finish_osc<F: FnMut(Transition)>(&mut self, emit: &mut F) {
@@ -225,6 +226,10 @@ impl AgentDetector {
                 b"attention" => {
                     self.ensure_armed(agent, emit);
                     self.attention(emit);
+                }
+                e if e == IDLE_EVENT => {
+                    self.ensure_armed(agent, emit);
+                    self.wait(Transition::Idle, emit);
                 }
                 b"finished" => {
                     self.ensure_armed(agent, emit);
@@ -414,6 +419,31 @@ mod tests {
         d.person_answered();
         run(&mut d, &osc("777;notify;Hylla;finished"));
         assert_eq!(run(&mut d, &ask), vec![Transition::Attention]);
+    }
+
+    /// The idle prompt is a wait like any other, told apart only in the signal
+    /// the page hears; an answered wait before it still reads as working first.
+    #[test]
+    fn the_idle_prompt_is_a_wait_the_page_hears_as_idle() {
+        let mut d = AgentDetector::new();
+        assert_eq!(
+            run(&mut d, &osc("777;notify;Hylla;idle")),
+            vec![started("claude"), Transition::Idle]
+        );
+        d.person_answered();
+        assert_eq!(
+            run(&mut d, &osc("777;notify;Hylla;idle")),
+            vec![Transition::Working, Transition::Idle]
+        );
+        let idle = Transition::Idle.into_signal(4);
+        assert_eq!((idle.kind, idle.idle), ("attention", true));
+        let other = Transition::Attention.into_signal(4);
+        assert_eq!((other.kind, other.idle), ("attention", false));
+        assert_eq!(
+            serde_json::to_value(idle).expect("json"),
+            serde_json::json!({"id": 4, "kind": "attention", "agent": null, "idle": true}),
+            "the page reads this shape"
+        );
     }
 
     #[test]

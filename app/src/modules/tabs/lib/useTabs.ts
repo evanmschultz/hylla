@@ -1298,6 +1298,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     reorderTabByGap,
     newTabInSpace,
     removeTabsForSpace,
+    booted,
     markBooted,
     setActiveSpaceForNewTabs,
     setOverrideLanguage,
