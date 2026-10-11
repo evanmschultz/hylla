@@ -6,6 +6,7 @@
  * toaster. Only the desktop is stood in, across Tauri's IPC.
  */
 
+import { settleToasts } from "@/components/ui/sonner.test-support";
 import type { KanbanBoard, KanbanQuestion } from "@/lib/hylla/types";
 import type { Tab } from "@/modules/tabs";
 import {
@@ -24,7 +25,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { Toaster, toast } from "sonner";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { NoticeRequest } from "./api";
 
 vi.mock(
@@ -136,6 +137,7 @@ afterEach(async () => {
   held.sessions = [];
   ipc.reset(desktop);
 });
+afterAll(settleToasts);
 
 function boardWith(questions: KanbanQuestion[]): KanbanBoard {
   return {
