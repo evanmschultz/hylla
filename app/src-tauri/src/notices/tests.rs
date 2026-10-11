@@ -335,10 +335,12 @@ fn the_request_and_outcome_wire_shapes_are_what_the_webview_speaks() {
         serde_json::to_value(NoticeOutcome {
             desktop: DesktopRoute::InApp,
             phone: PhoneRoute::DesktopInUse,
-            phone_error: None
+            phone_error: None,
+            board_unchecked: true,
         })
         .unwrap(),
-        serde_json::json!({"desktop": "in_app", "phone": "desktop_in_use", "phoneError": null})
+        serde_json::json!({"desktop": "in_app", "phone": "desktop_in_use", "phoneError": null,
+                           "boardUnchecked": true})
     );
 }
 
@@ -747,8 +749,12 @@ fn only_a_terminals_wait_can_be_an_idle_prompt() {
 }
 
 /// Asks a question on a fresh card from terminal `terminal`, as `hylla serve`
-/// in that terminal writes it.
-async fn ask_from(work: &WorkGraph, key: &str, terminal: Option<String>) -> hylla_work::WorkNode {
+/// in that terminal writes it; returns the card and the question.
+async fn ask_from(
+    work: &WorkGraph,
+    key: &str,
+    terminal: Option<String>,
+) -> (hylla_work::WorkNode, hylla_work::WorkNode) {
     let author = || hylla_work::Author::new("orchestrator").expect("author");
     let card = work
         .create_card(
@@ -765,30 +771,45 @@ async fn ask_from(work: &WorkGraph, key: &str, terminal: Option<String>) -> hyll
         .await
         .expect("card");
     let cascade = crate::hylla::test_cascade(std::path::Path::new("/"));
-    work.ask(
-        &card.id,
-        hylla_work::NewQuestion {
-            key: format!("q-{key}"),
-            author: author(),
-            title: "Which one?".to_owned(),
-            body: "Pick one.".to_owned(),
-            refs: Vec::new(),
-            to: Vec::new(),
-            terminal,
-        },
-        &hylla_work::WorkLimits::resolve(&cascade).expect("limits"),
-        &[],
-    )
-    .await
-    .expect("question")
+    let question = work
+        .ask(
+            &card.id,
+            hylla_work::NewQuestion {
+                key: format!("q-{key}"),
+                author: author(),
+                title: "Which one?".to_owned(),
+                body: "Pick one.".to_owned(),
+                refs: Vec::new(),
+                to: Vec::new(),
+                terminal,
+            },
+            &hylla_work::WorkLimits::resolve(&cascade).expect("limits"),
+            &[],
+        )
+        .await
+        .expect("question");
+    (card, question)
 }
 
-/// End to end on a real `work.db` and the declared sink: terminal 42 asked a
-/// question, so its idle prompt sends nothing to the phone; its permission
-/// prompt, and terminal 43's idle prompt, still do; once the person answers,
-/// terminal 42's idle prompt reaches the phone again.
+/// Records that `question`'s push reached the phone, as `hylla serve` does
+/// once its sink accepts it.
+async fn pushed(work: &WorkGraph, question: &hylla_work::WorkNode) {
+    work.record_receipt(
+        &question.id,
+        &hylla_work::Author::new(hylla_work::DEVELOPER).expect("person"),
+        hylla_work::ReceiptStage::Pushed,
+    )
+    .await
+    .expect("record the push");
+}
+
+/// End to end on a real `work.db` and the declared sink: terminal 42's idle
+/// prompt reaches the phone until a question from it was pushed, and again
+/// once that question is answered or its card archived. Its permission prompt,
+/// and terminal 43's idle prompt, always do. A question whose push was turned
+/// off or refused writes no push record, so it reads as never pushed here.
 #[tokio::test]
-async fn an_idle_prompt_is_pushed_unless_an_open_question_from_its_terminal_was() {
+async fn an_idle_prompt_is_pushed_unless_a_pushed_open_question_from_its_terminal_covers_it() {
     let (base, log) = spawn_recording_fixture_server(200, Vec::new());
     let db = settings_declared(&base).await;
     let dir = tempfile::tempdir().expect("tempdir");
@@ -803,12 +824,24 @@ async fn an_idle_prompt_is_pushed_unless_an_open_question_from_its_terminal_was(
         ..r
     };
 
-    ask_from(&work, "elsewhere", None).await;
+    let (_, elsewhere) = ask_from(&work, "elsewhere", None).await;
+    pushed(&work, &elsewhere).await;
     let (outcome, _) = deliver_against(&db, &work, &session(42, idle()), AWAY).await;
     assert_eq!(outcome.expect("idle").phone, PhoneRoute::Sent);
     assert_eq!(pushes(), 1, "a question from no terminal covers none");
 
-    let asked = ask_from(&work, "here", Some(terminal_name(42))).await;
+    let (card, asked) = ask_from(&work, "here", Some(terminal_name(42))).await;
+    let (outcome, _) = deliver_against(&db, &work, &session(42, idle()), AWAY).await;
+    let outcome = outcome.expect("not pushed");
+    assert_eq!(outcome.phone, PhoneRoute::Sent);
+    assert!(!outcome.board_unchecked, "the board was read: {outcome:?}");
+    assert_eq!(
+        pushes(),
+        2,
+        "a question nobody was told about covered the wait"
+    );
+
+    pushed(&work, &asked).await;
     let (outcome, shown) = deliver_against(&db, &work, &session(42, idle()), AWAY).await;
     let outcome = outcome.expect("covered");
     assert_eq!(
@@ -816,16 +849,32 @@ async fn an_idle_prompt_is_pushed_unless_an_open_question_from_its_terminal_was(
         (DesktopRoute::System, PhoneRoute::Covered)
     );
     assert_eq!(shown, 1, "the desktop notice is unchanged");
-    assert_eq!(pushes(), 1, "a covered idle prompt reached the phone");
+    assert_eq!(pushes(), 2, "a covered idle prompt reached the phone");
 
     let permission = session(42, request(NoticeKind::Attention));
     let (outcome, _) = deliver_against(&db, &work, &permission, AWAY).await;
     assert_eq!(outcome.expect("permission").phone, PhoneRoute::Sent);
-    assert_eq!(pushes(), 2);
+    assert_eq!(pushes(), 3);
 
     let (outcome, _) = deliver_against(&db, &work, &session(43, idle()), AWAY).await;
     assert_eq!(outcome.expect("other terminal").phone, PhoneRoute::Sent);
-    assert_eq!(pushes(), 3);
+    assert_eq!(pushes(), 4);
+
+    let person = || hylla_work::Author::new(hylla_work::DEVELOPER).expect("person");
+    let archived = work.archive_card(&card, person()).await.expect("archive");
+    let (outcome, _) = deliver_against(&db, &work, &session(42, idle()), AWAY).await;
+    assert_eq!(outcome.expect("archived").phone, PhoneRoute::Sent);
+    assert_eq!(
+        pushes(),
+        5,
+        "a question on an archived card covered the wait"
+    );
+    work.unarchive_card(&archived, person())
+        .await
+        .expect("unarchive");
+    let (outcome, _) = deliver_against(&db, &work, &session(42, idle()), AWAY).await;
+    assert_eq!(outcome.expect("back").phone, PhoneRoute::Covered);
+    assert_eq!(pushes(), 5);
 
     work.answer(
         &asked,
@@ -836,13 +885,15 @@ async fn an_idle_prompt_is_pushed_unless_an_open_question_from_its_terminal_was(
     .expect("answer");
     let (outcome, _) = deliver_against(&db, &work, &session(42, idle()), AWAY).await;
     assert_eq!(outcome.expect("answered").phone, PhoneRoute::Sent);
-    assert_eq!(pushes(), 4);
+    assert_eq!(pushes(), 6);
 }
 
 /// A terminal that cannot be named leaves it unknown whether the person
-/// already heard: the phone route says so, and nothing is pushed.
+/// already heard. Telling them twice beats telling them nothing: the wait is
+/// pushed, and the outcome says the board went unchecked, with the technical
+/// reason kept for the log rather than the person.
 #[tokio::test]
-async fn an_idle_prompt_whose_terminal_cannot_be_named_fails_loudly() {
+async fn an_idle_prompt_whose_terminal_cannot_be_named_is_pushed_and_says_so() {
     let (base, log) = spawn_recording_fixture_server(200, Vec::new());
     let db = settings_declared(&base).await;
     let dir = tempfile::tempdir().expect("tempdir");
@@ -858,15 +909,10 @@ async fn an_idle_prompt_whose_terminal_cannot_be_named_fails_loudly() {
     )
     .await
     .expect("delivered");
-    assert_eq!(outcome.phone, PhoneRoute::Failed);
-    assert!(
-        outcome
-            .phone_error
-            .as_deref()
-            .is_some_and(|e| e.contains("never installed")),
-        "{outcome:?}"
-    );
-    assert!(log.lock().expect("log").is_empty());
+    assert_eq!(outcome.phone, PhoneRoute::Sent, "{outcome:?}");
+    assert_eq!(outcome.phone_error, None, "{outcome:?}");
+    assert!(outcome.board_unchecked, "{outcome:?}");
+    assert_eq!(log.lock().expect("log").len(), 1, "the wait was not pushed");
 }
 
 /// The system notice is shown for exactly the System route: never for a toast,

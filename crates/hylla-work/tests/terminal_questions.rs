@@ -1,12 +1,12 @@
-//! A question remembers the desktop terminal it was asked from, and the open
-//! ones from a terminal can be found by its name. Real SQLite, through the
+//! A question remembers the desktop terminal it was asked from, and the ones
+//! that cover a terminal's wait can be found by its name. Real SQLite, through the
 //! public surface only.
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_work::{
-    Author, DeclaredColumns, NewCard, NewQuestion, WorkError, WorkGraph, WorkLimits, WorkNode,
-    WorkNodeKind,
+    Author, DEVELOPER, DeclaredColumns, NewCard, NewQuestion, ReceiptStage, WorkError, WorkGraph,
+    WorkLimits, WorkNode, WorkNodeKind,
 };
 
 const HERE: &str = "0b6f2d1e-58c4-4a57-9d3e-7f1c2a9b4e60.7";
@@ -84,15 +84,20 @@ async fn an_open_question_is_found_by_the_terminal_it_was_asked_from_until_answe
         Some(HERE),
         "the stored row keeps the terminal"
     );
-    work.ask(&on.id, question("q-there", Some(THERE)), &limits(), &[])
+    pushed(&work, &here).await;
+    let there = work
+        .ask(&on.id, question("q-there", Some(THERE)), &limits(), &[])
         .await
         .expect("ask there");
-    work.ask(&on.id, question("q-none", None), &limits(), &[])
+    pushed(&work, &there).await;
+    let none = work
+        .ask(&on.id, question("q-none", None), &limits(), &[])
         .await
         .expect("ask from no terminal");
+    pushed(&work, &none).await;
 
     assert_eq!(
-        work.open_questions_from(HERE).await.expect("read"),
+        work.questions_covering(HERE).await.expect("read"),
         vec![here.id.clone()]
     );
 
@@ -100,14 +105,14 @@ async fn an_open_question_is_found_by_the_terminal_it_was_asked_from_until_answe
         .await
         .expect("answer");
     assert!(
-        work.open_questions_from(HERE)
+        work.questions_covering(HERE)
             .await
             .expect("read")
             .is_empty(),
         "an answered question still covers its terminal"
     );
     assert_eq!(
-        work.open_questions_from(THERE).await.expect("read").len(),
+        work.questions_covering(THERE).await.expect("read").len(),
         1,
         "answering one terminal's question closed another's"
     );
@@ -140,9 +145,77 @@ async fn a_card_asking_about_itself_and_a_follow_up_keep_their_terminal() {
         .await
         .expect("follow up");
     assert_eq!(follow.terminal.as_deref(), Some(THERE));
+    pushed(&work, &asked).await;
+    pushed(&work, &follow).await;
     assert_eq!(
-        work.open_questions_from(HERE).await.expect("read"),
+        work.questions_covering(HERE).await.expect("read"),
         vec![asked.id.clone()]
+    );
+}
+
+/// Records that `question`'s push reached the person's phone, as `hylla serve`
+/// does once the sink accepts it.
+async fn pushed(work: &WorkGraph, question: &WorkNode) {
+    work.record_receipt(&question.id, &who(DEVELOPER), ReceiptStage::Pushed)
+        .await
+        .expect("record the push");
+}
+
+/// A question covers its terminal's wait only while it is unanswered, its push
+/// went out, and its card is on the board: an archived card is out of sight,
+/// and a question nobody was told about told nobody.
+#[tokio::test]
+async fn a_question_covers_its_terminal_only_while_pushed_unanswered_and_on_the_board() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "c").await;
+    let silent = work
+        .ask(&on.id, question("q-silent", Some(HERE)), &limits(), &[])
+        .await
+        .expect("ask, push not sent");
+    assert!(
+        work.questions_covering(HERE)
+            .await
+            .expect("read")
+            .is_empty(),
+        "a question whose push never went out covers its terminal"
+    );
+
+    pushed(&work, &silent).await;
+    assert_eq!(
+        work.questions_covering(HERE).await.expect("read"),
+        vec![silent.id.clone()]
+    );
+    let delivered = work
+        .ask(&on.id, question("q-delivered", Some(HERE)), &limits(), &[])
+        .await
+        .expect("ask");
+    work.record_receipt(&delivered.id, &who("orchestrator"), ReceiptStage::Delivered)
+        .await
+        .expect("a session receipt");
+    assert_eq!(
+        work.questions_covering(HERE).await.expect("read"),
+        vec![silent.id.clone()],
+        "a receipt that is not the phone push covers the terminal"
+    );
+
+    let archived = work
+        .archive_card(&work.node(&on.id).await.expect("card"), who(DEVELOPER))
+        .await
+        .expect("archive");
+    assert!(
+        work.questions_covering(HERE)
+            .await
+            .expect("read")
+            .is_empty(),
+        "a question on an archived card covers its terminal"
+    );
+    work.unarchive_card(&archived, who(DEVELOPER))
+        .await
+        .expect("unarchive");
+    assert_eq!(
+        work.questions_covering(HERE).await.expect("read"),
+        vec![silent.id.clone()]
     );
 }
 

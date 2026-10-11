@@ -666,6 +666,10 @@ pub enum ReceiptStage {
     Delivered,
     /// The recipient said it read it.
     Received,
+    /// A push about it reached the recipient's phone through the declared
+    /// sink. A push that was turned off, refused or never sent writes none,
+    /// so this is the one proof the person was told.
+    Pushed,
 }
 
 impl ReceiptStage {
@@ -675,6 +679,7 @@ impl ReceiptStage {
         match self {
             Self::Delivered => "delivered",
             Self::Received => "received",
+            Self::Pushed => "pushed",
         }
     }
 }
@@ -3981,22 +3986,41 @@ impl WorkGraph {
         }
     }
 
-    /// Every unanswered question asked from the desktop terminal `terminal`,
-    /// lowest id first.
+    /// Every question asked from the desktop terminal `terminal` that already
+    /// told the person about that terminal's wait, lowest id first: one whose
+    /// phone push went out ([`ReceiptStage::Pushed`]), that is unanswered, on
+    /// a card still on the board. Read at one snapshot, in the same few
+    /// statements however many questions the board holds.
     ///
     /// # Errors
     /// Malformed row or storage failure.
-    pub async fn open_questions_from(&self, terminal: &str) -> Result<Vec<NodeId>, WorkError> {
-        let mut open = Vec::new();
-        for question in self.nodes_of(WorkNodeKind::Question).await? {
-            if question.terminal.as_deref() == Some(terminal)
-                && self.answer_of(&question.id).await?.is_none()
+    pub async fn questions_covering(&self, terminal: &str) -> Result<Vec<NodeId>, WorkError> {
+        let head = self.head().await?;
+        let mut covering = Vec::new();
+        for id in head.ids_of(WorkNodeKind::Question) {
+            if head.node(&id)?.terminal.as_deref() != Some(terminal)
+                || !head.sources_into(&id, WorkEdgeKind::Answers).is_empty()
+                || !head
+                    .receipts_of(&id)?
+                    .iter()
+                    .any(|r| r.stage == ReceiptStage::Pushed)
             {
-                open.push(question.id);
+                continue;
             }
+            let card = head
+                .edges_from(&id)?
+                .into_iter()
+                .find(|e| e.kind == WorkEdgeKind::On)
+                .ok_or_else(|| WorkError::Corrupt {
+                    id: id.clone(),
+                    reason: "question hangs on no card".to_owned(),
+                })?;
+            if head.node(&card.to)?.archived {
+                continue;
+            }
+            covering.push(id);
         }
-        open.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-        Ok(open)
+        Ok(covering)
     }
 
     /// Every node of `kind` at HEAD, cursor-drained.

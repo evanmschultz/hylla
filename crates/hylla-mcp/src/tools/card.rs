@@ -1726,7 +1726,8 @@ pub struct BatchOutput {
 pub struct NotifyOutcome {
     /// `sent`, `disabled`, `off`, `archived` or `failed`.
     pub status: NotifyStatus,
-    /// Why it failed; present only for `failed`.
+    /// Why it failed; for `sent`, present only when the board could not
+    /// record that the question was pushed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -3404,9 +3405,7 @@ impl HyllaServer {
             .map_err(refuse)?;
         // Attached before the push, so the question a tap opens already shows them.
         attach_files(work, TOOL, &asked.id, &author, step.files).await?;
-        let pushed = self
-            .push_if_wanted(notify, BoardPush::question(&asked))
-            .await;
+        let pushed = self.push_question(work, notify, &asked).await;
         Ok(CardWriteOutput {
             node_id: asked.id.to_string(),
             key,
@@ -3459,9 +3458,7 @@ impl HyllaServer {
             )
             .await
             .map_err(not_raised)?;
-        let pushed = self
-            .push_if_wanted(notify, BoardPush::question(&asked))
-            .await;
+        let pushed = self.push_question(work, notify, &asked).await;
         Ok(NeedsYouOutput {
             question_id: asked.id.to_string(),
             raised: true,
@@ -4149,6 +4146,39 @@ impl HyllaServer {
         .await
     }
 
+    /// Pushes `question` as [`push_if_wanted`](Self::push_if_wanted) does and,
+    /// once the sink accepted it, records that on the board: only a question
+    /// the person was told about covers its terminal's wait, so the desktop
+    /// skips that wait's own push without telling them nothing. A record that
+    /// cannot be written leaves the push sent and says so; the desktop then
+    /// pushes the wait too, which repeats news rather than drops it.
+    async fn push_question(
+        &self,
+        work: &WorkGraph,
+        notify: &hylla_config::NotifyConfig,
+        question: &WorkNode,
+    ) -> NotifyOutcome {
+        let mut pushed = self
+            .push_if_wanted(notify, BoardPush::question(question))
+            .await;
+        if pushed.status == NotifyStatus::Sent {
+            let recorded = match Author::named(hylla_work::DEVELOPER) {
+                Ok(person) => work
+                    .record_receipt(&question.id, &person, hylla_work::ReceiptStage::Pushed)
+                    .await
+                    .map(|_| ()),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = recorded {
+                tracing::warn!(question = %question.id, "push sent but not recorded: {e}");
+                pushed.error = Some(format!(
+                    "sent, but the board could not record it ({e}), so this terminal's own wait will be pushed too"
+                ));
+            }
+        }
+        pushed
+    }
+
     pub(crate) async fn run_question_ask(
         &self,
         params: QuestionAskParams,
@@ -4255,9 +4285,7 @@ impl HyllaServer {
                     )
                     .await
                     .map_err(refuse)?;
-                let pushed = self
-                    .push_if_wanted(notify, BoardPush::question(&asked))
-                    .await;
+                let pushed = self.push_question(work, notify, &asked).await;
                 (asked, Some(pushed))
             }
         };

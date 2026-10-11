@@ -77,6 +77,22 @@ pub(crate) const LEGACY_NOTIFY_ARG: &str = "__terax_notify";
 #[cfg(test)]
 pub(crate) const LEGACY_TERMINAL_ENV: &str = "TERAX_TERMINAL";
 
+/// Commands an earlier build of this app wrote, exactly, by agent and event
+/// marker. Carried forward to today's command at startup, so a hook the person
+/// enabled keeps reading enabled after an update. Only an exact match is
+/// rewritten: a copy anyone edited is theirs.
+const PRIOR_COMMANDS: &[(&str, &str, &str)] = &[(
+    "claude",
+    "attention",
+    r#"if [ -n "$HYLLA_TERMINAL" ]; then if [ -n "$TMUX" ] && [ -n "$TMUX_PANE" ]; then printf '\033Ptmux;\033\033]777;notify;Hylla;attention\007\033\\' > "$(tmux display -p -t "$TMUX_PANE" '#{pane_tty}')"; else printf '{"terminalSequence":"\\u001b]777;notify;Hylla;attention\\u0007"}'; fi; fi; true"#,
+)];
+
+fn is_prior(spec: &AgentSpec, marker: &str, command: &str) -> bool {
+    PRIOR_COMMANDS
+        .iter()
+        .any(|(agent, m, prior)| *agent == spec.agent && *m == marker && *prior == command)
+}
+
 fn owns(command: &str) -> bool {
     [MARKER, NOTIFY_ARG]
         .iter()
@@ -191,6 +207,22 @@ fn migrate_config(mut root: Value, spec: &AgentSpec) -> Result<Option<Value>, St
         let Some(arr) = hooks.get_mut(*event).and_then(Value::as_array_mut) else {
             continue;
         };
+        // An earlier form of today's command is replaced where it stands, so
+        // the group and anything the person put beside it stay as they were.
+        for hook in arr
+            .iter_mut()
+            .filter_map(|g| g.get_mut("hooks").and_then(Value::as_array_mut))
+            .flatten()
+        {
+            if hook
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|c| is_prior(spec, marker, c))
+            {
+                hook["command"] = Value::String(hook_command(spec, marker)?);
+                rewritten = true;
+            }
+        }
         if !arr.iter().any(is_legacy) {
             continue;
         }
@@ -723,6 +755,79 @@ mod tests {
         ] } ]);
         let out = migrate_config(config, spec("claude")).unwrap().unwrap();
         assert!(out.to_string().contains("say mine"), "{out}");
+    }
+
+    /// Claude's wait hook exactly as the build before the idle-prompt split
+    /// wrote it, byte for byte: the form an existing install holds today.
+    const CLAUDE_WAIT_BEFORE_IDLE: &str = r#"if [ -n "$HYLLA_TERMINAL" ]; then if [ -n "$TMUX" ] && [ -n "$TMUX_PANE" ]; then printf '\033Ptmux;\033\033]777;notify;Hylla;attention\007\033\\' > "$(tmux display -p -t "$TMUX_PANE" '#{pane_tty}')"; else printf '{"terminalSequence":"\\u001b]777;notify;Hylla;attention\\u0007"}'; fi; fi; true"#;
+
+    /// A Claude config the build before the idle-prompt split enabled, with a
+    /// command of the person's own beside ours in the wait's group.
+    fn enabled_before_idle() -> Value {
+        let s = spec("claude");
+        let mut config = merge_hooks(json!({}), s).unwrap();
+        config["hooks"]["Notification"] = json!([ { "hooks": [
+            { "type": "command", "command": "say mine" },
+            { "type": "command", "command": CLAUDE_WAIT_BEFORE_IDLE }
+        ] } ]);
+        config
+    }
+
+    /// Hylla changed its own Claude wait hook; an install that enabled the old
+    /// one is carried forward at startup, so the bell keeps reading enabled
+    /// rather than offering "Enable" again for no reason the person can see.
+    #[test]
+    fn our_previous_claude_wait_hook_is_carried_forward_and_reads_enabled() {
+        let s = spec("claude");
+        let before = enabled_before_idle();
+        assert!(
+            !hooks_current(s, &before.to_string()),
+            "the old form must read stale before the rewrite"
+        );
+        let out = migrate_config(before, s)
+            .unwrap()
+            .expect("our previous command is rewritten");
+        assert!(hooks_current(s, &out.to_string()), "{out}");
+        let wait = &out["hooks"]["Notification"][0]["hooks"];
+        assert_eq!(wait[0]["command"], json!("say mine"), "{out}");
+        assert_eq!(wait.as_array().unwrap().len(), 2, "{out}");
+        assert_eq!(
+            migrate_config(out, s).unwrap(),
+            None,
+            "a second pass has nothing to do"
+        );
+    }
+
+    /// Only Hylla's exact earlier command is ours to rewrite: a copy the
+    /// person edited, or another tool's hook, is never touched.
+    #[test]
+    fn an_edited_or_foreign_wait_hook_is_never_rewritten() {
+        let s = spec("claude");
+        for other in [
+            CLAUDE_WAIT_BEFORE_IDLE.replace("; true", "; say waiting; true"),
+            format!(" {CLAUDE_WAIT_BEFORE_IDLE}"),
+            "notify-send claude".to_owned(),
+        ] {
+            let mut config = merge_hooks(json!({}), s).unwrap();
+            config["hooks"]["Notification"] =
+                json!([ { "hooks": [ { "type": "command", "command": other } ] } ]);
+            assert_eq!(migrate_config(config, s).unwrap(), None, "{other}");
+        }
+    }
+
+    /// On disk, through the startup path the installed app runs.
+    #[test]
+    fn the_installed_app_carries_our_previous_wait_hook_forward_on_disk() {
+        let home = tempfile::TempDir::new().unwrap();
+        let s = spec("claude");
+        let path = settings_path_in(Some(home.path()), s).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, enabled_before_idle().to_string()).unwrap();
+        let failures = migrate_legacy_hooks("app.hylla", Some(home.path()));
+        assert!(failures.is_empty(), "{failures:?}");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(hooks_current(s, &text), "{text}");
+        assert!(text.contains("say mine"), "{text}");
     }
 
     /// A dotfiles-managed config is a symlink; the rewrite must land in the

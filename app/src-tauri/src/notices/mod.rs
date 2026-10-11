@@ -142,7 +142,8 @@ pub enum PhoneRoute {
     /// A board question: `hylla serve` pushes it when it is asked.
     ByBoard,
     /// The terminal sits at its idle prompt with a board question from it
-    /// still open: that question's push already told the person.
+    /// still open on the board, and that question's push already told the
+    /// person.
     Covered,
     /// A private tab: nothing about it leaves this computer.
     Private,
@@ -159,6 +160,9 @@ pub struct NoticeOutcome {
     pub desktop: DesktopRoute,
     pub phone: PhoneRoute,
     pub phone_error: Option<String>,
+    /// The phone was due this wait, but whether a board question already
+    /// covered it could not be read, so it was pushed without that check.
+    pub board_unchecked: bool,
 }
 
 /// What the desktop knows about the person at the moment of the event.
@@ -264,9 +268,10 @@ fn long_enough(kind: NoticeKind, duration_ms: Option<u64>, threshold_ms: u64) ->
 }
 
 /// Where `request` goes under `notices`, given what the desktop knows about
-/// the person, and whether an open board question asked from the request's
-/// terminal (`covered`) already reached the phone. Pure: every rule the
-/// module doc names is decided here.
+/// the person. `covered` is the caller's word that a board question from the
+/// request's terminal already reached the phone (see `covered_by_board`);
+/// this function trusts it and only decides what it means. Pure: every rule
+/// the module doc names is decided here.
 #[must_use]
 pub fn decide(
     notices: &Notices,
@@ -589,8 +594,10 @@ impl Targets {
     }
 }
 
-/// Whether `request` is a terminal's idle prompt with a board question asked
-/// from that terminal still open in `work`. `terminal_name` names a desktop
+/// Whether `request` is a terminal's idle prompt that a board question asked
+/// from that terminal already told the person about: unanswered, on a card
+/// still on the board, and pushed to the phone
+/// ([`WorkGraph::questions_covering`]). `terminal_name` names a desktop
 /// session as its shell's environment does.
 ///
 /// # Errors
@@ -612,7 +619,7 @@ async fn covered_by_board(
     }
     let name = terminal_name(session)?;
     let open = work
-        .open_questions_from(&name)
+        .questions_covering(&name)
         .await
         .map_err(|e| format!("could not tell whether a board question covers this wait: {e}"))?;
     Ok(!open.is_empty())
@@ -622,7 +629,8 @@ async fn covered_by_board(
 /// route, and pushes it to the phone when that is. `show` is the desktop's
 /// system notice; `shell_pid` finds the shell a session runs, for the phone's
 /// tap target; `work` and `terminal_name` tell whether a board question from
-/// the request's terminal already covers its wait.
+/// the request's terminal already covers its wait. When that cannot be told,
+/// a wait the phone is due is pushed anyway and the outcome says so.
 ///
 /// # Errors
 /// A refused request, a missing or unreadable Notices row, or a system notice
@@ -653,11 +661,14 @@ pub async fn deliver(
     if desktop == DesktopRoute::System {
         show(request)?;
     }
+    let board_unchecked = phone == PhoneRoute::Sent && covered.is_err();
     let (phone, phone_error) = match (phone, covered) {
-        // Unknown whether the person already heard: said, never guessed.
+        // Unknown whether the person already heard: telling them twice beats
+        // telling them nothing. The reason is technical, so it goes to the
+        // log; the outcome only says the board went unchecked.
         (PhoneRoute::Sent, Err(e)) => {
-            log::error!("phone notice: {e}");
-            (PhoneRoute::Failed, Some(e))
+            log::error!("phone notice: {e}; pushed without checking the board");
+            push_to_phone(settings, request, shell_pid).await
         }
         (PhoneRoute::Sent, Ok(_)) => push_to_phone(settings, request, shell_pid).await,
         (route, Err(e)) => {
@@ -675,6 +686,7 @@ pub async fn deliver(
         desktop,
         phone,
         phone_error,
+        board_unchecked,
     })
 }
 

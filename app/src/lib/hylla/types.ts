@@ -1455,9 +1455,10 @@ export interface KanbanReceipt {
   to: string;
   /**
    * `delivered`: handed to the recipient's session. `received`: the
-   * recipient said it read it.
+   * recipient said it read it. `pushed`: a push about it reached the
+   * recipient's phone.
    */
-  stage: "delivered" | "received";
+  stage: "delivered" | "received" | "pushed";
   /** When, RFC 3339 in UTC. */
   at: string;
 }

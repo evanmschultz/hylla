@@ -317,6 +317,7 @@ const outcome = (o: Partial<NoticeOutcome>): NoticeOutcome => ({
   desktop: "system",
   phone: "desktop_in_use",
   phoneError: null,
+  boardUnchecked: false,
   ...o,
 });
 
@@ -412,6 +413,24 @@ describe("the in-app half of a notice", () => {
           "The Notices setting is missing. Set it again in Settings.",
       },
     );
+  });
+
+  // The desktop could not read the board, so it pushed rather than risk
+  // silence. The person gets one plain line; the reason stays in the log.
+  it("says plainly when the phone was told without checking the board", async () => {
+    await sendNotice(request(), { agent: "shell", onOpen: vi.fn() }, async () =>
+      outcome({ phone: "sent", boardUnchecked: true }),
+    );
+    expect(toast).toHaveBeenLastCalledWith(
+      "Couldn't check the board, so your phone was told anyway.",
+    );
+    expect(toast.error).not.toHaveBeenCalled();
+
+    toast.mockClear();
+    await sendNotice(request(), { agent: "shell", onOpen: vi.fn() }, async () =>
+      outcome({ phone: "sent" }),
+    );
+    expect(toast).not.toHaveBeenCalled();
   });
 
   it("lists a failed command in the bell as failed, never as finished", async () => {

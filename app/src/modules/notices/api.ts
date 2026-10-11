@@ -55,6 +55,11 @@ export type NoticeOutcome = {
   desktop: DesktopRoute;
   phone: PhoneRoute;
   phoneError: string | null;
+  /**
+   * The phone was due this wait, but the desktop could not read whether a
+   * board question already covered it, so it pushed without that check.
+   */
+  boardUnchecked: boolean;
 };
 
 /** `NOTICE_OPEN_EVENT` in `src-tauri/src/notices/mod.rs`. */
