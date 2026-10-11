@@ -21,6 +21,7 @@ import {
   NotificationBell,
   nextAttentionTarget,
 } from "@/modules/agents";
+import type { ElsewhereTarget } from "@/modules/agents/components/NotificationBell";
 import { useAgentStore } from "@/modules/agents/store/agentStore";
 import {
   AgentRunBridge,
@@ -55,8 +56,14 @@ import {
   type SpaceSwitcherSlot,
 } from "@/modules/header";
 import { setLspNavigator } from "@/modules/lsp";
+import { BellBridge } from "@/modules/notices/BellBridge";
 import { NoticesBridge } from "@/modules/notices/NoticesBridge";
-import { loadNoticeBoard, openTappedTerminal } from "@/modules/notices/open";
+import {
+  loadNoticeBoard,
+  openNoticeOnPhone,
+  openNoticeTerminal,
+  openTappedTerminal,
+} from "@/modules/notices/open";
 import { PhoneNav, terminalsPanel, usePhoneDrawer } from "@/modules/phoneNav";
 import type { PreviewPaneHandle } from "@/modules/preview";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
@@ -1405,8 +1412,9 @@ export default function App() {
     [setActiveId],
   );
 
-  // A tapped phone push opens that desktop terminal here; Back returns.
-  useOpenLinkedTerminal(isPhoneBuild() && spacesHydrated, ({ id, pid }) => {
+  // On the phone, a desktop terminal a push or a bell notice names opens
+  // here; Back returns.
+  const openDesktopTerminal = (id: number, pid: number) => {
     const back = activeId;
     return openTappedTerminal(id, pid, {
       tabs: mirrorTabs(tabsRef.current),
@@ -1422,7 +1430,20 @@ export default function App() {
         }),
       back: () => showTab(back),
     });
-  });
+  };
+  useOpenLinkedTerminal(isPhoneBuild() && spacesHydrated, ({ id, pid }) =>
+    openDesktopTerminal(id, pid),
+  );
+
+  // A bell notice another page kept names its terminal by the desktop's
+  // number; its tab numbers are that page's.
+  const onOpenNoticeElsewhere = ({ session, shellPid }: ElsewhereTarget) => {
+    if (isPhoneBuild()) {
+      openNoticeOnPhone(session, shellPid, openDesktopTerminal);
+    } else {
+      openNoticeTerminal(tabsRef.current, session, activateAgentTarget);
+    }
+  };
 
   const onActivateLocalAgent = useCallback(() => {
     openPanel();
@@ -1899,6 +1920,7 @@ export default function App() {
                 <NotificationBell
                   onActivate={onActivateAgent}
                   onActivateLocal={onActivateLocalAgent}
+                  onOpenElsewhere={onOpenNoticeElsewhere}
                 />
               }
               spaceSwitcher={spaceSwitcher}
@@ -1953,6 +1975,15 @@ export default function App() {
                         onOpenSettings={closeDrawerAfter(
                           () => void openSettingsWindow(),
                         )}
+                        bell={
+                          <NotificationBell
+                            touch
+                            onActivate={onActivateAgent}
+                            onActivateLocal={onActivateLocalAgent}
+                            onOpenElsewhere={onOpenNoticeElsewhere}
+                            onWent={() => setDrawerOpen(false)}
+                          />
+                        }
                       />
                     ) : undefined
                   }
@@ -2054,6 +2085,8 @@ export default function App() {
             activeId={activeId}
             onActivate={onActivateAgent}
           />
+          {/* One kept list, on the desktop and the phone alike. */}
+          <BellBridge />
           {/* The desktop owns the shells and the choices; the phone hears by push. */}
           {isPhoneBuild() ? null : (
             <NoticesBridge

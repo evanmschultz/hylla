@@ -11,6 +11,7 @@ import { WorkspaceEnvSelector } from "@/modules/statusbar/WorkspaceEnvSelector";
 import type { WorkspaceEnv } from "@/modules/workspace";
 import { CommandIcon, Settings01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import type { ReactNode } from "react";
 
 type Props = {
   filePath: string | null;
@@ -18,6 +19,8 @@ type Props = {
   hasComposer: boolean;
   onOpenCommandPalette: () => void;
   onOpenSettings: () => void;
+  /** The bell: the notices the desktop keeps, the same list it shows. */
+  bell?: ReactNode;
 };
 
 /**
@@ -29,7 +32,7 @@ type Props = {
  *   row takes no room.
  * - The link to the desktop (DL-578 item 2): nothing is shown over the screen
  *   while it is up, so here is where its state, its key, Pause and Forget are.
- * - Commands and Settings, in words.
+ * - Notifications, Commands and Settings, in words.
  */
 export function PhoneDrawerFoot({
   filePath,
@@ -37,6 +40,7 @@ export function PhoneDrawerFoot({
   hasComposer,
   onOpenCommandPalette,
   onOpenSettings,
+  bell,
 }: Props) {
   const panelOpen = useChatStore((s) => s.panelOpen);
   const openPanel = useChatStore((s) => s.openPanel);
@@ -60,6 +64,7 @@ export function PhoneDrawerFoot({
           under the link's line. */}
       <div className="flex flex-wrap items-center gap-x-1 px-2.5 py-1">
         <PhoneLinkSection />
+        {bell}
         <Button
           variant="ghost"
           size="touch"

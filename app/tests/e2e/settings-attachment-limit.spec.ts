@@ -63,6 +63,9 @@ async function installTauriMock(page: Page): Promise<void> {
           // General's Notices row reads this, if General is opened.
           case "hylla_notices_get":
             return notices;
+          // The bell reads the notices the desktop keeps; none kept here.
+          case "hylla_bell_list":
+            return [];
           default:
             return null;
         }

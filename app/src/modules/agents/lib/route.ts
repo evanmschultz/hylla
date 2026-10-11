@@ -85,9 +85,14 @@ export function routeAgentNotification({
 
   if (focused && visible) return;
 
-  useAgentStore
-    .getState()
-    .pushNotification({ source, agent, kind, tabId, leafId });
+  useAgentStore.getState().pushNotification({
+    source,
+    agent,
+    kind,
+    tabId,
+    leafId,
+    session: terminal?.session ?? null,
+  });
 
   if (!focused) {
     // A system banner can show on a locked or shared screen: a private tab's

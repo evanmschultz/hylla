@@ -12,6 +12,7 @@ mod embed;
 mod head;
 /// A new file saved into a project's own folder for attaching.
 pub mod new_file;
+mod notice;
 mod search;
 
 use std::collections::BTreeMap;
@@ -29,6 +30,7 @@ pub use declared::{
 };
 pub use embed::{BoardEmbedder, BoardEmbedderError, BoardVectors};
 pub use head::{BoardOrder, WorkHead, added_order};
+pub use notice::{NewNotice, Notice, NoticeKind, NoticeRecord, NoticeSource};
 pub use search::{
     BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, CardHit, CardKind, CardState,
     MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
@@ -82,10 +84,13 @@ pub enum WorkNodeKind {
     /// lands with it, and a removal marks it first, so a card arriving and
     /// the column going cannot both succeed.
     Column,
+    /// One notice in the person's bell, kept until they clear it or open
+    /// what it points to.
+    Notice,
 }
 
 impl WorkNodeKind {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Run,
         Self::Card,
         Self::Comment,
@@ -97,6 +102,7 @@ impl WorkNodeKind {
         Self::Receipt,
         Self::Order,
         Self::Column,
+        Self::Notice,
     ];
 
     /// Whether a node of this kind is something written for someone to read,
@@ -134,6 +140,7 @@ impl WorkNodeKind {
             Self::Receipt => "work.receipt",
             Self::Order => "work.order",
             Self::Column => "work.column",
+            Self::Notice => "work.notice",
         }
     }
 
@@ -465,6 +472,8 @@ pub struct WorkNode {
     /// that terminal's wait is already covered by this question's push.
     /// `None` on every other kind and on a question asked outside one.
     pub terminal: Option<String>,
+    /// What a bell notice says and points to; `None` on every other kind.
+    pub notice: Option<NoticeRecord>,
 }
 
 impl WorkNode {
@@ -496,6 +505,7 @@ impl WorkNode {
             order: None,
             removing: None,
             terminal: None,
+            notice: None,
         }
     }
 }
@@ -1102,6 +1112,12 @@ pub enum WorkError {
         /// The rejected key.
         key: String,
     },
+    /// A bell notice that could not say what it is or what it opens.
+    #[error("bell notice refused: {reason}")]
+    BadNotice {
+        /// What is wrong with it, in words.
+        reason: String,
+    },
     /// `create` targeted an id that already exists; it never overwrites.
     #[error("work node already exists: {id}")]
     AlreadyExists {
@@ -1540,6 +1556,8 @@ struct Payload {
     removing: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     terminal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    notice: Option<NoticeRecord>,
 }
 
 impl Payload {
@@ -1567,6 +1585,7 @@ impl Payload {
             order: node.order.clone(),
             removing: node.removing.clone(),
             terminal: node.terminal.clone(),
+            notice: node.notice.clone(),
         }
     }
 }
@@ -1870,6 +1889,12 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         }
         None => {}
     }
+    match (&payload.notice, kind == WorkNodeKind::Notice) {
+        (Some(record), true) => record.check().map_err(|e| corrupt(e.to_string()))?,
+        (None, false) => {}
+        (None, true) => return Err(corrupt("notice node carries no record".to_owned())),
+        (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries a notice"))),
+    }
     Ok(WorkNode {
         id: node.core.id.clone(),
         uuid: payload.uuid,
@@ -1895,6 +1920,7 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         order,
         removing: payload.removing,
         terminal: payload.terminal,
+        notice: payload.notice,
     })
 }
 

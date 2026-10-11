@@ -65,6 +65,7 @@ export async function sendNotice(
     kind: inApp.failed ? "error" : (inApp.bellKind ?? BELL_KIND[request.kind]),
     tabId: target.kind === "terminal" ? target.tabId : 0,
     leafId: target.kind === "terminal" ? target.leafId : 0,
+    session: target.kind === "terminal" ? target.session : null,
     title: inApp.label,
     questionId: target.kind === "question" ? target.questionId : undefined,
     read: outcome.desktop === "seen",

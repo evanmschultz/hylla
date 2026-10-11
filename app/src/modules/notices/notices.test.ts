@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { KanbanBoard, KanbanQuestion } from "@/lib/hylla/types";
@@ -24,6 +26,24 @@ import {
   programName,
   SHIPPED_QUESTION_POLL_MS,
 } from "./text";
+
+// The desktop keeps the bell's notices (proven against the real work.db in
+// `src-tauri/src/bell.rs`); here its commands answer as it does.
+await vi.hoisted(async () => {
+  const { mockIPC } = await import("@tauri-apps/api/mocks");
+  mockIPC((cmd, args) => {
+    const a = (args ?? {}) as { ids?: string[]; notice?: object };
+    switch (cmd) {
+      case "hylla_bell_add":
+        return { ...a.notice, shellPid: null, at: new Date().toISOString() };
+      case "hylla_bell_read":
+      case "hylla_bell_clear":
+        return a.ids?.length ?? 0;
+      default:
+        throw new Error(`the notices were asked for ${cmd}`);
+    }
+  });
+});
 
 const toast = vi.hoisted(() => {
   const fn = vi.fn() as ReturnType<typeof vi.fn> & {
@@ -335,9 +355,13 @@ describe("the in-app half of a notice", () => {
       async () => outcome({ desktop: "off" }),
     );
     const bell = useAgentStore.getState().notifications;
-    expect(bell.map((n) => [n.kind, n.title, n.read, n.leafId])).toEqual([
-      ["command", "cargo", false, 5],
-      ["command", "cargo", true, 5],
+    // The desktop terminal's number goes with it: after a relaunch, or on
+    // the phone, it is how the notice finds its terminal.
+    expect(
+      bell.map((n) => [n.kind, n.title, n.read, n.leafId, n.session]),
+    ).toEqual([
+      ["command", "cargo", false, 5, 9],
+      ["command", "cargo", true, 5, 9],
     ]);
   });
 

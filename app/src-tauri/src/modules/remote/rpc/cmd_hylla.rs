@@ -14,7 +14,7 @@ use tauri::{AppHandle, Manager, Runtime, State};
 use super::{Args, Reply, Table};
 use crate::hylla::{self, HyllaState};
 use crate::modules::workspace::WorkspaceRegistry;
-use crate::{attachments, settings_cmds, settings_groups, trust};
+use crate::{attachments, bell, settings_cmds, settings_groups, trust};
 
 /// One named argument of one command, deserialized as Tauri's `CommandItem`
 /// does, so the phone meets the webview's refusals word for word.
@@ -218,6 +218,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_shipped_reset("id"),
     );
     register_new_attachments(table, app);
+    register_bell(table, app);
     // The one arm that answers raw bytes. It takes an attachment id and an
     // offset and nothing else, so the phone reaches only files a card already
     // points at, never a path of its own; and it shares the webview command's
@@ -239,6 +240,42 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
             )
             .await
             .map(Reply::Raw)
+        }
+    });
+}
+
+/// The bell's notices: the phone reads and changes the one list the desktop
+/// keeps, and a change it makes tells every desktop window and phone, as the
+/// webview's own commands do. Written out because the writes need the app to
+/// tell, which `remote!` does not hand an arm.
+fn register_bell<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
+    let list_app = app.clone();
+    table.add("hylla_bell_list", move |_: Args, _| {
+        let app = list_app.clone();
+        async move { answer(bell::list(managed(&app)?.work()).await) }
+    });
+    let add_app = app.clone();
+    table.add("hylla_bell_add", move |args: Args, _| {
+        let app = add_app.clone();
+        async move {
+            let notice = arg("hylla_bell_add", "notice", &args)?;
+            answer(bell::add_told(&app, managed(&app)?.work(), notice).await)
+        }
+    });
+    let read_app = app.clone();
+    table.add("hylla_bell_read", move |args: Args, _| {
+        let app = read_app.clone();
+        async move {
+            let ids: Vec<String> = arg("hylla_bell_read", "ids", &args)?;
+            answer(bell::read_told(&app, managed(&app)?.work(), &ids).await)
+        }
+    });
+    let clear_app = app.clone();
+    table.add("hylla_bell_clear", move |args: Args, _| {
+        let app = clear_app.clone();
+        async move {
+            let ids: Vec<String> = arg("hylla_bell_clear", "ids", &args)?;
+            answer(bell::clear_told(&app, managed(&app)?.work(), &ids).await)
         }
     });
 }
@@ -402,7 +439,7 @@ mod tests {
     use crate::modules::remote::mock_app_handle;
     use crate::modules::remote::testing::{self, Served};
     use crate::modules::workspace::WorkspaceRegistry;
-    use crate::{attachments, settings_cmds, settings_groups, trust};
+    use crate::{attachments, bell, settings_cmds, settings_groups, trust};
 
     type Ws = testing::Phone;
 
@@ -1458,6 +1495,54 @@ mod tests {
         let d = seen_typed(attachments::hylla_card_comment(st(), open(), from(&comment)).await);
         assert!(r.is_err(), "an unknown card is refused: {r:?}");
         pairs.push(("hylla_card_comment", r, d));
+
+        // The bell: each side keeps its own notice, and both read one list.
+        let notice = |id: &str| {
+            json!({
+                "id": id, "source": "terminal", "agent": "claude", "kind": "finished",
+                "tabId": 1, "leafId": 2, "session": null, "title": null,
+                "questionId": null, "origin": "page-parity", "read": false,
+            })
+        };
+        // The id and the time are each notice's own; the rest is the answer.
+        let shape = |got: Answer| {
+            got.map(|mut v| {
+                v["id"] = Value::Null;
+                v["at"] = Value::Null;
+                v
+            })
+        };
+        let (phone_id, desk_id) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let r = p
+            .call(
+                "hylla_bell_add",
+                json!({"notice": notice(&phone_id.to_string())}),
+            )
+            .await;
+        let d =
+            seen(bell::add_told(&handle, st().work(), from(&notice(&desk_id.to_string()))).await);
+        pairs.push(("hylla_bell_add", shape(r), shape(d)));
+        let r = p.call("hylla_bell_list", json!({})).await;
+        let d = seen(bell::list(st().work()).await);
+        assert!(
+            matches!(&r, Ok(Value::Array(list)) if list.len() == 2),
+            "the phone reads both notices: {r:?}"
+        );
+        pairs.push(("hylla_bell_list", r, d));
+        let r = p
+            .call("hylla_bell_read", json!({"ids": [phone_id.to_string()]}))
+            .await;
+        let d = seen(bell::read_told(&handle, st().work(), &[desk_id.to_string()]).await);
+        pairs.push(("hylla_bell_read", r, d));
+        let r = p
+            .call("hylla_bell_clear", json!({"ids": [phone_id.to_string()]}))
+            .await;
+        let d = seen(bell::clear_told(&handle, st().work(), &[desk_id.to_string()]).await);
+        assert_eq!(r, Ok(json!(1)), "the phone's clear took its notice");
+        pairs.push(("hylla_bell_clear", r, d));
+        let r = p.call("hylla_bell_clear", json!({"ids": ["n7"]})).await;
+        let d = seen(bell::clear_told(&handle, st().work(), &["n7".to_owned()]).await);
+        pairs.push(("hylla_bell_clear(not an id)", r, d));
 
         // Argument handling matches Tauri's own refusals.
         let r = p.call("hylla_search", json!({})).await;
