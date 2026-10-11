@@ -134,9 +134,7 @@ describe.skipIf(WEBDRIVER === undefined)(
       );
       // The board, where it lives: the Hylla sidebar's Board tab.
       if (!(await wd.find("[data-board-page]"))) {
-        const rail = await wd.find('button[aria-label="Show Hylla"]');
-        if (rail) await wd.click(rail);
-        await wd.click(await button("Board"));
+        await wd.click(await wd.hyllaTab("Board"));
         await wd.until("the board", () => wd.find("[data-board-page]"));
       }
       // The board itself: a card left open is gone back from, card by card,

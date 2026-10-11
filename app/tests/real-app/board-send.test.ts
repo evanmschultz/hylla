@@ -264,12 +264,7 @@ describe.skipIf(!declared)(
       const search = await wd.find('[data-testid="kanban-search-close"]');
       if (search) await wd.click(search);
       if (await wd.find("[data-board-page]")) return;
-      const rail = await wd.find('button[aria-label="Show Hylla"]');
-      if (rail) await wd.click(rail);
-      const tab = await mark(
-        "the Board tab",
-        `return [...document.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "Board");`,
-      );
+      const tab = await wd.hyllaTab("Board");
       if (!(await wd.find("[data-board-page]"))) await wd.click(tab);
       await wd.until("the board in the page", () =>
         wd.find("[data-board-page]"),

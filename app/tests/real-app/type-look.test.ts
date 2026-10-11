@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { decodePng, inkRuns, type Pixels } from "./png";
-import { WebDriver } from "./webdriver";
+import { OPEN_PALETTE, WebDriver } from "./webdriver";
 
 /**
  * WHAT A PERSON SEES OF EACH TEXT ROLE, ON THE REAL DESKTOP APP (DL-608 item
@@ -562,9 +562,7 @@ describe.skipIf(WEBDRIVER === undefined)(
             : null,
         ),
       );
-      const box = await wd.until("the palette", () =>
-        wd.find('input[placeholder^="Type a command"]'),
-      );
+      const box = await wd.until("the palette", () => wd.find(OPEN_PALETTE));
       await wd.type(box, command);
       await wd.until(`"${command}" in the palette`, async () =>
         (await wd.run<boolean>(

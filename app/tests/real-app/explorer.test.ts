@@ -20,7 +20,7 @@ import {
   type SearchMatch,
   searchPattern,
 } from "../../src/modules/explorer/lib/searchMatch";
-import { WebDriver } from "./webdriver";
+import { OPEN_PALETTE, WebDriver } from "./webdriver";
 
 /**
  * THE FILE LIST ON THE REAL DESKTOP APP, and the real file commands behind
@@ -1124,9 +1124,7 @@ describe.skipIf(!declared)("the real desktop app's files", () => {
             : null,
         ),
       );
-      const box = await wd.until("the palette", () =>
-        wd.find('input[placeholder^="Type a command"]'),
-      );
+      const box = await wd.until("the palette", () => wd.find(OPEN_PALETTE));
       await wd.type(box, command);
       await wd.until(`"${command}" in the palette`, async () =>
         (await wd.run<boolean>(
