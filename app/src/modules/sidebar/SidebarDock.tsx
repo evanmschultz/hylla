@@ -19,8 +19,6 @@ type Props = {
   onUnfold?: () => void;
   /** How the rail meets a narrow sidebar; see `SidebarRail`. */
   railFit?: RailFit;
-  /** Drawn at the rail's end, after the panels. */
-  railEnd?: ReactNode;
 };
 
 /** One sidebar: the showing panel, then its rail. */
@@ -35,7 +33,6 @@ export function SidebarDock({
   folded = false,
   onUnfold,
   railFit = "collapse",
-  railEnd,
 }: Props) {
   const active = panels.find((p) => p.id === activeView) ?? null;
   const edge = side === "left" ? "border-r" : "border-l";
@@ -87,7 +84,6 @@ export function SidebarDock({
         activeView={activeView}
         onSelectView={onSelectView}
         fit={railFit}
-        end={railEnd}
       />
     </aside>
   );

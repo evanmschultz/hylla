@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useBoardHome } from "@/lib/boardHome";
 import type {
   AgentNotification,
   AgentSession,
@@ -12,6 +13,7 @@ import type {
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import { FolderGitTwoIcon, FolderTreeIcon } from "@hugeicons/core-free-icons";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -21,6 +23,7 @@ import {
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PhoneNav } from "./PhoneNav";
+import { forgetTerminalVisits } from "./terminalNews";
 import { terminalsPanel } from "./TerminalsList";
 import { usePhoneDrawer } from "./usePhoneDrawer";
 
@@ -134,6 +137,28 @@ describe("what the phone's tab bar does in the app", () => {
     tap("Graph");
     expect(openFeature.mock.calls).toEqual([["kanban"], ["graph"]]);
     expect(drawer()).toBeNull();
+  });
+
+  // The developer, 2026-10-09: the board icon always goes to the board home.
+  it("Board asks for the board's home on every tap, wherever the board was; Graph never does", () => {
+    const openFeature = vi.fn();
+    const home = vi.fn();
+    function Board() {
+      useBoardHome(home);
+      return null;
+    }
+    render(
+      <>
+        <Board />
+        <Host start={2} openFeature={openFeature} />
+      </>,
+    );
+    tap("Board");
+    tap("Board");
+    expect(home).toHaveBeenCalledTimes(2);
+    expect(openFeature.mock.calls).toEqual([["kanban"], ["kanban"]]);
+    tap("Graph");
+    expect(home).toHaveBeenCalledTimes(2);
   });
 
   it("Terminals opens the sidebar on the list of terminals, and a pick goes to one", () => {
@@ -252,45 +277,112 @@ const doneIn = (
   read: false,
 });
 
-describe("what is new shows as a count on its place (DL-556 item 3)", () => {
-  afterEach(() =>
+describe("what is new shows as a dot on its place, never a count (DL-612)", () => {
+  afterEach(() => {
     useAgentStore.setState({
       sessions: {},
       localAgent: null,
       notifications: [],
-    }),
-  );
+    });
+    forgetTerminalVisits();
+  });
 
-  const count = (name: RegExp) =>
-    within(bar())
-      .getByRole("button", { name })
-      .querySelector("[data-count-bubble]")?.textContent ?? null;
+  const item = (name: RegExp) => within(bar()).getByRole("button", { name });
+  const dot = (name: RegExp) => item(name).querySelector("[data-new-dot]");
 
-  it("counts agents waiting and runs done on Terminals, and new cards on Board, each said in its name", () => {
+  it("puts a dot, with no number, on Terminals and Board, and says 'new' in each name", () => {
     useAgentStore.setState({
-      sessions: { 10: waitingIn(1, 10) },
+      sessions: { 30: waitingIn(3, 30) },
       // A board notice is the board's, never the terminals'.
       notifications: [doneIn("n1", 3), doneIn("n2", 3, "question")],
     });
-    render(<Host start={1} boardNews={4} />);
-    expect(
-      within(bar()).getByRole("button", { name: "Terminals, 2 new" }),
-    ).toBeTruthy();
-    expect(count(/^Terminals/)).toBe("2");
-    expect(
-      within(bar()).getByRole("button", { name: "Board, 4 new" }),
-    ).toBeTruthy();
-    expect(count(/^Board/)).toBe("4");
-    expect(count(/^Sidebar/)).toBeNull();
-    expect(count(/^Graph/)).toBeNull();
+    render(<Host start={2} boardNews={4} />);
+    expect(item(/^Terminals/).getAttribute("aria-label")).toBe(
+      "Terminals, new",
+    );
+    expect(item(/^Board/).getAttribute("aria-label")).toBe("Board, new");
+    expect(dot(/^Terminals/)).not.toBeNull();
+    expect(dot(/^Board/)).not.toBeNull();
+    expect(dot(/^Sidebar/)).toBeNull();
+    expect(dot(/^Graph/)).toBeNull();
+    // No count anywhere on the bar: no bubble, and no digit drawn or said.
+    expect(bar().querySelector("[data-count-bubble]")).toBeNull();
+    expect(bar().textContent).not.toMatch(/\d/);
+    for (const b of within(bar()).getAllByRole("button")) {
+      expect(b.getAttribute("aria-label") ?? "").not.toMatch(/\d/);
+    }
+    // Drawn only: the item's name says it.
+    expect(dot(/^Board/)?.getAttribute("aria-hidden")).toBe("true");
   });
 
-  it("shows no count while nothing is new", () => {
+  it("draws the dot in the theme's own accent token, never a fixed red", () => {
+    useAgentStore.setState({ notifications: [doneIn("red-1", 3)] });
+    render(<Host start={2} boardNews={1} />);
+    const classes = (dot(/^Terminals/)?.getAttribute("class") ?? "").split(
+      /\s+/,
+    );
+    expect(classes).toContain("bg-new-dot");
+    // Nothing on the bar paints red or the destructive colour.
+    for (const el of bar().querySelectorAll("*")) {
+      const cls = el.getAttribute("class") ?? "";
+      expect(cls).not.toMatch(
+        /(^|[\s:])(bg|text|fill|ring|border)-(red|rose|destructive)\b/,
+      );
+      expect((el as HTMLElement).style?.background ?? "").toBe("");
+    }
+  });
+
+  it("shows no dot while nothing is new", () => {
     render(<Host start={1} />);
-    expect(bar().querySelector("[data-count-bubble]")).toBeNull();
+    expect(bar().querySelector("[data-new-dot]")).toBeNull();
     expect(
       within(bar()).getByRole("button", { name: "Terminals" }),
     ).toBeTruthy();
+  });
+
+  it("the Terminals dot goes once the person opens the list, stays gone, and comes back for something newer", () => {
+    useAgentStore.setState({ notifications: [doneIn("visit-1", 3)] });
+    render(<Host start={2} />);
+    expect(dot(/^Terminals/)).not.toBeNull();
+    tap("Terminals, new");
+    expect(dot(/^Terminals/)).toBeNull();
+    expect(item(/^Terminals/).getAttribute("aria-label")).toBe("Terminals");
+    // Shut again, what was there is still not new.
+    tap("Terminals");
+    expect(drawer()).toBeNull();
+    expect(dot(/^Terminals/)).toBeNull();
+    // Something that arrives later is new.
+    act(() =>
+      useAgentStore.setState({
+        notifications: [doneIn("visit-1", 3), doneIn("visit-2", 1)],
+      }),
+    );
+    expect(dot(/^Terminals/)).not.toBeNull();
+  });
+
+  it("news in the terminal on screen is not new: the person is there", () => {
+    useAgentStore.setState({ notifications: [doneIn("here-1", 1)] });
+    render(<Host start={1} />);
+    expect(dot(/^Terminals/)).toBeNull();
+  });
+
+  it("a wait that ends and comes again is new again", () => {
+    useAgentStore.setState({ sessions: { 30: waitingIn(3, 30) } });
+    render(<Host start={2} />);
+    tap("Terminals, new");
+    tap("Terminals");
+    expect(dot(/^Terminals/)).toBeNull();
+    act(() =>
+      useAgentStore.setState({
+        sessions: { 30: { ...waitingIn(3, 30), status: "working" } },
+      }),
+    );
+    act(() =>
+      useAgentStore.setState({
+        sessions: { 30: { ...waitingIn(3, 30), attentionSince: 5 } },
+      }),
+    );
+    expect(dot(/^Terminals/)).not.toBeNull();
   });
 
   // DL-578 item 3 (D1): news in two terminals or more asks which one, in a
@@ -302,8 +394,15 @@ describe("what is new shows as a count on its place (DL-556 item 3)", () => {
     });
     const jumped = vi.fn();
     render(<Host start={2} jumped={jumped} />);
-    tap("Terminals, 3 new");
+    tap("Terminals, new");
     const sheet = screen.getByRole("dialog", { name: "Which terminal?" });
+    // The sheet shows every terminal with news: that is going there. (The
+    // modal sheet hides the bar from the accessibility tree meanwhile.)
+    expect(
+      screen
+        .getByTestId("phone-tab-bar")
+        .querySelector('[data-bar-item="terminals"] [data-new-dot]'),
+    ).toBeNull();
     // The sheet, not the drawer.
     expect(drawer()).toBeNull();
     const rows = within(sheet).getAllByRole("button", { name: /, \d+ new/ });
@@ -325,7 +424,8 @@ describe("what is new shows as a count on its place (DL-556 item 3)", () => {
     ).toBeNull();
     expect(jumped).not.toHaveBeenCalled();
 
-    tap("Terminals, 3 new");
+    // Still two terminals with news, so it still asks which.
+    tap("Terminals");
     fireEvent.click(
       within(screen.getByRole("dialog", { name: "Which terminal?" })).getByRole(
         "button",
@@ -341,7 +441,7 @@ describe("what is new shows as a count on its place (DL-556 item 3)", () => {
   it("opens the list as before when only one terminal holds news, with its count on its row", () => {
     useAgentStore.setState({ notifications: [doneIn("n1", 3)] });
     render(<Host start={2} />);
-    tap("Terminals, 1 new");
+    tap("Terminals, new");
     expect(
       screen.queryByRole("dialog", { name: "Which terminal?" }),
     ).toBeNull();

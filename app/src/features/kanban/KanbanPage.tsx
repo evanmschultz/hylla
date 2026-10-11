@@ -25,6 +25,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { useBoardHome } from "@/lib/boardHome";
 import {
   type BoardSearchMode,
   createHyllaClient,
@@ -33,6 +34,7 @@ import {
 } from "@/lib/hylla";
 import { MEANING_SETTING_PLACE } from "@/lib/hylla/boardSearchWords";
 import {
+  forgetLinkedReturn,
   leaveLinkedQuestion,
   settleQuestion,
   useLinkedQuestion,
@@ -73,7 +75,7 @@ import {
   KanbanCardDetail,
   lostThread,
 } from "./KanbanCardDetail";
-import { keepScroll } from "./keepScroll";
+import { keepScroll, scrolledFromTop, scrollToTop } from "./keepScroll";
 import { BOARD_DOWN, FEED_DOWN, LoadError } from "./LoadError";
 // The extension tells this module from `phoneMarkup.ts` on a case-blind disk.
 import { UnsentMarkup } from "./markup/PhoneMarkup.tsx";
@@ -203,7 +205,7 @@ export default function KanbanPage({
 } = {}): ReactElement {
   // One seam for the feeds and the answer box, so all three reach one backend.
   const [seam] = useState(() => client ?? createHyllaClient());
-  const { runs, error: feedError, events } = useWorkflowEvents(seam);
+  const { runs, error: feedError } = useWorkflowEvents(seam);
   // Without a seam of the caller's own, the board comes from the app's shared
   // reader, which the desktop's notices read through too: one poll, not two.
   const {
@@ -234,6 +236,8 @@ export default function KanbanPage({
   const noticeRef = useRef<HTMLParagraphElement | null>(null);
   // The person is making a card, in the board's own place as a card is shown.
   const [creating, setCreating] = useState(false);
+  const creatingNow = useRef(false);
+  creatingNow.current = creating;
   const newCardButton = useRef<HTMLButtonElement | null>(null);
   // Where focus goes once the board is back after making a card.
   const backFromNew = useRef<"button" | "notice" | null>(null);
@@ -279,14 +283,30 @@ export default function KanbanPage({
   >(null);
   // The card on screen as of the last paint; null while the board is.
   const lastShown = useRef<string | null>(null);
+  // The cards open before this one, newest last: back goes to the one before
+  // (history back), and from the first, to the board. Emptied whenever the
+  // board itself is shown.
+  const trail = useRef<string[]>([]);
+  const openNow = useRef<string | null>(null);
+  openNow.current = openCardId;
+  // The board's home was asked for: once the card is gone, the board shows
+  // from its top rather than where the reader left it.
+  const homeAsked = useRef(false);
+  // The first card of the open run of cards came by a tapped push or a bell
+  // row: once back walks past it, back goes on to the screen that tap took
+  // the reader from, wherever the cards between led.
+  const cameByLink = useRef(false);
   const showCard = useCallback(
-    (cardId: string, from: HTMLButtonElement | null): void => {
+    (cardId: string, from: HTMLButtonElement | null, byLink = false): void => {
       // A card opened from another card keeps the board's place from
       // before the first.
       const root = rootRef.current;
       if (lastShown.current === null && root !== null) {
         restoreScroll.current = keepScroll(root, cardOnBoard(root, cardId));
       }
+      const was = openNow.current;
+      if (was === null) cameByLink.current = byLink;
+      if (was !== null && was !== cardId) trail.current.push(was);
       opener.current = from;
       // A card opened by a tapped push takes the place of a card being made,
       // whose text is kept on the device for when the person comes back.
@@ -306,8 +326,15 @@ export default function KanbanPage({
     const left = lastShown.current;
     if (left === null) return;
     lastShown.current = null;
+    trail.current = [];
     const onBoard =
       rootRef.current === null ? null : cardOnBoard(rootRef.current, left);
+    if (homeAsked.current) {
+      homeAsked.current = false;
+      restoreScroll.current = null;
+      if (rootRef.current !== null) scrollToTop(rootRef.current);
+      return;
+    }
     restoreScroll.current?.(onBoard);
     restoreScroll.current = null;
     // The card the view closed on is gone, so focus goes where that is said.
@@ -326,6 +353,12 @@ export default function KanbanPage({
   // card is.
   useLayoutEffect(() => {
     if (creating) return;
+    if (homeAsked.current && openNow.current === null) {
+      homeAsked.current = false;
+      backFromNew.current = null;
+      if (rootRef.current !== null) scrollToTop(rootRef.current);
+      return;
+    }
     const to = backFromNew.current;
     backFromNew.current = null;
     if (to === "notice") noticeRef.current?.focus({ preventScroll: true });
@@ -453,7 +486,7 @@ export default function KanbanPage({
     setLinkMissed(false);
     if (!isBoardCard(holder)) setSelectedRunId(holder.run_id);
     setFocusQuestionId(linked.id);
-    showCard(holder.id, null);
+    showCard(holder.id, null, true);
   }, [linked, board, refresh, showCard]);
 
   const runCards =
@@ -473,13 +506,58 @@ export default function KanbanPage({
     setFocusQuestionId(null);
     // A tap brought the reader here from another screen; closing what it
     // opened is going back, as a back swipe says.
-    if (focusQuestionId !== null) leaveLinkedQuestion();
+    if (cameByLink.current) {
+      cameByLink.current = false;
+      leaveLinkedQuestion();
+    }
   };
+  // Back, Escape and the back swipe: to the card open before this one, while
+  // it is still on the board, else as closing it goes.
+  const back = (): void => {
+    const cards = board === null ? [] : [...board.cards, ...board.free_cards];
+    for (let prev = trail.current.pop(); prev !== undefined; ) {
+      if (cards.some((c) => c.id === prev)) {
+        setFocusQuestionId(null);
+        setOpenCardId(prev);
+        return;
+      }
+      prev = trail.current.pop();
+    }
+    closeCard();
+  };
+  // Read by the board icon's answer, which runs outside a render.
+  const searchOpenNow = useRef(false);
+  const filterOnNow = useRef(false);
+  filterOnNow.current = filter !== NO_FILTER;
+  // The board icon: the board with nothing open over it, from its top. Says
+  // whether anything had to move, so a second press can do what a press on a
+  // board already home does (the desktop rail folds its sidebar).
+  useBoardHome(() => {
+    trail.current = [];
+    // Home is not where a tapped push came from: closing a card later never
+    // jumps back to that screen.
+    forgetLinkedReturn();
+    const searched = searchOpenNow.current || filterOnNow.current;
+    setSearchOpen(false);
+    setFilter(NO_FILTER);
+    if (openNow.current === null && !creatingNow.current) {
+      const root = rootRef.current;
+      const scrolled = root !== null && scrolledFromTop(root);
+      if (root !== null) scrollToTop(root);
+      return searched || scrolled;
+    }
+    homeAsked.current = true;
+    setCreating(false);
+    setOpenCardId(null);
+    setFocusQuestionId(null);
+    return true;
+  });
 
   // The search sits folded behind a magnifier in the header row and opens in
   // that row (DL-557 item 1). Closing it clears what it held: a filter left
   // on with no search in sight would hide cards for no reason anyone sees.
   const [searchOpen, setSearchOpen] = useState(false);
+  searchOpenNow.current = searchOpen;
   const searchButton = useRef<HTMLButtonElement | null>(null);
   const backToSearchButton = useRef(false);
   const canSearch = board !== null && view !== null && view.total > 0 && !away;
@@ -528,92 +606,101 @@ export default function KanbanPage({
       // view around it has nothing to scroll, so neither the phone's focus
       // scroll nor a field brought above the keyboard can slide the page
       // and leave a gap under the card.
-      className={`flex ${away ? "h-dvh overflow-clip" : "min-h-dvh overflow-x-clip"} flex-col gap-4 p-4 @min-[48rem]:p-6`}
+      // A card shown takes the whole place, edge to edge, under its own one
+      // bar (DL-605 item 1, DL-607): no padding or gap round it.
+      className={`flex ${away ? "h-dvh overflow-clip" : "min-h-dvh overflow-x-clip"} flex-col ${
+        cardShown ? "" : "gap-4 p-4 @min-[48rem]:p-6"
+      }`}
     >
       {/* The board's one header row (DL-557): "Board", New card and a
           magnifier that opens the search in this row, with "Board" kept
-          small beside it (DL-578 item 1); with a card shown or being made,
-          a back arrow and no search. Held at the top while the board
-          scrolls under it, on every size. Opaque, so no card shows through
-          it. */}
-      <header
-        ref={setHeaderBar}
-        data-board-header=""
-        // Held while it takes no more than half the view: the search open
-        // with its Filters at 200% zoom in a short panel scrolls away with
-        // the board instead of hiding every card.
-        data-sticky={headerSticks ? "" : undefined}
-        className={`${headerSticks ? "sticky top-0 z-10" : ""} -mx-4 -mt-4 border-b bg-background px-4 py-2 @min-[48rem]:-mx-6 @min-[48rem]:-mt-6 @min-[48rem]:px-6`}
-      >
-        {/* Wraps rather than squeezes: in a narrow place the view's actions
+          small beside it (DL-578 item 1); with a card being made, a back
+          arrow and no search. A card shown has its own one bar instead, so
+          this row is not drawn over it (DL-607). Held at the top while the
+          board scrolls under it, on every size. Opaque, so no card shows
+          through it. */}
+      {!cardShown && (
+        <header
+          ref={setHeaderBar}
+          data-board-header=""
+          // Held while it takes no more than half the view: the search open
+          // with its Filters at 200% zoom in a short panel scrolls away with
+          // the board instead of hiding every card.
+          data-sticky={headerSticks ? "" : undefined}
+          className={`${headerSticks ? "sticky top-0 z-10" : ""} -mx-4 -mt-4 border-b bg-background px-4 py-2 @min-[48rem]:-mx-6 @min-[48rem]:-mt-6 @min-[48rem]:px-6`}
+        >
+          {/* Wraps rather than squeezes: in a narrow place the view's actions
             drop below, and the board's name is never squeezed away. */}
-        <div className="flex min-h-11 flex-wrap items-start gap-x-2 gap-y-1">
-          {away ? (
-            <BackArrow
-              data-testid="kanban-card-back"
-              onBack={creating ? () => closeNew("button") : closeCard}
-              className="ml-0"
-            />
-          ) : null}
-          {searching && board !== null && view !== null ? (
-            <div className="min-w-0 flex-[1_1_16rem]">
-              <BoardFinder
-                sort={shownSort}
-                onSort={chooseSort}
-                filter={filter}
-                onFilter={setFilter}
-                columns={board.columns}
-                authors={authors}
-                shown={view.shown}
-                total={view.total}
-                mode={searchMode}
-                modes={search.modes}
-                onMode={(next) => {
-                  setModeNotice(null);
-                  setSearchMode(next);
-                }}
-                modeNotice={modeNotice}
-                searching={search.searching}
-                searchError={search.error}
-                lead={
-                  // The page title at the section size while the search
-                  // shares its row, kept small beside it (DL-578 item 1):
-                  // the finder needs the room.
-                  <h1 className="shrink-0 text-section">{VIEW_NAME.kanban}</h1>
-                }
-                onClose={closeSearch}
+          <div className="flex min-h-11 flex-wrap items-start gap-x-2 gap-y-1">
+            {creating ? (
+              <BackArrow
+                data-testid="kanban-card-back"
+                onBack={() => closeNew("button")}
+                className="ml-0"
               />
-            </div>
-          ) : (
-            <div className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              {/* The panel's title, the size of every panel's (DL-598 item 2). */}
-              <h1 data-panel-title="" className="text-panel tracking-tight">
-                {VIEW_NAME.kanban}
-              </h1>
-              {newCard}
-            </div>
-          )}
-          {/* Wraps inside itself where even its own line is too narrow, as
+            ) : null}
+            {searching && board !== null && view !== null ? (
+              <div className="min-w-0 flex-[1_1_16rem]">
+                <BoardFinder
+                  sort={shownSort}
+                  onSort={chooseSort}
+                  filter={filter}
+                  onFilter={setFilter}
+                  columns={board.columns}
+                  authors={authors}
+                  shown={view.shown}
+                  total={view.total}
+                  mode={searchMode}
+                  modes={search.modes}
+                  onMode={(next) => {
+                    setModeNotice(null);
+                    setSearchMode(next);
+                  }}
+                  modeNotice={modeNotice}
+                  searching={search.searching}
+                  searchError={search.error}
+                  lead={
+                    // The page title at the section size while the search
+                    // shares its row, kept small beside it (DL-578 item 1):
+                    // the finder needs the room.
+                    <h1 className="shrink-0 text-section">
+                      {VIEW_NAME.kanban}
+                    </h1>
+                  }
+                  onClose={closeSearch}
+                />
+              </div>
+            ) : (
+              <div className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                {/* The panel's title, the size of every panel's (DL-598 item 2). */}
+                <h1 data-panel-title="" className="text-panel tracking-tight">
+                  {VIEW_NAME.kanban}
+                </h1>
+                {newCard}
+              </div>
+            )}
+            {/* Wraps inside itself where even its own line is too narrow, as
               a board in a narrow main area is: no button runs past the
               view's edge, under whatever stands beside it. */}
-          <div className="ml-auto flex min-h-11 min-w-0 flex-wrap items-center justify-end gap-1">
-            {canSearch && !searching ? (
-              <Button
-                ref={searchButton}
-                variant="ghost"
-                size="icon-touch"
-                aria-label="Search cards"
-                aria-expanded={false}
-                data-testid="kanban-search-open"
-                onClick={() => setSearchOpen(true)}
-              >
-                <HugeiconsIcon icon={Search01Icon} aria-hidden="true" />
-              </Button>
-            ) : null}
-            {actions}
+            <div className="ml-auto flex min-h-11 min-w-0 flex-wrap items-center justify-end gap-1">
+              {canSearch && !searching ? (
+                <Button
+                  ref={searchButton}
+                  variant="ghost"
+                  size="icon-touch"
+                  aria-label="Search cards"
+                  aria-expanded={false}
+                  data-testid="kanban-search-open"
+                  onClick={() => setSearchOpen(true)}
+                >
+                  <HugeiconsIcon icon={Search01Icon} aria-hidden="true" />
+                </Button>
+              ) : null}
+              {actions}
+            </div>
           </div>
-        </div>
-      </header>
+        </header>
+      )}
 
       {sortedRuns.length > 0 && (
         <div hidden={away} className="flex flex-wrap items-center gap-3">
@@ -790,14 +877,6 @@ export default function KanbanPage({
                 projected into the work graph.
               </p>
             )}
-
-            <footer
-              className="text-small text-muted-foreground"
-              data-testid="kanban-footer"
-            >
-              events: {events.length} · runs: {sortedRuns.length} · cards:{" "}
-              {runCards} · board cards: {boardCards}
-            </footer>
           </div>
         )}
 
@@ -826,7 +905,8 @@ export default function KanbanPage({
         recipientsDefault={board?.recipients_default}
         client={seam}
         focusQuestionId={focusQuestionId}
-        onClose={closeCard}
+        onClose={back}
+        barEnd={actions}
         onAnswered={refresh}
         onDeleted={(title) => {
           closedOnTakeOff.current = true;

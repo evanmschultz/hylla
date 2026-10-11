@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { BACKEND_URL } from "./backend";
+import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import {
   fakeKeyboard,
@@ -90,6 +91,9 @@ async function openCard(
   await opener.click();
   const detail = page.getByTestId("kanban-card-detail");
   const box = detail.getByRole("textbox", { name: `Your reply to: ${ASKED}` });
+  // The box starts folded (DL-605 item 3); the person opens it and moves in.
+  await openPinnedBox(detail);
+  await box.click();
   await expect(box).toBeFocused();
   if (phone) {
     await mountPhoneHandling(page);

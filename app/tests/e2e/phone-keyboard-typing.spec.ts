@@ -1,5 +1,6 @@
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { BACKEND_URL } from "./backend";
+import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { framePhoneShell } from "./fake-keyboard";
 
@@ -259,10 +260,13 @@ async function openOnPhone(page: Page, card: FreeCard) {
   await expect(page.locator("html")).toHaveAttribute("data-keyboard", "closed");
   const detail = page.getByTestId("kanban-card-detail");
   const question = detail.getByRole("listitem", { name: HEADLINE });
+  // The card opens with its header and box folded (DL-605 item 3): the
+  // person opens the box to answer.
+  await expect(detail).toHaveAttribute("data-card-head", "hidden");
+  await openPinnedBox(detail);
   const box = detail.getByRole("textbox", {
     name: `Your reply to: ${HEADLINE}`,
   });
-  await expect(box).toBeFocused();
   await question.getByRole("button", { name: /^Show full question/ }).click();
   await box.focus();
   return { detail, box };
@@ -350,24 +354,36 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
       height: Math.round(874 / 1.5),
     };
     await page.setViewportSize(zoomed);
-    const { detail } = await openOnPhone(page, card);
+    const { detail, box } = await openOnPhone(page, card);
 
-    // The card's column line clear of the header's top row: its card actions.
+    // Opened by a press on its title, the header's column line runs clear of
+    // the card's one ⋯ (DL-610 item 1).
+    await openCardHeader(detail);
+    await box.focus();
     const under = await detail.evaluate((panel) => {
-      const del = panel.querySelector("[data-card-head-top] button");
+      const actions = [
+        ...panel.querySelectorAll("[data-card-actions] button"),
+      ].filter((b) => b.getClientRects().length > 0);
       const words = [...panel.querySelectorAll("p")].find((p) =>
         p.textContent?.startsWith("In "),
       );
-      if (!del || !words) return "no card actions or no column line";
-      const b = del.getBoundingClientRect();
+      if (actions.length === 0 || !words)
+        return "no card actions or no column line";
       const range = document.createRange();
       range.selectNodeContents(words);
-      const hit = [...range.getClientRects()].some(
-        (r) =>
-          Math.min(r.right, b.right) - Math.max(r.left, b.left) > 1 &&
-          Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top) > 1,
-      );
-      return hit ? `"${words.textContent}" runs under card actions` : "clear";
+      const lines = [...range.getClientRects()];
+      for (const action of actions) {
+        const b = action.getBoundingClientRect();
+        if (b.width === 0) return `${action.textContent} is not drawn`;
+        const hit = lines.some(
+          (r) =>
+            Math.min(r.right, b.right) - Math.max(r.left, b.left) > 1 &&
+            Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top) > 1,
+        );
+        if (hit)
+          return `"${words.textContent}" runs under ${action.textContent}`;
+      }
+      return "clear";
     });
     expect(under).toBe("clear");
 
@@ -429,37 +445,40 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
       "closed",
     );
     const detail = page.getByTestId("kanban-card-detail");
+    const title = detail.locator('[data-slot="card-title"]');
+    // Lines of the title's words as drawn: its press is a finger tall
+    // whatever the words take, so its box's height says nothing of them.
+    const titleLines = () =>
+      title.evaluate((el) => {
+        const tops = new Set<number>();
+        const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let n = walk.nextNode(); n !== null; n = walk.nextNode()) {
+          const range = document.createRange();
+          range.selectNodeContents(n);
+          for (const r of range.getClientRects())
+            if (r.width > 0) tops.add(Math.round(r.top));
+        }
+        return tops.size;
+      });
+    // The card opens folded, its title cut to one line (DL-607); opened by a
+    // press on the title, the title wraps, as the case needs.
+    await expect(detail).toHaveAttribute("data-card-head", "hidden");
+    expect(await titleLines()).toBe(1);
+    await openCardHeader(detail);
+    await expect.poll(titleLines).toBeGreaterThanOrEqual(2);
+    // The box opened and focused, which is what raises the keyboard.
+    await openPinnedBox(detail);
     const box = detail.getByRole("textbox", {
       name: "Your reply to: Fjord or Lagom?",
     });
-    // The box takes focus on opening, which is what raises the keyboard.
-    await expect(box).toBeFocused();
-    const title = detail.locator('[data-slot="card-title"]');
-    const lines = await title.evaluate(
-      (el) =>
-        el.getBoundingClientRect().height /
-        Number.parseFloat(getComputedStyle(el).lineHeight),
-    );
-    expect(lines, "the title wraps, as the case needs").toBeGreaterThanOrEqual(
-      1.9,
-    );
+    await box.focus();
 
     await showKeyboard(page, Math.round(405 / 1.5));
     await expectLineShown(page, "on opening the keyboard");
     await expectSendShown(page, "Send on opening the keyboard");
-    // The header folds to its one line while the answer is typed, and waits
-    // for the keyboard to go. The panel is still named by its title.
-    const titleLines = () =>
-      title.evaluate(
-        (el) =>
-          el.getBoundingClientRect().height /
-          Number.parseFloat(getComputedStyle(el).lineHeight),
-      );
-    const header = detail.locator('[data-slot="card-header"]');
-    await expect(detail).toHaveAttribute("data-card-head", "hidden");
-    expect(
-      await header.evaluate((el) => el.getBoundingClientRect().height),
-    ).toBeLessThanOrEqual(52);
+    // The header stays as the person left it, open, until the line being
+    // typed needs its room; then it folds to its one line and waits for the
+    // keyboard to go. Either way the panel is named by its title.
     await expect(title).toBeAttached();
     await expect(detail).toHaveAccessibleName(
       (await title.textContent()) ?? "",
@@ -482,22 +501,31 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
       ),
     });
 
-    // Put away, everything the header held is back: the whole title, the
-    // column and the one card actions control. No lone Delete is anywhere.
+    // Put away, everything the open header held is back: the whole title,
+    // the column and the card's one ⋯, on the one bar after back (DL-607,
+    // DL-610 item 1).
     await box.blur();
     await showKeyboard(page, 0);
     await expect(detail).toHaveAttribute("data-card-head", "shown");
     await expect(detail.getByText(/^In /)).toBeVisible();
     await expect.poll(titleLines).toBeGreaterThanOrEqual(1.9);
-    await expect(detail.getByRole("button", { name: /delete/i })).toHaveCount(
-      0,
-    );
-    // The header's fold button first: it is the bar the actions sit on. Back
-    // is the board header's plain arrow, above the card (DL-557 item 3).
     const headerKeys = detail.locator('[data-slot="card-header"] button');
-    await expect(headerKeys).toHaveCount(2);
-    await expect(headerKeys.nth(0)).toHaveAccessibleName("Hide header");
-    await expect(headerKeys.nth(1)).toHaveAccessibleName("Card actions");
+    expect(
+      await headerKeys.evaluateAll((keys) => {
+        // What is read out: hidden words (a busy label) are not.
+        const said = (n: Node): string =>
+          n.nodeType === Node.TEXT_NODE
+            ? (n.textContent ?? "")
+            : n instanceof Element && n.getAttribute("aria-hidden") === "true"
+              ? ""
+              : [...n.childNodes].map(said).join("");
+        return keys
+          .filter((k) => k.getClientRects().length > 0)
+          .map((k) => k.getAttribute("aria-label") ?? said(k).trim());
+      }),
+    ).toEqual(["Back", (await title.textContent()) ?? "", "Card actions"]);
+    for (const key of await headerKeys.filter({ visible: true }).all())
+      await expect(key).toBeInViewport();
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
@@ -611,14 +639,17 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     await showKeyboard(page, keyboardFor(viewport));
     await typeLines(page);
 
-    // Put away, then brought back by a tap at the end of the answer.
+    // Put away, then brought back by a tap at the end of the answer. The
+    // header stays folded, as the person left it: measured once settled.
     await box.blur();
     await showKeyboard(page, 0);
-    // The header, and the board page's padding with it, come back a frame
-    // after the keyboard goes, which narrows the box: measured once settled.
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-keyboard",
+      "closed",
+    );
     await expect(page.getByTestId("kanban-card-detail")).toHaveAttribute(
       "data-card-head",
-      "shown",
+      "hidden",
     );
     const size = await box.boundingBox();
     if (size === null) throw new Error("the answer box is not laid out");
@@ -707,9 +738,8 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
       header.evaluate((el) => el.getBoundingClientRect().height);
     const send = detail.getByRole("button", { name: "Send reply" });
 
-    // Sideways the card is too short for its open header, its thread and its
-    // reply box together (DL-578 item 5): the header opens folded to its one
-    // line, the title, and the box and its Send are in view, keyboard down.
+    // The header opens folded to its one line, the title (DL-605 item 3), and
+    // the box and its Send are in view, keyboard down.
     await expect(detail).toHaveAttribute("data-card-head", "hidden");
     await page.screenshot({
       path: testInfo.outputPath(
@@ -737,10 +767,11 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
       };
     });
     expect(sendShown).toEqual({ inScreen: true, inDock: true, onTop: true });
-    // Its arrow still opens it whole, column and all, and folds it again.
-    await detail.getByRole("button", { name: "Show header" }).click();
+    // A press on its title opens it whole, column and all, and folds it again.
+    const press = detail.getByTestId("kanban-card-head-toggle");
+    await press.click();
     await expect(column).toBeVisible();
-    await detail.getByRole("button", { name: "Hide header" }).click();
+    await press.click();
     await expect(detail).toHaveAttribute("data-card-head", "hidden");
 
     const STRIP = 126;

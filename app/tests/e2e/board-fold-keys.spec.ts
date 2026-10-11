@@ -108,12 +108,16 @@ test.describe("a fold bar on the desktop (live devserver)", () => {
       word: await word.boundingBox(),
     });
     const still = await at();
-    // The words in line with the card's other text: the "Comments" heading
-    // starts at the column's edge.
+    // The words in line with the card's other text: the edge of the body's
+    // column, inside its padding.
     const column = await detail
-      .getByRole("heading", { name: /^Comments/ })
-      .boundingBox();
-    expect(still.word?.x).toBeCloseTo(column?.x ?? Number.NaN, 0);
+      .getByTestId("kanban-card-body")
+      .evaluate(
+        (el) =>
+          el.getBoundingClientRect().left +
+          Number.parseFloat(getComputedStyle(el).paddingLeft),
+      );
+    expect(still.word?.x).toBeCloseTo(column, 0);
     // The bar starts 8px left of them, so its ring, 2px wide and 2px in,
     // leaves room before the first letter.
     expect((still.word?.x ?? 0) - (still.bar?.x ?? 0)).toBeCloseTo(8, 0);
@@ -207,57 +211,37 @@ test.describe("a fold bar on the desktop (live devserver)", () => {
     }
   });
 
-  test("the header is a fold bar: the room beside Card actions folds it, Space opens it", async ({
+  test("the card's one bar: its title opens and folds the header, Space too, and draws no arrow (DL-607)", async ({
     page,
   }, info) => {
     desktopOnly(info);
     const detail = await openCard(page, info);
     const press = detail.getByTestId("kanban-card-head-toggle");
-    await expect(press).toHaveAccessibleName("Hide header");
-    const bar = press.locator("xpath=..");
-    await expect(bar).toHaveAttribute("data-fold-bar", "");
-    // The room past the last control on the top row, short of the arrow.
-    const room = await bar.evaluate((el) => {
-      const row = el.querySelector("[data-card-head-top]");
-      const arrow = el.querySelector("[data-fold-arrow]");
-      const controls = [...(row?.querySelectorAll("button") ?? [])].map((b) =>
-        b.getBoundingClientRect(),
-      );
-      const a = arrow?.getBoundingClientRect();
-      if (controls.length === 0 || a === undefined) return null;
-      const last = controls.reduce((m, r) => (r.right > m.right ? r : m));
-      const x = (last.right + a.left) / 2;
-      const y = last.top + last.height / 2;
-      return {
-        x,
-        y,
-        width: a.left - last.right,
-        on:
-          document.elementFromPoint(x, y)?.hasAttribute("data-fold-press") ??
-          false,
-      };
-    });
-    expect(room, "the top row laid out").not.toBeNull();
-    expect(room?.width ?? 0, "room beside the controls").toBeGreaterThan(16);
-    expect(room?.on, "that room is the bar's own").toBe(true);
-    await page.mouse.click(room?.x ?? 0, room?.y ?? 0);
-    await expect(detail).toHaveAttribute("data-card-head", "hidden");
-    await expect(press).toHaveAccessibleName("Show header");
-    await picture(page, info, "header-folded-from-room");
+    const bar = detail.getByTestId("kanban-card-bar");
+    await expect(press).toHaveAccessibleName(`Folding ${info.project.name}`);
+    await expect(press).toHaveAttribute("aria-expanded", "false");
+    await expect(bar.locator("[data-fold-arrow]")).toHaveCount(0);
+    // One line, cut short: no taller than a touch target and its gaps.
+    expect((await bar.boundingBox())?.height ?? 0).toBeLessThanOrEqual(52);
 
-    // Folded, its title is the bar: a press on it opens the header.
-    await pressOn(page, detail.locator('[data-slot="card-title"]'));
+    // A press on the title opens the header; the actions keep their own.
+    await pressOn(page, press);
     await expect(detail).toHaveAttribute("data-card-head", "shown");
-    // Card actions is still its own control, never a fold. Back is the
-    // board header's arrow, above the card (DL-557 item 3).
-    const actions = detail.getByTestId("kanban-card-actions");
-    await expect(actions).toBeVisible();
-    await expect(page.getByTestId("kanban-card-back")).toBeVisible();
+    await bar.getByRole("button", { name: "Card actions" }).click();
+    await page
+      .getByRole("menu")
+      .getByRole("menuitem", { name: "Archive…" })
+      .click();
+    const ask = page.getByRole("alertdialog");
+    await expect(ask).toBeVisible();
+    await ask.getByRole("button", { name: "Cancel" }).click();
+    await expect(detail).toHaveAttribute("data-card-head", "shown");
+    await picture(page, info, "header-open-by-press");
 
-    // And by the keyboard: the bar's button comes just before Card actions,
-    // as the bar comes before what sits on it; Space folds it and opens it.
-    await actions.focus();
-    await page.keyboard.press("Shift+Tab");
+    // And by the keyboard: the title comes just after Back; Space folds it
+    // and opens it.
+    await bar.getByRole("button", { name: "Back" }).focus();
+    await page.keyboard.press("Tab");
     await expect(press).toBeFocused();
     await page.keyboard.press(" ");
     await expect(detail).toHaveAttribute("data-card-head", "hidden");

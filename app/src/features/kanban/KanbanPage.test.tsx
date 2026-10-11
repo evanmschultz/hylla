@@ -25,6 +25,7 @@ import { answering } from "./boardSearch.test-support";
 import { pickCardAction } from "./cardActions.test-support";
 import { desktop, type TestDesktop } from "./desktop.test-support";
 import KanbanPage from "./KanbanPage";
+import { openPinnedBox } from "./pinnedBox.test-support";
 import { POLL_INTERVAL_MS } from "./useWorkflowEvents";
 
 // The page and Hylla's own client run for real; only the desktop answers,
@@ -48,6 +49,13 @@ afterEach(() => {
   clearMocks();
   vi.unstubAllGlobals();
 });
+
+/** The open card's pinned box, opened as the person does: it starts folded. */
+async function boxOf(label: string): Promise<HTMLTextAreaElement> {
+  await screen.findByTestId("kanban-card-detail");
+  openPinnedBox();
+  return (await screen.findByLabelText(label)) as HTMLTextAreaElement;
+}
 
 const CARD_ID = "hylla.work@main/card/r1:draft";
 const Q_ID = "hylla.work@main/question/q1";
@@ -113,7 +121,7 @@ describe("KanbanPage answer whose link dropped", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Open card draft, new" }),
     );
-    const box = await screen.findByLabelText("Your reply to: may I publish?");
+    const box = await boxOf("Your reply to: may I publish?");
     fireEvent.change(box, { target: { value: "yes" } });
     const reads = boardReads();
     await act(async () => {
@@ -161,7 +169,7 @@ describe("KanbanPage answer whose link dropped", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Open card draft, new" }),
     );
-    const box = await screen.findByLabelText("Your reply to: may I publish?");
+    const box = await boxOf("Your reply to: may I publish?");
     fireEvent.change(box, { target: { value: "yes" } });
     const reads = boardReads();
     await act(async () => {
@@ -212,7 +220,7 @@ describe("KanbanPage answer that timed out with the link up", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Open card draft, new" }),
     );
-    const box = await screen.findByLabelText("Your reply to: may I publish?");
+    const box = await boxOf("Your reply to: may I publish?");
     fireEvent.change(box, { target: { value: "yes" } });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
@@ -264,7 +272,7 @@ describe("KanbanPage card detail", () => {
     });
     fireEvent.click(cardButton);
 
-    const box = await screen.findByLabelText("Your reply to: may I publish?");
+    const box = await boxOf("Your reply to: may I publish?");
     fireEvent.change(box, { target: { value: "yes" } });
     const reads = boardReads();
     await act(async () => {
@@ -384,7 +392,7 @@ describe("KanbanPage board card", () => {
 
     const dialog = await screen.findByRole("region", { name: "Release name" });
     expect(dialog.textContent).not.toContain("Run ");
-    const box = await screen.findByLabelText("Your reply to: Which name?");
+    const box = await boxOf("Your reply to: Which name?");
     fireEvent.change(box, { target: { value: "Fjord" } });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
@@ -536,14 +544,12 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
       Node.DOCUMENT_POSITION_PRECEDING,
     );
 
-    // Back is the header row's plain arrow above the card (DL-557 item 3),
-    // and the row offers no search while a card is shown.
-    const header = screen.getByRole("banner");
-    expect(
-      within(header).queryByRole("button", { name: "Search cards" }),
-    ).toBeNull();
-    expect(within(card).queryByRole("button", { name: /back/i })).toBeNull();
-    fireEvent.click(within(header).getByRole("button", { name: "Back" }));
+    // The card's own one bar holds Back (DL-607): no board header row over
+    // it, so no search while a card is shown (DL-557 item 3).
+    expect(screen.queryByRole("banner")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Search cards" })).toBeNull();
+    const bar = within(card).getByTestId("kanban-card-bar");
+    fireEvent.click(within(bar).getByRole("button", { name: "Back" }));
     await waitFor(() =>
       expect(screen.queryByTestId("kanban-card-detail")).toBeNull(),
     );
@@ -1019,22 +1025,26 @@ describe("KanbanPage finding cards", () => {
     await waitFor(() => expect(shown.textContent).toBe("2 of 3 cards"));
     expect(order()).toEqual(["a", "b"]);
 
-    // The filters open on request, from a button that says whether they are open.
-    const toggle = screen.getByRole("button", { name: "Filters" });
+    // The filters open on request, from the one fold that says whether it is
+    // open (DL-557).
+    const toggle = screen.getByRole("button", { name: "Show sort and filter" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.getByTestId("kanban-filters").hidden).toBe(true);
+    expect(
+      screen.getByTestId("kanban-filters").closest("[hidden]"),
+    ).not.toBeNull();
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     const group = screen.getByRole("group", { name: "Filters" });
-    expect(toggle.getAttribute("aria-controls")).toBe(group.id);
+    const body = document.getElementById(
+      toggle.getAttribute("aria-controls") ?? "",
+    );
+    expect(body?.contains(group)).toBe(true);
     fireEvent.click(
       within(group).getByRole("button", { name: "Waiting on you" }),
     );
     expect(order()).toEqual(["b"]);
     expect(shown.textContent).toBe("1 of 3 cards");
-    expect(
-      screen.getByRole("button", { name: /Filters/ }).textContent,
-    ).toContain("1");
+    expect(toggle.closest("[data-fold-bar]")?.textContent).toContain("1");
 
     fireEvent.change(search, { target: { value: "phone" } });
     await waitFor(() =>

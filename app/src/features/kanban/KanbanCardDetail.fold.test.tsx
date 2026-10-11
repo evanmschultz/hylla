@@ -4,6 +4,7 @@ import { NO_FOLDER } from "@/features/attachments/AddFiles";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { AttachmentPlace, HyllaClient, KanbanFreeCard } from "@/lib/hylla";
 import { useWorkingFolder } from "@/lib/workingFolder";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   cleanup,
   fireEvent,
@@ -12,7 +13,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   afterEach,
   beforeEach,
@@ -23,8 +23,10 @@ import {
   vi,
 } from "vitest";
 import { LINK_NOTE } from "./Attachments";
+import { pickCardAction } from "./cardActions.test-support";
 import { type Answer, desktop, type TestDesktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
+import { openPinnedBox } from "./pinnedBox.test-support";
 
 // The card and Hylla's own client run for real; only the desktop answers,
 // through Tauri's own IPC mock (`desktop.test-support.ts`). Installed before
@@ -362,22 +364,8 @@ describe("a fold on a card opens from its whole bar (DL-564)", () => {
   });
 });
 
-describe("the card's header is a fold bar (DL-564)", () => {
-  /** The header's one button, its bar, and whether the header is open. */
-  function header() {
-    const panel = screen.getByTestId("kanban-card-detail");
-    const press = screen.getByTestId("kanban-card-head-toggle");
-    const bar = press.closest<HTMLElement>("[data-fold-bar]");
-    if (bar === null) throw new Error("the header's arrow is on no fold bar");
-    return {
-      panel,
-      press,
-      bar,
-      head: () => panel.getAttribute("data-card-head"),
-    };
-  }
-
-  it("open, its top row is the bar: the room beside the card's actions folds it, and the actions keep their press", () => {
+describe("the card's one bar draws no fold arrow (DL-607 item 1)", () => {
+  it("is back, the title that opens and folds the header, and the actions, each keeping its own press", async () => {
     const onClose = vi.fn();
     render(
       <KanbanCardDetail
@@ -387,40 +375,90 @@ describe("the card's header is a fold bar (DL-564)", () => {
         onClose={onClose}
       />,
     );
-    const { panel, press, bar, head } = header();
-    expect(head()).toBe("shown");
-    expect(press.tagName).toBe("BUTTON");
-    expect(press.getAttribute("aria-expanded")).toBe("true");
-    expect(press.getAttribute("aria-label")).toBe("Hide header");
-    // Back is the board header's arrow (DL-557 item 3), not the card's.
-    expect(within(panel).queryByRole("button", { name: /Back/ })).toBeNull();
-    // The card's actions sit on the bar, and keep their press.
-    const actions = within(bar).getByRole("button", { name: /Card actions/ });
-    fireEvent.click(actions);
-    expect(onClose).not.toHaveBeenCalled();
-    expect(head()).toBe("shown");
-
-    fireEvent.click(bar);
+    const panel = screen.getByTestId("kanban-card-detail");
+    const bar = screen.getByTestId("kanban-card-bar");
+    const head = () => panel.getAttribute("data-card-head");
+    expect(bar.querySelector("[data-fold-arrow]")).toBeNull();
+    expect(bar.hasAttribute("data-fold-bar")).toBe(false);
+    // One title, and it is the press.
+    const titles = within(panel).getAllByText("Fold everything");
+    expect(titles).toHaveLength(1);
+    const press = screen.getByTestId("kanban-card-head-toggle");
+    expect(titles[0]).toBe(press);
     expect(head()).toBe("hidden");
-    expect(press.getAttribute("aria-expanded")).toBe("false");
-    expect(press.getAttribute("aria-label")).toBe("Show header");
+    fireEvent.click(press);
+    expect(head()).toBe("shown");
+    // The actions keep their press: none folds the header or closes the card.
+    await pickCardAction("Archive…", bar);
+    expect(head()).toBe("shown");
+    expect(onClose).not.toHaveBeenCalled();
+    const ask = await screen.findByRole("alertdialog");
+    fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    fireEvent.click(within(bar).getByRole("button", { name: "Back" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("an open card's sections (DL-610 items 2 and 3)", () => {
+  const withEverything = () =>
+    boardCard({
+      attachments: [
+        {
+          attachment_id: "hylla.work@main/attachment/notes",
+          file_name: "notes.md",
+          size: 7,
+          sha256: "0".repeat(64),
+          media_type: "text/markdown",
+          author: "orchestrator",
+        },
+      ],
+      outcomes: [{ id: "o-1", author: "builder", body: "Shipped." }],
+    });
+
+  it("draws Details first, touching the header, with no room above it", () => {
+    render(
+      <KanbanCardDetail card={withEverything()} client={client()} {...props} />,
+    );
+    const body = screen.getByTestId("kanban-card-body");
+    const details = within(body)
+      .getByRole("button", { name: "Show details" })
+      .closest("[data-fold]");
+    expect(body.firstElementChild).toBe(details);
+    // No top padding and no margin on Details: it starts at the header's edge.
+    expect(body.className).not.toMatch(/(^|\s)(pt|py|p)-\S+/);
+    expect(details?.className ?? "").not.toMatch(/(^|\s)(mt|my|m)-\S+/);
   });
 
-  it("folded, its one line is the bar: the title opens it", () => {
+  it("puts Comments below Details, and every section folds and unfolds", () => {
     render(
-      <KanbanCardDetail card={boardCard()} client={client()} {...props} />,
+      <KanbanCardDetail card={withEverything()} client={client()} {...props} />,
     );
-    const { bar, head } = header();
-    fireEvent.click(bar);
-    expect(head()).toBe("hidden");
-    // One title, on the folded line.
-    const titles = within(
-      screen.getByTestId("kanban-card-detail"),
-    ).getAllByText("Fold everything");
-    expect(titles).toHaveLength(1);
-    expect(header().bar.contains(titles[0] as HTMLElement)).toBe(true);
-    fireEvent.click(titles[0] as HTMLElement);
-    expect(head()).toBe("shown");
+    const body = screen.getByTestId("kanban-card-body");
+    const details = within(body).getByRole("button", { name: "Show details" });
+    const comments = within(body).getByRole("heading", {
+      name: "Comments (2)",
+    });
+    expect(
+      details.compareDocumentPosition(comments) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    for (const [what, inside] of [
+      ["comments", "Plain words only."],
+      ["linked files", "notes.md"],
+      ["outcome", "Shipped."],
+    ] as const) {
+      const hide = within(body).getByRole("button", { name: `Hide ${what}` });
+      const shown = within(body).getAllByText(inside, { exact: false })[0];
+      expect(shown.closest("[hidden]")).toBeNull();
+      fireEvent.click(hide);
+      expect(hide.getAttribute("aria-expanded")).toBe("false");
+      expect(hide.getAttribute("aria-label")).toBe(`Show ${what}`);
+      expect(shown.closest("[hidden]")).not.toBeNull();
+      // Folded, the section still says what it is.
+      fireEvent.click(hide);
+      expect(shown.closest("[hidden]")).toBeNull();
+    }
   });
 });
 
@@ -446,6 +484,7 @@ describe("an error box's More on a card is the same arrow (DL-546 item 1)", () =
       },
     });
     render(<KanbanCardDetail card={boardCard()} client={c} {...props} />);
+    openPinnedBox();
     const form = screen.getByTestId("kanban-comment-form");
     fireEvent.change(within(form).getByRole("textbox"), {
       target: { value: "Mine." },
@@ -455,6 +494,36 @@ describe("an error box's More on a card is the same arrow (DL-546 item 1)", () =
     opensMore(
       alert.closest<HTMLElement>('[data-tone="error"]') as HTMLElement,
       "Why: the card was archived.",
+    );
+  });
+
+  // Card f47e31dd: as the refused file's does, a refused comment's dismiss
+  // keeps focus in the box being typed in, so the phone's keyboard stays.
+  it("a refused comment's dismiss keeps focus in the box, and a tap dismisses it once", async () => {
+    const c = client({
+      hylla_card_comment: () => {
+        throw { error: "The comment was refused." };
+      },
+    });
+    render(<KanbanCardDetail card={boardCard()} client={c} {...props} />);
+    openPinnedBox();
+    const form = screen.getByTestId("kanban-comment-form");
+    const box = within(form).getByRole("textbox");
+    fireEvent.change(box, { target: { value: "Mine." } });
+    fireEvent.click(within(form).getByRole("button", { name: "Send comment" }));
+    await within(form).findByText("Comment not saved");
+    box.focus();
+    const dismiss = within(form).getByRole("button", {
+      name: "Dismiss this error",
+    });
+    expect(fireEvent.mouseDown(dismiss)).toBe(false);
+    expect(document.activeElement).toBe(box);
+    // A finger's tap, which iOS may end with no click.
+    fireEvent.pointerDown(dismiss, { pointerType: "touch", isPrimary: true });
+    fireEvent.pointerUp(dismiss, { pointerType: "touch", isPrimary: true });
+    fireEvent.touchEnd(dismiss);
+    await waitFor(() =>
+      expect(within(form).queryByText("Comment not saved")).toBeNull(),
     );
   });
 
@@ -527,6 +596,7 @@ describe("the pinned box's +", () => {
       },
     });
     render(<KanbanCardDetail card={boardCard()} client={c} {...props} />);
+    openPinnedBox();
     const form = screen.getByTestId("kanban-comment-form");
     await within(form).findByText(/Saves to/);
     const input = within(form).getByTestId(
@@ -568,6 +638,7 @@ describe("a comment this reader sends", () => {
     const { rerender } = render(
       <KanbanCardDetail card={boardCard()} client={c} {...props} />,
     );
+    openPinnedBox();
     const form = screen.getByTestId("kanban-comment-form");
     fireEvent.change(within(form).getByRole("textbox"), {
       target: { value: "Mine." },

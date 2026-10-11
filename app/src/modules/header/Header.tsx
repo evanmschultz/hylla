@@ -1,5 +1,4 @@
 import { Button } from "@/components/ui/button";
-import { CountBubble, newWords } from "@/components/ui/count-bubble";
 import { WindowControls } from "@/components/WindowControls";
 import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/lib/platform";
 import type { Tab } from "@/modules/tabs";
@@ -59,11 +58,10 @@ type Props = {
   /** The phone build, which draws no top row. */
   touch?: boolean;
   /**
-   * What wants the reader (`useAgentAttention`), on the sidebar button while
-   * the sidebar is folded away (DL-578 item 4). The sidebar holds the bell
-   * that lists it; open, the bell carries the count instead.
+   * The notifications bell, for global things: at the row's right end,
+   * beside the settings gear, at every width (DL-604 item 1).
    */
-  notices?: number;
+  bell?: ReactNode;
 };
 
 const COMPACT_WIDTH = 720;
@@ -142,7 +140,7 @@ function DesktopHeader({
   spaceSwitcher,
   searchTarget,
   searchRef,
-  notices = 0,
+  bell,
 }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
   const controlsRef = useRef<HTMLDivElement>(null);
@@ -208,19 +206,15 @@ function DesktopHeader({
             <Button
               onClick={onToggleSidebar}
               title="Toggle sidebar"
-              aria-label={`Toggle sidebar${newWords(notices)}`}
+              aria-label="Toggle sidebar"
               variant="ghost"
               size="icon-sm"
-              className={`relative shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground ${leftSize}`}
+              className={`shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground ${leftSize}`}
             >
               <HugeiconsIcon
                 icon={SidebarLeftIcon}
                 size={18}
                 strokeWidth={1.75}
-              />
-              <CountBubble
-                count={notices}
-                className="absolute -top-1 -right-1.5"
               />
             </Button>
 
@@ -336,6 +330,7 @@ function DesktopHeader({
               onNewGitGraph={onNewGitGraph}
             />
           )}
+          {bell}
           {settingsButton}
         </>
       )}

@@ -78,6 +78,14 @@ export function leaveLinkedQuestion(): void {
 }
 
 /**
+ * The reader went somewhere else on their own, as the board's home: the
+ * screen a tap took them from is no longer where closing a card goes.
+ */
+export function forgetLinkedReturn(): void {
+  returnFor = null;
+}
+
+/**
  * Brings the board to the front while a tapped question waits for it. Another
  * tab taking the front before the board has read — the phone attaching the
  * desktop's session on connect — brings it back, until the board settles the
@@ -104,10 +112,14 @@ export function useOpenBoardOnLinkedQuestion(
     if (linked === null || !restored) return;
     // The first screen this tap found is the one it took the reader from; a
     // tab that pushed in front of the board afterwards was never theirs.
+    // A tap landing on a board an earlier tap brought forward keeps that
+    // tap's way back: the reader still came from the screen before it.
     if (returnFor?.seq !== linked.seq) {
       returnFor = {
         seq: linked.seq,
-        back: boardShown ? null : (leave.current?.() ?? null),
+        back: boardShown
+          ? (returnFor?.back ?? null)
+          : (leave.current?.() ?? null),
       };
     }
     if (!boardShown) open.current();

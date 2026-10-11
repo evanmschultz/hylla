@@ -175,6 +175,7 @@ function Phone({
         onCwd={none}
         onExit={none}
         onFocusLeaf={none}
+        onSplitSized={none}
         registerEditorHandle={none}
         onEditorDirtyChange={none}
         onEditorCloseTab={none}

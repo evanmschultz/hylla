@@ -11,6 +11,7 @@ import {
   type SplitDir,
   setLeafCwd as setLeafCwdInTree,
   setLeafLaunch,
+  setSplitSizes as setSplitSizesInTree,
   siblingLeafOf,
   splitLeaf,
 } from "@/modules/terminal/lib/panes";
@@ -60,6 +61,9 @@ export type HomeTab = TabBase & {
   kind: "home";
   title: string;
 };
+
+/** The first screen's tab name. */
+export const HOME_TITLE = "Welcome";
 
 /** Graph and kanban, in the one app window on every build. */
 export type FeatureKind = "graph" | "kanban";
@@ -307,7 +311,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
         id: 1,
         kind: "home",
         spaceId: DEFAULT_SPACE_ID,
-        title: "Welcome",
+        title: HOME_TITLE,
       },
       terminal,
     ];
@@ -1123,6 +1127,24 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     });
   }, []);
 
+  /** Keeps the sizes the person dragged a terminal split to (DL-606). */
+  const setSplitSizes = useCallback(
+    (tabId: number, splitId: number, sizes: number[]) => {
+      setTabs((curr) => {
+        let changed = false;
+        const next = curr.map((t) => {
+          if (t.id !== tabId || t.kind !== "terminal") return t;
+          const paneTree = setSplitSizesInTree(t.paneTree, splitId, sizes);
+          if (paneTree === t.paneTree) return t;
+          changed = true;
+          return { ...t, paneTree };
+        });
+        return changed ? next : curr;
+      });
+    },
+    [],
+  );
+
   /** Sets the launch command of the tab's focused terminal; undefined clears it. */
   const setTabLaunch = useCallback(
     (tabId: number, launch: string | undefined) => {
@@ -1325,6 +1347,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     setLeafCwd,
     setSessionTitles,
     setTabLaunch,
+    setSplitSizes,
     focusPane,
     focusNextPaneInTab,
     splitActivePane,

@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
+import { openCardHeader } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { workWrite, workWrites } from "./work-writes";
 
@@ -88,6 +89,8 @@ test.describe("card text as Markdown (live devserver)", () => {
     await opener.click();
     const detail = page.getByTestId("kanban-card-detail");
     await expect(detail).toBeVisible();
+    // The title read whole, as the person opens it (DL-607 item 1).
+    await openCardHeader(detail);
     await detail.getByRole("button", { name: "Show details" }).click();
     await detail.getByRole("button", { name: /^Show full question/ }).click();
 
@@ -121,8 +124,9 @@ test.describe("card text as Markdown (live devserver)", () => {
     expect(outline.slice(1).filter((h) => h.level <= 2)).toEqual([]);
     for (const h of outline.filter((o) => o.markdown))
       expect(h.px, h.words).toBeLessThan(outline[0].px);
+    // The questions lead the card at its sections' level.
     await expect(
-      detail.getByRole("heading", { level: 4, name: "Pad by 12px or 16px?" }),
+      detail.getByRole("heading", { level: 3, name: "Pad by 12px or 16px?" }),
     ).toBeVisible();
     await expect(strong.filter({ hasText: "why" })).toBeVisible();
     await expect(strong.filter({ hasText: "16px" })).toBeVisible();
@@ -225,7 +229,7 @@ test.describe("card text as Markdown (live devserver)", () => {
       name: "Show question by e2e-orchestrator as",
     });
     await question.getByRole("button", { name: "Raw" }).click();
-    await expect(detail.locator("h4").filter({ hasText: "12px" })).toHaveText(
+    await expect(detail.locator("h3").filter({ hasText: "12px" })).toHaveText(
       QUESTION,
     );
     await expect(question.getByRole("button", { name: "Raw" })).toHaveAttribute(
@@ -275,6 +279,7 @@ test.describe("card text as Markdown (live devserver)", () => {
     await opener.click();
     const detail = page.getByTestId("kanban-card-detail");
     await expect(detail).toBeVisible();
+    await openCardHeader(detail);
     await detail.getByRole("button", { name: "Show details" }).click();
 
     await expect(

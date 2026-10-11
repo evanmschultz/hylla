@@ -26,6 +26,7 @@ describe("the terminal surface", () => {
         onCwd={() => {}}
         onExit={() => {}}
         onFocusLeaf={() => {}}
+        onSplitSized={() => {}}
       />,
     );
     await act(async () => {

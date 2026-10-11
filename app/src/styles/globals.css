@@ -148,6 +148,8 @@
     --color-secondary: var(--secondary);
     --color-primary-foreground: var(--primary-foreground);
     --color-primary: var(--primary);
+    --color-count-accent: var(--count-accent);
+    --color-new-dot: var(--new-dot);
     --color-popover-foreground: var(--popover-foreground);
     --color-popover: var(--popover);
     --color-card-foreground: var(--card-foreground);
@@ -165,6 +167,15 @@
     --popover-foreground: oklch(0.148 0.004 228.8);
     --primary: oklch(0.218 0.008 223.9);
     --primary-foreground: oklch(0.987 0.002 197.1);
+    /* A count bubble's fill: the accent, which these defaults already draw
+       readably in both looks. A theme's own accent is adjusted just enough
+       for AA where it is not (`readableAccent.ts`, written by `applyTheme`). */
+    --count-accent: var(--primary);
+    /* The phone bar's new dot: the accent, which these defaults already draw
+       at 3:1 or more on the bar in both looks. A theme's own accent is nudged
+       just enough where it is not (`readableAccent.ts`, written by
+       `applyTheme`). */
+    --new-dot: var(--primary);
     --secondary: oklch(0.963 0.002 197.1);
     --secondary-foreground: oklch(0.218 0.008 223.9);
     --muted: oklch(0.963 0.002 197.1);

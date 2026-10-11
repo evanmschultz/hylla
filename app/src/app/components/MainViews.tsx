@@ -5,8 +5,14 @@ import {
 } from "@/components/ui/resizable";
 import { ViewSlot } from "@/modules/workbench/keepAlive";
 import { type MainViews, TABS_VIEW } from "@/modules/workbench/mainViews";
+import { saveUiSize, uiSize } from "@/modules/workbench/store";
 import { Fragment, type ReactNode, useEffect, useRef } from "react";
-import type { PanelImperativeHandle } from "react-resizable-panels";
+import type {
+  Layout,
+  LayoutChangedMeta,
+  PanelImperativeHandle,
+} from "react-resizable-panels";
+import { useGiveBack } from "../giveBack";
 import { holdFocus } from "./holdFocus";
 
 /** A minimized view's edge: wide enough to read and to hit (WCAG 2.2 target size). */
@@ -18,16 +24,28 @@ const RESTORED_SHARE = 0.35;
 /** Below this a view's buttons drop their words (`FrameButton`, 15rem). */
 const USABLE_PX = 320;
 
+/** The least share of the row the tab stack keeps (its `minSize`). */
+const TABS_MIN_SHARE = 0.25;
+
 /**
- * Each view's width when it was last minimized. Outlives the panel shell,
- * which is re-created when a view moves across the tab stack.
+ * The name a view's width is kept under, with the rest of the layout
+ * (`ui.workbench`), so it outlives the panel shell, which is re-created when
+ * a view moves across the tab stack, and a restart.
+ */
+function sizeKey(id: string): string {
+  return `main-${id}`;
+}
+
+/**
+ * Each view's width when it was last minimized, for a view whose width the
+ * person never set: it comes back as it was. Outlives the panel shell.
  */
 const widthBeforeMinimize = new Map<string, number>();
 
 /**
- * The width a restored view comes back at, in pixels: the width the user
- * left it at, else a share wide enough for its words — never more than half
- * the row, so its neighbours keep theirs.
+ * The width a restored view comes back at, in pixels: the width the person
+ * set, else a share wide enough for its words — never more than half the
+ * row, so its neighbours keep theirs.
  */
 export function restoredWidth(
   last: number | undefined,
@@ -66,6 +84,33 @@ export function MainViewsArea({
   const left = views.order.slice(0, at);
   const right = views.order.slice(at + 1);
   const panelSet = views.order.join(",");
+  // Each open view's panel, for the widths the person set.
+  const shells = useRef(new Map<string, PanelImperativeHandle>()).current;
+  const minimizedNow = useRef(views.minimized);
+  minimizedNow.current = views.minimized;
+  // A width the window forced is given back once there is room, by fit, so
+  // a fast window shake ends at the person's widths (DL-606, `giveBack.ts`).
+  const giveBack = useGiveBack();
+  const onLayoutChanged = (_layout: Layout, meta: LayoutChangedMeta) => {
+    if (meta.isUserInteraction) {
+      for (const [id, p] of shells)
+        if (!minimizedNow.current.includes(id) && !p.isCollapsed())
+          saveUiSize(sizeKey(id), p.getSize().inPixels);
+      return;
+    }
+    giveBack(
+      () =>
+        [...shells].flatMap(([id, panel]) => {
+          const wantPx = uiSize(sizeKey(id));
+          // A view whose width the person never set has none to give back;
+          // a minimized one stays at its edge.
+          return wantPx === undefined || minimizedNow.current.includes(id)
+            ? []
+            : [{ panel, wantPx, open: true }];
+        }),
+      TABS_MIN_SHARE,
+    );
+  };
   const panel = (id: string) => (
     <ViewPanel
       id={id}
@@ -74,17 +119,22 @@ export function MainViewsArea({
       minimized={views.minimized.includes(id)}
       onRestore={() => onRestore(id)}
       edgeFocusSeq={edgeFocus?.id === id ? edgeFocus.seq : null}
+      shells={shells}
     />
   );
   return (
-    <ResizablePanelGroup orientation="horizontal" className="min-h-0">
+    <ResizablePanelGroup
+      orientation="horizontal"
+      className="min-h-0"
+      onLayoutChanged={onLayoutChanged}
+    >
       {left.map((id) => (
         <Fragment key={id}>
           {panel(id)}
           <ResizableHandle withHandle />
         </Fragment>
       ))}
-      <ResizablePanel id="main-tabs" minSize="25%">
+      <ResizablePanel id="main-tabs" minSize={`${TABS_MIN_SHARE * 100}%`}>
         <div className="h-full min-h-0" data-main-view={TABS_VIEW}>
           {tabs}
         </div>
@@ -106,6 +156,7 @@ function ViewPanel({
   minimized,
   onRestore,
   edgeFocusSeq,
+  shells,
 }: {
   id: string;
   /** The main area's views, in order: a change re-lays out the whole row. */
@@ -114,10 +165,21 @@ function ViewPanel({
   minimized: boolean;
   onRestore: () => void;
   edgeFocusSeq: number | null;
+  /** Where the row finds this view's panel, by its id. */
+  shells: Map<string, PanelImperativeHandle>;
 }) {
   const panelRef = useRef<PanelImperativeHandle | null>(null);
   const edgeRef = useRef<HTMLButtonElement | null>(null);
   const applied = useRef(minimized);
+  // Kept for the row while this shell is drawn.
+  useEffect(() => {
+    const p = panelRef.current;
+    if (p === null) return;
+    shells.set(id, p);
+    return () => {
+      if (shells.get(id) === p) shells.delete(id);
+    };
+  }, [id, shells]);
 
   // Only a change is applied: a panel mounts at the size its state asks for.
   useEffect(() => {
@@ -141,7 +203,10 @@ function ViewPanel({
             asPercentage > 0 ? (inPixels * 100) / asPercentage : 0;
           p.resize(
             groupPx > 0
-              ? `${restoredWidth(widthBeforeMinimize.get(id), groupPx)}px`
+              ? `${restoredWidth(
+                  uiSize(sizeKey(id)) ?? widthBeforeMinimize.get(id),
+                  groupPx,
+                )}px`
               : `${RESTORED_SHARE * 100}%`,
           );
         }
@@ -174,16 +239,29 @@ function ViewPanel({
     holdFocus(edgeRef.current);
   }, [edgeFocusSeq]);
 
+  // The width the person last set, which a view opens at.
+  const stored = uiSize(sizeKey(id));
   // Collapsible ONLY while minimized, so neither a drag nor a crowded row can
   // fold a view the user did not minimize.
   return (
     <ResizablePanel
       id={`main-${id}`}
       panelRef={panelRef}
-      defaultSize={minimized ? `${MINIMIZED_EDGE_PX}px` : undefined}
+      defaultSize={
+        minimized
+          ? `${MINIMIZED_EDGE_PX}px`
+          : stored === undefined
+            ? undefined
+            : `${stored}px`
+      }
       minSize="20%"
       collapsible={minimized}
       collapsedSize={MINIMIZED_EDGE_PX}
+      // Relative, not pixel: a row nested in the workspace's panel that
+      // re-lays itself out inside the browser's size report loops that report
+      // ("ResizeObserver loop completed with undelivered notifications"). The
+      // view's own width comes back once the window settles (`giveBack.ts`).
+      groupResizeBehavior="preserve-relative-size"
     >
       <div
         className="relative h-full min-h-0"

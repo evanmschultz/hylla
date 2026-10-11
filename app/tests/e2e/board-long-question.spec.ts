@@ -5,8 +5,9 @@ import {
   type TestInfo,
   test,
 } from "@playwright/test";
-import { BACKEND_URL } from "./backend";
+import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
+import { workWrite } from "./work-writes";
 
 /**
  * A long board question read and replied to, against the LIVE devserver
@@ -19,51 +20,108 @@ import { collectBrowserErrors } from "./console-collectors";
  * WebKit pulls a scroll position back the moment its scroller shortens, where
  * Chromium may not.
  *
- * SEED CONTRACT — `fixtures/e2e-seed-board.json` writes one card per viewport
- * size keyed `e2e-long-<device>-<width>x<height>`, holding ONE long question.
- * This spec only reads it and never answers, so every engine at that size, and
- * a retry, finds the same card.
+ * Each test makes its OWN long question with the product's CLI, sized from
+ * the window it runs in: a fixed seed long enough for one window is too short
+ * for a taller one, or for a card given more of the window, and then nothing
+ * scrolls and the case under test is gone.
  */
 
 const KANBAN_URL = "/kanban.html";
 const HEADLINE = "Which way should long board questions be shown?";
-/** The last line of the seeded question. */
+/** The last line of the question. */
 const LAST_LINE = "B: the answer box stays in reach";
 /** The most lines the reply box grows to (`COMPOSER_MAX_LINES`). */
 const MAX_LINES = 6;
+const ORCH = "e2e-orchestrator";
 
 interface FreeCard {
   id: string;
-  title: string;
-  questions: { id: string; answers: unknown[] }[];
 }
 
-/** The long card seeded for this project's viewport size. */
-async function longCard(page: Page, testInfo: TestInfo): Promise<FreeCard> {
-  const viewport = testInfo.project.use.viewport;
-  if (viewport == null) throw new Error("the project declares no viewport");
-  const size = `${viewport.width}x${viewport.height}`;
-  const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
-  expect(res.ok(), `GET /kanban_board → ${res.status()}`).toBe(true);
-  const board = (await res.json()) as { free_cards: FreeCard[] };
-  const card = board.free_cards.find(
-    (c) => c.id.includes("/e2e-long-") && c.id.endsWith(`-${size}`),
+/** The question's text under its title: `contextLines` numbered lines, then its parts. */
+function longQuestion(contextLines: number): string {
+  const context = Array.from(
+    { length: contextLines },
+    (_, i) =>
+      `${i + 1}. A line of context the developer needs before choosing, long enough to wrap on a phone screen.`,
   );
-  if (card === undefined)
-    throw new Error(
-      `no long card seeded for ${size}; the devserver runs without --seed-board`,
-    );
-  expect(card.questions[0].answers, "the spec never answers it").toEqual([]);
-  return card;
+  const option = (letter: string, says: string) => [
+    `${letter}. ${says}`,
+    ...Array.from(
+      { length: 6 },
+      (_, i) =>
+        `   Detail ${i + 1} of option ${letter}, written out so the question runs long.`,
+    ),
+  ];
+  return [
+    "WHAT HAPPENED",
+    ...context,
+    "",
+    "QUESTION",
+    "Should the sections fold, or should the whole question scroll under a pinned answer box?",
+    "",
+    "OPTIONS",
+    ...option("A", "Fold each section; open one at a time."),
+    ...option("B", "Scroll the whole question; pin the answer box below it."),
+    ...option("C", "Show the question in its own window."),
+    "",
+    "RECOMMENDATION",
+    `${LAST_LINE} while every line stays readable.`,
+  ].join("\n");
+}
+
+/**
+ * A card holding one long question, made for this test. Long enough that its
+ * numbered lines alone are twice the window's height at the smallest line the
+ * app declares, so the thread scrolls in any part of the window the card gets.
+ */
+async function longCard(page: Page, testInfo: TestInfo): Promise<FreeCard> {
+  await page.goto(KANBAN_URL);
+  const room = await page.evaluate(() => {
+    const declared = getComputedStyle(document.documentElement)
+      .getPropertyValue("--text-small--line-height")
+      .trim();
+    const probe = document.createElement("div");
+    probe.style.lineHeight = "var(--text-small--line-height)";
+    probe.textContent = "x";
+    document.body.append(probe);
+    const line = probe.getBoundingClientRect().height;
+    probe.remove();
+    return { declared, line, window: window.innerHeight };
+  });
+  expect(room.declared, "the app declares its smallest line").not.toBe("");
+  expect(room.line).toBeGreaterThan(0);
+  const lines = Math.ceil((2 * room.window) / room.line);
+  const raw = `${testInfo.project.name}-${testInfo.testId}-${testInfo.retry}-${Date.now().toString(36)}`;
+  let h = 0;
+  for (const c of raw) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  const key = `e2e-longq-${h.toString(36)}${Date.now().toString(36).slice(-4)}`;
+  const card = workWrite("hylla_card_create", {
+    card_id: key,
+    author: ORCH,
+    column: "backlog",
+    title: `Long question ${testInfo.project.name}`,
+    body: "Made by board-long-question.spec.ts.",
+  }) as { node_id: string };
+  workWrite("hylla_question_ask", {
+    card_id: key,
+    author: ORCH,
+    title: HEADLINE,
+    body: longQuestion(lines),
+  });
+  return { id: card.node_id };
 }
 
 async function openLongQuestion(page: Page, card: FreeCard) {
   await page.goto(KANBAN_URL);
   const opener = page.locator(`[data-board-card-id="${card.id}"]`);
-  await expect(opener).toBeVisible({ timeout: 30_000 });
+  await expect(opener).toBeAttached({ timeout: 30_000 });
+  await opener.scrollIntoViewIfNeeded();
   await opener.click();
   const detail = page.getByTestId("kanban-card-detail");
   const question = detail.getByRole("listitem", { name: HEADLINE });
+  // A card opens with its box folded (DL-605 item 3): the person opens it.
+  await openPinnedBox(detail);
   return {
     detail,
     body: detail.getByTestId("kanban-card-body"),
@@ -127,7 +185,7 @@ test.describe("long board question (live devserver)", () => {
       page,
       card,
     );
-    await expect(box).toBeFocused();
+    await expect(box).toBeVisible();
 
     await question.getByRole("button", { name: /^Show full question/ }).click();
     // The question is Markdown (DL-464): its numbered lines are a list, and
@@ -253,22 +311,15 @@ test.describe("long board question (live devserver)", () => {
     });
     expect(questionInset).toBeGreaterThanOrEqual(12);
 
-    // The card takes the board's own area (DL-460): the board's width is its
-    // width up to a reading width, centred there (DL-578 item 5), with no
-    // handle of its own.
+    // The card takes the board's whole area (DL-460, DL-605 item 1), edge to
+    // edge, with no handle of its own.
     await expect(detail.getByRole("separator")).toHaveCount(0);
     const viewport = page.viewportSize();
     if (viewport === null) throw new Error("no viewport");
     const placed = await detail.boundingBox();
     if (placed === null) throw new Error("the card is not laid out");
-    expect(placed.x).toBeGreaterThanOrEqual(0);
-    expect(placed.x + placed.width).toBeLessThanOrEqual(viewport.width);
-    expect(placed.width).toBeGreaterThan(Math.min(viewport.width - 64, 760));
-    expect(placed.width).toBeLessThanOrEqual(768 + 1);
-    expect(
-      Math.abs(placed.x - (viewport.width - placed.x - placed.width)),
-      "centred",
-    ).toBeLessThanOrEqual(2);
+    expect(placed.x).toBeLessThanOrEqual(1);
+    expect(placed.width).toBeGreaterThanOrEqual(viewport.width - 1);
 
     const bodyOverflows = await page.evaluate(() => {
       const el = document.scrollingElement ?? document.documentElement;
@@ -298,7 +349,7 @@ test.describe("long board question (live devserver)", () => {
         page,
         card,
       );
-      await expect(box).toBeFocused();
+      await expect(box).toBeVisible();
 
       // Clickable, not under the box.
       await question
@@ -328,8 +379,8 @@ test.describe("long board question (live devserver)", () => {
       });
 
       // Typing moves nothing the reader is looking at, though the window is
-      // too short for the header, the thread and the box, so the header folds
-      // to give the writing its room (DL-495 item 6).
+      // too short for much more than the one bar, the thread and the box
+      // (DL-495 item 6); the header stays folded as the card opened.
       const settled = lineTop(question);
       const typingKeepsTheLine = async (at: "middle" | "end", text: string) => {
         await body.evaluate((el, where) => {
@@ -360,22 +411,13 @@ test.describe("long board question (live devserver)", () => {
           `typing at the ${at}: the last line moved from y ${before} to ${after}`,
         ).toBeLessThanOrEqual(1);
       };
-      // Mid-question, the header's room goes to the thread above the line.
       await typingKeepsTheLine("middle", "A.");
-      // Focus back on the card: the writing is done. The header returns where
-      // the card has room for it; a card shorter than `SHORT_PANEL_PX` (320)
-      // keeps it folded to its one line, one press away (DL-578 item 5).
+      // Focus back on the card: the writing is done, and the header stays as
+      // the person left it, one press on the title away.
       await detail.focus();
-      const short = await detail.evaluate((el) => el.clientHeight < 320);
-      if (short) {
-        await page.waitForTimeout(200);
-        await expect(detail).toHaveAttribute("data-card-head", "hidden");
-        await expect(
-          detail.getByRole("button", { name: "Show header" }),
-        ).toBeVisible();
-      } else {
-        await expect(detail).toHaveAttribute("data-card-head", "shown");
-      }
+      await page.waitForTimeout(200);
+      await expect(detail).toHaveAttribute("data-card-head", "hidden");
+      await expect(detail.getByTestId("kanban-card-head-toggle")).toBeVisible();
       // At the end, where WebKit pulls the offset back as the scroller
       // changes size.
       await typingKeepsTheLine("end", " B.");

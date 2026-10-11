@@ -4,6 +4,7 @@ import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
 import { HTTP_TIMEOUT_MS } from "@/lib/hylla/transport";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -13,7 +14,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { wordsOf } from "./CardText.test-support";
 import { pickCardAction } from "./cardActions.test-support";
@@ -24,6 +24,7 @@ import {
 } from "./desktop.test-support";
 import { answerDraftKey } from "./KanbanCardDetail";
 import KanbanPage from "./KanbanPage";
+import { openPinnedBox } from "./pinnedBox.test-support";
 import { POLL_INTERVAL_MS } from "./useWorkflowEvents";
 
 /**
@@ -188,6 +189,8 @@ async function openAndType() {
     }),
   );
   const panel = await screen.findByRole("region", { name: "Release name" });
+  // The box starts folded; the person opens it to write.
+  openPinnedBox(panel);
   const box = (await screen.findByLabelText(BOX)) as HTMLTextAreaElement;
   fireEvent.change(box, { target: { value: TYPED } });
   expect(kept.getItem(`hylla:field-draft:${answerDraftKey(CARD, Q)}`)).toBe(
@@ -528,7 +531,9 @@ describe("a card open while somebody else changes the board", () => {
     const reopened = await screen.findByRole("region", {
       name: "Release name",
     });
-    expect(reopened.textContent).toContain("Comments (0)");
+    // The read without its thread: no question and no comment shown.
+    expect(within(reopened).queryByTestId("kanban-questions")).toBeNull();
+    expect(reopened.textContent).not.toContain("Comments (");
     // No question holds the text, and it is on the card all the same. With no
     // question to hold it against, nothing is said about whether it was sent.
     expect(reopened.textContent).toContain("Text kept from this card");
@@ -777,7 +782,9 @@ describe("a card open while somebody else changes the board", () => {
     const reopened = await screen.findByRole("region", {
       name: "Release name",
     });
-    expect(reopened.textContent).toContain("Comments (0)");
+    // The read without its thread: no question and no comment shown.
+    expect(within(reopened).queryByTestId("kanban-questions")).toBeNull();
+    expect(reopened.textContent).not.toContain("Comments (");
     expect(reopened.textContent).not.toContain("Text kept from this card");
     expect(within(reopened).queryByLabelText("Your kept text")).toBe(null);
   }, 15_000);
@@ -1173,7 +1180,7 @@ describe("a card open while somebody else changes the board", () => {
       { name: "This card is no longer on the board" },
       NEXT_READ,
     );
-    fireEvent.click(within(ask).getByRole("button", { name: "Back to board" }));
+    fireEvent.click(within(ask).getByRole("button", { name: "Close card" }));
     await waitFor(() =>
       expect(screen.queryByRole("region", { name: "Release name" })).toBe(null),
     );

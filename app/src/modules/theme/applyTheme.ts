@@ -1,3 +1,4 @@
+import { newDotFill, readableAccent } from "./readableAccent";
 import type { TerminalPalette, Theme, ThemeColors, ThemeMode } from "./types";
 
 // A theme sets colours only. The corner size is the app's one value
@@ -54,8 +55,16 @@ const ANSI_VARS: readonly string[] = [
   "--terminal-ansi-bright-white",
 ];
 
+/** A count bubble's fill, made from the accent (`readableAccent.ts`). */
+const COUNT_ACCENT_VAR = "--count-accent";
+
+/** The phone bar's new dot, made from the accent (`readableAccent.ts`). */
+const NEW_DOT_VAR = "--new-dot";
+
 const ALL_VARS: readonly string[] = [
   ...Object.values(COLOR_VAR),
+  COUNT_ACCENT_VAR,
+  NEW_DOT_VAR,
   "--terminal-background",
   "--terminal-foreground",
   "--terminal-cursor",
@@ -94,6 +103,45 @@ function writeColors(root: HTMLElement, c: ThemeColors): void {
     const v = c[k];
     if (v) root.style.setProperty(COLOR_VAR[k], v);
   }
+  writeCountAccent(root, c);
+  writeNewDot(root, c);
+}
+
+/**
+ * The phone bar's new dot: the accent, nudged just enough to stand out from
+ * the bar (`card`) at 3:1 where it does not. A theme naming neither leaves the
+ * stylesheet's; one spelled in a way this cannot measure is said.
+ */
+function writeNewDot(root: HTMLElement, c: ThemeColors): void {
+  const { primary, card } = c;
+  if (!primary || !card) return;
+  const fill = newDotFill(primary, card);
+  if (fill === null) {
+    console.warn(
+      `theme: the new dot draws the accent unadjusted, since its contrast cannot be measured: primary ${primary}, card ${card}; write them as #rrggbb`,
+    );
+    return;
+  }
+  root.style.setProperty(NEW_DOT_VAR, fill);
+}
+
+/**
+ * The count bubble's fill: the accent, adjusted just enough for AA where its
+ * label is under it. A theme naming no accent leaves the stylesheet's, which
+ * is the accent as drawn; one spelled in a way this cannot measure is said,
+ * and draws its accent unadjusted.
+ */
+function writeCountAccent(root: HTMLElement, c: ThemeColors): void {
+  const { primary, primaryForeground } = c;
+  if (!primary || !primaryForeground) return;
+  const fill = readableAccent(primary, primaryForeground);
+  if (fill === null) {
+    console.warn(
+      `theme: a count bubble draws the accent unadjusted, since its contrast cannot be measured: primary ${primary}, primaryForeground ${primaryForeground}; write them as #rrggbb`,
+    );
+    return;
+  }
+  root.style.setProperty(COUNT_ACCENT_VAR, fill);
 }
 
 function writeTerminal(root: HTMLElement, t: TerminalPalette): void {
