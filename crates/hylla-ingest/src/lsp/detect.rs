@@ -27,7 +27,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use thiserror::Error;
 
 use crate::lsp::pool::SessionPoolPolicy;
-use crate::lsp::session::{LanguageServerSessionError, SessionBounds};
+use crate::lsp::session::SessionBounds;
 
 /// One declared way to launch a language server, the `initialize` members that
 /// belong to that server rather than to a timing bound, and the status
@@ -62,11 +62,47 @@ pub struct ServerCandidate {
     /// Status notifications that fail readiness at once with the server's own
     /// message.
     pub ready_failures: Vec<ReadyFailure>,
+    /// Whether the server runs with a home directory of its own, created
+    /// empty for its session and removed with it; `false` inherits Hylla's. A
+    /// server that reads a per-user cache would otherwise answer from what
+    /// this machine holds, so one tree could ingest to two graphs.
+    pub private_home: bool,
+    /// Directory names linked from the checkout into the workspace copy
+    /// wherever the checkout holds one beside a directory the copy has: a
+    /// committed tree holds no installed dependencies, so without them a
+    /// server follows no package import.
+    pub linked_dirs: Vec<String>,
+    /// How the server is told every project it must load; `None` leaves
+    /// discovery to the server. Each project located gets a server of its
+    /// own, with its own ready signal.
+    pub projects: Option<ProjectDiscovery>,
+    /// RFC 6901 pointer into `initializationOptions` where the absolute path
+    /// of a build directory kept between ingests is written; `None` keeps
+    /// none.
+    pub build_dir: Option<String>,
+    /// File names whose change restarts a server kept warm between ingests
+    /// rather than telling it of the change; empty means any change restarts
+    /// it.
+    pub restart_on: Vec<String>,
+}
+
+/// How a server is told every project the ingested files belong to: a server
+/// discovers only the projects near its root, so one nested deeper is never
+/// loaded and its files are never answered for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectDiscovery {
+    /// Run with no shell in each directory holding the nearest root marker
+    /// of an ingested file; the first line it prints names that directory's
+    /// project.
+    pub locate: Vec<String>,
+    /// RFC 6901 pointer into `initializationOptions` where the list of every
+    /// distinct project, as absolute paths, is written.
+    pub option: String,
 }
 
 impl ServerCandidate {
-    /// A candidate declaring the handshake members Hylla has always sent and
-    /// no status notifications.
+    /// A candidate declaring the handshake members Hylla has always sent, no
+    /// status notifications, and Hylla's own home.
     pub fn new(command: impl Into<String>, args: Vec<String>) -> Self {
         Self {
             command: command.into(),
@@ -77,6 +113,11 @@ impl ServerCandidate {
             experimental_capabilities: None,
             ready_signals: Vec::new(),
             ready_failures: Vec::new(),
+            private_home: false,
+            linked_dirs: Vec::new(),
+            projects: None,
+            build_dir: None,
+            restart_on: Vec::new(),
         }
     }
 
@@ -387,23 +428,21 @@ pub fn detect<'a>(
 /// which the declared ready deadline then reports.
 ///
 /// `files` are root-relative with their parser language; `has_file` answers
-/// for a root-relative path in the tree being ingested. The refusal names the
-/// first unserved file in path order and counts the rest.
+/// for a root-relative path in the tree being ingested. Every unserved file of
+/// every language is named, one entry per language in language order, so one
+/// run shows all there is to fix.
 ///
 /// `committed_tree_only` says whether `has_file` is answering from a committed
 /// tree rather than a directory, so the refusal can say that an uncommitted
 /// marker was not consulted — the reader is otherwise looking at a file on disk
 /// the message claims is absent.
-///
-/// # Errors
-/// [`LanguageServerSessionError::LayoutUnserved`].
 pub fn unserved_layout<'a>(
     files: impl IntoIterator<Item = (&'a str, &'a Utf8Path)>,
     detected: &[DetectedServer],
     servers: &LanguageServers,
     committed_tree_only: bool,
     has_file: impl Fn(&Utf8Path) -> bool,
-) -> Result<(), LanguageServerSessionError> {
+) -> Vec<crate::unparseable::UnservedLayout> {
     let marked: BTreeMap<&str, &[String]> = detected
         .iter()
         .map(|d| (d.language.as_str(), servers.root_markers(&d.language)))
@@ -425,20 +464,62 @@ pub fn unserved_layout<'a>(
             unserved.entry(key).or_default().insert(path);
         }
     }
-    match unserved.into_iter().next() {
-        None => Ok(()),
-        Some((language, paths)) => Err(LanguageServerSessionError::LayoutUnserved {
+    unserved
+        .into_iter()
+        .map(|(language, paths)| crate::unparseable::UnservedLayout {
             language: language.to_owned(),
-            path: paths
-                .first()
-                .expect("an unserved language holds a path")
-                .to_path_buf(),
+            files: paths.into_iter().map(Utf8Path::to_path_buf).collect(),
             root_markers: marked[language].to_vec(),
-            unserved_files: paths.len(),
             committed_tree_only,
-        }),
-    }
+        })
+        .collect()
 }
+
+/// Per language whose detected server declares [`ProjectDiscovery`], the
+/// root-relative directory holding each file's NEAREST declared root marker,
+/// in path order: the directories a server is told the projects of.
+///
+/// The nearest marker, not the outermost: a project nested in another
+/// directory that holds a marker (a separate Cargo workspace under a
+/// subdirectory) is only found from its own directory.
+pub fn project_dirs<'a>(
+    files: impl IntoIterator<Item = (&'a str, &'a Utf8Path)>,
+    detected: &[DetectedServer],
+    servers: &LanguageServers,
+    has_file: impl Fn(&Utf8Path) -> bool,
+) -> ProjectDirs {
+    let wanted: BTreeMap<&str, &[String]> = detected
+        .iter()
+        .filter(|d| d.server.projects.is_some())
+        .map(|d| (d.language.as_str(), servers.root_markers(&d.language)))
+        .filter(|(_, markers)| !markers.is_empty())
+        .collect();
+    let mut found = ProjectDirs::new();
+    let mut nearest: HashMap<(&str, Utf8PathBuf), Option<Utf8PathBuf>> = HashMap::new();
+    for (language, path) in files {
+        let language = language.to_ascii_lowercase();
+        let Some((&key, markers)) = wanted.get_key_value(language.as_str()) else {
+            continue;
+        };
+        let dir = path.parent().unwrap_or(Utf8Path::new(""));
+        let at = nearest
+            .entry((key, dir.to_owned()))
+            .or_insert_with(|| {
+                dir.ancestors()
+                    .find(|at| markers.iter().any(|m| has_file(&at.join(m))))
+                    .map(Utf8Path::to_owned)
+            })
+            .clone();
+        if let Some(at) = at {
+            found.entry(key.to_owned()).or_default().insert(at);
+        }
+    }
+    found
+}
+
+/// Per language, the root-relative directories its server is told the
+/// projects of; see [`project_dirs`].
+pub type ProjectDirs = BTreeMap<String, BTreeSet<Utf8PathBuf>>;
 
 /// Spawns the candidate with no stdio and kills it at once: success of the
 /// spawn is the whole proof. The child is always reaped so a probe never
@@ -625,9 +706,9 @@ mod tests {
                 false,
                 has
             ),
-            Ok(())
+            []
         );
-        let err = unserved_layout(
+        let unserved = unserved_layout(
             files(&[
                 "tools/y.rs",
                 "crates/b/src/lib.rs",
@@ -637,17 +718,16 @@ mod tests {
             &servers,
             false,
             has,
-        )
-        .expect_err("sibling and nested markers serve nothing above them");
+        );
         assert_eq!(
-            err,
-            LanguageServerSessionError::LayoutUnserved {
+            unserved,
+            [crate::unparseable::UnservedLayout {
                 language: "rust".into(),
-                path: "crates/b/src/lib.rs".into(),
+                files: vec!["crates/b/src/lib.rs".into(), "tools/y.rs".into()],
                 root_markers: vec!["Cargo.toml".into()],
-                unserved_files: 2,
                 committed_tree_only: false,
-            }
+            }],
+            "sibling and nested markers serve nothing above them, and every such file is named"
         );
         assert_eq!(
             unserved_layout(
@@ -657,7 +737,7 @@ mod tests {
                 false,
                 has
             ),
-            Ok(())
+            []
         );
         let with_root = |p: &Utf8Path| p.as_str() == "Cargo.toml";
         assert_eq!(
@@ -668,7 +748,7 @@ mod tests {
                 false,
                 with_root
             ),
-            Ok(())
+            []
         );
     }
 
@@ -695,18 +775,18 @@ mod tests {
                 false,
                 has
             ),
-            Ok(())
+            []
         );
         let elsewhere = |p: &Utf8Path| p.as_str() == "other/compile_commands.json";
         assert!(
-            unserved_layout(
+            !unserved_layout(
                 [("c", Utf8Path::new("src/deep/main.c"))],
                 &[c()],
                 &servers,
                 false,
                 elsewhere
             )
-            .is_err(),
+            .is_empty(),
             "a database outside every ancestor's build dir must not serve the file"
         );
     }
@@ -731,7 +811,8 @@ mod tests {
                 committed_tree_only,
                 none,
             )
-            .expect_err("no marker anywhere refuses")
+            .first()
+            .expect("no marker anywhere refuses")
             .to_string()
         };
         let committed = refuse(true);

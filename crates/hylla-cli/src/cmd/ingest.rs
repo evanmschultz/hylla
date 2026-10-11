@@ -548,6 +548,7 @@ pub async fn run(
             IngestError::LanguageServerMissing(missing) => anyhow::Error::new(missing),
             IngestError::Unparseable(refusal) => anyhow::Error::new(refusal),
             IngestError::UnsupportedLanguage(refusal) => anyhow::Error::new(refusal),
+            IngestError::Refused(refusal) => anyhow::Error::new(*refusal),
             IngestError::TypeDoesNotCover(refusal) => anyhow::Error::new(refusal),
             IngestError::TypeSplitMismatch(refusal) => anyhow::Error::new(refusal),
             IngestError::EditSessionOpen(refusal) => anyhow::Error::new(refusal),

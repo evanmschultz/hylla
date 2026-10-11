@@ -1,5 +1,5 @@
-import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
+import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 import { expectInsideScroller } from "./steady";
@@ -192,7 +192,7 @@ test.describe("board card linked files (live devserver)", () => {
     );
 
     const files = detail.getByRole("region", { name: "Linked files (3)" });
-    await expect(files).toContainText("Nothing is copied.");
+    await expect(files).toContainText("The board keeps no copy.");
     const thumb = files.getByRole("button", {
       name: `Open linked file ${IMAGE}`,
     });
@@ -211,31 +211,50 @@ test.describe("board card linked files (live devserver)", () => {
     });
 
     // Every kind opens the same way: no viewer, no PDF engine, no frame of
-    // the card's own; this page says where the file opens instead.
-    for (const name of [IMAGE, TEXT, PDF]) {
-      const control = files.getByRole("button", {
-        name: new RegExp(`^Open linked file ${name.replace(".", "\\.")}`),
-      });
-      await control.click();
-      const open = page.getByTestId("card-file-open");
-      await expect(open).toHaveAttribute("data-step", "nowhere");
-      await expect(open.getByTestId("card-file-nowhere")).toHaveText(NOWHERE);
-      await expect(page.locator("canvas, iframe, embed, object")).toHaveCount(
-        0,
+    // the card's own; this page says where the file opens instead. Judged in
+    // light and dark, as the viewport projects run light only; the board
+    // paints its scheme once, as it loads, so dark loads it again.
+    for (const colorScheme of ["light", "dark"] as const) {
+      if (colorScheme === "dark") {
+        await page.emulateMedia({ colorScheme });
+        await openPanel(page, card);
+      }
+      await expect(page.locator("html")).toHaveClass(
+        new RegExp(`\\b${colorScheme}\\b`),
       );
-      await expect(page.getByText("Back to card")).toHaveCount(0);
-      const axe = await new AxeBuilder({ page })
-        .include('[data-testid="card-file-open"]')
-        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
-        .analyze();
-      expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual(
-        [],
-      );
-      // Close returns to the card, focus on the file that asked.
-      await open.getByRole("button", { name: "Close" }).click();
-      await expect(open).toBeHidden();
-      await expect(detail).toBeVisible();
-      await expect(control).toBeFocused();
+      for (const name of [IMAGE, TEXT, PDF]) {
+        const control = files.getByRole("button", {
+          name: new RegExp(`^Open linked file ${name.replace(".", "\\.")}`),
+        });
+        await control.click();
+        const open = page.getByTestId("card-file-open");
+        await expect(open).toHaveAttribute("data-step", "nowhere");
+        await expect(open.getByTestId("card-file-nowhere")).toHaveText(NOWHERE);
+        await expect(page.locator("canvas, iframe, embed, object")).toHaveCount(
+          0,
+        );
+        await expect(page.getByText("Back to card")).toHaveCount(0);
+        const axe = await new AxeBuilder({ page })
+          .include('[data-testid="card-file-open"]')
+          .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+          .analyze();
+        expect(
+          axe.violations,
+          `${colorScheme}: ${JSON.stringify(axe.violations, null, 2)}`,
+        ).toEqual([]);
+        if (name === IMAGE) {
+          await page.screenshot({
+            path: testInfo.outputPath(
+              `board-attachments-file-${colorScheme}-${project}.png`,
+            ),
+          });
+        }
+        // Close returns to the card, focus on the file that asked.
+        await open.getByRole("button", { name: "Close" }).click();
+        await expect(open).toBeHidden();
+        await expect(detail).toBeVisible();
+        await expect(control).toBeFocused();
+      }
     }
     await page.screenshot({
       path: testInfo.outputPath(`board-attachments-nowhere-${project}.png`),
@@ -313,7 +332,9 @@ test.describe("board card linked files (live devserver)", () => {
     const allow = open.getByRole("button", { name: "Trust and open" });
     const why = prompt.getByTestId("file-trust-why");
     await expect(deny).toBeFocused();
-    for (const target of [deny, allow, why.locator("summary")]) {
+    const whyBar = why.locator("[data-fold-bar]");
+    const whyPress = why.locator("[data-fold-press]");
+    for (const target of [deny, allow, whyBar]) {
       // The laid-out height: the dialog is still scaling in, which shrinks
       // what a bounding box reports.
       const height = await target.evaluate(
@@ -324,16 +345,11 @@ test.describe("board card linked files (live devserver)", () => {
     // Every answer is on screen without scrolling the page.
     await expect(deny).toBeInViewport({ ratio: 1 });
     await expect(allow).toBeInViewport({ ratio: 1 });
-    const scan = async () => {
-      // A window still fading in is judged on colours it never rests at.
-      await page.evaluate(() =>
-        Promise.all(document.getAnimations().map((a) => a.finished)),
-      );
-      return new AxeBuilder({ page })
+    const scan = () =>
+      new AxeBuilder({ page })
         .include('[data-testid="card-file-open"]')
         .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
         .analyze();
-    };
     let axe = await scan();
     expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
     await page.screenshot({
@@ -368,10 +384,10 @@ test.describe("board card linked files (live devserver)", () => {
 
     // The explanation opens from the keyboard, comes into view, and ends by
     // asking for help.
-    await expect(why).not.toHaveAttribute("open", "");
-    await why.locator("summary").focus();
+    await expect(whyPress).toHaveAttribute("aria-expanded", "false");
+    await whyPress.focus();
     await page.keyboard.press("Enter");
-    await expect(why).toHaveAttribute("open", "");
+    await expect(whyPress).toHaveAttribute("aria-expanded", "true");
     await expect(why.locator("li").first()).toHaveText(
       "A file can carry code that attacks the program that opens it.",
     );
@@ -421,7 +437,7 @@ test.describe("board card linked files (live devserver)", () => {
         const pinned = el.querySelector<HTMLElement>(
           '[data-testid="file-trust-pinned"]',
         );
-        const heading = el.querySelector<HTMLElement>("summary");
+        const heading = el.querySelector<HTMLElement>("[data-fold-bar]");
         const line = el.querySelector<HTMLElement>("li");
         if (pinned === null || heading === null || line === null)
           throw new Error("the prompt is missing a part");

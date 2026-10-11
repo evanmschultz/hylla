@@ -647,6 +647,14 @@ fn invert_applied_candidate(tx: &Connection, scoped: (&str, &str, i64)) -> Resul
         )?;
     }
 
+    // The candidate was never published; its retry is made at its own time.
+    tx.execute(
+        "DELETE FROM snapshots
+             WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+               AND snapshot = ?3",
+        scoped,
+    )?;
+
     Ok(())
 }
 
@@ -1483,12 +1491,20 @@ mod tests {
             .expect("insert checkpoint");
     }
 
+    /// A current store whose checkpoint table was since replaced by one that
+    /// declares no constraint, so a test can store the malformed rows the
+    /// declared table refuses and prove hydration refuses them too. Created
+    /// after the schema step on purpose: that step rebuilds any table it finds
+    /// to the declared shape, so a permissive table only survives one written
+    /// behind its back.
     async fn permissive_storage() -> SqliteStorage {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
         storage
             .conn
             .execute_batch(
-                "CREATE TABLE ingest_checkpoints (
+                "DROP TABLE ingest_checkpoints;
+                 CREATE TABLE ingest_checkpoints (
                     artifact_id TEXT,
                     branch TEXT,
                     candidate_snapshot INTEGER,
@@ -1510,15 +1526,12 @@ mod tests {
                     publication_mapping_scheme TEXT,
                     publication_mapping_label TEXT,
                     publication_mapping_git_hash TEXT,
-                    result_receipt BLOB
+                    result_receipt BLOB,
+                    uuid TEXT
                 );",
             )
             .await
-            .expect("permissive legacy table");
-        storage
-            .ensure_schema()
-            .await
-            .expect("ensure remaining schema");
+            .expect("permissive table");
         storage
     }
 
@@ -3451,7 +3464,11 @@ mod tests {
     /// Every table an ingest candidate can write, in a deterministic order so two
     /// dumps compare exactly. `SELECT *` deliberately: a column added later joins
     /// the residue lock without touching this list.
-    const DUMPED_TABLES: [(&str, &str); 6] = [
+    const DUMPED_TABLES: [(&str, &str); 7] = [
+        (
+            "snapshots",
+            "SELECT * FROM snapshots ORDER BY scope_kind, artifact_id, branch, snapshot",
+        ),
         (
             "artifacts",
             "SELECT * FROM artifacts ORDER BY artifact_id, branch",

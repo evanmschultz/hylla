@@ -1,62 +1,51 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MOD_PROP } from "./platform";
 
-const webview = vi.hoisted(() => ({
-  calls: [] as number[],
-  fail: null as Error | null,
-}));
-const build = vi.hoisted(() => ({ phone: false, tauri: true }));
+// The zoom, the settings store and its writes, the shortcuts and Tauri's own
+// webview API run for real. Only the desktop answers, through Tauri's own IPC
+// mock: the webview's zoom command, and settings.db for the store.
+const webview = { calls: [] as number[], fail: null as string | null };
+/** Every zoom level the settings store wrote to settings.db, in order. */
+let zoomWrites: unknown[];
 
-vi.mock("@tauri-apps/api/webview", () => ({
-  getCurrentWebview: () => ({
-    async setZoom(z: number) {
-      webview.calls.push(z);
-      if (webview.fail) throw webview.fail;
+function desktop(): void {
+  mockWindows("main");
+  mockIPC(
+    (cmd, raw) => {
+      const args = (raw ?? {}) as Record<string, unknown>;
+      switch (cmd) {
+        case "plugin:webview|set_webview_zoom":
+          webview.calls.push(args.value as number);
+          if (webview.fail) throw webview.fail;
+          return null;
+        case "hylla_app_store_set":
+          if (args.key === "zoomLevel") zoomWrites.push(args.value);
+          return null;
+        default:
+          return null;
+      }
     },
-  }),
-}));
-vi.mock("@/lib/hylla/transport", () => ({
-  isTauriRuntime: () => build.tauri,
-}));
-vi.mock("@/modules/settings/settingsSheet", () => ({
-  isPhoneBuild: () => build.phone,
-}));
-vi.mock("@/lib/appStore", () => ({
-  appStore: () => ({
-    async set() {},
-    async save() {},
-    async entries() {
-      return [];
-    },
-  }),
-}));
-const emitted = vi.hoisted(() => ({ prefs: [] as unknown[] }));
-vi.mock("@tauri-apps/api/event", () => ({
-  emit: async (_event: string, payload: unknown) => {
-    emitted.prefs.push(payload);
-  },
-  listen: async () => () => {},
-}));
-const zoomWrites = () =>
-  (emitted.prefs as { key: string; value: unknown }[])
-    .filter((p) => p.key === "zoomLevel")
-    .map((p) => p.value);
+    { shouldMockEvents: true },
+  );
+}
 
 const cssZoom = () =>
   document.documentElement.style.getPropertyValue("--app-zoom");
 
 beforeEach(() => {
-  emitted.prefs = [];
+  zoomWrites = [];
   webview.calls = [];
   webview.fail = null;
-  build.phone = false;
-  build.tauri = true;
   document.documentElement.style.removeProperty("--app-zoom");
+  desktop();
 });
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  await new Promise((r) => setTimeout(r, 0));
+  clearMocks();
   vi.restoreAllMocks();
 });
 
@@ -81,7 +70,7 @@ describe("applyWebviewZoom", () => {
   it("sends only the newest waiting level, and a refused one it replaced is not the outcome", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { applyWebviewZoom, useWebviewZoom } = await import("./useZoom");
-    webview.fail = new Error("not allowed");
+    webview.fail = "not allowed";
     const first = applyWebviewZoom(1.2);
     webview.fail = null;
     const second = applyWebviewZoom(1.3);
@@ -98,8 +87,8 @@ describe("applyWebviewZoom", () => {
     const settled = applyWebviewZoom(1.2);
     const last = applyWebviewZoom(1.7);
     // The first command is already in flight; refuse the one that follows it.
-    webview.fail = new Error("not allowed");
-    await expect(Promise.all([settled, last])).rejects.toThrow("not allowed");
+    webview.fail = "not allowed";
+    await expect(Promise.all([settled, last])).rejects.toBe("not allowed");
     expect(webview.calls).toEqual([1.2, 1.7]);
     expect(useWebviewZoom.getState()).toEqual({
       applied: 1.2,
@@ -109,7 +98,8 @@ describe("applyWebviewZoom", () => {
   });
 
   it("leaves a plain browser's own zoom alone", async () => {
-    build.tauri = false;
+    // A plain browser has no Tauri host at all.
+    clearMocks();
     const { applyWebviewZoom } = await import("./useZoom");
     await applyWebviewZoom(1.5);
     expect(webview.calls).toEqual([]);
@@ -119,10 +109,10 @@ describe("applyWebviewZoom", () => {
   // The window-button gap divides by the CSS value; it must never claim a
   // zoom the webview refused.
   it("fails loud and keeps the old value when the webview refuses", async () => {
-    webview.fail = new Error("not allowed");
+    webview.fail = "not allowed";
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const { applyWebviewZoom } = await import("./useZoom");
-    await expect(applyWebviewZoom(1.5)).rejects.toThrow("not allowed");
+    await expect(applyWebviewZoom(1.5)).rejects.toBe("not allowed");
     expect(cssZoom()).toBe("");
     expect(logged).toHaveBeenCalled();
   });
@@ -131,8 +121,8 @@ describe("applyWebviewZoom", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { applyWebviewZoom, useWebviewZoom } = await import("./useZoom");
     await applyWebviewZoom(1.2);
-    webview.fail = new Error("not allowed");
-    await expect(applyWebviewZoom(1.5)).rejects.toThrow();
+    webview.fail = "not allowed";
+    await expect(applyWebviewZoom(1.5)).rejects.toBe("not allowed");
     expect(useWebviewZoom.getState()).toEqual({
       applied: 1.2,
       error: "Could not zoom to 150%: not allowed",
@@ -157,7 +147,6 @@ describe("useApplyZoom", () => {
     await waitFor(() => expect(webview.calls).toEqual([1.3]));
     act(() => usePreferencesStore.setState({ zoomLevel: 1.6 }));
     await waitFor(() => expect(webview.calls).toEqual([1.3, 1.6]));
-    cleanup();
   });
 
   // The main window has no zoom card; the toast is its only word of a refusal.
@@ -169,14 +158,13 @@ describe("useApplyZoom", () => {
       "@/modules/settings/preferences"
     );
     const { useApplyZoom } = await import("./useZoom");
-    webview.fail = new Error("not allowed");
+    webview.fail = "not allowed";
     usePreferencesStore.setState({ zoomLevel: 1.9, hydrated: true });
     renderHook(() => useApplyZoom());
     await waitFor(() => expect(shown).toHaveBeenCalled());
     expect(shown).toHaveBeenCalledWith("Could not zoom to 190%: not allowed", {
       id: "zoom-error",
     });
-    cleanup();
   });
 
   it("does nothing when disabled, as an embedded sheet must", async () => {
@@ -188,7 +176,6 @@ describe("useApplyZoom", () => {
     renderHook(() => useApplyZoom(false));
     await Promise.resolve();
     expect(webview.calls).toEqual([]);
-    cleanup();
   });
 });
 
@@ -212,8 +199,7 @@ describe("useSecondaryWindowZoom", () => {
     usePreferencesStore.setState({ zoomLevel: 1, hydrated: true });
     renderHook(() => useSecondaryWindowZoom(true));
     expect(press("=")).toBe(true);
-    await waitFor(() => expect(zoomWrites()).toEqual([1.1]));
-    cleanup();
+    await waitFor(() => expect(zoomWrites).toEqual([1.1]));
   });
 
   it("leaves the keys to the host when embedded", async () => {
@@ -224,7 +210,8 @@ describe("useSecondaryWindowZoom", () => {
     usePreferencesStore.setState({ zoomLevel: 1, hydrated: true });
     renderHook(() => useSecondaryWindowZoom(false));
     expect(press("=")).toBe(false);
-    cleanup();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(zoomWrites).toEqual([]);
   });
 
   // A binding being recorded must receive the very keys a shortcut would take.
@@ -242,6 +229,5 @@ describe("useSecondaryWindowZoom", () => {
     expect(press("=")).toBe(false);
     end();
     expect(press("=")).toBe(true);
-    cleanup();
   });
 });

@@ -22,11 +22,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Fold } from "@/components/ui/fold-bar";
 import type { AttachmentTrust } from "@/lib/hylla";
 import { REPO_ADDRESS } from "@/lib/repository";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
-import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ReactElement,
   type ReactNode,
@@ -83,7 +82,7 @@ function Fact({
 }): ReactElement {
   return (
     <div className="flex flex-col gap-0.5">
-      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dt className="text-small text-muted-foreground">{label}</dt>
       <dd className="min-w-0 break-words">{children}</dd>
     </div>
   );
@@ -120,7 +119,7 @@ export function FileTrustFacts({
         <Fact label="Where it is">
           <code
             data-testid="file-trust-path"
-            className="block rounded-md bg-muted px-2 py-1 font-mono text-xs break-all"
+            className="block rounded-md bg-muted px-2 py-1 font-mono text-body break-all"
           >
             {trust.path}
           </code>
@@ -148,15 +147,18 @@ type WhyPlace = "closed" | "under-facts" | "alone";
  * reasons take the room alone.
  */
 export function whyPlace(scroller: HTMLElement): WhyPlace {
-  const why = scroller.querySelector<HTMLDetailsElement>(
+  const why = scroller.querySelector<HTMLElement>(
     '[data-testid="file-trust-why"]',
   );
   const facts = scroller.querySelector<HTMLElement>(
     '[data-testid="file-trust-pinned"]',
   );
-  if (why == null || !why.open) return "closed";
+  const open =
+    why?.querySelector("[data-fold-press]")?.getAttribute("aria-expanded") ===
+    "true";
+  if (why == null || !open) return "closed";
   if (facts == null) return "alone";
-  const heading = why.querySelector<HTMLElement>("summary");
+  const heading = why.querySelector<HTMLElement>("[data-fold-bar]");
   const first = why.querySelector<HTMLElement>("li");
   const line =
     first == null
@@ -169,31 +171,30 @@ export function whyPlace(scroller: HTMLElement): WhyPlace {
     : "alone";
 }
 
-/**
- * Why Hylla asks, closed until the person wants it. Native `details`, so
- * keyboard and screen readers get it without extra wiring.
- */
+/** Why Hylla asks, closed until the person wants it. */
 export function WhyHyllaAsks({
   onToggle,
 }: {
-  /** Told when the reasons open or close, so their host can place them. */
+  /**
+   * Told when the reasons have opened or closed, once they show as they
+   * now are, so their host can place them.
+   */
   onToggle?: () => void;
 }): ReactElement {
+  const [folded, setFolded] = useState(true);
+  const shown = useRef(folded);
+  useLayoutEffect(() => {
+    if (shown.current === folded) return;
+    shown.current = folded;
+    onToggle?.();
+  }, [folded, onToggle]);
   return (
-    <details data-testid="file-trust-why" className="group" onToggle={onToggle}>
-      {/* inline-flex drops the native marker, so the chevron shows it opens.
-          The outline sits inside the box: the part that scrolls clips one
-          drawn outside it. */}
-      <summary className="inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-sm underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
-        <HugeiconsIcon
-          icon={ArrowRight01Icon}
-          size={14}
-          strokeWidth={2.25}
-          aria-hidden="true"
-          className="shrink-0 transition-transform group-open:rotate-90 motion-reduce:transition-none"
-        />
-        Why does Hylla ask?
-      </summary>
+    <Fold
+      title="Why does Hylla ask?"
+      testId="file-trust-why"
+      folded={folded}
+      onFoldedChange={setFolded}
+    >
       <ul className="flex list-disc flex-col gap-1 pl-5">
         <li>A file can carry code that attacks the program that opens it.</li>
         <li>{OPENS_WITH}</li>
@@ -213,7 +214,7 @@ export function WhyHyllaAsks({
         </span>
         .
       </p>
-    </details>
+    </Fold>
   );
 }
 
@@ -311,7 +312,7 @@ export function FileTrustPrompt({
         <WhyHyllaAsks onToggle={place} />
         <p
           data-testid="file-trust-remembered"
-          className="text-xs text-muted-foreground"
+          className="text-small text-muted-foreground"
         >
           {/* The phone's Settings has no trust list: decisions are listed
               and removed on the computer. */}
@@ -375,7 +376,7 @@ export function FileNotOpened({
       role="status"
       className="flex flex-col items-start gap-3 rounded-md bg-muted p-3"
     >
-      <p className="font-medium">You chose not to open this file.</p>
+      <p>You chose not to open this file.</p>
       <p>
         {`Hylla will not open ${trust.file_name} until you say you trust it.`}
       </p>

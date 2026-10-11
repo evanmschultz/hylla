@@ -1,9 +1,10 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
+import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_ADDR, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
+import { pressOn } from "./press-on";
 import { makeStandaloneRepo, type StandaloneRepo } from "./standalone-repo";
 
 /**
@@ -168,7 +169,7 @@ test.describe("ingest refuses what it cannot parse", () => {
     await expect(alert).toContainText("*.jl");
     await expect(alert).not.toContainText("{");
     // The refusal names what the walk left out, too.
-    await alert.getByText(/^Show all/).click();
+    await pressOn(page, alert.getByText(/^All \d+ lines$/));
     await expect(alert).toContainText("Not read: 2 files.");
     await expect(alert).toContainText(".env");
     await expect(alert).toContainText("vendor/dep.jl");
@@ -180,9 +181,11 @@ test.describe("ingest refuses what it cannot parse", () => {
       "Read another way: 1 file.",
     ]);
     // The plain-text opt-in (DL-386) heads nothing, so it is a plain line.
+    // The CLI's paste line is absent: the form's own box is the remedy.
     await expect(alert.getByTestId("ingest-error-line")).toHaveText([
       "Or split the unsupported text files as plain text, a weaker result: declare plain_text on this call.",
     ]);
+    await expect(alert).not.toContainText("--ignore");
     await expect(alert.locator("li", { hasText: /^Not read/ })).toHaveCount(0);
     await expect(
       alert.locator("li", { hasText: /^Read another way/ }),
@@ -212,7 +215,7 @@ test.describe("ingest refuses what it cannot parse", () => {
     await expect(page.getByTestId("ingest-error")).toHaveCount(0);
     const notRead = page.getByTestId("ingest-not-read");
     await expect(notRead).toContainText("Not read: 2 files");
-    await notRead.locator("summary").click();
+    await pressOn(page, notRead.getByText("Not read: 2 files"));
     await expect(notRead).toContainText(
       "Never ingested (may hold secrets): .env",
     );
@@ -220,7 +223,7 @@ test.describe("ingest refuses what it cannot parse", () => {
     await expect(notRead).not.toContainText("Cargo.lock");
     const readElsewhere = page.getByTestId("ingest-read-another-way");
     await expect(readElsewhere).toContainText("Read another way: 1 file");
-    await readElsewhere.locator("summary").click();
+    await pressOn(page, readElsewhere.getByText("Read another way: 1 file"));
     await expect(readElsewhere).toContainText("As dependency data: Cargo.lock");
     await axeClean(page, FORM, '[data-testid="ingest-status"]');
     await page.screenshot({

@@ -21,6 +21,7 @@
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Fold } from "@/components/ui/fold-bar";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import type { NodeId } from "@/lib/hylla";
@@ -46,11 +47,11 @@ const ANY = "__any__";
 function HitWhere({ head, tail }: HitWhereParts): React.ReactElement {
   return (
     <span
-      className="flex w-full min-w-0 text-xs text-muted-foreground"
+      className="flex w-full min-w-0 text-small text-muted-foreground"
       data-testid="search-hit-where"
     >
       {head !== "" && <span className="truncate opacity-70">{head}</span>}
-      <span className="shrink-0 font-medium text-foreground/80">{tail}</span>
+      <span className="shrink-0 text-foreground/80">{tail}</span>
     </span>
   );
 }
@@ -77,12 +78,12 @@ function HitName({
     return { ...run, at };
   });
   return (
-    <span className="min-w-0 flex-1 truncate text-sm font-medium">
+    <span className="min-w-0 flex-1 truncate text-body">
       {runs.map((run) =>
         run.matched ? (
           <mark
             key={run.at}
-            className="rounded-[2px] bg-primary/25 text-foreground"
+            className="rounded-xs bg-primary/25 text-foreground"
           >
             {run.text}
           </mark>
@@ -204,7 +205,7 @@ export function SearchPane({ focusNode }: SearchPaneProps): React.ReactElement {
           onChange={(e) => setKind(e.target.value)}
           aria-label="Filter by kind"
           data-testid="search-kind"
-          className="h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm"
+          className="h-9 w-full rounded-md border border-input bg-transparent px-2 text-label"
         >
           <option value={ANY}>Any kind</option>
           {kindOptions.map((k) => (
@@ -226,24 +227,25 @@ export function SearchPane({ focusNode }: SearchPaneProps): React.ReactElement {
           <AlertDescription className="flex flex-col gap-1">
             <span>{error.what}</span>
             <span>{error.next}</span>
-            <details className="mt-1">
-              <summary className="cursor-pointer text-xs underline">
-                Technical detail
-              </summary>
+            <Fold
+              title="Technical detail"
+              className="mt-1"
+              labelClassName="text-label"
+            >
               <span
-                className="block text-xs break-all"
+                className="block text-small break-all"
                 data-testid="search-error-detail"
               >
                 {error.detail}
               </span>
-            </details>
+            </Fold>
           </AlertDescription>
         </Alert>
       )}
 
       {status === "loading" && (
         <div
-          className="flex items-center gap-2 px-1 py-2 text-sm text-muted-foreground"
+          className="flex items-center gap-2 px-1 py-2 text-body text-muted-foreground"
           role="status"
         >
           <Spinner className="size-4" /> Searching…
@@ -252,7 +254,7 @@ export function SearchPane({ focusNode }: SearchPaneProps): React.ReactElement {
 
       {showEmpty && (
         <p
-          className="px-1 py-2 text-sm text-muted-foreground"
+          className="px-1 py-2 text-body text-muted-foreground"
           role="status"
           data-testid="search-empty"
         >
@@ -263,7 +265,7 @@ export function SearchPane({ focusNode }: SearchPaneProps): React.ReactElement {
       {hits.length > 0 && (
         <>
           <p
-            className="px-1 text-xs text-muted-foreground"
+            className="px-1 text-small text-muted-foreground"
             data-testid="search-count"
           >
             {hits.length} result{hits.length === 1 ? "" : "s"}
@@ -293,7 +295,7 @@ export function SearchPane({ focusNode }: SearchPaneProps): React.ReactElement {
                   >
                     <span className="flex w-full min-w-0 items-baseline gap-2">
                       <HitName name={hit.name} query={resultQuery} />
-                      <span className="shrink-0 text-[0.6875rem] text-muted-foreground">
+                      <span className="shrink-0 text-small text-muted-foreground">
                         {hit.kind}
                       </span>
                     </span>
@@ -305,7 +307,7 @@ export function SearchPane({ focusNode }: SearchPaneProps): React.ReactElement {
           </ul>
           {offCanvas !== null && (
             <p
-              className="px-1 text-xs text-muted-foreground"
+              className="px-1 text-small text-muted-foreground"
               role="status"
               data-testid="search-offcanvas"
             >

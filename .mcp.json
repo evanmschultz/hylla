@@ -1,32 +1,11 @@
 {
   "mcpServers": {
-    "hylla_researcher": {
-      "type": "stdio",
-      "command": "lagom",
-      "args": [
-        "serve",
-        "--config",
-        "/Users/evanschultz/Developer/hylla/hylla/main/packaging/lagom/researcher.toml",
-        "--",
-        "hylla",
-        "--config",
-        "/Users/evanschultz/Developer/hylla/hylla/main/.codex/hylla-researcher.toml",
-        "serve"
-      ],
-      "env": {
-        "HYLLA_DATA_DIR": "/Users/evanschultz/Developer/hylla/hylla/main/.hylla/codex-researcher"
-      }
-    },
     "playwright": {
       "type": "stdio",
-      "command": "npx",
+      "command": "sh",
       "args": [
-        "-y",
-        "@playwright/mcp@0.0.83",
-        "--headless",
-        "--isolated",
-        "--output-dir",
-        "/Volumes/HyllaBuild/playwright-mcp-out"
+        "-c",
+        "exec npx -y @playwright/mcp@0.0.83 --headless --isolated --output-dir \"${CASCADE_SCRATCH_ROOT:-${TMPDIR:-/tmp}}/playwright-mcp-out\""
       ]
     },
     "graphify": {
@@ -34,7 +13,7 @@
       "command": "sh",
       "args": [
         "-c",
-        "exec uv run --with graphifyy --with mcp -m graphify.serve \"${GRAPHIFY_GRAPH_JSON:-$CLAUDE_PROJECT_DIR/graphify-out/graph.json}\""
+        "exec uv run --with graphifyy[mcp]==0.9.79 --with mcp==2.3.0 -m graphify.serve \"${GRAPHIFY_GRAPH_JSON:-$CLAUDE_PROJECT_DIR/graphify-out/graph.json}\""
       ]
     }
   }

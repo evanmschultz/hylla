@@ -1,0 +1,183 @@
+// @vitest-environment jsdom
+
+import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import type { KanbanBoard } from "@/lib/hylla";
+import { setLinkStatus } from "@/lib/remote/linkStatus";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { desktop } from "./desktop.test-support";
+import KanbanPage from "./KanbanPage";
+import { POLL_INTERVAL_MS } from "./useWorkflowEvents";
+
+// The page and Hylla's own client run for real; only the desktop answers,
+// through Tauri's own IPC mock (`desktop.test-support.ts`).
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  mocks.mockIPC((cmd) => {
+    throw `the test's desktop has no ${cmd}`;
+  });
+});
+
+beforeEach(() => {
+  stubDraftStorage();
+});
+afterEach(() => {
+  cleanup();
+  clearMocks();
+  setLinkStatus("connecting");
+  vi.unstubAllGlobals();
+});
+
+const BOARD_DOWN = "the board's store is locked";
+const FEED_DOWN = "the event log is locked";
+
+const BOARD: KanbanBoard = {
+  columns: [{ name: "waiting_on_human", position: 0 }],
+  runs: [],
+  cards: [],
+  free_cards: [
+    {
+      id: "hylla.work@main/card/k1",
+      title: "Release name",
+      column: "waiting_on_human",
+      branch: null,
+      body: "The next build needs a name.",
+      version: "v1",
+      author: "orchestrator",
+      created_seq: 1,
+      topped_seq: 1,
+      updated_seq: 2,
+      comments: [],
+      questions: [
+        {
+          id: "hylla.work@main/question/k1-q1",
+          author: "orchestrator",
+          title: "Which name?",
+          body: "Fjord or Lagom.",
+          caused_by: null,
+          answers: [],
+        },
+      ],
+      outcomes: [],
+    },
+  ],
+  person: "developer",
+  recipients_default: ["lead"],
+};
+
+/** A desktop whose board and workflow feed read until `down` is called. */
+function goingDown() {
+  let up = true;
+  const d = desktop({
+    hylla_kanban_board: () => {
+      if (up) return BOARD;
+      throw BOARD_DOWN;
+    },
+    hylla_kanban_board_mark: () => {
+      if (up) return { mark: "1" };
+      throw BOARD_DOWN;
+    },
+    hylla_workflow_events: () => {
+      if (up) return { items: [], truncated: false };
+      throw FEED_DOWN;
+    },
+  });
+  return {
+    client: d.client,
+    down: () => {
+      up = false;
+    },
+  };
+}
+
+async function openCard() {
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Open Release name, 1 open question, new",
+    }),
+  );
+  return screen.findByTestId("kanban-card-body");
+}
+
+/**
+ * On a small phone the notices above an open card took the room the card
+ * needs, and pushed its reply box off the bottom of the screen. With a card
+ * open they are said inside the card's scrolling part instead.
+ */
+describe("KanbanPage with a card open when the board cannot be read", () => {
+  it("says why inside the card's scrolling part, and nothing above the card", async () => {
+    const d = goingDown();
+    render(<KanbanPage client={d.client} />);
+    const body = await openCard();
+    d.down();
+
+    await waitFor(
+      () => {
+        const board = within(body).getByTestId("kanban-card-load-error");
+        expect(board.getAttribute("role")).toBe("alert");
+        expect(board.getAttribute("data-tone")).toBe("error");
+        expect(board.textContent).toContain(BOARD_DOWN);
+        expect(
+          within(body).getByTestId("kanban-card-feed-error").textContent,
+        ).toContain(FEED_DOWN);
+      },
+      { timeout: POLL_INTERVAL_MS * 4 },
+    );
+    expect(screen.queryByTestId("kanban-error")).toBeNull();
+    expect(screen.queryByTestId("kanban-feed-error")).toBeNull();
+    // Every alert on the page is the card's own.
+    for (const alert of screen.getAllByRole("alert"))
+      expect(body.contains(alert)).toBe(true);
+  });
+
+  it("back on the board, the notices are the board's again", async () => {
+    const d = goingDown();
+    render(<KanbanPage client={d.client} />);
+    await openCard();
+    d.down();
+    await screen.findByTestId(
+      "kanban-card-load-error",
+      {},
+      { timeout: POLL_INTERVAL_MS * 4 },
+    );
+
+    fireEvent.click(screen.getByTestId("kanban-card-back"));
+    expect(screen.queryByTestId("kanban-card-load-error")).toBeNull();
+    expect(screen.getByTestId("kanban-error").textContent).toContain(
+      BOARD_DOWN,
+    );
+    expect(screen.getByTestId("kanban-feed-error").textContent).toContain(
+      FEED_DOWN,
+    );
+  });
+
+  it("says nothing in the card while the phone's link is down: the link's own band says it", async () => {
+    const d = goingDown();
+    render(<KanbanPage client={d.client} />);
+    await openCard();
+    d.down();
+    await screen.findByTestId(
+      "kanban-card-load-error",
+      {},
+      { timeout: POLL_INTERVAL_MS * 4 },
+    );
+
+    act(() => setLinkStatus("lost"));
+    expect(screen.queryByTestId("kanban-card-load-error")).toBeNull();
+    expect(screen.queryByTestId("kanban-card-feed-error")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    act(() => setLinkStatus("live"));
+    expect(screen.getByTestId("kanban-card-load-error")).toBeTruthy();
+  });
+});

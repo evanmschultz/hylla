@@ -8,7 +8,7 @@ exclude = ["app/src-tauri", "mobile/src-tauri"]
 version = "0.0.1"
 edition = "2024"
 # WHY equal to rust-toolchain.toml: the only compiler we build and test with is the declared floor.
-rust-version = "1.98.1"
+rust-version = "1.99.0"
 license = "Apache-2.0"
 repository = "https://github.com/evanmschultz/hylla"
 authors = ["Evan Schultz <evan@hylla.io>"]
@@ -23,7 +23,7 @@ authors = ["Evan Schultz <evan@hylla.io>"]
 # version or the shell stops resolving.
 tokio = { version = "=1.53.1", features = ["rt-multi-thread", "macros", "sync", "fs", "time"] }
 futures = "=0.3.34"
-async-trait = "=0.1.89"
+async-trait = "=0.1.92"
 # serde / data
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.151", features = ["preserve_order"] }
@@ -49,7 +49,7 @@ smol_str = { version = "=0.3.6", features = ["serde"] }
 # mobile/src-tauri.
 rusqlite = { version = "=0.40.2", features = ["bundled", "functions"] }
 # parsing + region-anchored edit (library-first Rust crate) — see docs/dep-digests/bage.md
-bage = { git = "https://github.com/hylla-io/bage", tag = "v0.14.0" }
+bage = { git = "https://github.com/hylla-io/bage", tag = "v0.16.0" }
 # graph algorithms (enrichment dep-leveling / SCC collapse, analytics)
 petgraph = "=0.8.3"
 # ids
@@ -78,6 +78,9 @@ rmcp = { version = "=2.1.0", features = ["server", "transport-io"] }
 # http (embeddings / OpenAI-compat)
 # 0.13 renamed the TLS features: `rustls-tls` (0.12) → `rustls`
 reqwest = { version = "=0.13.4", default-features = false, features = ["json", "rustls", "http2"] }
+# Apple push provider token: ES256 over the team's .p8 key (DL-549). The version the desktop app
+# already compiles through rustls, so the app builds one copy.
+ring = "=0.17.14"
 # cli
 clap = { version = "=4.6.7", features = ["derive"] }
 # platform data dirs; the version Tauri 2.12 uses, so the app builds one copy
@@ -98,6 +101,11 @@ rquickjs = "=0.12.2"
 insta = "=1.48.0"
 tempfile = "=3.27.0"
 pretty_assertions = "=1.4.1"
+# The HTTPS + HTTP/2 server standing in for Apple's push service at the network boundary: the
+# versions reqwest already builds, so tests add no copy.
+h2 = "=0.4.19"
+http = "=1.4.2"
+tokio-rustls = { version = "=0.26.4", default-features = false, features = ["aws_lc_rs"] }
 
 [workspace.lints.clippy]
 # -D warnings is applied in CI / xtask; these raise a few extras to warn locally.

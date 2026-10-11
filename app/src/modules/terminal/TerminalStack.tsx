@@ -2,6 +2,7 @@ import type { Tab } from "@/modules/tabs";
 import type { SearchAddon } from "@xterm/addon-search";
 import { useEffect, useMemo, useRef } from "react";
 import { ClipboardAlert } from "./components/ClipboardAlert";
+import { TerminalFontAlert } from "./components/TerminalFontAlert";
 import { ActiveTerminalKeyBar } from "./components/TerminalKeyBar";
 import { selectLiveTerminals } from "./lib/liveTerminals";
 import { leafIds } from "./lib/panes";
@@ -17,6 +18,8 @@ type Props = {
   onCwd: (leafId: number, cwd: string) => void;
   onExit: (leafId: number, code: number) => void;
   onFocusLeaf: (tabId: number, leafId: number) => void;
+  /** The person dragged a split to `sizes`, percent per pane (DL-606). */
+  onSplitSized: (tabId: number, splitId: number, sizes: number[]) => void;
   /** Phone-width layout: adds the key bar and touch gestures. */
   compact?: boolean;
 };
@@ -36,6 +39,7 @@ export function TerminalStack({
   onCwd,
   onExit,
   onFocusLeaf,
+  onSplitSized,
   compact = false,
 }: Props) {
   const terminals = useMemo(() => selectLiveTerminals(tabs), [tabs]);
@@ -105,12 +109,18 @@ export function TerminalStack({
                 blocks={t.blocks ?? false}
                 remote={t.remote}
                 onFocusLeaf={(leafId) => onFocusLeaf(t.id, leafId)}
+                onSplitSized={(splitId, sizes) =>
+                  onSplitSized(t.id, splitId, sizes)
+                }
                 getBundle={getBundle}
               />
             </div>
           );
         })}
-        <ClipboardAlert />
+        <div className="absolute inset-x-2 bottom-2 z-20 flex flex-col gap-2">
+          <TerminalFontAlert />
+          <ClipboardAlert />
+        </div>
       </div>
       <ActiveTerminalKeyBar
         tabs={terminals}

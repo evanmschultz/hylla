@@ -1,18 +1,12 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DesktopIpc } from "./terminalBoundary.test-support";
 
-const invoke = vi.fn(
-  async (_cmd: string, _args?: unknown, _opts?: unknown) => null as unknown,
-);
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: (cmd: string, args?: unknown, opts?: unknown) =>
-    invoke(cmd, args, opts),
-  transformCallback: () => 1,
-}));
-vi.mock("@tauri-apps/api/event", () => ({
-  listen: async () => () => {},
-}));
+/** The desktop's answer to each command, across IPC. */
+const invoke = vi.fn(async (_cmd: string, _args?: unknown) => null as unknown);
+const ipc = new DesktopIpc().install();
+ipc.answer = (cmd, args) => invoke(cmd, args);
 
 const PTY = 9;
 /** `Held`'s Display in `src-tauri/src/modules/remote/share.rs`. */

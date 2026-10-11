@@ -1,10 +1,34 @@
 // @vitest-environment jsdom
 
+import { MessageResponse } from "@/components/ai-elements/message";
+import { loadAppDesign } from "@/styles/tailwindDesign";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { MarkdownText } from "./MarkdownText";
 
 afterEach(cleanup);
+
+let design: Awaited<ReturnType<typeof loadAppDesign>>;
+beforeAll(async () => {
+  design = await loadAppDesign();
+}, 60_000);
+
+/**
+ * The weight an element's own classes draw it at, as the app's compiler
+ * resolves them: "bold", "normal", or null when no class sets one. The
+ * compiler is the oracle, so a class that names bold but draws the normal
+ * weight reads as normal.
+ */
+function weightOf(el: Element): "bold" | "normal" | null {
+  let found: "bold" | "normal" | null = null;
+  for (const token of (el.getAttribute("class") ?? "").split(/\s+/)) {
+    if (!token) continue;
+    const css = design.candidatesToCss([token])[0] ?? "";
+    const m = /(?<![\w-])font-weight:\s*var\(--weight-(bold|normal)/.exec(css);
+    if (m) found = m[1] as "bold" | "normal";
+  }
+  return found;
+}
 
 /** Every element in the rendered text that would make the page fetch. */
 function fetchers(root: HTMLElement): string[] {
@@ -84,10 +108,12 @@ describe("MarkdownText", () => {
       ["H4", "Steps"],
       ["H6", "Deep"],
     ]);
-    // Sized as body text, never the renderer's display sizes.
+    // A section title's size, under the panel title above them, never the
+    // renderer's display sizes; thicker, never larger (DL-598 item 3).
     for (const h of placed) {
-      expect(h.className).toContain("text-sm");
-      expect(h.className).not.toMatch(/text-(lg|xl|2xl|3xl)/);
+      expect(h.className.split(/\s+/)).toContain("text-section");
+      expect(h.className).not.toMatch(/text-(lg|xl|2xl|3xl|panel|page)/);
+      expect(weightOf(h), h.textContent ?? "").toBe("bold");
     }
     expect(container.querySelector("[node]")).toBeNull();
   });
@@ -111,7 +137,41 @@ describe("MarkdownText", () => {
       ["H3", "Why"],
       ["H5", "Deeper"],
     ]);
-    for (const h of placed) expect(h.className).toContain("text-sm");
+    for (const h of placed)
+      expect(h.className.split(/\s+/)).toContain("text-section");
+  });
+
+  it("draws a fenced block with no language as a block, its lines kept", async () => {
+    const { container } = render(
+      <MarkdownText
+        untrusted
+        headingUnder={2}
+        text={
+          "Evidence\n\n```\nembed: provider 503 after 30s\nembed: stopped, 0 rows written\n```\n\nThe end."
+        }
+      />,
+    );
+    await screen.findByText("The end.");
+    const pre = container.querySelector("pre");
+    expect(pre?.textContent).toBe(
+      "embed: provider 503 after 30s\nembed: stopped, 0 rows written",
+    );
+    // Not the inline pill, which runs the lines together.
+    expect(
+      container.querySelector("p code, [data-streamdown='inline-code']"),
+    ).toBeNull();
+    expect(pre?.closest("p")).toBeNull();
+  });
+
+  it("keeps `code` in a line inline", async () => {
+    const { container } = render(
+      <MarkdownText untrusted text={"Run `cargo xtask ci` first."} />,
+    );
+    await screen.findByText("cargo xtask ci");
+    expect(container.querySelector("pre")).toBeNull();
+    expect(container.querySelector("p code")?.textContent).toBe(
+      "cargo xtask ci",
+    );
   });
 
   it("on its own, keeps a document's headings as written, even from `##`", async () => {
@@ -139,6 +199,46 @@ describe("MarkdownText", () => {
       container.querySelector("h4 h1, h4 h2, h4 h3, h4 h5, h4 h6"),
     ).toBeNull();
     expect(container.querySelector("h4")?.textContent).toBe("Ship it?");
+  });
+
+  // F1 of DL-598's second round: Markdown bold and headings are bold at the
+  // bold weight wherever Markdown is drawn: a document, a card's text or a
+  // comment (placed under a heading), and a chat reply.
+  it.each([
+    ["a document", undefined],
+    ["a card's text", 2],
+  ] as const)("in %s, bold text and headings draw at the bold weight", async (_where, under) => {
+    const { container } = render(
+      <MarkdownText
+        untrusted
+        headingUnder={under}
+        text={"# Top\n\n## Next\n\nSay **this** now.\n\nThe end."}
+      />,
+    );
+    await screen.findByText("The end.");
+    const strong = container.querySelector('[data-streamdown="strong"]');
+    const heads = [...container.querySelectorAll("h1, h2, h3, h4, h5, h6")];
+    expect(heads).toHaveLength(2);
+    expect(
+      [strong, ...heads].map((el) => [el?.textContent, el && weightOf(el)]),
+    ).toEqual([
+      ["this", "bold"],
+      ["Top", "bold"],
+      ["Next", "bold"],
+    ]);
+  });
+
+  it("in a chat reply, bold text and headings draw at the bold weight", async () => {
+    const { container } = render(
+      <MessageResponse>{"## Plan\n\nSay **this** now."}</MessageResponse>,
+    );
+    await screen.findByText("this");
+    const strong = container.querySelector('[data-streamdown="strong"]');
+    const head = container.querySelector("h2");
+    expect([strong, head].map((el) => el && weightOf(el))).toEqual([
+      "bold",
+      "bold",
+    ]);
   });
 
   it("inside a heading, puts no paragraph box around the line", async () => {

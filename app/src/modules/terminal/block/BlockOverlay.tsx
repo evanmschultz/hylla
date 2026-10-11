@@ -297,11 +297,7 @@ function MenuItem({
   onClick: () => void;
 }) {
   return (
-    <DropdownMenuItem
-      disabled={disabled}
-      onSelect={onClick}
-      className="gap-2 text-xs"
-    >
+    <DropdownMenuItem disabled={disabled} onSelect={onClick} className="gap-2">
       <HugeiconsIcon icon={icon} size={13} strokeWidth={1.75} />
       {label}
     </DropdownMenuItem>

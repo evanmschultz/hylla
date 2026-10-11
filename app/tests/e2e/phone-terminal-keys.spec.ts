@@ -1,4 +1,3 @@
-import AxeBuilder from "@axe-core/playwright";
 import {
   expect,
   type Locator,
@@ -10,8 +9,11 @@ import {
   FONT_SIZE_MAX,
   rootFontSize,
 } from "../../src/modules/settings/fontSettings";
+import { transitionsDone } from "./a11y-ipc";
+import { AxeBuilder } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
 import { picture } from "./picture";
+import { pressOn } from "./press-on";
 import { expectInsideScroller, expectNoOverlap, expectSteady } from "./steady";
 import { installTauriStub } from "./tauri-stub";
 
@@ -90,6 +92,13 @@ async function mount(
 
 const sent = (page: Page) => page.evaluate(() => window.__terminalKeys);
 
+/**
+ * How far a control may move and still stand still: every button sinks a
+ * pixel while it is pressed (`button.tsx`), and a run caught the pressed key
+ * 0.03 px into that. A key carried off by a new line moves twelve.
+ */
+const PRESS_PX = 1;
+
 /** The keys a terminal is driven with: reachable without scrolling the sheet. */
 const COMMON = [
   "Escape",
@@ -102,6 +111,56 @@ const COMMON = [
   "C",
 ];
 const key = (name: string) => `terminal-key-${name}`;
+const GROUPS = ["Key", "Move", "Function", "More"] as const;
+const groupToggle = (title: string) => `terminal-keys-group-${title}`;
+
+/**
+ * Every key the sheet shows now: its name and mark, the keys whose mark is
+ * cut by their own box, and the pairs of keys whose boxes meet.
+ */
+function measureKeys(sheet: Locator) {
+  return sheet.evaluate((root) => {
+    const keys = [
+      ...root.querySelectorAll<HTMLElement>('[data-testid^="terminal-key-"]'),
+    ];
+    const cut = keys
+      .filter(
+        (k) =>
+          k.scrollWidth > k.clientWidth + 1 ||
+          k.scrollHeight > k.clientHeight + 1,
+      )
+      .map((k) => k.getAttribute("aria-label") ?? "");
+    const boxes = keys.map((k) => ({
+      name: k.getAttribute("aria-label") ?? "",
+      r: k.getBoundingClientRect(),
+    }));
+    const meet: string[] = [];
+    for (let i = 0; i < boxes.length; i++) {
+      for (let j = i + 1; j < boxes.length; j++) {
+        const a = boxes[i].r;
+        const b = boxes[j].r;
+        const w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+        const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+        if (w > 0.5 && h > 0.5) meet.push(`${boxes[i].name}|${boxes[j].name}`);
+      }
+    }
+    return {
+      names: boxes.map((b) => b.name),
+      cut,
+      meet,
+      labels: keys.map((k) => k.textContent ?? ""),
+    };
+  });
+}
+
+/** Opens the group `title` in the open sheet, which closes any other. */
+async function showGroup(page: Page, title: string): Promise<void> {
+  const toggle = page.getByTestId(groupToggle(title));
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") {
+    await toggle.click();
+  }
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+}
 
 /** The fill a person sees, once any colour change has finished. */
 async function settledFill(page: Page, testId: string): Promise<string> {
@@ -182,20 +241,57 @@ for (const zoom of [1, 1.5, 1.55]) {
         await expectInsideScroller(page, key(name), "terminal-keys-scroller");
       }
 
+      // A key is pressed to see what it does in the terminal, so the sheet
+      // leaves half the screen under the status bar above itself; zoomed,
+      // all but the rows a row of keys needs around it (`globals.css`).
+      const { room, rem } = await page.evaluate(() => {
+        const root = getComputedStyle(document.documentElement);
+        const top = Number.parseFloat(root.getPropertyValue("--safe-top"));
+        return {
+          room: window.innerHeight - (Number.isNaN(top) ? 0 : top),
+          rem: Number.parseFloat(root.fontSize),
+        };
+      });
+      const tall = (await sheet.boundingBox())?.height ?? Number.NaN;
+      const leaves = Math.min(room / 2, room - 22 * rem);
+      expect(room - tall, "the terminal left above").toBeGreaterThanOrEqual(
+        leaves - 0.5,
+      );
+      if (zoom === 1) expect(tall).toBeLessThanOrEqual(room / 2 + 0.5);
+
+      // One group open at a time, and the row that opens them stands still
+      // whichever is open: it sits on the Send line, not on the keys.
+      const toggles = GROUPS.map(groupToggle);
+      await expectSteady(
+        page,
+        toggles,
+        async () => {
+          for (const title of ["Move", "Function", "More", "Key"]) {
+            await showGroup(page, title);
+            const open = await Promise.all(
+              GROUPS.map((t) =>
+                page.getByTestId(groupToggle(t)).getAttribute("aria-expanded"),
+              ),
+            );
+            expect(open.filter((o) => o === "true")).toHaveLength(1);
+          }
+        },
+        PRESS_PX,
+      );
+
       // The sheet is anchored at the bottom, so a line appearing in it moves
       // every key above from under the finger. Holding a modifier, picking a
       // key and being told a combination cannot be sent move none of them.
-      const watched = ["Control", "Command", "Escape", "C", "D"].map(key);
-      // One pixel, and no more: every button sinks a pixel while it is
-      // pressed (`button.tsx`), and a run caught the pressed key 0.03 px into
-      // that. A key carried off by a new line moves twelve.
-      const PRESS = 1;
+      // Keys in the first rows, which show at every zoom: a click on one a
+      // scroll away scrolls the keys, which is the click and not the sheet.
+      const watched = ["Control", "Command", "Escape", "Tab", "C"].map(key);
+      const PRESS = PRESS_PX;
       await expectSteady(
         page,
         watched,
         async () => {
           await page.getByTestId(key("Command")).click();
-          await page.getByTestId(key("D")).click();
+          await page.getByTestId(key("Tab")).click();
           await expect(sheet.getByRole("alert")).toContainText("Mac keeps");
           await sheet.getByRole("button", { name: "Clear" }).click();
           await expect(sheet.getByRole("alert")).toHaveCount(0);
@@ -219,7 +315,7 @@ for (const zoom of [1, 1.5, 1.55]) {
       const [picked, held, other] = [
         await settledFill(page, key("C")),
         await settledFill(page, key("Control")),
-        await settledFill(page, key("D")),
+        await settledFill(page, key("Tab")),
       ];
       expect([picked === held, picked === other]).toEqual([true, false]);
 
@@ -276,12 +372,18 @@ for (const zoom of [1, 1.5, 1.55]) {
       for (const name of ["Escape", "Tab", "Left", "Down", "Up", "Right"]) {
         await expectInsideScroller(page, key(name), "terminal-keys-scroller");
       }
-      // The last key and the last of "More" are a scroll away, no further.
+      // Each group's last key is a scroll away at most, no further.
       const scroller = page.getByTestId("terminal-keys-scroller");
-      for (const last of ["K", "Control End", "F12"]) {
+      for (const [title, last] of [
+        ["Key", "K"],
+        ["Move", "Control End"],
+        ["Function", "F12"],
+      ]) {
+        await showGroup(page, title);
         await page.getByTestId(key(last)).scrollIntoViewIfNeeded();
         await expectInsideScroller(page, key(last), "terminal-keys-scroller");
       }
+      await showGroup(page, "More");
       await scroller.evaluate((el) => {
         el.scrollTop = el.scrollHeight;
       });
@@ -313,11 +415,17 @@ for (const zoom of [1, 1.5, 1.55]) {
       await page.getByRole("button", { name: "Keys" }).click();
       const sheet = page.getByRole("dialog", { name: "Keys" });
       await expect(sheet).toBeVisible();
-      for (const last of ["Home", "Control End", "F12"]) {
+      for (const [title, last] of [
+        ["Move", "Home"],
+        ["Move", "Control End"],
+        ["Function", "F12"],
+      ]) {
+        await showGroup(page, title);
         await page.getByTestId(key(last)).scrollIntoViewIfNeeded();
         await expectInsideScroller(page, key(last), "terminal-keys-scroller");
       }
       await page.getByTestId(key("F12")).click();
+      await showGroup(page, "Move");
       await page.getByTestId(key("Page Down")).click();
       expect(await sent(page)).toEqual([
         { kind: "bytes", data: "\x1b[24~" },
@@ -332,7 +440,8 @@ for (const zoom of [1, 1.5, 1.55]) {
 
     /**
      * DL-521 item 6: a key shows the mark the keyboard prints, whole, and no
-     * two keys meet. Measured on every key in the sheet, upright and sideways.
+     * two keys meet. Measured on every key in every group, upright and
+     * sideways.
      */
     for (const sideways of [false, true]) {
       test(`${sideways ? "sideways" : "upright"}, every key's mark is whole and no two keys meet`, async ({
@@ -351,37 +460,18 @@ for (const zoom of [1, 1.5, 1.55]) {
           )
           .toBe(true);
 
-        const found = await sheet.evaluate((root) => {
-          const keys = [
-            ...root.querySelectorAll<HTMLElement>(
-              '[data-testid^="terminal-key-"]',
-            ),
-          ];
-          const cut = keys
-            .filter(
-              (k) =>
-                k.scrollWidth > k.clientWidth + 1 ||
-                k.scrollHeight > k.clientHeight + 1,
-            )
-            .map((k) => k.getAttribute("aria-label"));
-          const boxes = keys.map((k) => ({
-            name: k.getAttribute("aria-label"),
-            r: k.getBoundingClientRect(),
-          }));
-          const meet: string[] = [];
-          for (let i = 0; i < boxes.length; i++) {
-            for (let j = i + 1; j < boxes.length; j++) {
-              const a = boxes[i].r;
-              const b = boxes[j].r;
-              const w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
-              const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
-              if (w > 0.5 && h > 0.5)
-                meet.push(`${boxes[i].name}|${boxes[j].name}`);
-            }
-          }
-          const labels = keys.map((k) => k.textContent ?? "");
-          return { count: keys.length, cut, meet, labels };
-        });
+        // One group shows at a time; each is measured with the modifiers.
+        const views: Awaited<ReturnType<typeof measureKeys>>[] = [];
+        for (const title of GROUPS) {
+          await showGroup(page, title);
+          views.push(await measureKeys(sheet));
+        }
+        const found = {
+          count: new Set(views.flatMap((v) => v.names)).size,
+          cut: [...new Set(views.flatMap((v) => v.cut))],
+          meet: [...new Set(views.flatMap((v) => v.meet))],
+          labels: views.flatMap((v) => v.labels),
+        };
         // Control: the instrument read the whole sheet.
         expect(found.count).toBeGreaterThan(35);
         expect(found.cut, "keys whose mark is cut").toEqual([]);
@@ -399,10 +489,134 @@ for (const zoom of [1, 1.5, 1.55]) {
     }
 
     /**
+     * Folded, the sheet is one line: the terminal above it is there to be
+     * scrolled and read. Unfolded, the keys are back with what was held.
+     */
+    test("folds to one line and back, keeping what is held", async ({
+      page,
+    }, info) => {
+      oneProjectPerEngine(info);
+      await mount(page, zoom);
+      await page.getByRole("button", { name: "Keys" }).click();
+      const sheet = page.getByRole("dialog", { name: "Keys" });
+      await expect(sheet).toBeVisible();
+      await sheet.getByRole("button", { name: "Control", exact: true }).click();
+      const open = (await sheet.boundingBox())?.height ?? 0;
+
+      // The sheet's top line is its fold bar (DL-564): the room between the
+      // held keys and Close folds it, where a finger lands.
+      const head = sheet.locator("[data-keys-head]");
+      const fold = sheet.getByTestId("terminal-keys-fold");
+      await expect(fold).toHaveAccessibleName("Hide keys");
+      const gap = await head.evaluate((el) => {
+        const keys = [
+          ...el.querySelectorAll<HTMLElement>("[data-keys-hold] button"),
+        ];
+        const close = el.querySelector<HTMLElement>("[data-keys-close]");
+        const last = keys[keys.length - 1]?.getBoundingClientRect();
+        const end = close?.getBoundingClientRect();
+        if (last === undefined || end === undefined) return null;
+        // Past the last held key, on its line: the room before Close, or
+        // the rest of the line where Close has wrapped under it.
+        const x = last.right + 6;
+        const y = last.top + last.height / 2;
+        const top = document.elementFromPoint(x, y);
+        return {
+          x,
+          y,
+          room: (end.top > last.bottom || x < end.left - 6) && top !== null,
+          on: top?.hasAttribute("data-fold-press") ?? false,
+        };
+      });
+      expect(gap, "the held keys and Close laid out").not.toBeNull();
+      expect(gap?.room, "room on the line past the held keys").toBe(true);
+      expect(gap?.on, "that room is the bar's own").toBe(true);
+      await page.mouse.click(gap?.x ?? 0, gap?.y ?? 0);
+      await expect(fold).toHaveAccessibleName("Show keys");
+      await pressOn(page, head.locator("[data-fold-arrow]"));
+      await expect(fold).toHaveAccessibleName("Hide keys");
+      await expect(
+        sheet.getByRole("button", { name: "Control", exact: true }),
+      ).toHaveAttribute("aria-pressed", "true");
+      // The arrow: the bar's middle can lie on a held key, which is its own.
+      await pressOn(page, head.locator("[data-fold-arrow]"));
+      await expect(page.getByTestId(key("Left"))).toHaveCount(0);
+      const folded = await sheet.boundingBox();
+      const close = await sheet
+        .getByRole("button", { name: "Close" })
+        .boundingBox();
+      if (folded === null || close === null) throw new Error("not laid out");
+      // One line: the Close button's own height, the margins, the home bar.
+      expect(folded.height, "folded height").toBeLessThan(close.height * 2.5);
+      expect(folded.height).toBeLessThan(open / 3);
+      await expect(sheet).toContainText("Keys");
+      await expect(sheet.locator("[data-key-marks]")).toHaveText("⌃");
+      const scan = await new AxeBuilder({ page })
+        .include("[data-terminal-keys-sheet]")
+        .withTags(WCAG_TAGS)
+        .analyze();
+      expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+      await picture(page, info, `terminal-keys-folded-${zoom}`);
+
+      await sheet.getByRole("button", { name: "Show keys" }).click();
+      await expect(
+        sheet.getByRole("button", { name: "Control", exact: true }),
+      ).toHaveAttribute("aria-pressed", "true");
+      await page.getByTestId(key("C")).click();
+      await sheet.getByRole("button", { name: "Send", exact: true }).click();
+      expect(await sent(page)).toEqual([{ kind: "bytes", data: "\u0003" }]);
+    });
+
+    /**
+     * Folded, the sheet stays while the screen under it is used, so it
+     * stands above the tab bar, which itself stands above the home bar
+     * inside the phone's frame: every tab is there to be pressed.
+     */
+    test("folded, stands above the tab bar and leaves every tab uncovered", async ({
+      page,
+    }, info) => {
+      oneProjectPerEngine(info);
+      await phonePage(page, zoom);
+      await page.addScriptTag({
+        type: "module",
+        content:
+          'import { mountTerminalKeysInShell } from "/tests/e2e/mount/terminalKeys.tsx"; mountTerminalKeysInShell();',
+      });
+      await page.getByRole("button", { name: "Keys" }).click();
+      const sheet = page.getByRole("dialog", { name: "Keys" });
+      await expect(sheet).toBeVisible();
+      await pressOn(page, sheet.locator("[data-keys-head] [data-fold-arrow]"));
+      await expect(page.getByTestId(key("Left"))).toHaveCount(0);
+      await transitionsDone(page);
+      const bar = page.getByTestId("phone-tab-bar");
+      const s = await sheet.boundingBox();
+      const b = await bar.boundingBox();
+      if (s === null || b === null) throw new Error("not laid out");
+      expect(
+        s.y + s.height,
+        "the sheet's bottom against the bar's top",
+      ).toBeLessThanOrEqual(b.y + PRESS_PX);
+      // Each tab answers a press where it is drawn: nothing lies over it.
+      for (const tab of await bar.getByRole("button").all()) {
+        const on = await tab.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          const top = document.elementFromPoint(
+            r.left + r.width / 2,
+            r.top + r.height / 2,
+          );
+          return top !== null && el.contains(top);
+        });
+        expect(on, `${await tab.textContent()} uncovered`).toBe(true);
+      }
+      await picture(page, info, `terminal-keys-folded-over-tabs-${zoom}`);
+    });
+
+    /**
      * The mark that says this device holds the terminal sat over the
      * terminal's top right corner, on the first line of its output. It is in
-     * the strip under the terminal, beside the terminal's name, and covers no
-     * part of the terminal at all.
+     * the strip under the terminal and covers no part of the terminal at all.
+     * The strip names no terminal: the phone's status strip is gone (DL-559
+     * item 2), and the terminal list names it.
      */
     test("the mark for who holds the terminal covers none of its text", async ({
       page,
@@ -421,10 +635,11 @@ for (const zoom of [1, 1.5, 1.55]) {
 
       await expectNoOverlap(page, "terminal-owner-dot", "owner-terminal-text");
       await expectInsideScroller(page, "terminal-owner-dot", "owner-strip");
-      // The word is the mark's name, read out whether or not there is room
-      // to draw it beside the terminal's name.
+      // The word is the mark's name, read out and drawn.
       await expect(mark).toHaveText("Yours");
-      await expect(page.getByTestId("owner-strip")).toContainText("desktop 6");
+      await expect(page.getByTestId("owner-strip")).not.toContainText(
+        "desktop 6",
+      );
 
       await page.screenshot({
         path: info.outputPath(
@@ -675,9 +890,9 @@ function textReach(line: Locator) {
 }
 
 /**
- * The General font size moves text and nothing else (`globals.css`), so a
- * line held to a fixed height in px kept 14 px text's height at 24 px: the
- * line under the keys lost the bottoms of its letters on the phone.
+ * The General font size moves every rem size (`globals.css`), so a line held
+ * to a fixed height in px kept 14 px text's height at 24 px: the line under
+ * the keys lost the bottoms of its letters on the phone.
  */
 test("at the largest font size, the lines under the keys show their letters whole", async ({
   page,

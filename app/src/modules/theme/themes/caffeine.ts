@@ -35,7 +35,6 @@ export const caffeine: Theme = {
         sidebarAccentForeground: "#f4f4f5",
         sidebarBorder: "#27272a",
         sidebarRing: "#d4d4d8",
-        radius: "0.5rem",
       },
       terminal: {
         cursor: "#ffe0c2",
@@ -90,7 +89,6 @@ export const caffeine: Theme = {
         sidebarAccentForeground: "#343434",
         sidebarBorder: "#ebebeb",
         sidebarRing: "#b5b5b5",
-        radius: "0.5rem",
       },
       terminal: {
         cursor: "#644a40",

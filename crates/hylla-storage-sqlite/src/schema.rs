@@ -13,7 +13,7 @@
 //! history row: closing a window only ever touches `version_end` on the
 //! prior row, it never deletes it, so a second `apply()` for the same
 //! identity leaves BOTH rows physically present (SPEC "real time-travel"
-//! ruling, `docs/archive/RUST_REWRITE_LESSONS.md` §6.4).
+//! ruling).
 //!
 //! `file_path` is denormalized onto `nodes` (pulled out of the node's
 //! optional [`hylla_model::Locator`] when present) purely so
@@ -101,6 +101,9 @@ macro_rules! edges_columns {
     span_ordinal INTEGER,
     span_start INTEGER,
     span_end INTEGER,
+    uuid TEXT NOT NULL UNIQUE "#,
+            hylla_sqlite::uuid_v4_default!(),
+            r#",
     CHECK ("#,
             edge_span_rule!(),
             r#"),
@@ -110,38 +113,15 @@ macro_rules! edges_columns {
     };
 }
 
-/// The span clause as stored in `sqlite_master`; its absence marks an `edges`
-/// table created before the rule existed.
-const EDGE_SPAN_CHECK_SQL: &str = concat!("CHECK (", edge_span_rule!(), ")");
-
-/// Scratch name for the checked `edges` table while it is filled.
-const EDGE_REBUILD_TABLE: &str = "edges_span_rebuild";
-
-/// The full schema DDL, run as one `execute_batch` call inside the one
-/// operation that owns the store's connection, so no reader of this store sees
-/// it half created.
-const SCHEMA_SQL: &str = concat!(
-    r#"
-CREATE TABLE IF NOT EXISTS artifacts (
-    artifact_id TEXT NOT NULL,
-    branch TEXT NOT NULL,
-    display_name TEXT NOT NULL,
-    latest_version INTEGER NOT NULL,
-    split_label_json TEXT,
-    structural_only INTEGER NOT NULL DEFAULT 0 CHECK (structural_only IN (0, 1)),
-    PRIMARY KEY (artifact_id, branch)
-);
-
--- Monotonic durable ABA token for every artifact-scoped mutation. Absence is
--- epoch zero; rows are created only by the first successful mutation.
-CREATE TABLE IF NOT EXISTS artifact_mutation_epochs (
-    artifact_id TEXT NOT NULL,
-    branch TEXT NOT NULL,
-    epoch INTEGER NOT NULL CHECK (epoch >= 0),
-    PRIMARY KEY (artifact_id, branch)
-);
-
-CREATE TABLE IF NOT EXISTS nodes (
+/// The `nodes` column list and key, shared by the fresh CREATE and the legacy
+/// rebuild so the two can never describe different tables.
+///
+/// `uuid` names one version row (DL-217): a new window is a new row and so a
+/// new uuid, while an in-place rewrite of the same window keeps its own.
+macro_rules! nodes_columns {
+    () => {
+        concat!(
+            r#"(
     scope_kind TEXT NOT NULL,
     artifact_id TEXT NOT NULL,
     branch TEXT NOT NULL,
@@ -162,33 +142,76 @@ CREATE TABLE IF NOT EXISTS nodes (
     external_calls_json TEXT,
     split_label_json TEXT,
     structural_only INTEGER NOT NULL DEFAULT 0 CHECK (structural_only IN (0, 1)),
+    uuid TEXT NOT NULL UNIQUE "#,
+            hylla_sqlite::uuid_v4_default!(),
+            r#",
     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
-);
+)"#
+        )
+    };
+}
 
-CREATE INDEX IF NOT EXISTS idx_nodes_identity
-    ON nodes (scope_kind, artifact_id, branch, node_id);
+/// The `external_facts` column list, shared by the fresh CREATE and the
+/// rebuild that moved `retrieved_at` from epoch millis to the stored time form.
+macro_rules! external_facts_columns {
+    () => {
+        concat!(
+            r#"(
+    rowid INTEGER PRIMARY KEY,
+    doi TEXT NOT NULL,
+    fact_kind TEXT NOT NULL,
+    source TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    retrieved_at TEXT NOT NULL CHECK (length(retrieved_at) = 24),
+    uuid TEXT NOT NULL UNIQUE "#,
+            hylla_sqlite::uuid_v4_default!(),
+            r#"
+)"#
+        )
+    };
+}
 
-CREATE INDEX IF NOT EXISTS idx_nodes_open_by_file
-    ON nodes (scope_kind, artifact_id, branch, file_path)
-    WHERE version_end IS NULL;
+/// The `artifacts` column list and key, shared by the fresh CREATE and the
+/// uuid rebuild. So are the five macros after it, each for its own table.
+macro_rules! artifacts_columns {
+    () => {
+        concat!(
+            r#"(
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    latest_version INTEGER NOT NULL,
+    split_label_json TEXT,
+    structural_only INTEGER NOT NULL DEFAULT 0 CHECK (structural_only IN (0, 1)),
+    uuid TEXT NOT NULL UNIQUE "#,
+            hylla_sqlite::uuid_v4_default!(),
+            r#",
+    PRIMARY KEY (artifact_id, branch)
+)"#
+        )
+    };
+}
 
-CREATE TABLE IF NOT EXISTS edges "#,
-    edges_columns!(),
-    r#";
+macro_rules! artifact_mutation_epochs_columns {
+    () => {
+        concat!(
+            r#"(
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    epoch INTEGER NOT NULL CHECK (epoch >= 0),
+    uuid TEXT NOT NULL UNIQUE "#,
+            hylla_sqlite::uuid_v4_default!(),
+            r#",
+    PRIMARY KEY (artifact_id, branch)
+)"#
+        )
+    };
+}
 
-CREATE INDEX IF NOT EXISTS idx_edges_identity
-    ON edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind);
-
--- Open-edge lookup by `to_id` (F-D1 MIN-2): eviction's incident-edge close
--- (crate::apply::close_incident_edges) probes per retired node on BOTH endpoints.
--- The `from_id` side rides idx_edges_identity's leading columns; the `to_id` side
--- had no index, forcing a full-scope open-edge scan under the write lock. This
--- partial index (open rows only) serves the indexed per-node `to_id` lookup.
-CREATE INDEX IF NOT EXISTS idx_edges_open_by_to
-    ON edges (scope_kind, artifact_id, branch, to_id)
-    WHERE version_end IS NULL;
-
-CREATE TABLE IF NOT EXISTS snapshot_versions (
+macro_rules! snapshot_versions_columns {
+    () => {
+        concat!(
+            r#"(
     artifact_id TEXT NOT NULL,
     branch TEXT NOT NULL,
     snapshot INTEGER NOT NULL,
@@ -196,58 +219,52 @@ CREATE TABLE IF NOT EXISTS snapshot_versions (
     scheme TEXT,
     label TEXT,
     git_hash TEXT,
+    uuid TEXT NOT NULL UNIQUE "#,
+            hylla_sqlite::uuid_v4_default!(),
+            r#",
     PRIMARY KEY (artifact_id, branch, snapshot)
-);
+)"#
+        )
+    };
+}
 
--- INJECTIVE hash->ordinal INVARIANT (structural backstop, DL-82(3); sol
--- BLOCKER): a git commit hash maps to AT MOST ONE committed snapshot per
--- (artifact, branch). The `record_snapshot_version` + `promote_working` doors
--- each pre-read for a duplicate hash and return a typed `DuplicateGitHash`, but
--- a partial UNIQUE INDEX makes the invariant hold BY CONSTRUCTION — closing the
--- pre-read->insert race and any FUTURE write door that forgets the pre-read.
--- Partial (`WHERE git_hash IS NOT NULL`) so the many hashless mode-2 / no-release
--- mapping rows are unconstrained (multiple NULLs are always distinct here). On a
--- pre-existing db already carrying duplicate hashes (from before the doors were
--- guarded), CREATE UNIQUE INDEX fails LOUD in `ensure_schema` — the intended
--- fail-loud-over-existing-dups migration signal, never a silent accept.
-CREATE UNIQUE INDEX IF NOT EXISTS idx_snapshot_versions_git_hash
-    ON snapshot_versions (artifact_id, branch, git_hash)
-    WHERE git_hash IS NOT NULL;
-
-CREATE TABLE IF NOT EXISTS external_facts (
-    rowid INTEGER PRIMARY KEY,
-    doi TEXT NOT NULL,
-    fact_kind TEXT NOT NULL,
-    source TEXT NOT NULL,
-    payload_json TEXT NOT NULL,
-    retrieved_at INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_external_facts_doi
-    ON external_facts (doi, retrieved_at, rowid);
-
-CREATE TABLE IF NOT EXISTS doi_nodes (
+macro_rules! doi_nodes_columns {
+    () => {
+        concat!(
+            r#"(
     doi TEXT NOT NULL,
     scope_kind TEXT NOT NULL,
     artifact_id TEXT NOT NULL,
     branch TEXT NOT NULL,
     node_id TEXT NOT NULL,
+    uuid TEXT NOT NULL UNIQUE "#,
+            hylla_sqlite::uuid_v4_default!(),
+            r#",
     PRIMARY KEY (doi, scope_kind, artifact_id, branch, node_id)
-);
+)"#
+        )
+    };
+}
 
-CREATE INDEX IF NOT EXISTS idx_doi_nodes_doi ON doi_nodes (doi);
-
-CREATE TABLE IF NOT EXISTS activation (
+macro_rules! activation_columns {
+    () => {
+        concat!(
+            r#"(
     node_id TEXT PRIMARY KEY,
     usage_count INTEGER NOT NULL,
-    last_used_snapshot INTEGER NOT NULL
-);
+    last_used_snapshot INTEGER NOT NULL,
+    uuid TEXT NOT NULL UNIQUE "#,
+            hylla_sqlite::uuid_v4_default!(),
+            r#"
+)"#
+        )
+    };
+}
 
--- One retained durable ingest checkpoint per artifact/branch. Absence is the
--- implicit pre-apply state: candidate structure, embeddings, reports, and the
--- `applied` row commit in one transaction; head + final receipt commit in the
--- second. There is deliberately no durable reservation/lease state.
-CREATE TABLE IF NOT EXISTS ingest_checkpoints (
+macro_rules! ingest_checkpoints_columns {
+    () => {
+        concat!(
+            r#"(
     artifact_id TEXT NOT NULL CHECK (length(artifact_id) > 0),
     branch TEXT NOT NULL CHECK (length(branch) > 0),
 
@@ -295,6 +312,10 @@ CREATE TABLE IF NOT EXISTS ingest_checkpoints (
     ),
 
     result_receipt BLOB,
+
+    uuid TEXT NOT NULL UNIQUE "#,
+            hylla_sqlite::uuid_v4_default!(),
+            r#",
 
     PRIMARY KEY (artifact_id, branch),
 
@@ -347,7 +368,219 @@ CREATE TABLE IF NOT EXISTS ingest_checkpoints (
             AND length(result_receipt) > 0
         )
     )
+)"#
+        )
+    };
+}
+
+/// The schema version this build writes into `PRAGMA user_version`.
+///
+/// 1: every node and edge version row carries a uuid, every snapshot a
+/// creation time, and every stored time the one form in [`hylla_sqlite::utc`].
+/// 2: every row of every other table carries a uuid too (DL-321); the
+/// keyword index, an index over `nodes` rather than rows of its own, is the
+/// one table without. A file stamped higher was written by a newer build and
+/// is refused at open, because this build would read it through column
+/// assumptions it predates.
+pub const CORPUS_SCHEMA_VERSION: i64 = 2;
+
+/// The tables version 2 gives a uuid per row, each with its rebuild scratch
+/// name and full shape.
+const UUID_TABLES: [(&str, &str, &str); 6] = [
+    ("artifacts", "artifacts_uuid_rebuild", artifacts_columns!()),
+    (
+        "artifact_mutation_epochs",
+        "artifact_mutation_epochs_uuid_rebuild",
+        artifact_mutation_epochs_columns!(),
+    ),
+    (
+        "snapshot_versions",
+        "snapshot_versions_uuid_rebuild",
+        snapshot_versions_columns!(),
+    ),
+    ("doi_nodes", "doi_nodes_uuid_rebuild", doi_nodes_columns!()),
+    (
+        "activation",
+        "activation_uuid_rebuild",
+        activation_columns!(),
+    ),
+    (
+        "ingest_checkpoints",
+        "ingest_checkpoints_uuid_rebuild",
+        ingest_checkpoints_columns!(),
+    ),
+];
+
+/// The rebuild scratch name for `nodes`.
+const NODE_REBUILD_TABLE: &str = "nodes_uuid_rebuild";
+
+/// The rebuild scratch name for `external_facts`.
+const EXTERNAL_FACTS_REBUILD_TABLE: &str = "external_facts_time_rebuild";
+
+/// The tables whose rows hold a snapshot window, and so date themselves
+/// through the `snapshots` row of each end.
+const WINDOWED_TABLES: [&str; 3] = ["nodes", "edges", "node_embeddings"];
+
+/// The two triggers that give every snapshot a window of `table` names its
+/// `snapshots` row, the first time any row names it.
+///
+/// The `WHEN` gate is what keeps this cheap: nearly every row names a
+/// snapshot already dated, and the gate's index probe is all such a row
+/// costs. On a 160 000-row apply in a release build, an ungated body (whose
+/// `INSERT` opens its write cursors for every row) measured about +45% over
+/// no dating, and the gate about +20%
+/// (`measure_the_cost_of_dating_snapshots_on_apply`).
+///
+/// `WHERE NOT EXISTS` rather than `INSERT OR IGNORE`: a trigger statement's
+/// conflict policy is overridden by the outer statement's, so an outer
+/// `INSERT OR REPLACE` would turn an ignore into a replace and re-date the
+/// snapshot. The probe has no conflict to resolve.
+pub(crate) fn snapshot_trigger_sql(table: &str) -> String {
+    let undated = |end: &str| {
+        format!(
+            "(NEW.{end} IS NOT NULL AND NOT EXISTS (
+                 SELECT 1 FROM snapshots
+                 WHERE scope_kind = NEW.scope_kind AND artifact_id = NEW.artifact_id
+                   AND branch = NEW.branch AND snapshot = NEW.{end}))"
+        )
+    };
+    let record = |end: &str| {
+        format!(
+            "INSERT INTO snapshots (scope_kind, artifact_id, branch, snapshot, created_at)
+                 SELECT NEW.scope_kind, NEW.artifact_id, NEW.branch, NEW.{end}, {now}
+                 WHERE {undated};",
+            now = hylla_sqlite::utc::SQL_NOW,
+            undated = undated(end),
+        )
+    };
+    let when = format!("{} OR {}", undated("version_start"), undated("version_end"));
+    let body = format!("{}\n{}", record("version_start"), record("version_end"));
+    format!(
+        "CREATE TRIGGER IF NOT EXISTS {table}_snapshot_ai AFTER INSERT ON {table}
+    WHEN {when} BEGIN
+{body}
+END;
+CREATE TRIGGER IF NOT EXISTS {table}_snapshot_au
+    AFTER UPDATE OF version_start, version_end ON {table}
+    WHEN {when} BEGIN
+{body}
+END;"
+    )
+}
+
+/// The span clause as stored in `sqlite_master`; its absence marks an `edges`
+/// table created before the rule existed.
+const EDGE_SPAN_CHECK_SQL: &str = concat!("CHECK (", edge_span_rule!(), ")");
+
+/// Scratch name for the checked `edges` table while it is filled.
+const EDGE_REBUILD_TABLE: &str = "edges_span_rebuild";
+
+/// The full schema DDL, run as one `execute_batch` call inside the one
+/// operation that owns the store's connection, so no reader of this store sees
+/// it half created.
+const SCHEMA_SQL: &str = concat!(
+    r#"
+CREATE TABLE IF NOT EXISTS artifacts "#,
+    artifacts_columns!(),
+    r#";
+
+-- Monotonic durable ABA token for every artifact-scoped mutation. Absence is
+-- epoch zero; rows are created only by the first successful mutation.
+CREATE TABLE IF NOT EXISTS artifact_mutation_epochs "#,
+    artifact_mutation_epochs_columns!(),
+    r#";
+
+CREATE TABLE IF NOT EXISTS nodes "#,
+    nodes_columns!(),
+    r#";
+
+-- Identity lookups ride the primary key's own index, whose leading columns
+-- are the identity. A second index over those columns alone answered nothing
+-- the key's index cannot, and every write paid for it, so a database that
+-- still holds one sheds it here.
+DROP INDEX IF EXISTS idx_nodes_identity;
+
+CREATE INDEX IF NOT EXISTS idx_nodes_open_by_file
+    ON nodes (scope_kind, artifact_id, branch, file_path)
+    WHERE version_end IS NULL;
+
+CREATE TABLE IF NOT EXISTS edges "#,
+    edges_columns!(),
+    r#";
+
+-- As for nodes: the primary key's index leads with the edge identity.
+DROP INDEX IF EXISTS idx_edges_identity;
+
+-- Open-edge lookup by `to_id` (F-D1 MIN-2): eviction's incident-edge close
+-- (crate::apply::close_incident_edges) probes per retired node on BOTH endpoints.
+-- The `from_id` side rides the primary key's leading columns; the `to_id` side
+-- had no index, forcing a full-scope open-edge scan under the write lock. This
+-- partial index (open rows only) serves the indexed per-node `to_id` lookup.
+CREATE INDEX IF NOT EXISTS idx_edges_open_by_to
+    ON edges (scope_kind, artifact_id, branch, to_id)
+    WHERE version_end IS NULL;
+
+CREATE TABLE IF NOT EXISTS snapshot_versions "#,
+    snapshot_versions_columns!(),
+    r#";
+
+-- INJECTIVE hash->ordinal INVARIANT (structural backstop, DL-82(3); sol
+-- BLOCKER): a git commit hash maps to AT MOST ONE committed snapshot per
+-- (artifact, branch). The `record_snapshot_version` + `promote_working` doors
+-- each pre-read for a duplicate hash and return a typed `DuplicateGitHash`, but
+-- a partial UNIQUE INDEX makes the invariant hold BY CONSTRUCTION — closing the
+-- pre-read->insert race and any FUTURE write door that forgets the pre-read.
+-- Partial (`WHERE git_hash IS NOT NULL`) so the many hashless mode-2 / no-release
+-- mapping rows are unconstrained (multiple NULLs are always distinct here). On a
+-- pre-existing db already carrying duplicate hashes (from before the doors were
+-- guarded), CREATE UNIQUE INDEX fails LOUD in `ensure_schema` — the intended
+-- fail-loud-over-existing-dups migration signal, never a silent accept.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_snapshot_versions_git_hash
+    ON snapshot_versions (artifact_id, branch, git_hash)
+    WHERE git_hash IS NOT NULL;
+
+-- One row per snapshot any window names: when it was made, in the one stored
+-- time form. Node, edge and embedding rows carry no time of their own; each
+-- dates itself through the snapshot at either end of its window (DL-595 item
+-- 1). `backfilled` marks a snapshot older than this table, whose time is only
+-- when it was first seen here, an upper bound on when it was made.
+CREATE TABLE IF NOT EXISTS snapshots (
+    scope_kind TEXT NOT NULL,
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    snapshot INTEGER NOT NULL,
+    created_at TEXT NOT NULL CHECK (length(created_at) = 24),
+    backfilled INTEGER NOT NULL DEFAULT 0 CHECK (backfilled IN (0, 1)),
+    uuid TEXT NOT NULL UNIQUE "#,
+    hylla_sqlite::uuid_v4_default!(),
+    r#",
+    PRIMARY KEY (scope_kind, artifact_id, branch, snapshot)
 );
+
+CREATE TABLE IF NOT EXISTS external_facts "#,
+    external_facts_columns!(),
+    r#";
+
+CREATE INDEX IF NOT EXISTS idx_external_facts_doi
+    ON external_facts (doi, retrieved_at, rowid);
+
+CREATE TABLE IF NOT EXISTS doi_nodes "#,
+    doi_nodes_columns!(),
+    r#";
+
+CREATE INDEX IF NOT EXISTS idx_doi_nodes_doi ON doi_nodes (doi);
+
+CREATE TABLE IF NOT EXISTS activation "#,
+    activation_columns!(),
+    r#";
+
+-- One retained durable ingest checkpoint per artifact/branch. Absence is the
+-- implicit pre-apply state: candidate structure, embeddings, reports, and the
+-- `applied` row commit in one transaction; head + final receipt commit in the
+-- second. There is deliberately no durable reservation/lease state.
+CREATE TABLE IF NOT EXISTS ingest_checkpoints "#,
+    ingest_checkpoints_columns!(),
+    r#";
 "#
 );
 
@@ -440,24 +673,268 @@ impl SqliteStorage {
         let this = self.clone();
         self.conn
             .with_conn(move |conn| {
+                // Before any DDL: a newer build's file is refused untouched.
+                read_schema_version(conn)?;
                 conn.execute_batch(SCHEMA_SQL)?;
                 ensure_enrichment_columns(conn)?;
                 ensure_snapshot_version_scheme_column(conn)?;
                 ensure_ingest_checkpoint_publication_columns(conn)?;
                 ensure_veracity_columns(conn)?;
                 ensure_edge_span_columns(conn)?;
-                ensure_edge_span_check(conn)?;
                 ensure_embedding_rejected_column(conn)?;
                 ensure_external_calls_column(conn)?;
                 ensure_split_label_columns(conn)?;
                 ensure_structural_only_columns(conn)?;
+                // The rebuilds run after every additive column, so a legacy
+                // table already carries each column the full shape declares.
+                ensure_nodes_uuid(conn)?;
+                ensure_edge_span_check(conn)?;
+                ensure_external_facts_time(conn)?;
                 conn.execute_batch(ENRICHMENT_INDEX_SQL)?;
                 Self::ensure_search_schema_ungated(conn)?;
                 this.ensure_vector_schema_ungated(conn)?;
+                for table in ["nodes", "edges"] {
+                    conn.execute_batch(&snapshot_trigger_sql(table))?;
+                }
+                stamp_schema_version(conn)?;
                 Ok(())
             })
             .await
     }
+
+    /// The schema version stamped on this file: 0 before this build first
+    /// opened it, [`CORPUS_SCHEMA_VERSION`] after.
+    ///
+    /// # Errors
+    /// [`SqliteError::SchemaTooNew`] for a file a newer build wrote;
+    /// [`SqliteError::Backend`] on a driver failure.
+    pub async fn schema_version(&self) -> Result<i64, SqliteError> {
+        self.conn.with_conn(|conn| read_schema_version(conn)).await
+    }
+}
+
+/// Reads `PRAGMA user_version`, refusing a file stamped by a newer build.
+fn read_schema_version(conn: &Connection) -> Result<i64, SqliteError> {
+    let found: i64 = conn.query_row("PRAGMA user_version", (), |row| row.get(0))?;
+    if found > CORPUS_SCHEMA_VERSION {
+        return Err(SqliteError::SchemaTooNew {
+            found,
+            supported: CORPUS_SCHEMA_VERSION,
+        });
+    }
+    Ok(found)
+}
+
+/// Runs the one-time steps a file below [`CORPUS_SCHEMA_VERSION`] still owes
+/// and stamps it, all in one transaction, so a crash before the commit leaves
+/// the file unstamped and the next open repeats the whole step.
+///
+/// The steps, each run only by a file below its version:
+/// 1. every snapshot a window already names gets its `snapshots` row, marked
+///    `backfilled` because when it was made was never recorded;
+/// 2. every table in [`UUID_TABLES`] still without a `uuid` column is rebuilt
+///    to its full shape, minting one per existing row and keeping each rowid.
+///
+/// The version read happens under the write lock, so two handles opening one
+/// legacy file cannot both run them.
+fn stamp_schema_version(conn: &mut Connection) -> Result<(), SqliteError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let found = read_schema_version(&tx)?;
+    if found == CORPUS_SCHEMA_VERSION {
+        return Ok(tx.commit()?);
+    }
+    if found < 1 {
+        backfill_snapshot_times(&tx, &hylla_sqlite::utc::now()?)?;
+    }
+    if found < 2 {
+        for (table, scratch, columns_ddl) in UUID_TABLES {
+            if !has_column(&tx, table, "uuid")? {
+                rebuild_table(&tx, table, scratch, columns_ddl, &[])?;
+            }
+        }
+    }
+    // `PRAGMA user_version` takes no bound parameter; the value is this
+    // crate's own constant.
+    tx.execute_batch(&format!("PRAGMA user_version = {CORPUS_SCHEMA_VERSION}"))?;
+    Ok(tx.commit()?)
+}
+
+/// Dates every snapshot a window already names, as `backfilled`, at
+/// [`backfilled_time`] of the upgrade running at `upgraded_at`.
+fn backfill_snapshot_times(tx: &Connection, upgraded_at: &str) -> Result<(), SqliteError> {
+    let seen = backfilled_time(upgraded_at)?;
+    for table in WINDOWED_TABLES {
+        let present: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [table],
+            |row| row.get(0),
+        )?;
+        if !present {
+            continue;
+        }
+        tx.execute(
+            &format!(
+                "INSERT INTO snapshots
+                     (scope_kind, artifact_id, branch, snapshot, created_at, backfilled)
+                 SELECT scope_kind, artifact_id, branch, snapshot, ?1, 1 FROM (
+                     SELECT scope_kind, artifact_id, branch, version_start AS snapshot
+                         FROM {table}
+                     UNION
+                     SELECT scope_kind, artifact_id, branch, version_end
+                         FROM {table} WHERE version_end IS NOT NULL
+                 ) AS named
+                 WHERE NOT EXISTS (
+                     SELECT 1 FROM snapshots AS s
+                     WHERE s.scope_kind = named.scope_kind AND s.artifact_id = named.artifact_id
+                       AND s.branch = named.branch AND s.snapshot = named.snapshot)"
+            ),
+            [seen.as_str()],
+        )?;
+    }
+    Ok(())
+}
+
+/// The time given a snapshot made before times were recorded: one second
+/// before the upgrade that found it (DL-601 item 2), so it sorts before every
+/// snapshot the upgraded file goes on to make, never level with one.
+///
+/// # Errors
+/// [`SqliteError::Time`] when `upgraded_at` is not the stored form, or lies
+/// within a second of the earliest storable instant.
+fn backfilled_time(upgraded_at: &str) -> Result<String, SqliteError> {
+    let upgraded_ms = hylla_sqlite::utc::parse_ms(upgraded_at)?;
+    Ok(hylla_sqlite::utc::format_ms(upgraded_ms - 1_000)?)
+}
+
+/// Rebuilds a `nodes` table that predates its `uuid` column, so every
+/// existing version row gets one exactly once.
+///
+/// Rowids are carried over: `nodes_fts` is an external-content index keyed
+/// by them, so a rebuild that renumbered rows would point every keyword hit
+/// at the wrong node.
+///
+/// # Errors
+/// As [`rebuild_table`]; the table is left unchanged on any failure.
+fn ensure_nodes_uuid(conn: &mut Connection) -> Result<(), SqliteError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !has_column(&tx, "nodes", "uuid")? {
+        rebuild_table(&tx, "nodes", NODE_REBUILD_TABLE, nodes_columns!(), &[])?;
+    }
+    Ok(tx.commit()?)
+}
+
+/// Rebuilds an `external_facts` table whose `retrieved_at` still holds epoch
+/// millis, converting each to the one stored time form and giving each row a
+/// uuid. A value no four-digit year can hold has no stored form, and SQLite
+/// would render some of those in 24 characters anyway, so the range is
+/// checked first and such a row refuses the whole step.
+///
+/// # Errors
+/// [`SqliteError::CorruptRow`] naming the first unstorable value, with the
+/// table unchanged; otherwise as [`rebuild_table`].
+fn ensure_external_facts_time(conn: &mut Connection) -> Result<(), SqliteError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !has_column(&tx, "external_facts", "uuid")? {
+        let unstorable: Option<(i64, String)> = {
+            let mut stmt = tx.prepare(&format!(
+                "SELECT rowid, CAST(retrieved_at AS TEXT) FROM external_facts
+                 WHERE typeof(retrieved_at) <> 'integer'
+                    OR retrieved_at < {min} OR retrieved_at > {max} LIMIT 1",
+                min = hylla_sqlite::utc::MIN_MS,
+                max = hylla_sqlite::utc::MAX_MS,
+            ))?;
+            let mut rows = stmt.query(())?;
+            match rows.next()? {
+                Some(row) => Some((row.get(0)?, row.get(1)?)),
+                None => None,
+            }
+        };
+        if let Some((rowid, value)) = unstorable {
+            return Err(SqliteError::CorruptRow(format!(
+                "external_facts row {rowid} has retrieved_at {value}, which is not epoch \
+                 millis from the year 0000 to 9999; nothing was converted"
+            )));
+        }
+        rebuild_table(
+            &tx,
+            "external_facts",
+            EXTERNAL_FACTS_REBUILD_TABLE,
+            external_facts_columns!(),
+            &[(
+                "retrieved_at",
+                hylla_sqlite::utc_from_ms_sql!("retrieved_at"),
+            )],
+        )?;
+    }
+    Ok(tx.commit()?)
+}
+
+/// Rebuilds `table` to `columns_ddl` inside the caller's transaction: create
+/// the scratch table, copy every row with its rowid (each column through its
+/// entry in `convert` when it has one), drop, rename, and replay the old
+/// table's own indexes and triggers.
+///
+/// # Errors
+/// [`SqliteError::CorruptRow`] naming a column the new shape has no place
+/// for, before anything is copied. [`SqliteError::Backend`] on any SQL
+/// failure, including a row the new shape's constraints refuse.
+pub(crate) fn rebuild_table(
+    tx: &Connection,
+    table: &str,
+    scratch: &str,
+    columns_ddl: &str,
+    convert: &[(&str, &str)],
+) -> Result<(), SqliteError> {
+    let mut dependents = Vec::new();
+    {
+        let mut stmt = tx.prepare(
+            "SELECT sql FROM sqlite_master
+                     WHERE tbl_name = ?1 AND type IN ('index', 'trigger') AND sql IS NOT NULL",
+        )?;
+        let mut rows = stmt.query([table])?;
+        while let Some(row) = rows.next()? {
+            dependents.push(row.get::<_, String>(0)?);
+        }
+    }
+
+    tx.execute(&format!("CREATE TABLE {scratch} {columns_ddl}"), ())?;
+    let rebuilt = table_columns(tx, scratch)?;
+    let legacy = table_columns(tx, table)?;
+    if let Some(stray) = legacy.iter().find(|column| !rebuilt.contains(*column)) {
+        return Err(SqliteError::CorruptRow(format!(
+            "{table} column {stray} has no place in the rebuilt table; nothing was copied"
+        )));
+    }
+    let values = legacy
+        .iter()
+        .map(|column| {
+            convert
+                .iter()
+                .find(|(name, _)| name == column)
+                .map_or_else(|| column.clone(), |(_, expr)| (*expr).to_owned())
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let columns = legacy.join(", ");
+    // A table that names its rowid already copies it as a column.
+    let (rowid_column, rowid_value) = if legacy.iter().any(|column| column == "rowid") {
+        ("", "")
+    } else {
+        ("rowid, ", "rowid, ")
+    };
+    tx.execute(
+        &format!(
+            "INSERT INTO {scratch} ({rowid_column}{columns}) \
+             SELECT {rowid_value}{values} FROM {table}"
+        ),
+        (),
+    )?;
+    tx.execute(&format!("DROP TABLE {table}"), ())?;
+    tx.execute(&format!("ALTER TABLE {scratch} RENAME TO {table}"), ())?;
+    for sql in dependents {
+        tx.execute_batch(&sql)?;
+    }
+    Ok(())
 }
 
 /// Additively grows a pre-existing `snapshot_versions` table with the
@@ -563,8 +1040,9 @@ fn ensure_edge_span_columns(conn: &Connection) -> Result<(), SqliteError> {
     Ok(())
 }
 
-/// Rebuilds an `edges` table that lacks the span all-or-none CHECK, so a
-/// database created before the rule enforces it on write like a fresh one.
+/// Rebuilds an `edges` table that lacks the span all-or-none CHECK or the
+/// per-version-row `uuid`, so a database created before either enforces it on
+/// write like a fresh one, and every existing edge row gets a uuid once.
 ///
 /// One immediate transaction: scan, create, copy, drop, rename, and replay
 /// of the old table's own indexes and triggers. Any failure rolls back to
@@ -588,7 +1066,7 @@ fn ensure_edge_span_check(conn: &mut Connection) -> Result<(), SqliteError> {
             None => return Err(SqliteError::CorruptRow("edges table is missing".into())),
         }
     };
-    if table_sql.contains(EDGE_SPAN_CHECK_SQL) {
+    if table_sql.contains(EDGE_SPAN_CHECK_SQL) && has_column(&tx, "edges", "uuid")? {
         return Ok(());
     }
 
@@ -622,42 +1100,7 @@ fn ensure_edge_span_check(conn: &mut Connection) -> Result<(), SqliteError> {
         }
     }
 
-    let mut dependents = Vec::new();
-    {
-        let mut stmt = tx.prepare(
-            "SELECT sql FROM sqlite_master
-                     WHERE tbl_name = 'edges' AND type IN ('index', 'trigger') AND sql IS NOT NULL",
-        )?;
-        let mut rows = stmt.query(())?;
-        while let Some(row) = rows.next()? {
-            dependents.push(row.get::<_, String>(0)?);
-        }
-    }
-
-    tx.execute(
-        &format!("CREATE TABLE {EDGE_REBUILD_TABLE} {}", edges_columns!()),
-        (),
-    )?;
-    let checked = table_columns(&tx, EDGE_REBUILD_TABLE)?;
-    let legacy = table_columns(&tx, "edges")?;
-    if let Some(stray) = legacy.iter().find(|column| !checked.contains(*column)) {
-        return Err(SqliteError::CorruptRow(format!(
-            "edges column {stray} has no place in the checked table; nothing was copied"
-        )));
-    }
-    let columns = legacy.join(", ");
-    tx.execute(
-        &format!("INSERT INTO {EDGE_REBUILD_TABLE} ({columns}) SELECT {columns} FROM edges"),
-        (),
-    )?;
-    tx.execute("DROP TABLE edges", ())?;
-    tx.execute(
-        &format!("ALTER TABLE {EDGE_REBUILD_TABLE} RENAME TO edges"),
-        (),
-    )?;
-    for sql in dependents {
-        tx.execute(&sql, ())?;
-    }
+    rebuild_table(&tx, "edges", EDGE_REBUILD_TABLE, edges_columns!(), &[])?;
     tx.commit()?;
     Ok(())
 }
@@ -812,6 +1255,76 @@ fn ensure_enrichment_columns(conn: &Connection) -> Result<(), SqliteError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each full (non-partial) index on `table`, with its columns in order.
+    async fn full_indexes(storage: &SqliteStorage, table: &str) -> Vec<(String, Vec<String>)> {
+        let mut names = storage
+            .conn
+            .query(
+                "SELECT name FROM pragma_index_list(?1) WHERE partial = 0 ORDER BY name",
+                [table],
+            )
+            .await
+            .expect("index list");
+        let mut indexes = Vec::new();
+        while let Some(row) = names.next().await.expect("index row") {
+            let name: String = row.get(0).expect("name");
+            let mut columns = storage
+                .conn
+                .query(
+                    "SELECT name FROM pragma_index_info(?1) ORDER BY seqno",
+                    [name.as_str()],
+                )
+                .await
+                .expect("index info");
+            let mut cols = Vec::new();
+            while let Some(col) = columns.next().await.expect("column row") {
+                cols.push(col.get::<String>(0).expect("column"));
+            }
+            indexes.push((name, cols));
+        }
+        indexes
+    }
+
+    /// Every write pays for every index, so no full index on the graph tables
+    /// may answer only what another already answers: none leads with exactly
+    /// the columns of another. A database still holding the identity indexes
+    /// that duplicated the primary keys' leading columns sheds them on open.
+    #[tokio::test]
+    async fn no_graph_index_repeats_the_leading_columns_of_another() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .conn
+            .execute_batch(
+                "CREATE INDEX idx_nodes_identity
+                     ON nodes (scope_kind, artifact_id, branch, node_id);
+                 CREATE INDEX idx_edges_identity
+                     ON edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
+                               relation_kind);",
+            )
+            .await
+            .expect("an older database's identity indexes");
+        storage.ensure_schema().await.expect("reopen");
+
+        for table in ["nodes", "edges"] {
+            let indexes = full_indexes(&storage, table).await;
+            assert!(
+                indexes
+                    .iter()
+                    .any(|(name, _)| name.starts_with("sqlite_autoindex")),
+                "{table}: the primary key's index is listed: {indexes:?}"
+            );
+            for (name, cols) in &indexes {
+                for (other, other_cols) in &indexes {
+                    assert!(
+                        name == other || !other_cols.starts_with(cols),
+                        "{table}: {name} {cols:?} only repeats the lead of {other} {other_cols:?}"
+                    );
+                }
+            }
+        }
+    }
 
     #[tokio::test]
     async fn ensure_schema_is_idempotent() {
@@ -969,11 +1482,55 @@ mod tests {
         ];
 
         for sql in invalid_rows {
+            let sql = naming_checkpoint_columns(sql);
+            let error = storage
+                .conn
+                .execute(&sql, ())
+                .await
+                .expect_err("constraint accepted invalid row");
             assert!(
-                storage.conn.execute(sql, ()).await.is_err(),
-                "constraint accepted invalid row: {sql}"
+                error.to_string().contains("CHECK constraint failed"),
+                "refused for another reason than a CHECK: {error} in {sql}"
             );
         }
+        // The control: the same statement shape with valid values lands.
+        storage
+            .conn
+            .execute(
+                &naming_checkpoint_columns(
+                    "INSERT INTO ingest_checkpoints VALUES (
+                        'z', 'main', 2000000, 1000000,
+                        0, NULL, NULL, NULL, NULL, NULL,
+                        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                        'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                        'applied', 1, x'01', 0, 0, 0, 0, 0, 0, NULL
+                    )",
+                ),
+                (),
+            )
+            .await
+            .expect("a valid checkpoint row lands");
+    }
+
+    /// `sql`, a positional checkpoint insert, with the columns its values fill
+    /// named, so a column the table gains later takes its default rather than
+    /// failing every such insert for a reason the test does not mean.
+    fn naming_checkpoint_columns(sql: &str) -> String {
+        const POSITIONAL: &str = "INSERT INTO ingest_checkpoints VALUES";
+        assert!(sql.starts_with(POSITIONAL), "{sql}");
+        sql.replacen(
+            POSITIONAL,
+            "INSERT INTO ingest_checkpoints (
+                artifact_id, branch, candidate_snapshot, base_snapshot,
+                publication_mapping_present, publication_mapping_snapshot,
+                publication_mapping_version, publication_mapping_scheme,
+                publication_mapping_label, publication_mapping_git_hash,
+                request_digest, write_digest, state, payload_version, receipt_seed,
+                nodes_written, edges_written, windows_closed, files_evicted,
+                embeddings_written, embeddings_rejected_over_cap, result_receipt
+            ) VALUES",
+            1,
+        )
     }
 
     /// Three-valued-logic lock on the `publication_mapping_*` table CHECK.
@@ -995,14 +1552,14 @@ mod tests {
         // Only the six `publication_mapping_*` columns vary; everything else is
         // a valid `applied` checkpoint at candidate 2000000.
         let row = |id: &str, mapping: &str| {
-            format!(
+            naming_checkpoint_columns(&format!(
                 "INSERT INTO ingest_checkpoints VALUES (
                     '{id}', 'main', 2000000, 1000000, {mapping},
                     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
                     'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
                     'applied', 1, x'01', 0, 0, 0, 0, 0, 0, NULL
                 )"
-            )
+            ))
         };
 
         // present, snapshot, version, scheme, label, git_hash
@@ -1671,6 +2228,22 @@ mod tests {
         objects
     }
 
+    /// What a refused or failed rebuild leaves of `schema`: everything but the
+    /// redundant identity index, which the open drops before it tries the
+    /// rebuild, so no rollback of the rebuild brings it back.
+    fn without_identity_index(
+        mut schema: Vec<(String, String, String)>,
+    ) -> Vec<(String, String, String)> {
+        let held = schema.len();
+        schema.retain(|(_, name, _)| name != "idx_edges_identity");
+        assert_eq!(
+            schema.len() + 1,
+            held,
+            "the legacy fixture holds the identity index"
+        );
+        schema
+    }
+
     /// A partial span with the legacy edge's endpoints, differing only in
     /// `version_start` so no key collides.
     async fn insert_partial_span(
@@ -1731,7 +2304,8 @@ mod tests {
         );
         assert_eq!(
             edge_index_names(&storage).await,
-            ["idx_edges_identity", "idx_edges_open_by_to"]
+            ["idx_edges_open_by_to"],
+            "the legacy table's own index survives; its redundant identity index does not"
         );
         let edges = hydrated_edges(&storage, &edge).await;
         assert_eq!(edges.len(), 1, "legacy edge survives the rebuild");
@@ -1766,7 +2340,7 @@ mod tests {
         insert_partial_span(&storage, &edge)
             .await
             .expect("legacy table has no CHECK to stop it");
-        let before = edges_schema(&storage).await;
+        let before = without_identity_index(edges_schema(&storage).await);
 
         let err = storage
             .ensure_schema()
@@ -1808,7 +2382,7 @@ mod tests {
             .execute("ALTER TABLE edges ADD COLUMN stray_note TEXT", ())
             .await
             .expect("add stray column");
-        let before = edges_schema(&storage).await;
+        let before = without_identity_index(edges_schema(&storage).await);
 
         let err = storage
             .ensure_schema()
@@ -1869,7 +2443,7 @@ mod tests {
                 .expect("drop probe");
             // Schema AND rows, because "rolled back" is both: an error returned
             // over a half-copied table would satisfy neither.
-            let before_schema = edges_schema(&storage).await;
+            let before_schema = without_identity_index(edges_schema(&storage).await);
             let before_rows = hydrated_edges(&storage, &edge).await;
 
             let err = storage
@@ -1909,5 +2483,774 @@ mod tests {
         );
         assert_eq!(hydrated_edges(&storage, &edge).await.len(), 1);
         assert!(insert_partial_span(&storage, &edge).await.is_err());
+    }
+
+    /// The `nodes` shape every database had before node rows carried a uuid.
+    const PRE_UUID_NODES_SQL: &str = r#"
+        CREATE TABLE nodes (
+            scope_kind TEXT NOT NULL,
+            artifact_id TEXT NOT NULL,
+            branch TEXT NOT NULL,
+            node_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            name TEXT NOT NULL,
+            file_path TEXT,
+            locator_json TEXT,
+            version_start INTEGER NOT NULL,
+            version_end INTEGER,
+            enrichment_json TEXT,
+            enrichment_status TEXT,
+            review_due INTEGER,
+            review_pass INTEGER,
+            content TEXT,
+            veracity REAL,
+            embedding_rejected INTEGER NOT NULL DEFAULT 0,
+            external_calls_json TEXT,
+            split_label_json TEXT,
+            structural_only INTEGER NOT NULL DEFAULT 0 CHECK (structural_only IN (0, 1)),
+            PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+        );
+        CREATE INDEX idx_nodes_open_by_file
+            ON nodes (scope_kind, artifact_id, branch, file_path)
+            WHERE version_end IS NULL;
+    "#;
+
+    /// One integer a statement answers.
+    async fn scalar(storage: &SqliteStorage, sql: &str) -> i64 {
+        storage
+            .conn
+            .query(sql, ())
+            .await
+            .expect("query")
+            .next()
+            .await
+            .expect("row fetch")
+            .expect("one row")
+            .get(0)
+            .expect("integer")
+    }
+
+    /// `(rowid, node_id, uuid)` of every node row, by rowid.
+    async fn node_rows(storage: &SqliteStorage) -> Vec<(i64, String, Option<String>)> {
+        let has_uuid = scalar(
+            storage,
+            "SELECT count(*) FROM pragma_table_info('nodes') WHERE name = 'uuid'",
+        )
+        .await
+            == 1;
+        let uuid = if has_uuid { "uuid" } else { "NULL" };
+        let mut rows = storage
+            .conn
+            .query(
+                &format!("SELECT rowid, node_id, {uuid} FROM nodes ORDER BY rowid"),
+                (),
+            )
+            .await
+            .expect("node rows");
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.expect("row") {
+            out.push((
+                row.get(0).expect("rowid"),
+                row.get(1).expect("node_id"),
+                row.get(2).expect("uuid"),
+            ));
+        }
+        out
+    }
+
+    /// The node ids the keyword index finds for `word`, through the rowid
+    /// join every keyword read uses.
+    async fn keyword_node_ids(storage: &SqliteStorage, word: &str) -> Vec<String> {
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT n.node_id FROM nodes_fts JOIN nodes n ON n.rowid = nodes_fts.rowid
+                 WHERE nodes_fts MATCH ?1 ORDER BY n.node_id",
+                [word],
+            )
+            .await
+            .expect("keyword query");
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.expect("row") {
+            out.push(row.get(0).expect("node_id"));
+        }
+        out
+    }
+
+    /// A legacy graph: pre-uuid nodes with a live keyword index, rowids with a
+    /// gap so a renumbering copy would be caught, two snapshots named, and a
+    /// pre-uuid edge.
+    async fn seed_legacy_graph(storage: &SqliteStorage) {
+        storage
+            .conn
+            .execute_batch(PRE_UUID_NODES_SQL)
+            .await
+            .expect("legacy nodes");
+        storage
+            .ensure_search_schema()
+            .await
+            .expect("keyword index over the legacy table");
+        let insert = |id: &'static str, start: i64, end: Option<i64>, body: &'static str| {
+            storage.conn.execute(
+                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
+                     version_start, version_end, content)
+                 VALUES ('artifact', 'github.com/me/foo', 'main', ?1, 'code.Function', ?1,
+                     ?2, ?3, ?4)",
+                (id, start, end, body),
+            )
+        };
+        insert(
+            "github.com/me/foo@main/a",
+            1_000_000,
+            Some(2_000_000),
+            "qzvalpha",
+        )
+        .await
+        .expect("a@1");
+        insert("github.com/me/foo@main/gone", 1_000_000, None, "qzvgone")
+            .await
+            .expect("gone");
+        insert("github.com/me/foo@main/a", 2_000_000, None, "qzvbeta")
+            .await
+            .expect("a@2");
+        storage
+            .conn
+            .execute(
+                "DELETE FROM nodes WHERE node_id = 'github.com/me/foo@main/gone'",
+                (),
+            )
+            .await
+            .expect("leave a rowid gap");
+        storage
+            .conn
+            .execute_batch(PRE_SPAN_EDGES_SQL)
+            .await
+            .expect("legacy edges");
+        storage
+            .conn
+            .execute(
+                "INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
+                    relation_kind, algo_provenance, confidence, confidence_tier, version_start)
+                 VALUES ('artifact', 'github.com/me/foo', 'main', 'github.com/me/foo@main/a',
+                    'github.com/me/foo@main/b', 'depends_on', 'calls', 'lsp@0.1.0', 0.9,
+                    'EXTRACTED', 2000000)",
+                (),
+            )
+            .await
+            .expect("legacy edge");
+    }
+
+    /// A never-recorded time is exactly one second before the upgrade, so it
+    /// neither equals nor follows it, across a day boundary too.
+    #[test]
+    fn a_backfilled_time_is_one_second_before_the_upgrade() {
+        for (upgraded, expected) in [
+            ("2026-10-09T23:12:40.503Z", "2026-10-09T23:12:39.503Z"),
+            ("2026-10-10T00:00:00.500Z", "2026-10-09T23:59:59.500Z"),
+        ] {
+            let backfilled = backfilled_time(upgraded).expect("in range");
+            assert_eq!(backfilled, expected);
+            let (b, u) = (
+                hylla_sqlite::utc::parse_ms(&backfilled).expect("ms"),
+                hylla_sqlite::utc::parse_ms(upgraded).expect("ms"),
+            );
+            assert!(
+                b < u,
+                "{backfilled} equals or follows the upgrade {upgraded}"
+            );
+        }
+        assert!(
+            matches!(
+                backfilled_time("0000-01-01T00:00:00.999Z"),
+                Err(SqliteError::Time(_))
+            ),
+            "a second before the earliest storable instant is refused, not wrapped"
+        );
+    }
+
+    /// A legacy file gains a uuid on every node and edge row exactly once,
+    /// keeps every rowid so the keyword index still finds the right rows,
+    /// dates every snapshot its windows name as backfilled, and is stamped;
+    /// reopening changes nothing.
+    #[tokio::test]
+    async fn a_legacy_graph_gains_uuids_dated_snapshots_and_a_schema_version_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        seed_legacy_graph(&storage).await;
+        let before = node_rows(&storage).await;
+        assert_eq!(
+            before
+                .iter()
+                .map(|(rowid, _, _)| *rowid)
+                .collect::<Vec<_>>(),
+            [1, 3],
+            "the fixture has a rowid gap"
+        );
+        assert_eq!(storage.schema_version().await.expect("version"), 0);
+
+        let upgrade_began =
+            hylla_sqlite::utc::parse_ms(&hylla_sqlite::utc::now().expect("now")).expect("ms");
+        storage.ensure_schema().await.expect("upgrade");
+        let upgrade_ended =
+            hylla_sqlite::utc::parse_ms(&hylla_sqlite::utc::now().expect("now")).expect("ms");
+
+        // The upgrade ran somewhere in [began, ended]; a backfilled time is one
+        // second before it, so one that equals or follows it lands outside.
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT created_at FROM snapshots WHERE backfilled = 1 ORDER BY snapshot",
+                (),
+            )
+            .await
+            .expect("backfilled times");
+        let mut backfilled: Vec<String> = Vec::new();
+        while let Some(row) = rows.next().await.expect("row") {
+            backfilled.push(row.get(0).expect("created_at"));
+        }
+        assert_eq!(backfilled.len(), 2);
+        for created_at in &backfilled {
+            let ms = hylla_sqlite::utc::parse_ms(created_at).expect("stored form");
+            assert!(
+                (upgrade_began..=upgrade_ended).contains(&(ms + 1_000)),
+                "backfilled {created_at} is not one second before an upgrade in \
+                 [{upgrade_began}, {upgrade_ended}] ms"
+            );
+        }
+
+        let after = node_rows(&storage).await;
+        assert_eq!(after.len(), 2);
+        for ((rowid, id, _), (new_rowid, new_id, uuid)) in before.iter().zip(&after) {
+            assert_eq!((rowid, id), (new_rowid, new_id), "rowid carried over");
+            assert_eq!(uuid.as_deref().map(str::len), Some(36), "{id} has a uuid");
+        }
+        assert_ne!(after[0].2, after[1].2, "each version row its own uuid");
+        assert_eq!(
+            keyword_node_ids(&storage, "qzvbeta").await,
+            ["github.com/me/foo@main/a"]
+        );
+        assert!(keyword_node_ids(&storage, "qzvgone").await.is_empty());
+        assert_eq!(
+            scalar(
+                &storage,
+                "SELECT count(*) FROM edges WHERE length(uuid) = 36"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            scalar(
+                &storage,
+                "SELECT count(*) FROM snapshots WHERE backfilled = 1
+                 AND snapshot IN (1000000, 2000000) AND length(created_at) = 24"
+            )
+            .await,
+            2,
+            "both named snapshots dated, marked backfilled"
+        );
+        assert_eq!(scalar(&storage, "SELECT count(*) FROM snapshots").await, 2);
+        assert_eq!(
+            storage.schema_version().await.expect("version"),
+            CORPUS_SCHEMA_VERSION
+        );
+
+        let snapshots_before = scalar(&storage, "SELECT count(*) FROM snapshots").await;
+        drop(storage);
+        let reopened = SqliteStorage::open_local(&path).await.expect("reopen");
+        reopened.ensure_schema().await.expect("reopen is a no-op");
+        assert_eq!(node_rows(&reopened).await, after, "uuids minted once");
+        assert_eq!(
+            scalar(&reopened, "SELECT count(*) FROM snapshots").await,
+            snapshots_before
+        );
+    }
+
+    /// A fault after the legacy `nodes` table is dropped rolls the whole
+    /// rebuild back, unstamped, and the next open completes it.
+    #[tokio::test]
+    async fn the_nodes_uuid_rebuild_survives_a_fault_mid_rebuild() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        {
+            let storage = SqliteStorage::open_local(&path).await.expect("open");
+            seed_legacy_graph(&storage).await;
+            // RENAME re-parses every view, so one naming a missing table fails
+            // the rebuild after DROP TABLE has already run.
+            storage
+                .conn
+                .execute(
+                    "CREATE VIEW rebuild_fault AS SELECT * FROM no_such_table",
+                    (),
+                )
+                .await
+                .expect("plant fault");
+            let before = node_rows(&storage).await;
+            let err = storage
+                .ensure_schema()
+                .await
+                .expect_err("planted fault must fail the rebuild");
+            assert!(err.to_string().contains("rebuild_fault"), "{err:?}");
+            assert_eq!(node_rows(&storage).await, before, "rows untouched");
+            assert_eq!(
+                scalar(
+                    &storage,
+                    "SELECT count(*) FROM sqlite_master WHERE name = 'nodes_uuid_rebuild'"
+                )
+                .await,
+                0,
+                "no scratch table left"
+            );
+            assert_eq!(storage.schema_version().await.expect("version"), 0);
+            storage
+                .conn
+                .execute("DROP VIEW rebuild_fault", ())
+                .await
+                .expect("clear fault");
+        }
+        let storage = SqliteStorage::open_local(&path).await.expect("reopen");
+        storage.ensure_schema().await.expect("next open completes");
+        assert!(
+            node_rows(&storage)
+                .await
+                .iter()
+                .all(|(_, _, u)| u.is_some())
+        );
+        assert_eq!(
+            storage.schema_version().await.expect("version"),
+            CORPUS_SCHEMA_VERSION
+        );
+    }
+
+    /// A file stamped by a newer build is refused before any DDL runs: no
+    /// table is created and the stamp is left as found.
+    #[tokio::test]
+    async fn a_file_from_a_newer_build_is_refused_untouched() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        let newer = CORPUS_SCHEMA_VERSION + 1;
+        rusqlite::Connection::open(&path)
+            .expect("plain open")
+            .execute_batch(&format!("PRAGMA user_version = {newer}"))
+            .expect("stamp newer");
+
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        let err = storage
+            .ensure_schema()
+            .await
+            .expect_err("a newer file is refused");
+        assert!(
+            matches!(err, SqliteError::SchemaTooNew { found, supported }
+                if found == newer && supported == CORPUS_SCHEMA_VERSION),
+            "{err:?}"
+        );
+        assert!(matches!(
+            storage.schema_version().await,
+            Err(SqliteError::SchemaTooNew { .. })
+        ));
+        assert_eq!(
+            scalar(&storage, "SELECT count(*) FROM sqlite_master").await,
+            0,
+            "nothing created"
+        );
+        assert_eq!(
+            scalar(&storage, "PRAGMA user_version").await,
+            newer,
+            "stamp left as found"
+        );
+    }
+
+    /// A fresh file is stamped at the current version on its first open.
+    #[tokio::test]
+    async fn a_fresh_file_is_stamped_at_the_current_version() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        assert_eq!(
+            storage.schema_version().await.expect("version"),
+            CORPUS_SCHEMA_VERSION
+        );
+    }
+
+    /// `ddl` without its `uuid` column: the table's shape before version 2.
+    fn without_uuid(ddl: &str) -> String {
+        let clause = concat!(
+            "uuid TEXT NOT NULL UNIQUE ",
+            hylla_sqlite::uuid_v4_default!()
+        );
+        let at = ddl.find(clause).expect("a uuid column");
+        let (head, tail) = (&ddl[..at], &ddl[at + clause.len()..]);
+        match tail.strip_prefix(',') {
+            Some(tail) => format!("{head}{tail}"),
+            None => {
+                let comma = head.rfind(',').expect("a column before uuid");
+                format!("{}{}{tail}", &head[..comma], &head[comma + 1..])
+            }
+        }
+    }
+
+    /// Rows in every table version 2 gives a uuid, with rowid gaps, and the
+    /// two indexes those tables carry.
+    const VERSION_1_ROWS_SQL: &str = "
+        INSERT INTO artifacts (rowid, artifact_id, branch, display_name, latest_version)
+            VALUES (3, 'github.com/me/foo', 'main', 'foo', 2000000);
+        INSERT INTO artifact_mutation_epochs (artifact_id, branch, epoch)
+            VALUES ('github.com/me/foo', 'main', 3);
+        INSERT INTO snapshot_versions (rowid, artifact_id, branch, snapshot, label, git_hash)
+            VALUES (2, 'github.com/me/foo', 'main', 1000000, 'v1', 'abc123'),
+                   (7, 'github.com/me/foo', 'main', 2000000, NULL, NULL);
+        INSERT INTO doi_nodes (doi, scope_kind, artifact_id, branch, node_id)
+            VALUES ('10.1/x', 'artifact', 'github.com/me/foo', 'main', 'github.com/me/foo@main/a');
+        INSERT INTO activation (node_id, usage_count, last_used_snapshot)
+            VALUES ('github.com/me/foo@main/a', 2, 1000000);
+        CREATE INDEX idx_doi_nodes_doi ON doi_nodes (doi);
+        CREATE UNIQUE INDEX idx_snapshot_versions_git_hash
+            ON snapshot_versions (artifact_id, branch, git_hash)
+            WHERE git_hash IS NOT NULL;
+    ";
+
+    /// A file as version 1 left it: the six tables without their uuid, a row
+    /// or more in each, stamped 1.
+    fn seed_version_1_file(path: &std::path::Path) {
+        let conn = rusqlite::Connection::open(path).expect("plain open");
+        for (table, _, columns_ddl) in UUID_TABLES {
+            conn.execute_batch(&format!(
+                "CREATE TABLE {table} {}",
+                without_uuid(columns_ddl)
+            ))
+            .unwrap_or_else(|error| panic!("{table}: {error}"));
+        }
+        conn.execute_batch(VERSION_1_ROWS_SQL)
+            .expect("version 1 rows");
+        conn.execute_batch(&naming_checkpoint_columns(
+            "INSERT INTO ingest_checkpoints VALUES (
+                'github.com/me/foo', 'main', 2000000, 1000000,
+                0, NULL, NULL, NULL, NULL, NULL,
+                'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                'applied', 1, x'01', 0, 0, 0, 0, 0, 0, NULL
+            )",
+        ))
+        .expect("version 1 checkpoint");
+        conn.execute_batch("PRAGMA user_version = 1")
+            .expect("stamp 1");
+    }
+
+    /// Every row of `table`, by rowid, each value quoted, the uuid left out.
+    fn rows_without_uuid(conn: &rusqlite::Connection, table: &str) -> Vec<String> {
+        let columns: Vec<String> = table_columns(conn, table)
+            .expect("columns")
+            .into_iter()
+            .filter(|column| column != "uuid")
+            .map(|column| format!("quote({column})"))
+            .collect();
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT rowid || ':' || {} FROM {table} ORDER BY rowid",
+                columns.join(" || ',' || ")
+            ))
+            .expect("prepare");
+        stmt.query_map((), |row| row.get(0))
+            .expect("rows")
+            .collect::<Result<_, _>>()
+            .expect("row")
+    }
+
+    /// The indexes and triggers `table` declares, by name.
+    fn dependents(conn: &rusqlite::Connection, table: &str) -> Vec<(String, String)> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT name, sql FROM sqlite_master
+                 WHERE tbl_name = ?1 AND type IN ('index', 'trigger') AND sql IS NOT NULL
+                 ORDER BY name",
+            )
+            .expect("prepare");
+        stmt.query_map([table], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("rows")
+            .collect::<Result<_, _>>()
+            .expect("row")
+    }
+
+    /// Ranges over every table on disk, not over a list of the ones expected:
+    /// each has a `uuid` column, every row a distinct v4-shaped one. Returns
+    /// `(tables, rows)` read, so a caller can refuse a vacuous pass. The
+    /// keyword index's own tables are the exemption: they index `nodes` rows
+    /// rather than hold rows of their own.
+    fn every_row_has_its_own_uuid(conn: &rusqlite::Connection) -> (usize, i64) {
+        let tables: Vec<String> = conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table'
+                   AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
+                   AND name NOT LIKE 'nodes\\_fts%' ESCAPE '\\'
+                 ORDER BY name",
+            )
+            .expect("prepare")
+            .query_map((), |row| row.get(0))
+            .expect("tables")
+            .collect::<Result<_, _>>()
+            .expect("table");
+        let mut rows = 0;
+        for table in &tables {
+            assert!(
+                has_column(conn, table, "uuid").expect("columns"),
+                "{table} has no uuid column"
+            );
+            let (all, distinct, shaped): (i64, i64, i64) = conn
+                .query_row(
+                    &format!(
+                        "SELECT count(*), count(DISTINCT uuid),
+                                count(*) FILTER (WHERE length(uuid) = 36
+                                    AND substr(uuid, 15, 1) = '4'
+                                    AND uuid NOT GLOB '*[^0-9a-f-]*')
+                         FROM {table}"
+                    ),
+                    (),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .expect("uuid counts");
+            assert_eq!((distinct, shaped), (all, all), "{table}");
+            rows += all;
+        }
+        (tables.len(), rows)
+    }
+
+    /// A version 1 file gains a uuid on every row of every table in one step:
+    /// each row and rowid kept, each index kept, stamped 2, and a second open
+    /// mints nothing new.
+    #[tokio::test]
+    async fn a_version_1_file_gains_a_uuid_on_every_row_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        seed_version_1_file(&path);
+        let (before_rows, before_dependents): (Vec<_>, Vec<_>) = {
+            let conn = rusqlite::Connection::open(&path).expect("plain open");
+            UUID_TABLES
+                .iter()
+                .map(|(table, ..)| (rows_without_uuid(&conn, table), dependents(&conn, table)))
+                .unzip()
+        };
+        assert!(
+            before_rows.iter().all(|rows| !rows.is_empty()),
+            "every table seeded"
+        );
+
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        storage
+            .configure_embedding_dim(std::num::NonZeroU32::new(8).expect("dim"))
+            .expect("configure");
+        storage.ensure_schema().await.expect("upgrade");
+        assert_eq!(storage.schema_version().await.expect("version"), 2);
+        drop(storage);
+
+        let conn = rusqlite::Connection::open(&path).expect("plain open");
+        let (tables, rows) = every_row_has_its_own_uuid(&conn);
+        assert!(
+            tables >= 10 && rows >= 7,
+            "read {tables} tables, {rows} rows"
+        );
+        for (index, (table, ..)) in UUID_TABLES.iter().enumerate() {
+            assert_eq!(
+                rows_without_uuid(&conn, table),
+                before_rows[index],
+                "{table}"
+            );
+            assert_eq!(
+                dependents(&conn, table),
+                before_dependents[index],
+                "{table}"
+            );
+        }
+        let uuids = |conn: &rusqlite::Connection| -> Vec<String> {
+            UUID_TABLES
+                .iter()
+                .flat_map(|(table, ..)| {
+                    conn.prepare(&format!("SELECT uuid FROM {table} ORDER BY rowid"))
+                        .expect("prepare")
+                        .query_map((), |row| row.get::<_, String>(0))
+                        .expect("rows")
+                        .collect::<Result<Vec<_>, _>>()
+                        .expect("uuid")
+                })
+                .collect()
+        };
+        let minted = uuids(&conn);
+        drop(conn);
+
+        let reopened = SqliteStorage::open_local(&path).await.expect("reopen");
+        reopened.ensure_schema().await.expect("reopen is a no-op");
+        drop(reopened);
+        let conn = rusqlite::Connection::open(&path).expect("plain open");
+        assert_eq!(uuids(&conn), minted, "uuids minted once");
+    }
+
+    /// The step is one transaction: a refusal at its LAST table leaves every
+    /// earlier table without its uuid and the file at version 1, and the next
+    /// open completes the whole step.
+    #[tokio::test]
+    async fn the_version_2_step_is_all_or_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        seed_version_1_file(&path);
+        let (last, ..) = UUID_TABLES[UUID_TABLES.len() - 1];
+        rusqlite::Connection::open(&path)
+            .expect("plain open")
+            .execute_batch(&format!("ALTER TABLE {last} ADD COLUMN stray_note TEXT"))
+            .expect("a column the full shape has no place for");
+
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        let error = storage
+            .ensure_schema()
+            .await
+            .expect_err("the stray column refuses the step");
+        assert!(
+            matches!(&error, SqliteError::CorruptRow(detail) if detail.contains("stray_note")),
+            "{error:?}"
+        );
+        assert_eq!(storage.schema_version().await.expect("version"), 1);
+        drop(storage);
+        {
+            let conn = rusqlite::Connection::open(&path).expect("plain open");
+            for (table, scratch, _) in UUID_TABLES {
+                assert!(
+                    !has_column(&conn, table, "uuid").expect("columns"),
+                    "{table}"
+                );
+                let leaked: i64 = conn
+                    .query_row(
+                        "SELECT count(*) FROM sqlite_master WHERE name = ?1",
+                        [scratch],
+                        |row| row.get(0),
+                    )
+                    .expect("scratch");
+                assert_eq!(leaked, 0, "{scratch}");
+            }
+            conn.execute_batch(&format!("ALTER TABLE {last} DROP COLUMN stray_note"))
+                .expect("clear the stray column");
+        }
+
+        let storage = SqliteStorage::open_local(&path).await.expect("reopen");
+        storage.ensure_schema().await.expect("next open completes");
+        assert_eq!(storage.schema_version().await.expect("version"), 2);
+        drop(storage);
+        let (tables, rows) =
+            every_row_has_its_own_uuid(&rusqlite::Connection::open(&path).expect("plain open"));
+        assert!(
+            tables >= 10 && rows >= 7,
+            "read {tables} tables, {rows} rows"
+        );
+    }
+
+    /// A stored row the declared shape refuses (here a checkpoint in a state
+    /// no writer makes, stored past its CHECK) refuses the whole step loudly:
+    /// nothing rebuilt, the file left at version 1, never a row dropped.
+    #[tokio::test]
+    async fn a_row_the_declared_shape_refuses_stops_the_version_2_step() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        seed_version_1_file(&path);
+        rusqlite::Connection::open(&path)
+            .expect("plain open")
+            .execute_batch(
+                "PRAGMA ignore_check_constraints = ON;
+                 UPDATE ingest_checkpoints SET state = 'reserved';",
+            )
+            .expect("a row past its CHECK");
+
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        let error = storage
+            .ensure_schema()
+            .await
+            .expect_err("the refused row stops the step");
+        assert!(
+            error.to_string().contains("CHECK constraint failed"),
+            "{error:?}"
+        );
+        assert_eq!(storage.schema_version().await.expect("version"), 1);
+        drop(storage);
+        let conn = rusqlite::Connection::open(&path).expect("plain open");
+        for (table, ..) in UUID_TABLES {
+            assert!(
+                !has_column(&conn, table, "uuid").expect("columns"),
+                "{table}"
+            );
+        }
+        assert_eq!(
+            rows_without_uuid(&conn, "ingest_checkpoints").len(),
+            1,
+            "the refused row is still there"
+        );
+    }
+
+    /// A fresh store, written through each table's own write path, holds a
+    /// uuid on every row of every table.
+    #[tokio::test]
+    async fn a_fresh_store_gives_every_row_a_uuid() {
+        use hylla_model::{ArtifactRef, Scope, Snapshot};
+        use hylla_storage::{ArtifactMeta, ExternalFact, SnapshotVersion};
+        use hylla_test_support::fixtures::{make_changeset, make_node};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        let artifact = ArtifactRef::new("github.com/me/fresh", "main").expect("ref");
+        let c1 = Snapshot::committed(1).expect("c1").value();
+        let node = make_node(&artifact, "a", c1);
+        storage
+            .upsert_artifact(
+                &artifact,
+                &ArtifactMeta {
+                    display_name: "fresh".into(),
+                    latest_version: Snapshot::new(c1),
+                    split_label: None,
+                    structural_only: false,
+                },
+            )
+            .await
+            .expect("artifact");
+        storage
+            .apply(make_changeset(
+                Scope::Artifact(artifact.clone()),
+                vec![node.clone()],
+            ))
+            .await
+            .expect("apply");
+        storage
+            .record_snapshot_version(
+                &artifact,
+                &SnapshotVersion {
+                    snapshot: Snapshot::new(c1),
+                    version: None,
+                    label: Some("v1".into()),
+                    git_hash: None,
+                },
+            )
+            .await
+            .expect("mapping");
+        storage
+            .record_doi_binding("10.1/x", &Scope::Artifact(artifact.clone()), &node.core.id)
+            .await
+            .expect("doi");
+        storage
+            .record_external_facts(&[ExternalFact {
+                doi: "10.1/x".into(),
+                fact_kind: "retraction".into(),
+                source: "test".into(),
+                payload_json: "{}".into(),
+                retrieved_at: 1_760_051_560_503,
+            }])
+            .await
+            .expect("fact");
+        storage
+            .record_activation(std::slice::from_ref(&node.core.id), Snapshot::new(c1))
+            .await
+            .expect("activation");
+        drop(storage);
+
+        let conn = rusqlite::Connection::open(&path).expect("plain open");
+        let (tables, rows) = every_row_has_its_own_uuid(&conn);
+        assert!(
+            tables >= 10 && rows >= 8,
+            "read {tables} tables, {rows} rows"
+        );
     }
 }

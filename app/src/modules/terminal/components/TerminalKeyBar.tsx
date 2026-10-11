@@ -1,7 +1,10 @@
 import { Button } from "@/components/ui/button";
 import { KeyboardDownGlyph } from "@/components/ui/keyboard-down-glyph";
 import { Textarea } from "@/components/ui/textarea";
+import { AddFiles, NotInserted } from "@/features/attachments/AddFiles";
+import { createHyllaClient, type SavedAttachment } from "@/lib/hylla";
 import { appliedZoom } from "@/lib/useZoom";
+import { useWorkingFolder } from "@/lib/workingFolder";
 import { useKeyboardKeys, useStandingKeys } from "@/mobile/KeyboardKeysBar";
 import { raisesKeyboard } from "@/mobile/keyboardKeys";
 import {
@@ -17,11 +20,13 @@ import {
   PencilEdit02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { invoke } from "@tauri-apps/api/core";
 import {
   type RefObject,
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -36,11 +41,12 @@ import {
   pasteBytes,
   resetModifiers,
   subscribeModifiers,
-  wordAt,
 } from "../lib/keyBar";
 import { KEYS_OPEN_FLAG, useTerminalKeysSlot } from "../lib/keysSlot";
 import { noteTypedInto } from "../lib/mirrorFit";
+import { findLeafCwd } from "../lib/panes";
 import { clampZoom, MAGNIFY_MIN, trackPinch } from "../lib/pinchGesture";
+import { formatDroppedPaths } from "../lib/quoteShellPath";
 import { focusSlot, getSlotForLeaf } from "../lib/rendererPool";
 import {
   applySoftKeyboard,
@@ -54,8 +60,19 @@ import {
   reportPasteFailure,
   writeTerminalClipboard,
 } from "../lib/terminalClipboard";
+import {
+  type HeldWord,
+  holdWordAt,
+  selectedText,
+  selectionIn,
+  wordCellsAt,
+} from "../lib/textLayer";
 import { useTap } from "../lib/useTap";
-import { writeToSession } from "../lib/useTerminalSession";
+import {
+  desktopPtyForLeaf,
+  leafCwd,
+  writeToSession,
+} from "../lib/useTerminalSession";
 import { NerdFontNotice } from "./NerdFontNotice";
 import { modifierNames, TerminalKeySheet } from "./TerminalKeySheet";
 
@@ -213,15 +230,40 @@ function useArmed(macKeyNames: boolean): { marks: string; words: string } {
   };
 }
 
-type Props = { leafId: number };
+type Props = {
+  leafId: number;
+  /** The terminal's folder on the desktop; a file added in Compose belongs to its project. */
+  cwd?: string | null;
+};
+
+/**
+ * `path` written into `value` where the cursor is, as a dropped file's path
+ * is written into a terminal: shell-quoted, with a space either side.
+ */
+export function withPathAt(
+  value: string,
+  path: string,
+  start: number,
+  end: number = start,
+): { value: string; caret: number } {
+  const before = value.slice(0, start);
+  const lead = before === "" || /\s$/.test(before) ? "" : " ";
+  const inserted = `${lead}${formatDroppedPaths([path])}`;
+  return {
+    value: before + inserted + value.slice(end),
+    caret: start + inserted.length,
+  };
+}
 
 /**
  * The keys a phone keyboard lacks, behind one button. A standing row of them
  * took two rows from every terminal, and a full-screen program's prompt and
  * status lines were what it pushed out of view.
  */
-export function TerminalKeyBar({ leafId }: Props) {
+export function TerminalKeyBar({ leafId, cwd = null }: Props) {
   const box = useKeyboardBox();
+  const client = useMemo(() => createHyllaClient(), []);
+  const workingFolder = useWorkingFolder((s) => s.folder);
   const slot = useTerminalKeysSlot();
   const desktopOs = useDesktopPlatform();
   const desktopIsMac = desktopOs === "macos";
@@ -276,6 +318,20 @@ export function TerminalKeyBar({ leafId }: Props) {
     }
   };
 
+  // The sheet leaves the terminal free to touch, so a tap that types into it
+  // brings the keyboard up under the sheet. The keyboard rising is the
+  // reader going back to typing: the sheet goes, as the keyboard replaced it.
+  // A rise, never the keyboard simply being up: it is still sliding away
+  // as the sheet opens.
+  const keyboardUp = box?.keyboard === true;
+  const keyboardWasUpBefore = useRef(keyboardUp);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the keyboard's rise is the trigger; `open` and `setSheet` are read as they stand then.
+  useEffect(() => {
+    const rose = keyboardUp && !keyboardWasUpBefore.current;
+    keyboardWasUpBefore.current = keyboardUp;
+    if (rose && open) setSheet(false, false);
+  }, [keyboardUp]);
+
   // The sheet covers the bottom of the screen. The terminal ends above it,
   // so a key's effect on the prompt is seen while the sheet is still open.
   useLayoutEffect(() => {
@@ -313,7 +369,7 @@ export function TerminalKeyBar({ leafId }: Props) {
       void pasteClipboard(leafId);
     } else {
       const term = getSlotForLeaf(leafId)?.term;
-      const text = term?.getSelection() ?? "";
+      const text = term ? selectedText(term) : "";
       if (text) void writeTerminalClipboard(text);
     }
   };
@@ -351,6 +407,49 @@ export function TerminalKeyBar({ leafId }: Props) {
     setDraft("");
     closeCompose();
   };
+  // The folder the shell is in, asked of the desktop as the bar appears and
+  // again as Compose opens: a mirrored terminal's tab carries none, because
+  // the link does not pass on the shell's own folder reports.
+  const [shellDir, setShellDir] = useState<string | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `composing` is the trigger; the shell may have moved since the bar appeared.
+  useEffect(() => {
+    if (cwd !== null) return;
+    const id = desktopPtyForLeaf(leafId);
+    if (id === null) return;
+    let live = true;
+    invoke<string | null>("pty_cwd", { id }).then(
+      (dir) => live && setShellDir(dir),
+      // Not knowing is said where it matters: the "+" refuses then.
+      (e: unknown) => console.warn("[hylla] the terminal's folder:", e),
+    );
+    return () => {
+      live = false;
+    };
+  }, [composing, cwd, leafId]);
+  // A file added here is saved on the desktop; its path there is what the
+  // terminal's program is given: written where Compose's cursor was while
+  // Compose is open, else typed into the terminal as one paste, never run.
+  const givePath = (saved: SavedAttachment) => {
+    const field = composeRef.current;
+    if (field === null) {
+      if (!sendPaste(leafId, formatDroppedPaths([saved.path]))) {
+        throw new NotInserted(
+          "Saved. No shell to type it into.",
+          `Saved to ${saved.path}`,
+        );
+      }
+      return;
+    }
+    const value = field.value;
+    const start = field.selectionStart ?? value.length;
+    const end = field.selectionEnd ?? start;
+    const next = withPathAt(value, saved.path, start, end);
+    flushSync(() => {
+      setDraft(next.value);
+      setComposeNote(null);
+    });
+    field.setSelectionRange(next.caret, next.caret);
+  };
 
   const buttons = (
     <div
@@ -359,6 +458,15 @@ export function TerminalKeyBar({ leafId }: Props) {
       aria-label="Terminal keys"
       className="flex shrink-0 items-center gap-1"
     >
+      {/* Far left, beside Compose: the one "+" on this bar (DL-532). */}
+      <AddFiles
+        client={client}
+        dir={cwd ?? shellDir ?? leafCwd(leafId) ?? workingFolder}
+        pasteFrom={composing ? composeRef : undefined}
+        compact
+        inBar
+        onSaved={givePath}
+      />
       <Button
         variant={armed.marks ? "default" : "outline"}
         size="touch"
@@ -369,7 +477,8 @@ export function TerminalKeyBar({ leafId }: Props) {
           armed.words ? `Keys. ${armed.words} held for the next key.` : "Keys"
         }
         onMouseDown={keepFocus}
-        onClick={() => setSheet(true)}
+        // It announces itself as expandable, so a second press collapses.
+        onClick={() => setSheet(!open)}
       >
         {/* The strip's one font, as Compose beside it; the marks in the font
             that has them (`font-keys`). */}
@@ -435,7 +544,7 @@ export function TerminalKeyBar({ leafId }: Props) {
           />
           {/* On the page before it has anything to say: a live region added
               with its words already in it is not read out. */}
-          <p id={composeNoteId} role="status" className="px-1 text-sm">
+          <p id={composeNoteId} role="status" className="px-1 text-body">
             {composeNote}
           </p>
           <div className="flex justify-end gap-1">
@@ -496,11 +605,12 @@ export function TerminalKeyBar({ leafId }: Props) {
 }
 
 /**
- * xterm 6.0.0 owns no touch gesture (pinch, long-press select), so the phone
- * gets them here: pinch magnifies the pixels for as long as the fingers are
- * down, a long-press opens the edit menu a text field's long-press opens:
- * Copy for the word under the finger, and Paste wherever it lands. The grid
- * is no text field, so the system's own menu never comes for it.
+ * xterm 6.0.0 owns no touch gesture, so the phone gets them here: pinch
+ * magnifies the pixels for as long as the fingers are down. A long-press on
+ * words is the system's: it selects them, with handles and its Copy menu, in
+ * the text laid over the grid (`textLayer.ts`). A long-press where there are
+ * none opens Paste, as a text field's empty space does; the grid is no text
+ * field, so the system offers no Paste of its own.
  *
  * The magnifier is deliberately not a font change: the font is what the grid
  * is measured from, so writing it would refit, resize the pty, and reflow the
@@ -543,48 +653,55 @@ function useTerminalGestures(
       timer: ReturnType<typeof setTimeout>;
     } | null = null;
     let pressed = false;
+    /**
+     * The word a press that ends now selects, held by its cells: output
+     * arriving while the finger is down lays its row again.
+     */
+    let liftSelects: HeldWord | null = null;
+    const dropLift = () => {
+      liftSelects?.dispose();
+      liftSelects = null;
+    };
     const cancelPress = () => {
       if (press) clearTimeout(press.timer);
       press = null;
     };
-    /** Selects the word under (x, y); false where there is none. */
-    const selectWord = (x: number, y: number): boolean => {
+    const longPress = (x: number, y: number) => {
       const term = getSlotForLeaf(leafId)?.term;
-      const screen = term?.element?.querySelector(".xterm-screen");
-      if (!term || !screen) return false;
-      const r = screen.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) return false;
-      const col = Math.floor((x - r.left) / (r.width / term.cols));
-      const row = Math.floor((y - r.top) / (r.height / term.rows));
-      if (col < 0 || col >= term.cols || row < 0 || row >= term.rows) {
-        return false;
+      if (!term || !wordCellsAt(term, x, y)) {
+        pressed = true;
+        setAt({ x, y });
+        return;
       }
-      const bufRow = term.buffer.active.viewportY + row;
-      const line =
-        term.buffer.active.getLine(bufRow)?.translateToString(false) ?? "";
-      const word = wordAt(line, col);
-      if (!word) return false;
-      term.select(word.start, bufRow, word.length);
-      return true;
-    };
-    const openMenu = (x: number, y: number) => {
-      // A selection left from an earlier press is not what this one is for.
-      getSlotForLeaf(leafId)?.term.clearSelection();
-      const word = selectWord(x, y);
+      // The system selects the word itself, except while the terminal's own
+      // input has the focus: iOS then gives the press to that field. The
+      // field lets go, which takes the keyboard down as a selection anywhere
+      // else does, and the word is selected once the finger lifts: a
+      // selection made under the finger is dropped when the press ends.
+      const typing = document.activeElement;
+      if (!(typing instanceof HTMLElement) || !el.contains(typing)) return;
+      const word = holdWordAt(term, x, y);
+      if (!word) return;
       pressed = true;
-      setAt({ x, y, word });
+      dropLift();
+      liftSelects = word;
+      typing.blur();
     };
     const onStart = (e: TouchEvent) => {
       setAt(null);
       cancelPress();
       if (e.touches.length !== 1) return;
+      // While words are selected a press is the selection's: its handles, or
+      // the system's own press that moves or drops it. A menu of ours would
+      // open over the system's.
+      if (selectionIn(el)) return;
       const { clientX: x, clientY: y } = e.touches[0];
       press = {
         x,
         y,
         timer: setTimeout(() => {
           press = null;
-          openMenu(x, y);
+          longPress(x, y);
         }, LONG_PRESS_MS),
       };
     };
@@ -604,6 +721,14 @@ function useTerminalGestures(
         pressed = false;
         e.preventDefault();
       }
+      const word = liftSelects;
+      liftSelects = null;
+      if (word && e.type === "touchend") {
+        setTimeout(() => {
+          word.select();
+          word.dispose();
+        }, 0);
+      } else word?.dispose();
     };
     const opts = { capture: true, passive: false } as const;
     el.addEventListener("touchstart", onStart, opts);
@@ -612,6 +737,7 @@ function useTerminalGestures(
     el.addEventListener("touchcancel", onEnd, opts);
     return () => {
       cancelPress();
+      dropLift();
       unpinch();
       // Unbinding mid-pinch reports no release, and a left-behind scale or
       // clip would outlive the gesture on a surface that is still on screen.
@@ -624,11 +750,24 @@ function useTerminalGestures(
       el.removeEventListener("touchcancel", onEnd, opts);
     };
   }, [surface, leafId]);
+  // A press on no words answers with Paste alone. iOS can still select the
+  // nearest words for the same press, and its Copy menu would open over them
+  // beside ours: while Paste is offered, any selection in the grid is that one.
+  useEffect(() => {
+    const el = surface?.current;
+    if (!el || at === null) return;
+    const drop = () => {
+      if (selectionIn(el)) el.ownerDocument.getSelection()?.removeAllRanges();
+    };
+    drop();
+    el.ownerDocument.addEventListener("selectionchange", drop);
+    return () => el.ownerDocument.removeEventListener("selectionchange", drop);
+  }, [surface, at]);
   return { at, dismiss: () => setAt(null) };
 }
 
-/** Where a long-press landed, and whether it selected a word there. */
-type PressedAt = { x: number; y: number; word: boolean };
+/** Where a long-press with no words under it landed. */
+type PressedAt = { x: number; y: number };
 
 /** Space kept between the menu and the screen's edge, and the finger. */
 const MENU_GAP_PX = 12;
@@ -675,35 +814,22 @@ function TerminalEditMenu({
       top: above >= MENU_GAP_PX ? above : at.y + MENU_GAP_PX * 2,
     });
   }, [at]);
-  const term = () => getSlotForLeaf(leafId)?.term;
   return (
     <div
       ref={menuRef}
       role="toolbar"
       aria-label="Edit"
       data-testid="terminal-edit-menu"
-      className="fixed z-50 flex gap-1 rounded-full border bg-background p-1 shadow-md"
+      className="fixed z-50 flex gap-1 rounded-lg border bg-background p-1 shadow-md"
       style={
         place
           ? { left: place.left, top: place.top }
           : { left: at.x, top: at.y, visibility: "hidden" }
       }
     >
-      {at.word ? (
-        <EditMenuItem
-          label="Copy"
-          onTap={() => {
-            const text = term()?.getSelection() ?? "";
-            if (text) void writeTerminalClipboard(text);
-            term()?.clearSelection();
-            dismiss();
-          }}
-        />
-      ) : null}
       <EditMenuItem
         label="Paste"
         onTap={() => {
-          term()?.clearSelection();
           dismiss();
           void pasteClipboard(leafId);
         }}
@@ -714,16 +840,18 @@ function TerminalEditMenu({
 
 function PhoneTerminalControls({
   leafId,
+  cwd,
   surface,
 }: {
   leafId: number;
+  cwd: string | null;
   surface?: RefObject<HTMLElement | null>;
 }) {
   const { at, dismiss } = useTerminalGestures(surface, leafId);
   return (
     <>
       <NerdFontNotice />
-      <TerminalKeyBar leafId={leafId} />
+      <TerminalKeyBar leafId={leafId} cwd={cwd} />
       {at ? (
         <TerminalEditMenu leafId={leafId} at={at} dismiss={dismiss} />
       ) : null}
@@ -754,6 +882,7 @@ export function ActiveTerminalKeyBar({
     <PhoneTerminalControls
       key={tab.activeLeafId}
       leafId={tab.activeLeafId}
+      cwd={findLeafCwd(tab.paneTree, tab.activeLeafId) ?? tab.cwd ?? null}
       surface={surface}
     />
   );

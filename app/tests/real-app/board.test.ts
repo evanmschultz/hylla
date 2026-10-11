@@ -1,7 +1,10 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { entryHeadClashes } from "../e2e/entry-head";
+import { foldBarFaults } from "../e2e/fold-bars";
+import { threadBesideNewComment, typedLineFaults } from "../e2e/typed-line";
 import { workWrite, workWrites } from "../e2e/work-writes";
 import { WebDriver } from "./webdriver";
 
@@ -32,6 +35,8 @@ const declared =
   WEBDRIVER !== undefined && DATA !== undefined && CLI !== undefined;
 
 const ORCH = "realapp-orchestrator";
+/** An agent id of one word with nowhere to break, as many are. */
+const LONG_AUTHOR = "realappbuilderwithalongagentnamenowheretobreak";
 const BELL = 'button[title="Agent notifications"]';
 
 describe.skipIf(!declared)("the board on the real desktop app", () => {
@@ -63,13 +68,55 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     return { key, cardId: card.node_id, questionId: asked.node_id };
   }
 
-  /** The bell's question rows, by their words. */
+  /** The bell's question rows, by their words, which say "Question" first. */
   const bellRows = () =>
     wd.run<string[]>(
       `return [...document.querySelectorAll('[role="dialog"] button')]
          .map((b) => b.textContent ?? "")
-         .filter((t) => t.includes("board question"));`,
+         .filter((t) => t.startsWith("Question · "));`,
     );
+
+  /**
+   * Picks a sort as a person does: the board's search opened from its header
+   * row's magnifier (DL-557), then the control, then the option.
+   */
+  async function pickSort(name: string): Promise<void> {
+    if (
+      await wd.run<boolean>(
+        `return document.querySelector('[data-testid="kanban-sort"]') === null;`,
+      )
+    ) {
+      await wd.click(
+        await wd.until("the search's magnifier", () =>
+          wd.find('[data-testid="kanban-search-open"]'),
+        ),
+      );
+    }
+    await wd.click(
+      await wd.until("the sort control", () =>
+        wd.find('[data-testid="kanban-sort"]'),
+      ),
+    );
+    const option = await wd.until(`the ${name} option`, () =>
+      wd
+        .run<boolean>(
+          `const o = [...document.querySelectorAll('[role="option"]')]
+             .find((o) => (o.textContent ?? "").trim() === arguments[0]);
+           o?.setAttribute("data-realapp-option", "");
+           return o !== undefined;`,
+          name,
+        )
+        .then((found) => (found ? wd.find("[data-realapp-option]") : null)),
+    );
+    await wd.click(option);
+    await wd.until(`sorted ${name}`, async () =>
+      (await wd.run<string>(
+        `return document.querySelector('[data-testid="kanban-sort"]')?.textContent ?? "";`,
+      )) === `Sort: ${name}`
+        ? true
+        : null,
+    );
+  }
 
   /** Opens the bell, reads its question rows, and closes it again. */
   async function rowsInBell(): Promise<string[]> {
@@ -109,28 +156,65 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     );
   }, 60_000);
 
-  /** Shows the board where it lives, as a person would: its sidebar, its tab. */
-  async function showBoard(): Promise<void> {
-    if (await wd.find("[data-board-page]")) return;
-    const rail = await wd.find('button[aria-label="Show Hylla"]');
-    if (rail) await wd.click(rail);
-    const tab = await wd.until("the Board tab", () =>
-      wd
-        .run<boolean>(
-          `const tab = [...document.querySelectorAll("button")]
-             .find((b) => (b.textContent ?? "").trim() === "Board");
-           tab?.setAttribute("data-realapp-board-tab", "");
-           return tab !== undefined;`,
-        )
-        .then((found) => (found ? wd.find("[data-realapp-board-tab]") : null)),
-    );
-    if (!(await wd.find("[data-board-page]"))) await wd.click(tab);
-    await wd.until("the board in the page", () => wd.find("[data-board-page]"));
+  /**
+   * Shows the board where it lives, as a person would: its sidebar, its tab.
+   * A card left open there is gone back from, card by card, as a person does
+   * (‹ is history back, DL-607), until the board itself shows; `keepCard`
+   * leaves it open.
+   */
+  async function showBoard({ keepCard = false } = {}): Promise<void> {
+    if (!(await wd.find("[data-board-page]"))) {
+      const tab = await wd.hyllaTab("Board");
+      if (!(await wd.find("[data-board-page]"))) await wd.click(tab);
+      await wd.until("the board in the page", () =>
+        wd.find("[data-board-page]"),
+      );
+    }
+    if (keepCard) return;
+    const shownCard = () =>
+      wd.run<string | null>(
+        `return document.querySelector('[data-testid="kanban-card-detail"]')?.dataset.cardId ?? null;`,
+      );
+    for (let i = 0; i < 6; i++) {
+      const id = await shownCard();
+      if (id === null) return;
+      await wd.click(
+        await wd.until("Back", () =>
+          wd.find('[data-testid="kanban-card-back"]'),
+        ),
+      );
+      await wd.until("that card gone back from", async () =>
+        (await shownCard()) !== id ? true : null,
+      );
+    }
+    throw new Error("Back never reached the board");
   }
 
   afterAll(async () => {
     await wd?.close();
   });
+
+  /**
+   * Opens the open card's header as a person does, by a press on its title:
+   * a card opens with it folded (DL-605 item 3). Nothing if it is open.
+   */
+  async function openHeader(): Promise<void> {
+    const head = () =>
+      wd.run<string | null>(
+        `return document.querySelector('[data-testid="kanban-card-detail"]')?.getAttribute("data-card-head") ?? null;`,
+      );
+    if ((await head()) === "shown") return;
+    await wd.click(
+      await wd.until("the title", () =>
+        wd.find(
+          '[data-testid="kanban-card-detail"] [data-testid="kanban-card-head-toggle"]',
+        ),
+      ),
+    );
+    await wd.until("the header open", async () =>
+      (await head()) === "shown" ? true : null,
+    );
+  }
 
   /** axe-core, run inside the real WKWebView on `selector`. */
   async function axe(selector: string, rules: object): Promise<unknown[]> {
@@ -147,7 +231,60 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     );
   }
 
+  /**
+   * Reloads the page and returns, the moment the new page's bridge answers,
+   * whether the sidebars were drawn by then.
+   */
+  async function reloadToTheBridge(): Promise<boolean> {
+    await wd.run("window.__realappOldPage = true; return true;");
+    // A script the reload cuts off is never answered, and the driver would
+    // wait out its whole script timeout before the next try.
+    await wd.scriptTimeout(1_000);
+    try {
+      // The reload may cut off this very script's answer.
+      await wd
+        .run("setTimeout(() => location.reload(), 0); return true;")
+        .catch(() => undefined);
+      // Polled with no pause: the moment between the bridge and the sidebars
+      // is short on an idle machine.
+      const deadline = Date.now() + 30_000;
+      for (;;) {
+        const now = await wd
+          .run<{ fresh: boolean; drawn: boolean }>(
+            `return {
+               fresh: window.__realappOldPage === undefined && typeof window.__TAURI_INTERNALS__?.invoke === 'function',
+               drawn: document.querySelector('aside[data-sidebar-group]') !== null,
+             };`,
+          )
+          .catch(() => null);
+        if (now?.fresh) return now.drawn;
+        if (Date.now() > deadline) throw new Error("the page never reloaded");
+      }
+    } finally {
+      await wd.scriptTimeout(30_000);
+    }
+  }
+
+  it("reaches the board from a page that has only just loaded", async () => {
+    // The bridge answers before the app has drawn its sidebars; a spec
+    // starting then must still find the board, as a person waits and looks.
+    // Only a start inside that moment proves it, so the page reloads until
+    // one lands there.
+    let drawn = true;
+    for (let tries = 0; drawn && tries < 5; tries++)
+      drawn = await reloadToTheBridge();
+    expect(
+      drawn,
+      "five reloads all drew the sidebars before the bridge answered: the case never started where it must",
+    ).toBe(false);
+    await showBoard();
+    expect(await wd.find("[data-board-page]")).not.toBeNull();
+  }, 60_000);
+
   it("opens a bell question in the board's place, takes the row out, and Back returns", async () => {
+    // From the board itself: a card left open would be where Back returns,
+    // since Back is history back (DL-607).
+    await showBoard();
     // This run's own words: a row an earlier run left in the bell is not it.
     const PAD = `Pad the strip ${stamp}`;
     const q = mint(
@@ -218,24 +355,32 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     );
     // Markdown, rendered: no marks on screen.
     const words = await wd.run<string>(
-      `const h = document.querySelector('[data-testid="kanban-card-detail"] [data-question-id] > h4');
+      `const h = document.querySelector('[data-testid="kanban-card-detail"] [data-question-id] > h3');
        return h?.textContent ?? "";`,
     );
     expect(words).toBe(`${PAD} by 16px?`);
-    // Where the card puts focus once it has settled: the question's box.
-    await wd.until("focus in the answer box", async () =>
+    // Where the card puts focus once it has settled: the pinned box, replying
+    // to the question, and named by it.
+    await wd.until("focus in the reply box", async () =>
       (await wd.run<string | null>(
-        `return document.activeElement?.closest('[data-question-id]')?.getAttribute("data-question-id") ?? null;`,
+        `const box = document.activeElement;
+         if (!box?.closest('[data-card-dock]')) return null;
+         const named = (box.getAttribute("aria-labelledby") ?? "").split(" ")[1];
+         return document.getElementById(named)?.closest('[data-question-id]')?.getAttribute("data-question-id") ?? null;`,
       )) === q.questionId
         ? true
         : null,
     );
     await shot("board-2-card-from-bell");
     // The body starts at `##`: it is placed by its own top heading, so `Why`
-    // sits one level under the card's title, never two, and reads smaller.
+    // sits one level under the card's title, never two, and reads smaller
+    // than the title shown whole.
+    await openHeader();
     await wd.click(
-      await wd.until("About this card", () =>
-        wd.find('[data-testid="kanban-card-detail"] details summary'),
+      await wd.until("the card's Details arrow", () =>
+        wd.find(
+          '[data-testid="kanban-card-detail"] button[aria-label="Show details"]',
+        ),
       ),
     );
     const outline = await wd.until("the body's heading", async () => {
@@ -312,9 +457,10 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
         (await rowsInBell()).some((r) => r.includes(ELSEWHERE)) ? true : null,
       30_000,
     );
+    // No board tool writes as the person, so another agent answers.
     workWrite("hylla_question_answer", {
       question_id: other.questionId,
-      author: "developer",
+      author: "reviewer",
       body: "Yes, on the phone.",
     });
     await wd.until(
@@ -324,6 +470,319 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       30_000,
     );
   }, 120_000);
+
+  /**
+   * DL-546 item 5: a comment someone else writes notifies like a question: a
+   * bubble on the card and a row in the bell that says "Comment" first. Sent
+   * as an escalation, it also puts the card back on top of its column under
+   * "Newest first", while "Oldest first" keeps it where it was created.
+   */
+  it("wears a bubble and a bell row for someone else's comment, and an escalation tops its column", async () => {
+    await showBoard();
+    const make = (what: string) => {
+      const key = `realapp-${what}-${stamp}`;
+      const card = workWrite("hylla_card_create", {
+        card_id: key,
+        author: ORCH,
+        column: "backlog",
+        // Long enough that the bell cuts it short.
+        title: `Real app ${what} ${stamp}, with a title too long for one bell row`,
+        body: "Plain text.",
+      }) as { node_id: string };
+      return { key, cardId: card.node_id };
+    };
+    const older = make("comment-older");
+    const newer = make("comment-newer");
+    /** The backlog's board cards, top to bottom, by node id. */
+    const backlog = () =>
+      wd.run<string[]>(
+        `return [...document.querySelectorAll('[data-column="backlog"] [data-board-card-id]')]
+           .map((b) => b.getAttribute("data-board-card-id"));`,
+      );
+    const above = async (a: string, b: string) => {
+      const ids = await backlog();
+      const ia = ids.indexOf(a);
+      const ib = ids.indexOf(b);
+      return ia >= 0 && ib >= 0 && ia < ib;
+    };
+    await wd.until(
+      "the newer card above the older",
+      async () => ((await above(newer.cardId, older.cardId)) ? true : null),
+      30_000,
+    );
+    const bubble = (id: string) =>
+      wd.run<boolean>(
+        `return document.querySelector('[data-board-card-id="${id}"] [data-unseen]') != null;`,
+      );
+    expect(await bubble(older.cardId)).toBe(false);
+    await shot("board-23-before-comment");
+
+    const written = workWrite("hylla_card_comment", {
+      card_key: older.key,
+      author: ORCH,
+      body: "Look at this when you can.",
+    }) as { notify?: { status: string } };
+    expect(written.notify, JSON.stringify(written)).toBeDefined();
+    await wd.until(
+      "the comment's bubble",
+      async () => ((await bubble(older.cardId)) ? true : null),
+      30_000,
+    );
+    await wd.run(
+      `document.querySelector('[data-board-card-id="${older.cardId}"]')?.scrollIntoView({ block: "center" });`,
+    );
+    await shot("board-24-comment-bubble");
+    const bell = await wd.until("the bell", () => wd.find(BELL));
+    await wd.click(bell);
+    // The row as it is drawn: its words, and whether the kind and the title
+    // each show whole or are cut short.
+    const row = await wd.until(
+      "the comment in the bell",
+      () =>
+        wd.run<{ words: string; kindCut: boolean; titleCut: boolean } | null>(
+          `const row = [...document.querySelectorAll('[role="dialog"] button')]
+             .find((b) => (b.textContent ?? "").includes(arguments[0]));
+           if (!row) return null;
+           const kind = row.querySelector("[data-board-kind]");
+           const title = row.querySelector(".truncate");
+           return {
+             words: row.textContent ?? "",
+             kindCut: kind.scrollWidth > kind.clientWidth,
+             titleCut: title.scrollWidth > title.clientWidth,
+           };`,
+          `Real app comment-older ${stamp}`,
+        ),
+      30_000,
+    );
+    expect(row.words.startsWith("Comment · Real app comment-older")).toBe(true);
+    expect(row.kindCut, "the kind shows whole").toBe(false);
+    expect(row.titleCut, "the long title is the part cut short").toBe(true);
+    await shot("board-25-comment-in-bell");
+    // Closed at the bell itself: with the board's panel open, Escape lands in
+    // the panel rather than the popover.
+    await wd.click(bell);
+    await wd.until("the bell closed", async () =>
+      (await wd.run<boolean>(
+        `return document.querySelector('[role="dialog"]') === null`,
+      ))
+        ? true
+        : null,
+    );
+    expect(await above(newer.cardId, older.cardId)).toBe(true);
+
+    workWrite("hylla_card_comment", {
+      card_key: older.key,
+      author: ORCH,
+      body: "This one needs you now.",
+      escalate: true,
+    });
+    await wd.until(
+      "the escalated card on top",
+      async () => ((await above(older.cardId, newer.cardId)) ? true : null),
+      30_000,
+    );
+    await wd.run(
+      `document.querySelector('[data-column="backlog"]')?.scrollIntoView({ block: "start" });`,
+    );
+    await shot("board-26-escalated-on-top");
+
+    // Oldest first goes by creation, which an escalation does not move.
+    await pickSort("Oldest first");
+    await wd.until(
+      "the older card above the newer, oldest first",
+      async () => ((await above(older.cardId, newer.cardId)) ? true : null),
+      30_000,
+    );
+    const order = await backlog();
+    expect(order.indexOf(older.cardId)).toBeLessThan(
+      order.indexOf(newer.cardId),
+    );
+    await wd.run(
+      `document.querySelector('[data-board-card-id="${older.cardId}"]')?.scrollIntoView({ block: "center" });`,
+    );
+    await shot("board-27-escalated-oldest-first");
+    // The sort is kept on this device: put back the one the others expect.
+    await pickSort("Newest first");
+    await wd.until(
+      "the escalated card on top again",
+      async () => ((await above(older.cardId, newer.cardId)) ? true : null),
+      30_000,
+    );
+  }, 120_000);
+
+  /**
+   * DL-546 item 5: with the card open, a comment someone else writes shows in
+   * its thread at the next read, marked New. A reader at the end of the card
+   * is taken to it; one reading higher up gets a "New comment" button instead.
+   */
+  it("shows a comment written while the card is open, marked new, and offers a way to it", async () => {
+    await showBoard();
+    const key = `realapp-live-${stamp}`;
+    const card = workWrite("hylla_card_create", {
+      card_id: key,
+      author: ORCH,
+      column: "backlog",
+      title: `Real app live comment ${stamp}`,
+      body: "Plain text.",
+    }) as { node_id: string };
+    // Enough thread that the card scrolls.
+    const long = Array.from(
+      { length: 24 },
+      (_, i) => `Line ${i + 1} of an earlier note.`,
+    ).join("\n\n");
+    for (const n of [1, 2])
+      workWrite("hylla_card_comment", {
+        card_key: key,
+        author: ORCH,
+        body: `Earlier note ${n}.\n\n${long}`,
+      });
+    const opener = await wd.until(
+      "the card on the board",
+      () => wd.find(`[data-board-card-id="${card.node_id}"]`),
+      30_000,
+    );
+    await wd.click(opener);
+    await wd.until("the card open", () =>
+      wd.find('[data-testid="kanban-card-detail"]'),
+    );
+    await wd.until(
+      "its thread",
+      async () =>
+        (await wd.run<number>(
+          `return document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]').length;`,
+        )) === 2
+          ? true
+          : null,
+      30_000,
+    );
+    const scrollBody = (to: "top" | "end") =>
+      wd.run(
+        `const b = document.querySelector('[data-testid="kanban-card-body"]');
+         b.scrollTop = arguments[0] === "top" ? 0 : b.scrollHeight;
+         b.dispatchEvent(new Event("scroll"));`,
+        to,
+      );
+    /** Where an entry is, against what the card's body shows. */
+    const place = (id: string) =>
+      wd.run<{ fresh: boolean; inView: boolean; focused: boolean } | null>(
+        `const el = [...document.querySelectorAll('[data-entry-id]')]
+           .find((e) => e.dataset.entryId === arguments[0]);
+         if (!el) return null;
+         const body = document.querySelector('[data-testid="kanban-card-body"]').getBoundingClientRect();
+         const r = el.getBoundingClientRect();
+         return {
+           fresh: el.hasAttribute("data-entry-new"),
+           inView: r.top >= body.top - 1 && r.top < body.bottom,
+           focused: document.activeElement === el,
+         };`,
+        id,
+      );
+    const jump = () =>
+      wd.run<boolean>(
+        `const b = [...document.querySelectorAll('[data-testid="kanban-card-detail"] button')]
+           .find((b) => (b.textContent ?? "").startsWith("New comment"));
+         b?.setAttribute("data-realapp-jump", "");
+         return b !== undefined;`,
+      );
+
+    // At the end of the card: it is brought into view. Its author is one long
+    // word, as an agent's id often is: it wraps within its own room and never
+    // runs under New, the Rendered and Raw switch or the fold arrow.
+    await scrollBody("end");
+    const atEnd = workWrite("hylla_card_comment", {
+      card_key: key,
+      author: LONG_AUTHOR,
+      body: "Built it. **Ready** for a look.",
+    }) as { node_id: string };
+    const shownAtEnd = await wd.until(
+      "the new comment at the end",
+      async () => {
+        const p = await place(atEnd.node_id);
+        return p?.fresh ? p : null;
+      },
+      30_000,
+    );
+    expect(shownAtEnd.inView).toBe(true);
+    expect(await jump()).toBe(false);
+    expect(
+      await wd.run<string[]>(
+        `const el = [...document.querySelectorAll('[data-entry-id]')]
+           .find((e) => e.dataset.entryId === arguments[0]);
+         return (${entryHeadClashes.toString()})(el);`,
+        atEnd.node_id,
+      ),
+    ).toEqual([]);
+    // The New mark is small text: it must still read against the card.
+    expect(
+      await axe('[data-testid="kanban-card-detail"]', {
+        runOnly: { type: "rule", values: ["color-contrast"] },
+      }),
+    ).toEqual([]);
+    await shot("board-28-live-comment-at-end");
+
+    // Higher up: nothing moves, and a button offers the way down.
+    await scrollBody("top");
+    const higher = workWrite("hylla_card_comment", {
+      card_key: key,
+      author: "realapp-builder",
+      body: "One more thing.",
+    }) as { node_id: string };
+    await wd.until(
+      "the New comment button",
+      async () => ((await jump()) ? true : null),
+      30_000,
+    );
+    const waiting = await place(higher.node_id);
+    expect(waiting?.fresh).toBe(true);
+    expect(waiting?.inView).toBe(false);
+    expect(
+      await wd.run<number>(
+        `return document.querySelector('[data-testid="kanban-card-body"]').scrollTop;`,
+      ),
+    ).toBe(0);
+    expect(
+      await axe('[data-testid="kanban-card-detail"]', {
+        runOnly: { type: "rule", values: ["color-contrast"] },
+      }),
+    ).toEqual([]);
+    await shot("board-29-new-comment-button");
+    await wd.click(
+      await wd.until("the button", () => wd.find("[data-realapp-jump]")),
+    );
+    // The button goes once pressed; then the comment is where the reader is.
+    const landed = await wd.until("the button gone", async () =>
+      (await jump()) ? null : place(higher.node_id),
+    );
+    const active = await wd.run<string>(
+      `const a = document.activeElement;
+       const body = document.querySelector('[data-testid="kanban-card-body"]');
+       const b = body.getBoundingClientRect();
+       const r = a ? a.getBoundingClientRect() : null;
+       const head = document.querySelector('[data-testid="kanban-card-detail"]')?.getAttribute("data-card-head");
+       return (a ? a.tagName + " " + (a.getAttribute("data-entry-id") ?? a.textContent?.slice(0, 40)) : "none")
+         + " at " + (r ? Math.round(r.top) + ".." + Math.round(r.bottom) : "-")
+         + " in a body at " + Math.round(b.top) + ".." + Math.round(b.bottom)
+         + " scrolled " + Math.round(body.scrollTop) + " of " + Math.round(body.scrollHeight - body.clientHeight)
+         + ", header " + head;`,
+    );
+    expect(landed, active).toEqual({
+      fresh: true,
+      inView: true,
+      focused: true,
+    });
+    await shot("board-30-new-comment-reached");
+
+    await wd.click(
+      await wd.until("Back", () => wd.find('[data-testid="kanban-card-back"]')),
+    );
+    await wd.until("the board again", async () =>
+      (await wd.find('[data-testid="kanban-card-detail"]')) ? null : true,
+    );
+    // Back puts the card in view; the tests after this read the board's top.
+    await wd.run(
+      `document.querySelector('[data-board-page] h1')?.scrollIntoView({ block: "start" });`,
+    );
+  }, 180_000);
 
   it("shows card text as Markdown, and one piece as raw on request", async () => {
     await showBoard();
@@ -355,15 +814,18 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       wd.find('[data-testid="kanban-card-detail"]'),
     );
     await wd.click(
-      await wd.until("About this card", () =>
-        wd.find('[data-testid="kanban-card-detail"] details summary'),
+      await wd.until("the card's Details arrow", () =>
+        wd.find(
+          '[data-testid="kanban-card-detail"] button[aria-label="Show details"]',
+        ),
       ),
     );
     await wd.until("the comment rendered", () =>
       wd.find('[data-card-text="rendered"] em'),
     );
     // The card's title stays the top heading: the text's `#` sits one level
-    // under it, and reads smaller.
+    // under it, and reads smaller than the title shown whole.
+    await openHeader();
     const outline = await wd.run<{ tag: string; words: string; px: number }[]>(
       `return [...document.querySelectorAll('[data-testid="kanban-card-detail"] :is(h1, h2, h3, h4, h5, h6)')]
          .map((h) => ({ tag: h.tagName, words: h.textContent ?? "", px: parseFloat(getComputedStyle(h).fontSize) }));`,
@@ -378,6 +840,44 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       }),
     ).toEqual([]);
     await shot("board-6-markdown-rendered");
+    // The app's own window, where the board is a side column: the comment's
+    // bar holds Respond, Respond all and Rendered and Raw, each inside it and
+    // clear of its ring, as is every other bar on the card.
+    const was = await wd.size();
+    try {
+      for (const [width, height] of [
+        [was.width, was.height],
+        [480, 700],
+        [360, 640],
+      ]) {
+        await wd.setSize(width, height);
+        const at = await wd.size();
+        // Settled: the side column eases to its new width after a resize,
+        // and a bar caught on the way is judged at no width the app rests at.
+        // Every bar where it was a moment ago.
+        const where = () =>
+          wd.run<string>(
+            `return [...document.querySelectorAll("[data-fold-bar]")]
+               .map((b) => { const r = b.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].join(","); })
+               .join(";");`,
+          );
+        let before = await where();
+        await wd.until("the card at rest", async () => {
+          await new Promise((r) => setTimeout(r, 250));
+          const now = await where();
+          const still = now === before;
+          before = now;
+          return still ? true : null;
+        });
+        expect(
+          await wd.run<string[]>(`return (${foldBarFaults.toString()})();`),
+          `fold bars in a ${at.width}x${at.height} window`,
+        ).toEqual([]);
+        await shot(`board-6b-bars-${at.width}x${at.height}`);
+      }
+    } finally {
+      await wd.setSize(was.width, was.height);
+    }
     const raw = await wd.until("the comment's Raw", () =>
       wd
         .run<boolean>(
@@ -407,11 +907,157 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
   }, 120_000);
 
   /**
-   * DL-495 item 6: the header and the line it folds to are one element. Its
-   * up arrow folds it at once and its down arrow opens it. DL-497: the card
-   * has one Send.
+   * DL-564: a fold opens from its whole bar. Clicked by the OS's own mouse
+   * (`wdio_native.rs`), so WebKit's hit testing decides what is pressed, as
+   * it does for a person: the word "Details", then the empty room between it
+   * and the arrow. A control on a comment's bar stays its own.
    */
-  it("folds the header at its arrow and opens it again, one element, with one Send", async () => {
+  it("opens and closes a card's Details from its word and from the room between", async () => {
+    await showBoard();
+    const q = mint(
+      "foldbar",
+      "The card's own words, folded until asked for.",
+      "Fold from the bar?",
+    );
+    workWrites(
+      [
+        [
+          "hylla_card_comment",
+          { card_id: q.key, agent_id: "builder", body: "Some **bold** words." },
+        ],
+      ],
+      { cardKey: q.key, agentId: "builder" },
+    );
+    const opener = await wd.until(
+      "the card",
+      () => wd.find(`[data-board-card-id="${q.cardId}"]`),
+      30_000,
+    );
+    await wd.click(opener);
+    await wd.until("the card open", () =>
+      wd.find('[data-testid="kanban-card-detail"]'),
+    );
+    // The card whole, its question and comment in: what arrives later moves
+    // what is below Details, and a click is aimed at where things are.
+    await wd.until(
+      "the card's question and comment",
+      async () =>
+        (await wd.run<boolean>(
+          `const d = document.querySelector('[data-testid="kanban-card-detail"]');
+           return d?.querySelector("[data-question-id]") != null && d.querySelector("[data-entry-id]") != null;`,
+        ))
+          ? true
+          : null,
+      30_000,
+    );
+    const reports = path.join(path.dirname(DATA as string), "fold-native");
+    mkdirSync(reports, { recursive: true });
+    let n = 0;
+    /** One click at a page point, by AppKit's own mouse. */
+    const click = async (at: { x: number; y: number; dpr: number }) => {
+      for (const phase of ["down", "up"]) {
+        await wd.nativeInput(path.join(reports, `click-${n++}.json`), {
+          kind: "left_mouse",
+          phase,
+          x: at.x,
+          y: at.y,
+          device_pixel_ratio: at.dpr,
+        });
+      }
+    };
+    /** Where the Details bar's parts are, and whether it is open. */
+    const details = () =>
+      wd.run<{
+        word: { x: number; y: number; dpr: number };
+        room: { x: number; y: number; dpr: number };
+        open: string | null;
+        shown: boolean;
+        height: number;
+      } | null>(
+        `const press = document.querySelector('[data-testid="kanban-card-detail"] button[aria-label$=" details"]');
+         const bar = press?.closest('[data-fold-bar]');
+         const word = bar?.querySelector('[data-fold-label]');
+         const body = document.getElementById(press?.getAttribute('aria-controls') ?? '');
+         if (!bar || !word || !body) return null;
+         bar.scrollIntoView({ block: 'center' });
+         const b = bar.getBoundingClientRect();
+         const w = word.firstChild ? (() => { const r = document.createRange(); r.selectNodeContents(word); return r.getBoundingClientRect(); })() : word.getBoundingClientRect();
+         const p = bar.querySelector('[data-fold-arrow]').getBoundingClientRect();
+         const dpr = window.devicePixelRatio;
+         return {
+           word: { x: w.left + w.width / 2, y: w.top + w.height / 2, dpr },
+           room: { x: (w.right + p.left) / 2, y: b.top + b.height / 2, dpr },
+           open: press.getAttribute('aria-expanded'),
+           shown: !body.hidden && body.getBoundingClientRect().height > 0,
+           height: b.height,
+         };`,
+      );
+    const closed = await wd.until("the Details bar", details);
+    expect(closed.open).toBe("false");
+    expect(closed.shown).toBe(false);
+    expect(closed.height).toBeGreaterThanOrEqual(44);
+    // The room really is empty bar, past the word and short of the arrow.
+    expect(closed.room.x - closed.word.x).toBeGreaterThan(40);
+    await shot("fold-1-details-closed");
+
+    await click(closed.word);
+    const byWord = await wd.until("Details open from its word", async () => {
+      const d = await details();
+      return d?.open === "true" ? d : null;
+    });
+    expect(byWord.shown).toBe(true);
+    await shot("fold-2-details-open-from-word");
+
+    await click(byWord.room);
+    const byRoom = await wd.until("Details closed from the room", async () => {
+      const d = await details();
+      return d?.open === "false" ? d : null;
+    });
+    expect(byRoom.shown).toBe(false);
+    await shot("fold-3-details-closed-from-room");
+
+    await click(byRoom.room);
+    const again = await wd.until("Details open from the room", async () => {
+      const d = await details();
+      return d?.open === "true" ? d : null;
+    });
+    expect(again.shown).toBe(true);
+    await shot("fold-4-details-open-from-room");
+
+    // A comment's Rendered/Raw, on its bar, switches and never folds it.
+    const raw = await wd.until("the comment's Raw", () =>
+      wd.run<{ x: number; y: number; dpr: number } | null>(
+        `const sw = [...document.querySelectorAll("fieldset[data-markdown-view]")]
+           .find((f) => f.querySelector("legend")?.textContent === "Show comment by builder as");
+         const b = sw?.querySelectorAll("button")[1];
+         if (!b) return null;
+         b.scrollIntoView({ block: 'center' });
+         const r = b.getBoundingClientRect();
+         return { x: r.left + r.width / 2, y: r.top + r.height / 2, dpr: window.devicePixelRatio };`,
+      ),
+    );
+    await click(raw);
+    const after = await wd.until("the comment raw", () =>
+      wd.run<{ raw: boolean; open: string | null } | null>(
+        `const arrow = document.querySelector('button[aria-label$="comment by builder"]');
+         const raw = document.querySelector('[data-card-text="raw"]') !== null;
+         return raw ? { raw, open: arrow?.getAttribute('aria-expanded') ?? null } : null;`,
+      ),
+    );
+    expect(after).toEqual({ raw: true, open: "true" });
+    await shot("fold-5-comment-raw-still-open");
+    await wd.click(
+      await wd.until("Back", () => wd.find('[data-testid="kanban-card-back"]')),
+    );
+  }, 120_000);
+
+  /**
+   * DL-607: an open card has ONE bar, back then its title cut to one line,
+   * and no fold arrow; a press on the title shows it whole and folds it again
+   * (DL-495 item 6). DL-605 item 3: it opens folded, box and all. DL-497: the
+   * card has one Send.
+   */
+  it("opens and folds the header at a press on its title, one bar, no arrow, with one Send", async () => {
     await showBoard();
     const q = mint("header", "Plain text.", "Fold the header?");
     const opener = await wd.until(
@@ -420,17 +1066,14 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       30_000,
     );
     await wd.click(opener);
-    const box = await wd.until("the answer box", () =>
-      wd.find('[data-testid="kanban-answer-form"] textarea'),
-    );
-    await wd.type(box, "Half typed");
     const state = () =>
       wd.run<{
         head: string | null;
-        arrow: string | null;
+        expanded: string | null;
+        arrows: number;
         titles: number;
-        bars: number;
         sends: number;
+        boxOpen: boolean;
         typing: boolean;
         headerPx: number;
       }>(
@@ -439,63 +1082,108 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
          const title = d?.querySelector('[data-slot="card-title"]')?.textContent ?? "";
          return {
            head: d?.getAttribute("data-card-head") ?? null,
-           arrow: d?.querySelector('[data-testid="kanban-card-head-toggle"]')?.getAttribute("aria-label") ?? null,
+           expanded: d?.querySelector('[data-testid="kanban-card-head-toggle"]')?.getAttribute("aria-expanded") ?? null,
+           arrows: d?.querySelectorAll('[data-card-head-bar] [data-fold-arrow]').length ?? -1,
            titles: [...(d?.querySelectorAll("*") ?? [])].filter((el) => el.children.length === 0 && el.textContent === title).length,
-           bars: d?.querySelectorAll('[data-testid="kanban-card-head-bar"]').length ?? -1,
            sends: [...(d?.querySelectorAll("button") ?? [])].filter((b) => /send/i.test(b.textContent ?? "")).length,
+           boxOpen: d?.querySelector('[data-testid="composer-fold"]')?.getAttribute("aria-expanded") === "true",
            typing: document.activeElement?.tagName === "TEXTAREA",
            headerPx: header?.getBoundingClientRect().height ?? -1,
          };`,
       );
-    const open = await state();
-    expect(open).toMatchObject({
-      head: "shown",
-      arrow: "Hide header",
+    const opened = await state();
+    expect(opened).toMatchObject({
+      head: "hidden",
+      expanded: "false",
+      arrows: 0,
       titles: 1,
-      bars: 0,
       sends: 1,
-      typing: true,
+      boxOpen: false,
     });
-    await shot("board-10-header-open");
+    expect(opened.headerPx).toBeGreaterThanOrEqual(44);
+    expect(opened.headerPx).toBeLessThanOrEqual(56);
+    await shot("board-10-card-opened-folded");
 
-    await wd.click(
-      await wd.until("the up arrow", () =>
-        wd.find('[data-testid="kanban-card-head-toggle"]'),
-      ),
-    );
-    const folded = await wd.until("the header folded", async () => {
-      const s = await state();
-      return s.head === "hidden" ? s : null;
-    });
-    // Focus is not read after a press here: the in-app driver's click calls
-    // `focus()` on what it clicks, which a person's press never does. The
-    // browser tiers press with a real pointer and read it.
-    expect(folded).toMatchObject({
-      arrow: "Show header",
-      titles: 1,
-      bars: 0,
-    });
-    expect(folded.headerPx).toBeLessThan(open.headerPx);
-    expect(folded.headerPx).toBeGreaterThanOrEqual(44);
-    await shot("board-11-header-folded");
+    // Pressed where a person presses it, by AppKit's own mouse: on the
+    // title's words.
+    const reports = path.join(path.dirname(DATA as string), "head-native");
+    mkdirSync(reports, { recursive: true });
+    let n = 0;
+    const pressTitle = async (what: string) => {
+      const at = await wd.until(what, () =>
+        wd.run<{ x: number; y: number; dpr: number; on: boolean } | null>(
+          `const press = document.querySelector('[data-testid="kanban-card-detail"] [data-card-head-toggle]');
+           if (!press) return null;
+           const r = press.getBoundingClientRect();
+           const x = r.left + Math.min(r.width, 60) / 2;
+           const y = r.top + r.height / 2;
+           const hit = document.elementFromPoint(x, y);
+           return { x, y, dpr: window.devicePixelRatio, on: hit !== null && press.contains(hit) };`,
+        ),
+      );
+      // What is under the title is the title's own press.
+      expect(at.on).toBe(true);
+      for (const phase of ["down", "up"]) {
+        await wd.nativeInput(path.join(reports, `click-${n++}.json`), {
+          kind: "left_mouse",
+          phase,
+          x: at.x,
+          y: at.y,
+          device_pixel_ratio: at.dpr,
+        });
+      }
+    };
 
-    await wd.click(
-      await wd.until("the down arrow", () =>
-        wd.find('[data-testid="kanban-card-head-toggle"]'),
-      ),
-    );
-    const reopened = await wd.until("the header open again", async () => {
+    await pressTitle("the title");
+    const open = await wd.until("the header open", async () => {
       const s = await state();
       return s.head === "shown" ? s : null;
     });
-    expect(reopened).toMatchObject({ arrow: "Hide header", titles: 1 });
-    await shot("board-12-header-reopened");
+    expect(open).toMatchObject({ expanded: "true", titles: 1, arrows: 0 });
+    expect(open.headerPx).toBeGreaterThan(opened.headerPx);
+    await shot("board-11-header-open");
+
+    await pressTitle("the title again");
+    const folded = await wd.until("the header folded again", async () => {
+      const s = await state();
+      return s.head === "hidden" ? s : null;
+    });
+    expect(folded).toMatchObject({ expanded: "false", titles: 1 });
+    await shot("board-12-header-folded-again");
+
+    // Writing: the box opened as the person opens it, still one Send, and a
+    // press on the title moves no focus, so the box being written in keeps it.
+    await wd.click(
+      await wd.until("the box's fold", () =>
+        wd.find(
+          '[data-testid="kanban-card-detail"] [data-testid="composer-fold"]',
+        ),
+      ),
+    );
+    const box = await wd.until("the answer box", () =>
+      wd.find('[data-testid="kanban-answer-form"] textarea'),
+    );
+    await wd.type(box, "Half typed");
+    const writing = await wd.until("the writing settled", async () => {
+      const a = await state();
+      await new Promise((r) => setTimeout(r, 300));
+      const b = await state();
+      return a.head === b.head && b.typing ? b : null;
+    });
+    expect(writing).toMatchObject({ titles: 1, sends: 1, boxOpen: true });
+    await pressTitle("the title while writing");
+    const pressed = await wd.until("the header flipped", async () => {
+      const s = await state();
+      return s.head !== writing.head ? s : null;
+    });
+    expect(pressed.typing).toBe(true);
+    await shot("board-12b-header-pressed-while-writing");
     await wd.click(
       await wd.until("Back", () => wd.find('[data-testid="kanban-card-back"]')),
     );
   }, 120_000);
 
-  it("sends a typed answer with one press of Send, and it is on the board once", async () => {
+  it("sends a typed reply from the pinned box with one press of Send, and it is on the board once", async () => {
     await showBoard();
     const q = mint("send", "Plain text.", "Send it with one press?");
     const TYPED = `One press sends it ${stamp}.`;
@@ -505,8 +1193,53 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       30_000,
     );
     await wd.click(opener);
-    const box = await wd.until("the answer box", () =>
+    // The box opens folded (DL-605 item 3): the person opens it. The reply
+    // box's own: the card's question can arrive after the card shows.
+    const arrow = await wd.until("the box's fold arrow", () =>
+      wd.find(
+        '[data-testid="kanban-card-detail"] [data-testid="kanban-answer-form"] [data-testid="composer-fold"]',
+      ),
+    );
+    await wd.click(arrow);
+    const box = await wd.until("the reply box", () =>
       wd.find('[data-testid="kanban-answer-form"] textarea'),
+    );
+    // Pinned under the thread: outside its scroller, below it, and wholly in
+    // the window at the thread's top and at its end.
+    const pinned = () =>
+      wd.run<string>(
+        `const body = document.querySelector('[data-testid="kanban-card-body"]');
+         const box = document.querySelector('[data-testid="kanban-answer-form"] textarea');
+         if (!body || !box) return "no thread or no box";
+         const out = [];
+         for (const top of [0, body.scrollHeight]) {
+           body.scrollTop = top;
+           const b = box.getBoundingClientRect();
+           const t = body.getBoundingClientRect();
+           if (body.contains(box)) out.push("box inside the thread");
+           if (b.top < t.bottom - 0.5) out.push("box over the thread at " + top);
+           if (b.top < 0 || b.bottom > innerHeight) out.push("box out of the window at " + top);
+         }
+         return out.length === 0 ? "pinned" : out.join("; ");`,
+      );
+    expect(await pinned()).toBe("pinned");
+    // Its arrow folds it away to its one line, and brings it back.
+    await wd.click(arrow);
+    await wd.until("the box folded", async () =>
+      (await wd.run<boolean>(
+        `return document.querySelector('[data-testid="kanban-answer-form"] [data-composer-body]')?.hidden === true;`,
+      ))
+        ? true
+        : null,
+    );
+    await shot("board-7b-box-folded");
+    await wd.click(arrow);
+    await wd.until("the box back", async () =>
+      (await wd.run<boolean>(
+        `return document.querySelector('[data-testid="kanban-answer-form"] [data-composer-body]')?.hidden === false;`,
+      ))
+        ? true
+        : null,
     );
     await wd.type(box, TYPED);
     await wd.until("the typed text in the box", async () =>
@@ -517,7 +1250,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
         : null,
     );
     await shot("board-8-typed");
-    const send = await wd.until("Send answer", () =>
+    const send = await wd.until("Send reply", () =>
       wd.find('[data-testid="kanban-answer-form"] button[type="submit"]'),
     );
     await wd.click(send);
@@ -526,7 +1259,11 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
         `return document.querySelector('[data-testid="kanban-answer-sent"]')?.textContent ?? null;`,
       ),
     );
-    expect(said).toBe("Sent. Your answer is on the board.");
+    expect(said).toBe("Sent. Your reply is on the board.");
+    // The box moves on: with no question left open, it is the comment box.
+    await wd.until("the comment box", () =>
+      wd.find('[data-testid="kanban-comment-form"] textarea'),
+    );
     await shot("board-9-sent");
     // On the board as the orchestrator reads it: once, with every word.
     const board = workWrite("hylla_board_get", {}) as {
@@ -545,10 +1282,12 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
   }, 120_000);
 
   /**
-   * DL-517: search, sort and filters sit under the heading, above what waits
-   * on the person. DL-434 item 2: one control moves and archives a card.
+   * DL-517: search, sort and filters sit under the heading, right above the
+   * columns; DL-531 item 1: nothing lists what waits on the person apart from
+   * its column. DL-605 item 2: the card's actions, each named, move and
+   * archive it.
    */
-  it("keeps the finder above what waits on you, and moves and archives a card from its one actions control", async () => {
+  it("keeps the finder right above the columns with no waiting list, and moves and archives a card from its named actions", async () => {
     await showBoard();
     const q = mint("actions", "Plain text.", "Move me?");
     await wd.until(
@@ -556,29 +1295,65 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       () => wd.find(`[data-board-card-id="${q.cardId}"]`),
       30_000,
     );
-    const order = await wd.run<{ bar: number; waiting: number } | null>(
-      `const bar = document.querySelector('[data-testid="kanban-finder-bar"]');
-       const waiting = document.querySelector('[data-testid="kanban-waiting"]');
-       if (!bar || !waiting) return null;
-       return { bar: bar.getBoundingClientRect().bottom, waiting: waiting.getBoundingClientRect().top };`,
+    // From the board's top, where its heading is. The driver's own click
+    // centres what it presses, so an earlier test's click on a card left the
+    // board scrolled, and the Back that followed kept it there, as it keeps
+    // the board where the person left it. Scrolled, the finder holds at the
+    // top over the columns by design, and the order is not what is judged.
+    await wd.until("the board at its top", () =>
+      wd.run<boolean | null>(
+        `const view = document.querySelector("[data-board-page]")?.parentElement;
+         if (!view) return null;
+         view.scrollTop = 0;
+         return view.scrollTop === 0 ? true : null;`,
+      ),
+    );
+    const order = await wd.run<{
+      bar: number;
+      strip: number;
+      waitingList: boolean;
+    } | null>(
+      `const bar = document.querySelector('[data-board-header]');
+       const strip = document.querySelector('[data-column-strip]');
+       if (!bar || !strip) return null;
+       return {
+         bar: bar.getBoundingClientRect().bottom,
+         strip: strip.getBoundingClientRect().top,
+         waitingList: document.querySelector('[data-testid="kanban-waiting"]') !== null,
+       };`,
     );
     expect(order).not.toBeNull();
-    expect(order?.bar ?? 0).toBeLessThanOrEqual((order?.waiting ?? 0) + 1);
-    await shot("board-17-finder-above-waiting");
+    expect(order?.waitingList).toBe(false);
+    expect(order?.bar ?? 0).toBeLessThanOrEqual((order?.strip ?? 0) + 1);
+    await shot("board-17-finder-above-columns");
 
     await wd.click(
       await wd.until("the card", () =>
         wd.find(`[data-board-card-id="${q.cardId}"]`),
       ),
     );
-    await wd.until("Card actions", () =>
-      wd.find('[data-testid="kanban-card-actions"]'),
+    // The header opened, as the person opens it: it says where the card is.
+    await wd.click(
+      await wd.until("the title", () =>
+        wd.find(
+          '[data-testid="kanban-card-detail"] [data-testid="kanban-card-head-toggle"]',
+        ),
+      ),
+    );
+    // The card's actions: ONE "⋯" at the right of its bar, on every size
+    // (DL-610 item 1), opening the moves, Archive… and Delete….
+    await wd.until("the card's ⋯", () =>
+      wd.run<boolean | null>(
+        `const b = document.querySelector('[data-testid="kanban-card-detail"] [aria-label="Card actions"]');
+         return b !== null && b.getClientRects().length > 0 ? true : null;`,
+      ),
     );
     const pick = async (words: string) => {
-      // Opened from the keyboard: the in-app driver's click is the
+      // The list, opened from the keyboard: the in-app driver's click is the
       // element's own, which a menu opened on a press never sees.
       await wd.run(
-        `document.querySelector('[data-testid="kanban-card-actions"]')?.focus();`,
+        "document.querySelector(arguments[0])?.focus();",
+        '[data-testid="kanban-card-detail"] [aria-label="Card actions"]',
       );
       await wd.press("");
       await wd.click(
@@ -636,6 +1411,18 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
   }, 120_000);
 
   /**
+   * A git project beside the app's data dir, where the orchestrator works:
+   * a file it attaches from here is linked where it lies, so the editor
+   * opens and saves that very file. Serve copies a file from outside its
+   * project into the project, and refuses with no project at all.
+   */
+  function orchestratorProject(): string {
+    const dir = path.join(path.dirname(DATA as string), "realapp-files");
+    mkdirSync(path.join(dir, ".git"), { recursive: true });
+    return realpathSync(dir);
+  }
+
+  /**
    * DL-456: a file a card links opens where every file opens, the app's own
    * editor, with no viewer of the card's own; closing it with changes asks
    * to save or revert, and the card is where the person left it.
@@ -643,16 +1430,15 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
   it("opens a card's file in the app's own editor, asks first, and closing with changes asks to save", async () => {
     await showBoard();
     const q = mint("file", "Plain text.", "Read the notes?");
-    const dir = path.join(path.dirname(DATA as string), "realapp-files");
-    mkdirSync(dir, { recursive: true });
+    const dir = orchestratorProject();
     const name = `notes-${stamp}.txt`;
     const file = path.join(dir, name);
     writeFileSync(file, "first line\n");
-    workWrite("hylla_card_attach", {
-      card_key: q.key,
-      author: ORCH,
-      paths: [file],
-    });
+    workWrite(
+      "hylla_card_attach",
+      { card_key: q.key, author: ORCH, paths: [file] },
+      dir,
+    );
     const opener = await wd.until(
       "the card",
       () => wd.find(`[data-board-card-id="${q.cardId}"]`),
@@ -763,8 +1549,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
   it("shows a card's picture and PDF in the editor from the bytes its link reads", async () => {
     await showBoard();
     const q = mint("media", "A picture and a paper.", "Which one?");
-    const dir = path.join(path.dirname(DATA as string), "realapp-files");
-    mkdirSync(dir, { recursive: true });
+    const dir = orchestratorProject();
     const repo = path.resolve(
       path.dirname(new URL(import.meta.url).pathname),
       "../../..",
@@ -779,11 +1564,11 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       paper,
       readFileSync(path.join(repo, "app/tests/e2e/fixtures/twelve-pages.pdf")),
     );
-    workWrite("hylla_card_attach", {
-      card_key: q.key,
-      author: ORCH,
-      paths: [picture, paper],
-    });
+    workWrite(
+      "hylla_card_attach",
+      { card_key: q.key, author: ORCH, paths: [picture, paper] },
+      dir,
+    );
     await wd.click(
       await wd.until(
         "the card",
@@ -827,7 +1612,8 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     expect(shown.width).toBe(128);
     await shot("board-21-card-picture-in-editor");
 
-    await showBoard();
+    // Back to the board's place, the card still open there.
+    await showBoard({ keepCard: true });
     await openFromCard(path.basename(paper));
     const pages = await wd.until("the PDF's first page drawn", () =>
       wd.run<number | null>(
@@ -844,4 +1630,176 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     ).toBe(0);
     await shot("board-22-card-pdf-in-editor");
   }, 180_000);
+
+  /**
+   * In the app's own window sizes, where the board is a side column: however
+   * many lines are typed into a card's pinned box, with the card's header
+   * opened by its arrow, the line being typed and Send stay inside the card;
+   * and a comment arriving while the reader is higher up is offered on a
+   * band that leaves no comment cut round it.
+   */
+  it("keeps the typed line and Send in sight, and the New comment band clear, in narrow windows", async () => {
+    await showBoard();
+    const was = await wd.size();
+    const faultsIn = (form: string) =>
+      wd.run<string[]>(
+        `return (${typedLineFaults.toString()})(document.querySelector(arguments[0]));`,
+        form,
+      );
+    /** Opens a fresh card on the board and returns once it is shown. */
+    const openCard = async (what: string, comments: string[]) => {
+      const key = `realapp-${what}-${stamp}`;
+      const card = workWrite("hylla_card_create", {
+        card_id: key,
+        author: ORCH,
+        column: "backlog",
+        title: `Real app ${what}`,
+        body: "Made by the real-app board test.",
+      }) as { node_id: string };
+      for (const body of comments)
+        workWrite("hylla_card_comment", { card_key: key, author: ORCH, body });
+      await wd.click(
+        await wd.until(
+          "the card on the board",
+          () => wd.find(`[data-board-card-id="${card.node_id}"]`),
+          30_000,
+        ),
+      );
+      await wd.until("the card open", () =>
+        wd.find('[data-testid="kanban-card-detail"]'),
+      );
+      return key;
+    };
+    const back = async () => {
+      await wd.click(
+        await wd.until("Back", () =>
+          wd.find('[data-testid="kanban-card-back"]'),
+        ),
+      );
+      await wd.until("the board again", async () =>
+        (await wd.find('[data-testid="kanban-card-detail"]')) === null
+          ? true
+          : null,
+      );
+    };
+    const head = () =>
+      wd.run<string | null>(
+        `return document.querySelector('[data-testid="kanban-card-detail"]')?.getAttribute("data-card-head") ?? null;`,
+      );
+    try {
+      for (const [width, height] of [
+        [800, 600],
+        [480, 700],
+        [360, 640],
+      ]) {
+        await wd.setSize(width, height);
+        const at = await wd.size();
+        const size = `${at.width}x${at.height}`;
+        await showBoard();
+        await openCard(`typed-${width}`, []);
+        // Opened by a press on its title: kept open for reading (DL-607).
+        const title = '[data-testid="kanban-card-head-toggle"]';
+        await wd.until("the header folded as the card opens", async () =>
+          (await head()) === "hidden" ? true : null,
+        );
+        await wd.click(await wd.until("the title", () => wd.find(title)));
+        await wd.until("the header open", async () =>
+          (await head()) === "shown" ? true : null,
+        );
+        await shot(`board-30-typed-${size}-0-header-open`);
+        // The box opened as the person opens it (DL-605 item 3).
+        await wd.click(
+          await wd.until("the box's fold", () =>
+            wd.find(
+              '[data-testid="kanban-card-detail"] [data-testid="composer-fold"]',
+            ),
+          ),
+        );
+        const form = '[data-testid="kanban-comment-form"]';
+        const box = await wd.until("the comment box", () =>
+          wd.find(`${form} textarea`),
+        );
+        await wd.click(box);
+        for (let i = 1; i <= 8; i++) {
+          if (i > 1) await wd.press("");
+          await wd.keys(`Line ${i} of what I am writing.`);
+          let faults: string[] = [];
+          await wd
+            .until(
+              `line ${i} and Send in sight at ${size}`,
+              async () => {
+                faults = await faultsIn(form);
+                return faults.length === 0 ? true : null;
+              },
+              5_000,
+            )
+            .catch(async (e: unknown) => {
+              await shot(`board-30-typed-${size}-hidden-line-${i}`);
+              throw new Error(`${String(e)}: ${faults.join("; ")}`);
+            });
+        }
+        await shot(`board-30-typed-${size}-8-lines`);
+        await wd.clear(box);
+        await back();
+      }
+
+      // A comment arriving while the reader is higher up, at 800x600.
+      await wd.setSize(800, 600);
+      await showBoard();
+      const long = Array.from(
+        { length: 12 },
+        (_, i) => `Line ${i + 1} of an earlier note.`,
+      ).join("\n\n");
+      const key = await openCard("band", [
+        `First note.\n\n${long}`,
+        `Second note.\n\n${long}`,
+      ]);
+      await wd.until(
+        "its thread",
+        async () =>
+          (await wd.run<number>(
+            `return document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]').length;`,
+          )) === 2
+            ? true
+            : null,
+        30_000,
+      );
+      await wd.run(
+        `const b = document.querySelector('[data-testid="kanban-card-body"]');
+         b.scrollTop = 0;
+         b.dispatchEvent(new Event("scroll"));`,
+      );
+      workWrite("hylla_card_comment", {
+        card_key: key,
+        author: "realapp-builder",
+        body: "One more thing.",
+      });
+      const besideBand = () =>
+        wd.run<string[] | null>(
+          `const b = [...document.querySelectorAll('[data-testid="kanban-card-detail"] button')]
+             .find((b) => (b.textContent ?? "").startsWith("New comment"));
+           return b ? (${threadBesideNewComment.toString()})(b) : null;`,
+        );
+      const beside = await wd.until(
+        "the New comment button",
+        besideBand,
+        30_000,
+      );
+      expect(beside).toEqual([]);
+      // Wherever the thread is scrolled to under it.
+      for (const top of [40, 80, 120]) {
+        await wd.run(
+          `document.querySelector('[data-testid="kanban-card-body"]').scrollTop = arguments[0];`,
+          top,
+        );
+        const now = await besideBand();
+        if (now === null) break;
+        expect(now, `scrolled to ${top}`).toEqual([]);
+      }
+      await shot("board-31-new-comment-band-800x600");
+      await back();
+    } finally {
+      await wd.setSize(was.width, was.height);
+    }
+  }, 240_000);
 });

@@ -163,13 +163,13 @@ async fn ingest_pipeline_rejects_a_re_ingest_at_a_non_forward_version() {
 async fn rejected_reingest_is_a_pure_no_op_against_storage() {
     let storage = embedding_store().await;
     let (blobs, _blob_dir) = blob_store();
-    let pipeline = embedding_pipeline(storage, blobs);
+    let pipeline = embedding_pipeline(storage.clone(), blobs);
 
     let repo = fixture_repo();
     let root = utf8_root(&repo);
     let artifact = ArtifactRef::new("github.com/me/fixture-noop", "main").unwrap();
 
-    pipeline
+    let first = pipeline
         .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
         .await
         .expect("first ingest at committed band 2 succeeds");
@@ -180,16 +180,35 @@ async fn rejected_reingest_is_a_pure_no_op_against_storage() {
         .expect_err("backward re-ingest must be rejected");
 
     // A FORWARD ingest after the rejected backward attempt still succeeds
-    // and closes prior windows (real time-travel, not silently overwritten
-    // in place) — proving the rejected call left no corrupted intermediate
-    // state behind for the next valid ingest to trip over.
+    // and finds exactly the graph the first ingest wrote — every row
+    // identical, so every row kept open and none written — proving the
+    // rejected call left no intermediate state behind for the next valid
+    // ingest to trip over.
     let third = pipeline
         .ingest(&root, artifact.clone(), Snapshot::committed(3).unwrap())
         .await
         .expect("a forward ingest after a rejected backward one still succeeds");
-    assert!(
-        third.windows_closed > 0,
-        "re-ingesting the artifact's known content at a new version must close prior windows: {third:?}"
+    assert_eq!(
+        (
+            third.nodes_written,
+            third.edges_written,
+            third.windows_closed
+        ),
+        (0, 0, 0),
+        "{third:?}"
+    );
+    assert_eq!(
+        (third.unchanged.nodes, third.unchanged.edges),
+        (first.nodes_written, first.edges_written),
+        "the forward ingest found other rows than the first wrote: {third:?}"
+    );
+    assert_eq!(
+        Storage::get_artifact(&storage, &artifact)
+            .await
+            .expect("artifact")
+            .latest_version,
+        Snapshot::committed(3).unwrap(),
+        "the head advanced to the forward ingest"
     );
 }
 
@@ -245,6 +264,106 @@ async fn display_name_is_preserved_through_a_reingest() {
         meta.latest_version,
         Snapshot::committed(2).unwrap(),
         "the head advanced to the re-ingest band"
+    );
+}
+
+/// DL-595 item 1 on a real ingest: every node version row a real ingest
+/// writes dates itself through its snapshots, with no time of its own. A
+/// second ingest after an edit closes windows at its own snapshot, and the
+/// closed windows read back ending then.
+#[tokio::test]
+async fn every_ingested_node_window_is_dated_through_its_snapshots() {
+    use hylla_model::{NodeQuery, Scope};
+
+    let db_dir = TempDir::new().expect("tempdir");
+    let storage = SqliteStorage::open_local(db_dir.path().join("hylla.db"))
+        .await
+        .expect("open");
+    storage
+        .configure_embedding_dim(testing::dimension())
+        .expect("configure embedding dimension before schema");
+    storage.ensure_schema().await.expect("ensure_schema");
+    let (blobs, _blob_dir) = blob_store();
+    let pipeline = embedding_pipeline(storage.clone(), blobs);
+    let repo = fixture_repo();
+    let root = utf8_root(&repo);
+    let artifact = ArtifactRef::new("github.com/me/dated", "main").unwrap();
+    let scope = Scope::Artifact(artifact.clone());
+    let (c1, c2) = (
+        Snapshot::committed(1).unwrap(),
+        Snapshot::committed(2).unwrap(),
+    );
+
+    pipeline
+        .ingest(&root, artifact.clone(), c1)
+        .await
+        .expect("first ingest");
+    std::fs::write(
+        repo.path().join("lib.rs"),
+        "fn foo() -> i32 {\n    10\n}\n\nfn bar() -> i32 {\n    2\n}\n",
+    )
+    .expect("edit lib.rs");
+    pipeline
+        .ingest(&root, artifact.clone(), c2)
+        .await
+        .expect("second ingest");
+
+    let first = storage
+        .snapshot_time(&scope, c1)
+        .await
+        .expect("read")
+        .expect("the first ingest's snapshot is dated");
+    let second = storage
+        .snapshot_time(&scope, c2)
+        .await
+        .expect("read")
+        .expect("the second ingest's snapshot is dated");
+    assert!(!first.backfilled && !second.backfilled);
+    assert!(first.created_at <= second.created_at);
+
+    let page = storage
+        .nodes_page(
+            NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            },
+            std::num::NonZeroU32::new(10_000).unwrap(),
+            None,
+        )
+        .await
+        .expect("open nodes");
+    assert!(!page.truncated);
+    assert!(!page.items.is_empty(), "the ingest wrote nodes");
+    let mut closed = 0;
+    let mut uuids = std::collections::HashSet::new();
+    for node in &page.items {
+        let windows = storage
+            .node_windows(&scope, &node.core.id)
+            .await
+            .expect("windows");
+        assert!(!windows.is_empty(), "{} has a dated window", node.core.id);
+        for window in &windows {
+            assert!(uuids.insert(window.uuid.clone()), "{} repeats", window.uuid);
+            assert!([c1, c2].contains(&window.start.snapshot));
+            if let Some(end) = &window.end {
+                assert_eq!(end.created_at, second.created_at);
+                closed += 1;
+            }
+            let by_uuid = storage
+                .row_window_times(&window.uuid)
+                .await
+                .expect("read")
+                .expect("found by its uuid");
+            assert_eq!(&by_uuid, window);
+        }
+        assert!(
+            windows.last().is_some_and(|w| w.end.is_none()),
+            "HEAD is open"
+        );
+    }
+    assert!(
+        closed > 0,
+        "the edit closed at least one window at the second ingest"
     );
 }
 

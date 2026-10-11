@@ -407,17 +407,31 @@ async fn build_server(
     let work = open_work_graph(config_path, &cascade).await?;
     let work_limits =
         hylla_work::WorkLimits::resolve(&cascade).context("resolve the work.limits declaration")?;
+    // The desktop's terminals: the service on this data root, under the reply
+    // bound the desktop declared for it. Undeclared, the terminal tools refuse
+    // by name.
+    let terminal_bounds = settings
+        .terminal_sessions()
+        .await
+        .context("read the terminal_sessions bounds")?;
     let board_channel = board_channel(&cascade, card_pin.as_ref(), args.board_channel.as_deref())?;
     // Resolved before serving so a broken sink declaration refuses startup
     // rather than surfacing on the first question.
     let notify =
         hylla_config::resolve_notify_config(&cascade).context("resolve the notify declaration")?;
+    if notify.declares_ntfy() {
+        tracing::warn!("{}", hylla_config::NTFY_DEPRECATED_WARNING);
+    }
     // Seeded from this root's flavor when `settings` was opened, so the link
     // opens the phone app paired with this root, never the binary's build.
     let question_link = settings
         .question_link()
         .await
         .context("read the question link")?;
+    // Board embeddings resolve their model off the same declarations. The
+    // on/off setting is read per call; a model row declared after this serve
+    // started is not in these declarations until it restarts.
+    let board_cascade = cascade.clone();
     // Bounds resolve per run off this cascade, so a serve that never drives a workflow is not
     // refused for a declaration only a run needs.
     let workflow_host = hylla_runtime::run::DeclaredRunHost::new(
@@ -439,6 +453,7 @@ async fn build_server(
         .with_audit(audit)
         .with_work(work)
         .with_work_limits(work_limits)
+        .with_board_cascade(board_cascade)
         .with_notify(notify)
         .with_question_link(question_link)
         .with_workflow_control(RuntimeWorkflowControl(workflow_host))
@@ -465,6 +480,33 @@ async fn build_server(
     };
     let server = match commit_identity {
         Some(identity) => server.with_commit_identity(identity),
+        None => server,
+    };
+    // An agent's harness starts this server in the project it works in, so
+    // that is the project its attachments are copied into.
+    let server = match std::env::current_dir() {
+        Ok(dir) => server.with_working_dir(dir),
+        Err(e) => {
+            tracing::warn!(error = %e, "the working folder is unreadable; attachments go to the desktop's open project");
+            server
+        }
+    };
+    let server = match terminal_bounds {
+        Some(bounds) => server.with_terminal_sessions(
+            common::resolve_dirs(config_path)?
+                .terminal_sessions_socket()
+                .path,
+            std::time::Duration::from_millis(bounds.connect_timeout_ms.get()),
+            std::time::Duration::from_millis(bounds.close_grace_ms.get()),
+        ),
+        None => server,
+    };
+    // Inherited from the desktop terminal the agent that started this serve
+    // runs in; every question raised here names it.
+    let server = match hylla_config::terminal_identity()
+        .context("read the desktop terminal this serve runs in")?
+    {
+        Some(terminal) => server.with_terminal_identity(terminal),
         None => server,
     };
     let server = match card_pin {
@@ -532,7 +574,7 @@ fn board_channel(
         })?;
     Ok(Some(hylla_mcp::board_channel::BoardChannel::new(
         poll_interval,
-        hylla_work::Author::new(author).context("name the board channel's author")?,
+        hylla_work::Author::named(author).context("name the board channel's author")?,
         card,
     )))
 }
@@ -1018,7 +1060,7 @@ mod tests {
     /// deliberately absent — an unconfigured width creates no vector table — so
     /// it appearing here is a difference [`assert_rowless_whole_schema`]
     /// reports rather than a case it tolerates.
-    const RESIDUE_TABLES: [&str; 10] = [
+    const RESIDUE_TABLES: [&str; 11] = [
         "activation",
         "artifact_mutation_epochs",
         "artifacts",
@@ -1029,6 +1071,7 @@ mod tests {
         "nodes",
         "nodes_fts",
         "snapshot_versions",
+        "snapshots",
     ];
 
     /// The suffixes an FTS5 vtab appends to its own name for private storage,

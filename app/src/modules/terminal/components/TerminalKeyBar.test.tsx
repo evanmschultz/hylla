@@ -455,10 +455,10 @@ describe("pinch zoom on the terminal surface", () => {
 });
 
 /**
- * A long-press on the phone's terminal opens its edit menu, as a long-press in
- * any text field does: Copy for the word under the finger, and Paste always.
- * Paste goes the way the Keys sheet's Paste goes, one bracketed paste where
- * the program asked for it.
+ * A long-press on words of the phone's terminal is the system's selection. A
+ * long-press where there are none opens Paste, as a text field's empty space
+ * does. Paste goes the way the Keys sheet's Paste goes, one bracketed paste
+ * where the program asked for it.
  */
 describe("long-press on the terminal", () => {
   /** What this view's own clipboard holds; jsdom's, never the machine's. */
@@ -561,7 +561,7 @@ describe("long-press on the terminal", () => {
     expect(screen.queryByRole("toolbar", { name: "Edit" })).toBeNull();
   });
 
-  it("on a word selects it and offers Copy beside Paste", async () => {
+  it("on a word leaves the press to the system's own selection", async () => {
     const leafId = await liveLeaf();
     await new Promise<void>((done) =>
       termOf(leafId).write("hello world", done),
@@ -570,18 +570,209 @@ describe("long-press on the terminal", () => {
     const el = await surfaceFor(leafId);
 
     press(el, 5, 5, 500);
-    expect(termOf(leafId).getSelection()).toBe("hello");
-    const menu = screen.getByRole("toolbar", { name: "Edit" });
+    // iOS selects the word, with its handles and Copy menu, in the text laid
+    // over the grid; a menu of ours on top would cover them.
+    expect(screen.queryByRole("toolbar", { name: "Edit" })).toBeNull();
+    expect(termOf(leafId).getSelection()).toBe("");
+    // Past the line's end there is no word: Paste is offered there.
+    press(el, 300, 5, 500);
     expect(
-      within(menu)
+      within(screen.getByRole("toolbar", { name: "Edit" }))
         .getAllByRole("button")
         .map((b) => b.textContent),
-    ).toEqual(["Copy", "Paste"]);
-
-    fireEvent.click(within(menu).getByRole("button", { name: "Copy" }));
-    await waitFor(() => expect(clipboardText).toBe("hello"));
-    expect(termOf(leafId).getSelection()).toBe("");
+    ).toEqual(["Paste"]);
     expect(writes).toEqual([]);
+  });
+
+  /** "hello world" in a grid inside the surface, its text laid over it. */
+  async function laidOver() {
+    const leafId = await liveLeaf();
+    await new Promise<void>((done) =>
+      termOf(leafId).write("hello world", done),
+    );
+    const term = termOf(leafId);
+    const { TEXT_LAYER_CLASS, TextLayerAddon } = await import(
+      "../lib/textLayer"
+    );
+    // This file's grids are made before the build is the phone's.
+    if (!term.element?.querySelector(`.${TEXT_LAYER_CLASS}`))
+      term.loadAddon(new TextLayerAddon());
+    const el = await surfaceFor(leafId);
+    // The grid inside the surface, as the terminal stack holds it.
+    if (term.element) el.append(term.element);
+    term.refresh(0, term.rows - 1);
+    const row = await waitFor(() => {
+      const r = term.element?.querySelector("[data-term-row]");
+      expect(r?.textContent).toBe("hello world");
+      return r;
+    });
+    if (!row?.firstChild) throw new Error("no laid-over text");
+    layOutGrid(leafId);
+    return { term, el, text: row.firstChild };
+  }
+
+  it("while words are selected, leaves every press to the selection", async () => {
+    const { el, text } = await laidOver();
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, 5);
+    document.getSelection()?.removeAllRanges();
+    document.getSelection()?.addRange(range);
+
+    // A press on a handle, or anywhere: the system's.
+    press(el, 300, 5, 500);
+    expect(screen.queryByRole("toolbar", { name: "Edit" })).toBeNull();
+
+    // Control: with nothing selected the same press offers Paste.
+    document.getSelection()?.removeAllRanges();
+    press(el, 300, 5, 500);
+    expect(screen.getByRole("toolbar", { name: "Edit" })).toBeTruthy();
+  });
+
+  /**
+   * Measured on the simulator: with the terminal's input not focused, a
+   * long-press on an empty row below the prompt makes iOS select the nearest
+   * text above it as well, so its Copy menu and our Paste open together over
+   * words the finger was never on.
+   */
+  it("on empty space, drops a selection the system made of nearby words", async () => {
+    const { el, text } = await laidOver();
+    vi.useFakeTimers();
+    try {
+      const finger = [{ clientX: 300, clientY: 5 }];
+      fireEvent.touchStart(el, { touches: finger, changedTouches: finger });
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      // The system's own long-press, landing on the nearest words.
+      const range = document.createRange();
+      range.setStart(text, 6);
+      range.setEnd(text, 11);
+      document.getSelection()?.removeAllRanges();
+      document.getSelection()?.addRange(range);
+      act(() => {
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+      fireEvent.touchEnd(el, { touches: [], changedTouches: finger });
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(
+        within(screen.getByRole("toolbar", { name: "Edit" }))
+          .getAllByRole("button")
+          .map((b) => b.textContent),
+      ).toEqual(["Paste"]);
+      expect(document.getSelection()?.toString()).toBe("");
+    } finally {
+      vi.useRealTimers();
+      document.getSelection()?.removeAllRanges();
+    }
+  });
+
+  /**
+   * Measured on the simulator: with the keyboard up, iOS gives a long-press
+   * to the focused field and selects nothing. jsdom has no hit testing, so
+   * the point lands where the page's own `caretRangeFromPoint` says: in
+   * "world".
+   */
+  it("with the keyboard up, lets the input go and selects the word on lift", async () => {
+    const { term, el, text } = await laidOver();
+    const caret = document.createRange();
+    caret.setStart(text, 8);
+    Object.defineProperty(document, "caretRangeFromPoint", {
+      configurable: true,
+      value: () => caret,
+    });
+    try {
+      term.focus();
+      expect(document.activeElement).toBe(term.textarea);
+      vi.useFakeTimers();
+      const finger = [{ clientX: 85, clientY: 5 }];
+      fireEvent.touchStart(el, { touches: finger, changedTouches: finger });
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      expect(document.activeElement).not.toBe(term.textarea);
+      // Under the finger nothing is selected yet: the press would drop it.
+      expect(document.getSelection()?.toString()).toBe("");
+      fireEvent.touchEnd(el, { touches: [], changedTouches: finger });
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(document.getSelection()?.toString()).toBe("world");
+      expect(screen.queryByRole("toolbar", { name: "Edit" })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      Reflect.deleteProperty(document, "caretRangeFromPoint");
+      document.getSelection()?.removeAllRanges();
+    }
+  });
+
+  /**
+   * Output arriving while the finger is down lays the pressed row again, as
+   * a status line or a spinner on it would: the word is still selected on
+   * lift, from its cells, and Copy gives it.
+   */
+  it("with the keyboard up and output arriving, still selects the pressed word on lift", async () => {
+    const { term, el, text } = await laidOver();
+    const caret = document.createRange();
+    caret.setStart(text, 8);
+    Object.defineProperty(document, "caretRangeFromPoint", {
+      configurable: true,
+      value: () => caret,
+    });
+    try {
+      term.focus();
+      vi.useFakeTimers();
+      const finger = [{ clientX: 85, clientY: 5 }];
+      fireEvent.touchStart(el, { touches: finger, changedTouches: finger });
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      vi.useRealTimers();
+      // A mark drawn further along the pressed row, the cursor put back.
+      await new Promise<void>((done) =>
+        term.write("\x1b7\x1b[1;14H!\x1b8", done),
+      );
+      term.refresh(0, term.rows - 1);
+      await waitFor(() =>
+        expect(
+          term.element?.querySelector("[data-term-row]")?.textContent,
+        ).toBe("hello world  !"),
+      );
+      // Precondition: the press's row was laid again, its old text is gone.
+      expect(text.isConnected).toBe(false);
+      fireEvent.touchEnd(el, { touches: [], changedTouches: finger });
+      await waitFor(() =>
+        expect(document.getSelection()?.toString()).toBe("world"),
+      );
+      const { selectedText } = await import("../lib/textLayer");
+      expect(selectedText(term)).toBe("world");
+      expect(screen.queryByRole("toolbar", { name: "Edit" })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      Reflect.deleteProperty(document, "caretRangeFromPoint");
+      document.getSelection()?.removeAllRanges();
+    }
+  });
+
+  it("with the keyboard down, leaves a press on a word to the system", async () => {
+    const { el, text } = await laidOver();
+    const caret = document.createRange();
+    caret.setStart(text, 8);
+    Object.defineProperty(document, "caretRangeFromPoint", {
+      configurable: true,
+      value: () => caret,
+    });
+    try {
+      const typing = document.activeElement;
+      if (typing instanceof HTMLElement) typing.blur();
+      press(el, 85, 5, 500);
+      expect(document.getSelection()?.toString()).toBe("");
+      expect(screen.queryByRole("toolbar", { name: "Edit" })).toBeNull();
+    } finally {
+      Reflect.deleteProperty(document, "caretRangeFromPoint");
+    }
   });
 
   it("a short tap opens no menu", async () => {
@@ -614,6 +805,13 @@ describe("TerminalKeyBar", () => {
   const sheet = () => screen.getByRole("dialog", { name: "Keys" });
   const inSheet = (name: string) =>
     within(sheet()).getByRole("button", { name });
+  /** Opens the group `title`, which closes any other. */
+  const showGroup = (title: string) => {
+    const toggle = within(sheet()).getByTestId(`terminal-keys-group-${title}`);
+    if (toggle.getAttribute("aria-expanded") !== "true")
+      fireEvent.click(toggle);
+  };
+  const GROUPS = ["Key", "Move", "Function", "More"];
 
   it("shown for an active terminal tab in compact only", async () => {
     const leafId = await liveLeaf();
@@ -632,7 +830,8 @@ describe("TerminalKeyBar", () => {
   /**
    * A standing row of fourteen keys took two rows from every terminal, and a
    * full-screen program's prompt and status lines were what it pushed out.
-   * What stands now is the way in, Compose, and the keyboard's own toggle.
+   * What stands now is the "+" for a file at the far left (DL-532), the way
+   * in, Compose, and the keyboard's own toggle.
    */
   it("keeps one button for the keys, and none of the keys, on screen", async () => {
     const leafId = await liveLeaf();
@@ -642,10 +841,11 @@ describe("TerminalKeyBar", () => {
     ).getAllByRole("button");
     expect(
       standing.map((b) => b.getAttribute("aria-label") ?? b.textContent),
-    ).toEqual(["Keys", "Compose", "Show keyboard"]);
+    ).toEqual(["Add file", "Keys", "Compose", "Show keyboard"]);
     expect(screen.queryByRole("dialog")).toBeNull();
     // All at the one touch size, by the shared button's own variants.
     expect(standing.map((b) => b.getAttribute("data-size"))).toEqual([
+      "icon-touch",
       "touch",
       "touch",
       "icon-touch",
@@ -990,23 +1190,33 @@ describe("TerminalKeyBar", () => {
     const leafId = await liveLeaf();
     await barFor(leafId);
     openKeys();
-    for (const gone of ["Enter", "Backspace", "Space"]) {
-      expect(within(sheet()).queryByRole("button", { name: gone })).toBeNull();
+    for (const title of GROUPS) {
+      showGroup(title);
+      for (const gone of ["Enter", "Backspace", "Space"]) {
+        expect(
+          within(sheet()).queryByRole("button", { name: gone }),
+          `${gone} in ${title}`,
+        ).toBeNull();
+      }
     }
-    const added = [
-      "Page Up",
-      "Page Down",
-      "Home",
-      "End",
-      "Forward Delete",
-      "Control Home",
-      "Control End",
-      ...Array.from({ length: 12 }, (_, i) => `F${i + 1}`),
+    const added: [string, string[]][] = [
+      ["Key", ["Forward Delete"]],
+      [
+        "Move",
+        ["Page Up", "Page Down", "Home", "End", "Control Home", "Control End"],
+      ],
+      ["Function", Array.from({ length: 12 }, (_, i) => `F${i + 1}`)],
     ];
-    for (const name of added) expect(inSheet(name)).toBeTruthy();
+    for (const [title, names] of added) {
+      showGroup(title);
+      for (const name of names) expect(inSheet(name)).toBeTruthy();
+    }
+    showGroup("Move");
     fireEvent.click(inSheet("Page Up"));
     fireEvent.click(inSheet("Control End"));
+    showGroup("Function");
     fireEvent.click(inSheet("F5"));
+    showGroup("Key");
     fireEvent.click(inSheet("Forward Delete"));
     expect(writes).toEqual(["\x1b[5~", "\x1b[1;5F", "\x1b[15~", "\x1b[3~"]);
   });
@@ -1075,6 +1285,7 @@ describe("TerminalKeyBar", () => {
       ["⌦", "Forward Delete"],
       ...["C", "D", "Z", "L", "R", "A", "E", "U", "W", "K"].map((c) => [c, c]),
     ]);
+    showGroup("Move");
     expect(group("Move")).toEqual([
       ["↖︎", "Home"],
       ["↘︎", "End"],
@@ -1083,12 +1294,17 @@ describe("TerminalKeyBar", () => {
       ["⌃↖︎", "Control Home"],
       ["⌃↘︎", "Control End"],
     ]);
-    // No key carries a word where its mark fits.
-    const words = within(sheet())
-      .getAllByRole("button")
-      .filter((b) => b.closest("[data-keys-hold], section") !== null)
-      .map((b) => b.textContent ?? "")
-      .filter((t) => /[a-z]{2,}/i.test(t) && !/^F\d+$/.test(t));
+    // No key carries a word where its mark fits, in any group.
+    const words = GROUPS.flatMap((title) => {
+      showGroup(title);
+      return within(sheet())
+        .getAllByRole("button")
+        .filter((b) => b.closest("[data-keys-hold], section") !== null)
+        .map((b) => b.textContent ?? "")
+        .filter((t) => /[a-z]{2,}/i.test(t) && !/^F\d+$/.test(t));
+    });
+    // Control: the walk reached the group whose buttons are words.
+    expect(words).toContain("Redraw");
     expect(
       words.filter((w) => !["Paste", "Compose", "Redraw"].includes(w)),
     ).toEqual([]);
@@ -1136,9 +1352,12 @@ describe("TerminalKeyBar", () => {
     await barFor(leafId);
     openKeys();
     await waitFor(() => expect(inSheet("Command")).toBeTruthy());
-    const marks = within(sheet())
-      .getAllByRole("button")
-      .map((b) => b.textContent ?? "");
+    const marks = GROUPS.flatMap((title) => {
+      showGroup(title);
+      return within(sheet())
+        .getAllByRole("button")
+        .map((b) => b.textContent ?? "");
+    });
     const pictures = marks.filter((t) =>
       /\p{Extended_Pictographic}(?!︎)/u.test(t),
     );
@@ -1163,8 +1382,201 @@ describe("TerminalKeyBar", () => {
     expect(root.dataset.terminalKeys).toBeUndefined();
   });
 
+  /**
+   * The sheet stood over most of the terminal, so an arrow pressed in it
+   * moved a cursor no one could see. One group of keys is open at a time:
+   * opening one closes the other, and the open one closes again.
+   */
+  it("opens one group of keys at a time", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    const open = () =>
+      GROUPS.filter(
+        (t) =>
+          within(sheet())
+            .getByTestId(`terminal-keys-group-${t}`)
+            .getAttribute("aria-expanded") === "true",
+      );
+    const regions = () =>
+      within(sheet())
+        .queryAllByRole("region")
+        .map((r) => r.getAttribute("aria-labelledby"))
+        .map((id) => (id ? document.getElementById(id)?.textContent : null));
+    // The arrows' group first: they are what the sheet is opened for.
+    expect(open()).toEqual(["Key"]);
+    expect(regions()).toEqual(["Hold", "Key"]);
+    expect(inSheet("Left")).toBeTruthy();
+
+    fireEvent.click(within(sheet()).getByTestId("terminal-keys-group-Move"));
+    expect(open()).toEqual(["Move"]);
+    expect(regions()).toEqual(["Hold", "Move"]);
+    expect(within(sheet()).queryByRole("button", { name: "Left" })).toBeNull();
+    // The open group's toggle says which part it shows.
+    const move = within(sheet()).getByTestId("terminal-keys-group-Move");
+    const shown = move.getAttribute("aria-controls");
+    expect(
+      shown && document.getElementById(shown)?.contains(inSheet("Home")),
+    ).toBe(true);
+    expect(move.getAttribute("aria-label")).toBe("Hide Move keys");
+    expect(move.textContent).toBe("Move");
+
+    fireEvent.click(move);
+    expect(open()).toEqual([]);
+    expect(regions()).toEqual(["Hold"]);
+  });
+
+  /**
+   * Folded, the sheet is one line, so the terminal above it can be scrolled
+   * and read; unfolded, the keys come back as they were, with what was held
+   * still held.
+   */
+  it("folds to one line and comes back with what is held", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    tap(inSheet("Control"));
+    const fold = within(sheet()).getByTestId("terminal-keys-fold");
+    expect(fold.getAttribute("aria-label")).toBe("Hide keys");
+
+    fireEvent.click(fold);
+    expect(within(sheet()).queryByRole("button", { name: "Left" })).toBeNull();
+    expect(within(sheet()).queryByRole("button", { name: "Send" })).toBeNull();
+    expect(
+      within(sheet()).queryByRole("group", { name: "Key groups" }),
+    ).toBeNull();
+    // What is held stays in sight on the one line, with the way back.
+    expect(sheet().querySelector("[data-key-marks]")?.textContent).toBe("⌃");
+    expect(inSheet("Show keys")).toBeTruthy();
+    expect(inSheet("Close")).toBeTruthy();
+    expect(document.documentElement.dataset.terminalKeys).toBe("open");
+
+    fireEvent.click(inSheet("Show keys"));
+    expect(inSheet("Control").getAttribute("aria-pressed")).toBe("true");
+    tap(inSheet("C"));
+    tap(inSheet("Send"));
+    expect(writes).toEqual(["\x03"]);
+  });
+
+  // DL-564: the sheet's top line is its fold bar, the whole of it. Its own
+  // controls, a held key and Close, keep their presses.
+  it("folds from its whole top line, never from a key held on it or from Close", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    const fold = within(sheet()).getByTestId("terminal-keys-fold");
+    const bar = fold.closest<HTMLElement>("[data-fold-bar]");
+    if (bar === null) throw new Error("the sheet's top line is no fold bar");
+    expect(bar.hasAttribute("data-keys-head")).toBe(true);
+    // The arrow is the last thing on the line, after Close.
+    const parts = bar.querySelectorAll("[data-keys-close], [data-fold-arrow]");
+    expect(parts[parts.length - 1]?.hasAttribute("data-fold-arrow")).toBe(true);
+
+    tap(inSheet("Control"));
+    expect(inSheet("Control").getAttribute("aria-pressed")).toBe("true");
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+
+    // The room between the held keys and Close folds it.
+    tap(bar);
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(within(sheet()).queryByRole("button", { name: "Left" })).toBeNull();
+    // Folded, its word opens it again.
+    tap(within(bar).getByText("Keys"));
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    expect(inSheet("Left")).toBeTruthy();
+    expect(inSheet("Control").getAttribute("aria-pressed")).toBe("true");
+
+    tap(inSheet("Close"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("opens unfolded, however it was put away", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    fireEvent.click(within(sheet()).getByTestId("terminal-keys-fold"));
+    tap(inSheet("Close"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    openKeys();
+    expect(inSheet("Left")).toBeTruthy();
+  });
+
+  describe("beside a terminal that stays free to touch", () => {
+    const realViewport = window.visualViewport;
+    const realInner = window.innerHeight;
+    let listeners: (() => void)[] = [];
+    const viewport = { height: 874 };
+    /** The visible screen, `height` tall, as the keyboard leaves it. */
+    function screenOf(height: number) {
+      viewport.height = height;
+      act(() => {
+        for (const fn of listeners) fn();
+      });
+    }
+    beforeEach(() => {
+      listeners = [];
+      viewport.height = 874;
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        value: 874,
+      });
+      Object.defineProperty(window, "visualViewport", {
+        configurable: true,
+        value: {
+          get height() {
+            return viewport.height;
+          },
+          offsetTop: 0,
+          addEventListener: (_: string, fn: () => void) => listeners.push(fn),
+          removeEventListener: () => {},
+        },
+      });
+    });
+    afterEach(() => {
+      Object.defineProperty(window, "visualViewport", {
+        configurable: true,
+        value: realViewport,
+      });
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        value: realInner,
+      });
+    });
+
+    /**
+     * A finger on the terminal reads or scrolls it, and the terminal taking
+     * focus back is not the reader either: neither puts the keys away. The
+     * keyboard coming up is the reader typing again, and does.
+     */
+    it("stays for a touch or focus on the terminal, and goes as the keyboard rises", async () => {
+      // Opened from typing: the keyboard is still sliding away.
+      screenOf(500);
+      const leafId = await liveLeaf();
+      await barFor(leafId);
+      openKeys();
+      screenOf(500);
+      screenOf(874);
+      expect(screen.queryByRole("dialog")).not.toBeNull();
+      // The page behind takes a finger: a modal sheet turns that off.
+      expect(document.body.style.pointerEvents).not.toBe("none");
+      expect(sheet().getAttribute("aria-modal")).toBeNull();
+
+      const field = termOf(leafId).textarea;
+      if (!field) throw new Error("xterm opened no input");
+      fireEvent.pointerDown(field);
+      act(() => field.focus());
+      await act(async () => {});
+      expect(screen.queryByRole("dialog")).not.toBeNull();
+
+      screenOf(500);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(document.documentElement.dataset.terminalKeys).toBeUndefined();
+    });
+  });
+
   const openCompose = () => {
     openKeys();
+    showGroup("More");
     fireEvent.click(inSheet("Compose"));
   };
 

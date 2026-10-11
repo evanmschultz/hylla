@@ -63,6 +63,9 @@ function __hylla_install_prompt
     end
     function fish_prompt
         set -l __hylla_status $status
+        # A program killed outright never switches off the mouse, the
+        # alternate screen or the hidden cursor; see the zsh integration.
+        printf '\e[?1047l\e[?9l\e[?1000l\e[?1002l\e[?1003l\e[?1004l\e[?1005l\e[?1006l\e[?1015l\e[?1016l\e[?2026l\e[?25h'
         printf '\e]133;D;%d\e\\' $__hylla_status
         printf '\e]7;file://%s%s\e\\' "$__HYLLA_HOST" (__hylla_urlencode_path "$PWD")
         printf '\e]133;A\e\\'

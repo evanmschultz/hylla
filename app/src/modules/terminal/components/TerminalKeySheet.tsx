@@ -1,4 +1,6 @@
 import { Button } from "@/components/ui/button";
+import { FoldBar } from "@/components/ui/fold-bar";
+import { FoldToggle } from "@/components/ui/fold-toggle";
 import {
   Sheet,
   SheetClose,
@@ -44,23 +46,55 @@ type KeyDef = {
 type ModDef = { mod: keyof ChordMods; label: string; name: string };
 
 /**
+ * Every mark a key shows, in one place, so relabelling the keys is one edit
+ * here. A pair is the mark on a Mac desktop's key, then on any other's; a
+ * letter or an F-key shows itself and is not listed.
+ */
+export const KEY_LABELS = {
+  ctrl: ["⌃", "Ctrl"],
+  alt: ["⌥", "Alt"],
+  shift: "⇧",
+  cmd: "⌘",
+  esc: "⎋",
+  tab: "⇥",
+  left: "←",
+  down: "↓",
+  up: "↑",
+  right: "→",
+  delete: "⌦",
+  // U+FE0E asks for the plain mark: these two have an emoji form, which iOS
+  // draws as a coloured tile among the other keys' marks.
+  home: "↖︎",
+  end: "↘︎",
+  pageup: "⇞",
+  pagedown: "⇟",
+} as const satisfies Record<string, string | readonly [string, string]>;
+
+/** The mark `id` shows, on a Mac's keys or another desktop's. */
+function mark(id: keyof typeof KEY_LABELS, mac: boolean): string {
+  const label: string | readonly [string, string] = KEY_LABELS[id];
+  return typeof label === "string" ? label : label[mac ? 0 : 1];
+}
+
+/**
  * The modifiers by the marks printed on the desktop's own keys, in the order
  * a Mac's menus list them, each named in words for a screen reader. A Mac has
  * no Alt key, and only a Mac has Command.
  */
 export function modifierNames(desktopIsMac: boolean): ModDef[] {
+  const m = (mod: keyof ChordMods, name: string): ModDef => ({
+    mod,
+    label: mark(mod, desktopIsMac),
+    name,
+  });
   return desktopIsMac
     ? [
-        { mod: "ctrl", label: "⌃", name: "Control" },
-        { mod: "alt", label: "⌥", name: "Option" },
-        { mod: "shift", label: "⇧", name: "Shift" },
-        { mod: "cmd", label: "⌘", name: "Command" },
+        m("ctrl", "Control"),
+        m("alt", "Option"),
+        m("shift", "Shift"),
+        m("cmd", "Command"),
       ]
-    : [
-        { mod: "ctrl", label: "Ctrl", name: "Control" },
-        { mod: "alt", label: "Alt", name: "Alt" },
-        { mod: "shift", label: "⇧", name: "Shift" },
-      ];
+    : [m("ctrl", "Control"), m("alt", "Alt"), m("shift", "Shift")];
 }
 
 /**
@@ -70,32 +104,32 @@ export function modifierNames(desktopIsMac: boolean): ModDef[] {
  * here and the key typed there.
  */
 function keyGroups(desktopIsMac: boolean): { title: string; keys: KeyDef[] }[] {
-  const control = desktopIsMac ? "⌃" : "Ctrl";
-  // U+FE0E asks for the plain mark: these two have an emoji form, which iOS
-  // draws as a coloured tile among the other keys' marks.
-  const home = "↖︎";
-  const end = "↘︎";
+  const at = (id: keyof typeof KEY_LABELS) => mark(id, desktopIsMac);
   return [
     {
       title: "Key",
       keys: [
-        { name: "Escape", label: "⎋", key: "esc" },
-        { name: "Tab", label: "⇥", key: "tab" },
-        { name: "Shift Tab", label: "⇧⇥", key: "tab", mods: { shift: true } },
-        { name: "Left", label: "←", key: "left", repeats: true },
-        { name: "Down", label: "↓", key: "down", repeats: true },
-        { name: "Up", label: "↑", key: "up", repeats: true },
-        { name: "Right", label: "→", key: "right", repeats: true },
+        { name: "Escape", label: at("esc"), key: "esc" },
+        { name: "Tab", label: at("tab"), key: "tab" },
+        {
+          name: "Shift Tab",
+          label: `${at("shift")}${at("tab")}`,
+          key: "tab",
+          mods: { shift: true },
+        },
+        { name: "Left", label: at("left"), key: "left", repeats: true },
+        { name: "Down", label: at("down"), key: "down", repeats: true },
+        { name: "Up", label: at("up"), key: "up", repeats: true },
+        { name: "Right", label: at("right"), key: "right", repeats: true },
         {
           name: "Forward Delete",
-          label: "⌦",
+          label: at("delete"),
           key: "delete",
           repeats: true,
         },
         // The letters shells and agents take a modifier with. Any other goes
-        // through "Type the key" and the phone's own keyboard. No heading of
-        // their own, which would cost the row that keeps Control+C on screen
-        // at the largest text.
+        // through "Type the key" and the phone's own keyboard. In this group,
+        // not their own: a held Control and its C are one group's keys.
         ...["c", "d", "z", "l", "r", "a", "e", "u", "w", "k"].map((c) => ({
           name: c.toUpperCase(),
           label: c.toUpperCase(),
@@ -106,24 +140,29 @@ function keyGroups(desktopIsMac: boolean): { title: string; keys: KeyDef[] }[] {
     {
       title: "Move",
       keys: [
-        { name: "Home", label: home, key: "home" },
-        { name: "End", label: end, key: "end" },
-        { name: "Page Up", label: "⇞", key: "pageup", repeats: true },
+        { name: "Home", label: at("home"), key: "home" },
+        { name: "End", label: at("end"), key: "end" },
+        {
+          name: "Page Up",
+          label: at("pageup"),
+          key: "pageup",
+          repeats: true,
+        },
         {
           name: "Page Down",
-          label: "⇟",
+          label: at("pagedown"),
           key: "pagedown",
           repeats: true,
         },
         {
           name: "Control Home",
-          label: `${control}${home}`,
+          label: `${at("ctrl")}${at("home")}`,
           key: "home",
           mods: { ctrl: true },
         },
         {
           name: "Control End",
-          label: `${control}${end}`,
+          label: `${at("ctrl")}${at("end")}`,
           key: "end",
           mods: { ctrl: true },
         },
@@ -153,17 +192,45 @@ export function chordLabel(
   return parts.join(" + ");
 }
 
-function Group({ title, children }: { title: string; children: ReactNode }) {
-  const id = useId();
+/**
+ * A named set of keys. Its heading is beside the keys, or only read out where
+ * the control that opened the group already shows its name.
+ */
+function Group({
+  title,
+  heading,
+  id,
+  children,
+}: {
+  title: string;
+  heading: "beside" | "read-only";
+  id?: string;
+  children: ReactNode;
+}) {
+  const headingId = useId();
   return (
-    <section aria-labelledby={id} className="flex flex-col gap-1">
-      <h3 id={id} className="font-medium text-muted-foreground text-xs">
+    <section
+      id={id}
+      aria-labelledby={headingId}
+      className="flex items-center gap-2"
+    >
+      <h3
+        id={headingId}
+        className={
+          heading === "beside" ? "text-muted-foreground text-small" : "sr-only"
+        }
+      >
         {title}
       </h3>
-      <div className="flex flex-wrap gap-1.5">{children}</div>
+      <div className="flex min-w-0 flex-1 flex-wrap gap-1.5">{children}</div>
     </section>
   );
 }
+
+/** The group open when the sheet first opens: the arrows and Escape. */
+const FIRST_GROUP = "Key";
+/** The group of actions that are not keys. */
+const MORE = "More";
 
 /**
  * Every key's box: the touch size at least, and as tall and wide as its mark
@@ -173,7 +240,8 @@ const KEY_BOX = "h-auto min-h-(--touch-target) shrink-0 whitespace-nowrap";
 
 /**
  * How a key's label is drawn. A mark is drawn in the font that has the
- * keyboard's marks (`font-keys`), larger: neither the code font nor the
+ * keyboard's marks (`font-keys`), at the section role's size rather than the
+ * label's (the one place a key's label leaves its role): neither the code font nor the
  * interface font has ⌃ ⌥ ⇧ ⌘ ⎋ ⌦, and the fallback they take them from
  * draws some a fraction of a letter's height. ⇥ is drawn small by every font
  * the phone has, so it is an icon (`KeyMarks`). Letters and F-keys keep the
@@ -183,7 +251,7 @@ function keyFace(label: string): string {
   return /^(?:[A-Z]|F\d{1,2})$/.test(label)
     ? `${KEY_BOX} font-mono`
     : // No gap: a mark drawn as an icon sits beside the next as glyphs do.
-      `${KEY_BOX} gap-0 font-keys text-lg leading-none`;
+      `${KEY_BOX} gap-0 font-keys text-section leading-none`;
 }
 
 /** The tab mark, the one no font the phone falls back to draws full size. */
@@ -346,6 +414,12 @@ type Props = {
  * One set of keys serves both uses. With nothing held, a key is sent the
  * moment it is tapped. With a modifier held, a key is picked and the
  * combination goes on Send, so it can be read before it is sent.
+ *
+ * A key is pressed to see what it does in the terminal, so the sheet never
+ * covers it: it takes only the room one group of keys needs, one group open
+ * at a time, and it folds down to one line while the terminal is scrolled.
+ * It holds the page behind it no more than the phone's keyboard does: the
+ * terminal still scrolls under a finger.
  */
 export function TerminalKeySheet({
   open,
@@ -362,6 +436,10 @@ export function TerminalKeySheet({
 }: Props) {
   const [mods, setMods] = useState<ChordMods>(NO_MODS);
   const [picked, setPicked] = useState<string | null>(null);
+  const [folded, setFolded] = useState(false);
+  // Kept across closing: the group last used is the one wanted next.
+  const [openGroup, setOpenGroup] = useState<string | null>(FIRST_GROUP);
+  const groupId = useId();
   // Radix mounts the sheet after this component's own first effect, so the
   // element is taken when it arrives rather than looked up once.
   const [content, setContent] = useState<HTMLElement | null>(null);
@@ -370,11 +448,13 @@ export function TerminalKeySheet({
 
   // A held modifier turns every key into a pick that only Send sends. Kept
   // past the sheet closing, the sheet opened later would take every tap as a
-  // pick, so what is held goes with the sheet, however it closes.
+  // pick, so what is held goes with the sheet, however it closes. A sheet
+  // opened again shows its keys, never the fold it was put away in.
   useEffect(() => {
     if (open) return;
     setMods(NO_MODS);
     setPicked(null);
+    setFolded(false);
   }, [open]);
 
   useEffect(() => {
@@ -415,18 +495,23 @@ export function TerminalKeySheet({
   };
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    // Not modal: a modal sheet holds the whole page, and the terminal it is
+    // opened over could then not be scrolled.
+    <Sheet open={open} onOpenChange={onOpenChange} modal={false}>
       <SheetContent
         ref={setContent}
         side="bottom"
         showCloseButton={false}
-        // The terminal above stays readable: a key is pressed to see what it
-        // does there. The clear layer still closes the sheet on a tap.
-        overlayClassName="bg-transparent supports-backdrop-filter:backdrop-blur-none"
+        // A finger on the terminal is reading or scrolling it, and the
+        // terminal taking focus back is no word from the reader either:
+        // neither puts the keys away. The keyboard coming back up does
+        // (`TerminalKeyBar`).
+        onInteractOutside={(e) => e.preventDefault()}
         // The terminal takes focus back itself, inside the closing tap; the
         // button under the sheet would not raise the keyboard.
         onCloseAutoFocus={(e) => e.preventDefault()}
         data-terminal-keys-sheet
+        data-folded={folded ? "" : undefined}
         className="gap-0"
       >
         {/* The sheet clears the home bar and the notch itself; the keys' own
@@ -436,170 +521,245 @@ export function TerminalKeySheet({
           data-keys-body
           className="flex min-h-0 flex-col gap-2 pt-2 pr-(--sheet-pad-right) pb-(--sheet-pad-bottom) pl-(--sheet-pad-left)"
         >
-          {/* The modifiers stay put with Close: what is held is read against
-            every key below it, however far those scroll. Upright they take
-            a line of their own under the title; sideways there is width for
-            one line and no height for two (`phoneInputs.css`). */}
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2">
-            <SheetTitle>Keys</SheetTitle>
-            <SheetClose asChild>
-              <Button data-keys-close variant="outline" size="touch">
-                Close
-              </Button>
-            </SheetClose>
-            <div data-keys-hold className="basis-full">
-              <Group title="Hold">
-                {modDefs.map((m) => (
-                  <TapButton
-                    key={m.mod}
-                    variant={mods[m.mod] ? "default" : "outline"}
-                    size="touch"
-                    className={keyFace(m.label)}
-                    data-testid={`terminal-key-${m.name}`}
-                    aria-label={m.name}
-                    aria-pressed={mods[m.mod]}
-                    onTap={() =>
-                      setMods((now) => ({ ...now, [m.mod]: !now[m.mod] }))
-                    }
-                  >
-                    {m.label}
-                  </TapButton>
-                ))}
-              </Group>
-            </div>
-          </div>
+          {/* One line: what is held, and Close and the fold's arrow at its
+            end. The whole line folds the keys (DL-564); the held keys and
+            Close on it keep their own presses. The title shows only folded,
+            where it is all the line says. */}
+          <FoldBar
+            data-keys-head=""
+            folded={folded}
+            onToggle={() => setFolded((now) => !now)}
+            what="keys"
+            foldsTo="bottom"
+            pressTestId="terminal-keys-fold"
+            controls={
+              <SheetClose asChild>
+                <Button data-keys-close variant="outline" size="touch">
+                  Close
+                </Button>
+              </SheetClose>
+            }
+            className="shrink-0 gap-y-2"
+          >
+            <SheetTitle className={folded ? undefined : "sr-only"}>
+              Keys
+            </SheetTitle>
+            {folded ? (
+              // In words beside the marks: ⌃ alone reads as the fold's arrow.
+              holding ? (
+                <span className="min-w-0 truncate text-body">
+                  <span data-key-marks className="font-keys">
+                    <KeyMarks label={chord} />
+                  </span>{" "}
+                  held
+                </span>
+              ) : null
+            ) : (
+              <div data-keys-hold>
+                <Group title="Hold" heading="beside">
+                  {modDefs.map((m) => (
+                    <TapButton
+                      key={m.mod}
+                      variant={mods[m.mod] ? "default" : "outline"}
+                      size="touch"
+                      className={keyFace(m.label)}
+                      data-testid={`terminal-key-${m.name}`}
+                      aria-label={m.name}
+                      aria-pressed={mods[m.mod]}
+                      onTap={() =>
+                        setMods((now) => ({ ...now, [m.mod]: !now[m.mod] }))
+                      }
+                    >
+                      {m.label}
+                    </TapButton>
+                  ))}
+                </Group>
+              </div>
+            )}
+          </FoldBar>
           <SheetDescription className="sr-only">
             Send a key or a key combination to the terminal.
           </SheetDescription>
 
-          {/* On a zoomed phone the keys outgrow the screen. They scroll here,
-            up and down, so Close above and Send below never leave it. */}
-          <div
-            data-testid="terminal-keys-scroller"
-            className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain"
-          >
-            {groups.map((g) => (
-              <Group key={g.title} title={g.title}>
-                {g.keys.map((k) => (
-                  <KeyButton
-                    key={k.name}
-                    def={k}
-                    picking={holding}
-                    picked={holding && picked === k.name}
-                    onSend={() => sendNow(k)}
-                    onPick={() =>
-                      setPicked((now) => (now === k.name ? null : k.name))
-                    }
-                  />
-                ))}
-              </Group>
-            ))}
-
-            <Group title="More">
-              <TapButton
-                variant="outline"
-                size="touch"
-                className={KEY_BOX}
-                onTap={() => {
-                  onPaste();
-                  close();
-                }}
-              >
-                Paste
-              </TapButton>
-              <Button
-                variant="outline"
-                size="touch"
-                className={KEY_BOX}
-                onClick={onCompose}
-              >
-                Compose
-              </Button>
-              <TapButton
-                variant="outline"
-                size="touch"
-                className={KEY_BOX}
-                title="Repaint the screen"
-                onTap={onRedraw}
-              >
-                Redraw
-              </TapButton>
-            </Group>
-          </div>
-
-          <div data-keys-foot className="flex shrink-0 flex-col gap-1">
-            <p
-              role="status"
-              data-testid="chord-preview"
-              // One line of one height, whatever it says: a taller line, or a
-              // second one, moves every key above it. The height is the text's
-              // own line, never px: the font size setting moves text alone
-              // (`globals.css`), and a px line cut the letters at its largest.
-              className="h-lh truncate text-sm"
-            >
-              {!holding ? (
-                "Tap a key to send it."
-              ) : def === null ? (
-                <>
-                  <span data-key-marks className="font-keys">
-                    {chord}
-                  </span>{" "}
-                  + … Pick a key.
-                </>
-              ) : (
-                <span data-key-marks className="font-keys">
-                  <KeyMarks label={chord} />
-                </span>
+          {folded ? null : (
+            <>
+              {/* The open group's keys. On a zoomed phone they can outgrow
+                the room the sheet takes; they scroll here, so the lines
+                above and below never leave the screen. */}
+              {openGroup === null ? null : (
+                <div
+                  data-testid="terminal-keys-scroller"
+                  // Never less than one row of keys, however little room.
+                  className="flex min-h-(--touch-target) flex-1 flex-col overflow-y-auto overscroll-contain"
+                >
+                  {groups
+                    .filter((g) => g.title === openGroup)
+                    .map((g) => (
+                      <Group
+                        key={g.title}
+                        id={groupId}
+                        title={g.title}
+                        heading="read-only"
+                      >
+                        {g.keys.map((k) => (
+                          <KeyButton
+                            key={k.name}
+                            def={k}
+                            picking={holding}
+                            picked={holding && picked === k.name}
+                            onSend={() => sendNow(k)}
+                            onPick={() =>
+                              setPicked((now) =>
+                                now === k.name ? null : k.name,
+                              )
+                            }
+                          />
+                        ))}
+                      </Group>
+                    ))}
+                  {openGroup === MORE ? (
+                    <Group id={groupId} title={MORE} heading="read-only">
+                      <TapButton
+                        variant="outline"
+                        size="touch"
+                        className={KEY_BOX}
+                        onTap={() => {
+                          onPaste();
+                          close();
+                        }}
+                      >
+                        Paste
+                      </TapButton>
+                      <Button
+                        variant="outline"
+                        size="touch"
+                        className={KEY_BOX}
+                        onClick={onCompose}
+                      >
+                        Compose
+                      </Button>
+                      <TapButton
+                        variant="outline"
+                        size="touch"
+                        className={KEY_BOX}
+                        title="Repaint the screen"
+                        onTap={onRedraw}
+                      >
+                        Redraw
+                      </TapButton>
+                    </Group>
+                  ) : null}
+                </div>
               )}
-            </p>
-            {/* Every line and button below keeps its place whether or not it
+
+              {/* Under the keys they open, and above the line that sends:
+                the sheet stands on the screen's bottom edge, so a group of
+                another height moves what is above these and never these. */}
+              <fieldset
+                data-keys-groups
+                className="flex min-w-0 shrink-0 flex-wrap gap-1"
+              >
+                <legend className="sr-only">Key groups</legend>
+                {[...groups.map((g) => g.title), MORE].map((title) => {
+                  const shown = openGroup === title;
+                  return (
+                    <FoldToggle
+                      key={title}
+                      label={title}
+                      folded={!shown}
+                      onToggle={() =>
+                        setOpenGroup((now) => (now === title ? null : title))
+                      }
+                      what={`${title} keys`}
+                      foldsTo="bottom"
+                      // Which group is open is read out (the arrow's own
+                      // aria-expanded), and drawn filled.
+                      aria-controls={shown ? groupId : undefined}
+                      data-testid={`terminal-keys-group-${title}`}
+                    />
+                  );
+                })}
+              </fieldset>
+
+              <div data-keys-foot className="flex shrink-0 flex-col gap-1">
+                <p
+                  role="status"
+                  data-testid="chord-preview"
+                  // One line of one height, whatever it says: a taller line, or a
+                  // second one, moves every key above it. The height is the text's
+                  // own line, never px: the font size setting moves rem sizes
+                  // (`globals.css`), and a px line cut the letters at its largest.
+                  className="h-lh truncate text-body"
+                >
+                  {!holding ? (
+                    "Tap a key to send it."
+                  ) : def === null ? (
+                    <>
+                      <span data-key-marks className="font-keys">
+                        {chord}
+                      </span>{" "}
+                      + … Pick a key.
+                    </>
+                  ) : (
+                    <span data-key-marks className="font-keys">
+                      <KeyMarks label={chord} />
+                    </span>
+                  )}
+                </p>
+                {/* Every line and button below keeps its place whether or not it
               has anything to say: the sheet is anchored at the bottom, so a
               row appearing here would move every key above it from under
               the finger that just picked Ctrl. */}
-            <p
-              role={holding && blocked ? "alert" : undefined}
-              data-tone={holding && blocked ? "error" : undefined}
-              className="h-lh text-destructive text-xs"
-            >
-              {holding && blocked ? blocked : null}
-            </p>
-            <div className="flex flex-wrap gap-1.5">
-              <TapButton
-                size="touch"
-                className="min-w-14 flex-1"
-                disabled={!canSend}
-                onTap={() => {
-                  if (action === null || action.kind === "none") return;
-                  onAction(action);
-                  reset();
-                  close();
-                }}
-              >
-                Send
-              </TapButton>
-              <Button
-                variant="outline"
-                size="touch"
-                disabled={!canArm}
-                title="Hold these for the next key typed on the keyboard"
-                onClick={() => {
-                  onArm({ ctrl: mods.ctrl, alt: mods.alt, shift: mods.shift });
-                  reset();
-                  close();
-                }}
-              >
-                Type the key
-              </Button>
-              <TapButton
-                variant="ghost"
-                size="touch"
-                disabled={!holding}
-                onTap={reset}
-              >
-                Clear
-              </TapButton>
-            </div>
-          </div>
+                <p
+                  role={holding && blocked ? "alert" : undefined}
+                  data-tone={holding && blocked ? "error" : undefined}
+                  className="h-lh text-destructive text-small"
+                >
+                  {holding && blocked ? blocked : null}
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  <TapButton
+                    size="touch"
+                    className="min-w-14 flex-1"
+                    disabled={!canSend}
+                    onTap={() => {
+                      if (action === null || action.kind === "none") return;
+                      onAction(action);
+                      reset();
+                      close();
+                    }}
+                  >
+                    Send
+                  </TapButton>
+                  <Button
+                    variant="outline"
+                    size="touch"
+                    disabled={!canArm}
+                    title="Hold these for the next key typed on the keyboard"
+                    onClick={() => {
+                      onArm({
+                        ctrl: mods.ctrl,
+                        alt: mods.alt,
+                        shift: mods.shift,
+                      });
+                      reset();
+                      close();
+                    }}
+                  >
+                    Type the key
+                  </Button>
+                  <TapButton
+                    variant="ghost"
+                    size="touch"
+                    disabled={!holding}
+                    onTap={reset}
+                  >
+                    Clear
+                  </TapButton>
+                </div>
+              </div>
+            </>
+          )}
         </div>
       </SheetContent>
     </Sheet>

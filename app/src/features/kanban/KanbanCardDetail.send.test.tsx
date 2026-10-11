@@ -1,13 +1,9 @@
 // @vitest-environment jsdom
 
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
-import type {
-  CardAnswerOutcome,
-  HyllaClient,
-  KanbanFreeCard,
-} from "@/lib/hylla";
-import { HyllaClientError } from "@/lib/hylla";
+import type { CardAnswerOutcome, KanbanFreeCard } from "@/lib/hylla";
 import { KeyboardBar } from "@/mobile/KeyboardKeysBar";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -17,7 +13,21 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type AnswerDesk, replyDesktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
+import { openPinnedBox } from "./pinnedBox.test-support";
+
+// The card and Hylla's own client run for real; only the desktop answers,
+// through Tauri's own IPC mock (`desktop.test-support.ts`). Installed before
+// any module loads: some ask the desktop as they import.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  // Until a test's own desktop answers, a command is refused, never null.
+  mocks.mockIPC((cmd) => {
+    throw `the test's desktop has no ${cmd}`;
+  });
+});
 
 /**
  * ONE PRESS OF SEND SENDS, ONCE. The developer pressed Send on a card and had
@@ -32,7 +42,7 @@ import { KanbanCardDetail } from "./KanbanCardDetail";
 const CARD = "hylla.work@main/card/send";
 const Q = "hylla.work@main/question/send";
 const ASKED = "Ship it today?";
-const BOX = `Your answer to: ${ASKED}`;
+const BOX = `Your reply to: ${ASKED}`;
 
 const sentOk: CardAnswerOutcome = {
   answer_id: "hylla.work@main/answer/sent",
@@ -51,6 +61,7 @@ function boardCard(): KanbanFreeCard {
     version: "v1",
     author: "orchestrator",
     created_seq: 1,
+    topped_seq: 1,
     updated_seq: 1,
     comments: [],
     questions: [
@@ -67,11 +78,8 @@ function boardCard(): KanbanFreeCard {
   };
 }
 
-function open(answer: HyllaClient["kanbanCardAnswer"], withBar = false) {
-  const client = {
-    kanbanCardAnswer: answer,
-    kanbanCardDelete: vi.fn(),
-  } as unknown as HyllaClient;
+function open(answer: AnswerDesk, withBar = false) {
+  const { client } = replyDesktop(answer);
   render(
     <>
       {withBar && <KeyboardBar />}
@@ -86,6 +94,8 @@ function open(answer: HyllaClient["kanbanCardAnswer"], withBar = false) {
       />
     </>,
   );
+  // The box starts folded; the person opens it to write.
+  openPinnedBox();
   const box = screen.getByLabelText(BOX) as HTMLTextAreaElement;
   return { box };
 }
@@ -95,7 +105,7 @@ function type(box: HTMLTextAreaElement, text: string): void {
   fireEvent.change(box, { target: { value: text } });
 }
 
-const sendButton = () => screen.getByRole("button", { name: "Send answer" });
+const sendButton = () => screen.getByRole("button", { name: "Send reply" });
 
 /**
  * A finger's tap as iOS WebKit delivers it where it holds the click back:
@@ -143,13 +153,14 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearMocks();
   restore();
   vi.unstubAllGlobals();
   delete document.documentElement.dataset.keyboardBar;
 });
 
-describe("one press of Send sends the answer, once", () => {
-  it("a finger's tap on Send answer sends, though no click follows", async () => {
+describe("one press of Send sends the reply, once", () => {
+  it("a finger's tap on Send reply sends, though no click follows", async () => {
     const answer = vi.fn().mockResolvedValue(sentOk);
     const { box } = open(answer);
     type(box, "Yes, ship it.");
@@ -157,7 +168,10 @@ describe("one press of Send sends the answer, once", () => {
       tapNoClick(sendButton());
     });
     expect(answer).toHaveBeenCalledTimes(1);
-    expect(answer).toHaveBeenCalledWith(CARD, Q, "Yes, ship it.");
+    // To whoever asked: no default recipients are declared here.
+    expect(answer).toHaveBeenCalledWith(CARD, Q, "Yes, ship it.", [
+      "orchestrator",
+    ]);
   });
 
   it("a finger's tap whose click does follow sends once, not twice", async () => {
@@ -215,11 +229,11 @@ describe("one press of Send sends the answer, once", () => {
 });
 
 /**
- * DL-497: the card's "Send answer" is its one Send. The bar above the
+ * DL-497: the card's "Send reply" is its one Send. The bar above the
  * keyboard helps write Markdown instead: keys that act on the selection, and
  * a Write / Preview switch whose Preview is the posted card's own rendering.
  */
-describe("the bar above the keyboard on an answer box", () => {
+describe("the bar above the keyboard on a reply box", () => {
   const bar = () => screen.getByRole("toolbar", { name: "Keyboard keys" });
   const key = (name: string) => within(bar()).getByRole("button", { name });
   const keyNames = () =>
@@ -243,10 +257,13 @@ describe("the bar above the keyboard on an answer box", () => {
       "Quote",
       "Hide keyboard",
     ]);
-    // One Send on the card: its own.
-    expect(screen.getAllByRole("button", { name: /send/i })).toEqual([
-      sendButton(),
-    ]);
+    // One Send for the box: its form's own.
+    expect(
+      within(screen.getByTestId("kanban-answer-form")).getAllByRole("button", {
+        name: /send/i,
+      }),
+    ).toEqual([sendButton()]);
+    expect(within(bar()).queryByRole("button", { name: /send/i })).toBeNull();
     expect(key("Write").getAttribute("aria-pressed")).toBe("true");
     expect(key("Preview").getAttribute("aria-pressed")).toBe("false");
   });
@@ -279,7 +296,7 @@ describe("the bar above the keyboard on an answer box", () => {
     tapNoClick(key("Preview"));
 
     const preview = screen.getByRole("region", {
-      name: "Preview of your answer",
+      name: "Preview of your reply",
     });
     expect(document.activeElement).toBe(preview);
     expect(box.hidden).toBe(true);
@@ -320,7 +337,7 @@ describe("the bar above the keyboard on an answer box", () => {
 });
 
 describe("what the reader sees after Send", () => {
-  it("says, where the box was, that the answer is on the board", async () => {
+  it("says, under the question, that the reply is on the board", async () => {
     const answer = vi.fn().mockResolvedValue(sentOk);
     const { box } = open(answer);
     type(box, "Yes, ship it.");
@@ -330,7 +347,7 @@ describe("what the reader sees after Send", () => {
     const item = screen.getByRole("listitem", { name: ASKED });
     expect(within(item).queryByRole("textbox")).toBeNull();
     expect(within(item).getByTestId("kanban-answer-sent").textContent).toBe(
-      "Sent. Your answer is on the board.",
+      "Sent. Your reply is on the board.",
     );
     expect(within(item).getByText("Yes, ship it.")).toBeTruthy();
   });
@@ -338,13 +355,7 @@ describe("what the reader sees after Send", () => {
   it("a refused send keeps every word in the box and says so", async () => {
     const answer = vi
       .fn()
-      .mockRejectedValue(
-        new HyllaClientError(
-          "http",
-          '409 /card_answer: {"error":"the question is closed"}',
-          { status: 409 },
-        ),
-      );
+      .mockRejectedValue({ error: "the question is closed" });
     const { box } = open(answer);
     const long = Array.from({ length: 30 }, (_, i) => `Line ${i}.`).join("\n");
     type(box, long);

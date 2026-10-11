@@ -25,6 +25,8 @@ hylla-skill = { path = "../hylla-skill" }
 hylla-enrich = { path = "../hylla-enrich" }
 hylla-checks = { path = "../hylla-checks" }
 hylla-mcp = { path = "../hylla-mcp" }
+# `hylla terminal {list,close}`: the desktop's terminals, through their daemon.
+hylla-sessions = { path = "../hylla-sessions" }
 # Named directly rather than reached through hylla-mcp: this is an ingest host in
 # its own right, and the rule sits below all three of them.
 hylla-prompt = { path = "../hylla-prompt" }

@@ -93,7 +93,7 @@ function ServerRow({
       <div className="flex items-center gap-1.5">
         <button
           type="button"
-          className="cursor-pointer rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="cursor-pointer rounded-sm p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
           onClick={() => void redetectBinary(server.command)}
           title="Detect again"
         >
@@ -102,7 +102,7 @@ function ServerRow({
         {custom ? (
           <button
             type="button"
-            className="cursor-pointer rounded p-1 text-muted-foreground hover:bg-accent hover:text-destructive"
+            className="cursor-pointer rounded-sm p-1 text-muted-foreground hover:bg-accent hover:text-destructive"
             onClick={() => {
               void setLspActivation(server.id, null);
               void setLspCustomServers(
@@ -186,18 +186,13 @@ function AddCustomServerDialog({
   ) => (
     <div className="flex flex-col gap-1">
       {/* An id holds no spaces: "File extensions" would be two tokens. */}
-      <Label
-        htmlFor={`${formId}-${label.replace(/\s+/g, "-")}`}
-        className="text-[0.6875rem]"
-      >
-        {label}
-      </Label>
+      <Label htmlFor={`${formId}-${label.replace(/\s+/g, "-")}`}>{label}</Label>
       <Input
         id={`${formId}-${label.replace(/\s+/g, "-")}`}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
-        className="h-7 text-xs"
+        className="h-7"
       />
     </div>
   );
@@ -205,18 +200,14 @@ function AddCustomServerDialog({
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-6 px-2 text-[0.6875rem]"
-        >
+        <Button variant="outline" size="sm" className="h-6 px-2">
           Add custom server
         </Button>
       </DialogTrigger>
       <DialogContent className="max-w-sm">
         <DialogHeader>
-          <DialogTitle className="text-sm">Custom language server</DialogTitle>
-          <DialogDescription className="text-[0.75rem]">
+          <DialogTitle>Custom language server</DialogTitle>
+          <DialogDescription>
             A server on your PATH for file types Hylla does not know.
           </DialogDescription>
         </DialogHeader>

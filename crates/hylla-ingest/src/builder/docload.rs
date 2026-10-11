@@ -337,26 +337,13 @@ mod file_root_kind_lockstep_tests {
     use camino::{Utf8Path, Utf8PathBuf};
     use hylla_config::{Cascade, INGEST_DEFAULTS_TOML, Layer, resolve_file_root_kinds};
     use hylla_doc::{DocLoader, LoadedDoc, LoadedPage};
-    use hylla_model::{ArtifactRef, Node, NodeId, Scope, Snapshot};
+    use hylla_model::{ArtifactRef, Node, Scope, Snapshot};
     use hylla_storage::BlobStore;
 
-    use crate::builder::registry::NodeLookup;
     use crate::parser::FileParser;
+    use crate::pipeline::StorageNodeLookup;
     use crate::runner::{FileOutcome, run_file};
     use crate::walker;
-
-    /// First ingest: every slot resolves `New`, which is the state that makes
-    /// the builders MINT a name rather than reuse a recorded slug.
-    struct FreshStore;
-
-    #[async_trait::async_trait]
-    impl NodeLookup for FreshStore {
-        type Error = Infallible;
-
-        async fn lookup(&self, _scope: &Scope, _id: &NodeId) -> Result<Option<Node>, Self::Error> {
-            Ok(None)
-        }
-    }
 
     /// Stands in for pdfium, whose native library this workspace does not
     /// vendor. It supplies page PAYLOAD only; the `doc.Doc` name under test is
@@ -442,11 +429,15 @@ mod file_root_kind_lockstep_tests {
         .files;
         assert_eq!(walked.len(), 6, "one file per route: {walked:?}");
 
+        // A first ingest's base: a real store holding nothing, so every slot
+        // resolves `New` and the builders MINT names.
+        let store =
+            StorageNodeLookup::holding(&Scope::Artifact(artifact.clone()), Vec::new()).await;
         let mut minted = Vec::new();
         for file in &walked {
             let outcome = run_file(
                 &parser,
-                &FreshStore,
+                &store,
                 Some(&OnePageLoader),
                 &blobs,
                 &artifact,

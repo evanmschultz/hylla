@@ -1,13 +1,50 @@
+import { NewDot, newWord } from "@/components/ui/new-dot";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useLayoutEffect, useState } from "react";
 import type { PhoneBarItem } from "./bar";
 import type { PhoneBarState } from "./route";
 
 type Props = {
   /** The context's items, in the order the bar shows them. */
-  items: readonly { item: PhoneBarItem; state: PhoneBarState }[];
+  items: readonly {
+    item: PhoneBarItem;
+    state: PhoneBarState;
+    /**
+     * Something is new at the place the item opens: a dot, never a count
+     * (DL-612).
+     */
+    news?: boolean;
+  }[];
   onTap: (item: PhoneBarItem) => void;
 };
+
+/** The bar's height on the page's root, read by what stands above the bar. */
+const HEIGHT_VAR = "--phone-tab-bar-height";
+
+/**
+ * Says the bar's height on the page's root as it changes, 0 while the bar is
+ * hidden, so a strip along the bottom edge (the folded keys sheet,
+ * `phoneInputs.css`) stands above it instead of over it.
+ */
+function useSaysItsHeight(): (el: HTMLElement | null) => void {
+  const [bar, setBar] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (bar === null) return;
+    const root = document.documentElement;
+    const say = () =>
+      root.style.setProperty(HEIGHT_VAR, `${bar.offsetHeight}px`);
+    say();
+    const watch =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(say);
+    watch?.observe(bar);
+    return () => {
+      watch?.disconnect();
+      root.style.removeProperty(HEIGHT_VAR);
+    };
+  }, [bar]);
+  return setBar;
+}
 
 /**
  * The phone's way around, at the bottom where a thumb already is, as every
@@ -15,16 +52,25 @@ type Props = {
  * behind a menu first. What it holds is the context's list, never its own.
  */
 export function PhoneTabBar({ items, onTap }: Props) {
+  const ref = useSaysItsHeight();
   return (
     <nav
+      ref={ref}
       aria-label="Main"
       data-testid="phone-tab-bar"
       // The keyboard covers this bar on every iPhone app; here the page
       // shrinks above the keyboard instead, so the bar steps aside rather than
-      // take rows from what is being typed into.
-      className="flex shrink-0 justify-center border-t border-border/60 bg-card select-none [[data-keyboard=open]_&]:hidden"
+      // take rows from what is being typed into. It steps aside for the bar
+      // above the keyboard too, which can stand with the keyboard down (an
+      // answer's Preview): that bar is the bottom row, never under this one.
+      //
+      // Its colour runs on to the screen's edges, under the home indicator and,
+      // sideways, beside the camera (DL-559 item 1): the phone's frame paints
+      // those insets in the bar's colour while it stands (`phoneInputs.css`),
+      // and its items stay inside them.
+      className="flex shrink-0 border-t border-border/60 bg-card select-none [[data-keyboard=open]_&]:hidden [[data-keyboard-bar]_&]:hidden"
     >
-      {items.map(({ item, state }) => {
+      {items.map(({ item, state, news = false }) => {
         const lit = state.current || state.expanded === true;
         return (
           <button
@@ -35,21 +81,26 @@ export function PhoneTabBar({ items, onTap }: Props) {
             // says open or shut instead.
             aria-current={state.current ? "page" : undefined}
             aria-expanded={state.expanded}
+            aria-label={`${item.label}${newWord(news)}`}
+            data-bar-item={item.id}
             className={cn(
               // 49 pt is the iPhone tab bar; 44 pt is the smallest target a
               // finger hits reliably, and the label may wrap under a big zoom.
-              // Capped so an iPad's bar keeps its items together in the middle,
-              // as its own tab bar does, rather than at the far edges.
-              "flex min-h-[49px] max-w-32 min-w-11 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 py-1 text-xs leading-tight font-medium outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset",
+              // Each item takes an equal share of the bar, so on an iPad the
+              // items spread across it rather than bunch in the middle.
+              "flex min-h-[49px] min-w-11 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 py-1 text-small leading-tight outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset",
               lit ? "text-primary" : "text-muted-foreground",
             )}
           >
-            <HugeiconsIcon
-              icon={item.icon}
-              size={22}
-              strokeWidth={lit ? 2 : 1.75}
-              aria-hidden="true"
-            />
+            <span data-bar-icon="" className="relative">
+              <HugeiconsIcon
+                icon={item.icon}
+                size={22}
+                strokeWidth={lit ? 2 : 1.75}
+                aria-hidden="true"
+              />
+              <NewDot show={news} className="absolute -top-1 -right-1.5" />
+            </span>
             <span className="text-center break-words">{item.label}</span>
           </button>
         );

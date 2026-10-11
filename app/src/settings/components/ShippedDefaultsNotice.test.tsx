@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
-import type { HyllaClient, ShippedDifference } from "@/lib/hylla";
+import { type Answer, desktop } from "@/features/kanban/desktop.test-support";
+import type { ShippedDifference } from "@/lib/hylla";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   cleanup,
   fireEvent,
@@ -8,10 +10,13 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { changedFields, ShippedDefaultsNotice } from "./ShippedDefaultsNotice";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  clearMocks();
+});
 
 const RUST: ShippedDifference = {
   id: "lsp_servers/rust",
@@ -32,16 +37,25 @@ const RUST: ShippedDifference = {
   },
 };
 
-function fake(rows: ShippedDifference[]) {
+/**
+ * Hylla's own client on a desktop that holds `rows` and drops one on reset,
+ * as `hylla_shipped_differences` and `hylla_shipped_reset` do.
+ */
+function fake(rows: ShippedDifference[], more: Record<string, Answer> = {}) {
   let stored = rows;
-  const shippedReset = vi.fn(async (id: string) => {
-    stored = stored.filter((r) => r.id !== id);
+  const d = desktop({
+    hylla_shipped_differences: () => stored,
+    hylla_shipped_reset: ({ id }) => {
+      stored = stored.filter((r) => r.id !== id);
+      return null;
+    },
+    ...more,
   });
-  const client = {
-    shippedDifferences: vi.fn(async () => stored),
-    shippedReset,
-  } as unknown as HyllaClient;
-  return { client, shippedReset };
+  return {
+    client: d.client,
+    differences: () => d.calls("hylla_shipped_differences").length,
+    resets: () => d.calls("hylla_shipped_reset"),
+  };
 }
 
 describe("changedFields", () => {
@@ -61,38 +75,45 @@ describe("changedFields", () => {
 
 describe("ShippedDefaultsNotice", () => {
   it("renders nothing when every setting matches", async () => {
-    const { client } = fake([]);
+    const { client, differences } = fake([]);
     const { container } = render(<ShippedDefaultsNotice client={client} />);
-    await waitFor(() => expect(client.shippedDifferences).toHaveBeenCalled());
+    await waitFor(() => expect(differences()).toBeGreaterThan(0));
     expect(container.innerHTML).toBe("");
   });
 
   it("says how many differ, shows both sides on request, and resets after one confirm", async () => {
-    const { client, shippedReset } = fake([RUST]);
+    const { client, resets } = fake([RUST]);
     render(<ShippedDefaultsNotice client={client} />);
 
-    await screen.findByText("1 setting differs from the new defaults");
-    expect(screen.queryByText("Your edit")).toBeNull();
+    const line = await screen.findByText(
+      "1 setting differs from the new defaults",
+    );
+    const shown = () =>
+      screen
+        .queryAllByText("Your edit")
+        .filter((el) => el.closest("[hidden]") === null);
+    expect(shown()).toHaveLength(0);
 
-    const review = screen.getByRole("button", { name: "Review" });
+    const review = screen.getByRole("button", {
+      name: "Show 1 setting differs from the new defaults",
+    });
     expect(review.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(review);
+    // The line's own words open it, not only its arrow (DL-564).
+    fireEvent.click(line);
     expect(review.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getAllByText("Your edit")).toHaveLength(2);
+    expect(shown()).toHaveLength(2);
     expect(screen.getByText("root_markers")).toBeTruthy();
     expect(screen.getByText("Language server", { exact: false })).toBeTruthy();
-    // A disclosure keeps its name; the state is aria-expanded, so a second press closes it.
-    fireEvent.click(screen.getByRole("button", { name: "Review" }));
-    expect(review.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByText("Your edit")).toBeNull();
+    // The state is aria-expanded, so a second press closes it.
     fireEvent.click(review);
+    expect(review.getAttribute("aria-expanded")).toBe("false");
+    expect(shown()).toHaveLength(0);
+    fireEvent.click(line);
 
     fireEvent.click(screen.getByRole("button", { name: "Use new default" }));
-    expect(shippedReset).not.toHaveBeenCalled();
+    expect(resets()).toEqual([]);
     fireEvent.click(screen.getByRole("button", { name: "Replace" }));
-    await waitFor(() =>
-      expect(shippedReset).toHaveBeenCalledWith("lsp_servers/rust"),
-    );
+    await waitFor(() => expect(resets()).toEqual([{ id: "lsp_servers/rust" }]));
     await waitFor(() =>
       expect(
         screen.queryByText("1 setting differs from the new defaults"),
@@ -101,42 +122,43 @@ describe("ShippedDefaultsNotice", () => {
   });
 
   it("keeps the edit when the user backs out", async () => {
-    const { client, shippedReset } = fake([RUST]);
+    const { client, resets } = fake([RUST]);
     render(<ShippedDefaultsNotice client={client} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^Show 1 setting differs/ }),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Use new default" }));
     // The pressed button is gone; focus lands on the safe answer, not the page.
     const keep = screen.getByRole("button", { name: "Keep mine" });
     expect(document.activeElement).toBe(keep);
     fireEvent.click(keep);
-    expect(shippedReset).not.toHaveBeenCalled();
+    expect(resets()).toEqual([]);
     expect(document.activeElement).toBe(
       screen.getByRole("button", { name: "Use new default" }),
     );
   });
 
   it("shows a failed check and a failed reset as alerts", async () => {
-    const broken = {
-      shippedDifferences: vi.fn(async () => {
-        throw new Error("settings.db is locked");
-      }),
-    } as unknown as HyllaClient;
-    render(<ShippedDefaultsNotice client={broken} />);
+    const broken = fake([], {
+      hylla_shipped_differences: () => {
+        throw "settings.db is locked";
+      },
+    });
+    render(<ShippedDefaultsNotice client={broken.client} />);
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("settings.db is locked");
     expect(alert.getAttribute("data-tone")).toBe("error");
     cleanup();
 
-    const refusing = {
-      shippedDifferences: vi.fn(async () => [RUST]),
-      shippedReset: vi.fn(async () => {
-        throw new Error(
-          "`lsp_servers/rust` has no shipped default to reset to",
-        );
-      }),
-    } as unknown as HyllaClient;
-    render(<ShippedDefaultsNotice client={refusing} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    const refusing = fake([RUST], {
+      hylla_shipped_reset: () => {
+        throw "`lsp_servers/rust` has no shipped default to reset to";
+      },
+    });
+    render(<ShippedDefaultsNotice client={refusing.client} />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^Show 1 setting differs/ }),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Use new default" }));
     fireEvent.click(screen.getByRole("button", { name: "Replace" }));
     const failed = await screen.findByRole("alert");

@@ -2,5 +2,4 @@
 # One line per test: <target>::<test> | <owning unit> | <why it is red>.
 # This list only shrinks. A listed test that passes must be removed here in the
 # same change that makes it pass; nothing is ever added back or skipped.
-branch::ingest_reads_declared_branch_objects_not_worktree | U6 | ingest refuses the checkout because a tracked file differs from declared branch `main`, so the branch's committed objects are never ingested; the per-branch ruling makes reading the declared branch's objects the target (docs/evidence/INGEST_FOUNDATION_PLAN_2026-09-18.md, Q3)
 gdd::gdd_edit_to_callee_marks_callers_stale | U14g | nothing marks a dependant stale: the edit lands and its own file's rows advance, but no production writer sets `Enrichment.review_due`, so caller `total_area`, its containers and the artifact node keep the summaries they had

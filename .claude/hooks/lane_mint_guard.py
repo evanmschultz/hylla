@@ -8,6 +8,13 @@ prebuilt seed instead, so a lane compiles only our own crates.
 Any command whose git invocation reaches `worktree add` is refused, however it
 is spelled; lanes.py runs git itself, as a subprocess this hook never sees.
 
+The rule is about THIS repository, the one lanes.py seeds. Another repository
+(bage, which has no lanes.py) mints its worktrees with git, so a `worktree add`
+is let through only when every one on the line provably targets a repository
+that is not Hylla: a plain `cd <path> && ... git [-C <path>] [--git-dir <path>]`
+chain of literal paths, resolved by git itself. A target the guard cannot name
+(a variable, a `~`, a subshell, an env override, a missing path) stays refused.
+
 `--allow-stale-seed` is refused too. A stale seed shares nothing with the lane
 for every dependency that moved since it was built, so each lane compiles those
 privately; ten such lanes filled the 140 GiB build volume twice in one night.
@@ -15,8 +22,10 @@ The fix is `lanes.py seed refresh`, which is safe while lanes run.
 """
 
 import json
+import os
 import re
 import shlex
+import subprocess
 import sys
 
 # git options that take a separate value, so the value is not read as the subcommand.
@@ -213,6 +222,106 @@ def adds_worktree(command: str) -> bool:
     return False
 
 
+# A path word the shell would pass through unchanged: no expansion, glob, tilde or brace.
+LITERAL_PATH = re.compile(r"^[A-Za-z0-9_./@+:,=-]+$")
+# Environment that points git at a repository other than the one a path names.
+GIT_ENV = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")
+GIT_TIMEOUT_S = 3
+
+
+def git_out(args: list[str]) -> str | None:
+    try:
+        done = subprocess.run(
+            ["git", *args], capture_output=True, text=True, timeout=GIT_TIMEOUT_S
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def common_dir(where: list[str]) -> str | None:
+    """The absolute common git dir of the repository `git <where>` reaches, or None."""
+    out = git_out([*where, "rev-parse", "--path-format=absolute", "--git-common-dir"])
+    return os.path.realpath(out) if out else None
+
+
+def is_hylla(where: list[str]) -> bool:
+    """True unless the repository is shown to be another one: same common git dir as the
+    repository this guard lives in, or a tree carrying lanes.py, is Hylla; so is a failure."""
+    target = common_dir(where)
+    home = common_dir(["-C", os.path.dirname(os.path.abspath(__file__))])
+    if target is None or home is None or target == home:
+        return True
+    # A separate clone of Hylla has its own git dir but still mints through lanes.py.
+    return git_out([*where, "cat-file", "-e", "HEAD:.claude/tools/lanes.py"]) is not None
+
+
+def join(base: str | None, word: str) -> str | None:
+    if not LITERAL_PATH.match(word):
+        return None
+    if os.path.isabs(word):
+        return os.path.normpath(word)
+    return os.path.normpath(os.path.join(base, word)) if base else None
+
+
+def targets_other_repo(command: str, cwd: str | None) -> bool:
+    """True only when every `worktree add` on the line provably targets a repository that is
+    not Hylla. Only a chain of `cd <literal>` and `git` commands joined by `&&` is read; any
+    other shape, operator or spelling cannot be followed here and returns False."""
+    if any(os.environ.get(name) for name in GIT_ENV):
+        return False
+    tokens = lex(command)
+    if tokens is None or nested_commands(tokens):
+        return False
+    if any(OPERATOR.match(t) and t != "&&" for t in tokens):
+        return False
+    shell_dir = cwd if isinstance(cwd, str) and os.path.isabs(cwd) else None
+    judged = False
+    for words in simple_commands(tokens):
+        if words[0] == "cd":
+            if len(words) != 2:
+                return False
+            shell_dir = join(shell_dir, words[1])
+            if shell_dir is None or not os.path.isdir(shell_dir):
+                return False
+            continue
+        if words[0] != "git":
+            return False
+        # `-C` moves only this git process, never the shell.
+        here, git_dir, j = shell_dir, None, 1
+        while j < len(words) and words[j].startswith("-"):
+            opt, eq, attached = words[j].partition("=")
+            if opt == "--git-dir" or (opt == "-C" and not eq):
+                value = attached if eq else (words[j + 1] if j + 1 < len(words) else "")
+                j += 1 if eq else 2
+                path = join(here, value)
+                if path is None:
+                    return False
+                if opt == "-C":
+                    # Which directory a relative --git-dir resolves against depends on order.
+                    if git_dir is not None:
+                        return False
+                    here = path
+                else:
+                    git_dir = path
+            elif words[j] == "--no-pager":
+                j += 1
+            else:
+                return False
+        if words[j : j + 2] != ["worktree", "add"]:
+            continue
+        if git_dir is not None:
+            where = ["--git-dir", git_dir]
+        elif here is not None:
+            where = ["-C", here]
+        else:
+            return False
+        if not os.path.isdir(where[1]) or is_hylla(where):
+            return False
+        judged = True
+    return judged
+
+
 def is_flag_word(word: str) -> bool:
     """A word the shell could hand to lanes.py as the flag: the flag itself, the flag with a
     value, the value of an assignment a later `$NAME` expands, or a substitution inside a
@@ -262,12 +371,14 @@ def main() -> int:
     if event.get("tool_name") != "Bash":
         return 0
     command = (event.get("tool_input") or {}).get("command", "")
-    if adds_worktree(command):
+    if adds_worktree(command) and not targets_other_repo(command, event.get("cwd")):
         deny(
             "Mint lanes with `python3 -B .claude/tools/lanes.py new <job>`: it clones "
             "prebuilt seeds so the lane compiles only our crates. A bare worktree "
             "builds every dependency cold and overloads the machine. If a seed is "
-            "missing, run `lanes.py seed refresh --set <set>` first."
+            "missing, run `lanes.py seed refresh --set <set>` first. Another "
+            "repository's `worktree add` passes when written as `cd <literal path> && "
+            "git worktree add ...` (or `git -C <literal path>`), so its target can be read."
         )
     elif allows_stale_seed(command):
         deny(

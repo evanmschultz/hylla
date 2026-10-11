@@ -1,42 +1,18 @@
 // @vitest-environment jsdom
 
+import { clearMocks } from "@tauri-apps/api/mocks";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ThemeProvider, useTheme } from "./ThemeProvider";
+import { never, themeDesk } from "./themeDesk.test-support";
+import { catppuccin } from "./themes/catppuccin";
 
 // A theme swap that lets buttons animate their colours shows, part-way, the
 // old theme's light label on the new theme's light fill. The swap must land
-// with transitions off: both the mode class and the palette.
-vi.mock("@/modules/settings/store", () => ({
-  DEFAULT_THEME_ID: "catppuccin",
-  loadPreferences: vi.fn(() => new Promise(() => {})),
-  onPreferencesChange: vi.fn(() => new Promise(() => {})),
-  setTheme: vi.fn(async () => {}),
-  setThemeId: vi.fn(),
-}));
-vi.mock("./customThemes", async (importOriginal) => {
-  const original = await importOriginal<typeof import("./customThemes")>();
-  return {
-    ...original,
-    loadThemeAuthoritySnapshot: vi.fn(() => new Promise(() => {})),
-    onCustomThemesChange: vi.fn(() => new Promise(() => {})),
-    selectAuthoritativeTheme: vi.fn(),
-  };
-});
-vi.mock("./SurfaceLayer", () => ({ SurfaceLayer: () => null }));
-const painted = vi.hoisted(() => ({
-  calls: [] as { mode: string; sheet: boolean }[],
-}));
-vi.mock("./applyTheme", () => ({
-  applyTheme: (_theme: unknown, mode: string) => {
-    painted.calls.push({
-      mode,
-      sheet: !!document.head.querySelector("[data-theme-swap]"),
-    });
-  },
-  clearTheme: vi.fn(),
-}));
-
-import { ThemeProvider, useTheme } from "./ThemeProvider";
+// with transitions off: both the mode class and the palette. The real
+// provider, settings store and theme client run; the desktop never answers
+// the stored settings or the authority, and takes the new mode.
+let saved: unknown[] = [];
 
 function Switch() {
   const { setMode, resolvedMode } = useTheme();
@@ -48,7 +24,15 @@ function Switch() {
 }
 
 beforeEach(() => {
-  painted.calls = [];
+  saved = [];
+  themeDesk({
+    hylla_app_store_entries: never,
+    theme_authority_snapshot: never,
+    hylla_app_store_set: (args) => {
+      saved.push(args);
+      return null;
+    },
+  });
   const map = new Map<string, string>();
   vi.stubGlobal("localStorage", {
     getItem: (k: string) => map.get(k) ?? null,
@@ -65,26 +49,34 @@ beforeEach(() => {
     })),
   );
   document.documentElement.className = "";
+  document.documentElement.removeAttribute("style");
 });
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  // The provider lets go of its listeners as it unmounts, through the desktop.
+  await new Promise((r) => setTimeout(r, 0));
+  clearMocks();
   vi.unstubAllGlobals();
 });
 
 describe("a theme swap", () => {
   it("lands with every transition off, then turns them back on", async () => {
-    const classFlips: boolean[] = [];
-    const seen = new MutationObserver(() => {
-      classFlips.push(!!document.head.querySelector("[data-theme-swap]"));
+    // Each change to the mode class or the painted palette, and whether
+    // transitions were off when it landed.
+    const flips: { what: string; sheet: boolean }[] = [];
+    const sheetOn = () => !!document.head.querySelector("[data-theme-swap]");
+    const seen = new MutationObserver((records) => {
+      for (const r of records)
+        flips.push({ what: r.attributeName ?? "", sheet: sheetOn() });
     });
-    seen.observe(document.documentElement, { attributeFilter: ["class"] });
     render(
       <ThemeProvider>
         <Switch />
       </ThemeProvider>,
     );
-    painted.calls = [];
-    classFlips.length = 0;
+    seen.observe(document.documentElement, {
+      attributeFilter: ["class", "style"],
+    });
 
     await act(async () => {
       screen.getByRole("button", { name: "dark" }).click();
@@ -95,9 +87,17 @@ describe("a theme swap", () => {
     seen.disconnect();
 
     expect(document.documentElement.classList.contains("light")).toBe(true);
-    expect(painted.calls).toEqual([{ mode: "light", sheet: true }]);
-    expect(classFlips.length).toBeGreaterThan(0);
-    expect(classFlips.every(Boolean)).toBe(true);
+    // The light palette is the one painted.
+    expect(
+      document.documentElement.style.getPropertyValue("--background"),
+    ).toBe(catppuccin.variants.light?.colors?.background);
+    expect(flips.some((f) => f.what === "class")).toBe(true);
+    expect(flips.some((f) => f.what === "style")).toBe(true);
+    expect(flips.every((f) => f.sheet)).toBe(true);
+    // The new mode is saved through the desktop.
+    expect(saved).toEqual([
+      { store: "settings", key: "theme", value: "light" },
+    ]);
 
     await act(async () => {
       await new Promise((r) => setTimeout(r, 5));

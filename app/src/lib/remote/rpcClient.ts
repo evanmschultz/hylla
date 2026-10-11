@@ -339,7 +339,7 @@ export function createRpcClient(
       end(
         new RemoteError(
           "disconnected",
-          "link to the desktop was closed by the phone",
+          "link to the desktop was closed by this device",
         ),
       );
       socket.close(1000);

@@ -1,3 +1,4 @@
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
 import { endpointIdFromCompatModel } from "@/modules/ai/config";
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
@@ -60,6 +61,7 @@ import { useAutocompleteKey } from "./lib/useAutocompleteKey";
 import { FORCE_READ_LIMIT, useDocument } from "./lib/useDocument";
 import { useEditorThemeExt } from "./lib/useEditorThemeExt";
 import { initVimGlobals, vimHandlersExtension } from "./lib/vim";
+import { DraftOffer } from "./DraftOffer";
 import { MediaView, mediaKind } from "./MediaView";
 
 initVimGlobals();
@@ -131,6 +133,7 @@ export const EditorPane = memo(
       reload,
       adoptDiskText,
       openAnyway,
+      createFile,
     } = useDocument({
       path,
       onDirtyChange,
@@ -139,6 +142,7 @@ export const EditorPane = memo(
       enabled: isPhoneBuild(),
       path,
       ready: doc.status === "ready",
+      failed: doc.status === "error",
       diskContent: doc.status === "ready" ? doc.content : null,
       dirty,
       apply: (content) => {
@@ -149,6 +153,28 @@ export const EditorPane = memo(
       },
     });
     const noteDraft = draft.note;
+    const [creating, setCreating] = useState(false);
+    const discardDraft = draft.discard;
+    const saveDraftAsNew = useCallback(async () => {
+      const kept = draft.offer;
+      if (!kept) return;
+      setCreating(true);
+      try {
+        const result = await createFile(kept.content);
+        if (result === "saved") discardDraft();
+        else if (result === "exists") {
+          // The file is read again, and the edits are offered against it.
+          toast.error(
+            `Not saved: ${path.split(/[\\/]/).pop() ?? path} is there`,
+            {
+              description: "It was left as it is. Your edits are still kept.",
+            },
+          );
+        }
+      } finally {
+        setCreating(false);
+      }
+    }, [draft.offer, createFile, discardDraft, path]);
     const handleChange = useCallback(
       (next: string) => {
         onChange(next);
@@ -559,15 +585,30 @@ export const EditorPane = memo(
     if (mediaKind(path) === "pdf") return <MediaView path={path} kind="pdf" />;
     if (doc.status === "loading") {
       return (
-        <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+        <div className="flex h-full items-center justify-center text-body text-muted-foreground">
           Loading…
         </div>
       );
     }
     if (doc.status === "error") {
       return (
-        <div className="flex h-full items-center justify-center px-6 text-center text-xs text-destructive">
-          {doc.message}
+        <div className="flex h-full min-h-0 flex-col">
+          {draft.offer ? (
+            <DraftOffer
+              savedAt={draft.offer.savedAt}
+              unopened
+              busy={creating}
+              onRestore={draft.restore}
+              onSaveAsNew={() => void saveDraftAsNew()}
+              onDiscard={draft.discard}
+            />
+          ) : null}
+          <div className="flex flex-1 items-center justify-center p-4">
+            <Alert variant="destructive" data-tone="error" className="max-w-md">
+              <AlertTitle>Can't open this file</AlertTitle>
+              <AlertDescription>{doc.message}</AlertDescription>
+            </Alert>
+          </div>
         </div>
       );
     }
@@ -579,10 +620,10 @@ export const EditorPane = memo(
         doc.status === "toolarge" && doc.size <= FORCE_READ_LIMIT;
       return (
         <div className="flex h-full flex-col items-center justify-center gap-1 px-6 text-center">
-          <div className="text-sm text-foreground">
+          <div className="text-section text-foreground">
             {doc.status === "binary" ? "Binary file" : "File too large"}
           </div>
-          <div className="text-xs text-muted-foreground">
+          <div className="text-body text-muted-foreground">
             {formatBytes(doc.size)} ·{" "}
             {canForce ? "syntax features disabled" : "preview not supported"}
           </div>
@@ -590,7 +631,7 @@ export const EditorPane = memo(
             <button
               type="button"
               onClick={openAnyway}
-              className="mt-2 rounded-md border border-border bg-muted/60 px-3 py-1 text-xs text-foreground hover:bg-accent"
+              className="mt-2 rounded-md border border-border bg-muted/60 px-3 py-1 text-label text-foreground hover:bg-accent"
             >
               Open anyway
             </button>
@@ -602,30 +643,13 @@ export const EditorPane = memo(
     return (
       <div className="flex h-full min-h-0 flex-col" ref={attachContainer}>
         {draft.offer ? (
-          <div
-            role="alert"
-            data-tone="warning"
-            className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/60 bg-amber-500/15 px-3 py-2 text-xs"
-          >
-            <span className="min-w-0 flex-1">
-              Unsaved edits from{" "}
-              {new Date(draft.offer.savedAt).toLocaleString()}
-            </span>
-            <button
-              type="button"
-              onClick={draft.restore}
-              className="h-9 rounded-md border border-border bg-background px-3 text-foreground"
-            >
-              Restore
-            </button>
-            <button
-              type="button"
-              onClick={draft.discard}
-              className="h-9 rounded-md px-3 text-muted-foreground"
-            >
-              Discard
-            </button>
-          </div>
+          <DraftOffer
+            savedAt={draft.offer.savedAt}
+            unopened={false}
+            onRestore={draft.restore}
+            onSaveAsNew={() => void saveDraftAsNew()}
+            onDiscard={draft.discard}
+          />
         ) : null}
         <CodeMirror
           ref={cmRef}

@@ -1,6 +1,7 @@
 /* Tooltips are portaled to <body>, so theme them with global vars here rather
    than via EditorView.theme (which is scoped to the editor element). Every face
-   here is the terminal's: its own while the terminal's switch is on. */
+   here is the terminal's: its own while the terminal's switch is on. Every
+   size is a text role (`--fs-*`, DL-598). */
 .cm-tooltip:has(> .cm-history-popover) {
   background: transparent;
   border: none;
@@ -13,7 +14,7 @@
   max-width: 40rem;
   overflow: hidden;
   border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   background: var(--popover, #1b1b1d);
   color: var(--popover-foreground, #e6e6e6);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
@@ -22,15 +23,15 @@
 .cm-history-list {
   max-height: 24rem;
   overflow-y: auto;
-  padding: 4px;
+  padding: 0.25rem;
 }
 
 .cm-history-item {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 9px;
-  border-radius: 6px;
+  gap: 0.4375rem;
+  padding: 0.375rem 0.5625rem;
+  border-radius: var(--radius-sm);
   cursor: pointer;
 }
 
@@ -41,7 +42,8 @@
 
 .cm-history-text {
   font-family: var(--terminal-font-family, var(--code-font-family, ui-monospace, SFMono-Regular, Menlo, monospace));
-  font-size: 0.75rem;
+  font-weight: var(--terminal-font-weight, var(--code-font-weight, normal));
+  font-size: var(--fs-body, 0.75rem);
   white-space: pre;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -55,7 +57,7 @@
 /* Command / path completion dropdown (portaled to <body>). */
 .cm-tooltip.cm-tooltip-autocomplete {
   border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   background: var(--popover, #1b1b1d);
   color: var(--popover-foreground, #e6e6e6);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
@@ -65,15 +67,16 @@
 .cm-tooltip-autocomplete > ul {
   max-height: 21rem;
   font-family: var(--terminal-font-family, var(--code-font-family, ui-monospace, SFMono-Regular, Menlo, monospace));
-  font-size: 0.75rem;
+  font-weight: var(--terminal-font-weight, var(--code-font-weight, normal));
+  font-size: var(--fs-body, 0.75rem);
 }
 
 .cm-tooltip-autocomplete > ul > li {
   display: flex;
   align-items: center;
-  padding: 5px 9px;
-  margin: 1px 4px;
-  border-radius: 6px;
+  padding: 0.3125rem 0.5625rem;
+  margin: 0.0625rem 0.25rem;
+  border-radius: var(--radius-sm);
 }
 
 .cm-tooltip-autocomplete > ul > li[aria-selected] {
@@ -84,16 +87,16 @@
 .cm-opt-icon {
   display: inline-flex;
   align-items: center;
-  margin-right: 7px;
+  margin-right: 0.4375rem;
   opacity: 0.6;
 }
 
 .cm-tooltip-autocomplete::after {
   content: "⇥ complete · ↵ run";
   display: block;
-  padding: 5px 10px;
+  padding: 0.3125rem 0.625rem;
   border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
-  font-size: 0.625rem;
+  font-size: var(--fs-small, 0.6875rem);
   color: var(--muted-foreground, rgba(160, 160, 160, 0.8));
 }
 
@@ -116,21 +119,22 @@
   background: color-mix(in srgb, var(--destructive, #e5706b) 50%, transparent);
 }
 
+/* A match can be one character wide, so it takes the thinnest step. */
 .bt-match {
   background: rgba(255, 193, 84, 0.5);
-  border-radius: 2px;
+  border-radius: var(--radius-xs);
   box-shadow: 0 0 0 1px rgba(255, 193, 84, 0.7);
   pointer-events: none;
 }
 
 .bt-bar {
   position: absolute;
-  left: 8px;
-  right: 8px;
+  left: 0.5rem;
+  right: 0.5rem;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 18px;
+  height: 1.125rem;
   opacity: 0.72;
   transition: opacity var(--dur-fast) var(--ease-soft);
 }
@@ -142,9 +146,9 @@
 .bt-head-meta {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 0.5rem;
   min-width: 0;
-  font-size: 0.625rem;
+  font-size: var(--fs-small, 0.6875rem);
   color: var(--muted-foreground, rgba(170, 170, 170, 0.85));
 }
 
@@ -154,28 +158,29 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--terminal-font-family, var(--code-font-family, ui-monospace, SFMono-Regular, Menlo, monospace));
+  font-weight: var(--terminal-font-weight, var(--code-font-weight, normal));
 }
 
 .bt-clock {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 0.1875rem;
   font-variant-numeric: tabular-nums;
   opacity: 0.85;
 }
 
 .bt-dur {
   font-variant-numeric: tabular-nums;
-  font-size: 0.625rem;
-  padding: 0 5px;
+  font-size: var(--fs-small, 0.6875rem);
+  padding: 0 0.3125rem;
   opacity: 0.85;
 }
 
 .bt-exit {
   font-variant-numeric: tabular-nums;
-  font-size: 0.625rem;
-  padding: 0 5px;
-  border-radius: 4px;
+  font-size: var(--fs-small, 0.6875rem);
+  padding: 0 0.3125rem;
+  border-radius: var(--radius-sm);
   color: var(--destructive, #e5706b);
 }
 
@@ -183,9 +188,9 @@
 .bt-search {
   display: flex;
   align-items: center;
-  gap: 1px;
-  padding: 1px 3px;
-  border-radius: 7px;
+  gap: 0.0625rem;
+  padding: 0.0625rem 0.1875rem;
+  border-radius: var(--radius-md);
   pointer-events: auto;
   border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
   background: color-mix(in srgb, var(--popover, #1b1b1d) 96%, transparent);
@@ -195,9 +200,9 @@
 
 .bt-search {
   position: absolute;
-  top: 8px;
-  right: 8px;
-  padding: 2px 4px;
+  top: 0.5rem;
+  right: 0.5rem;
+  padding: 0.125rem 0.25rem;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 }
 
@@ -205,9 +210,9 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 18px;
-  border-radius: 5px;
+  width: 1.375rem;
+  height: 1.125rem;
+  border-radius: var(--radius-sm);
   color: inherit;
   transition:
     background var(--dur-fast) var(--ease-soft),
@@ -228,9 +233,9 @@
   background: transparent;
   border: none;
   outline: none;
-  font-size: 0.6875rem;
+  font-size: var(--fs-small, 0.6875rem);
   color: var(--foreground, #e6e6e6);
-  padding: 0 4px;
+  padding: 0 0.25rem;
 }
 
 .bt-search-input::placeholder {
@@ -238,10 +243,10 @@
 }
 
 .bt-search-count {
-  font-size: 0.625rem;
+  font-size: var(--fs-small, 0.6875rem);
   font-variant-numeric: tabular-nums;
   opacity: 0.7;
-  padding: 0 4px;
+  padding: 0 0.25rem;
 }
 
 .bt-sticky {
@@ -251,8 +256,8 @@
   right: 0;
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 3px 6px 3px 10px;
+  gap: 0.4375rem;
+  padding: 0.1875rem 0.375rem 0.1875rem 0.625rem;
   background: color-mix(in srgb, var(--popover, #1b1b1d) 96%, transparent);
   border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.08));
 }
@@ -265,7 +270,8 @@
 .bt-sticky-cmd {
   flex: 1;
   font-family: var(--terminal-font-family, var(--code-font-family, ui-monospace, SFMono-Regular, Menlo, monospace));
-  font-size: 0.6875rem;
+  font-weight: var(--terminal-font-weight, var(--code-font-weight, normal));
+  font-size: var(--fs-small, 0.6875rem);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -274,8 +280,8 @@
 }
 
 .cm-history-footer {
-  padding: 5px 10px;
+  padding: 0.3125rem 0.625rem;
   border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
-  font-size: 0.625rem;
+  font-size: var(--fs-small, 0.6875rem);
   color: var(--muted-foreground, rgba(160, 160, 160, 0.8));
 }

@@ -447,7 +447,8 @@ impl UpstreamSession {
             "id": id,
             "method": "tools/call",
             "params": {"name": tool, "arguments": arguments},
-        }))?;
+        }))
+        .map_err(|fault| self.ended(fault))?;
         let answer = recv(&self.responses, self.ceiling).map_err(|fault| self.ended(fault))?;
         let refused = |message: String| UpstreamCallFault::Refused {
             tool: tool.to_owned(),
@@ -525,9 +526,11 @@ fn write_fault(err: std::io::Error) -> UpstreamProbeFault {
 ///
 /// Notifications carry no `id` and are skipped rather than mistaken for an answer; a closed
 /// channel means the child closed its stdout, reported as an exit so its own stderr can say why.
+/// The ceiling bounds the whole wait, so a server that keeps notifying cannot stretch it.
 fn recv(responses: &Receiver<Value>, ceiling: Duration) -> Result<Value, UpstreamProbeFault> {
+    let deadline = std::time::Instant::now() + ceiling;
     loop {
-        match responses.recv_timeout(ceiling) {
+        match responses.recv_timeout(remaining(deadline)) {
             Ok(message) if message.get("id").is_some() => return Ok(message),
             Ok(_) => continue,
             Err(RecvTimeoutError::Timeout) => return Err(UpstreamProbeFault::Silent),
@@ -728,13 +731,16 @@ mod tests {
         assert!(stderr.contains("still held open"), "{stderr}");
     }
 
-    /// Answers `initialize` only after closing stdin, so the next write always meets a closed
-    /// pipe: the broken-pipe ordering, made deterministic.
-    fn closes_stdin_then_answers() -> String {
+    /// Closes stdin AND stdout before the probe's next write, then stays alive until the kill.
+    /// Measured on macOS under load: a small write straight after the child's close can still
+    /// succeed, because the pipe's read end is released a moment later. Closing stdout too means
+    /// the probe meets the end on the write or, failing that, on its next read, so the outcome
+    /// never depends on which comes first. `exec` leaves no shell behind to hold stderr.
+    fn closes_stdin_and_stdout_after_answering() -> String {
         format!(
             "read line; exec 0<&-; echo 'the reason' >&2; \
              echo '{{\"jsonrpc\":\"2.0\",\"id\":{INITIALIZE_ID},\"result\":{{}}}}'; \
-             sleep 0.3; exit 3"
+             exec 1>&-; exec sleep 3600"
         )
     }
 
@@ -743,35 +749,59 @@ mod tests {
     #[test]
     fn a_write_to_a_closed_stdin_reports_the_exit_and_its_stderr() {
         let err = probe_upstream_tools(
-            &declared("/bin/sh", &["-c", &closes_stdin_then_answers()]),
+            &declared(
+                "/bin/sh",
+                &["-c", &closes_stdin_and_stdout_after_answering()],
+            ),
             &scratch(),
             Duration::from_secs(5),
         )
         .expect_err("an upstream that closed stdin cannot be probed");
         let RuntimeError::UpstreamProbe {
-            fault: UpstreamProbeFault::Exited { stderr, .. },
+            fault: UpstreamProbeFault::Exited { status, stderr },
             ..
         } = &err
         else {
             panic!("expected an Exited fault, got {err:?}");
         };
         assert!(stderr.contains("the reason"), "{stderr}");
+        assert_killed_while_alive(status);
     }
 
-    /// The session path reports the same closed stdin the same way.
+    /// A session call whose upstream closed stdin reports the exit and its stderr, not a bare
+    /// broken pipe. The call carries more than any pipe buffer holds, so its write cannot finish
+    /// into a pipe nobody reads: it blocks until the read end is released and then fails,
+    /// whenever that release lands.
     #[test]
-    fn a_session_whose_upstream_closed_stdin_reports_the_exit_and_its_stderr() {
-        let err = UpstreamSession::open(
-            &declared("/bin/sh", &["-c", &closes_stdin_then_answers()]),
+    fn a_session_call_into_a_closed_stdin_reports_the_exit_and_its_stderr() {
+        let server = format!(
+            "read line; \
+             echo '{{\"jsonrpc\":\"2.0\",\"id\":{INITIALIZE_ID},\"result\":{{}}}}'; \
+             read line; exec 0<&-; echo 'the reason' >&2; exec sleep 3600"
+        );
+        let mut session = UpstreamSession::open(
+            &declared("/bin/sh", &["-c", &server]),
             &scratch(),
             Duration::from_secs(5),
         )
-        .err()
-        .expect("an upstream that closed stdin cannot hold a session");
-        let UpstreamProbeFault::Exited { stderr, .. } = &err else {
+        .unwrap_or_else(|err| panic!("the handshake completes: {err}"));
+        let err = session
+            .call_tool("anything", json!({"pad": "x".repeat(8 * 1024 * 1024)}))
+            .expect_err("a call into a closed stdin cannot succeed");
+        let UpstreamCallFault::Session(UpstreamProbeFault::Exited { status, stderr }) = &err else {
             panic!("expected an Exited fault, got {err:?}");
         };
         assert!(stderr.contains("the reason"), "{stderr}");
+        assert_killed_while_alive(status);
+    }
+
+    /// The fixture outlives the write that breaks, so the only way it ends is the kill: a status
+    /// naming its own exit would mean the write met a dead process, not a closed stdin.
+    fn assert_killed_while_alive(status: &str) {
+        assert!(
+            status.contains("SIGKILL"),
+            "the upstream ended on its own ({status}), so the closed stdin was never what broke"
+        );
     }
 
     /// Dropping a session whose server left a grandchild holding stderr returns within the
@@ -824,6 +854,79 @@ mod tests {
         assert!(stderr.ends_with("the real reason"), "{stderr}");
         assert!(stderr.contains("earlier bytes not shown"), "{stderr}");
         assert!(stderr.len() < STDERR_TAIL_BYTES + 128, "{}", stderr.len());
+    }
+
+    /// A notification the server sends before a reply carries no `id`, so it is never taken as
+    /// that reply. A board-channel serve with items waiting does exactly this: it may push a
+    /// `notifications/claude/channel` event the moment it is initialised.
+    #[test]
+    fn a_notification_before_a_reply_is_never_taken_as_the_reply() {
+        let notify =
+            r#"{"jsonrpc":"2.0","method":"notifications/claude/channel","params":{"content":"x"}}"#;
+        let server = format!(
+            "read line; echo '{notify}'; \
+             echo '{{\"jsonrpc\":\"2.0\",\"id\":{INITIALIZE_ID},\"result\":{{}}}}'; \
+             read line; read line; echo '{notify}'; \
+             echo '{{\"jsonrpc\":\"2.0\",\"id\":{TOOLS_LIST_ID},\"result\":{{\"tools\":[]}}}}'; \
+             cat >/dev/null"
+        );
+        let tools = probe_upstream_tools(
+            &declared("/bin/sh", &["-c", &server]),
+            &scratch(),
+            Duration::from_secs(30),
+        )
+        .unwrap_or_else(|err| panic!("the probe reads past each notification: {err}"));
+        assert!(tools.is_empty(), "{tools:?}");
+
+        let session_server = format!(
+            "read line; echo '{notify}'; \
+             echo '{{\"jsonrpc\":\"2.0\",\"id\":{INITIALIZE_ID},\"result\":{{}}}}'; \
+             read line; read line; echo '{notify}'; \
+             echo '{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"structuredContent\":{{\"ok\":true}}}}}}'; \
+             cat >/dev/null",
+            TOOLS_LIST_ID + 1
+        );
+        let mut session = UpstreamSession::open(
+            &declared("/bin/sh", &["-c", &session_server]),
+            &scratch(),
+            Duration::from_secs(30),
+        )
+        .unwrap_or_else(|err| panic!("the handshake reads past a notification: {err}"));
+        let answer = session
+            .call_tool("anything", serde_json::json!({}))
+            .unwrap_or_else(|err| panic!("the call reads past a notification: {err}"));
+        assert_eq!(answer, serde_json::json!({"ok": true}));
+    }
+
+    /// A server that keeps notifying but never answers cannot stretch the caller's ceiling: the
+    /// bound covers the whole wait for the reply, not each line read on the way.
+    #[test]
+    fn notifications_cannot_stretch_the_ceiling() {
+        let server = "read line; i=0; while [ $i -lt 200 ]; do \
+             echo '{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{}}'; \
+             sleep 0.05; i=$((i+1)); done; cat >/dev/null";
+        let started = std::time::Instant::now();
+        let err = probe_upstream_tools(
+            &declared("/bin/sh", &["-c", server]),
+            &scratch(),
+            Duration::from_millis(300),
+        )
+        .expect_err("a server that never answers cannot be probed");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "the probe waited {elapsed:?}: each notification restarted the ceiling"
+        );
+        assert!(
+            matches!(
+                err,
+                RuntimeError::UpstreamProbe {
+                    fault: UpstreamProbeFault::Silent,
+                    ..
+                }
+            ),
+            "expected a Silent fault, got {err:?}"
+        );
     }
 
     /// A server that never answers is bounded by the CALLER's ceiling and surfaces as a typed

@@ -25,8 +25,8 @@ permissions or run shell scripts by hand to pair.
 
 It refuses (exit 3, nothing done) unless the desktop passes every `declare`
 check below AND the simulator is `cas-sim-<job>-<pid>`, booted, minted by
-`lanes.py sim <job>`. The developer's own simulators (`iPhone 17 Pro`,
-`iPhone 17e`) are never driven. Then it prints one line per step: link on (127.0.0.1, a free port),
+`lanes.py sim <job>`. Any other simulator, the developer's own above all, is
+never driven. Then it prints one line per step: link on (127.0.0.1, a free port),
 link minted, typed into the phone, allowed on the desktop, a new device
 enrolled, unlocked. It never prints the link. `--shot <png>` screenshots the
 phone at the end. Tests: `.claude/tools/lanes_pair_test.py`.

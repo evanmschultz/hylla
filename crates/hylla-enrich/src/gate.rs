@@ -2,13 +2,11 @@
 //! node's containment children are all summarized (or classified
 //! ineligible) before that node itself may be summarized.
 //!
-//! This is a direct, pure port of the Go MVP's `enforce.go` readiness check
-//! (`docs/archive/RUST_REWRITE_EVALUATION.md` "concept-analogy" trait sketch), with
-//! one structural fix: v1 duplicated this logic between `enforce.go` and
+//! This is a direct, pure port of the Go MVP's `enforce.go` readiness check,
+//! with one structural fix: v1 duplicated this logic between `enforce.go` and
 //! `containmentReadiness`, so the two could (and did) drift. In this crate
 //! there is exactly one function or every caller (`hylla_submit_summary`'s
-//! server-side re-check and any client-side pre-flight) — see
-//! `docs/archive/RUST_REWRITE_EVALUATION.md` "ONE gated write path" note.
+//! server-side re-check and any client-side pre-flight): ONE gated write path.
 //!
 //! Kept pure (no `Storage` dependency, no async) so it is trivially
 //! table-testable and so the gate's *decision* is decoupled from *how* the

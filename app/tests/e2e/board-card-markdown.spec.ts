@@ -1,5 +1,6 @@
-import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
+import { AxeBuilder } from "./a11y-scan";
+import { openCardHeader } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { workWrite, workWrites } from "./work-writes";
 
@@ -17,12 +18,15 @@ const KANBAN_URL = "/kanban.html";
 const ORCH = "e2e-orchestrator";
 const EVIL = "evil.example";
 
+/** A fence with no language, as agents paste a log. */
+const FENCED = ["embed: provider 503 after 30s", "embed: stopped, 0 rows"];
 const BODY = [
   "# Plan",
   "The strip needs **padding** on a phone.",
   "## Steps",
   "- one column at a time",
   "- `snap-x` stays",
+  ["```", ...FENCED, "```"].join("\n"),
   `![a chart](https://${EVIL}/pixel.png)`,
   `<img src="https://${EVIL}/raw.png" alt="raw image">`,
 ].join("\n\n");
@@ -59,9 +63,10 @@ test.describe("card text as Markdown (live devserver)", () => {
       title: QUESTION,
       body: "Say which, and **why**.",
     }) as { node_id: string };
+    // No board tool writes as the person, so another agent answers.
     workWrite("hylla_question_answer", {
       question_id: asked.node_id,
-      author: "developer",
+      author: "reviewer",
       body: ANSWER,
     });
     workWrites(
@@ -84,8 +89,10 @@ test.describe("card text as Markdown (live devserver)", () => {
     await opener.click();
     const detail = page.getByTestId("kanban-card-detail");
     await expect(detail).toBeVisible();
-    await detail.getByText("About this card").click();
-    await detail.getByText("Show full question").click();
+    // The title read whole, as the person opens it (DL-607 item 1).
+    await openCardHeader(detail);
+    await detail.getByRole("button", { name: "Show details" }).click();
+    await detail.getByRole("button", { name: /^Show full question/ }).click();
 
     // Rendered: the marks are gone and what they mean is drawn.
     const strong = detail.locator(
@@ -117,8 +124,9 @@ test.describe("card text as Markdown (live devserver)", () => {
     expect(outline.slice(1).filter((h) => h.level <= 2)).toEqual([]);
     for (const h of outline.filter((o) => o.markdown))
       expect(h.px, h.words).toBeLessThan(outline[0].px);
+    // The questions lead the card at its sections' level.
     await expect(
-      detail.getByRole("heading", { level: 4, name: "Pad by 12px or 16px?" }),
+      detail.getByRole("heading", { level: 3, name: "Pad by 12px or 16px?" }),
     ).toBeVisible();
     await expect(strong.filter({ hasText: "why" })).toBeVisible();
     await expect(strong.filter({ hasText: "16px" })).toBeVisible();
@@ -133,6 +141,33 @@ test.describe("card text as Markdown (live devserver)", () => {
     });
     expect(shown).not.toContain("**");
     expect(shown).not.toContain("# Plan");
+
+    // A fence is a block, one line per line, never the inline pill that ran
+    // its lines together; and `code` in a line stays in the line.
+    const fence = detail.locator('[data-card-text="rendered"] pre', {
+      hasText: FENCED[0],
+    });
+    await expect(fence).toBeVisible();
+    expect(await fence.evaluate((el) => (el as HTMLElement).innerText)).toBe(
+      FENCED.join("\n"),
+    );
+    const lines = await fence.evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return new Set([...range.getClientRects()].map((r) => Math.round(r.top)))
+        .size;
+    });
+    expect(lines).toBeGreaterThanOrEqual(FENCED.length);
+    await expect(
+      detail.locator('[data-card-text="rendered"] li code', {
+        hasText: "snap-x",
+      }),
+    ).toBeVisible();
+    await fence.scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: testInfo.outputPath(`markdown-1b-fence-${project}.png`),
+      animations: "disabled",
+    });
 
     // Untrusted: named, not loaded.
     await expect(detail.locator("[data-unloaded-image]")).toHaveText([
@@ -194,7 +229,7 @@ test.describe("card text as Markdown (live devserver)", () => {
       name: "Show question by e2e-orchestrator as",
     });
     await question.getByRole("button", { name: "Raw" }).click();
-    await expect(detail.locator("h4").filter({ hasText: "12px" })).toHaveText(
+    await expect(detail.locator("h3").filter({ hasText: "12px" })).toHaveText(
       QUESTION,
     );
     await expect(question.getByRole("button", { name: "Raw" })).toHaveAttribute(
@@ -244,7 +279,8 @@ test.describe("card text as Markdown (live devserver)", () => {
     await opener.click();
     const detail = page.getByTestId("kanban-card-detail");
     await expect(detail).toBeVisible();
-    await detail.getByText("About this card").click();
+    await openCardHeader(detail);
+    await detail.getByRole("button", { name: "Show details" }).click();
 
     await expect(
       detail.getByRole("heading", { level: 3, name: "Why" }),

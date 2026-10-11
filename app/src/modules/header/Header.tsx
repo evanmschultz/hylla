@@ -1,7 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { WindowControls } from "@/components/WindowControls";
 import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/lib/platform";
-import { NotificationBell } from "@/modules/agents";
 import type { Tab } from "@/modules/tabs";
 import { TabBar } from "@/modules/tabs";
 import {
@@ -19,7 +18,6 @@ import {
   useState,
 } from "react";
 import { HeaderMore } from "./HeaderMore";
-import { PhoneHeader } from "./PhoneHeader";
 import {
   SearchInline,
   type SearchInlineHandle,
@@ -51,16 +49,19 @@ type Props = {
   /** The graph's one always-visible route: the sidebar rail disappears with a
    * collapsed sidebar, and a palette entry is not an affordance anyone can see. */
   onOpenGraph: () => void;
-  onActivateAgent: (tabId: number, leafId: number) => void;
-  onActivateLocalAgent: () => void;
   onOpenSettings: () => void;
   /** Opens the spaces list, as its key does. */
   onOpenSpaces: () => void;
   spaceSwitcher: (slot: SpaceSwitcherSlot) => ReactNode;
   searchTarget: SearchTarget;
   searchRef: RefObject<SearchInlineHandle | null>;
-  /** Phone layout: 44 pt targets, a tab switcher sheet, no space switcher. */
+  /** The phone build, which draws no top row. */
   touch?: boolean;
+  /**
+   * The notifications bell, for global things: at the row's right end,
+   * beside the settings gear, at every width (DL-604 item 1).
+   */
+  bell?: ReactNode;
 };
 
 const COMPACT_WIDTH = 720;
@@ -73,8 +74,7 @@ const COMPACT_WIDTH = 720;
  * - `full`: every control in the row.
  * - `tight`: the command palette and search move into More.
  * - `minimal`: spaces, tabs and New tab move too. What stays is what the
- *   smallest window at 200% still fits: sidebar, graph, More, notifications
- *   and Settings.
+ *   smallest window at 200% still fits: sidebar, graph, More and Settings.
  */
 export type HeaderRoom = "full" | "tight" | "minimal";
 export const TIGHT_WIDTH = 420;
@@ -106,25 +106,14 @@ export type SpaceSwitcherSlot = {
   compact?: boolean;
 };
 
-/** Two headers, never one row bending: a phone is not a narrow desktop. */
+/**
+ * The desktop's top row. The phone has none (DL-556 item 1): where you are is
+ * the lit item in its bottom bar, what is new is a count on those items, and
+ * the rest is in its sidebar. A phone is not a narrow desktop, so a narrow
+ * desktop window keeps this row.
+ */
 export function Header(props: Props) {
-  return props.touch ? (
-    <PhoneHeader
-      tabs={props.tabs}
-      activeId={props.activeId}
-      onSelect={props.onSelect}
-      onNew={props.onNew}
-      onClose={props.onClose}
-      onOpenCommandPalette={props.onOpenCommandPalette}
-      onActivateAgent={props.onActivateAgent}
-      onActivateLocalAgent={props.onActivateLocalAgent}
-      onOpenSettings={props.onOpenSettings}
-      searchTarget={props.searchTarget}
-      searchRef={props.searchRef}
-    />
-  ) : (
-    <DesktopHeader {...props} />
-  );
+  return props.touch ? null : <DesktopHeader {...props} />;
 }
 
 function DesktopHeader({
@@ -146,13 +135,12 @@ function DesktopHeader({
   onToggleSidebar,
   onOpenCommandPalette,
   onOpenGraph,
-  onActivateAgent,
-  onActivateLocalAgent,
   onOpenSettings,
   onOpenSpaces,
   spaceSwitcher,
   searchTarget,
   searchRef,
+  bell,
 }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
   const controlsRef = useRef<HTMLDivElement>(null);
@@ -182,8 +170,11 @@ function DesktopHeader({
 
   const tight = room !== "full";
   const minimal = room === "minimal";
-  // The open search field takes the whole row until it closes.
-  const searchOnly = tight && searching;
+  // The row draws no search of its own (DL-578 item 4): the board has its
+  // own, and a second magnifier beside it read as the same thing twice. Its
+  // key, or More in a narrow window, opens it, and the open field takes the
+  // whole row until it closes.
+  const searchOnly = searching;
   const focusMore = () => moreRef.current?.focus();
   // The smallest window at 200% fits five 28px buttons and no more.
   const leftSize = minimal ? "size-7" : "";
@@ -215,6 +206,7 @@ function DesktopHeader({
             <Button
               onClick={onToggleSidebar}
               title="Toggle sidebar"
+              aria-label="Toggle sidebar"
               variant="ghost"
               size="icon-sm"
               className={`shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground ${leftSize}`}
@@ -257,13 +249,6 @@ function DesktopHeader({
                 strokeWidth={1.75}
               />
             </Button>
-
-            {!IS_MAC && (
-              <NotificationBell
-                onActivate={onActivateAgent}
-                onActivateLocal={onActivateLocalAgent}
-              />
-            )}
           </div>
 
           {!minimal && (
@@ -317,9 +302,9 @@ function DesktopHeader({
       <SearchInline
         ref={searchRef}
         target={searchTarget}
-        compact={compact}
-        triggerHidden={tight}
-        fill={tight}
+        compact
+        triggerHidden
+        fill
         onExpandedChange={setSearching}
       />
 
@@ -345,12 +330,7 @@ function DesktopHeader({
               onNewGitGraph={onNewGitGraph}
             />
           )}
-          {IS_MAC && (
-            <NotificationBell
-              onActivate={onActivateAgent}
-              onActivateLocal={onActivateLocalAgent}
-            />
-          )}
+          {bell}
           {settingsButton}
         </>
       )}

@@ -293,6 +293,8 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> ServerCandidate 
         experimental_capabilities,
         ready_signals,
         ready_failures,
+        private_home,
+        workspace,
     } = declared;
     ServerCandidate {
         command: command.clone(),
@@ -319,6 +321,23 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> ServerCandidate 
                 mode: hylla_ingest::ReadyMode::Latest,
             })
             .collect(),
+        private_home: *private_home,
+        linked_dirs: workspace
+            .as_ref()
+            .map(|w| w.linked_dirs.clone())
+            .unwrap_or_default(),
+        projects: workspace
+            .as_ref()
+            .and_then(|w| w.projects.as_ref())
+            .map(|p| hylla_ingest::ProjectDiscovery {
+                locate: p.locate.clone(),
+                option: p.option.clone(),
+            }),
+        build_dir: workspace.as_ref().and_then(|w| w.build_dir.clone()),
+        restart_on: workspace
+            .as_ref()
+            .map(|w| w.restart_on.clone())
+            .unwrap_or_default(),
     }
 }
 
@@ -330,11 +349,13 @@ pub fn session_pool_policy(
         idle_timeout_ms,
         max_idle_sessions,
         query_parallelism,
+        query_in_flight,
     } = *declared;
     hylla_ingest::SessionPoolPolicy {
         idle_timeout: std::time::Duration::from_millis(idle_timeout_ms),
         max_idle: max_idle_sessions as usize,
         query_parallelism,
+        query_in_flight,
     }
 }
 
@@ -485,6 +506,12 @@ impl From<IngestToolError> for rmcp::ErrorData {
                     return rmcp::ErrorData::invalid_params(
                         message,
                         Some(typed_data("unsupported_language", refusal)),
+                    );
+                }
+                IngestError::Refused(refusal) => {
+                    return rmcp::ErrorData::invalid_params(
+                        message,
+                        Some(typed_data("refused", refusal.as_ref())),
                     );
                 }
                 IngestError::TypeDoesNotCover(refusal) => {
@@ -651,6 +678,29 @@ impl Storage for StorageAdapter {
         r: &ArtifactRef,
     ) -> Result<Vec<hylla_storage::SnapshotVersion>, StorageError> {
         self.0.snapshot_versions(r).await
+    }
+
+    async fn snapshot_time(
+        &self,
+        scope: &Scope,
+        snapshot: Snapshot,
+    ) -> Result<Option<hylla_storage::SnapshotTime>, StorageError> {
+        self.0.snapshot_time(scope, snapshot).await
+    }
+
+    async fn row_window_times(
+        &self,
+        uuid: &str,
+    ) -> Result<Option<hylla_storage::RowWindowTimes>, StorageError> {
+        self.0.row_window_times(uuid).await
+    }
+
+    async fn node_windows(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+    ) -> Result<Vec<hylla_storage::RowWindowTimes>, StorageError> {
+        self.0.node_windows(scope, id).await
     }
 
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
@@ -1509,6 +1559,11 @@ pub struct IngestOutput {
     /// their body. Each is summarised from nothing, and so is every container
     /// above it. Empty means every such declaration was linked.
     pub declared_body_gaps: Vec<DeclaredBodyGapDto>,
+    /// Node ids of callable declarations the language server placed no
+    /// call-hierarchy item at, even asked again once it was ready. They carry
+    /// no `calls` edge, which is no evidence they call nothing. Empty means
+    /// every callable was asked for its calls.
+    pub call_hierarchy_gaps: Vec<String>,
     /// Re-exporting statements (`pub use`, `export … from`, `from m import`)
     /// left with no edge to what they expose. Empty means every one was linked.
     pub re_export_gaps: Vec<ReExportGapDto>,
@@ -1597,6 +1652,11 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
                 .declared_body_gaps
                 .into_iter()
                 .map(DeclaredBodyGapDto::from)
+                .collect(),
+            call_hierarchy_gaps: r
+                .call_hierarchy_gaps
+                .into_iter()
+                .map(|gap| gap.node_id)
                 .collect(),
             re_export_gaps: r
                 .re_export_gaps
@@ -2218,6 +2278,7 @@ mod tests {
                 idle_timeout_ms: 1234,
                 max_idle_sessions: 3,
                 query_parallelism: std::num::NonZeroUsize::new(5).expect("nonzero"),
+                query_in_flight: std::num::NonZeroUsize::new(7).expect("nonzero"),
             })
             .await
             .expect("declare");
@@ -2230,6 +2291,7 @@ mod tests {
                 idle_timeout: std::time::Duration::from_millis(1234),
                 max_idle: 3,
                 query_parallelism: std::num::NonZeroUsize::new(5).expect("nonzero"),
+                query_in_flight: std::num::NonZeroUsize::new(7).expect("nonzero"),
             })
         );
         settings
@@ -2996,6 +3058,21 @@ mod tests {
             json["declared_body_gaps"][1]["reason"],
             "server_placed_nowhere"
         );
+    }
+
+    /// A declaration the server placed no callable at is named on the wire,
+    /// so its missing `calls` edges are never read as calling nothing.
+    #[test]
+    fn ingest_output_names_every_call_hierarchy_gap_on_the_wire() {
+        let report = hylla_ingest::IngestReport {
+            call_hierarchy_gaps: vec![hylla_ingest::CallHierarchyGap {
+                node_id: "a".to_owned(),
+            }],
+            ..Default::default()
+        };
+        let out: IngestOutput = report.into();
+        let json = serde_json::to_value(&out).expect("serialize");
+        assert_eq!(json["call_hierarchy_gaps"], serde_json::json!(["a"]));
     }
 
     /// A re-export left with no edge to what it exposes is named on the wire

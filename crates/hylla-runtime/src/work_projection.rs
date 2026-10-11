@@ -285,6 +285,7 @@ impl WorkProjection {
                     key: escape(&self.run_id),
                     author: self.author.clone(),
                     body: event.workflow.clone().unwrap_or_default(),
+                    to: Vec::new(),
                 },
                 &[],
             )
@@ -343,6 +344,7 @@ impl WorkProjection {
                             key: card_key(&self.run_id, step_key),
                             author: self.author.clone(),
                             body: column,
+                            to: Vec::new(),
                         },
                         &[(WorkEdgeKind::StepOf, run.clone())],
                     )

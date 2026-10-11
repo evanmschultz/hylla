@@ -16,7 +16,11 @@ const LAUNCH: &str = "background::launch(";
 const DIRECT: &str = concat!("Command::", "new(");
 
 /// Suites that run the app's event loop, so they must launch in the background.
-const IN_BACKGROUND: &[&str] = &["setup_refusal.rs", "startup_migration.rs"];
+const IN_BACKGROUND: &[&str] = &[
+    "background_exit.rs",
+    "setup_refusal.rs",
+    "startup_migration.rs",
+];
 
 /// Suites that exec the binary in a mode that never starts the event loop.
 const HEADLESS: &[(&str, &str)] = &[
@@ -156,6 +160,19 @@ const INFO_NULL_FIELDS: &str = "[ NULL ]  [ NULL ]  \n    bundleID=[ NULL ] \n  
 /// that is not the field.
 const INFO_FULL: &str = "\"Finder\" ASN:0x0-0x42042: \n    bundleID=\"com.apple.finder\"\n    pid = 1746 token=[sess=100016 pid=9 uid:501,501,501 g:20,20 pV:4522] type=\"Foreground\" flavor=3 Arch=ARM64 \n";
 
+/// The runner, not the compiler, names the package dir, so a test run from an archive on
+/// another checkout reaches that checkout's files (the real-app tier on main's prebuilt tests).
+#[test]
+fn the_package_dir_is_the_one_the_runner_names() {
+    let dir = background::manifest_dir();
+    assert!(dir.join("Cargo.toml").is_file(), "{}", dir.display());
+    assert!(
+        dir.join("tests/background/mod.rs").is_file(),
+        "{}",
+        dir.display()
+    );
+}
+
 #[test]
 fn the_pid_is_read_from_every_lsappinfo_form() {
     assert_eq!(background::pid_from_info(INFO_QUOTED), Some(46702));
@@ -176,6 +193,29 @@ fn no_pid_field_is_no_pid() {
     }
 }
 
+/// launchd's own lines from a gate run where a test app died before serving
+/// WebDriver, with its neighbours: the reason is read for that job and pid
+/// alone.
+#[test]
+fn the_exit_reason_is_read_for_its_own_job_and_pid() {
+    let shown = "\
+2026-10-11 02:08:10.098 Df launchd[1:6370bd2] [gui/501/application.app.hylla.test.bg-62850.27492612.27492211.3F4C3E44-0109-43F0-865E-2E5DB1E306B4 [99958]:] exited with exit reason (namespace: 9 code: 0x8) - OS_REASON_EXEC | Gatekeeper policy (Malware) blocked execution, ran for 12888ms
+2026-10-11 02:08:10.098 Df launchd[1:6370bd2] [gui/501/application.app.hylla.test.bg-62850.27492612.27492211.3F4C3E44-0109-43F0-865E-2E5DB1E306B4 [99958]:] service state: exited
+2026-10-11 02:08:10.241 Df launchd[1:6367c55] [gui/501/application.app.hylla.test.bg-62843.27492499.27492211.EC716863-A88E-4DB8-9FC4-FAC96CEA08CB [99847]:] exited due to SIGTERM | sent by kill[14411], ran for 13055ms
+2026-10-11 02:08:10.242 Df launchd[1:6367c55] [pid/99847/com.apple.WebKit.WebContent.F52ABBEA-D7E7-466A-A258-4C98CD6988B2 [10973]:] exited due to exit(0), ran for 4562ms
+";
+    let gatekeeper = background::exit_lines(shown, "app.hylla.test.bg-62850", 99958);
+    assert_eq!(gatekeeper.len(), 1, "{gatekeeper:#?}");
+    assert!(gatekeeper[0].contains("Gatekeeper policy (Malware) blocked execution"));
+    let term = background::exit_lines(shown, "app.hylla.test.bg-62843", 99847);
+    assert_eq!(term.len(), 1, "{term:#?}");
+    assert!(term[0].contains("SIGTERM | sent by kill[14411]"));
+    // Another job's pid, a prefix of the id, and a child service of the app.
+    assert!(background::exit_lines(shown, "app.hylla.test.bg-62850", 99847).is_empty());
+    assert!(background::exit_lines(shown, "app.hylla.test.bg-6285", 99958).is_empty());
+    assert!(background::exit_lines(shown, "app.hylla.test.bg-62843", 10973).is_empty());
+}
+
 fn fake_binary(dir: &Path) -> (PathBuf, Vec<u8>) {
     let bin = dir.join("hylla-app");
     let bytes: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
@@ -188,9 +228,61 @@ fn fake_binary(dir: &Path) -> (PathBuf, Vec<u8>) {
     (bin, bytes)
 }
 
-/// The leftover a killed test leaves: a wrapper of the same id whose
-/// executable is a hard link to the binary. Re-wrapping must not write
+/// The leftover a killed test leaves: a wrapper of the same id, whose
+/// executable may be a hard link to the binary. Re-wrapping must not write
 /// through that link.
+#[test]
+fn a_leftover_hard_link_to_the_binary_leaves_it_whole() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (bin, bytes) = fake_binary(dir.path());
+    let id = "app.hylla.test.bg-leftover";
+    let first = background::wrap_in(&bin, dir.path(), id);
+    let exe = first.join("Contents/MacOS/hylla-app");
+    std::fs::remove_file(&exe).expect("remove the wrapped exe");
+    std::fs::hard_link(&bin, &exe).expect("link the binary in its place");
+    background::wrap_in(&bin, dir.path(), id);
+    let kept = std::fs::read(&bin).expect("read the binary");
+    assert!(
+        kept == bytes,
+        "replacing a leftover wrapper changed the binary: {} bytes, was {}",
+        kept.len(),
+        bytes.len()
+    );
+}
+
+/// Each wrapper's executable is a file of its own. macOS names a running
+/// executable by whichever of its links was last looked up, and assesses a
+/// launch by that name: a shared file lets one test's teardown, removing its
+/// wrapper, get another test's launch killed by Gatekeeper
+/// (`background_exit.rs` reproduces that).
+#[cfg(unix)]
+#[test]
+fn every_wrapper_owns_its_executable() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (bin, bytes) = fake_binary(dir.path());
+    let meta = |p: &Path| std::fs::metadata(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+    let a = background::wrap_in(&bin, dir.path(), "app.hylla.test.bg-1")
+        .join("Contents/MacOS/hylla-app");
+    let b = background::wrap_in(&bin, dir.path(), "app.hylla.test.bg-2")
+        .join("Contents/MacOS/hylla-app");
+    let inodes = [meta(&bin).ino(), meta(&a).ino(), meta(&b).ino()];
+    assert!(
+        inodes[0] != inodes[1] && inodes[0] != inodes[2] && inodes[1] != inodes[2],
+        "the binary and two wrappers share a file: inodes {inodes:?}"
+    );
+    assert_eq!(meta(&bin).nlink(), 1, "the binary has another link");
+    assert!(
+        std::fs::read(&a).expect("read a") == bytes,
+        "a's copy differs"
+    );
+    assert!(
+        std::fs::read(&b).expect("read b") == bytes,
+        "b's copy differs"
+    );
+}
+
+/// A wrapper of the same id left by a killed test is replaced whole.
 #[test]
 fn a_leftover_wrapper_of_the_same_id_leaves_the_binary_whole() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -212,6 +304,140 @@ fn a_leftover_wrapper_of_the_same_id_leaves_the_binary_whole() {
         "the wrapped binary is {} bytes",
         wrapped.len()
     );
+}
+
+/// Every variable through which a program finds a home names the launch's
+/// own, so the app reaches nothing of the developer's through any of them.
+#[test]
+fn every_home_variable_names_the_launch_home() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = dir.path().join("launch.home");
+    let vars = background::home_env(&home);
+    let names: Vec<&str> = vars.iter().map(|(k, _)| *k).collect();
+    for want in [
+        "HOME",
+        "CFFIXED_USER_HOME",
+        "ZDOTDIR",
+        "HISTFILE",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+    ] {
+        assert!(names.contains(&want), "{want} is not set: {names:?}");
+    }
+    for (key, value) in &vars {
+        assert!(
+            Path::new(value).starts_with(&home),
+            "{key}={value} is outside {}",
+            home.display()
+        );
+        if *key != "HISTFILE" {
+            assert!(Path::new(value).is_dir(), "{key}={value} was not made");
+        }
+    }
+    let startup = [".zshenv", ".zprofile", ".zshrc", ".zlogin"];
+    assert!(
+        startup.iter().all(|f| !home.join(f).exists()),
+        "ZDOTDIR holds a startup file"
+    );
+}
+
+/// The cleanup steps for `id`, recorded instead of run: nothing here touches
+/// a file or runs a program.
+fn cleanup_steps(home: &Path, account: Option<&Path>, id: &str) -> Vec<background::Forget> {
+    let mut steps = Vec::new();
+    background::forget_bundle_state_with(home, account, id, &mut |step| steps.push(step));
+    steps
+}
+
+/// A launch's cleanup names that launch's own id and nothing else: the
+/// launch home's state, then its preferences through `defaults` and as the
+/// one plist cfprefsd wrote under the account's home.
+#[test]
+fn the_cleanup_removes_only_the_launchs_own_state() {
+    use background::Forget;
+    let home = Path::new("/scratch/fake/app.hylla.test.bg-4242.home");
+    let account = Path::new("/scratch/fake/account");
+    let id = "app.hylla.test.bg-4242";
+    let steps = cleanup_steps(home, Some(account), id);
+
+    let runs: Vec<&Vec<String>> = steps
+        .iter()
+        .filter_map(|s| match s {
+            Forget::Run(argv) => Some(argv),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        runs,
+        [&vec![
+            "defaults".to_owned(),
+            "delete".to_owned(),
+            id.to_owned()
+        ]]
+    );
+
+    let in_account: Vec<&PathBuf> = steps
+        .iter()
+        .filter_map(|s| match s {
+            Forget::RemoveDir(p) | Forget::RemoveFile(p) if p.starts_with(account) => Some(p),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        in_account,
+        [&account.join("Library/Preferences/app.hylla.test.bg-4242.plist")],
+        "{steps:#?}"
+    );
+
+    let own = |name: &str| {
+        name == id || name == format!("{id}.plist") || name == format!("{id}.savedState")
+    };
+    for step in &steps {
+        if let Forget::RemoveDir(p) | Forget::RemoveFile(p) = step {
+            assert!(
+                p.starts_with(home.join("Library"))
+                    || p.starts_with(account.join("Library/Preferences")),
+                "{} is outside the launch home and the account's Preferences",
+                p.display()
+            );
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            assert!(own(name), "{} is not named by {id}", p.display());
+        }
+    }
+}
+
+/// Without an account home the preferences go through `defaults` only, and
+/// an id `launch` never mints is never acted on: `defaults delete` takes any
+/// domain, and a wrong one is another app's settings.
+#[test]
+fn the_cleanup_refuses_an_id_no_launch_made() {
+    use background::Forget;
+    let home = Path::new("/scratch/fake/launch.home");
+    let account = Path::new("/scratch/fake/account");
+    let steps = cleanup_steps(home, None, "app.hylla.test.bg-7");
+    assert!(
+        steps
+            .iter()
+            .all(|s| !matches!(s, Forget::RemoveFile(p) if p.starts_with(account))),
+        "{steps:#?}"
+    );
+    assert!(
+        steps.iter().any(|s| matches!(s, Forget::Run(_))),
+        "{steps:#?}"
+    );
+    for id in [
+        "com.apple.finder",
+        "app.hylla.test.bg-",
+        "app.hylla.test.bg-12/../x",
+        "app.hylla.test.bg-12 -g",
+        "app.hylla",
+        "",
+    ] {
+        let steps = cleanup_steps(home, Some(account), id);
+        assert!(steps.is_empty(), "{id:?} was acted on: {steps:#?}");
+    }
 }
 
 #[test]

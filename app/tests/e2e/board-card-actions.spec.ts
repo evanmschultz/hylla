@@ -1,13 +1,14 @@
-import AxeBuilder from "@axe-core/playwright";
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL, backendRoute } from "./backend";
+import { cardActionsTrigger, openCardHeader, pickCardAction } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 
 /**
- * A board card moved and archived from its one "Card actions" control
- * (DL-434 item 2, DL-432, DL-414 item 4) against the LIVE devserver. The
- * phone app renders this same screen, so every viewport runs it, WebKit's
- * too.
+ * A board card moved and archived from its actions, each named at the right
+ * of the card's one bar (DL-605 item 2, DL-432, DL-414 item 4) against the
+ * LIVE devserver. The phone app renders this same screen, so every viewport
+ * runs it, WebKit's too.
  *
  * SEED CONTRACT — `fixtures/e2e-seed-board.json` writes, per viewport
  * project, one card keyed `e2e-move-<project>` and one keyed
@@ -23,6 +24,11 @@ interface FreeCard {
   column: string;
 }
 
+/**
+ * This project's seeded card, without its place in the column: every
+ * project's seeded cards share Backlog, so the place moves while this card
+ * does not.
+ */
 async function seeded(
   page: Page,
   key: string,
@@ -30,9 +36,14 @@ async function seeded(
 ): Promise<FreeCard | undefined> {
   const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
   expect(res.ok(), `GET /kanban_board → ${res.status()}`).toBe(true);
-  return ((await res.json()) as { free_cards: FreeCard[] }).free_cards.find(
-    (c) => c.id.endsWith(`/${key}-${project}`),
-  );
+  const card = (
+    (await res.json()) as { free_cards: FreeCard[] }
+  ).free_cards.find((c) => c.id.endsWith(`/${key}-${project}`));
+  if (card === undefined) return undefined;
+  const { position: _place, ...rest } = card as FreeCard & {
+    position?: unknown;
+  };
+  return rest;
 }
 
 async function openCard(page: Page, card: FreeCard): Promise<Locator> {
@@ -42,28 +53,12 @@ async function openCard(page: Page, card: FreeCard): Promise<Locator> {
   await button.click();
   const detail = page.getByTestId("kanban-card-detail");
   await expect(detail).toBeVisible();
+  // Opened, the header says where the card is.
+  await openCardHeader(detail);
   return detail;
 }
 
-/**
- * Opens the card's one actions control and picks `row` in its menu, or a
- * column, in the window "Move to…" opens.
- */
-async function pick(page: Page, detail: Locator, row: string): Promise<void> {
-  await detail.getByRole("button", { name: "Card actions" }).click();
-  const menu = page.getByRole("menu");
-  await expect(menu).toBeVisible();
-  const item = menu.getByRole("menuitem", { name: row, exact: true });
-  if ((await item.count()) > 0) {
-    await item.click();
-  } else {
-    await menu.getByRole("menuitem", { name: "Move to…", exact: true }).click();
-    const columns = page.getByTestId("kanban-card-move-to");
-    await columns.getByRole("button", { name: row, exact: true }).click();
-    await expect(columns).toBeHidden();
-  }
-  await expect(menu).toHaveCount(0);
-}
+const pick = pickCardAction;
 
 /** What the card's header says its column is. */
 const status = (detail: Locator) =>
@@ -83,9 +78,10 @@ test.describe("board card actions (live devserver)", () => {
     const detail = await openCard(page, card);
     await expect(status(detail)).toHaveText("In Backlog");
 
-    // The one control: every change of state, and nothing else beside Back.
-    await detail.getByRole("button", { name: "Card actions" }).click();
-    const menu = page.getByTestId("kanban-card-actions-menu");
+    // Move: every column it can go to, from the one ⋯ on every size.
+    const move = await cardActionsTrigger(detail);
+    await move.click();
+    const menu = page.getByRole("menu");
     await expect(
       menu.getByRole("menuitem", { name: "Move left" }),
     ).toBeDisabled();
@@ -113,9 +109,6 @@ test.describe("board card actions (live devserver)", () => {
       columns.getByRole("button", { name: "Backlog", exact: true }),
     ).toHaveAttribute("aria-current", "true");
     await expect(columns).toBeInViewport({ ratio: 1 });
-    await page.evaluate(() =>
-      Promise.all(document.getAnimations().map((a) => a.finished)),
-    );
     axe = await new AxeBuilder({ page })
       .include('[data-testid="kanban-card-move-to"]')
       .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
@@ -127,16 +120,14 @@ test.describe("board card actions (live devserver)", () => {
     // Closing it moves nothing and returns to the control that asked.
     await page.keyboard.press("Escape");
     await expect(columns).toBeHidden();
-    await expect(
-      detail.getByRole("button", { name: "Card actions" }),
-    ).toBeFocused();
+    await expect(move).toBeFocused();
     await expect(status(detail)).toHaveText("In Backlog");
 
-    // While a move is on its way the control says so at the size it had: the
-    // menu anchored to it is still closing, and a control that resized under
-    // it, then back as the move landed, is a "ResizeObserver loop" page error.
-    // The real move is held until the control is measured, then sent on.
-    const control = detail.getByTestId("kanban-card-actions");
+    // While a move is on its way the card's status line says so and the ⋯
+    // keeps its size: the menu anchored to it is still closing, and a button
+    // that resized under it is a "ResizeObserver loop" page error. The real
+    // move is held until the button is measured, then sent on.
+    const control = move;
     const idle = await control.boundingBox();
     let release = () => {};
     const held = new Promise<void>((go) => {
@@ -147,11 +138,14 @@ test.describe("board card actions (live devserver)", () => {
       await route.continue();
     });
     await pick(page, detail, "Move right to Ready");
-    await expect(control).toHaveAccessibleName("Moving…");
+    await expect(detail.getByTestId("kanban-answer-status")).toHaveText(
+      "Moving…",
+    );
+    await expect(control).toBeDisabled();
     const busy = await control.boundingBox();
     release();
     await page.unrouteAll({ behavior: "wait" });
-    expect(busy, "the control keeps its size while it works").toEqual(idle);
+    expect(busy, "the button keeps its size while it works").toEqual(idle);
     await expect(control).toHaveAccessibleName("Card actions");
     await expect(status(detail)).toHaveText("In Ready");
     await expect(detail.getByTestId("kanban-answer-status")).toHaveText(
@@ -173,7 +167,7 @@ test.describe("board card actions (live devserver)", () => {
     });
 
     // Back on the board, the card stands in the column it was moved to.
-    await detail.getByRole("button", { name: "Back to board" }).click();
+    await detail.getByTestId("kanban-card-back").click();
     await expect(
       page.locator(`[data-column="skipped"] [data-board-card-id="${card.id}"]`),
     ).toBeVisible();

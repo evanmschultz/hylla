@@ -2,8 +2,7 @@
 //! (`hylla-storage-sqlite`) implements. It stays a trait, not a concrete type,
 //! so the SPEC-planned storage seam remains a real dependency-inversion port.
 //!
-//! Per `docs/archive/RUST_REWRITE_EVALUATION.md` storage-model CHANGE item, this
-//! collapses the Go MVP's five uncoordinated write methods into one atomic
+//! This collapses the Go MVP's five uncoordinated write methods into one atomic
 //! [`Storage::apply`], and replaces its silent `first:100`-shaped reads with
 //! cursor-drained streams (`nodes`/`edges`) as the default plus an explicit,
 //! `NonZeroU32`-limited, `truncated`-reporting paged form
@@ -87,6 +86,50 @@ pub struct SnapshotVersion {
     /// The source commit hash provenance for this snapshot, or `None` for a
     /// non-git ingest.
     pub git_hash: Option<String>,
+}
+
+/// When one snapshot was made (DL-595 item 1). Node, edge and embedding rows
+/// carry no time of their own; each dates itself through the snapshot at
+/// either end of its window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotTime {
+    /// The snapshot (packed `i64`).
+    pub snapshot: Snapshot,
+    /// When it was made, RFC 3339 UTC with milliseconds
+    /// (`2026-10-09T23:12:40.503Z`), the one form every Hylla database stores.
+    pub created_at: String,
+    /// `true` for a snapshot made before snapshot times were kept: then
+    /// `created_at` is when the store first saw it, so the snapshot was made
+    /// at or before that instant, never after.
+    pub backfilled: bool,
+}
+
+/// The table a versioned row lives in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionedRowKind {
+    /// A `nodes` version row.
+    Node,
+    /// An `edges` version row.
+    Edge,
+    /// A `node_embeddings` version row: one facet's vector over one window.
+    Embedding,
+}
+
+/// One version row, found by its uuid, with its window dated through the
+/// snapshot at each end.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RowWindowTimes {
+    /// Which table the row lives in.
+    pub kind: VersionedRowKind,
+    /// The scope the row belongs to.
+    pub scope: Scope,
+    /// The row's own uuid: one per version row (DL-217).
+    pub uuid: String,
+    /// When the window opened.
+    pub start: SnapshotTime,
+    /// When the window closed; `None` while it is open.
+    pub end: Option<SnapshotTime>,
 }
 
 /// One append-only external-fact provenance row (INV-117): the durable,
@@ -261,6 +304,19 @@ pub struct Activation {
 /// Edges pointing AT the target are not checked: the batch never writes them.
 /// Any other edge, and any edge on a `Blank` heal, drifts.
 ///
+/// `CreateGroup` is `InitializeContent`'s `Missing` create for several new
+/// nodes that only make sense together, such as a comment and the files sent
+/// with it: every node of the batch is gated exactly as a `Missing` create is,
+/// and every edge must be sourced at a batch node at its `version_start`. An
+/// edge target outside the batch must have an open row under the write lock;
+/// one inside it is created by the same write. Any one gate failing writes
+/// nothing, so a reader sees all of the group or none of it. `expect.node_id`
+/// names the node whose drift reports a rival create of the group. A group may
+/// also name existing nodes the create depends on in its `anchors`: each must
+/// still be the open row the caller read, gated as a `VeracityWrite` anchor is,
+/// and its batch row advances it, so a create and a rival write to one of them
+/// cannot both land.
+///
 /// `ConceptMutation` is the cross-scope concept-coordination substrate. Its
 /// anchors name exact live corpus `concept.Concept` identities and the precise
 /// open lineage + live alias inventory the caller observed. An artifact-scoped
@@ -296,6 +352,16 @@ pub enum CasIntent {
         /// must match it exactly so a successful `Missing` CAS proves this caller
         /// physically created the row.
         expected: InitializeContentExpected,
+    },
+    /// Atomically create every node of the batch, each physically absent, with
+    /// their own outgoing edges, while every anchored node is still the open
+    /// row the caller read.
+    CreateGroup {
+        /// Existing nodes the create depends on, each with the open row it must
+        /// still be; every one is in the batch and advances past its anchor.
+        /// Never the gated node, which the group creates. Empty for a plain
+        /// group create.
+        anchors: BTreeMap<NodeId, VeracityAnchor>,
     },
     /// GDD structural re-ingest: graft the open row's `veracity` forward; gate
     /// `expect.node_id` on `expect.expected_version_start` + this
@@ -1749,6 +1815,48 @@ pub trait Storage: Send + Sync {
         r: &ArtifactRef,
     ) -> Result<Vec<SnapshotVersion>, StorageError>;
 
+    /// When `snapshot` of `scope` was made; `None` when no row of `scope` has
+    /// ever named it.
+    ///
+    /// # Errors
+    /// [`StorageError::SnapshotTimesUnsupported`] from this DEFAULT, so an
+    /// adapter keeping no times never answers "never made" for a snapshot
+    /// that exists; [`StorageError::Backend`] on a backend failure.
+    async fn snapshot_time(
+        &self,
+        scope: &Scope,
+        snapshot: Snapshot,
+    ) -> Result<Option<SnapshotTime>, StorageError> {
+        let _ = (scope, snapshot);
+        Err(StorageError::SnapshotTimesUnsupported)
+    }
+
+    /// The node, edge or embedding version row whose uuid is `uuid`, with when
+    /// its window opened and closed; `None` when no row carries that uuid.
+    ///
+    /// # Errors
+    /// [`StorageError::SnapshotTimesUnsupported`] from this DEFAULT;
+    /// [`StorageError::Backend`] on a backend failure, including a row whose
+    /// window names a snapshot with no time, which the store never writes.
+    async fn row_window_times(&self, uuid: &str) -> Result<Option<RowWindowTimes>, StorageError> {
+        let _ = uuid;
+        Err(StorageError::SnapshotTimesUnsupported)
+    }
+
+    /// Every version row of node `id` in `scope`, oldest window first, each
+    /// with its uuid and dated window. Empty when the node was never written.
+    ///
+    /// # Errors
+    /// As [`Storage::row_window_times`].
+    async fn node_windows(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+    ) -> Result<Vec<RowWindowTimes>, StorageError> {
+        let _ = (scope, id);
+        Err(StorageError::SnapshotTimesUnsupported)
+    }
+
     /// Appends external-fact provenance rows (INV-117) — the DOI-keyed
     /// evidence `veracity` is derived FROM (the poisoning defense), NOT the
     /// score itself.
@@ -1937,8 +2045,15 @@ pub trait Storage: Send + Sync {
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError>;
 
     /// The compare-and-set variant of [`Storage::apply`] (SPEC §6.7.6.2),
-    /// serving six writers selected by [`CasExpectation::intent`]:
+    /// serving seven writers selected by [`CasExpectation::intent`]:
     ///
+    /// - [`CasIntent::CreateGroup`] — the `Missing` create below, for every node
+    ///   of the batch at once: each physically absent with no edge sourced at
+    ///   it, every edge sourced at a batch node, and every target the batch does
+    ///   not create open when the transaction runs (`TargetAbsent`). Each node
+    ///   in its `anchors` must still match its anchor, as a `VeracityWrite`
+    ///   anchor must, and its batch row advances it. All of the group lands or
+    ///   none of it.
     /// - [`CasIntent::InitializeContent`] — atomically initializes exactly one
     ///   target node's first non-blank content. The eviction-free one-node batch
     ///   must carry an open committed payload; under `Missing` it may also carry
@@ -3291,6 +3406,87 @@ mod tests {
             store.total_retrievals().await,
             Err(StorageError::ActivationUnsupported)
         ));
+    }
+
+    /// An adapter that does not back the working band inherits defaults that
+    /// fail LOUD with [`StorageError::WorkingAdvanceUnsupported`], for the
+    /// single-node advance and for every leg of the set — node and edge alike —
+    /// never a silent success.
+    #[tokio::test]
+    async fn working_advance_methods_default_to_unsupported() {
+        use hylla_model::{
+            ConfidenceTier, EdgeFamily, HashHex, NodeCore, NodeIdBuilder, Snapshot, SnapshotWindow,
+        };
+
+        let store = DefaultOnlyStore;
+        let artifact = ArtifactRef::new("github.com/hylla-io/working-default", "main").unwrap();
+        let region = HashHex::parse("ef46db3751d8e999").unwrap();
+        let req = || WorkingAdvance {
+            node: Node {
+                core: NodeCore {
+                    id: NodeIdBuilder::new(&artifact).segment("n").build(),
+                    scope: Scope::Artifact(artifact.clone()),
+                    kind: "code.Function".into(),
+                    name: "n".into(),
+                    locator: None,
+                    content: None,
+                    veracity: None,
+                    embedding_rejected: false,
+                    external_calls: Vec::new(),
+                    split_label: None,
+                    structural_only: false,
+                },
+                version: SnapshotWindow::open(Snapshot::committed(2).unwrap()),
+                enrichment: None,
+            },
+            expected_snapshot: Snapshot::committed(2).unwrap(),
+            expected_region_hash: region.clone(),
+        };
+        let from = NodeIdBuilder::new(&artifact).segment("f").build();
+        let to = NodeIdBuilder::new(&artifact).segment("t").build();
+        let edge = Edge {
+            from: from.clone(),
+            to: to.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("calls".into()),
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: "tree-sitter@0.1.0".into(),
+            confidence: 0.9,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(Snapshot::working(2, 1).unwrap()),
+        };
+
+        let refused = [
+            store.advance_working(req()).await.err(),
+            store
+                .advance_working_set(vec![WorkingSetOp::Advance(req())])
+                .await
+                .err(),
+            store
+                .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge })])
+                .await
+                .err(),
+            store
+                .advance_working_set(vec![WorkingSetOp::EdgeClose(WorkingEdgeClose {
+                    scope: Scope::Artifact(artifact.clone()),
+                    from,
+                    to,
+                    edge_family: EdgeFamily::DependsOn,
+                    relation_kind: Some("calls".to_string()),
+                    expected_snapshot: Snapshot::working(2, 1).unwrap(),
+                    expected_content_hash: region,
+                })])
+                .await
+                .err(),
+        ];
+        for err in refused {
+            assert!(
+                matches!(err, Some(StorageError::WorkingAdvanceUnsupported)),
+                "{err:?}"
+            );
+        }
     }
 
     /// Both atomic-or-nothing defaults fail LOUD rather than landing part of

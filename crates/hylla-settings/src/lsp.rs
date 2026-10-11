@@ -112,6 +112,76 @@ pub struct LspCandidate {
     /// readiness fails at once while the latest one matches.
     #[serde(default)]
     pub ready_failures: Vec<LspReadyFailure>,
+    /// Whether the server runs with a home directory of its own: created
+    /// empty for the session beside its workspace copy, removed with it, and
+    /// named by every variable a program reads its per-user directories from.
+    /// `false` inherits Hylla's.
+    ///
+    /// A server that reads a per-user cache answers from whatever that cache
+    /// holds on this machine, so the same code ingests to a different graph on
+    /// two machines; a TypeScript server resolves imports from its global
+    /// typings cache whether or not type acquisition is on. Left unset when
+    /// false, so declarations written before it existed hash as they did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private_home: bool,
+    /// What the server's workspace copy needs beyond the ingested files, and
+    /// how the server is told every project in it. `None` declares neither.
+    /// Left unset when `None`, so declarations written before it existed hash
+    /// as they did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<LspWorkspace>,
+}
+
+/// What a server's workspace copy needs beyond the ingested files.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LspWorkspace {
+    /// Directory names linked, read as they are, from the checkout into the
+    /// copy wherever the checkout holds one beside a directory the copy has.
+    ///
+    /// A committed tree holds no installed dependencies, so a server rooted at
+    /// its copy finds none of the packages the code imports; a TypeScript
+    /// server needs the project's `node_modules` to follow a package import.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_dirs: Vec<String>,
+    /// How the server is told every project it must load. `None` leaves
+    /// discovery to the server, which finds only what lies near its root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects: Option<LspProjects>,
+    /// RFC 6901 pointer into `initialization_options` where Hylla writes the
+    /// absolute path of a build directory kept for this server between
+    /// ingests, one per repository, branch and project, under Hylla's own
+    /// data directory. `None` keeps nothing.
+    ///
+    /// A server that builds the project to answer — rust-analyzer runs every
+    /// build script and proc macro before it is ready — otherwise rebuilds
+    /// from nothing on every ingest, because its workspace copy is fresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_dir: Option<String>,
+    /// File names whose change makes a server kept warm between ingests
+    /// restart instead of being told of the change: files that reshape the
+    /// project the server loaded, which an edit to one source file does not.
+    /// Matched against a changed path's last component.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restart_on: Vec<String>,
+}
+
+/// How a server is told every project root the ingested files belong to.
+///
+/// A server discovers projects near the root it is opened at; one nested
+/// deeper — a second Cargo workspace under a subdirectory — is never loaded,
+/// and every question about its files goes unanswered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LspProjects {
+    /// Run, with no shell, in each directory holding the nearest root marker
+    /// of an ingested file; its output's first line names the project that
+    /// directory belongs to (a manifest path). Each distinct answer is one
+    /// project.
+    pub locate: Vec<String>,
+    /// RFC 6901 pointer into `initialization_options` the list of every
+    /// project, as absolute paths, is written at.
+    pub option: String,
 }
 
 /// A server status notification whose LATEST params must match `when` before
@@ -161,6 +231,8 @@ impl LspCandidate {
             experimental_capabilities: None,
             ready_signals: Vec::new(),
             ready_failures: Vec::new(),
+            private_home: false,
+            workspace: None,
         }
     }
 }
@@ -199,6 +271,50 @@ pub enum InvalidLspDeclaration {
         language: String,
         position: usize,
         pointer: String,
+    },
+    /// Candidate `position` declares how its projects are found, but no
+    /// command to find them or no pointer that could place them.
+    #[error(
+        "lsp declaration for `{language}`: candidate {position} declares workspace.projects with \
+         {problem}"
+    )]
+    InvalidProjects {
+        language: String,
+        position: usize,
+        problem: &'static str,
+    },
+    /// Candidate `position` declares a build directory pointer that is not an
+    /// RFC 6901 pointer to a member, so the path could never be placed.
+    #[error(
+        "lsp declaration for `{language}`: candidate {position} has build_dir {pointer:?}, which \
+         is not an RFC 6901 pointer to a member (it must start with `/`)"
+    )]
+    InvalidBuildDir {
+        language: String,
+        position: usize,
+        pointer: String,
+    },
+    /// Candidate `position` declares a restart file name that is not one plain
+    /// name, which no changed path's last component can be.
+    #[error(
+        "lsp declaration for `{language}`: candidate {position} restarts on {name:?}, which is \
+         not a single file name"
+    )]
+    InvalidRestartOn {
+        language: String,
+        position: usize,
+        name: String,
+    },
+    /// Candidate `position` declares a linked directory that is not one plain
+    /// name, which could reach outside the directory it sits in.
+    #[error(
+        "lsp declaration for `{language}`: candidate {position} links {name:?}, which is not a \
+         single directory name"
+    )]
+    InvalidLinkedDir {
+        language: String,
+        position: usize,
+        name: String,
     },
 }
 
@@ -255,6 +371,54 @@ impl LspDeclaration {
                     position,
                     pointer: pointer.to_owned(),
                 });
+            }
+            let Some(workspace) = &c.workspace else {
+                continue;
+            };
+            if let Some(name) = workspace.linked_dirs.iter().find(|name| {
+                name.is_empty() || *name == "." || *name == ".." || name.contains(['/', '\\'])
+            }) {
+                return Err(InvalidLspDeclaration::InvalidLinkedDir {
+                    language,
+                    position,
+                    name: name.clone(),
+                });
+            }
+            if let Some(pointer) = workspace
+                .build_dir
+                .as_ref()
+                .filter(|p| p.len() < 2 || !p.starts_with('/'))
+            {
+                return Err(InvalidLspDeclaration::InvalidBuildDir {
+                    language,
+                    position,
+                    pointer: pointer.clone(),
+                });
+            }
+            if let Some(name) = workspace.restart_on.iter().find(|name| {
+                name.is_empty() || *name == "." || *name == ".." || name.contains(['/', '\\'])
+            }) {
+                return Err(InvalidLspDeclaration::InvalidRestartOn {
+                    language,
+                    position,
+                    name: name.clone(),
+                });
+            }
+            if let Some(projects) = &workspace.projects {
+                let problem = if projects.locate.first().is_none_or(String::is_empty) {
+                    Some("no `locate` command")
+                } else if !projects.option.starts_with('/') {
+                    Some("an `option` that is not an RFC 6901 pointer to a member")
+                } else {
+                    None
+                };
+                if let Some(problem) = problem {
+                    return Err(InvalidLspDeclaration::InvalidProjects {
+                        language,
+                        position,
+                        problem,
+                    });
+                }
             }
         }
         Ok(Self {
@@ -395,8 +559,8 @@ fn current_declaration_hash(
 
 /// Binds a declaration's columns in `(language, command, args, root_markers,
 /// install_hint, fallbacks, initialization_options, send_process_id,
-/// experimental_capabilities, ready_signals, ready_failures, updated_at)`
-/// order.
+/// experimental_capabilities, ready_signals, ready_failures, private_home,
+/// workspace, updated_at)` order.
 ///
 /// Only the PRIMARY candidate's handshake members take columns; every fallback
 /// carries its own inside the `fallbacks` JSON, so a fallback is declared on
@@ -431,6 +595,11 @@ fn declaration_params(decl: &LspDeclaration, now: String) -> Result<Vec<Value>, 
         json_or_null(&primary.experimental_capabilities)?,
         Value::Text(serde_json::to_string(&primary.ready_signals)?),
         Value::Text(serde_json::to_string(&primary.ready_failures)?),
+        Value::Integer(i64::from(primary.private_home)),
+        match &primary.workspace {
+            Some(w) => Value::Text(serde_json::to_string(w)?),
+            None => Value::Null,
+        },
         Value::Text(now),
     ])
 }
@@ -438,13 +607,13 @@ fn declaration_params(decl: &LspDeclaration, now: String) -> Result<Vec<Value>, 
 /// The columns a full declaration reads back, in [`row_to_declaration`] order.
 const DECLARATION_SELECT: &str = "language, command, args, root_markers, install_hint, fallbacks, \
      initialization_options, send_process_id, experimental_capabilities, ready_signals, \
-     ready_failures";
+     ready_failures, private_home, workspace";
 
 /// Upserts a whole declaration from [`declaration_params`].
 const DECLARATION_UPSERT: &str = "INSERT INTO lsp_servers (language, command, args, root_markers, \
      install_hint, fallbacks, initialization_options, send_process_id, experimental_capabilities, \
-     ready_signals, ready_failures, updated_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+     ready_signals, ready_failures, private_home, workspace, updated_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
      ON CONFLICT(language) DO UPDATE SET
         command = excluded.command, args = excluded.args,
         root_markers = excluded.root_markers,
@@ -454,6 +623,8 @@ const DECLARATION_UPSERT: &str = "INSERT INTO lsp_servers (language, command, ar
         experimental_capabilities = excluded.experimental_capabilities,
         ready_signals = excluded.ready_signals,
         ready_failures = excluded.ready_failures,
+        private_home = excluded.private_home,
+        workspace = excluded.workspace,
         updated_at = excluded.updated_at";
 
 impl SettingsDb {
@@ -678,7 +849,7 @@ impl SettingsDb {
                     install_hint = excluded.install_hint, fallbacks = '[]',
                     initialization_options = NULL, send_process_id = 1,
                     experimental_capabilities = NULL, ready_signals = '[]',
-                    ready_failures = '[]',
+                    ready_failures = '[]', private_home = 0, workspace = NULL,
                     updated_at = excluded.updated_at",
                     params.clone(),
                 )
@@ -788,6 +959,8 @@ fn row_to_declaration(row: &Row) -> Result<LspDeclaration, SettingsError> {
     let experimental_capabilities: Option<String> = row.get(8).seal()?;
     let ready_signals: String = row.get(9).seal()?;
     let ready_failures: String = row.get(10).seal()?;
+    let private_home: i64 = row.get(11).seal()?;
+    let workspace: Option<String> = row.get(12).seal()?;
     let mut candidates = Vec::with_capacity(1 + fallbacks.len());
     candidates.push(LspCandidate {
         command: server.command,
@@ -802,6 +975,8 @@ fn row_to_declaration(row: &Row) -> Result<LspDeclaration, SettingsError> {
             .transpose()?,
         ready_signals: serde_json::from_str(&ready_signals)?,
         ready_failures: serde_json::from_str(&ready_failures)?,
+        private_home: private_home != 0,
+        workspace: workspace.map(|s| serde_json::from_str(&s)).transpose()?,
     });
     candidates.extend(fallbacks);
     LspDeclaration::new(&server.language, candidates, server.root_markers)
@@ -850,6 +1025,15 @@ mod tests {
     /// JavaScript, TSX and TypeScript declare TypeScript 7's own server as their
     /// ONLY candidate: detection takes the first candidate that spawns, so any
     /// second candidate would be unreachable behind a `tsc` that spawns.
+    ///
+    /// Each turns off automatic type acquisition: left on, the server runs
+    /// `npm install` during an ingest, reaching the network and a cache nobody
+    /// declared. Each runs with a home of its own: with acquisition off the
+    /// server still resolves imports from the global typings cache under the
+    /// user's home, so the graph would depend on what this machine holds. Each
+    /// reads the checkout's installed `node_modules`, which a committed tree
+    /// lacks, so a package import resolves as the project installed it
+    /// (DL-567 item 2).
     #[tokio::test]
     async fn typescript_family_declares_tsc_lsp_only() {
         let db = SettingsDb::open_in_memory().await.expect("open");
@@ -860,11 +1044,111 @@ mod tests {
                 decl.candidates(),
                 [LspCandidate {
                     install_hint: Some("npm install -g typescript@7".into()),
+                    initialization_options: Some(serde_json::json!({
+                        "userPreferences": {"disableAutomaticTypeAcquisition": true}
+                    })),
+                    private_home: true,
+                    workspace: Some(LspWorkspace {
+                        linked_dirs: vec!["node_modules".into()],
+                        restart_on: [
+                            "package.json",
+                            "tsconfig*.json",
+                            "jsconfig*.json",
+                            "pnpm-lock.yaml",
+                            "pnpm-workspace.yaml",
+                            "package-lock.json",
+                            "yarn.lock",
+                        ]
+                        .map(str::to_owned)
+                        .to_vec(),
+                        ..LspWorkspace::default()
+                    }),
                     ..LspCandidate::new("tsc", vec!["--lsp".into(), "--stdio".into()])
                 }],
                 "{language}"
             );
         }
+        for language in ["go", "python", "rust"] {
+            let decl = db.lsp_declaration(language).await.expect("declared");
+            assert!(
+                decl.candidates().iter().all(|c| !c.private_home),
+                "{language}: its toolchain lives under the user's home"
+            );
+        }
+    }
+
+    /// Rust declares how its projects are named, so a Cargo workspace nested
+    /// below the ingest root is loaded too: `cargo locate-project` names each
+    /// directory's own workspace, written to rust-analyzer's `linkedProjects`.
+    /// No other shipped language declares any.
+    #[tokio::test]
+    async fn rust_declares_its_projects_and_no_other_language_does() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_lsp_servers().await.expect("seed");
+        for decl in db.lsp_declarations(None).await.expect("list").items {
+            let projects: Vec<&LspProjects> = decl
+                .candidates()
+                .iter()
+                .filter_map(|c| c.workspace.as_ref()?.projects.as_ref())
+                .collect();
+            if decl.language() == "rust" {
+                assert_eq!(
+                    projects,
+                    [&LspProjects {
+                        locate: [
+                            "cargo",
+                            "locate-project",
+                            "--workspace",
+                            "--message-format",
+                            "plain"
+                        ]
+                        .map(str::to_owned)
+                        .to_vec(),
+                        option: "/linkedProjects".into(),
+                    }]
+                );
+            } else {
+                assert!(projects.is_empty(), "{}: {projects:?}", decl.language());
+            }
+        }
+    }
+
+    /// A declared private home survives the store, on the primary candidate's
+    /// column and inside a fallback's JSON; a plain registration clears it with
+    /// every other member shaped for the server it replaces.
+    #[tokio::test]
+    async fn private_home_round_trips_and_a_plain_registration_clears_it() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let candidate = |command: &str| LspCandidate {
+            private_home: true,
+            ..LspCandidate::new(command, vec![])
+        };
+        let decl = LspDeclaration::new(
+            "typescript",
+            vec![candidate("tsc"), candidate("tsgo")],
+            None,
+        )
+        .expect("valid");
+        db.lsp_declare(&decl).await.expect("declare");
+        let read = db.lsp_declaration("typescript").await.expect("read");
+        assert_eq!(
+            read.candidates()
+                .iter()
+                .map(|c| c.private_home)
+                .collect::<Vec<_>>(),
+            [true, true]
+        );
+        db.lsp_set(&LspServer {
+            language: "typescript".into(),
+            command: "tsc".into(),
+            args: vec![],
+            root_markers: None,
+            install_hint: None,
+        })
+        .await
+        .expect("plain registration");
+        let read = db.lsp_declaration("typescript").await.expect("read");
+        assert!(!read.candidates()[0].private_home);
     }
 
     /// A language declares root markers exactly when its server cannot resolve
@@ -943,6 +1227,100 @@ mod tests {
                 when: serde_json::json!({"health": "error", "quiescent": true}),
                 message_pointer: Some("/message".into()),
             }]
+        );
+    }
+
+    /// The shipped rust-analyzer row turns off its startup `cargo check` and
+    /// its whole-workspace cache priming: ingest reads no server diagnostics,
+    /// asks only about the units it holds, and both compete with the queries
+    /// for the whole machine. It turns every cargo feature on: one server per
+    /// workspace sees a shared crate only with the features its own workspace
+    /// enables, so code another workspace switches on would carry no edge.
+    #[tokio::test]
+    async fn rust_analyzer_runs_no_check_primes_no_cache_and_sees_every_feature() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_lsp_servers().await.expect("seed");
+        let rust = db.lsp_declaration("rust").await.expect("rust");
+        let [primary] = rust.candidates() else {
+            panic!("one rust candidate: {rust:?}");
+        };
+        assert_eq!(
+            primary.initialization_options,
+            Some(serde_json::json!({
+                "checkOnSave": false,
+                "cachePriming": {"enable": false},
+                "cargo": {"features": "all"}
+            }))
+        );
+    }
+
+    /// The shipped rust-analyzer row keeps its build-script and proc-macro
+    /// build between ingests, at `cargo.targetDir`, and restarts rather than
+    /// being told of a change to a file that reshapes the cargo workspace. No
+    /// other shipped language declares either.
+    #[tokio::test]
+    async fn rust_analyzer_keeps_its_build_and_restarts_on_workspace_files() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_lsp_servers().await.expect("seed");
+        for decl in db.lsp_declarations(None).await.expect("list").items {
+            for c in decl.candidates() {
+                let workspace = c.workspace.clone().unwrap_or_default();
+                if decl.language() == "rust" {
+                    assert_eq!(workspace.build_dir.as_deref(), Some("/cargo/targetDir"));
+                    for name in [
+                        "Cargo.toml",
+                        "Cargo.lock",
+                        "build.rs",
+                        "rust-toolchain.toml",
+                    ] {
+                        assert!(
+                            workspace.restart_on.iter().any(|n| n == name),
+                            "{name} unnamed: {:?}",
+                            workspace.restart_on
+                        );
+                    }
+                } else {
+                    assert_eq!(workspace.build_dir, None, "{}", decl.language());
+                }
+            }
+        }
+    }
+
+    /// Every shipped server names the files that reshape its project, so it
+    /// can be kept warm across a commit that changes none of them (DL-603
+    /// item 1); one naming none would restart on every commit.
+    #[tokio::test]
+    async fn every_shipped_server_names_what_restarts_it() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_lsp_servers().await.expect("seed");
+        for decl in db.lsp_declarations(None).await.expect("list").items {
+            for c in decl.candidates() {
+                let restart_on = c.workspace.clone().unwrap_or_default().restart_on;
+                assert!(
+                    !restart_on.is_empty(),
+                    "{} `{}` restarts on every commit",
+                    decl.language(),
+                    c.command
+                );
+            }
+        }
+    }
+
+    /// A build directory pointer that cannot name a member is refused, as a
+    /// project pointer is.
+    #[test]
+    fn a_build_dir_that_is_no_pointer_is_refused() {
+        let candidate = LspCandidate {
+            workspace: Some(LspWorkspace {
+                build_dir: Some("cargo/targetDir".into()),
+                ..LspWorkspace::default()
+            }),
+            ..LspCandidate::new("rust-analyzer", vec![])
+        };
+        let err = LspDeclaration::new("rust", vec![candidate], None).expect_err("not a pointer");
+        assert!(
+            matches!(err, InvalidLspDeclaration::InvalidBuildDir { .. }),
+            "{err:?}"
         );
     }
 

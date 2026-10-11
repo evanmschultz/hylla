@@ -2,27 +2,21 @@
  * Says when a settings row the user edited no longer matches what this release
  * ships, and offers the new default. Silent when every row matches.
  *
- * Short first, detail on request (Rule Zero): one line and a Review button;
- * only the fields that differ are shown, each as "Your edit" beside "New
- * default". Taking the default asks once, because it replaces the user's edit.
+ * Short first, detail on request (Rule Zero): one line that folds open; only
+ * the fields that differ are shown, each as "Your edit" beside "New default".
+ * Taking the default asks once, because it replaces the user's edit.
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Fold } from "@/components/ui/fold-bar";
 import {
   createHyllaClient,
-  HyllaClientError,
   type HyllaClient,
+  HyllaClientError,
   type ShippedDifference,
 } from "@/lib/hylla";
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 /** Plain names for the seeded tables; an unknown one shows as stored. */
 const SET_LABEL: Record<string, string> = {
@@ -77,8 +71,6 @@ export function ShippedDefaultsNotice({
   const client = useMemo(() => injected ?? createHyllaClient(), [injected]);
   const [rows, setRows] = useState<ShippedDifference[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [open, setOpen] = useState(false);
-  const listId = useId();
 
   const reload = useCallback(async () => {
     try {
@@ -123,25 +115,15 @@ export function ShippedDefaultsNotice({
   return (
     <section
       aria-label="Settings that differ from the new defaults"
-      className="mb-4 rounded-2xl border border-amber-500/40 bg-amber-500/5 px-4 py-3 text-sm"
+      className="mb-4 rounded-2xl border border-amber-500/40 bg-amber-500/5 px-4 py-2 text-body"
     >
-      <div className="flex items-center justify-between gap-3">
-        <p className="font-medium">
-          {count} {count === 1 ? "setting differs" : "settings differ"} from the
-          new defaults
-        </p>
-        <Button
-          variant="outline"
-          size="sm"
-          aria-expanded={open}
-          aria-controls={listId}
-          onClick={() => setOpen((o) => !o)}
-        >
-          Review
-        </Button>
-      </div>
-      {open ? (
-        <ul id={listId} className="mt-3 flex flex-col gap-3">
+      {/* Asks the person to look: bold, at the body size (DL-598). */}
+      <Fold
+        title={`${count} ${count === 1 ? "setting differs" : "settings differ"} from the new defaults`}
+        labelClassName="font-bold"
+        testId="shipped-defaults"
+      >
+        <ul className="mt-2 mb-1 flex flex-col gap-3">
           {rows.map((row) => (
             <DifferenceRow
               key={row.id}
@@ -151,7 +133,7 @@ export function ShippedDefaultsNotice({
             />
           ))}
         </ul>
-      ) : null}
+      </Fold>
     </section>
   );
 }
@@ -200,7 +182,7 @@ function DifferenceRow({
     <li className="rounded-xl border border-border/60 bg-card px-3 py-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p>
-          <span className="font-medium">{row.key}</span>
+          <span>{row.key}</span>
           <span className="text-muted-foreground"> · {label}</span>
         </p>
         {confirming ? (
@@ -233,7 +215,7 @@ function DifferenceRow({
       <dl className="mt-2 flex flex-col gap-2">
         {changes.map((c) => (
           <div key={c.field}>
-            <dt className="font-mono text-xs text-muted-foreground">
+            <dt className="font-mono text-small text-muted-foreground">
               {c.field}
             </dt>
             <dd className="mt-1 grid gap-2 sm:grid-cols-2">
@@ -256,8 +238,8 @@ function DifferenceRow({
 function Value({ title, text }: { title: string; text: string }) {
   return (
     <div className="min-w-0">
-      <p className="text-xs font-medium">{title}</p>
-      <pre className="mt-0.5 max-h-40 overflow-auto rounded-md bg-muted/50 px-2 py-1 font-mono text-xs whitespace-pre-wrap break-words">
+      <p className="text-small">{title}</p>
+      <pre className="mt-0.5 max-h-40 overflow-auto rounded-md bg-muted/50 px-2 py-1 font-mono text-body whitespace-pre-wrap break-words">
         {text}
       </pre>
     </div>

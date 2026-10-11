@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils";
-import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
+import { ArrowRight01Icon, Link01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { memo } from "react";
 import { InlineInput } from "./InlineInput";
@@ -15,6 +15,8 @@ export const DRILL_ROW_INSET = "calc(var(--spacing) * 4)";
 
 export type RowActions = {
   toggle: (path: string) => void;
+  /** Learns where the link leads, then opens it as a folder or a file. */
+  openLink: (path: string) => void;
   beginRename: (path: string) => void;
   commitRename: (newName: string) => void | Promise<void>;
   cancelRename: () => void;
@@ -25,6 +27,8 @@ export type EntryRowProps = {
   path: string;
   name: string;
   isDir: boolean;
+  /** A symbolic link, never followed until the person opens it. */
+  isLink?: boolean;
   isExpanded: boolean;
   depth: number;
   actions: RowActions;
@@ -50,6 +54,7 @@ function EntryRowImpl(props: EntryRowProps) {
     path,
     name,
     isDir,
+    isLink = false,
     isExpanded,
     depth,
     actions,
@@ -83,7 +88,7 @@ function EntryRowImpl(props: EntryRowProps) {
         aria-selected={isSelected}
         tabIndex={-1}
         className={cn(
-          "flex w-full min-w-0 items-center gap-2 px-1.5 text-[0.8125rem]",
+          "flex w-full min-w-0 items-center gap-2 px-1.5 text-body",
           height,
         )}
         style={{ paddingLeft }}
@@ -108,8 +113,11 @@ function EntryRowImpl(props: EntryRowProps) {
     if (renameInProgress) return;
     onSelectPath(path);
     if (isDir) actions.toggle(path);
+    else if (isLink) actions.openLink(path);
     else onOpenFile(path);
   };
+  const spokenName =
+    drill && isDir ? `${name}, folder` : isLink ? `${name}, link` : undefined;
 
   return (
     <button
@@ -123,11 +131,11 @@ function EntryRowImpl(props: EntryRowProps) {
       data-fs-path={path}
       // One name for the whole row: iOS reads a row's text pieces as separate
       // stops, and the words that say it is a folder were read alone.
-      aria-label={drill && isDir ? `${name}, folder` : undefined}
+      aria-label={spokenName}
       onClick={handleClick}
       onDoubleClick={() => !isDir && actions.beginRename(path)}
       className={cn(
-        "group flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm px-1.5 text-left text-[0.8125rem] transition-colors hover:bg-accent/70",
+        "group flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm px-1.5 text-left text-body transition-colors hover:bg-accent/70",
         height,
         isSelected
           ? "bg-accent text-foreground"
@@ -168,6 +176,16 @@ function EntryRowImpl(props: EntryRowProps) {
       >
         {name}
       </span>
+      {isLink ? (
+        <HugeiconsIcon
+          icon={Link01Icon}
+          size={12}
+          strokeWidth={2}
+          aria-hidden="true"
+          data-testid="explorer-link-mark"
+          className="shrink-0 text-muted-foreground"
+        />
+      ) : null}
       {drill && isDir ? (
         // At the trailing edge, where a phone marks a row that leads somewhere.
         <HugeiconsIcon
@@ -200,7 +218,7 @@ export function PendingRow({
   return (
     <div
       role="none"
-      className="flex h-6 w-full min-w-0 items-center gap-2 px-1.5 text-[0.8125rem]"
+      className="flex h-6 w-full min-w-0 items-center gap-2 px-1.5 text-body"
       style={{ paddingLeft: 6 + depth * 12 }}
     >
       <span className="size-3.5 shrink-0" />
@@ -236,7 +254,7 @@ export function StatusRow({
     <div
       role={tone === "error" ? "alert" : "status"}
       className={cn(
-        "h-6 truncate px-2 text-[0.6875rem] leading-6",
+        "h-6 truncate px-2 text-small leading-6",
         tone === "error" ? "text-destructive" : "text-muted-foreground",
       )}
       style={{ paddingLeft: 6 + depth * 12 + 18 }}

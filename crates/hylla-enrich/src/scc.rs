@@ -5,9 +5,8 @@
 //! the other. Collapsing each strongly connected component (SCC) into one
 //! condensation node turns an arbitrary directed dependency graph into a DAG
 //! whose nodes are either a single node or a cycle-of-nodes to be enriched
-//! together as one atomic batch (`docs/archive/RUST_REWRITE_EVALUATION.md`
-//! `EnrichmentPlan` sketch: "Tarjan SCC condensation … pre-satisfied nodes
-//! are never units"). `petgraph::algo::tarjan_scc` does the actual
+//! together as one atomic batch (pre-satisfied nodes are never units).
+//! `petgraph::algo::tarjan_scc` does the actual
 //! computation; this module wraps it with the level-numbering [`plan`] needs
 //! and a defensive fail-loud check on the DAG invariant that condensation is
 //! supposed to guarantee.

@@ -271,29 +271,61 @@ config file: `key_env_var` holds a variable name, not a key.
 
 When the orchestrator asks you a question, Hylla can push an alert to your phone. Off by default.
 
-Today the sink is [ntfy](https://docs.ntfy.sh): Hylla POSTs to a topic URL, and the ntfy iPhone app
-shows the alert. The alert carries only the question's one-line title — never the full
-explanation. Tapping it opens the ntfy app, not Hylla: the apps have no link to open yet.
+Two sinks. Declare one or both; every alert goes to each one you declare.
+
+- **`apns` — Apple push, straight from your desktop.** It says only "A card needs you" and the
+  link that opens the question, so Apple never sees your text. Tap it: the phone opens the card
+  and reads it over the link.
+- **`ntfy` — Deprecated.** It still works, and stays on beside `apns` until Apple push is proven
+  on the phone. Then it is removed. Do not set it up anew.
+
 Setup, step by step: [`docs/BOARD_SETUP.md`](docs/BOARD_SETUP.md).
 
 ```sh
-hylla settings set notify '{"enabled":true,"kind":"ntfy","url":"https://ntfy.your-tailnet.ts.net/hylla-questions","timeout_ms":5000,"connect_timeout_ms":2000}'
+hylla settings set notify '{"enabled":true,"kind":"apns","apns_topic":"io.hylla.mobile","apns_team_id_env_var":"APPLE_DEVELOPMENT_TEAM","apns_key_id_env_var":"APNS_KEY_ID","apns_key_path_env_var":"APNS_KEY_PATH","timeout_ms":5000,"connect_timeout_ms":2000}'
 ```
 
-Add `"token_env_var":"NTFY_TOKEN"` if the sink needs a token. A wrong value is refused and nothing is saved.
+- Both sinks: `"kind":"ntfy,apns"`, plus the ntfy keys below.
+- A wrong value is refused and nothing is saved.
 
 | Key | What it does | Default |
 | --- | --- | --- |
 | `notify.enabled` | Send an alert per question | `false` |
-| `notify.kind` | Sink format. Only `ntfy`. | none — required when enabled |
-| `notify.url` | Topic URL. No user, password or query — put a token in the env var instead. | none — required when enabled |
-| `notify.token_env_var` | The **name** of the env var holding a bearer token | none |
+| `notify.kind` | `apns`, `ntfy` (deprecated), or both: `ntfy,apns` | none — required when enabled |
 | `notify.timeout_ms` | Total request timeout, milliseconds | none — required when enabled |
 | `notify.connect_timeout_ms` | Connection timeout, milliseconds | none — required when enabled |
+| `notify.apns_topic` | The phone app's bundle id | none — required for `apns` |
+| `notify.apns_team_id_env_var` | The **name** of the env var holding your Apple team id | none — required for `apns` |
+| `notify.apns_key_id_env_var` | The **name** of the env var holding the push key's id | none — required for `apns` |
+| `notify.apns_key_path_env_var` | The **name** of the env var holding the path of the `.p8` push key | none — required for `apns` |
+| `notify.url` | ntfy (deprecated): topic URL. No user, password or query. | none — required for `ntfy` |
+| `notify.token_env_var` | ntfy (deprecated): the **name** of the env var holding a bearer token | none |
 
-**A failed alert is an error you see.** The question stays on the board.
+**Apple push, what to know:**
 
-**Pick where the text goes:**
+- Names only. The key, its id and your team id stay in your environment. They never reach
+  `settings.db` or git.
+- A variable name may not start with `HYLLA_`. That prefix is Hylla's own config, and the
+  refusal names the field and the name to use instead.
+  - Named yours `HYLLA_APNS_KEY_ID` and `HYLLA_APNS_KEY_PATH`? Rename them to `APNS_KEY_ID` and
+    `APNS_KEY_PATH`, and declare those names, as in the command above.
+- Export them in your shell's startup file, such as `~/.zshrc`.
+  - The desktop app, opened from Finder or the Dock, does not get your shell's variables.
+  - So when it lacks one, it asks a new terminal's shell for the three declared names, and no
+    other variable.
+  - A name missing there too fails the notice, naming the variable.
+- Each paired phone's push token is stored with its Apple host: sandbox for a development
+  build, production for TestFlight. The phone sends it each time it connects. The first time,
+  iOS asks you to allow notifications.
+- The phone needs `phone_push_register` in **Settings > Pairing > What the phone may start**.
+  "Allow the whole app" includes it. Without it, `apns` reports that no phone has registered.
+- A token Apple calls dead (`BadDeviceToken`, `Unregistered`, `ExpiredToken`) is forgotten. The
+  phone must register again. Unpairing a phone forgets its token too.
+
+**A failed alert is an error you see.** The question stays on the board. With both sinks, one
+failing never stops the other, and the error says which one got through.
+
+**ntfy (deprecated): pick where the text goes:**
 
 - **Self-hosted over Tailscale — text stays yours.** Run ntfy on your machine and expose it with
   `tailscale serve`, which gives it HTTPS. Set `upstream-base-url: "https://ntfy.sh"` in ntfy's
@@ -657,7 +689,7 @@ and `Cargo.lock`.
 - `SPEC.md` — the normative specification.
 - `docs/MVP_DECISIONS_LOG.md` — the dated record of ratified decisions.
 - `docs/DEFERRED.md` — what is postponed, and why.
-- `docs/archive/` — superseded planning documents, kept for provenance only. Not current state.
+- Superseded plans are not kept in the tree; git history holds them.
 
 ## Licensing
 

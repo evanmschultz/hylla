@@ -38,6 +38,7 @@ async fn board_card(work: &WorkGraph) -> hylla_work::WorkNode {
             title: "Screenshots".into(),
             column: "todo".into(),
             body: "see the files".into(),
+            to: Vec::new(),
         },
         &DeclaredColumns::new(["todo"]).expect("columns"),
     )
@@ -91,6 +92,7 @@ async fn attach_list_and_read_round_trip_without_a_copy() {
                 key: "c1".into(),
                 author: orch(),
                 body: "here".into(),
+                to: Vec::new(),
             },
             &[(WorkEdgeKind::On, card.id.clone())],
         )
@@ -136,6 +138,52 @@ async fn attach_list_and_read_round_trip_without_a_copy() {
     assert_eq!(node.id, on_card.id);
 
     assert_no_copy(data.path());
+}
+
+/// "When added" is shown on every file, and `work.db` keeps no clock time, so
+/// the record carries it: written when the file is attached, in UTC, and the
+/// same after the graph is opened again.
+#[tokio::test]
+async fn the_time_a_file_was_attached_is_kept_in_utc() {
+    use time::OffsetDateTime;
+    use time::format_description::well_known::Rfc3339;
+
+    let data = tempfile::tempdir().expect("data dir");
+    let outside = tempfile::tempdir().expect("desktop dir");
+    let shot = outside.path().join("shot.png");
+    std::fs::write(&shot, PNG).expect("write png");
+    let probed = AttachmentFile::probe(&shot, None, &policy()).expect("probe");
+    assert_eq!(probed.added_at(), None, "a probe has not attached anything");
+
+    let before = OffsetDateTime::now_utc().replace_nanosecond(0).expect("ns");
+    let id = {
+        let work = open(data.path()).await;
+        let card = board_card(&work).await;
+        work.attach(&card.id, orch(), probed)
+            .await
+            .expect("attach")
+            .id
+    };
+    let after = OffsetDateTime::now_utc();
+
+    let work = open(data.path()).await;
+    let node = work.attachment(&id).await.expect("read back");
+    let file = node.attachment.expect("file");
+    let at = file.added_at().expect("a time is recorded");
+    assert!(at.ends_with('Z'), "UTC, not a local offset: {at}");
+    let parsed = OffsetDateTime::parse(at, &Rfc3339).expect("RFC 3339");
+    assert!(
+        before <= parsed && parsed <= after,
+        "{at} is not between {before} and {after}"
+    );
+    assert_eq!(
+        file.folder(),
+        std::fs::canonicalize(outside.path())
+            .expect("canon")
+            .to_str()
+            .expect("utf8"),
+        "where it was saved is the folder holding it"
+    );
 }
 
 #[tokio::test]
@@ -482,6 +530,7 @@ async fn an_attachment_on_a_run_or_a_missing_node_is_refused() {
                 key: "r".into(),
                 author: orch(),
                 body: "wf".into(),
+                to: Vec::new(),
             },
             &[],
         )
@@ -523,6 +572,7 @@ async fn attachments_and_thread_entries_list_in_the_order_they_were_added() {
                 title: "Eleven choices".into(),
                 column: "todo".into(),
                 body: "one picture each".into(),
+                to: Vec::new(),
             },
             &columns,
         )
@@ -554,6 +604,7 @@ async fn attachments_and_thread_entries_list_in_the_order_they_were_added() {
                 key: key.into(),
                 author: orch(),
                 body: key.into(),
+                to: Vec::new(),
             },
             &[(WorkEdgeKind::On, card.id.clone())],
         )
@@ -582,4 +633,54 @@ async fn attachments_and_thread_entries_list_in_the_order_they_were_added() {
         .map(|id| head.node(id).expect("comment").body)
         .collect();
     assert_eq!(thread, keys);
+}
+
+/// A card made with files is one write, and its files read back in the order
+/// they were given, though they share one snapshot.
+#[tokio::test]
+async fn a_card_made_with_files_is_one_write_and_keeps_their_order() {
+    let data = tempfile::tempdir().expect("data dir");
+    let outside = tempfile::tempdir().expect("desktop dir");
+    let work = open(data.path()).await;
+    let names: Vec<String> = (0..12).map(|i| format!("shot-{i:02}.png")).collect();
+    let files = names
+        .iter()
+        .map(|name| {
+            let path = outside.path().join(name);
+            std::fs::write(&path, PNG).expect("write png");
+            AttachmentFile::probe(&path, None, &policy()).expect("probe")
+        })
+        .collect();
+    let before = work.high_water().await.expect("mark");
+    let (card, attached) = work
+        .create_card_with_files(
+            NewCard {
+                key: "made-with".into(),
+                author: orch(),
+                title: "Made with files".into(),
+                column: "todo".into(),
+                body: String::new(),
+                to: Vec::new(),
+            },
+            &DeclaredColumns::new(["todo"]).expect("columns"),
+            files,
+        )
+        .await
+        .expect("card");
+    let after = work.high_water().await.expect("mark");
+    let scale = hylla_model::Snapshot::SCALE;
+    assert_eq!(
+        after.value() / scale - before.value() / scale,
+        1,
+        "one write"
+    );
+    assert_eq!(attached.len(), names.len());
+    let listed: Vec<String> = work
+        .attachments_of(&card.id)
+        .await
+        .expect("list")
+        .iter()
+        .map(|n| n.body.clone())
+        .collect();
+    assert_eq!(listed, names);
 }

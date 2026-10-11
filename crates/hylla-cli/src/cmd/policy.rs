@@ -386,16 +386,32 @@ mod tests {
 
     #[test]
     fn a_reserved_upstream_env_name_is_refused_naming_the_flag() {
-        let err = upstream_env_name("HYLLA_TOKEN").expect_err("reserved name accepted");
+        let err =
+            upstream_env_name(hylla_config::DATA_DIR_VAR).expect_err("reserved name accepted");
         let text = err.to_string();
         assert!(
-            text.starts_with("--upstream-env:") && text.contains("HYLLA_"),
+            text.starts_with("--upstream-env:") && text.contains("Hylla sets itself"),
             "{text}"
         );
         assert!(!text.contains("provider"), "{text}");
+        assert_eq!(
+            upstream_env_name("HYLLA_TOKEN")
+                .expect("a HYLLA_ name is a name")
+                .as_str(),
+            "HYLLA_TOKEN"
+        );
+    }
+
+    #[test]
+    fn a_pasted_upstream_env_value_is_refused_without_echo() {
+        let pasted = "sk-or-v1-0123456789abcdef0123456789abcdef";
+        let text = upstream_env_name(pasted)
+            .expect_err("a value is not a name")
+            .to_string();
+        assert!(text.starts_with("--upstream-env:"), "{text}");
         assert!(
-            !text.contains("HYLLA_TOKEN"),
-            "the rejected name is echoed: {text}"
+            !text.contains(pasted),
+            "the rejected text is echoed: {text}"
         );
     }
 

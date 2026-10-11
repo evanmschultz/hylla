@@ -1,9 +1,8 @@
 import path from "node:path";
-
-import { expect, test, type Page } from "@playwright/test";
-
+import { expect, type Page, test } from "@playwright/test";
 import { runSeeder } from "../global-setup";
 import { BACKEND_URL, backendRoute } from "./backend";
+import { openCardHeader } from "./card-box";
 import { collectBrowserErrors, collectPageErrors } from "./console-collectors";
 
 /**
@@ -119,13 +118,13 @@ async function expectStripMatchesWorkGraph(page: Page): Promise<string> {
   return runId;
 }
 
-/** Reads a `<name>: N` counter from the footer. */
-async function footerCount(
-  page: Page,
-  name: "events" | "runs",
-): Promise<number> {
-  const text = (await page.getByTestId("kanban-footer").textContent()) ?? "";
-  return Number(new RegExp(`${name}:\\s*(\\d+)`).exec(text)?.[1] ?? "NaN");
+/** How many runs the run selector offers, as a person opening it sees. */
+async function runCount(page: Page): Promise<number> {
+  await page.getByTestId("kanban-run-select").click();
+  const n = await page.locator('[role="option"]').count();
+  await page.keyboard.press("Escape");
+  await expect(page.locator('[role="option"]')).toHaveCount(0);
+  return n;
 }
 
 test.describe("kanban board (live devserver)", () => {
@@ -239,10 +238,16 @@ test.describe("kanban board (live devserver)", () => {
     await expect(
       detail.getByRole("heading", { name: "approval_step" }),
     ).toBeVisible();
+    // Where the card is, in the header the person opens (DL-605 item 3).
+    await openCardHeader(detail);
     await expect(detail).toContainText(`Run ${runId} · Waiting on you`);
-    // A projected card carries no thread: the panel says so rather than rendering blank.
-    await expect(detail.getByText("No questions.")).toBeVisible();
-    await expect(detail.getByText("No comments.")).toBeVisible();
+    // A projected card carries no thread: no "Comments" heading over none,
+    // and the outcome it waits for is said rather than left blank.
+    await expect(
+      detail.getByRole("heading", { name: /^Comments/ }),
+    ).toHaveCount(0);
+    await expect(detail.getByText("No comments.")).toHaveCount(0);
+    await expect(detail.getByText("No questions.")).toHaveCount(0);
     await expect(detail.getByText("No outcome yet.")).toBeVisible();
 
     await page.keyboard.press("Escape");
@@ -334,12 +339,13 @@ test.describe("kanban board (live devserver)", () => {
 
     await allowCors(page);
     await page.goto(KANBAN_URL);
-    await expect(page.getByTestId("kanban-footer")).toBeVisible({
+    await expect(page.getByTestId("kanban-run-select")).toBeVisible({
       timeout: 30_000,
     });
+    // No debug counts on the board (B9): runs are what its selector offers.
+    await expect(page.getByTestId("kanban-footer")).toHaveCount(0);
 
-    const beforeRuns = await footerCount(page, "runs");
-    const beforeEvents = await footerCount(page, "events");
+    const beforeRuns = await runCount(page);
     expect(beforeRuns).toBeGreaterThan(0);
     const beforeCards = new Set(
       (await fetchBoard(page)).cards.map((c) => c.id),
@@ -355,11 +361,8 @@ test.describe("kanban board (live devserver)", () => {
 
     // Board-level growth: new runs reach the page through the ~1s board poll.
     await expect
-      .poll(() => footerCount(page, "runs"), { timeout: 10_000 })
+      .poll(() => runCount(page), { timeout: 10_000 })
       .toBeGreaterThan(beforeRuns);
-    await expect
-      .poll(() => footerCount(page, "events"), { timeout: 10_000 })
-      .toBeGreaterThan(beforeEvents);
 
     // PLACEMENT: the newest completed run is a fresh one, and its projected cards
     // sit where the work graph puts them — not merely counted.

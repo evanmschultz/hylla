@@ -434,9 +434,12 @@ fn tail(text: &str) -> &str {
     &text[at..]
 }
 
-/// Every `tick-N` line the shell printed, in order.
+/// Every complete `tick-N` line the shell printed, in order. Whatever follows
+/// the last line end is dropped: it may be a line still being written.
 fn ticks(text: &str) -> Vec<u64> {
-    text.split(['\r', '\n'])
+    let complete = text.rfind(['\r', '\n']).map_or("", |end| &text[..end]);
+    complete
+        .split(['\r', '\n'])
         .filter_map(|l| l.strip_prefix("tick-")?.parse().ok())
         .collect()
 }
@@ -461,6 +464,44 @@ fn last_tick(text: &str) -> u64 {
     ticks(text).last().copied().unwrap_or(0)
 }
 
+/// Text read while the shell is still printing can end inside a line, whose
+/// digits so far name another number.
+#[test]
+fn a_half_written_last_line_is_not_a_tick() {
+    let text = "tick-22142\r\ntick-22143\r\ntick-221";
+    let mut whole = String::new();
+    for n in 1..=22143 {
+        whole.push_str(&format!("tick-{n}\r\n"));
+    }
+    whole.push_str("tick-221");
+    assert_eq!(assert_unbroken(&whole), 22143);
+    assert_eq!(last_tick(&whole), 22143);
+    assert_eq!(ticks(text), [22142, 22143]);
+}
+
+#[test]
+fn a_line_ended_by_its_carriage_return_alone_is_complete() {
+    assert_eq!(assert_unbroken("tick-1\r\ntick-2\r"), 2);
+}
+
+#[test]
+#[should_panic(expected = "tick 2 is 3: a gap or a repeat")]
+fn a_gap_still_fails_with_a_half_line_after_it() {
+    assert_unbroken("tick-1\r\ntick-3\r\ntick-4\r\ntick-");
+}
+
+#[test]
+#[should_panic(expected = "tick 3 is 2: a gap or a repeat")]
+fn a_repeat_still_fails() {
+    assert_unbroken("tick-1\r\ntick-2\r\ntick-2\r\n");
+}
+
+#[test]
+#[should_panic(expected = "tick 3 is 4: a gap or a repeat")]
+fn a_gap_in_the_last_complete_line_still_fails() {
+    assert_unbroken("tick-1\r\ntick-2\r\ntick-4\r\ntick-5");
+}
+
 /// A counter printing a numbered line every 5 ms, for as long as the test.
 fn counter(socket: &Path, name: &str) -> Watching {
     let mut client = Client::open(socket, &shell(name), TIMEOUT).expect("open the counter");
@@ -481,6 +522,20 @@ fn ptmx_count(pid: u32) -> usize {
         .lines()
         .filter(|l| l.contains("/dev/ptmx"))
         .count()
+}
+
+/// What a handover carries of each session, without what the system reports
+/// of it live: a shell may print, or start a program, while it moves.
+fn carried(listed: Vec<Listed>) -> Vec<Listed> {
+    listed
+        .into_iter()
+        .map(|l| Listed {
+            command: None,
+            folder: None,
+            output_ms: None,
+            ..l
+        })
+        .collect()
 }
 
 fn listed_until(socket: &Path, what: &str, ready: impl Fn(&[Listed]) -> bool) -> Vec<Listed> {
@@ -608,7 +663,11 @@ fn a_counter_runs_through_a_handover_with_no_gap_and_the_new_daemon_serves_every
     assert!(count.ended().is_none(), "{:?}", count.ended());
 
     let after = list(&socket, TIMEOUT).expect("list");
-    assert_eq!(after, before, "the same sessions, shells and ended states");
+    assert_eq!(
+        carried(after.clone()),
+        carried(before),
+        "the same sessions, shells and ended states"
+    );
     for listed in &after {
         if listed.exited.is_none() {
             assert!(alive(listed.pid), "{} died", listed.session);
@@ -662,7 +721,7 @@ fn a_counter_runs_through_a_handover_with_no_gap_and_the_new_daemon_serves_every
     }
     assert!(last >= ticks_before + 150);
     for listed in after {
-        dismiss(&socket, &listed.session, TIMEOUT).expect("dismiss");
+        dismiss(&socket, &listed.session, Duration::from_secs(1), TIMEOUT).expect("dismiss");
     }
 }
 
@@ -876,11 +935,13 @@ fn every_failed_handover_leaves_the_old_daemon_serving_with_nothing_lost() {
             "{fault}: the old daemon exited"
         );
         assert_eq!(
-            queued
-                .join()
-                .expect("the queued thread")
-                .expect("the queued list"),
-            before,
+            carried(
+                queued
+                    .join()
+                    .expect("the queued thread")
+                    .expect("the queued list")
+            ),
+            carried(before.clone()),
             "{fault}"
         );
         assert_eq!(
@@ -960,7 +1021,10 @@ fn seventy_sessions_all_move() {
     let new_pid = hand_over(&socket, 20_000).expect("the handover");
     let _new = Adopted::new(new_pid);
     old.handed_over();
-    assert_eq!(list(&socket, TIMEOUT).expect("list"), before);
+    assert_eq!(
+        carried(list(&socket, TIMEOUT).expect("list")),
+        carried(before.clone())
+    );
     for listed in &before {
         assert!(alive(listed.pid), "{} died", listed.session);
     }
@@ -1106,7 +1170,11 @@ fn the_new_daemon_serves_everything_whichever_step_the_old_one_dies_after() {
         });
         assert_unbroken(&count.text());
         assert!(count.ended().is_none(), "{fault}: {:?}", count.ended());
-        assert_eq!(list(&socket, TIMEOUT).expect("list"), before, "{fault}");
+        assert_eq!(
+            carried(list(&socket, TIMEOUT).expect("list")),
+            carried(before.clone()),
+            "{fault}"
+        );
         for listed in &before {
             assert!(alive(listed.pid), "{fault}: {} died", listed.session);
         }
@@ -1125,7 +1193,11 @@ fn the_new_daemon_serves_everything_whichever_step_the_old_one_dies_after() {
         let at = last_tick(&count.text());
         count.wait_for("ticks after the next handover", |t| last_tick(t) > at + 50);
         assert_unbroken(&count.text());
-        assert_eq!(list(&socket, TIMEOUT).expect("list"), before, "{fault}");
+        assert_eq!(
+            carried(list(&socket, TIMEOUT).expect("list")),
+            carried(before.clone()),
+            "{fault}"
+        );
         close_ends_with_hang_up(&mut closing, pid);
     }
 }
@@ -1187,7 +1259,10 @@ fn an_old_daemon_that_dies_between_descriptor_batches_leaves_every_arrived_sessi
     // The first message carries the socket, its lock and the first 62
     // terminals, in the order of the sessions' names.
     let (arrived, lost) = before.split_at(62);
-    assert_eq!(list(&socket, TIMEOUT).expect("list"), arrived);
+    assert_eq!(
+        carried(list(&socket, TIMEOUT).expect("list")),
+        carried(arrived.to_vec())
+    );
     for listed in arrived {
         assert!(alive(listed.pid), "{} died", listed.session);
     }
@@ -1515,6 +1590,7 @@ fn opening_attaching_or_dismissing_while_a_handover_counts_is_refused() {
         let mut conn = pool.pop().expect("connections enough to see the count");
         let nobody = Dismiss {
             session: "nobody".into(),
+            grace_ms: None,
         };
         match ask(&mut conn, Tag::Dismiss, &nobody) {
             (Tag::NoSession, _) => {}
@@ -1536,6 +1612,7 @@ fn opening_attaching_or_dismissing_while_a_handover_counts_is_refused() {
     assert_moving(ask(&mut next(), Tag::Attach, &kept), "an attach");
     let kept = Dismiss {
         session: "kept".into(),
+        grace_ms: None,
     };
     assert_moving(ask(&mut next(), Tag::Dismiss, &kept), "a dismissal");
 

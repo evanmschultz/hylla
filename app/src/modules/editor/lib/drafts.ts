@@ -14,6 +14,12 @@ export const DRAFT_FLUSH_MS = 400;
 const NOTICE_ID = "editor-drafts";
 /** The notice overlays the phone footer, where the Save button sits. */
 const NOTICE_MS = 15_000;
+/**
+ * Each draft the person closed the boot notice over, as path → savedAt, so a
+ * closed notice stays closed until that file keeps a newer edit. Outside
+ * `PREFIX`, so it is never listed as a draft.
+ */
+const CLOSED_KEY = "hylla:editor-draft-notice-closed";
 
 export type Draft = { content: string; savedAt: number };
 
@@ -82,6 +88,11 @@ type DraftOptions = {
   path: string;
   /** The buffer has loaded from disk; before that there is nothing to guard. */
   ready: boolean;
+  /**
+   * The file could not be read, as when it is gone: a kept draft is offered
+   * anyway, with no disk text to restore it into.
+   */
+  failed: boolean;
   /** Disk text as loaded; a draft equal to it carries nothing to restore. */
   diskContent: string | null;
   dirty: boolean;
@@ -113,6 +124,7 @@ export function useEditorDraft({
   enabled,
   path,
   ready,
+  failed,
   diskContent,
   dirty,
   apply,
@@ -169,15 +181,17 @@ export function useEditorDraft({
   }, [cancelTimer, enabled, store]);
 
   useEffect(() => {
-    if (!enabled || !ready) return;
+    if (!enabled || !(ready || failed)) return;
     const draft = readDraft(path, store);
-    if (!draft) return;
-    if (draft.content === diskRef.current) {
+    // An offer made while the file could not be read ends once it reads
+    // back as the draft's own text.
+    if (draft && ready && draft.content === diskRef.current) {
       clearDraft(path, store);
+      setOffer(null);
       return;
     }
     setOffer(draft);
-  }, [enabled, ready, path, store]);
+  }, [enabled, ready, failed, path, store]);
 
   // Only after an edit this session: on load `dirty` is false before the
   // kept draft has been offered, and clearing then would lose it.
@@ -218,14 +232,14 @@ export function useEditorDraft({
     if (!draft) return;
     offerRef.current = null;
     setOffer(null);
-    toast.dismiss(NOTICE_ID);
+    retireNotice();
     applyRef.current(draft.content);
   }, []);
 
   const discard = useCallback(() => {
     offerRef.current = null;
     setOffer(null);
-    toast.dismiss(NOTICE_ID);
+    retireNotice();
     clearDraft(pathRef.current, store);
   }, [store]);
 
@@ -233,8 +247,52 @@ export function useEditorDraft({
 }
 
 /**
+ * The boot notice on screen. Sonner reports a close by hand and a dismiss by
+ * code through one callback; only the first may silence the notice for the
+ * files it names, so answering one file's draft marks it retired first.
+ */
+let shownNotice: { retired: boolean } | null = null;
+
+function retireNotice(): void {
+  if (shownNotice) shownNotice.retired = true;
+  toast.dismiss(NOTICE_ID);
+}
+
+function readClosed(storage: Storage | null): Record<string, number> {
+  const raw = storage?.getItem(CLOSED_KEY);
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return Object.fromEntries(
+        Object.entries(parsed).filter(([, at]) => typeof at === "number"),
+      );
+    }
+  } catch {
+    // An unreadable record silences nothing: the notice shows again.
+  }
+  return {};
+}
+
+function writeClosed(
+  storage: Storage | null,
+  closed: Record<string, number>,
+): void {
+  if (!storage) return;
+  try {
+    if (Object.keys(closed).length === 0) storage.removeItem(CLOSED_KEY);
+    else storage.setItem(CLOSED_KEY, JSON.stringify(closed));
+  } catch (e) {
+    // Unrecorded, the closed notice only shows again at the next launch.
+    console.error("draft notice close not kept:", e);
+  }
+}
+
+/**
  * A draft whose tab was not reopened after relaunch would otherwise sit
  * unseen; one notice at boot names every file still holding kept changes.
+ * Closing it is remembered per draft, so it stays closed until that file
+ * keeps a newer edit, and the edits themselves stay kept.
  */
 export function useDraftNotice(
   enabled: boolean,
@@ -245,17 +303,42 @@ export function useDraftNotice(
   openRef.current = openFile;
   useEffect(() => {
     if (!enabled) return;
-    const paths = listDraftPaths(
-      storage === undefined ? defaultStorage() : storage,
+    const store = storage === undefined ? defaultStorage() : storage;
+    const kept = listDraftPaths(store).flatMap((path) => {
+      const draft = readDraft(path, store);
+      return draft ? [{ path, savedAt: draft.savedAt }] : [];
+    });
+    const closed = readClosed(store);
+    // A record outlives neither its draft nor a newer edit to it.
+    const stillClosed = Object.fromEntries(
+      kept
+        .filter((d) => closed[d.path] === d.savedAt)
+        .map((d) => [d.path, d.savedAt]),
     );
-    if (paths.length === 0) return;
-    const names = paths.map((p) => p.split(/[\\/]/).pop() ?? p);
+    if (Object.keys(stillClosed).length !== Object.keys(closed).length) {
+      writeClosed(store, stillClosed);
+    }
+    const unseen = kept.filter((d) => !(d.path in stillClosed));
+    if (unseen.length === 0) return;
+    const names = unseen.map((d) => d.path.split(/[\\/]/).pop() ?? d.path);
+    const handle = { retired: false };
+    shownNotice = handle;
     toast.warning("Unsaved edits kept", {
       id: NOTICE_ID,
       duration: NOTICE_MS,
       closeButton: true,
       description: names.join(", "),
-      action: { label: "Open", onClick: () => openRef.current(paths[0]) },
+      action: {
+        label: "Open",
+        onClick: () => openRef.current(unseen[0].path),
+      },
+      onDismiss: () => {
+        if (shownNotice === handle) shownNotice = null;
+        if (handle.retired) return;
+        const now = readClosed(store);
+        for (const d of unseen) now[d.path] = d.savedAt;
+        writeClosed(store, now);
+      },
     });
   }, [enabled, storage]);
 }

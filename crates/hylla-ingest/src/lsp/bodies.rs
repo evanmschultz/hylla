@@ -14,11 +14,11 @@
 //! a node the language classes a `container` that holds no containment child.
 //! A container with a body of its own holds its members and is never asked.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use bage::lsp::{Client, LspError, SymbolLocation, byte_offset};
+use bage::lsp::{Client, SymbolLocation};
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeId, Scope, Snapshot, SnapshotWindow,
@@ -26,10 +26,11 @@ use hylla_model::{
 use thiserror::Error;
 
 use crate::embedding::EmbeddingUnits;
-use crate::lsp::session::LspSessions;
-use crate::lsp::symbols::{self, ByLanguage, ContainmentDepth, LanguageSymbols, Plan, SymbolError};
+use crate::lsp::documents::Documents;
+use crate::lsp::ready::{PassFailure, ReadyGates};
+use crate::lsp::session::{LspSessions, SessionScope};
+use crate::lsp::symbols::{self, ByLanguage, ContainmentDepth, Plan, SymbolError};
 use crate::report::{DeclaredBodyGap, DeclaredBodyGapReason};
-use crate::source::SourceTree;
 
 /// Provenance of every edge this pass builds: the server's go-to-definition.
 pub const LSP_DECLARED_BODY_PROVENANCE: &str = "lsp.definition@0.1.0";
@@ -127,8 +128,9 @@ pub async fn build(
     root: &Utf8Path,
     parallelism: NonZeroUsize,
     units: &EmbeddingUnits,
-    source: &SourceTree,
-    import_uses: &BTreeMap<Utf8PathBuf, usize>,
+    documents: &Documents,
+    ready: &Arc<ReadyGates>,
+    names: &HashMap<NodeId, u64>,
     artifact: &ArtifactRef,
     version: Snapshot,
     nodes: &[Node],
@@ -139,28 +141,28 @@ pub async fn build(
     let mut by_language = symbols::collect(
         &served,
         units,
-        source,
+        documents,
+        names,
         nodes,
         depth,
         EmbeddingUnits::is_named_declaration as symbols::Select,
         EmbeddingUnits::is_implementable as symbols::Select,
     )?;
     ask_only_the_bodyless(&mut by_language, edges);
-    let (queries, unnamed) = symbols::plan(&mut by_language, import_uses);
+    let (queries, unnamed) = symbols::plan(&mut by_language);
 
     let by_language = Arc::new(by_language);
     let queries = Arc::new(queries);
     let absolute = root.to_owned();
     let answers = {
-        let declared = Arc::clone(&by_language);
         let queries = Arc::clone(&queries);
+        let ready = Arc::clone(ready);
         sessions
-            .run_each(parallelism, move |language, client| {
-                let (Some(plan), Some(declared)) = (queries.get(language), declared.get(language))
-                else {
+            .run_each(parallelism, move |scope, client| {
+                let Some(plan) = queries.get(scope.language()) else {
                     return Ok(Vec::new());
                 };
-                definitions(client, &absolute, language, plan, declared)
+                definitions(client, &absolute, scope, &plan.within(scope), &ready)
             })
             .await
     };
@@ -170,7 +172,6 @@ pub async fn build(
         .filter(|n| n.core.kind.as_str() == hylla_model::node::SOURCE_FILE_KIND)
         .map(|n| n.core.name.as_str())
         .collect();
-    let mut texts: BTreeMap<Utf8PathBuf, String> = BTreeMap::new();
     let mut pairs: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
     let mut resolved: HashSet<NodeId> = HashSet::new();
     let mut asked: BTreeSet<NodeId> = BTreeSet::new();
@@ -197,25 +198,22 @@ pub async fn build(
             if path == of_path {
                 continue;
             }
-            if !texts.contains_key(&path) {
-                texts.insert(path.clone(), symbols::read_text(source, &path)?);
-            }
-            let text = &texts[&path];
+            let document = documents.get(&path)?;
             let position = |line: u32, character: u32| {
-                byte_offset(text.as_bytes(), line, character).map_err(|e| {
-                    DeclaredBodyError::Position {
+                document
+                    .byte_offset(line, character)
+                    .map_err(|e| DeclaredBodyError::Position {
                         language: answer.language.clone(),
                         path: path.clone(),
                         line,
                         character,
                         cause: e.to_string(),
-                    }
-                })
+                    })
             };
             let start = position(at.start_line, at.start_char)? as u64;
             let end = position(at.end_line, at.end_char)? as u64;
             let file_id = crate::builder::code::file_node_id(artifact, path.as_str());
-            let to = if names_the_whole_file(text, start, end) {
+            let to = if names_the_whole_file(document.text(), start, end) {
                 file_id
             } else {
                 by_language
@@ -263,33 +261,22 @@ fn ask_only_the_bodyless(by_language: &mut ByLanguage, edges: &[Edge]) {
 fn definitions(
     client: &mut Client,
     root: &Utf8Path,
-    language: &str,
+    scope: &SessionScope,
     plan: &Plan,
-    declared: &LanguageSymbols,
-) -> Result<Vec<Answer>, LspError> {
-    let text = |path: &Utf8Path| {
-        declared
-            .files
-            .get(path)
-            .map(|(text, _)| text.as_str())
-            .expect("every query's file text is held")
-    };
-    let Some(probe) = symbols::readiness_probe(plan) else {
+    ready: &ReadyGates,
+) -> Result<Vec<Answer>, PassFailure> {
+    let Some(first) = plan.queries.first() else {
         return Ok(Vec::new());
     };
-    client.await_ready(
-        root.join(&probe.path).as_str(),
-        text(&probe.path),
-        probe.line,
-        probe.character,
-    )?;
+    ready.wait(scope, client, root, Some(&first.probe()))?;
     let mut found = Vec::new();
-    let mut progress = symbols::QueryProgress::new("declared bodies", language, plan.queries.len());
+    let mut progress =
+        symbols::QueryProgress::new("declared bodies", scope.label(), plan.queries.len());
     for query in &plan.queries {
         progress.tick();
         for at in client.definition(
             root.join(&query.path).as_str(),
-            text(&query.path),
+            query.document.text(),
             query.line,
             query.character,
         )? {
@@ -358,9 +345,9 @@ mod tests {
         };
         let symbol = |name: &str, start, end| symbols::Symbol {
             id: id(name),
-            name: name.to_owned(),
             start,
             end,
+            name_at: None,
             depth: 1,
             queryable: true,
         };
@@ -368,7 +355,9 @@ mod tests {
         by_language.entry("rust".into()).or_default().files.insert(
             "src/lib.rs".into(),
             (
-                "mod report;\nmod tests { fn t() {} }\n".into(),
+                Arc::new(crate::lsp::documents::Document::new(
+                    "mod report;\nmod tests { fn t() {} }\n".into(),
+                )),
                 vec![symbol("report", 0, 11), symbol("tests", 12, 35)],
             ),
         );
@@ -382,13 +371,13 @@ mod tests {
         contains.relation_kind = None;
 
         ask_only_the_bodyless(&mut by_language, &[contains]);
-        let asked: Vec<&str> = by_language["rust"].files[Utf8Path::new("src/lib.rs")]
+        let asked: Vec<&NodeId> = by_language["rust"].files[Utf8Path::new("src/lib.rs")]
             .1
             .iter()
             .filter(|s| s.queryable)
-            .map(|s| s.name.as_str())
+            .map(|s| &s.id)
             .collect();
-        assert_eq!(asked, ["report"]);
+        assert_eq!(asked, [&id("report")]);
     }
 
     /// Both kinds of unlinked declaration reach the report, each with its reason.

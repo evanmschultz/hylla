@@ -873,13 +873,15 @@ struct SnapshotIdentity {
     identity_cols: &'static [&'static str],
 }
 
-/// Node temporal identity (scope triple + `node_id`) = `idx_nodes_identity`.
+/// Node temporal identity (scope triple + `node_id`): the leading columns of
+/// the `nodes` primary key.
 const NODE_IDENTITY: SnapshotIdentity = SnapshotIdentity {
     table: "nodes",
     identity_cols: &["scope_kind", "artifact_id", "branch", "node_id"],
 };
 
-/// Edge temporal identity (scope triple + edge quad) = `idx_edges_identity`.
+/// Edge temporal identity (scope triple + edge quad): the leading columns of
+/// the `edges` primary key.
 const EDGE_IDENTITY: SnapshotIdentity = SnapshotIdentity {
     table: "edges",
     identity_cols: &[
@@ -1178,7 +1180,7 @@ fn selects_several_windows(pred: Option<SnapshotPredicate>) -> bool {
 /// valid [`ArtifactRef`] — both would mean the row was written by something
 /// other than [`crate::apply`]'s own writer, which always stores
 /// well-formed columns.
-fn scope_from_columns(
+pub(crate) fn scope_from_columns(
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
@@ -3386,9 +3388,11 @@ mod tests {
 
     /// Copies every row of `table` into the `mirror` branch of the same
     /// artifact, so one identity lives in two scopes. Raw SQL because `apply`
-    /// derives the scope from the row and would never write that shape.
+    /// derives the scope from the row and would never write that shape. Each
+    /// copy is a version row of its own, so it takes a fresh uuid.
     async fn mirror_into_a_second_scope(storage: &SqliteStorage, table: &str) {
-        let columns = column_list(storage, table).await;
+        let mut columns = column_list(storage, table).await;
+        columns.retain(|c| c != "uuid");
         let source = columns
             .iter()
             .map(|c| {
@@ -3719,8 +3723,11 @@ mod tests {
             ))
             .await
             .expect("scratch tables");
-        let node_columns = column_list(storage, "nodes").await;
-        let edge_columns = column_list(storage, "edges").await;
+        // Every clone is a version row of its own and takes a fresh uuid.
+        let mut node_columns = column_list(storage, "nodes").await;
+        node_columns.retain(|c| c != "uuid");
+        let mut edge_columns = column_list(storage, "edges").await;
+        edge_columns.retain(|c| c != "uuid");
         let pick = |columns: &[String], renamed: &[(&str, &str)]| {
             columns
                 .iter()

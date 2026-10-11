@@ -27,6 +27,7 @@ pub mod ingest_wait;
 pub mod layered;
 pub mod layers;
 pub mod log_directive;
+pub mod login_shell;
 pub mod models;
 pub mod notify;
 pub mod pdf_gate;
@@ -34,9 +35,11 @@ pub mod prompts;
 pub mod provenance;
 pub mod providers;
 pub mod sessions_env;
+pub mod shipped;
 pub mod skip_list;
 pub mod split_size;
 pub mod storage_write;
+pub mod terminal_identity;
 pub mod thresholds;
 pub mod vector_search;
 pub mod weights;
@@ -46,8 +49,8 @@ pub mod workflow_run;
 pub use batch_budget::{EMBED_BATCH_DEFAULTS_TOML, resolve_max_batch_tokens};
 pub use board_channel::{
     BOARD_CHANNEL_POLL_INTERVAL_MS_KEY, BOARD_CHANNEL_ROW, RETIRED_BOARD_CHANNEL_KEYS,
-    refuse_retired_board_channel_keys, resolve_board_channel_interval,
-    validate_board_channel_author,
+    RecipientRefusal, recipient_refusal, refuse_retired_board_channel_keys,
+    resolve_board_channel_interval, validate_board_channel_author,
 };
 pub use cascade::Cascade;
 pub use components::{
@@ -58,7 +61,7 @@ pub use components::{
 };
 pub use data_dir::{
     DATA_DIR_VAR, DataDirs, DataFlavor, HYLLA_APP_ID, PathProvenance, ResolvedPath,
-    TEST_NO_REAL_DATA_DIR_VAR, resolve_data_dirs, user_ssh_dir,
+    TERMINAL_SESSIONS_SOCKET, TEST_NO_REAL_DATA_DIR_VAR, resolve_data_dirs, user_ssh_dir,
 };
 pub use git_identity::{COMMIT_EMAIL_KEY, COMMIT_NAME_KEY, GitIdentity, resolve_git_identity};
 pub use ingest::{INGEST_DEFAULTS_TOML, resolve_file_root_kinds};
@@ -69,13 +72,16 @@ pub use ingest_wait::{
 pub use layered::resolve_layered;
 pub use layers::{ENV_PREFIX, Layer, PinnedLeaf, hylla_env_names};
 pub use log_directive::{RUST_LOG, resolve_log_directive};
+pub use login_shell::EnvThenLoginShell;
 pub use models::{
     AlgoModelSetting, FallbackPolicy, ModelEntry, ReasoningEffort, resolve_algo_model,
 };
 pub use notify::{
-    NOTIFY_CONNECT_TIMEOUT_MS_KEY, NOTIFY_DEFAULTS_TOML, NOTIFY_ENABLED_KEY, NOTIFY_KIND_KEY,
-    NOTIFY_TIMEOUT_MS_KEY, NOTIFY_TOKEN_ENV_VAR_KEY, NOTIFY_URL_KEY, NotifyConfig, NotifyKind,
-    NotifySink, resolve_notify_config,
+    ApnsSink, NOTIFY_APNS_KEY_ID_ENV_VAR_KEY, NOTIFY_APNS_KEY_PATH_ENV_VAR_KEY,
+    NOTIFY_APNS_TEAM_ID_ENV_VAR_KEY, NOTIFY_APNS_TOPIC_KEY, NOTIFY_CONNECT_TIMEOUT_MS_KEY,
+    NOTIFY_DEFAULTS_TOML, NOTIFY_ENABLED_KEY, NOTIFY_KIND_KEY, NOTIFY_TIMEOUT_MS_KEY,
+    NOTIFY_TOKEN_ENV_VAR_KEY, NOTIFY_URL_KEY, NTFY_DEPRECATED_WARNING, NotifyConfig, NotifyKind,
+    NotifySink, NtfySink, is_bundle_id, resolve_notify_config,
 };
 pub use pdf_gate::{PDF_GATE_DEFAULTS_TOML, PdfGateCaps, resolve_pdf_gate_caps};
 pub use prompts::{
@@ -85,10 +91,12 @@ pub use prompts::{
 };
 pub use provenance::{Provenance, Resolved};
 pub use providers::{
-    EMBED_CONTENT_ALGO, EnvVarName, ProviderAuthMode, ProviderBaseUrl, ProviderConfig,
-    ProviderModelRoute, ProviderRef, ProviderSetting, ResolvedProviderModel, WireModel,
-    resolve_provider, resolve_provider_model, resolve_secret_from_env, split_provider_model,
+    EMBED_CONTENT_ALGO, EnvVarName, EnvVarNameRefusal, ProviderAuthMode, ProviderBaseUrl,
+    ProviderConfig, ProviderModelRoute, ProviderRef, ProviderSetting, RESERVED_ENV_NAMES,
+    ResolvedProviderModel, WireModel, resolve_provider, resolve_provider_model,
+    resolve_secret_from_env, split_provider_model,
 };
+pub use shipped::{SHIPPED_DEFAULTS_TOML, push_shipped_defaults, shipped_defaults_document};
 pub use skip_list::{
     SKIP_DIRS_FIELD, SKIP_EXTENSIONS_FIELD, SKIP_FILENAMES_FIELD, SKIP_LIST_ROW,
     SKIP_LIST_SHIPPED_JSON, SkipListDeclaration, SkipListRow, resolve_skip_list,
@@ -98,6 +106,9 @@ pub use skip_list::{
 pub use split_size::{SPLIT_DEFAULTS_TOML, SPLIT_MAX_CHARS_KEY, resolve_split_max_chars};
 pub use storage_write::{
     STORAGE_WRITE_DEFAULTS_TOML, StorageWriteContention, resolve_storage_write_contention,
+};
+pub use terminal_identity::{
+    TERMINAL_IDENTITY_VAR, TerminalIdentityError, terminal_identity, terminal_identity_refusal,
 };
 pub use thresholds::{ModelThresholds, ThresholdTable};
 pub use vector_search::{
@@ -603,14 +614,45 @@ pub enum ConfigError {
     )]
     NonUtf8EnvVar { var: String },
 
+    /// A DECLARED variable has no value in any place looked: this process's
+    /// environment, then a new terminal's. `looked_in` names those places; the
+    /// value is never rendered.
+    #[error(
+        "`{var}` is unset or blank in {looked_in}; export it in your shell's startup file \
+         (its value is never logged, stored, or placed in an error)"
+    )]
+    DeclaredVarAbsent {
+        var: String,
+        looked_in: &'static str,
+    },
+
     /// `notify.url` has the wrong shape. The URL is never rendered: an ntfy
     /// topic name is itself a credential on a public server.
     #[error("notify.url is invalid: {reason}")]
     InvalidNotifyUrl { reason: &'static str },
 
     /// `notify.kind` names a sink Hylla cannot speak.
-    #[error("notify.kind `{value}` is not a supported sink (supported: ntfy)")]
+    #[error("notify.kind `{value}` is not a supported sink (supported: apns; ntfy, deprecated)")]
     UnsupportedNotifyKind { value: String },
+
+    /// `notify.kind` lists one sink twice.
+    #[error("notify.kind lists `{value}` twice; name each sink once")]
+    DuplicateNotifyKind { value: String },
+
+    /// `notify.apns_topic` is not a bundle id. The value is not rendered: a
+    /// wrong paste may be something other than a topic.
+    #[error("notify.apns_topic is not a bundle id such as `io.hylla.mobile`")]
+    InvalidApnsTopic,
+
+    /// A `notify.*_env_var` field declares something that is not a variable
+    /// name. The value is never rendered: it may be a pasted secret.
+    #[error("`{key}` {reason}")]
+    InvalidNotifyEnvVar {
+        /// The field, e.g. `notify.apns_key_id_env_var`.
+        key: String,
+        /// The single rule that fired.
+        reason: providers::EnvVarNameRefusal,
+    },
 }
 
 /// The ONE lock every env-touching test in this crate takes — readers as well
@@ -778,7 +820,7 @@ mod env_lock_scan_tests {
     /// call site and would otherwise be invisible to the scan. Entries with no
     /// call site in the crate today are deliberate: a listed shape that nobody
     /// writes costs nothing, an unlisted one that someone writes is a hole.
-    const ENV_CALLS: [&str; 21] = [
+    const ENV_CALLS: [&str; 22] = [
         "env::var(",
         "env::var_os(",
         "env::vars(",
@@ -800,6 +842,7 @@ mod env_lock_scan_tests {
         "sessions_test_faults(",
         "sessions_test_fault(",
         "hylla_env_names(",
+        "terminal_identity(",
     ];
 
     /// [`super::RestoreVar`] methods that touch the environment ON BEHALF of a

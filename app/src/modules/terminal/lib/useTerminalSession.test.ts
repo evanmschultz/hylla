@@ -1,193 +1,49 @@
 // @vitest-environment jsdom
 
-import { ConnectionError } from "@/lib/remote/connection";
-import { setLinkStatus } from "@/lib/remote/linkStatus";
 import { FORKED_APP_NAME } from "@/lib/storageNames";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { Terminal } from "@xterm/xterm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  DesktopIpc,
+  DesktopMirror,
+  fitMeasures,
+  type IpcAnswer,
+  installTerminalHost,
+  parsed,
+  recordTerminals,
+  resized,
+  terminalEvents,
+  terminalSent,
+} from "../terminalBoundary.test-support";
 import type { RemoteTarget } from "./remote-bridge";
-import { type FakeConnection, fakeConnection } from "./remoteFake.test-support";
-// Static, so its cold transform lands in collection rather than inside the
-// first spec's 5 s, where it costs seconds under load.
-import * as session from "./useTerminalSession";
 
-// Models xterm's WriteBuffer: write() only queues, parsing and each write's
-// callback run later in queue order, while reset()/resize() act at once. A
-// synchronous fake cannot tell a queued reset from a bare one.
-type FakeTerm = {
-  events: string[];
-  options: Record<string, unknown>;
-  textarea: undefined;
-  cols: number;
-  rows: number;
-  write: (d: string | Uint8Array, cb?: () => void) => void;
-  flush: () => void;
-  resize: (c: number, r: number) => void;
-  onResize: (fn: (e: { cols: number; rows: number }) => void) => {
-    dispose: () => void;
-  };
-  reset: () => void;
-  clear: () => void;
-  // Block mode's decorations subscribe to these; the fake never fires them.
-  onWriteParsed: () => { dispose: () => void };
-  onScroll: () => { dispose: () => void };
-  onRender: () => { dispose: () => void };
-  parser: {
-    registerOscHandler: (
-      id: number,
-      fn: (data: string) => boolean,
-    ) => { dispose: () => void };
-  };
+vi.mock("@xterm/addon-webgl", () => import("../terminalBoundary.test-support"));
+
+/**
+ * The desktop's own answers, across IPC: a shell opens as pty 41, is always
+ * busy, and every other command succeeds with nothing to say.
+ */
+const local: IpcAnswer = (cmd) => {
+  if (cmd === "pty_open") return 41;
+  if (cmd === "pty_has_foreground_process") return true;
+  return null;
 };
+// Before the modules load: they subscribe to the desktop's events as they do.
+const ipc = new DesktopIpc().install();
+ipc.reset(local);
+installTerminalHost();
+recordTerminals();
 
-// An OSC sequence as xterm's parser hands it to a handler: id, then the data.
-const OSC = /\x1b\](\d+);([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
+const session = await import("./useTerminalSession");
+const pool = await import("./rendererPool");
+const { setLinkStatus } = await import("@/lib/remote/linkStatus");
+const { usePreferencesStore } = await import("@/modules/settings/preferences");
 
-const pool = vi.hoisted(() => {
-  const state: {
-    bound: Map<number, { term: FakeTerm }>;
-    // What each bind declared about who owns the grid dimensions.
-    ownsSize: Map<number, boolean>;
-    // Grid size FitAddon.fit() lands on inside bindSlot, before the caller's
-    // listeners exist; null skips the fit.
-    fitOnBind: [number, number] | null;
-    adapter: {
-      resolveLeaf(id: number): {
-        writeToPty(d: string): void;
-        resizePty(c: number, r: number): void;
-        kickPty(c: number, r: number): void;
-      } | null;
-    } | null;
-    // Each focus asked of the pool, and whether it came from a show or a tap.
-    focus: string[];
-  } = {
-    bound: new Map(),
-    ownsSize: new Map(),
-    fitOnBind: null,
-    adapter: null,
-    focus: [],
-  };
-  const decode = (d: string | Uint8Array) =>
-    typeof d === "string" ? d : new TextDecoder().decode(d);
-  const makeTerm = (): FakeTerm => {
-    const queue: { d: string | Uint8Array; cb?: () => void }[] = [];
-    const resizeListeners = new Set<
-      (e: { cols: number; rows: number }) => void
-    >();
-    const osc = new Map<number, (data: string) => boolean>();
-    const term: FakeTerm = {
-      events: [],
-      options: {},
-      textarea: undefined,
-      cols: 80,
-      rows: 24,
-      write(d, cb) {
-        queue.push({ d, cb });
-      },
-      flush() {
-        while (queue.length > 0) {
-          const { d, cb } = queue.shift() as (typeof queue)[number];
-          const text = decode(d);
-          if (text.length > 0) term.events.push(`write:${text}`);
-          for (const m of text.matchAll(OSC)) osc.get(Number(m[1]))?.(m[2]);
-          cb?.();
-        }
-      },
-      resize(c, r) {
-        if (c === term.cols && r === term.rows) return;
-        term.cols = c;
-        term.rows = r;
-        term.events.push(`resize:${c}x${r}`);
-        for (const fn of resizeListeners) fn({ cols: c, rows: r });
-      },
-      onResize(fn) {
-        resizeListeners.add(fn);
-        return { dispose: () => resizeListeners.delete(fn) };
-      },
-      reset() {
-        term.events.push("reset");
-      },
-      clear() {
-        term.events.push("clear");
-      },
-      onWriteParsed: () => ({ dispose: () => {} }),
-      onScroll: () => ({ dispose: () => {} }),
-      onRender: () => ({ dispose: () => {} }),
-      parser: {
-        registerOscHandler(id, fn) {
-          osc.set(id, fn);
-          return { dispose: () => osc.delete(id) };
-        },
-      },
-    };
-    return term;
-  };
-  return { state, makeTerm };
-});
+/** Every command the page sent, events excluded. */
+const calls = ipc.calls;
 
-vi.mock("./rendererPool", () => {
-  const noop = () => {};
-  return {
-    acquireSlot: (p: {
-      leafId: number;
-      ownsSize: boolean;
-      drainRing: (w: (b: Uint8Array) => void) => void;
-      registerOsc: (term: FakeTerm) => unknown;
-    }) => {
-      const slot = { term: pool.makeTerm() };
-      pool.state.bound.set(p.leafId, slot);
-      pool.state.ownsSize.set(p.leafId, p.ownsSize);
-      p.registerOsc(slot.term);
-      p.drainRing((b) => slot.term.write(b));
-      const fit = pool.state.fitOnBind;
-      if (fit) slot.term.resize(fit[0], fit[1]);
-      return slot;
-    },
-    configureRendererPool: (a: typeof pool.state.adapter) => {
-      pool.state.adapter = a;
-    },
-    getLiveSlotForLeaf: (id: number) => pool.state.bound.get(id) ?? null,
-    getSlotForLeaf: (id: number) => pool.state.bound.get(id) ?? null,
-    releaseSlot: (id: number) => {
-      const slot = pool.state.bound.get(id);
-      pool.state.bound.delete(id);
-      return slot ? { cols: slot.term.cols, rows: slot.term.rows } : null;
-    },
-    disposeLeafSlot: (id: number) => {
-      pool.state.bound.delete(id);
-    },
-    discardRetainedSlot: noop,
-    isLeafAltScreen: () => false,
-    parkLeafSlot: noop,
-    refreshLeafSlot: noop,
-    setLeafOwnsSize: (id: number, owns: boolean) => {
-      pool.state.ownsSize.set(id, owns);
-    },
-    setSlotFocused: noop,
-    focusSlot: (id: number) => pool.state.focus.push(`focus:${id}`),
-    focusSlotOnShow: (id: number) => pool.state.focus.push(`show:${id}`),
-    poolSize: () => 0,
-    poolSlotStats: () => [],
-    applyBackgroundActive: noop,
-    applyCursorBlink: noop,
-    applyTheme: noop,
-    applyScrollback: noop,
-    applyWebglPreference: noop,
-  };
-});
-
-type OwnerHandler = (event: { payload: unknown }) => void;
-const link = vi.hoisted(() => ({ heard: [] as OwnerHandler[] }));
-
-vi.mock("@tauri-apps/api/event", () => ({
-  listen: async (_event: string, fn: OwnerHandler) => {
-    link.heard.push(fn);
-    return () => {
-      link.heard = link.heard.filter((f) => f !== fn);
-    };
-  },
-}));
+const OWNER_EVENT = "hylla:terminal-owner";
 
 /** `share.rs`'s `Ownership`, as `hylla:terminal-owner` carries it. */
 function ownerWord(
@@ -200,36 +56,27 @@ function ownerWord(
 }
 
 function sayOwner(word: unknown): void {
-  for (const fn of link.heard) fn({ payload: word });
+  ipc.emit(OWNER_EVENT, word);
 }
 
-vi.mock("@/lib/fonts", () => ({ ensureMonoFontsLoaded: async () => {} }));
-vi.mock("@/modules/workspace", () => ({ currentWorkspaceEnv: () => null }));
-vi.mock("@/modules/settings/preferences", () => {
-  const prefs = { terminalShell: "", terminalReplayRingBytes: 65_536 };
-  const usePreferencesStore = Object.assign(
-    (sel: (p: Record<string, unknown>) => unknown) => sel(prefs),
-    { getState: () => prefs },
-  );
-  return { usePreferencesStore };
-});
-
-type Call = { cmd: string; args: Record<string, unknown> };
-let calls: Call[] = [];
+/** Two animation frames: whatever xterm scheduled to draw has drawn. */
+const frames = async () => {
+  for (let i = 0; i < 2; i++) {
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
+  }
+};
 
 beforeEach(() => {
   Object.defineProperty(document, "fonts", {
     configurable: true,
     value: { ready: Promise.resolve() },
   });
-  calls = [];
-  mockIPC((cmd, args) => {
-    // The agent-activity event subscription is module wiring, not a command.
-    if (cmd.startsWith("plugin:event|")) return null;
-    calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
-    if (cmd === "pty_open") return 41;
-    if (cmd === "pty_has_foreground_process") return true;
-    return null;
+  ipc.reset(local);
+  fitMeasures(null);
+  // The user's declared terminal settings.
+  usePreferencesStore.setState({
+    terminalShell: "",
+    terminalReplayRingBytes: 65_536,
   });
 });
 
@@ -237,12 +84,138 @@ afterEach(() => {
   cleanup();
   for (const s of session.terminalDebugStats().sessions)
     session.disposeSession(s.leafId);
-  clearMocks();
-  pool.state.bound.clear();
-  pool.state.ownsSize.clear();
-  pool.state.fitOnBind = null;
-  pool.state.focus = [];
-  link.heard = [];
+  vi.unstubAllEnvs();
+});
+
+let nextLeaf = 1000;
+
+/** A box the test sizes, as the browser would lay the pane out. */
+function container(width = 800, height = 600) {
+  const box = { width, height };
+  const el = document.createElement("div");
+  Object.defineProperty(el, "clientWidth", { get: () => box.width });
+  Object.defineProperty(el, "clientHeight", { get: () => box.height });
+  return { current: el, box };
+}
+
+/** A leaf's session mounted as a pane would; `visible` false is a tab out of sight. */
+async function mount(remote?: RemoteTarget, visible = true) {
+  const mod = session;
+  const leafId = nextLeaf++;
+  const box = container();
+  const hook = renderHook(
+    ({ shown }: { shown: boolean }) =>
+      mod.useTerminalSession({
+        leafId,
+        container: box,
+        visible: shown,
+        remote,
+      }),
+    { initialProps: { shown: visible } },
+  );
+  if (visible) await waitFor(() => expect(shownLeaf(leafId)).toBe(true));
+  else await waitFor(() => expect(statsOf(mod, leafId)).toBeDefined());
+  return { mod, leafId, hook, box };
+}
+
+/** A leaf mirroring desktop session 3, through the phone's real desktop session. */
+async function mountRemote(visible = true) {
+  const desktop = new DesktopMirror(ipc, local);
+  const connection = await desktop.connection();
+  const m = await mount({ connection, sessionId: 3 }, visible);
+  await waitFor(() => expect(desktop.attaches()).toEqual([3]));
+  await waitFor(() => expect(connection.streaming).toBe(true));
+  return { ...m, desktop, connection };
+}
+
+/** Whether the leaf is drawn in a slot right now. */
+const shownLeaf = (leafId: number) => pool.getSlotForLeaf(leafId) !== null;
+
+/** The real xterm a leaf draws in, with what was done to its screen. */
+function termOf(leafId: number) {
+  const term = pool.getLiveSlotForLeaf(leafId)?.term;
+  if (!term) throw new Error(`leaf ${leafId} has no grid`);
+  return {
+    term,
+    events: terminalEvents(term),
+    /** Everything written so far, parsed. */
+    flush: () => parsed(term),
+    get cols() {
+      return term.cols;
+    },
+    get rows() {
+      return term.rows;
+    },
+    /** A person typing into the grid. */
+    type: (data: string) => term.input(data, true),
+  };
+}
+
+/**
+ * Another tab, its grid fitted to the phone at `cols`x`rows`, gone out of
+ * sight in a full pool: its kept grid is the only one the next tab can take.
+ */
+async function anotherTabKeptAGrid(cols: number, rows: number) {
+  fitMeasures({ cols, rows });
+  const other = await mount();
+  fitMeasures(null);
+  other.hook.rerender({ shown: false });
+  await waitFor(() => expect(shownLeaf(other.leafId)).toBe(false));
+  while (pool.poolSize() < pool.POOL_MAX_SIZE) await mount();
+}
+
+const bytes = (s: string) => new TextEncoder().encode(s);
+const statsOf = (mod: typeof import("./useTerminalSession"), leafId: number) =>
+  mod.terminalDebugStats().sessions.find((s) => s.leafId === leafId);
+const microtasks = () => new Promise<void>((r) => queueMicrotask(r));
+/** What reached a shell, write by write. */
+const typed = () =>
+  ipc.argsOf("pty_write").map((b) => new TextDecoder().decode(b as Uint8Array));
+
+// WebGL draws an installed font only once it is registered as a web font; a
+// terminal bound before that sizes and draws its first screen in another font.
+describe("a terminal's first draw", () => {
+  afterEach(() => {
+    usePreferencesStore.setState({
+      terminalFontOverride: false,
+      terminalFontFamily: "",
+    });
+  });
+
+  it("waits for the terminal's installed face to load", async () => {
+    // The desktop holds its answer about the font until the test lets it go.
+    let faceKnown = () => {};
+    const known = new Promise<void>((r) => {
+      faceKnown = r;
+    });
+    ipc.answer = (cmd, args) =>
+      cmd === "installed_font_family"
+        ? known.then(() => ({
+            family: (args as { name: string }).name,
+            system: true,
+            bold: true,
+          }))
+        : local(cmd, args);
+    usePreferencesStore.setState({
+      terminalFontOverride: true,
+      terminalFontFamily: "Held Face Mono",
+    });
+    const leafId = nextLeaf++;
+    renderHook(() =>
+      session.useTerminalSession({
+        leafId,
+        container: container(),
+        visible: true,
+      }),
+    );
+    // Long enough for everything else the session waits on to settle.
+    await new Promise((r) => setTimeout(r, 50));
+    // Control: the face was asked for, and the grid waits on the answer.
+    expect(ipc.commands()).toContain("installed_font_family");
+    expect(shownLeaf(leafId)).toBe(false);
+    faceKnown();
+    await waitFor(() => expect(shownLeaf(leafId)).toBe(true));
+  });
 });
 
 // Whether a show may focus is the pool's to say (`focusSlotOnShow`); the
@@ -250,75 +223,58 @@ afterEach(() => {
 // rises every time a terminal is opened from the tab bar.
 describe("a terminal coming on screen", () => {
   it("asks the pool's on-show focus, never a bare focus", async () => {
-    const { leafId, hook } = await mount();
-    await waitFor(() => expect(pool.state.focus).toContain(`show:${leafId}`));
-    expect(pool.state.focus).not.toContain(`focus:${leafId}`);
-    // A tap is a different thing: it focuses outright.
-    hook.result.current.focus();
-    expect(pool.state.focus).toContain(`focus:${leafId}`);
+    vi.stubEnv("MODE", "mobile");
+    const focused = vi.spyOn(Terminal.prototype, "focus");
+    try {
+      const { leafId, hook } = await mount();
+      const term = termOf(leafId).term;
+      const focusesOf = () =>
+        focused.mock.contexts.filter((t) => t === term).length;
+      // The pool unhides a new slot two frames on, then would focus it.
+      await frames();
+      await frames();
+      expect(focusesOf()).toBe(0);
+      // A tap is a different thing: it focuses outright.
+      hook.result.current.focus();
+      expect(focusesOf()).toBe(1);
+    } finally {
+      focused.mockRestore();
+    }
   });
 });
 
-let nextLeaf = 1000;
-
-async function mount(remote?: RemoteTarget) {
-  const mod = session;
-  const leafId = nextLeaf++;
-  const container = { current: document.createElement("div") };
-  const hook = renderHook(() =>
-    mod.useTerminalSession({ leafId, container, visible: true, remote }),
-  );
-  await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
-  return { mod, leafId, hook };
-}
-
-async function mountRemote() {
-  const conn: FakeConnection = fakeConnection();
-  const m = await mount({ connection: conn, sessionId: 3 });
-  await waitFor(() => expect(conn.attach).toHaveBeenCalledWith(3));
-  return { ...m, conn };
-}
-
-const bytes = (s: string) => new TextEncoder().encode(s);
-const termOf = (leafId: number) =>
-  pool.state.bound.get(leafId)?.term as FakeTerm;
-const statsOf = (mod: typeof import("./useTerminalSession"), leafId: number) =>
-  mod.terminalDebugStats().sessions.find((s) => s.leafId === leafId);
-const microtasks = () => new Promise<void>((r) => queueMicrotask(r));
-
 describe("useTerminalSession remote leaf", () => {
   it("close() sends no kill: disposing a remote leaf detaches the socket only", async () => {
-    const { mod, leafId, conn } = await mountRemote();
+    const { mod, leafId, connection } = await mountRemote();
     await waitFor(() => expect(mod.leafIdForPty(3)).toBe(leafId));
     mod.disposeSession(leafId);
     await Promise.resolve();
-    expect(conn.close).toHaveBeenCalledTimes(1);
-    expect(conn.sendInput).not.toHaveBeenCalled();
-    expect(calls.map((c) => c.cmd)).toEqual([]);
+    expect(connection.state).toBe("closed");
+    expect(typed()).toEqual([]);
+    expect(ipc.commands()).toEqual(["remote_pty_attach"]);
   });
 
   it("Replay-begin reset is queued behind output not yet parsed", async () => {
-    const { leafId, conn } = await mountRemote();
+    const { leafId, desktop } = await mountRemote();
     const term = termOf(leafId);
-    term.flush();
+    await term.flush();
     term.events.length = 0;
-    conn.emit("frame", { kind: "output", data: bytes("stale") });
-    conn.emit("frame", { kind: "replay-begin", truncated: false });
-    conn.emit("frame", { kind: "output", data: bytes("fresh") });
-    conn.emit("frame", { kind: "replay-end" });
+    desktop.send({ kind: "output", data: bytes("stale") });
+    desktop.send({ kind: "replay-begin", truncated: false });
+    desktop.send({ kind: "output", data: bytes("fresh") });
+    desktop.send({ kind: "replay-end" });
     // Nothing is parsed yet, so a reset outside the queue would land first.
     expect(term.events).toEqual([]);
-    term.flush();
+    await term.flush();
     expect(term.events).toEqual(["write:stale", "reset", "write:fresh"]);
   });
 
-  it("Replay-begin with no bound slot drops the dormant ring before the replay", async () => {
-    const { mod, leafId, conn, hook } = await mountRemote();
-    hook.unmount();
-    expect(pool.state.bound.has(leafId)).toBe(false);
-    conn.emit("frame", { kind: "output", data: bytes("stale") });
-    conn.emit("frame", { kind: "replay-begin", truncated: true });
-    conn.emit("frame", { kind: "output", data: bytes("fresh") });
+  it("Replay-begin with no grid drops the dormant ring before the replay", async () => {
+    const { mod, leafId, desktop } = await mountRemote(false);
+    expect(pool.getLiveSlotForLeaf(leafId)).toBeNull();
+    desktop.send({ kind: "output", data: bytes("stale") });
+    desktop.send({ kind: "replay-begin", truncated: true });
+    desktop.send({ kind: "output", data: bytes("fresh") });
     expect(statsOf(mod, leafId)?.ringBytes).toBe(5);
   });
 
@@ -328,38 +284,29 @@ describe("useTerminalSession remote leaf", () => {
    * its own.
    */
   it("a 2 MiB replay to a tab out of sight comes back whole when it binds", async () => {
-    const { mod, leafId, conn, hook } = await mountRemote();
-    hook.unmount();
+    const { mod, leafId, desktop, hook } = await mountRemote(false);
     const line = `${"replayed line ".padEnd(62, ".")}\r\n`;
     const chunk = line.repeat(1024);
-    conn.emit("frame", { kind: "replay-begin", truncated: false });
-    conn.emit("frame", { kind: "output", data: bytes("first-line\r\n") });
+    desktop.send({ kind: "replay-begin", truncated: false });
+    desktop.send({ kind: "output", data: bytes("first-line\r\n") });
     for (let i = 0; i < 32; i++) {
-      conn.emit("frame", { kind: "output", data: bytes(chunk) });
+      desktop.send({ kind: "output", data: bytes(chunk) });
     }
-    conn.emit("frame", { kind: "output", data: bytes("last-line\r\n") });
-    conn.emit("frame", { kind: "replay-end" });
+    desktop.send({ kind: "output", data: bytes("last-line\r\n") });
+    desktop.send({ kind: "replay-end" });
     const sent = 12 + 32 * chunk.length + 11;
     expect(sent).toBeGreaterThan(2 * 1024 * 1024);
     expect(statsOf(mod, leafId)?.ringBytes).toBe(sent);
 
-    const container = { current: document.createElement("div") };
-    renderHook(() =>
-      mod.useTerminalSession({
-        leafId,
-        container,
-        visible: true,
-        remote: { connection: conn, sessionId: 3 },
-      }),
-    );
-    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+    hook.rerender({ shown: true });
+    await waitFor(() => expect(shownLeaf(leafId)).toBe(true));
     const term = termOf(leafId);
-    term.flush();
+    await term.flush();
     const drawn = term.events.join("");
     expect(drawn).toContain("first-line");
     expect(drawn).toContain("last-line");
     expect(drawn).not.toContain("dropped");
-  });
+  }, 60_000);
 
   /**
    * A cut replay is all the phone has of what scrolled away on the computer.
@@ -367,25 +314,25 @@ describe("useTerminalSession remote leaf", () => {
    * it sat at the program's cursor and the program's next redraw wrote over it.
    */
   it("a cut replay marks the leaf cut and writes nothing into the grid", async () => {
-    const { mod, leafId, conn } = await mountRemote();
+    const { mod, leafId, desktop } = await mountRemote();
     const term = termOf(leafId);
-    term.flush();
+    await term.flush();
     term.events.length = 0;
     let heard = 0;
     const off = mod.subscribeReplayCut(leafId, () => {
       heard += 1;
     });
-    conn.emit("frame", { kind: "replay-begin", truncated: true });
-    conn.emit("frame", { kind: "output", data: bytes("replayed") });
-    conn.emit("frame", { kind: "replay-end" });
-    term.flush();
+    desktop.send({ kind: "replay-begin", truncated: true });
+    desktop.send({ kind: "output", data: bytes("replayed") });
+    desktop.send({ kind: "replay-end" });
+    await term.flush();
     expect(mod.leafReplayCut(leafId)).toBe(true);
     expect(heard).toBe(1);
     expect(term.events).toEqual(["reset", "write:replayed"]);
 
     // A later whole replay has the computer's every line again.
-    conn.emit("frame", { kind: "replay-begin", truncated: false });
-    conn.emit("frame", { kind: "replay-end" });
+    desktop.send({ kind: "replay-begin", truncated: false });
+    desktop.send({ kind: "replay-end" });
     expect(mod.leafReplayCut(leafId)).toBe(false);
     expect(heard).toBe(2);
     off();
@@ -397,125 +344,147 @@ describe("useTerminalSession remote leaf", () => {
    * typed. Sent on, every reconnect told the program its terminal lost focus.
    */
   it("a replay's own answers reach nobody, and typing after it does", async () => {
-    const { leafId, conn } = await mountRemote();
+    const { leafId, desktop } = await mountRemote();
     const term = termOf(leafId);
-    term.flush();
-    const bridge = pool.state.adapter?.resolveLeaf(leafId);
-    conn.emit("frame", { kind: "replay-begin", truncated: true });
-    conn.emit("frame", { kind: "output", data: bytes("\x1b[?1004h\x1b[c") });
-    conn.emit("frame", { kind: "replay-end" });
-    // xterm's answers while it parses the replay.
-    bridge?.writeToPty("\x1b[O\x1b[?1;2c");
-    term.flush();
-    bridge?.writeToPty("k");
+    await term.flush();
+    const answered: string[] = [];
+    const off = term.term.onData((d) => answered.push(d));
+    desktop.send({ kind: "replay-begin", truncated: true });
+    desktop.send({ kind: "output", data: bytes("\x1b[?1004h\x1b[c") });
+    desktop.send({ kind: "replay-end" });
+    await term.flush();
+    // Control: xterm did answer the replay's query while it parsed.
+    expect(answered.join("")).toContain("\x1b[?1;2c");
+    off.dispose();
+    term.type("k");
     // A second replay, cut short by a dropped link, then a whole one: one
     // end releases the mute however many began.
-    conn.emit("frame", { kind: "replay-begin", truncated: true });
-    conn.emit("frame", { kind: "replay-begin", truncated: false });
-    conn.emit("frame", { kind: "replay-end" });
-    term.flush();
-    bridge?.writeToPty("j");
-    await waitFor(() =>
-      expect(conn.sendInput.mock.calls.map(([d]) => d)).toEqual(["k", "j"]),
+    desktop.send({ kind: "replay-begin", truncated: true });
+    desktop.send({ kind: "replay-begin", truncated: false });
+    desktop.send({ kind: "replay-end" });
+    await term.flush();
+    term.type("j");
+    await waitFor(() => expect(desktop.typed()).toEqual(["k", "j"]));
+  });
+
+  // A drop pastes through the pool, which asks this before pasting: typing
+  // muted for a replay must never be shown as delivered.
+  it("says it refuses typing while a replay parses, and takes it after", async () => {
+    const { leafId, desktop } = await mountRemote();
+    const term = termOf(leafId);
+    await term.flush();
+    expect(pool.pasteIntoLeaf(leafId, "a")).toEqual({ reached: true });
+    desktop.send({ kind: "replay-begin", truncated: false });
+    desktop.send({ kind: "output", data: bytes("hello") });
+    desktop.send({ kind: "replay-end" });
+    const muted = pool.pasteIntoLeaf(leafId, "b");
+    expect(muted.reached).toBe(false);
+    expect(muted.reached === false && muted.reason).toMatch(
+      /redrawing its screen/,
     );
+    await term.flush();
+    expect(pool.pasteIntoLeaf(leafId, "c")).toEqual({ reached: true });
+    await waitFor(() => expect(desktop.typed()).toEqual(["a", "c"]));
   });
 
   it("incoming Size sets the phone's cols/rows and grid, sending nothing", async () => {
-    const { mod, leafId, conn } = await mountRemote();
+    const { mod, leafId, desktop } = await mountRemote();
     const term = termOf(leafId);
-    conn.emit("frame", { kind: "size", cols: 120, rows: 40 });
-    term.flush();
+    desktop.send({ kind: "size", cols: 120, rows: 40 });
+    await term.flush();
     expect([term.cols, term.rows]).toEqual([120, 40]);
     expect(statsOf(mod, leafId)).toMatchObject({ cols: 120, rows: 40 });
-    expect(conn.sendInput).not.toHaveBeenCalled();
-    expect(calls.map((c) => c.cmd)).toEqual([]);
+    expect(typed()).toEqual([]);
+    expect(ipc.commands()).toEqual(["remote_pty_attach"]);
   });
 
-  it("resizePty on a remote leaf is a no-op: the desktop's cols/rows survive", async () => {
-    const { mod, leafId, conn } = await mountRemote();
-    conn.emit("frame", { kind: "size", cols: 120, rows: 40 });
-    termOf(leafId).flush();
-    const bridge = pool.state.adapter?.resolveLeaf(leafId);
-    bridge?.resizePty(20, 5);
+  it("a container that changes size leaves a remote grid and the desktop's cols/rows alone", async () => {
+    const { mod, leafId, desktop, box, connection } = await mountRemote();
+    desktop.send({ kind: "size", cols: 120, rows: 40 });
+    await termOf(leafId).flush();
+    // The phone keyboard opening: the pane shrinks and a fit would give 20x5.
+    fitMeasures({ cols: 20, rows: 5 });
+    box.box.height = 200;
+    resized(box.current);
+    await new Promise((r) => setTimeout(r, 400));
+    expect([termOf(leafId).cols, termOf(leafId).rows]).toEqual([120, 40]);
     expect(statsOf(mod, leafId)).toMatchObject({ cols: 120, rows: 40 });
-    expect(conn.sendInput).not.toHaveBeenCalled();
-    expect(conn.close).not.toHaveBeenCalled();
-    expect(calls.map((c) => c.cmd)).toEqual([]);
+    expect(typed()).toEqual([]);
+    expect(connection.state).toBe("attached");
+    expect(ipc.commands()).toEqual(["remote_pty_attach"]);
   });
 
   it("binds as not owning its size, so the pool never fits the grid to the phone", async () => {
     const { leafId } = await mountRemote();
-    expect(pool.state.ownsSize.get(leafId)).toBe(false);
+    expect(pool.getSlotForLeaf(leafId)?.ownsSize).toBe(false);
   });
 
-  it("a container fit on a remote leaf snaps the grid back to the desktop size", async () => {
-    const { mod, leafId, conn } = await mountRemote();
+  it("a grid resized under a remote leaf snaps back to the desktop size", async () => {
+    const { mod, leafId, desktop } = await mountRemote();
     const term = termOf(leafId);
-    conn.emit("frame", { kind: "size", cols: 120, rows: 40 });
-    term.flush();
+    desktop.send({ kind: "size", cols: 120, rows: 40 });
+    await term.flush();
     // What FitAddon.fit() does when the phone keyboard opens.
-    term.resize(40, 12);
-    pool.state.adapter?.resolveLeaf(leafId)?.resizePty(40, 12);
+    term.term.resize(40, 12);
     await microtasks();
     expect([term.cols, term.rows]).toEqual([120, 40]);
     expect(statsOf(mod, leafId)).toMatchObject({ cols: 120, rows: 40 });
-    expect(conn.sendInput).not.toHaveBeenCalled();
-    expect(calls.map((c) => c.cmd)).toEqual([]);
+    expect(typed()).toEqual([]);
+    expect(ipc.commands()).toEqual(["remote_pty_attach"]);
   });
 
   it("releasing a remote leaf's slot never adopts the phone's grid size", async () => {
     const { mod, leafId, hook } = await mountRemote();
     // Fitted to the phone before the desktop has sent any Size.
-    termOf(leafId).resize(40, 12);
+    termOf(leafId).term.resize(40, 12);
     hook.unmount();
-    expect(pool.state.bound.has(leafId)).toBe(false);
+    expect(shownLeaf(leafId)).toBe(false);
     expect(statsOf(mod, leafId)).toMatchObject({ cols: 0, rows: 0 });
   });
 
   it("a failed attach reports the detach and offers no local-shell retry", async () => {
     const mod = session;
-    const conn = fakeConnection();
-    conn.attach.mockImplementation(() => {
-      throw new Error("cannot ATTACH in state connecting");
-    });
+    const desktop = new DesktopMirror(ipc, local);
+    const connection = await desktop.connection();
+    // A connection that cannot attach: this phone already let it go.
+    connection.close();
     const leafId = nextLeaf++;
-    const container = { current: document.createElement("div") };
     renderHook(() =>
       mod.useTerminalSession({
         leafId,
-        container,
+        container: container(),
         visible: true,
-        remote: { connection: conn, sessionId: 3 },
+        remote: { connection, sessionId: 3 },
       }),
     );
-    await waitFor(() => expect(conn.attach).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(statsOf(mod, leafId)?.shellExited).toBe(true));
     const term = termOf(leafId);
-    term.flush();
+    await term.flush();
     const shown = term.events.join("");
     expect(shown).toContain("[hylla] could not attach to desktop session");
     expect(shown).not.toContain("press Enter to retry");
-    pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("\r");
+    term.type("\r");
     await microtasks();
-    expect(conn.attach).toHaveBeenCalledTimes(1);
-    expect(calls.map((c) => c.cmd)).toEqual([]);
+    expect(desktop.attaches()).toEqual([]);
+    expect(ipc.commands()).toEqual([]);
   });
 
-  it("foreground checks return false without IPC and input reaches the socket", async () => {
-    const { mod, leafId, conn, hook } = await mountRemote();
+  it("foreground checks return false without IPC and input reaches the desktop session", async () => {
+    const { mod, leafId, hook, desktop } = await mountRemote();
     await waitFor(() => expect(mod.leafIdForPty(3)).toBe(leafId));
     expect(await mod.leafHasForegroundProcess(leafId)).toBe(false);
     hook.result.current.write("pwd\r");
-    expect(conn.sendInput).toHaveBeenCalledWith("pwd\r");
-    expect(calls.map((c) => c.cmd)).toEqual([]);
+    await waitFor(() => expect(desktop.typed()).toEqual(["pwd\r"]));
+    expect(ipc.commands()).toEqual(["remote_pty_attach", "pty_write"]);
   });
 
-  it("a send that throws is shown in the pane, never an unhandled rejection", async () => {
-    const { mod, leafId, conn, hook } = await mountRemote();
+  it("a refused send is shown in the pane, never an unhandled rejection", async () => {
+    const { mod, leafId, hook } = await mountRemote();
     await waitFor(() => expect(mod.leafIdForPty(3)).toBe(leafId));
-    conn.sendInput.mockImplementation(() => {
-      throw new ConnectionError("transport", "socket send failed");
-    });
+    ipc.answer = (cmd) => {
+      if (cmd === "pty_write") throw "socket send failed";
+      return null;
+    };
     const rejections: unknown[] = [];
     const onRejection = (r: unknown) => rejections.push(r);
     process.on("unhandledRejection", onRejection);
@@ -526,58 +495,50 @@ describe("useTerminalSession remote leaf", () => {
       process.off("unhandledRejection", onRejection);
     }
     expect(rejections).toEqual([]);
-    expect(statsOf(mod, leafId)?.shellExited).toBe(true);
     const term = termOf(leafId);
-    term.flush();
+    await term.flush();
     expect(term.events.join("")).toContain(
-      "[hylla] detached from desktop session: socket send failed",
+      "[hylla] typing refused: socket send failed",
     );
   });
 
   it("the detach banner carries the whole reason, uncut", async () => {
     const mod = session;
-    const conn = fakeConnection();
     const long = `${"x".repeat(400)}END`;
-    conn.attach.mockImplementation(() => {
-      throw new Error(long);
-    });
+    const desktop = new DesktopMirror(ipc, local);
+    desktop.attachReply = () => {
+      throw long;
+    };
+    const connection = await desktop.connection();
     const leafId = nextLeaf++;
-    const container = { current: document.createElement("div") };
     renderHook(() =>
       mod.useTerminalSession({
         leafId,
-        container,
+        container: container(),
         visible: true,
-        remote: { connection: conn, sessionId: 3 },
+        remote: { connection, sessionId: 3 },
       }),
     );
     await waitFor(() => expect(statsOf(mod, leafId)?.shellExited).toBe(true));
     const term = termOf(leafId);
-    term.flush();
-    expect(term.events.join("")).toContain(`${long}\x1b[0m`);
+    await term.flush();
+    const shown = term.events.join("");
+    expect(shown).toContain("[hylla] detached from desktop session");
+    expect(shown).toContain(`${long}\x1b[0m`);
   });
 
-  it("re-binding a remote leaf snaps a phone-fitted grid to the desktop size", async () => {
-    const { mod, leafId, conn, hook } = await mountRemote();
-    conn.emit("frame", { kind: "size", cols: 120, rows: 40 });
-    termOf(leafId).flush();
-    hook.unmount();
-    expect(pool.state.bound.has(leafId)).toBe(false);
-    pool.state.fitOnBind = [40, 12];
-    const container = { current: document.createElement("div") };
-    renderHook(() =>
-      mod.useTerminalSession({
-        leafId,
-        container,
-        visible: true,
-        remote: { connection: conn, sessionId: 3 },
-      }),
-    );
-    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+  it("binding a remote leaf snaps a grid fitted to the phone to the desktop size", async () => {
+    const { leafId, desktop, hook } = await mountRemote(false);
+    desktop.send({ kind: "size", cols: 120, rows: 40 });
+    await anotherTabKeptAGrid(40, 12);
+    hook.rerender({ shown: true });
+    await waitFor(() => expect(shownLeaf(leafId)).toBe(true));
     const term = termOf(leafId);
+    await term.flush();
     expect(term.events).toContain("resize:40x12");
+    expect(term.events[term.events.length - 1]).not.toBe("resize:40x12");
     expect([term.cols, term.rows]).toEqual([120, 40]);
-    expect(conn.attach).toHaveBeenCalledTimes(1);
+    expect(desktop.attaches()).toEqual([3]);
   });
 
   /**
@@ -592,19 +553,19 @@ describe("useTerminalSession remote leaf", () => {
     mod.reportRemoteScreen(leafId, 40, 30);
     await microtasks();
 
-    expect(calls).toEqual([
+    expect(calls.filter((c) => c.cmd === "pty_resize")).toEqual([
       { cmd: "pty_resize", args: { id: 3, cols: 51, rows: 43 } },
       { cmd: "pty_resize", args: { id: 3, cols: 40, rows: 30 } },
     ]);
   });
 
   it("says this phone's screen again on a replay: a fresh attach forgot it", async () => {
-    const { mod, leafId, conn } = await mountRemote();
+    const { mod, leafId, desktop } = await mountRemote();
     mod.reportRemoteScreen(leafId, 51, 43);
     await microtasks();
     calls.length = 0;
 
-    conn.emit("frame", { kind: "replay-begin", truncated: false });
+    desktop.send({ kind: "replay-begin", truncated: false });
     await microtasks();
 
     expect(calls).toEqual([
@@ -615,21 +576,33 @@ describe("useTerminalSession remote leaf", () => {
   /** A refused screen leaves this phone taking control at the desktop's size. */
   it("shows a refused screen in the pane rather than swallowing it", async () => {
     const { mod, leafId } = await mountRemote();
-    mockIPC((cmd) => {
+    ipc.answer = (cmd) => {
       if (cmd === "pty_resize") throw new Error("no session");
       return null;
-    });
+    };
 
     mod.reportRemoteScreen(leafId, 51, 43);
     await microtasks();
     await microtasks();
 
     const term = termOf(leafId);
-    term.flush();
+    await term.flush();
     expect(term.events.join("")).toContain(
-      "[hylla] this phone's size was refused: Error: no session",
+      "[hylla] this device's size was refused: Error: no session",
     );
   });
+
+  /** The desktop's answer to `pty_resize`: `fail` while the link is down. */
+  function linkThatComesBack(fail: (cmd: string) => unknown) {
+    const link = { up: false, sized: [] as unknown[] };
+    ipc.answer = (cmd, args) => {
+      if (cmd !== "pty_resize") return null;
+      if (!link.up) throw fail(cmd);
+      link.sized.push(args);
+      return null;
+    };
+    return link;
+  }
 
   /**
    * A link that is away is the link dot's to say. Grid text about it stays in
@@ -637,32 +610,26 @@ describe("useTerminalSession remote leaf", () => {
    * the phone measured meanwhile still has to reach the desktop, once.
    */
   it("holds a screen measured with the link away and says it once on the next attach", async () => {
-    const { mod, leafId, conn } = await mountRemote();
+    const { mod, leafId, desktop } = await mountRemote();
     const { RemoteNotConnected } = await import("@/mobile/ipc/routes");
-    let linkUp = false;
-    mockIPC((cmd, args) => {
-      if (cmd.startsWith("plugin:event|")) return null;
-      if (!linkUp) throw new RemoteNotConnected(cmd);
-      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
-      return null;
-    });
+    const link = linkThatComesBack((cmd) => new RemoteNotConnected(cmd));
 
     mod.reportRemoteScreen(leafId, 51, 43);
     mod.reportRemoteScreen(leafId, 40, 30);
     await microtasks();
     await microtasks();
     const term = termOf(leafId);
-    term.flush();
+    await term.flush();
     expect(term.events.join("")).not.toContain("[hylla]");
-    expect(calls).toEqual([]);
+    // Control: both were tried while the link was down.
+    expect(calls.filter((c) => c.cmd === "pty_resize")).toHaveLength(2);
+    expect(link.sized).toEqual([]);
 
-    linkUp = true;
-    conn.emit("frame", { kind: "replay-begin", truncated: false });
+    link.up = true;
+    desktop.send({ kind: "replay-begin", truncated: false });
     await microtasks();
 
-    expect(calls).toEqual([
-      { cmd: "pty_resize", args: { id: 3, cols: 40, rows: 30 } },
-    ]);
+    expect(link.sized).toEqual([{ id: 3, cols: 40, rows: 30 }]);
   });
 
   /**
@@ -670,34 +637,24 @@ describe("useTerminalSession remote leaf", () => {
    * client as `disconnected`, not by the shim: the same drop, in the other shape.
    */
   it("keeps a resize the closing link rejected in flight out of the grid", async () => {
-    const { mod, leafId, conn } = await mountRemote();
+    const { mod, leafId, desktop } = await mountRemote();
     const { RemoteError } = await import("@/lib/remote/rpcClient");
-    let linkUp = false;
-    mockIPC((cmd, args) => {
-      if (cmd.startsWith("plugin:event|")) return null;
-      if (!linkUp) {
-        throw new RemoteError(
-          "disconnected",
-          "link to the desktop closed (1006)",
-        );
-      }
-      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
-      return null;
-    });
+    const link = linkThatComesBack(
+      () =>
+        new RemoteError("disconnected", "link to the desktop closed (1006)"),
+    );
 
     mod.reportRemoteScreen(leafId, 44, 33);
     await microtasks();
     await microtasks();
     const term = termOf(leafId);
-    term.flush();
+    await term.flush();
     expect(term.events.join("")).not.toContain("[hylla]");
 
-    linkUp = true;
-    conn.emit("frame", { kind: "replay-begin", truncated: false });
+    link.up = true;
+    desktop.send({ kind: "replay-begin", truncated: false });
     await microtasks();
-    expect(calls).toEqual([
-      { cmd: "pty_resize", args: { id: 3, cols: 44, rows: 33 } },
-    ]);
+    expect(link.sized).toEqual([{ id: 3, cols: 44, rows: 33 }]);
   });
 
   /**
@@ -706,46 +663,41 @@ describe("useTerminalSession remote leaf", () => {
    * link dot, never this terminal's: grid text would blame the pane for it.
    */
   it("keeps a resize a protocol failure ended out of the grid, and says it on the next attach", async () => {
-    const { mod, leafId, conn } = await mountRemote();
+    const { mod, leafId, desktop } = await mountRemote();
     const { RemoteError } = await import("@/lib/remote/rpcClient");
-    let linkUp = false;
-    mockIPC((cmd, args) => {
-      if (cmd.startsWith("plugin:event|")) return null;
-      if (!linkUp) {
-        throw new RemoteError(
+    const link = linkThatComesBack(
+      () =>
+        new RemoteError(
           "protocol",
           "desktop sent OK_JSON for id 9, which has no call in flight",
-        );
-      }
-      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
-      return null;
-    });
+        ),
+    );
 
     mod.reportRemoteScreen(leafId, 46, 31);
     await microtasks();
     await microtasks();
     const term = termOf(leafId);
-    term.flush();
+    await term.flush();
     expect(term.events.join("")).not.toContain("[hylla]");
     expect(term.events.join("")).not.toContain("no call in flight");
 
-    linkUp = true;
-    conn.emit("frame", { kind: "replay-begin", truncated: false });
+    link.up = true;
+    desktop.send({ kind: "replay-begin", truncated: false });
     await microtasks();
-    expect(calls).toEqual([
-      { cmd: "pty_resize", args: { id: 3, cols: 46, rows: 31 } },
-    ]);
+    expect(link.sized).toEqual([{ id: 3, cols: 46, rows: 31 }]);
   });
 
   it("a remote leaf never respawns", async () => {
-    const { mod, leafId, conn } = await mountRemote();
-    conn.emit("close", { kind: "session-ended", code: 1001, reason: "" });
+    const { mod, leafId, desktop } = await mountRemote();
+    // The desktop session ends: its stream closes over a live link.
+    desktop.end();
     await mod.respawnSession(leafId);
-    pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("\r");
-    expect(conn.attach).toHaveBeenCalledTimes(1);
-    expect(calls.map((c) => c.cmd)).toEqual([]);
     const term = termOf(leafId);
-    term.flush();
+    term.type("\r");
+    await microtasks();
+    expect(desktop.attaches()).toEqual([3]);
+    expect(ipc.commands()).toEqual(["remote_pty_attach"]);
+    await term.flush();
     expect(term.events.some((e) => e.includes("session-ended"))).toBe(true);
   });
 });
@@ -754,40 +706,49 @@ describe("useTerminalSession desktop leaf", () => {
   /** A desktop leaf's grid IS its terminal, so it has no screen to report. */
   it("reports no screen: nothing mirrors it", async () => {
     const { mod, leafId } = await mount();
+    await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
     calls.length = 0;
 
     mod.reportRemoteScreen(leafId, 51, 43);
     await microtasks();
 
-    expect(calls.map((c) => c.cmd)).toEqual([]);
+    expect(ipc.commands()).toEqual([]);
   });
 
   it("owns its size, so the pool still fits it to its container", async () => {
     const { leafId } = await mount();
-    expect(pool.state.ownsSize.get(leafId)).toBe(true);
+    expect(pool.getSlotForLeaf(leafId)?.ownsSize).toBe(true);
   });
 
+  /** The pane laid out at a new size, as the pool's observer hears it. */
+  async function paneResizedTo(
+    box: ReturnType<typeof container>,
+    cols: number,
+    rows: number,
+  ) {
+    fitMeasures({ cols, rows });
+    box.box.width += 1;
+    resized(box.current);
+    // The pool debounces the fit, then the PTY's resize behind it.
+    await new Promise((r) => setTimeout(r, 400));
+  }
+
   it("still calls the existing pty commands", async () => {
-    const { mod, leafId } = await mount();
+    const { mod, leafId, box } = await mount();
     await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
     expect(calls[0].cmd).toBe("pty_open");
     // The terminal's own replay ring, so a reload needs no phone link.
-    expect(calls[0].args.replayRingBytes).toBe(65_536);
+    expect((calls[0].args as { replayRingBytes: number }).replayRingBytes).toBe(
+      65_536,
+    );
     expect(await mod.leafHasForegroundProcess(leafId)).toBe(true);
-    pool.state.adapter?.resolveLeaf(leafId)?.resizePty(90, 20);
+    calls.length = 0;
+    await paneResizedTo(box, 90, 20);
     mod.disposeSession(leafId);
     await waitFor(() =>
-      // `terminal_owner` is the mount read: a desktop leaf asks who has its
-      // session rather than waiting for a keystroke to learn it lost the size.
-      expect(calls.map((c) => c.cmd)).toEqual([
-        "pty_open",
-        "terminal_owner",
-        "pty_has_foreground_process",
-        "pty_resize",
-        "pty_close",
-      ]),
+      expect(ipc.commands()).toEqual(["pty_resize", "pty_close"]),
     );
-    expect(calls[3].args).toEqual({ id: 41, cols: 90, rows: 20 });
+    expect(calls[0].args).toEqual({ id: 41, cols: 90, rows: 20 });
   });
 
   /**
@@ -796,26 +757,28 @@ describe("useTerminalSession desktop leaf", () => {
    * draws every line wrapped at a column the shell is not using.
    */
   it("follows the owner's size while a phone has it, and fits again when it comes back", async () => {
-    const { mod, leafId } = await mount();
+    const { mod, leafId, box } = await mount();
     await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
-    await waitFor(() => expect(link.heard.length).toBeGreaterThan(0));
+    await waitFor(() => expect(ipc.listening(OWNER_EVENT)).toBeGreaterThan(0));
     const term = termOf(leafId);
     const sized = () => calls.filter((c) => c.cmd === "pty_resize").length;
 
     sayOwner(ownerWord(3, "iPhone", { cols: 43, rows: 28 }));
-    await waitFor(() => expect(pool.state.ownsSize.get(leafId)).toBe(false));
-    term.flush();
+    await waitFor(() =>
+      expect(pool.getSlotForLeaf(leafId)?.ownsSize).toBe(false),
+    );
+    await term.flush();
     const followed: [number, number] = [term.cols, term.rows];
     const before = sized();
-    pool.state.adapter?.resolveLeaf(leafId)?.resizePty(120, 40);
-    // The SIGWINCH kick moves the PTY twice; it is this window's to send only
-    // while the size is this window's.
-    pool.state.adapter?.resolveLeaf(leafId)?.kickPty(120, 40);
+    // The window keeps fitting to its pane, which would give 120x40.
+    await paneResizedTo(box, 120, 40);
     const theirs = sized() - before;
 
     sayOwner(ownerWord(0, "this Mac", { cols: 43, rows: 28 }));
-    await waitFor(() => expect(pool.state.ownsSize.get(leafId)).toBe(true));
-    pool.state.adapter?.resolveLeaf(leafId)?.resizePty(120, 40);
+    await waitFor(() =>
+      expect(pool.getSlotForLeaf(leafId)?.ownsSize).toBe(true),
+    );
+    await waitFor(() => expect(sized() - before - theirs).toBe(1));
     const back = sized() - before - theirs;
 
     expect([followed, theirs, back, calls[calls.length - 1].args]).toEqual([
@@ -834,86 +797,84 @@ describe("useTerminalSession desktop leaf", () => {
   it("re-binding while a phone has it keeps the owner's size and never adopts it", async () => {
     const { mod, leafId, hook } = await mount();
     await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
-    await waitFor(() => expect(link.heard.length).toBeGreaterThan(0));
+    await waitFor(() => expect(ipc.listening(OWNER_EVENT)).toBeGreaterThan(0));
+    const own = [statsOf(mod, leafId)?.cols, statsOf(mod, leafId)?.rows];
     sayOwner(ownerWord(3, "iPhone", { cols: 43, rows: 28 }));
-    await waitFor(() => expect(pool.state.ownsSize.get(leafId)).toBe(false));
+    await waitFor(() =>
+      expect(pool.getSlotForLeaf(leafId)?.ownsSize).toBe(false),
+    );
+    const resizes = calls.filter((c) => c.cmd === "pty_resize").length;
 
     hook.unmount();
     // The fit a rebind would land on if this grid declared itself its own.
-    pool.state.fitOnBind = [100, 30];
-    const container = { current: document.createElement("div") };
+    fitMeasures({ cols: 100, rows: 30 });
     renderHook(() =>
-      mod.useTerminalSession({ leafId, container, visible: true }),
+      mod.useTerminalSession({ leafId, container: container(), visible: true }),
     );
-    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+    await waitFor(() => expect(shownLeaf(leafId)).toBe(true));
     const term = termOf(leafId);
-    term.flush();
+    await term.flush();
 
     expect([
-      pool.state.ownsSize.get(leafId),
+      pool.getSlotForLeaf(leafId)?.ownsSize,
       [term.cols, term.rows],
-      calls.filter((c) => c.cmd === "pty_resize").length,
+      calls.filter((c) => c.cmd === "pty_resize").length - resizes,
       // The release must not feed the phone's grid back as this leaf's own.
       [statsOf(mod, leafId)?.cols, statsOf(mod, leafId)?.rows],
-    ]).toEqual([false, [43, 28], 0, [0, 0]]);
+    ]).toEqual([false, [43, 28], 0, own]);
   });
 
   it("stops watching who owns the terminal when the leaf goes", async () => {
-    const before = link.heard.length;
+    const before = ipc.listening(OWNER_EVENT);
     const { mod, leafId } = await mount();
-    await waitFor(() => expect(link.heard.length).toBe(before + 1));
+    await waitFor(() => expect(ipc.listening(OWNER_EVENT)).toBe(before + 1));
 
     mod.disposeSession(leafId);
 
-    await waitFor(() => expect(link.heard.length).toBe(before));
+    await waitFor(() => expect(ipc.listening(OWNER_EVENT)).toBe(before));
   });
 
   it("a leaf restored after a reload takes over its live shell and starts none", async () => {
-    mockIPC((cmd, args) => {
-      if (cmd.startsWith("plugin:event|")) return null;
-      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+    ipc.answer = (cmd) => {
       if (cmd === "pty_reattach") {
         return { cols: 80, rows: 24, replayed: "truncated", replayBytes: 0 };
       }
       return null;
-    });
+    };
     const leafId = nextLeaf;
     session.claimRestoredPty(leafId, 57);
     const { mod } = await mount();
     await waitFor(() => expect(mod.leafIdForPty(57)).toBe(leafId));
     const term = termOf(leafId);
-    term.flush();
+    await term.flush();
 
-    expect(calls.map((c) => c.cmd)).not.toContain("pty_open");
-    expect(calls.find((c) => c.cmd === "pty_reattach")?.args.id).toBe(57);
+    expect(ipc.commands()).not.toContain("pty_open");
+    expect(
+      (ipc.argsOf("pty_reattach")[0] as { id: number } | undefined)?.id,
+    ).toBe(57);
     expect(term.events.join("")).toContain("Older output was trimmed");
   });
 
   type Sent = { onmessage: (m: ArrayBuffer) => void };
   const send = (channel: unknown, text: string) =>
     (channel as Sent).onmessage(bytes(text).buffer as ArrayBuffer);
-  const typed = () =>
-    calls
-      .filter((c) => c.cmd === "pty_write")
-      .map((c) => new TextDecoder().decode(c.args as unknown as Uint8Array));
 
   /** A reattach whose `pty_reattach` runs `during` with the page's data channel. */
   async function reattachWith(
     reply: Record<string, unknown>,
     during: (onData: unknown, leafId: number) => void,
+    visible = true,
   ) {
     const leafId = nextLeaf;
-    mockIPC((cmd, args) => {
-      if (cmd.startsWith("plugin:event|")) return null;
-      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+    ipc.answer = (cmd, args) => {
       if (cmd === "pty_reattach") {
         during((args as { onData: unknown }).onData, leafId);
         return reply;
       }
-      return null;
-    });
+      return local(cmd, args);
+    };
     session.claimRestoredPty(leafId, 57);
-    const m = await mount();
+    const m = await mount(undefined, visible);
     await waitFor(() => expect(m.mod.leafIdForPty(57)).toBe(leafId));
     return m;
   }
@@ -924,11 +885,13 @@ describe("useTerminalSession desktop leaf", () => {
       { cols: 80, rows: 24, replayed: "full", replayBytes: replay.length },
       (onData) => send(onData, replay),
     );
-    const bridge = pool.state.adapter?.resolveLeaf(leafId);
-    // xterm's answers to the replayed DA1 and DSR, while it parses the replay.
-    bridge?.writeToPty("\x1b[?1;2c\x1b[1;9R");
-    termOf(leafId).flush();
-    bridge?.writeToPty("ls\r");
+    const term = termOf(leafId);
+    await term.flush();
+    // Control: xterm answered the replayed DA1 and DSR while it parsed.
+    const answered = terminalSent(term.term).join("");
+    expect(answered).toContain("\x1b[?1;2c");
+    expect(answered).toContain("\x1b[1;9R");
+    term.type("ls\r");
     await waitFor(() => expect(typed()).toEqual(["ls\r"]));
   });
 
@@ -938,12 +901,12 @@ describe("useTerminalSession desktop leaf", () => {
       (onData) => send(onData, "REPLAY"),
     );
     const term = termOf(leafId);
-    term.flush();
-    expect(term.events).toEqual([
-      "resize:100x30",
-      "write:REPLAY",
-      "resize:80x24",
-    ]);
+    await term.flush();
+    expect(
+      term.events.filter(
+        (e) => e.startsWith("resize:") || e === "write:REPLAY",
+      ),
+    ).toEqual(["resize:100x30", "write:REPLAY", "resize:80x24"]);
   });
 
   it("a replay arriving after the reply still comes first, and its note after it", async () => {
@@ -956,8 +919,8 @@ describe("useTerminalSession desktop leaf", () => {
         }, 0),
     );
     const term = termOf(leafId);
-    await waitFor(() => {
-      term.flush();
+    await waitFor(async () => {
+      await term.flush();
       expect(term.events.join("|")).toContain("LIVE");
     });
     const shown = term.events.join("|");
@@ -966,73 +929,38 @@ describe("useTerminalSession desktop leaf", () => {
   });
 
   it("a replay parked while the leaf had no grid stays muted until it parses", async () => {
-    const replay = "prompt$ \x1b[6n";
-    const leafId = nextLeaf++;
-    mockIPC((cmd, args) => {
-      if (cmd.startsWith("plugin:event|")) return null;
-      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
-      if (cmd === "pty_reattach") {
-        // Another leaf took the grid, so the replay waits in the ring.
-        pool.state.bound.delete(leafId);
-        send((args as { onData: unknown }).onData, replay);
-        return { cols: 80, rows: 24, replayed: "full", replayBytes: 14 };
-      }
-      return null;
-    });
-    session.claimRestoredPty(leafId, 57);
-    const mod = session;
-    const first = renderHook(() =>
-      mod.useTerminalSession({
-        leafId,
-        container: { current: document.createElement("div") },
-        visible: true,
-      }),
+    const replay = "parked-prompt$ \x1b[6n";
+    // A tab out of sight: the replay waits in the ring.
+    const { leafId, hook } = await reattachWith(
+      { cols: 80, rows: 24, replayed: "full", replayBytes: replay.length },
+      (onData) => send(onData, replay),
+      false,
     );
-    await waitFor(() => expect(mod.leafIdForPty(57)).toBe(leafId));
-    expect(pool.state.bound.has(leafId)).toBe(false);
-    first.unmount();
-    const container = { current: document.createElement("div") };
-    renderHook(() =>
-      mod.useTerminalSession({ leafId, container, visible: true }),
-    );
-    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
-    const bridge = pool.state.adapter?.resolveLeaf(leafId);
-    bridge?.writeToPty("\x1b[1;9R");
+    expect(pool.getLiveSlotForLeaf(leafId)).toBeNull();
+    hook.rerender({ shown: true });
+    await waitFor(() => expect(shownLeaf(leafId)).toBe(true));
     const term = termOf(leafId);
-    term.flush();
-    expect(term.events.join("")).toContain("prompt$");
-    bridge?.writeToPty("ls\r");
+    await term.flush();
+    // Control: xterm answered the replayed DSR as the parked replay parsed.
+    expect(terminalSent(term.term).join("")).toContain("\x1b[1;16R");
+    expect(term.events.join("")).toContain("parked-prompt$");
+    term.type("ls\r");
     await waitFor(() => expect(typed()).toEqual(["ls\r"]));
   });
 
   it("a respawn after a parked replay types into the new shell", async () => {
-    const leafId = nextLeaf++;
-    mockIPC((cmd, args) => {
-      if (cmd.startsWith("plugin:event|")) return null;
-      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
-      if (cmd === "pty_reattach") {
-        pool.state.bound.delete(leafId);
-        send((args as { onData: unknown }).onData, "old$ ");
-        return { cols: 80, rows: 24, replayed: "full", replayBytes: 5 };
-      }
-      if (cmd === "pty_open") return 41;
-      return null;
-    });
-    session.claimRestoredPty(leafId, 57);
-    const mod = session;
-    renderHook(() =>
-      mod.useTerminalSession({
-        leafId,
-        container: { current: document.createElement("div") },
-        visible: true,
-      }),
+    const { mod, leafId, hook } = await reattachWith(
+      { cols: 80, rows: 24, replayed: "full", replayBytes: 5 },
+      (onData) => send(onData, "old$ "),
+      false,
     );
-    await waitFor(() => expect(mod.leafIdForPty(57)).toBe(leafId));
-    expect(pool.state.bound.has(leafId)).toBe(false);
+    expect(pool.getLiveSlotForLeaf(leafId)).toBeNull();
 
     await mod.respawnSession(leafId);
     await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
-    pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("ls\r");
+    hook.rerender({ shown: true });
+    await waitFor(() => expect(shownLeaf(leafId)).toBe(true));
+    termOf(leafId).type("ls\r");
     await waitFor(() => expect(typed()).toEqual(["ls\r"]));
   });
 
@@ -1051,9 +979,7 @@ describe("useTerminalSession desktop leaf", () => {
     const replay = `${clip("old-copy")}${cwd("/old/dir")}old$ `;
     const leafId = nextLeaf++;
     let onData: unknown = null;
-    mockIPC((cmd, args) => {
-      if (cmd.startsWith("plugin:event|")) return null;
-      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+    ipc.answer = (cmd, args) => {
       if (cmd === "pty_reattach") {
         onData = (args as { onData: unknown }).onData;
         send(onData, replay);
@@ -1065,50 +991,49 @@ describe("useTerminalSession desktop leaf", () => {
         };
       }
       return null;
-    });
+    };
     session.claimRestoredPty(leafId, 57);
     const mod = session;
     renderHook(() =>
       mod.useTerminalSession({
         leafId,
-        container: { current: document.createElement("div") },
+        container: container(),
         visible: true,
         blocks,
         onCwd: (d: string) => dirs.push(d),
       }),
     );
     await waitFor(() => expect(mod.leafIdForPty(57)).toBe(leafId));
+    await waitFor(() => expect(shownLeaf(leafId)).toBe(true));
     const term = termOf(leafId);
-    term.flush();
+    await term.flush();
     await microtasks();
     expect([copied, dirs]).toEqual([[], []]);
+    // A file dropped on it goes to the folder the shell reports now, never one
+    // a replay re-parsed.
+    expect(mod.leafCwd(leafId)).toBeNull();
 
     // Live output after the replay still reaches both.
     send(onData, `${clip("new-copy")}${cwd("/new/dir")}new$ `);
-    term.flush();
+    await term.flush();
     await microtasks();
     expect([copied, dirs]).toEqual([["new-copy"], ["/new/dir"]]);
+    expect(mod.leafCwd(leafId)).toBe("/new/dir");
   });
 
   it("a restored shell that is gone falls back to a new one", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    mockIPC((cmd, args) => {
-      if (cmd.startsWith("plugin:event|")) return null;
-      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+    ipc.answer = (cmd, args) => {
       if (cmd === "pty_reattach")
         throw new Error("pty_reattach: no session 57");
-      if (cmd === "pty_open") return 41;
-      return null;
-    });
+      return local(cmd, args);
+    };
     try {
       const leafId = nextLeaf;
       session.claimRestoredPty(leafId, 57);
       const { mod } = await mount();
       await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
-      expect(calls.map((c) => c.cmd).slice(0, 2)).toEqual([
-        "pty_reattach",
-        "pty_open",
-      ]);
+      expect(ipc.commands().slice(0, 2)).toEqual(["pty_reattach", "pty_open"]);
     } finally {
       warn.mockRestore();
     }
@@ -1117,9 +1042,7 @@ describe("useTerminalSession desktop leaf", () => {
   it("a restored shell that ended while no window held it keeps its screen, says so, and starts none", async () => {
     const leafId = nextLeaf++;
     const exits: number[] = [];
-    mockIPC((cmd, args) => {
-      if (cmd.startsWith("plugin:event|")) return null;
-      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+    ipc.answer = (cmd, args) => {
       if (cmd === "pty_reattach") {
         send((args as { onData: unknown }).onData, "LASTOUT");
         return {
@@ -1131,23 +1054,21 @@ describe("useTerminalSession desktop leaf", () => {
           lost: null,
         };
       }
-      if (cmd === "pty_open") return 41;
-      return null;
-    });
+      return local(cmd, args);
+    };
     session.claimRestoredPty(leafId, 57);
-    const container = { current: document.createElement("div") };
     renderHook(() =>
       session.useTerminalSession({
         leafId,
-        container,
+        container: container(),
         visible: true,
         onExit: (code: number) => exits.push(code),
       }),
     );
-    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+    await waitFor(() => expect(shownLeaf(leafId)).toBe(true));
     const term = termOf(leafId);
-    await waitFor(() => {
-      term.flush();
+    await waitFor(async () => {
+      await term.flush();
       expect(term.events.join("")).toContain("has ended");
     });
     const shown = term.events.join("|");
@@ -1155,26 +1076,24 @@ describe("useTerminalSession desktop leaf", () => {
     expect(shown).toContain("exit code 9");
     // Closing the pane is what an exit does; this shell's screen must stay.
     expect(exits).toEqual([]);
-    expect(calls.map((c) => c.cmd)).not.toContain("pty_open");
+    expect(ipc.commands()).not.toContain("pty_open");
     // Kept until the user is done with it: a quit now must find it again.
-    expect(calls.map((c) => c.cmd)).not.toContain("pty_close");
+    expect(ipc.commands()).not.toContain("pty_close");
     expect(session.ptyIdForLeaf(leafId)).toBe(57);
 
     // Enter asks for a new shell, as after any shell that could not start,
     // and only then lets the ended one go.
-    pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("\r");
+    term.type("\r");
     await waitFor(() => expect(session.leafIdForPty(41)).toBe(leafId));
     expect(
-      calls.filter((c) => c.cmd === "pty_close").map((c) => c.args.id),
+      ipc.argsOf("pty_close").map((a) => (a as { id: number }).id),
     ).toEqual([57]);
   });
 
   it("a restored shell whose terminal service stopped says so in plain words and is kept", async () => {
     const leafId = nextLeaf++;
     const exits: number[] = [];
-    mockIPC((cmd, args) => {
-      if (cmd.startsWith("plugin:event|")) return null;
-      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+    ipc.answer = (cmd, args) => {
       if (cmd === "pty_reattach") {
         // After the reply, as a channel message may be: the words must still
         // land under the screen, never above it.
@@ -1190,21 +1109,20 @@ describe("useTerminalSession desktop leaf", () => {
         };
       }
       return null;
-    });
+    };
     session.claimRestoredPty(leafId, 58);
-    const container = { current: document.createElement("div") };
     renderHook(() =>
       session.useTerminalSession({
         leafId,
-        container,
+        container: container(),
         visible: true,
         onExit: (code: number) => exits.push(code),
       }),
     );
-    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+    await waitFor(() => expect(shownLeaf(leafId)).toBe(true));
     const term = termOf(leafId);
-    await waitFor(() => {
-      term.flush();
+    await waitFor(async () => {
+      await term.flush();
       expect(term.events.join("")).toContain("terminal service stopped");
     });
     const shown = term.events.join("");
@@ -1216,49 +1134,47 @@ describe("useTerminalSession desktop leaf", () => {
     );
     expect(exits).toEqual([]);
     expect(session.ptyIdForLeaf(leafId)).toBe(58);
-    expect(calls.map((c) => c.cmd)).not.toContain("pty_close");
+    expect(ipc.commands()).not.toContain("pty_close");
   });
 
   it("a shown shell lost to a stopped service keeps its pane, says so, and Enter starts a new one", async () => {
     const leafId = nextLeaf++;
     const exits: number[] = [];
     let opened = 0;
-    mockIPC((cmd, args) => {
-      if (cmd.startsWith("plugin:event|")) return null;
-      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+    ipc.answer = (cmd) => {
       if (cmd === "pty_open") {
         opened += 1;
         return opened === 1 ? 61 : 62;
       }
       return null;
-    });
-    const container = { current: document.createElement("div") };
+    };
     renderHook(() =>
       session.useTerminalSession({
         leafId,
-        container,
+        container: container(),
         visible: true,
         onExit: (code: number) => exits.push(code),
       }),
     );
     await waitFor(() => expect(session.leafIdForPty(61)).toBe(leafId));
-    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+    await waitFor(() => expect(shownLeaf(leafId)).toBe(true));
     const term = termOf(leafId);
-    session.markPtyLost(
-      61,
-      "The terminal service stopped, so this shell has ended.\x1b[2J",
-    );
-    term.flush();
+    // The desktop's word, as `session.rs` emits it.
+    ipc.emit(session.PTY_LOST_EVENT, {
+      id: 61,
+      message: "The terminal service stopped, so this shell has ended.\x1b[2J",
+    });
+    await term.flush();
     const shown = term.events.join("");
     expect(shown).toContain("The terminal service stopped");
     expect(shown).not.toContain("\x1b[2J");
     expect(exits).toEqual([]);
     expect(session.ptyIdForLeaf(leafId)).toBe(61);
 
-    pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("\r");
+    term.type("\r");
     await waitFor(() => expect(session.leafIdForPty(62)).toBe(leafId));
     expect(
-      calls.filter((c) => c.cmd === "pty_close").map((c) => c.args.id),
+      ipc.argsOf("pty_close").map((a) => (a as { id: number }).id),
     ).toEqual([61]);
   });
 
@@ -1267,21 +1183,18 @@ describe("useTerminalSession desktop leaf", () => {
     const leafId = nextLeaf++;
     const exits: number[] = [];
     let exitChannel: unknown = null;
-    mockIPC((cmd, args) => {
-      if (cmd.startsWith("plugin:event|")) return null;
-      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+    ipc.answer = (cmd, args) => {
       if (cmd === "pty_open") {
         exitChannel = (args as { onExit: unknown }).onExit;
         return 41;
       }
       return null;
-    });
-    const container = { current: document.createElement("div") };
+    };
     const hook = renderHook(
       ({ shown }: { shown: boolean }) =>
         session.useTerminalSession({
           leafId,
-          container,
+          container: container(),
           visible: shown,
           onExit: (code: number) => exits.push(code),
         }),
@@ -1300,55 +1213,59 @@ describe("useTerminalSession desktop leaf", () => {
     // Closing the pane is what an exit in the tab being looked at does.
     expect(exits).toEqual([]);
     expect(session.ptyIdForLeaf(leafId)).toBe(41);
-    expect(calls.map((c) => c.cmd)).not.toContain("pty_close");
+    expect(ipc.commands()).not.toContain("pty_close");
 
     hook.rerender({ shown: true });
-    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+    await waitFor(() => expect(shownLeaf(leafId)).toBe(true));
     const term = termOf(leafId);
-    term.flush();
+    await term.flush();
     const shown = term.events.join("");
     expect(shown).toContain("This shell has ended (exit code 3).");
     expect(shown).toContain("Press Enter for a new shell.");
     expect(exits).toEqual([]);
+    const refused = pool.pasteIntoLeaf(leafId, "x");
+    expect(refused.reached === false && refused.reason).toMatch(
+      /press Enter in it for a new shell/,
+    );
 
     // Enter starts a new shell, and only then lets the ended one go.
-    pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("\r");
+    term.type("\r");
     await waitFor(() =>
       expect(
-        calls.filter((c) => c.cmd === "pty_close").map((c) => c.args.id),
+        ipc.argsOf("pty_close").map((a) => (a as { id: number }).id),
       ).toEqual([41]),
     );
   });
 
   it("a shell that ends in the tab being looked at closes its pane and its session", async () => {
     const { leafId, exits, exit } = await mountWithExit(true);
-    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+    await waitFor(() => expect(shownLeaf(leafId)).toBe(true));
+    const term = termOf(leafId);
     exit(0);
     await waitFor(() => expect(exits).toEqual([0]));
     await waitFor(() =>
       expect(calls).toContainEqual({ cmd: "pty_close", args: { id: 41 } }),
     );
-    expect(termOf(leafId).events.join("")).not.toContain("has ended");
+    await term.flush();
+    expect(term.events.join("")).not.toContain("has ended");
   });
 
   it("a tab whose shell was gone at launch says its new shell is new, before anything else", async () => {
     let opened: unknown = null;
-    mockIPC((cmd, args) => {
-      if (cmd.startsWith("plugin:event|")) return null;
-      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+    ipc.answer = (cmd, args) => {
       if (cmd === "pty_open") {
         opened = (args as { onData: unknown }).onData;
         return 41;
       }
       return null;
-    });
+    };
     const leafId = nextLeaf;
     session.claimGoneShell(leafId);
     await mount();
     await waitFor(() => expect(session.leafIdForPty(41)).toBe(leafId));
     send(opened, "fresh$ ");
     const term = termOf(leafId);
-    term.flush();
+    await term.flush();
     const shown = term.events.join("");
     const said = shown.indexOf(
       "The shell this tab had ended while Hylla was closed. This is a new shell.",
@@ -1358,9 +1275,8 @@ describe("useTerminalSession desktop leaf", () => {
 
     // Once: a later new shell in the same leaf says nothing of the kind.
     await session.respawnSession(leafId);
-    expect(
-      termOf(leafId).events.join("").split("This is a new shell").length,
-    ).toBe(2);
+    await term.flush();
+    expect(term.events.join("").split("This is a new shell").length).toBe(2);
   });
 
   it("closing a restored leaf never shown still ends its shell", async () => {
@@ -1373,16 +1289,15 @@ describe("useTerminalSession desktop leaf", () => {
 
   it("a shell that cannot start is reported as Hylla", async () => {
     const spawnError = vi.spyOn(console, "error").mockImplementation(() => {});
-    mockIPC((cmd) => {
-      if (cmd.startsWith("plugin:event|")) return null;
+    ipc.answer = (cmd) => {
       if (cmd === "pty_open") throw new Error("no such shell");
       return null;
-    });
+    };
     try {
       const { leafId } = await mount();
       const term = termOf(leafId);
-      await waitFor(() => {
-        term.flush();
+      await waitFor(async () => {
+        await term.flush();
         expect(term.events.join("")).toContain("failed to start shell");
       });
       const shown = term.events.join("");
@@ -1422,11 +1337,7 @@ describe("useTerminalSession desktop leaf", () => {
       expect(typed()).toEqual([]);
 
       // Nor held for the next shell: it already ran in this one.
-      mockIPC((cmd, args) => {
-        if (cmd.startsWith("plugin:event|")) return null;
-        calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
-        return cmd === "pty_open" ? 41 : null;
-      });
+      ipc.answer = local;
       await mod.respawnSession(leafId);
       await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
       await microtasks();
@@ -1435,14 +1346,11 @@ describe("useTerminalSession desktop leaf", () => {
 
     it("runs in the new shell when the reloaded one is gone", async () => {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-      mockIPC((cmd, args) => {
-        if (cmd.startsWith("plugin:event|")) return null;
-        calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      ipc.answer = (cmd, args) => {
         if (cmd === "pty_reattach")
           throw new Error("pty_reattach: no session 57");
-        if (cmd === "pty_open") return 41;
-        return null;
-      });
+        return local(cmd, args);
+      };
       try {
         const leafId = nextLeaf;
         session.claimRestoredPty(leafId, 57);
@@ -1459,8 +1367,8 @@ describe("useTerminalSession desktop leaf", () => {
       session.claimRestoreLaunch(leafId, "tmux\rrm -rf ~");
       await mount();
       const term = termOf(leafId);
-      await waitFor(() => {
-        term.flush();
+      await waitFor(async () => {
+        await term.flush();
         expect(term.events.join("")).toContain(
           "restart command was not run: it holds a control character",
         );
@@ -1487,13 +1395,10 @@ describe("useTerminalSession writes that fail", () => {
 
   /** A desktop leaf whose `pty_write` answers `refuse(body)` when it throws. */
   async function mountRefusing(refuse: (body: Uint8Array) => unknown) {
-    mockIPC((cmd, args) => {
-      if (cmd.startsWith("plugin:event|")) return null;
-      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
-      if (cmd === "pty_open") return 41;
-      if (cmd === "pty_write") throw refuse(args as unknown as Uint8Array);
-      return null;
-    });
+    ipc.answer = (cmd, args) => {
+      if (cmd === "pty_write") throw refuse(args as Uint8Array);
+      return local(cmd, args);
+    };
     const m = await mount();
     await waitFor(() => expect(m.mod.leafIdForPty(41)).toBe(m.leafId));
     return m;
@@ -1502,7 +1407,7 @@ describe("useTerminalSession writes that fail", () => {
   const shownIn = async (leafId: number) => {
     await new Promise((r) => setTimeout(r, 0));
     const term = termOf(leafId);
-    term.flush();
+    await term.flush();
     return term.events.join("");
   };
 
@@ -1511,7 +1416,7 @@ describe("useTerminalSession writes that fail", () => {
     const gone: number[] = [];
     const off = mod.subscribePtyGone((leaf) => gone.push(leaf));
     try {
-      pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("touch file\r");
+      termOf(leafId).type("touch file\r");
       await waitFor(() => expect(gone).toEqual([leafId]));
       const shown = await shownIn(leafId);
       expect(shown).toContain("The desktop no longer has this terminal.");
@@ -1538,9 +1443,9 @@ describe("useTerminalSession writes that fail", () => {
     const { leafId } = await mountRefusing(
       () => new RemoteNotConnected("pty_write"),
     );
-    const bridge = pool.state.adapter?.resolveLeaf(leafId);
-    bridge?.writeToPty("l");
-    bridge?.writeToPty("s");
+    const term = termOf(leafId);
+    term.type("l");
+    term.type("s");
     const shown = await shownIn(leafId);
     expect(shown.split("not sent").length).toBe(2);
     // The same words the cover over this terminal says.
@@ -1554,8 +1459,10 @@ describe("useTerminalSession writes that fail", () => {
     const { leafId } = await mountRefusing(
       () => new RemoteError("disconnected", "the desktop paused the link"),
     );
-    pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("ls\r");
+    termOf(leafId).type("ls\r");
     const shown = await shownIn(leafId);
+    // Control: the write was sent.
+    expect(typed()).toEqual(["ls\r"]);
     expect(shown.toLowerCase()).not.toContain("not sent");
     expect(shown).not.toContain("[hylla]");
   });
@@ -1571,7 +1478,7 @@ describe("useTerminalSession writes that fail", () => {
           true,
         ),
     );
-    pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("ls\r");
+    termOf(leafId).type("ls\r");
     const shown = await shownIn(leafId);
     expect(shown.split("not sent").length).toBe(2);
   });
@@ -1589,23 +1496,23 @@ describe("useTerminalSession own terminal across a dropped link", () => {
   const send = (channel: unknown, text: string) =>
     (channel as Sent).onmessage(bytes(text).buffer as ArrayBuffer);
   const reattaches = () =>
-    calls.filter((c) => c.cmd === "remote_pty_reattach").map((c) => c.args.id);
+    ipc.argsOf("remote_pty_reattach").map((a) => (a as { id: number }).id);
 
   afterEach(() => {
     setLinkStatus("connecting");
   });
 
   /** An own leaf whose `remote_pty_reattach` answers `answer(onData)`. */
-  async function mountOwn(answer: (onData: unknown) => unknown) {
-    mockIPC((cmd, args) => {
-      if (cmd.startsWith("plugin:event|")) return null;
-      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
-      if (cmd === "pty_open") return 41;
+  async function mountOwn(
+    answer: (onData: unknown) => unknown,
+    visible = true,
+  ) {
+    ipc.answer = (cmd, args) => {
       if (cmd === "remote_pty_reattach")
         return answer((args as { onData: unknown }).onData);
-      return null;
-    });
-    const m = await mount();
+      return local(cmd, args);
+    };
+    const m = await mount(undefined, visible);
     await waitFor(() => expect(m.mod.leafIdForPty(41)).toBe(m.leafId));
     return m;
   }
@@ -1631,17 +1538,17 @@ describe("useTerminalSession own terminal across a dropped link", () => {
       };
     });
     const term = termOf(leafId);
-    term.flush();
-    term.events = [];
+    await term.flush();
+    term.events.length = 0;
 
     relink();
     await waitFor(() => expect(reattaches()).toContain(41));
-    await waitFor(() => {
-      term.flush();
+    await waitFor(async () => {
+      await term.flush();
       expect(term.events).toContain("write:SCREEN-AGAIN");
     });
     send(channel, "LIVE-AFTER");
-    term.flush();
+    await term.flush();
 
     const shown = term.events;
     // The phone's screen already holds what the replay redraws; drawing it
@@ -1677,43 +1584,44 @@ describe("useTerminalSession own terminal across a dropped link", () => {
         exited: null,
         lost: null,
       };
-    });
-    hook.unmount();
-    expect(pool.state.bound.has(leafId)).toBe(false);
+    }, false);
+    expect(pool.getLiveSlotForLeaf(leafId)).toBeNull();
 
     relink();
     await waitFor(() => expect(reattaches()).toContain(41));
     await waitFor(() => expect(statsOf(mod, leafId)?.ringBytes).toBe(sent));
 
-    const container = { current: document.createElement("div") };
-    renderHook(() =>
-      mod.useTerminalSession({ leafId, container, visible: true }),
-    );
-    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+    hook.rerender({ shown: true });
+    await waitFor(() => expect(shownLeaf(leafId)).toBe(true));
     const term = termOf(leafId);
-    term.flush();
+    await term.flush();
     const drawn = term.events.join("");
     expect(drawn).toContain("first-line");
     expect(drawn).toContain("last-line");
-  });
+  }, 60_000);
 
   it("says a terminal the desktop no longer has, and never takes back a mirrored one", async () => {
     const { mod, leafId } = await mountOwn(() => {
       throw GONE;
     });
-    const { conn } = await mountRemote();
+    const mirror = await mountRemote();
+    ipc.answer = (cmd, args) => {
+      if (cmd === "remote_pty_reattach") throw GONE;
+      if (cmd === "remote_pty_attach") return { cols: 80, rows: 24 };
+      return local(cmd, args);
+    };
     const gone: number[] = [];
     const off = mod.subscribePtyGone((leaf) => gone.push(leaf));
     try {
       relink();
       await waitFor(() => expect(gone).toEqual([leafId]));
       const term = termOf(leafId);
-      term.flush();
+      await term.flush();
       expect(term.events.join("")).toContain(
         "The desktop no longer has this terminal.",
       );
       expect(reattaches()).toEqual([41]);
-      expect(conn.sendInput).not.toHaveBeenCalled();
+      expect(mirror.desktop.typed()).toEqual([]);
     } finally {
       off();
     }

@@ -88,6 +88,61 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>, limits
             .map_err(|e| e.to_string())
     });
 
+    // The same list, names and closing the desktop's own Settings and MCP
+    // have: every terminal is the desktop's, and each surface may see, name
+    // and end any of them.
+    table.add("pty_sessions", |_, _| async {
+        blocking(|| {
+            serde_json::to_value(desktop::terminal_sessions()?)
+                .map(Reply::Json)
+                .map_err(|e| e.to_string())
+        })
+        .await
+    });
+
+    // Another phone's own terminal is refused to each of these, by the one
+    // rule `pty_close` keeps too.
+    let held = app.clone();
+    table.add("pty_rename", move |args, out| {
+        let app = held.clone();
+        async move {
+            const CMD: &str = "pty_rename";
+            let args = json(CMD, args)?;
+            let id: u32 = arg(CMD, &args, "id")?;
+            let name: Option<String> = arg(CMD, &args, "name")?;
+            let phone = out.phone;
+            blocking(move || {
+                desktop::rename(&app, id, name, Some(phone))?;
+                Ok(Reply::Json(Value::Null))
+            })
+            .await
+        }
+    });
+
+    table.add("pty_end", |args, out| async move {
+        const CMD: &str = "pty_end";
+        let args = json(CMD, args)?;
+        let id: u32 = arg(CMD, &args, "id")?;
+        let phone = out.phone;
+        blocking(move || {
+            desktop::remote_end(id, phone)?;
+            Ok(Reply::Json(Value::Null))
+        })
+        .await
+    });
+
+    table.add("pty_reset_modes", |args, out| async move {
+        const CMD: &str = "pty_reset_modes";
+        let args = json(CMD, args)?;
+        let id: u32 = arg(CMD, &args, "id")?;
+        let phone = out.phone;
+        blocking(move || {
+            desktop::reset_modes(id, Some(phone))?;
+            Ok(Reply::Json(Value::Null))
+        })
+        .await
+    });
+
     // A phone's own terminal is bound to channels on one link; when that link
     // drops they die with it, and this binds the terminal to the new link's.
     let held = app.clone();

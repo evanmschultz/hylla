@@ -3,8 +3,8 @@ import type { FinishedCommand } from "@/modules/terminal";
 import privateWords from "./private-words.json";
 
 /**
- * The author the desktop answers as (`DEVELOPER` in `src-tauri/src/hylla.rs`):
- * a question it wrote is the developer's own, never news to them.
+ * The author the desktop answers and comments as (`hylla_work::DEVELOPER`): a
+ * question or comment it wrote is the developer's own, never news to them.
  */
 export const DEVELOPER_AUTHOR = "developer";
 
@@ -140,16 +140,16 @@ export function commandNotice(
 }
 
 /**
- * Which open questions are news. The questions open at launch are on the board
- * already, so the first read is only a baseline — unless a read failed before
- * it, when a question asked meanwhile would hide in the baseline, so every
- * open question counts as new.
+ * Which open questions, or which comments, are news. What is on the board at
+ * launch is there already, so the first read is only a baseline — unless a
+ * read failed before it, when one written meanwhile would hide in the
+ * baseline, so every one counts as new.
  */
-export function newQuestions(
-  open: KanbanQuestion[],
+export function newItems<T extends { id: string }>(
+  open: T[],
   known: Set<string> | null,
   failedBeforeBaseline: boolean,
-): KanbanQuestion[] {
+): T[] {
   if (known === null && !failedBeforeBaseline) return [];
   const seen = known ?? new Set<string>();
   return open.filter((q) => !seen.has(q.id));
@@ -160,4 +160,20 @@ export function openQuestions(board: KanbanBoard): KanbanQuestion[] {
   return [...board.cards, ...board.free_cards]
     .flatMap((card) => card.questions)
     .filter((q) => q.answers.length === 0 && q.author !== DEVELOPER_AUTHOR);
+}
+
+/** What a desktop notice heads a comment with; the phone's push says the same. */
+export const COMMENT_HEADING = "New comment on a card";
+
+/** One comment someone other than the developer wrote, with the card it is on. */
+export type BoardComment = { id: string; author: string; card: string };
+
+/** Every comment on the board someone other than the developer wrote. */
+export function othersComments(board: KanbanBoard): BoardComment[] {
+  return [...board.cards, ...board.free_cards].flatMap((card) => {
+    const name = "title" in card ? card.title : card.step_key;
+    return card.comments
+      .filter((c) => c.author !== DEVELOPER_AUTHOR)
+      .map((c) => ({ id: c.id, author: c.author, card: name }));
+  });
 }

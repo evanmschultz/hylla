@@ -9,6 +9,7 @@ import type {
 import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import type { Tab } from "@/modules/tabs";
 import { ThemeProvider } from "@/modules/theme";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -18,7 +19,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { type ReactElement, useState } from "react";
 import {
   afterEach,
@@ -42,15 +42,18 @@ await vi.hoisted(async () => {
   mocks.mockIPC(() => null, { shouldMockEvents: true });
 });
 
+// A kind Apple's viewer is not asked to mark up: a PNG, JPEG, HEIC or PDF on
+// the phone opens there instead (DL-585), which `markup/PhoneMarkup.test.tsx`
+// holds.
 const SHOT: KanbanAttachment = {
   attachment_id: "hylla.work@main/attachment/a1",
-  file_name: "choice-01.png",
+  file_name: "choice-01.gif",
   size: 8,
   sha256: "0".repeat(64),
-  media_type: "image/png",
+  media_type: "image/gif",
   author: "orchestrator",
 };
-const SHOT_PATH = "/Users/dev/project/shots/choice-01.png";
+const SHOT_PATH = "/Users/dev/project/shots/choice-01.gif";
 
 function board(): KanbanBoard {
   return {
@@ -68,6 +71,7 @@ function board(): KanbanBoard {
         version: "v1",
         author: "orchestrator",
         created_seq: 1,
+        topped_seq: 1,
         updated_seq: 1,
         comments: [],
         questions: [],
@@ -171,6 +175,7 @@ function Phone({
         onCwd={none}
         onExit={none}
         onFocusLeaf={none}
+        onSplitSized={none}
         registerEditorHandle={none}
         onEditorDirtyChange={none}
         onEditorCloseTab={none}
@@ -190,7 +195,7 @@ function Phone({
             {
               id: 2,
               kind: "editor",
-              title: "choice-01.png",
+              title: "choice-01.gif",
               path,
               dirty: false,
               preview: false,
@@ -220,14 +225,32 @@ async function openCardFile() {
   );
   fireEvent.click(card);
   const detail = await screen.findByTestId("kanban-card-detail");
-  fireEvent.click(
-    within(detail).getByRole("button", {
-      name: "Open linked file choice-01.png",
-    }),
-  );
-  await waitFor(() => expect(onOpenFile).toHaveBeenCalledTimes(1));
+  const open = within(detail).getByRole("button", {
+    name: "Open linked file choice-01.gif",
+  });
+  // The file opens once the desktop answers, outside the click's act. Held
+  // inside one act until it lands, every render and effect it sets off has
+  // run before the test goes on: the tab trail registers back only on a
+  // second render, and a back pressed before it does nothing.
+  await act(async () => {
+    fireEvent.click(open);
+    await vi.waitFor(() => expect(onOpenFile).toHaveBeenCalledTimes(1));
+  });
   return onOpenFile;
 }
+
+// DL-599: a terminal's or an editor's own size reaches all of its view, not
+// only the grid or the code: every view that draws code at the editor's size
+// is the editor's, and no other view is either.
+describe("the views a terminal's or an editor's own size reaches", () => {
+  it("the terminal's view and the three views drawing code are marked; no other", () => {
+    render(<Phone onOpenFile={() => {}} />);
+    const marked = [...document.querySelectorAll("[data-font-surface]")]
+      .map((el) => el.getAttribute("data-font-surface"))
+      .filter((s) => s === "terminal" || s === "editor");
+    expect(marked).toEqual(["terminal", "editor", "editor", "editor"]);
+  });
+});
 
 describe("a card's file on the phone (DL-456)", () => {
   it("reaches the app's open from the board, with a read by its attachment id", async () => {

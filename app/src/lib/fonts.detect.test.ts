@@ -5,6 +5,90 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const FALLBACK = '"JetBrains Mono", SFMono-Regular, Menlo, monospace';
 
 /**
+ * The `patchedName` of every font in Nerd Fonts v3.4.0
+ * (`bin/scripts/lib/fonts.json`). The patcher names a family after one of
+ * these, plus the source's own variant written straight on ("NL", "S"), then
+ * " Nerd Font", " Nerd Font Mono" or " Nerd Font Propo", or the short " NF",
+ * " NFM" or " NFP": "MesloLGS NF", "IosevkaTerm Nerd Font Mono".
+ */
+const NERD_PATCHED = [
+  "0xProto",
+  "3270",
+  "AdwaitaMono",
+  "Agave",
+  "AnonymicePro",
+  "Arimo",
+  "AtkynsonMono",
+  "AurulentSansM",
+  "BigBlueTerm",
+  "BitstromWera",
+  "BlexMono",
+  "CaskaydiaCove",
+  "CaskaydiaMono",
+  "CodeNewRoman",
+  "ComicShannsMono",
+  "CommitMono",
+  "Cousine",
+  "D2CodingLigature",
+  "DaddyTimeMono",
+  "DejaVuSansM",
+  "DepartureMono",
+  "DroidSansM",
+  "EnvyCodeR",
+  "FantasqueSansM",
+  "FiraCode",
+  "FiraMono",
+  "GeistMono",
+  "GoMono",
+  "GohuFont",
+  "Hack",
+  "Hasklug",
+  "HeavyData",
+  "Hurmit",
+  "iMWriting",
+  "Inconsolata",
+  "InconsolataGo",
+  "Inconsolata LGC",
+  "IntoneMono",
+  "Iosevka",
+  "IosevkaTerm",
+  "IosevkaTermSlab",
+  "JetBrainsMono",
+  "Lekton",
+  "LiterationMono",
+  "Lilex",
+  "MartianMono",
+  "MesloLG",
+  "Monaspice",
+  "Monofur",
+  "Monoid",
+  "Mononoki",
+  "M+",
+  "Noto",
+  "OpenDyslexic",
+  "Overpass",
+  "ProFont",
+  "ProggyClean",
+  "RecMono",
+  "RobotoMono",
+  "ShureTechMono",
+  "SauceCodePro",
+  "SpaceMono",
+  "Symbols",
+  "Terminess",
+  "Tinos",
+  "Ubuntu",
+  "UbuntuMono",
+  "UbuntuSans",
+  "VictorMono",
+  "ZedMono",
+];
+const literal = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const NERD_FAMILY = new RegExp(
+  `^(${NERD_PATCHED.map(literal).join("|")})[^ ]* (Nerd Font( Mono| Propo)?|NF[MP]?)$`,
+);
+
+/**
  * WebKit as measured in the lane app: `document.fonts.check` answers true for
  * every family, installed or not, while a `local()` face loads only for an
  * installed one.
@@ -59,6 +143,35 @@ describe("the auto-detected code face", () => {
     expect(fonts.resolveFontFamily("")).toBe(FALLBACK);
     await fonts.ensureMonoFontsLoaded();
     expect(fonts.resolveFontFamily("")).toBe(`"Hack Nerd Font", ${FALLBACK}`);
+  });
+
+  it("asks only for family names Nerd Fonts really installs", async () => {
+    const asked: string[] = [];
+    vi.stubGlobal(
+      "FontFace",
+      class {
+        constructor(_family: string, src: string) {
+          asked.push(/local\("(.+)"\)/.exec(src)?.[1] ?? src);
+        }
+        load() {
+          return Promise.reject(new Error("absent"));
+        }
+      },
+    );
+    const fonts = await import("./fonts");
+    await fonts.detectMonoFontFamily();
+    expect(asked.length).toBeGreaterThan(0);
+    // A name no font carries is a font never found: auto-detect skips it.
+    expect(asked.filter((n) => !NERD_FAMILY.test(n))).toEqual([]);
+  });
+
+  it("finds IosevkaTerm by the family names its files carry", async () => {
+    // Read from the installed IosevkaTerm Nerd Font Mono 3.5.1 (Core Text).
+    machineWith(["IosevkaTerm Nerd Font Mono"]);
+    const fonts = await import("./fonts");
+    expect(await fonts.detectMonoFontFamily()).toBe(
+      `"IosevkaTerm Nerd Font Mono", ${FALLBACK}`,
+    );
   });
 
   it("the shared style's stand-in is never a guess either", async () => {

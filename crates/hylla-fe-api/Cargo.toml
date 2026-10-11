@@ -83,15 +83,6 @@ test-doubles = ["hylla-ingest/test-doubles"]
 name = "devserver"
 required-features = ["devserver"]
 
-[[test]]
-name = "card_answer"
-required-features = ["card-answer"]
-
-# The shared fixture builds a `CardAnswerRunner`, so this target takes the superset feature.
-[[test]]
-name = "workflow_start"
-required-features = ["card-answer"]
-
 [dev-dependencies]
 hylla-test-support = { path = "../hylla-test-support" }
 # Dev-only gate on `hylla_ingest::testing`, which the api.rs suite mints its
@@ -102,7 +93,7 @@ hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }
 # optional prod dep gated by the `devserver` feature.
 hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 tempfile = { workspace = true }
-# The card-answer suite declares the gated workflow it suspends.
+# The shipped-workflows suite stamps the definition schema version it declares.
 hylla-workflow = { path = "../hylla-workflow" }
 pretty_assertions = { workspace = true }
 # Dev-only: the api.rs suite binds a THREAD-SCOPED capturing subscriber to prove

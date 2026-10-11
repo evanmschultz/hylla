@@ -2,9 +2,8 @@
 //! minted (SPEC §1.1.21, §4.10, §7).
 //!
 //! The killer feature's grounding requirement is that concept nodes carry
-//! REAL summaries, not labels (`docs/archive/RUST_REWRITE_EVALUATION.md` CHANGE:
-//! "label-only-summary embeddings-as-verdict (degenerate)" is exactly the
-//! baseline this gate exists to reject before a candidate ever reaches the
+//! REAL summaries, not labels (label-only-summary embeddings-as-verdict is
+//! degenerate, and is exactly the baseline this gate exists to reject before a candidate ever reaches the
 //! embeddings prefilter or the LLM judge). This module is pure validation —
 //! no storage, no LLM — so `hylla-concept::mint` and the (future)
 //! storage-backed submission handler can both call it before doing any IO.

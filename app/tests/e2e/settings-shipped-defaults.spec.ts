@@ -73,7 +73,9 @@ test.describe("settings: kept edits against new defaults", () => {
     };
     await shot("shipped-defaults-notice");
 
-    const review = notice.getByRole("button", { name: "Review" });
+    const review = notice.getByRole("button", {
+      name: /^(Show|Hide) \d+ settings? differs? from the new defaults$/,
+    });
     await review.focus();
     await page.keyboard.press("Enter");
     await expect(review).toHaveAttribute("aria-expanded", "true");

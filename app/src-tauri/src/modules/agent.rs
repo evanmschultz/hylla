@@ -77,6 +77,22 @@ pub(crate) const LEGACY_NOTIFY_ARG: &str = "__terax_notify";
 #[cfg(test)]
 pub(crate) const LEGACY_TERMINAL_ENV: &str = "TERAX_TERMINAL";
 
+/// Commands an earlier build of this app wrote, exactly, by agent and event
+/// marker. Carried forward to today's command at startup, so a hook the person
+/// enabled keeps reading enabled after an update. Only an exact match is
+/// rewritten: a copy anyone edited is theirs.
+const PRIOR_COMMANDS: &[(&str, &str, &str)] = &[(
+    "claude",
+    "attention",
+    r#"if [ -n "$HYLLA_TERMINAL" ]; then if [ -n "$TMUX" ] && [ -n "$TMUX_PANE" ]; then printf '\033Ptmux;\033\033]777;notify;Hylla;attention\007\033\\' > "$(tmux display -p -t "$TMUX_PANE" '#{pane_tty}')"; else printf '{"terminalSequence":"\\u001b]777;notify;Hylla;attention\\u0007"}'; fi; fi; true"#,
+)];
+
+fn is_prior(spec: &AgentSpec, marker: &str, command: &str) -> bool {
+    PRIOR_COMMANDS
+        .iter()
+        .any(|(agent, m, prior)| *agent == spec.agent && *m == marker && *prior == command)
+}
+
 fn owns(command: &str) -> bool {
     [MARKER, NOTIFY_ARG]
         .iter()
@@ -103,16 +119,42 @@ fn tmux_branch(payload: &str) -> String {
     )
 }
 
+/// The event a Claude wait marks when Claude Code says the wait is its idle
+/// prompt: the turn ended and nothing was asked. The app tells it from every
+/// other wait, because a board question from the same terminal may already
+/// have reached the person about it.
+pub(crate) const IDLE_EVENT: &str = "idle";
+
+/// Matches the hook input's `notification_type` field set to `idle_prompt`,
+/// as JSON writes it. A quote inside a string value is escaped, so message
+/// text cannot match.
+const IDLE_PROMPT_INPUT: &str = r#""notification_type"[[:space:]]*:[[:space:]]*"idle_prompt""#;
+
 fn hook_command(spec: &AgentSpec, event: &str) -> Result<String, String> {
     match spec.delivery {
-        Delivery::TerminalSequence => {
-            let tmux = tmux_branch(&format!("{MARKER}{event}"));
+        // Claude's wait reads its input to say which wait it is. Input from a
+        // terminal is a person, not the agent, and reading it would wait on them.
+        Delivery::TerminalSequence if event == "attention" => {
+            let idle = claude_marker(IDLE_EVENT);
+            let other = claude_marker(event);
             Ok(format!(
-                r#"if [ -n "${TERMINAL_ENV}" ]; then {tmux} printf '{{"terminalSequence":"\\u001b]777;{MARKER}{event}\\u0007"}}'; fi; fi; true"#
+                r#"if [ -n "${TERMINAL_ENV}" ]; then if [ ! -t 0 ] && grep -Eq '{IDLE_PROMPT_INPUT}'; then {idle}; else {other}; fi; fi; true"#
+            ))
+        }
+        Delivery::TerminalSequence => {
+            let marker = claude_marker(event);
+            Ok(format!(
+                r#"if [ -n "${TERMINAL_ENV}" ]; then {marker}; fi; true"#
             ))
         }
         Delivery::Osc => osc_command(spec.agent, event),
     }
+}
+
+/// Hands Claude Code `event`'s marker, or writes it onto the tmux pane.
+fn claude_marker(event: &str) -> String {
+    let tmux = tmux_branch(&format!("{MARKER}{event}"));
+    format!(r#"{tmux} printf '{{"terminalSequence":"\\u001b]777;{MARKER}{event}\\u0007"}}'; fi"#)
 }
 
 // Marker to the tty, then `{}` on stdout: Codex/Gemini require a JSON no-op.
@@ -145,10 +187,6 @@ fn group_has(group: &Value, pred: impl Fn(&str) -> bool) -> bool {
         })
 }
 
-fn is_ours(group: &Value) -> bool {
-    group_has(group, owns)
-}
-
 fn is_legacy(group: &Value) -> bool {
     group_has(group, |c| LEGACY_MARKERS.iter().any(|m| c.contains(m)))
 }
@@ -165,6 +203,22 @@ fn migrate_config(mut root: Value, spec: &AgentSpec) -> Result<Option<Value>, St
         let Some(arr) = hooks.get_mut(*event).and_then(Value::as_array_mut) else {
             continue;
         };
+        // An earlier form of today's command is replaced where it stands, so
+        // the group and anything the person put beside it stay as they were.
+        for hook in arr
+            .iter_mut()
+            .filter_map(|g| g.get_mut("hooks").and_then(Value::as_array_mut))
+            .flatten()
+        {
+            if hook
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|c| is_prior(spec, marker, c))
+            {
+                hook["command"] = Value::String(hook_command(spec, marker)?);
+                rewritten = true;
+            }
+        }
         if !arr.iter().any(is_legacy) {
             continue;
         }
@@ -194,15 +248,10 @@ fn hook_group(spec: &AgentSpec, marker: &str) -> Result<Value, String> {
     Ok(group)
 }
 
-// A group with no hooks is inert cruft (e.g. left behind when someone deletes
-// our command but not its wrapper). Drop it so the file stays clean.
-fn is_empty_group(group: &Value) -> bool {
-    group
-        .get("hooks")
-        .and_then(Value::as_array)
-        .is_none_or(|hs| hs.is_empty())
-}
-
+/// The config is the person's: Enable touches only Hylla's own commands. The
+/// first of ours under an event is updated where it stands, any other copy of
+/// ours is removed, and a group is dropped only when that removal emptied it.
+/// Every other command, group, matcher and key stays as it was.
 fn merge_hooks(mut root: Value, spec: &AgentSpec) -> Result<Value, String> {
     if !root.is_object() {
         root = json!({});
@@ -220,8 +269,31 @@ fn merge_hooks(mut root: Value, spec: &AgentSpec) -> Result<Value, String> {
             *arr = json!([]);
         }
         let arr = arr.as_array_mut().unwrap();
-        arr.retain(|group| !is_ours(group) && !is_empty_group(group));
-        arr.push(hook_group(spec, marker)?);
+        let want = hook_command(spec, marker)?;
+        let mut placed = false;
+        arr.retain_mut(|group| {
+            let Some(hs) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
+                return true;
+            };
+            let before = hs.len();
+            hs.retain_mut(|h| {
+                if !h.get("command").and_then(Value::as_str).is_some_and(owns) {
+                    return true;
+                }
+                if placed {
+                    return false;
+                }
+                placed = true;
+                if h.get("command").and_then(Value::as_str) != Some(want.as_str()) {
+                    h["command"] = Value::String(want.clone());
+                }
+                true
+            });
+            before == hs.len() || !hs.is_empty()
+        });
+        if !placed {
+            arr.push(hook_group(spec, marker)?);
+        }
     }
     Ok(root)
 }
@@ -239,7 +311,14 @@ fn existing_config(contents: Option<&str>, path: &std::path::Path) -> Result<Val
 }
 
 fn settings_path(spec: &AgentSpec) -> Result<std::path::PathBuf, String> {
-    Ok(dirs::home_dir()
+    settings_path_in(dirs::home_dir().as_deref(), spec)
+}
+
+fn settings_path_in(
+    home: Option<&std::path::Path>,
+    spec: &AgentSpec,
+) -> Result<std::path::PathBuf, String> {
+    Ok(home
         .ok_or_else(|| "could not resolve home dir".to_string())?
         .join(spec.dir)
         .join(spec.file))
@@ -278,12 +357,20 @@ fn write_config(path: &std::path::Path, root: &Value) -> Result<(), String> {
 
 #[tauri::command]
 pub fn agent_enable_hooks(agent: String) -> Result<(), String> {
-    let spec = find(&agent)?;
-    let path = settings_path(spec)?;
+    enable_hooks_in(dirs::home_dir().as_deref(), find(&agent)?)
+}
+
+fn enable_hooks_in(home: Option<&std::path::Path>, spec: &AgentSpec) -> Result<(), String> {
+    let path = settings_path_in(home, spec)?;
     let dir = path.parent().unwrap();
     std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let existing = read_config(&path)?.unwrap_or_else(|| json!({}));
-    write_config(&path, &merge_hooks(existing, spec)?)
+    let merged = merge_hooks(existing.clone(), spec)?;
+    // Already enabled: the person's file keeps its own bytes and formatting.
+    if path.exists() && merged == existing {
+        return Ok(());
+    }
+    write_config(&path, &merged)
 }
 
 /// Rewrites, in the file at `path`, any hook an older build installed. The
@@ -298,13 +385,21 @@ fn migrate_hooks_at(path: &std::path::Path, spec: &AgentSpec) -> Result<bool, St
     }
 }
 
-/// Every agent whose config still carries an older build's hooks, rewritten.
-/// Returns one message per agent that could not be carried forward.
-pub fn migrate_legacy_hooks() -> Vec<String> {
+/// Every agent config under `home` that still carries an older build's
+/// hooks, rewritten. Returns one message per agent that could not be carried
+/// forward.
+///
+/// A lane's test build (`identifier`) reads and writes none of them: it runs
+/// on an agent's behalf, and the configs are the developer's own.
+pub fn migrate_legacy_hooks(identifier: &str, home: Option<&std::path::Path>) -> Vec<String> {
+    if crate::notices::is_test_build(identifier) {
+        log::info!("agent notifications: a test build leaves the agents' configs as they are");
+        return Vec::new();
+    }
     AGENTS
         .iter()
         .filter_map(|spec| {
-            settings_path(spec)
+            settings_path_in(home, spec)
                 .and_then(|p| migrate_hooks_at(&p, spec))
                 .err()
                 .map(|e| format!("{} hooks: {e}", spec.agent))
@@ -411,6 +506,65 @@ mod tests {
         assert!(command(&out, "Stop", 0).contains(r#"[ -n "$HYLLA_TERMINAL" ]"#));
         assert!(command(&out, "Stop", 0).contains("terminalSequence"));
         assert!(!command(&out, "Stop", 0).contains("/dev/tty"));
+    }
+
+    /// The sequence a Claude hook hands back, as Claude Code reads it.
+    #[cfg(unix)]
+    fn sequence(stdout: &str) -> String {
+        let v: Value = serde_json::from_str(stdout).expect("the hook prints JSON");
+        v["terminalSequence"]
+            .as_str()
+            .expect("a terminalSequence")
+            .to_owned()
+    }
+
+    fn notification(kind: &str, message: &str) -> String {
+        json!({
+            "session_id": "s", "transcript_path": "/t.jsonl", "cwd": "/",
+            "hook_event_name": "Notification", "message": message,
+            "notification_type": kind,
+        })
+        .to_string()
+    }
+
+    /// Claude's wait hook says which wait it is: the idle prompt (Claude
+    /// Code's `idle_prompt`, nothing asked) apart from every other, from the
+    /// type in its input and never from the message text.
+    #[cfg(unix)]
+    #[test]
+    fn claudes_wait_hook_tells_the_idle_prompt_from_every_other_wait() {
+        let cmd = hook_command(spec("claude"), "attention").expect("command");
+        let idle = notification("idle_prompt", "Claude is waiting for your input");
+        let (out, tty) = run_hook_with(&cmd, true, &[], &idle);
+        assert_eq!(sequence(&out), "\u{1b}]777;notify;Hylla;idle\u{7}");
+        assert!(tty.is_empty());
+        for (kind, message) in [
+            (
+                "permission_prompt",
+                "Claude needs your permission to use Bash",
+            ),
+            ("elicitation_dialog", "Claude needs your input"),
+            (
+                "permission_prompt",
+                r#"say "notification_type": "idle_prompt""#,
+            ),
+        ] {
+            let (out, _) = run_hook_with(&cmd, true, &[], &notification(kind, message));
+            assert_eq!(
+                sequence(&out),
+                "\u{1b}]777;notify;Hylla;attention\u{7}",
+                "{kind}: {message}"
+            );
+        }
+        let (out, tty) = run_hook_with(&cmd, true, IN_TMUX, &idle);
+        assert_eq!(out, "");
+        assert_eq!(tty, b"\x1bPtmux;\x1b\x1b]777;notify;Hylla;idle\x07\x1b\\");
+        let (out, tty) = run_hook_with(&cmd, false, &[], &idle);
+        assert_eq!(
+            (out.as_str(), tty.is_empty()),
+            ("", true),
+            "a hook outside a Hylla terminal said something"
+        );
     }
 
     #[test]
@@ -625,6 +779,79 @@ mod tests {
         assert!(out.to_string().contains("say mine"), "{out}");
     }
 
+    /// Claude's wait hook exactly as the build before the idle-prompt split
+    /// wrote it, byte for byte: the form an existing install holds today.
+    const CLAUDE_WAIT_BEFORE_IDLE: &str = r#"if [ -n "$HYLLA_TERMINAL" ]; then if [ -n "$TMUX" ] && [ -n "$TMUX_PANE" ]; then printf '\033Ptmux;\033\033]777;notify;Hylla;attention\007\033\\' > "$(tmux display -p -t "$TMUX_PANE" '#{pane_tty}')"; else printf '{"terminalSequence":"\\u001b]777;notify;Hylla;attention\\u0007"}'; fi; fi; true"#;
+
+    /// A Claude config the build before the idle-prompt split enabled, with a
+    /// command of the person's own beside ours in the wait's group.
+    fn enabled_before_idle() -> Value {
+        let s = spec("claude");
+        let mut config = merge_hooks(json!({}), s).unwrap();
+        config["hooks"]["Notification"] = json!([ { "hooks": [
+            { "type": "command", "command": "say mine" },
+            { "type": "command", "command": CLAUDE_WAIT_BEFORE_IDLE }
+        ] } ]);
+        config
+    }
+
+    /// Hylla changed its own Claude wait hook; an install that enabled the old
+    /// one is carried forward at startup, so the bell keeps reading enabled
+    /// rather than offering "Enable" again for no reason the person can see.
+    #[test]
+    fn our_previous_claude_wait_hook_is_carried_forward_and_reads_enabled() {
+        let s = spec("claude");
+        let before = enabled_before_idle();
+        assert!(
+            !hooks_current(s, &before.to_string()),
+            "the old form must read stale before the rewrite"
+        );
+        let out = migrate_config(before, s)
+            .unwrap()
+            .expect("our previous command is rewritten");
+        assert!(hooks_current(s, &out.to_string()), "{out}");
+        let wait = &out["hooks"]["Notification"][0]["hooks"];
+        assert_eq!(wait[0]["command"], json!("say mine"), "{out}");
+        assert_eq!(wait.as_array().unwrap().len(), 2, "{out}");
+        assert_eq!(
+            migrate_config(out, s).unwrap(),
+            None,
+            "a second pass has nothing to do"
+        );
+    }
+
+    /// Only Hylla's exact earlier command is ours to rewrite: a copy the
+    /// person edited, or another tool's hook, is never touched.
+    #[test]
+    fn an_edited_or_foreign_wait_hook_is_never_rewritten() {
+        let s = spec("claude");
+        for other in [
+            CLAUDE_WAIT_BEFORE_IDLE.replace("; true", "; say waiting; true"),
+            format!(" {CLAUDE_WAIT_BEFORE_IDLE}"),
+            "notify-send claude".to_owned(),
+        ] {
+            let mut config = merge_hooks(json!({}), s).unwrap();
+            config["hooks"]["Notification"] =
+                json!([ { "hooks": [ { "type": "command", "command": other } ] } ]);
+            assert_eq!(migrate_config(config, s).unwrap(), None, "{other}");
+        }
+    }
+
+    /// On disk, through the startup path the installed app runs.
+    #[test]
+    fn the_installed_app_carries_our_previous_wait_hook_forward_on_disk() {
+        let home = tempfile::TempDir::new().unwrap();
+        let s = spec("claude");
+        let path = settings_path_in(Some(home.path()), s).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, enabled_before_idle().to_string()).unwrap();
+        let failures = migrate_legacy_hooks("app.hylla", Some(home.path()));
+        assert!(failures.is_empty(), "{failures:?}");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(hooks_current(s, &text), "{text}");
+        assert!(text.contains("say mine"), "{text}");
+    }
+
     /// A dotfiles-managed config is a symlink; the rewrite must land in the
     /// file it points at, never replace the link with a detached copy.
     #[cfg(unix)]
@@ -646,6 +873,56 @@ mod tests {
         assert!(!carries_legacy(&std::fs::read_to_string(&real).unwrap()));
     }
 
+    /// A home holding an older build's Claude and Codex hooks.
+    fn forked_home() -> (tempfile::TempDir, Vec<std::path::PathBuf>) {
+        let home = tempfile::TempDir::new().unwrap();
+        let files = ["claude", "codex"]
+            .into_iter()
+            .map(|agent| {
+                let path = settings_path_in(Some(home.path()), spec(agent)).unwrap();
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, forked_install(agent).to_string()).unwrap();
+                path
+            })
+            .collect();
+        (home, files)
+    }
+
+    /// A lane's test build runs for an agent, and the agent configs under its
+    /// HOME are the developer's own: it reads and writes none of them.
+    #[test]
+    fn a_test_build_leaves_the_agent_configs_alone() {
+        let (home, files) = forked_home();
+        let before: Vec<String> = files
+            .iter()
+            .map(|f| std::fs::read_to_string(f).unwrap())
+            .collect();
+        let failures = migrate_legacy_hooks("app.hylla.test.somejob", Some(home.path()));
+        assert!(failures.is_empty(), "{failures:?}");
+        for (file, was) in files.iter().zip(&before) {
+            assert_eq!(
+                &std::fs::read_to_string(file).unwrap(),
+                was,
+                "{}",
+                file.display()
+            );
+        }
+    }
+
+    /// The control: the installed app carries the hooks forward as before.
+    #[test]
+    fn the_installed_app_carries_the_hooks_forward() {
+        for identifier in ["app.hylla", "app.hylla.dev"] {
+            let (home, files) = forked_home();
+            let failures = migrate_legacy_hooks(identifier, Some(home.path()));
+            assert!(failures.is_empty(), "{identifier}: {failures:?}");
+            for file in &files {
+                let text = std::fs::read_to_string(file).unwrap();
+                assert!(!carries_legacy(&text), "{identifier}: {text}");
+            }
+        }
+    }
+
     #[test]
     fn preserves_unrelated_settings_and_foreign_hooks() {
         let input = json!({
@@ -662,25 +939,155 @@ mod tests {
         assert_eq!(command(&out, "Notification", 0), "say hi");
     }
 
+    /// A Claude config Hylla already enabled, where the person put their own
+    /// command in the same group as ours, and kept an empty group and a
+    /// matcher of their own beside it.
+    fn person_shares_our_groups() -> Value {
+        let s = spec("claude");
+        let mut config = merge_hooks(json!({}), s).unwrap();
+        config["hooks"]["Notification"] = json!([
+            { "matcher": "permission_prompt", "hooks": [] },
+            { "matcher": "", "hooks": [
+                { "type": "command", "command": "say mine", "timeout": 5 },
+                { "type": "command", "command": hook_command(s, "attention").unwrap() }
+            ] }
+        ]);
+        config["hooks"]["Stop"] = json!([ { "hooks": [
+            { "type": "command", "command": CLAUDE_WAIT_BEFORE_IDLE.replace("attention", "finished") },
+            { "type": "command", "command": "say stopped" }
+        ] } ]);
+        config
+    }
+
+    /// Every command under `event`, in order, across its groups.
+    fn commands(root: &Value, event: &str) -> Vec<String> {
+        root["hooks"][event]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|g| g["hooks"].as_array())
+            .flatten()
+            .filter_map(|h| h["command"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    /// Enable may add or update only Hylla's own commands: a person's command
+    /// sharing a group with ours, their empty group and their matcher stay.
+    #[test]
+    fn enable_keeps_a_person_command_sharing_our_group() {
+        let s = spec("claude");
+        let out = merge_hooks(person_shares_our_groups(), s).unwrap();
+        assert!(hooks_current(s, &out.to_string()), "{out}");
+        assert!(
+            commands(&out, "Notification").contains(&"say mine".to_owned()),
+            "{out}"
+        );
+        assert!(
+            commands(&out, "Stop").contains(&"say stopped".to_owned()),
+            "{out}"
+        );
+        let wait = &out["hooks"]["Notification"];
+        assert_eq!(
+            wait[0],
+            json!({ "matcher": "permission_prompt", "hooks": [] }),
+            "{out}"
+        );
+        assert_eq!(wait[1]["matcher"], json!(""), "{out}");
+        assert_eq!(
+            wait[1]["hooks"][0],
+            json!({ "type": "command", "command": "say mine", "timeout": 5 }),
+            "{out}"
+        );
+        // Ours is updated where it stands: one copy, never a second group.
+        let ours = |e: &str| commands(&out, e).iter().filter(|c| owns(c)).count();
+        assert_eq!((ours("Notification"), ours("Stop")), (1, 1), "{out}");
+        assert_eq!(hook_count(&out, "Stop"), 1, "{out}");
+    }
+
+    /// Enable on a config it already enabled changes nothing at all, even
+    /// where the person keeps their own commands in our groups.
+    #[test]
+    fn enable_twice_is_a_no_op() {
+        let s = spec("claude");
+        let mut enabled = person_shares_our_groups();
+        enabled["hooks"]["Stop"][0]["hooks"][0]["command"] =
+            json!(hook_command(s, "finished").unwrap());
+        assert!(hooks_current(s, &enabled.to_string()));
+        let once = merge_hooks(enabled.clone(), s).unwrap();
+        assert_eq!(once, enabled, "Enable changed an enabled config");
+        assert_eq!(merge_hooks(once.clone(), s).unwrap(), once);
+    }
+
+    /// The same, through the file the Enable button writes, under a temporary
+    /// HOME: a config the person wrote keeps every key Hylla does not know,
+    /// in place, and an already-enabled file is left byte for byte.
+    #[test]
+    fn enable_on_disk_keeps_unknown_keys_and_rewrites_nothing_it_need_not() {
+        let home = tempfile::TempDir::new().unwrap();
+        let s = spec("claude");
+        let path = settings_path_in(Some(home.path()), s).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut config = person_shares_our_groups();
+        let config = {
+            let hooks = config["hooks"].take();
+            json!({
+                "zeta": { "nested": [1, 2, { "deep": true }] },
+                "model": "opus",
+                "hooks": hooks,
+                "alpha": "last",
+                "statusLine": { "type": "command", "command": "status.sh" }
+            })
+        };
+        std::fs::write(&path, serde_json::to_string_pretty(&config).unwrap()).unwrap();
+
+        enable_hooks_in(Some(home.path()), s).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let written: Value = serde_json::from_str(&text).unwrap();
+        assert!(hooks_current(s, &text), "{text}");
+        for key in ["zeta", "model", "alpha", "statusLine"] {
+            assert_eq!(written[key], config[key], "{key}: {text}");
+        }
+        assert_eq!(
+            written.as_object().unwrap().keys().collect::<Vec<_>>(),
+            vec!["zeta", "model", "hooks", "alpha", "statusLine"],
+            "{text}"
+        );
+        assert!(
+            text.contains("say mine") && text.contains("say stopped"),
+            "{text}"
+        );
+
+        // Enabled already, in the person's own formatting: no write at all.
+        let theirs = serde_json::to_string(&written).unwrap() + "\n";
+        std::fs::write(&path, &theirs).unwrap();
+        enable_hooks_in(Some(home.path()), s).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), theirs);
+    }
+
     #[test]
     fn replaces_non_object_root() {
         let out = merge_hooks(json!("garbage"), spec("codex")).unwrap();
         assert_eq!(hook_count(&out, "Stop"), 1);
     }
 
+    /// A second copy of ours is removed, with the group only it filled; a
+    /// group the person left empty is theirs and stays.
     #[test]
-    fn prunes_empty_groups_and_collapses_duplicates() {
+    fn collapses_duplicates_and_keeps_a_group_it_did_not_empty() {
+        let ours = hook_command(spec("claude"), "attention").unwrap();
         let input = json!({
             "hooks": {
                 "Notification": [
                     { "hooks": [] },
-                    { "hooks": [ { "type": "command", "command": hook_command(spec("claude"), "attention").unwrap() } ] }
+                    { "hooks": [ { "type": "command", "command": ours } ] },
+                    { "hooks": [ { "type": "command", "command": ours } ] }
                 ]
             }
         });
         let out = merge_hooks(input, spec("claude")).unwrap();
-        assert_eq!(hook_count(&out, "Notification"), 1);
-        assert!(command(&out, "Notification", 0).contains("notify;Hylla;attention"));
+        assert_eq!(hook_count(&out, "Notification"), 2, "{out}");
+        assert_eq!(out["hooks"]["Notification"][0], json!({ "hooks": [] }));
+        assert!(command(&out, "Notification", 1).contains("notify;Hylla;attention"));
     }
 
     #[cfg(unix)]
@@ -693,6 +1100,18 @@ mod tests {
 
     #[cfg(unix)]
     fn run_hook(cmd: &str, gate: bool, tmux_env: &[(&str, &str)]) -> (String, Vec<u8>) {
+        run_hook_with(cmd, gate, tmux_env, "")
+    }
+
+    /// [`run_hook`] with the hook's input on stdin, as the agent writes it.
+    #[cfg(unix)]
+    fn run_hook_with(
+        cmd: &str,
+        gate: bool,
+        tmux_env: &[(&str, &str)],
+        stdin: &str,
+    ) -> (String, Vec<u8>) {
+        use std::io::Write as _;
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let tty = dir.path().join("tty");
@@ -715,8 +1134,17 @@ mod tests {
         if gate {
             c.env(TERMINAL_ENV, "1");
         }
-        c.envs(tmux_env.iter().copied());
-        let out = c.output().unwrap();
+        c.envs(tmux_env.iter().copied())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        // A hook that never reads its input may exit before it is written.
+        match child.stdin.take().unwrap().write_all(stdin.as_bytes()) {
+            Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => panic!("stdin: {e}"),
+            _ => {}
+        }
+        let out = child.wait_with_output().unwrap();
         assert!(out.status.success(), "{out:?}");
         (
             String::from_utf8(out.stdout).unwrap(),

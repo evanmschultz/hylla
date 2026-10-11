@@ -32,6 +32,7 @@ export const COMMAND_GROUPS = [
   "Spaces",
   "Tabs",
   "Panes",
+  "Terminal",
   "Git",
   "Hylla",
   "Search",
@@ -56,6 +57,10 @@ export type CommandPaletteActionContext = {
   closeActiveTabOrPane: () => void;
   splitPaneRight: () => void;
   splitPaneDown: () => void;
+  /** Turns off what a killed program left on in the active terminal. */
+  resetTerminal: () => void;
+  /** Settings' list of every running terminal. */
+  openTerminalSessions: () => void;
   focusSearch: () => void;
   focusExplorerSearch: () => void;
   toggleSidebar: () => void;
@@ -244,6 +249,32 @@ export function createCommandItems(
       shortcutId: "pane.splitDown",
       disabledReason: splitDisabled,
       run: ctx.splitPaneDown,
+    },
+    {
+      id: "terminal.reset",
+      title: "Reset terminal",
+      group: "Terminal",
+      keywords: [
+        "mouse",
+        "scroll",
+        "garbage",
+        "escape codes",
+        "stuck",
+        "cursor",
+        "fix terminal",
+      ],
+      icon: TerminalIcon,
+      shortcutId: "terminal.reset",
+      disabledReason: activeTerminalTab ? undefined : "No terminal tab",
+      run: ctx.resetTerminal,
+    },
+    {
+      id: "terminal.sessions",
+      title: "Terminal sessions",
+      group: "Terminal",
+      keywords: ["terminals", "sessions", "close", "kill", "rename", "running"],
+      icon: TerminalIcon,
+      run: ctx.openTerminalSessions,
     },
     {
       id: "git.graph",

@@ -1,20 +1,28 @@
-//! The board channel through the real `hylla serve` binary: an answer written
-//! into `work.db` by ANOTHER process reaches the session as one
-//! `notifications/claude/channel` message, once, and never after a restart —
-//! and a serve that did not declare the channel neither advertises nor sends it.
+//! The board channel through the real `hylla serve` binary: an item ANOTHER
+//! process writes into `work.db` addressed to the serve's channel author —
+//! a comment, a card or an answer the person sends, through the same write
+//! core the desktop app and the phone use — reaches the session as one
+//! `notifications/claude/channel` message, is recorded as delivered, and is
+//! offered again to a later session until `hylla_card_ack` records it as
+//! received. A serve that did not declare the channel neither advertises nor
+//! sends it.
 //!
-//! Each "later" event is proven by a SENTINEL written after it: events of one
-//! scan go out in node-id order and every sentinel key sorts after the keys it
-//! guards, so a duplicate or a stray event would arrive BEFORE the sentinel.
+//! "Nothing else arrived" is proven by a SENTINEL written after the item it
+//! guards: a duplicate or a stray event would arrive before the sentinel.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
+use hylla_fe_api::card_answer::CardAnswerRunner;
+use hylla_fe_api::card_write::{card_comment, card_create};
+use hylla_fe_api::{CardCommentRequest, CardCreateRequest};
+use hylla_settings::SettingsDb;
 use hylla_work::{
-    Author, DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNode, WorkNodeKind,
+    Author, DeclaredColumns, NewCard, NewWorkNode, ReceiptStage, WorkEdgeKind, WorkGraph, WorkNode,
+    WorkNodeKind,
 };
 use serde_json::{Value, json};
 
@@ -24,9 +32,17 @@ mod settings_rows;
 use common::{ServeIo, response_ceiling, send_line};
 
 const CHANNEL_METHOD: &str = "notifications/claude/channel";
+const SENT_AGAIN: &str = "(sent again: not yet acknowledged)";
 const CARD: &str = "c-board";
+const OTHER_CARD: &str = "c-other";
+const TITLE: &str = "channel card";
+/// The channel author, and the board's one default recipient.
 const ASKER: &str = "orchestrator";
+/// Who the person's writes are written as.
+const PERSON: &str = "developer";
 const INTERVAL_MS: u64 = 50;
+/// A column every `settings.db` declares from its first migration.
+const COLUMN: &str = "backlog";
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -35,7 +51,8 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// A data root holding the embedding route and the channel's cadence row.
+    /// A data root holding the embedding route, the channel's cadence row and
+    /// the channel author as the board's default recipient.
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         let data_dir = dir.path().join("state");
@@ -46,6 +63,11 @@ impl Fixture {
             "board.channel",
             &format!("{{\"poll_interval_ms\":{INTERVAL_MS}}}"),
         );
+        settings_rows::settings_set(
+            &data_dir,
+            "board.recipients",
+            &format!("{{\"default\":[\"{ASKER}\"]}}"),
+        );
         let work_db = Utf8PathBuf::from_path_buf(data_dir.join("work.db")).expect("utf8 work db");
         Self {
             _dir: dir,
@@ -54,13 +76,75 @@ impl Fixture {
         }
     }
 
-    /// A SEPARATE handle on `work.db`, as the desktop app holds one.
-    async fn work(&self) -> WorkGraph {
+    fn cascade(&self) -> Cascade {
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
-        WorkGraph::open_at(&self.work_db, &cascade)
+        cascade.push(Layer::from_pairs(std::iter::once((
+            "HYLLA_DATA_DIR".to_owned(),
+            self.data_dir.to_str().expect("utf8").to_owned(),
+        ))));
+        cascade
+    }
+
+    /// A SEPARATE handle on `work.db`, as the desktop app holds one.
+    async fn work(&self) -> WorkGraph {
+        WorkGraph::open_at(&self.work_db, &self.cascade())
             .await
             .expect("open work graph")
+    }
+
+    async fn settings(&self) -> SettingsDb {
+        SettingsDb::open(
+            Utf8PathBuf::from_path_buf(self.data_dir.join("settings.db")).expect("utf8"),
+        )
+        .await
+        .expect("open settings.db")
+    }
+
+    /// The person's comment on `card`, through the write core every host
+    /// uses; answers the comment's id.
+    async fn comment(&self, card: &str, key: &str, text: &str, to: &[&str]) -> String {
+        let work = self.work().await;
+        let card_id = work
+            .id_for(WorkNodeKind::Card, card)
+            .expect("card id")
+            .to_string();
+        card_comment(
+            &work,
+            &self.settings().await,
+            &author(PERSON),
+            CardCommentRequest {
+                card_id,
+                key: key.to_owned(),
+                text: text.to_owned(),
+                to: Some(names(to)),
+                attachments: Vec::new(),
+                markups: Vec::new(),
+                label: None,
+            },
+        )
+        .await
+        .expect("the person's comment")
+        .node_id
+    }
+
+    /// The person's answers, as the desktop app makes them.
+    async fn runner(&self) -> CardAnswerRunner {
+        let cascade = self.cascade();
+        CardAnswerRunner::open(
+            self.settings().await,
+            hylla_audit::AuditDb::open(
+                Utf8PathBuf::from_path_buf(self.data_dir.join("audit.db")).expect("utf8"),
+            )
+            .await
+            .expect("open audit.db"),
+            hylla_config::resolve_data_dirs(&cascade, None).expect("data dirs"),
+            cascade,
+            author(PERSON),
+            hylla_fe_api::GateProgram::new(env!("CARGO_BIN_EXE_hylla")).expect("absolute"),
+        )
+        .await
+        .expect("the answer runner opens")
     }
 }
 
@@ -68,59 +152,123 @@ fn author(name: &str) -> Author {
     Author::new(name).expect("author")
 }
 
-async fn card(work: &WorkGraph) -> WorkNode {
+fn names(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| (*s).to_owned()).collect()
+}
+
+/// A card the channel author made for itself, addressed to no one.
+async fn card(work: &WorkGraph, key: &str) -> WorkNode {
     work.create_card(
         NewCard {
-            key: CARD.to_owned(),
+            key: key.to_owned(),
             author: author(ASKER),
-            title: "channel card".to_owned(),
-            column: "todo".to_owned(),
+            title: TITLE.to_owned(),
+            column: COLUMN.to_owned(),
             body: String::new(),
+            to: Vec::new(),
         },
-        &DeclaredColumns::new(["todo"]).expect("columns"),
+        &DeclaredColumns::new([COLUMN]).expect("columns"),
     )
     .await
     .expect("card")
 }
 
+/// A comment written straight into `work.db`, by anyone, to anyone.
+async fn raw_comment(work: &WorkGraph, card: &str, key: &str, by: &str, to: &[&str]) -> WorkNode {
+    let card = work.id_for(WorkNodeKind::Card, card).expect("card id");
+    work.create(
+        NewWorkNode {
+            kind: WorkNodeKind::Comment,
+            key: key.to_owned(),
+            author: author(by),
+            body: format!("{key} says"),
+            to: names(to),
+        },
+        &[(WorkEdgeKind::On, card)],
+    )
+    .await
+    .expect("comment")
+}
+
 async fn ask(work: &WorkGraph, key: &str, by: &str) -> WorkNode {
-    let card = work
-        .node(&work.id_for(WorkNodeKind::Card, CARD).expect("card id"))
-        .await
-        .expect("card");
+    let card = work.id_for(WorkNodeKind::Card, CARD).expect("card id");
     work.create(
         NewWorkNode {
             kind: WorkNodeKind::Question,
             key: key.to_owned(),
             author: author(by),
             body: format!("{key}?"),
+            to: Vec::new(),
         },
-        &[(WorkEdgeKind::On, card.id)],
+        &[(WorkEdgeKind::On, card)],
     )
     .await
     .expect("question")
 }
 
-async fn answer(work: &WorkGraph, question: &WorkNode, body: &str) -> WorkNode {
-    work.answer(question, author("evan"), body)
+/// Every `(recipient, stage)` recorded on `item`, in the order written.
+async fn receipts(work: &WorkGraph, item: &str) -> Vec<(String, ReceiptStage)> {
+    let id = hylla_fe_api::parse_node_id(item).expect("item id");
+    work.receipts_of(std::slice::from_ref(&id))
         .await
-        .expect("answer")
+        .expect("receipts")
+        .remove(&id)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| (r.to, r.stage))
+        .collect()
+}
+
+/// Waits until `item` carries a `stage` receipt from the channel author. The
+/// serve writes `delivered` just after the send, so the event can reach the
+/// test before the row does; the wait ends on the row, bounded by the same
+/// backstop every serve response is.
+async fn await_receipt(work: &WorkGraph, item: &str, stage: ReceiptStage) {
+    let started = Instant::now();
+    let want = (ASKER.to_owned(), stage);
+    loop {
+        if receipts(work, item).await.contains(&want) {
+            return;
+        }
+        assert!(
+            started.elapsed() < response_ceiling(),
+            "no {stage:?} receipt on {item} within {:?}",
+            response_ceiling()
+        );
+        tokio::time::sleep(Duration::from_millis(INTERVAL_MS)).await;
+    }
 }
 
 struct Serve {
     child: Child,
     stdin: Option<ChildStdin>,
     io: ServeIo,
+    next_id: u64,
 }
 
 impl Serve {
-    /// `hylla serve`, watching `ASKER` when `channel` is set.
+    /// `hylla serve`, watching for `ASKER` when `channel` is set.
     fn spawn(data_dir: &Path, channel: bool) -> Self {
         let mut command = settings_rows::hylla(data_dir);
         command.arg("serve");
         if channel {
             command.args(["--board-channel", ASKER]);
         }
+        Self::spawn_command(command)
+    }
+
+    /// `hylla serve` pinned to `card` as `agent`, watching for `agent`.
+    fn spawn_pinned(data_dir: &Path, card: &str, agent: &str) -> Self {
+        let mut command = settings_rows::hylla(data_dir);
+        command.args([
+            "serve",
+            "--card-id",
+            card,
+            "--agent-id",
+            agent,
+            "--board-channel",
+            agent,
+        ]);
         Self::spawn_command(command)
     }
 
@@ -148,7 +296,12 @@ impl Serve {
             .expect("spawn hylla serve");
         let stdin = child.stdin.take();
         let io = ServeIo::attach(&mut child);
-        Self { child, stdin, io }
+        Self {
+            child,
+            stdin,
+            io,
+            next_id: 2,
+        }
     }
 
     fn send(&mut self, msg: &Value) {
@@ -182,6 +335,25 @@ impl Serve {
         msg["params"].clone()
     }
 
+    /// Calls `tool` and returns its response. A channel event in between is a
+    /// failure: each test calls only once nothing is due.
+    fn call(&mut self, tool: &str, arguments: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        }));
+        let msg = self.recv();
+        assert_eq!(msg["id"], json!(id), "{msg}");
+        msg
+    }
+
+    /// `hylla_card_ack` for `item` on `card`.
+    fn ack(&mut self, card: &str, item: &str) -> Value {
+        self.call("hylla_card_ack", json!({"card_key": card, "item_id": item}))
+    }
+
     /// Closes stdin, requires a clean exit, and returns what stdout still held.
     fn finish(mut self) -> Vec<Value> {
         drop(self.stdin.take());
@@ -200,30 +372,32 @@ fn channel_events(lines: &[Value]) -> Vec<&Value> {
         .collect()
 }
 
-fn assert_answer_event(event: &Value, question: &WorkNode, answer: &WorkNode) {
-    assert_eq!(event["meta"]["kind"], json!("answer"), "{event}");
+fn refusal(response: &Value) -> &str {
+    response["error"]["data"]["hylla_error"]
+        .as_str()
+        .unwrap_or_else(|| panic!("not a typed refusal: {response}"))
+}
+
+fn assert_comment_event(event: &Value, item: &str, text: &str) {
+    assert_eq!(event["meta"]["kind"], json!("comment"), "{event}");
     assert_eq!(event["meta"]["card_id"], json!(CARD), "{event}");
+    assert_eq!(event["meta"]["item_id"], json!(item), "{event}");
+    assert_eq!(event["meta"]["to"], json!(ASKER), "{event}");
     assert_eq!(
-        event["meta"]["question_id"],
-        json!(question.id.to_string()),
-        "{event}"
-    );
-    assert_eq!(
-        event["meta"]["answer_id"],
-        json!(answer.id.to_string()),
+        event["content"],
+        json!(format!("{PERSON} commented on {CARD} \"{TITLE}\":\n{text}")),
         "{event}"
     );
 }
 
+/// THE NAMED TEST (DL-554 item 1). A comment the person sends through the
+/// shared write core reaches the session once, is recorded as delivered, and
+/// the session's ack records it as received; a second ack writes nothing.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_answer_from_another_process_reaches_the_session_once() {
+async fn a_comment_the_person_sends_reaches_the_session_once_and_its_ack_is_recorded() {
     let fixture = Fixture::new();
     let work = fixture.work().await;
-    card(&work).await;
-    let old = ask(&work, "a-old", ASKER).await;
-    answer(&work, &old, "answered before serve started").await;
-    let mine = ask(&work, "a-mine", ASKER).await;
-    let theirs = ask(&work, "b-theirs", "someone-else").await;
+    card(&work, CARD).await;
 
     let mut serve = Serve::spawn(&fixture.data_dir, true);
     let init = serve.initialize();
@@ -232,148 +406,294 @@ async fn an_answer_from_another_process_reaches_the_session_once() {
         json!({}),
         "{init}"
     );
-    assert!(
-        init["instructions"]
-            .as_str()
-            .is_some_and(|s| s.contains("hylla_board_get")),
-        "{init}"
-    );
+    let instructions = init["instructions"].as_str().expect("instructions");
+    for word in ["card", "comment", "answer", "follow_up", "hylla_card_ack"] {
+        assert!(instructions.contains(word), "{word}: {instructions}");
+    }
 
-    let mine_answer = answer(&work, &mine, "yes, ship it").await;
-    answer(&work, &theirs, "not yours").await;
+    let said = fixture
+        .comment(CARD, "c-said", "Look at the login page.", &[ASKER])
+        .await;
     let event = serve.next_event();
-    assert_answer_event(&event, &mine, &mine_answer);
+    assert_comment_event(&event, &said, "Look at the login page.");
+    await_receipt(&work, &said, ReceiptStage::Delivered).await;
+
+    let acked = serve.ack(CARD, &said);
+    let first = &acked["result"]["structuredContent"];
+    assert_eq!(first["written"], json!(true), "{acked}");
+    assert_eq!(first["recipient"], json!(ASKER), "{acked}");
     assert_eq!(
-        event["content"],
-        json!("evan answered: a-mine?\nyes, ship it"),
-        "{event}"
+        receipts(&work, &said).await,
+        vec![
+            (ASKER.to_owned(), ReceiptStage::Delivered),
+            (ASKER.to_owned(), ReceiptStage::Received),
+        ]
     );
+    let again = serve.ack(CARD, &said);
+    let second = &again["result"]["structuredContent"];
+    assert_eq!(second["written"], json!(false), "{again}");
+    assert_eq!(second["receipt_id"], first["receipt_id"], "{again}");
+    assert_eq!(second["at"], first["at"], "{again}");
+    assert_eq!(receipts(&work, &said).await.len(), 2, "a second ack wrote");
 
-    let sentinel = ask(&work, "z-sentinel", ASKER).await;
-    let sentinel_answer = answer(&work, &sentinel, "done").await;
-    assert_answer_event(&serve.next_event(), &sentinel, &sentinel_answer);
-
+    let sentinel = fixture.comment(CARD, "z-sentinel", "done", &[ASKER]).await;
+    assert_comment_event(&serve.next_event(), &sentinel, "done");
     let rest = serve.finish();
-    assert!(channel_events(&rest).is_empty(), "stray events: {rest:?}");
-
-    // A restart replays nothing: the first event it sends is the one written
-    // after it started.
-    let mut restarted = Serve::spawn(&fixture.data_dir, true);
-    restarted.initialize();
-    let after = ask(&work, "z2-after-restart", ASKER).await;
-    let after_answer = answer(&work, &after, "again").await;
-    assert_answer_event(&restarted.next_event(), &after, &after_answer);
-    let rest = restarted.finish();
     assert!(channel_events(&rest).is_empty(), "stray events: {rest:?}");
 }
 
-/// A session that ends on an error exits non-zero on its own, its client still holding stdin, and
-/// closes its audit run as `failed`. The watcher is broken after a tool call opened the run: a
-/// question row it can no longer decode, then a write that moves the head so the next poll reads
-/// it.
+/// A card the person makes arrives as `card`, and an answer they send through
+/// the desktop's answer path arrives as `answer`, addressed to the asker.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_session_that_fails_closes_its_audit_run_as_failed() {
+async fn a_card_and_an_answer_the_person_sends_arrive_as_their_own_kinds() {
     let fixture = Fixture::new();
     let work = fixture.work().await;
-    card(&work).await;
-    ask(&work, "a-mine", ASKER).await;
+    let on = card(&work, CARD).await;
+    let question = ask(&work, "q-which", ASKER).await;
 
     let mut serve = Serve::spawn(&fixture.data_dir, true);
     serve.initialize();
-    serve.send(&json!({
-        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-        "params": {"name": "hylla_board_get", "arguments": {}},
-    }));
-    let answered = serve.recv();
-    assert_eq!(answered["id"], json!(2), "{answered}");
 
-    // Counted from the rows the statement itself returned.
-    let corrupted: Vec<String> = rusqlite::Connection::open(fixture.work_db.as_std_path())
-        .expect("open work.db")
-        .prepare("UPDATE nodes SET content = 'not a payload' WHERE kind = ?1 RETURNING kind")
-        .expect("prepare the corruption")
-        .query_map([WorkNodeKind::Question.as_str()], |row| row.get(0))
-        .expect("corrupt the question")
-        .collect::<Result<_, _>>()
-        .expect("corrupted rows");
-    assert_eq!(
-        corrupted,
-        [WorkNodeKind::Question.as_str()],
-        "exactly the one question row"
-    );
-    ask(&work, "b-moves-the-head", "someone-else").await;
-
-    serve
-        .io
-        .wait_for_stderr(&mut serve.child, "board channel could not read work.db");
-    // A failed serve exits on its own, its client still holding stdin open.
-    let deadline = std::time::Instant::now() + response_ceiling();
-    let status = loop {
-        if let Some(status) = serve.child.try_wait().expect("poll hylla serve") {
-            break status;
-        }
-        if std::time::Instant::now() >= deadline {
-            let _ = serve.child.kill();
-            let _ = serve.child.wait();
-            panic!("the serve outlived a broken watcher");
-        }
-        std::thread::sleep(Duration::from_millis(INTERVAL_MS));
-    };
-    assert!(!status.success(), "a broken watcher must end the serve");
-    drop(serve.stdin.take());
-    serve.io.join();
-
-    let audit = hylla_audit::AuditDb::open(
-        Utf8PathBuf::from_path_buf(fixture.data_dir.join("audit.db")).expect("utf8"),
+    let made = card_create(
+        &work,
+        &fixture.settings().await,
+        &author(PERSON),
+        CardCreateRequest {
+            key: "k-new".to_owned(),
+            title: "Fix the login".to_owned(),
+            body: "It loops.".to_owned(),
+            column: COLUMN.to_owned(),
+            to: Some(names(&[ASKER])),
+            attachments: Vec::new(),
+        },
     )
     .await
-    .expect("open audit.db");
-    let runs = audit
-        .runs_by_agent("board-channel-test", None)
+    .expect("the person's card");
+    let event = serve.next_event();
+    assert_eq!(event["meta"]["kind"], json!("card"), "{event}");
+    assert_eq!(event["meta"]["card_id"], json!("k-new"), "{event}");
+    assert_eq!(event["meta"]["item_id"], json!(made.card_id), "{event}");
+    assert_eq!(
+        event["content"],
+        json!(format!(
+            "{PERSON} made card k-new: Fix the login\nIt loops."
+        )),
+        "{event}"
+    );
+
+    let answered = fixture
+        .runner()
         .await
-        .expect("runs");
-    assert_eq!(runs.items.len(), 1, "{:?}", runs.items);
-    assert_eq!(runs.items[0].outcome, "failed", "{:?}", runs.items[0]);
-    assert!(runs.items[0].ended_ms.is_some(), "{:?}", runs.items[0]);
+        .answer_with_files(
+            on.id.as_str(),
+            question.id.as_str(),
+            "The second one.",
+            Vec::new(),
+            Some(names(&[ASKER])),
+        )
+        .await
+        .expect("the person's answer");
+    let event = serve.next_event();
+    assert_eq!(event["meta"]["kind"], json!("answer"), "{event}");
+    assert_eq!(event["meta"]["card_id"], json!(CARD), "{event}");
+    assert_eq!(
+        event["meta"]["item_id"],
+        json!(answered.answer_id),
+        "{event}"
+    );
+    assert_eq!(
+        event["meta"]["question_id"],
+        json!(question.id.to_string()),
+        "{event}"
+    );
+    assert!(
+        event["meta"]["to"]
+            .as_str()
+            .is_some_and(|to| to.split(',').any(|name| name == ASKER)),
+        "the asker is a recipient: {event}"
+    );
+    assert_eq!(
+        event["content"],
+        json!(format!("{PERSON} answered: q-which?\nThe second one.")),
+        "{event}"
+    );
+    let rest = serve.finish();
+    assert!(channel_events(&rest).is_empty(), "stray events: {rest:?}");
 }
 
-/// No flag: the cadence row alone declares nothing and sends nothing within
-/// forty intervals of an answer the on-test sees within one or two.
+/// What is addressed to someone else, to no one, or written by the channel
+/// author itself never goes out: the first event is the sentinel written
+/// after all of them.
 #[tokio::test(flavor = "multi_thread")]
-async fn with_the_channel_off_nothing_is_declared_or_sent() {
+async fn what_is_not_addressed_to_the_author_or_is_its_own_never_goes_out() {
     let fixture = Fixture::new();
     let work = fixture.work().await;
-    card(&work).await;
-    let mine = ask(&work, "a-mine", ASKER).await;
+    card(&work, CARD).await;
+    raw_comment(&work, CARD, "a-builder", PERSON, &["builder"]).await;
+    raw_comment(&work, CARD, "b-no-one", PERSON, &[]).await;
+    raw_comment(&work, CARD, "c-own", ASKER, &[ASKER]).await;
 
-    let mut serve = Serve::spawn(&fixture.data_dir, false);
-    let init = serve.initialize();
-    assert!(init["capabilities"].get("experimental").is_none(), "{init}");
-    assert!(init.get("instructions").is_none(), "{init}");
-
-    answer(&work, &mine, "yes").await;
-    tokio::time::sleep(Duration::from_millis(40 * INTERVAL_MS)).await;
-    serve.send(&json!({
-        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-        "params": {"name": "hylla_board_get", "arguments": {}},
-    }));
-    let mut seen = Vec::new();
-    loop {
-        let msg = serve.recv();
-        let done = msg["id"] == json!(2);
-        seen.push(msg);
-        if done {
-            break;
-        }
-    }
-    seen.extend(serve.finish());
-    assert!(channel_events(&seen).is_empty(), "sent while off: {seen:?}");
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    raw_comment(&work, CARD, "d-builder-later", PERSON, &["builder"]).await;
+    let sentinel = fixture.comment(CARD, "z-sentinel", "done", &[ASKER]).await;
+    assert_comment_event(&serve.next_event(), &sentinel, "done");
+    let rest = serve.finish();
+    assert!(channel_events(&rest).is_empty(), "stray events: {rest:?}");
 }
 
-/// A minted `.mcp.json` entry routes hylla through the gate built into `hylla`. The capability
-/// and the event must cross it unchanged.
+/// Items written while no session ran go out on the first poll, oldest
+/// first. One the session never acknowledged is offered to the next session,
+/// marked as sent again; one it acknowledged never is.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_capability_and_the_event_cross_lagom() {
+async fn waiting_items_arrive_on_the_first_poll_and_only_unacknowledged_ones_come_again() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    let read = fixture.comment(CARD, "a-read", "first", &[ASKER]).await;
+    let unread = fixture.comment(CARD, "b-unread", "second", &[ASKER]).await;
+
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    assert_comment_event(&serve.next_event(), &read, "first");
+    assert_comment_event(&serve.next_event(), &unread, "second");
+    await_receipt(&work, &unread, ReceiptStage::Delivered).await;
+    let acked = serve.ack(CARD, &read);
+    assert_eq!(
+        acked["result"]["structuredContent"]["written"],
+        json!(true),
+        "{acked}"
+    );
+    let rest = serve.finish();
+    assert!(channel_events(&rest).is_empty(), "stray events: {rest:?}");
+
+    let mut restarted = Serve::spawn(&fixture.data_dir, true);
+    restarted.initialize();
+    let again = restarted.next_event();
+    assert_eq!(again["meta"]["item_id"], json!(unread), "{again}");
+    assert_eq!(
+        again["content"],
+        json!(format!(
+            "{PERSON} commented on {CARD} \"{TITLE}\": {SENT_AGAIN}\nsecond"
+        )),
+        "{again}"
+    );
+    let sentinel = fixture.comment(CARD, "z-sentinel", "done", &[ASKER]).await;
+    assert_comment_event(&restarted.next_event(), &sentinel, "done");
+    let rest = restarted.finish();
+    assert!(channel_events(&rest).is_empty(), "stray events: {rest:?}");
+    assert_eq!(
+        receipts(&work, &read).await,
+        vec![
+            (ASKER.to_owned(), ReceiptStage::Delivered),
+            (ASKER.to_owned(), ReceiptStage::Received),
+        ],
+        "an acknowledged item was handed over again"
+    );
+}
+
+/// The ack refuses, each by its own code and writing nothing: a serve with no
+/// channel, an item that is not on the card named, an item not addressed to
+/// the channel author, and, on a pinned serve, another card.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ack_refuses_what_it_cannot_acknowledge() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    card(&work, OTHER_CARD).await;
+    let elsewhere = raw_comment(&work, OTHER_CARD, "a-elsewhere", PERSON, &["builder"]).await;
+    let for_builder = raw_comment(&work, CARD, "b-for-builder", PERSON, &["builder"]).await;
+    let mine = raw_comment(&work, CARD, "c-mine", PERSON, &[ASKER]).await;
+
+    let mut off = Serve::spawn(&fixture.data_dir, false);
+    off.initialize();
+    let refused = off.ack(CARD, mine.id.as_str());
+    assert_eq!(refusal(&refused), "board-channel-off", "{refused}");
+    off.finish();
+
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    let event = serve.next_event();
+    assert_eq!(
+        event["meta"]["item_id"],
+        json!(mine.id.to_string()),
+        "{event}"
+    );
+    let refused = serve.ack(CARD, elsewhere.id.as_str());
+    assert_eq!(refusal(&refused), "item-not-on-card", "{refused}");
+    let refused = serve.ack(CARD, for_builder.id.as_str());
+    assert_eq!(refusal(&refused), "not-addressed", "{refused}");
+    serve.finish();
+
+    let mut pinned = Serve::spawn_pinned(&fixture.data_dir, CARD, "builder");
+    pinned.initialize();
+    let event = pinned.next_event();
+    assert_eq!(
+        event["meta"]["item_id"],
+        json!(for_builder.id.to_string()),
+        "{event}"
+    );
+    let refused = pinned.ack(OTHER_CARD, elsewhere.id.as_str());
+    assert_eq!(refusal(&refused), "card-outside-pin", "{refused}");
+    pinned.finish();
+
+    for (item, want) in [
+        (&elsewhere, vec![]),
+        (
+            &for_builder,
+            vec![("builder".to_owned(), ReceiptStage::Delivered)],
+        ),
+        (&mine, vec![(ASKER.to_owned(), ReceiptStage::Delivered)]),
+    ] {
+        assert_eq!(
+            receipts(&work, item.id.as_str()).await,
+            want,
+            "a refused ack wrote on {}",
+            item.id
+        );
+    }
+}
+
+/// A serve pinned to one card receives only that card's items, even ones
+/// addressed to its agent on another card.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pinned_serve_receives_only_its_own_cards_items() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    card(&work, OTHER_CARD).await;
+    raw_comment(&work, OTHER_CARD, "a-other", PERSON, &["builder"]).await;
+    let own = raw_comment(&work, CARD, "b-own", PERSON, &["builder"]).await;
+
+    let mut serve = Serve::spawn_pinned(&fixture.data_dir, CARD, "builder");
+    serve.initialize();
+    let event = serve.next_event();
+    assert_eq!(
+        event["meta"]["item_id"],
+        json!(own.id.to_string()),
+        "{event}"
+    );
+    raw_comment(&work, OTHER_CARD, "c-other-later", PERSON, &["builder"]).await;
+    let sentinel = raw_comment(&work, CARD, "z-sentinel", PERSON, &["builder"]).await;
+    let event = serve.next_event();
+    assert_eq!(
+        event["meta"]["item_id"],
+        json!(sentinel.id.to_string()),
+        "{event}"
+    );
+    let rest = serve.finish();
+    assert!(channel_events(&rest).is_empty(), "stray events: {rest:?}");
+}
+
+/// A minted `.mcp.json` entry routes hylla through the gate built into
+/// `hylla`, whose own probe initialises the serve before the session does.
+/// With items already waiting and a 50 ms poll, the serve may notify while
+/// that probe waits for its replies: twenty times over, the capability, every
+/// waiting event and every ack still cross the gate.
+#[tokio::test(flavor = "multi_thread")]
+async fn through_the_gate_waiting_items_arrive_and_are_acknowledged_every_time() {
+    const RUNS: usize = 20;
+    const BACKLOG: usize = 3;
     let fixture = Fixture::new();
     let keep: hylla_harness::Policy =
         serde_json::from_value(json!({"default_presence": "keep"})).expect("policy");
@@ -401,20 +721,142 @@ async fn the_capability_and_the_event_cross_lagom() {
     let no_path = fixture.data_dir.with_file_name("empty-path");
     std::fs::create_dir_all(&no_path).expect("create the empty PATH dir");
     let work = fixture.work().await;
-    card(&work).await;
-    let mine = ask(&work, "a-mine", ASKER).await;
+    card(&work, CARD).await;
 
-    let mut serve = Serve::spawn_behind_gate(&record_path, &fixture.data_dir, &no_path);
-    let init = serve.initialize();
+    for run in 0..RUNS {
+        let mut waiting = Vec::new();
+        for n in 0..BACKLOG {
+            let text = format!("run {run:02} item {n}");
+            let key = format!("r{run:02}-{n}");
+            waiting.push((fixture.comment(CARD, &key, &text, &[ASKER]).await, text));
+        }
+        let mut serve = Serve::spawn_behind_gate(&record_path, &fixture.data_dir, &no_path);
+        let init = serve.initialize();
+        assert_eq!(
+            init["capabilities"]["experimental"]["claude/channel"],
+            json!({}),
+            "run {run}: {init}"
+        );
+        for (item, text) in &waiting {
+            assert_comment_event(&serve.next_event(), item, text);
+        }
+        for (item, _) in &waiting {
+            await_receipt(&work, item, ReceiptStage::Delivered).await;
+            let acked = serve.ack(CARD, item);
+            assert_eq!(
+                acked["result"]["structuredContent"]["written"],
+                json!(true),
+                "run {run}: {acked}"
+            );
+            assert_eq!(
+                receipts(&work, item).await.last(),
+                Some(&(ASKER.to_owned(), ReceiptStage::Received)),
+                "run {run}"
+            );
+        }
+        let rest = serve.finish();
+        assert!(
+            channel_events(&rest).is_empty(),
+            "run {run}: stray events: {rest:?}"
+        );
+    }
+}
+
+/// A session that ends on an error exits non-zero on its own, its client still holding stdin, and
+/// closes its audit run as `failed`. The watcher is broken after a tool call opened the run: a
+/// question row it can no longer decode, then a write that moves the head so the next poll reads
+/// it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_fails_closes_its_audit_run_as_failed() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    ask(&work, "a-mine", ASKER).await;
+
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    serve.call("hylla_board_get", json!({}));
+
+    // Counted from the rows the statement itself returned.
+    let corrupted: Vec<String> = rusqlite::Connection::open(fixture.work_db.as_std_path())
+        .expect("open work.db")
+        .prepare("UPDATE nodes SET content = 'not a payload' WHERE kind = ?1 RETURNING kind")
+        .expect("prepare the corruption")
+        .query_map([WorkNodeKind::Question.as_str()], |row| row.get(0))
+        .expect("corrupt the question")
+        .collect::<Result<_, _>>()
+        .expect("corrupted rows");
     assert_eq!(
-        init["capabilities"]["experimental"]["claude/channel"],
-        json!({}),
-        "{init}"
+        corrupted,
+        [WorkNodeKind::Question.as_str()],
+        "exactly the one question row"
     );
-    let mine_answer = answer(&work, &mine, "yes").await;
-    assert_answer_event(&serve.next_event(), &mine, &mine_answer);
-    let rest = serve.finish();
-    assert!(channel_events(&rest).is_empty(), "stray events: {rest:?}");
+    ask(&work, "b-moves-the-head", "someone-else").await;
+
+    serve
+        .io
+        .wait_for_stderr(&mut serve.child, "board channel could not use work.db");
+    // A failed serve exits on its own, its client still holding stdin open.
+    let deadline = Instant::now() + response_ceiling();
+    let status = loop {
+        if let Some(status) = serve.child.try_wait().expect("poll hylla serve") {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = serve.child.kill();
+            let _ = serve.child.wait();
+            panic!("the serve outlived a broken watcher");
+        }
+        std::thread::sleep(Duration::from_millis(INTERVAL_MS));
+    };
+    assert!(!status.success(), "a broken watcher must end the serve");
+    drop(serve.stdin.take());
+    serve.io.join();
+
+    let audit = hylla_audit::AuditDb::open(
+        Utf8PathBuf::from_path_buf(fixture.data_dir.join("audit.db")).expect("utf8"),
+    )
+    .await
+    .expect("open audit.db");
+    let runs = audit
+        .runs_by_agent("board-channel-test", None)
+        .await
+        .expect("runs");
+    assert_eq!(runs.items.len(), 1, "{:?}", runs.items);
+    assert_eq!(runs.items[0].outcome, "failed", "{:?}", runs.items[0]);
+    assert!(runs.items[0].ended_ms.is_some(), "{:?}", runs.items[0]);
+}
+
+/// No flag: the cadence row alone declares nothing and sends nothing within
+/// forty intervals of a comment the on-test sees within one or two.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_the_channel_off_nothing_is_declared_or_sent() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+
+    let mut serve = Serve::spawn(&fixture.data_dir, false);
+    let init = serve.initialize();
+    assert!(init["capabilities"].get("experimental").is_none(), "{init}");
+    assert!(init.get("instructions").is_none(), "{init}");
+
+    fixture.comment(CARD, "c-said", "hello", &[ASKER]).await;
+    tokio::time::sleep(Duration::from_millis(40 * INTERVAL_MS)).await;
+    serve.send(&json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "hylla_board_get", "arguments": {}},
+    }));
+    let mut seen = Vec::new();
+    loop {
+        let msg = serve.recv();
+        let done = msg["id"] == json!(2);
+        seen.push(msg);
+        if done {
+            break;
+        }
+    }
+    seen.extend(serve.finish());
+    assert!(channel_events(&seen).is_empty(), "sent while off: {seen:?}");
 }
 
 /// `hylla serve <args>` against `data_dir` with stdin closed: it must refuse

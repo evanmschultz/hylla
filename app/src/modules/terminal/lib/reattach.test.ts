@@ -1,10 +1,8 @@
 import { hydrateTabs, serializeTabs } from "@/modules/spaces/lib/serialize";
 import type { TerminalTab } from "@/modules/tabs/lib/useTabs";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { findLeafLaunch, isLeaf, type PaneNode, setLeafLaunch } from "./panes";
 import { claimLiveShells, restoredLaunches } from "./reattach";
-
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 function tab(id: number, tree: PaneNode): TerminalTab {
   return {

@@ -4,7 +4,8 @@
 //! `code` is the orchestrator (containment, hierarchical
 //! IDs); `ids` is the pure containment/ID-composition helper it uses;
 //! `registry` is the store-backed stable-slug lookup that keeps a
-//! declaration's primary ID unchanged across a rename (SPEC §6.9); `doc` is
+//! declaration's primary ID unchanged across any number of renames (SPEC
+//! §6.9); `doc` is
 //! the markdown section slug-chain builder (also registry-backed); `docload`
 //! is the `doc.Doc`->`doc.Page` spine builder for non-byte-addressable
 //! formats (PDF/EPUB) sourced from a `hylla_doc::DocLoader`; `chunk` splits
@@ -37,4 +38,4 @@ pub use plain::{
     JSONL_FILE_KIND, JSONL_RECORD_KIND, PLAIN_TEXT_CHUNK_KIND, PLAIN_TEXT_FILE_KIND,
     PLAIN_TEXT_LABEL, TextRouteError, build_jsonl, build_plain_text,
 };
-pub use registry::{NodeLookup, SlotResolution};
+pub use registry::NodeLookup;

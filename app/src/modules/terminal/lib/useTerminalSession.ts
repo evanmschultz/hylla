@@ -39,6 +39,7 @@ import {
   reattachPty,
 } from "./pty-bridge";
 import { attachRemote, type RemoteTarget } from "./remote-bridge";
+import { noteTerminalActivity } from "./terminalNames";
 import "../block/block.css";
 import { ensureAgentActivityListener, isAgentActivePty } from "./agentActivity";
 import {
@@ -51,6 +52,7 @@ import {
   configureRendererPool,
   discardRetainedSlot,
   disposeLeafSlot,
+  ensureTerminalFace,
   focusSlot,
   focusSlotOnShow,
   getLiveSlotForLeaf,
@@ -66,6 +68,7 @@ import {
 } from "./rendererPool";
 import { applySoftKeyboard, subscribeSoftKeyboard } from "./softKeyboard";
 import { ownedByAnother, type Screen, watchOwnership } from "./terminalOwner";
+import { selectedText } from "./textLayer";
 
 type Callbacks = {
   onSearchReady?: (addon: SearchAddon) => void;
@@ -233,7 +236,7 @@ function writePty(
 
 // Link words are the phone's: RemoteNotConnected and a dropped link's
 // RemoteError only ever come from its router.
-const LINK_AWAY_WORDS = `The phone can't reach your computer. ${TYPING_NOT_SENT}`;
+const LINK_AWAY_WORDS = `This device can't reach your computer. ${TYPING_NOT_SENT}`;
 
 function writeFailed(
   leafId: number,
@@ -388,7 +391,8 @@ export function clearLeafBlockSelection(leafId: number): boolean {
 }
 
 export function leafGridSelection(leafId: number): string | null {
-  const sel = getSlotForLeaf(leafId)?.term.getSelection() ?? "";
+  const term = getSlotForLeaf(leafId)?.term;
+  const sel = term ? selectedText(term) : "";
   return sel.length > 0 ? sel : null;
 }
 
@@ -511,6 +515,15 @@ export function ptyIdForLeaf(leafId: number): number | null {
   return sessions.get(leafId)?.pty?.id ?? null;
 }
 
+/**
+ * The desktop's own id for the shell behind `leafId`: the pty it opened
+ * here, or the desktop session this page mirrors. `null` when neither.
+ */
+export function desktopPtyForLeaf(leafId: number): number | null {
+  const s = sessions.get(leafId);
+  return s?.pty?.id ?? s?.remote?.sessionId ?? null;
+}
+
 export function subscribePtyId(leafId: number, cb: () => void): () => void {
   let set = ptyIdListeners.get(leafId);
   if (!set) {
@@ -629,6 +642,22 @@ ensureAgentActivityListener((ptyId) => {
   if (s) scheduleHiddenRelease(leafId, s);
 });
 
+/**
+ * Why typing sent now would reach no shell, or null when it would. The
+ * bridge below and xterm's disabled stdin both drop typing without a word, so
+ * a paste asks first and is never shown as done when it went nowhere.
+ */
+function typingRefusal(s: Session): string | null {
+  if (s.replyMute > 0)
+    return "it is redrawing its screen; try again in a moment";
+  if (s.spawnFailed)
+    return "its shell is not running; press Enter in it for a new shell";
+  if (s.shellExited) return "its shell has ended";
+  if (s.blocks && s.blockMode === "prompt")
+    return "at a prompt it takes typing in the input bar below";
+  return null;
+}
+
 configureRendererPool({
   resolveLeaf(leafId) {
     const s = sessions.get(leafId);
@@ -645,6 +674,7 @@ configureRendererPool({
         if (s.pty) writePty(leafId, s, s.pty, data);
         else queuePendingInput(s, data);
       },
+      inputRefusal: () => typingRefusal(s),
       resizePty: (cols, rows) => {
         // The desktop owns a remote session's size; only its Size frames set
         // it. A terminal another device took is theirs on the same terms, and
@@ -762,6 +792,8 @@ function ensureSession(
 
   session.ready = (async () => {
     await ensureMonoFontsLoaded();
+    // After detection, which decides what a blank face names.
+    await ensureTerminalFace();
     await document.fonts.ready;
   })();
 
@@ -803,7 +835,7 @@ function sayScreen(leafId: number, s: Session): void {
     deliverPtyBytes(
       leafId,
       new TextEncoder().encode(
-        `\r\n\x1b[31m[hylla] this phone's size was refused: ${String(e).replace(/[\x00-\x1f\x7f]/g, " ")}\x1b[0m\r\n`,
+        `\r\n\x1b[31m[hylla] this device's size was refused: ${String(e).replace(/[\x00-\x1f\x7f]/g, " ")}\x1b[0m\r\n`,
       ),
     );
   });
@@ -945,6 +977,17 @@ function sayGone(leafId: number, s: Session, why: string): void {
 
 const QUEUE_MARK = new Uint8Array(0);
 
+/**
+ * Whether `term` is still this leaf's grid. A reset queued behind a write runs
+ * from xterm's parse timer, which outlives the terminal's dispose (a closed
+ * pane, an idle reap); there it asks for a frame that reads a renderer that is
+ * gone. A snap queued outside the write queue may run after the grid has
+ * passed to another leaf.
+ */
+function isLeafGrid(leafId: number, term: Terminal): boolean {
+  return getLiveSlotForLeaf(leafId)?.term === term;
+}
+
 // The reset rides the write queue: a bare reset() runs before output already
 // queued is parsed, and that stale output would land on the fresh screen.
 function resetForReplay(leafId: number, s: Session): void {
@@ -952,7 +995,9 @@ function resetForReplay(leafId: number, s: Session): void {
   s.dormantRing = new DormantRing();
   s.altScreenAtRelease = false;
   const term = getLiveSlotForLeaf(leafId)?.term;
-  term?.write(QUEUE_MARK, () => term.reset());
+  term?.write(QUEUE_MARK, () => {
+    if (isLeafGrid(leafId, term)) term.reset();
+  });
 }
 
 /**
@@ -1384,6 +1429,8 @@ function bindLeafToSlot(leafId: number, s: Session): void {
         (running, mark) => {
           onLeafCommandState(leafId, running);
           clockCommand(leafId, s, running, mark);
+          // A program started or ended: the terminal's name says which runs.
+          if (!replaying()) noteTerminalActivity();
         },
       );
       const cwd = registerCwdHandler(
@@ -1394,6 +1441,7 @@ function bindLeafToSlot(leafId: number, s: Session): void {
           if (s.lastCwd === next) return;
           s.lastCwd = next;
           s.callbacks.onCwd?.(next);
+          noteTerminalActivity();
         },
         shellState,
       );
@@ -1454,7 +1502,7 @@ function lockRemoteGrid(leafId: number, s: Session): void {
   if (!s.remote || !term) return;
   const sub = term.onResize(() => {
     queueMicrotask(() => {
-      if (s.disposed || getLiveSlotForLeaf(leafId)?.term !== term) return;
+      if (s.disposed || !isLeafGrid(leafId, term)) return;
       snapToDesktopSize(s, term);
     });
   });
@@ -1829,11 +1877,10 @@ export function useTerminalSession({
     [leafId],
   );
 
-  const getSelection = useCallback((): string | null => {
-    const slot = getSlotForLeaf(leafId);
-    const sel = slot?.term.getSelection() ?? "";
-    return sel.length > 0 ? sel : null;
-  }, [leafId]);
+  const getSelection = useCallback(
+    (): string | null => leafGridSelection(leafId),
+    [leafId],
+  );
 
   const applyTheme = useCallback(() => {
     applyPoolTheme();

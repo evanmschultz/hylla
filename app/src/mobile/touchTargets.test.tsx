@@ -61,12 +61,19 @@ describe("the pair screen", () => {
         scanner={scanner}
       />,
     );
-    const more = screen.getByText("More");
-    (more.closest("details") as HTMLDetailsElement).open = true;
+    // The whole bar is what a finger presses (DL-564): its one button lies
+    // over all of it, so the bar's size is the button's.
+    const more = screen.getByText("More").closest("[data-fold-bar]") as Element;
+    fireEvent.click(more);
+    const press = screen.getByRole("button", { name: "Hide more" });
+    expect(more.firstElementChild).toBe(press);
+    expect((press.getAttribute("class") ?? "").split(/\s+/)).toEqual(
+      expect.arrayContaining(["absolute", "inset-0"]),
+    );
     const controls = {
       scan: screen.getByRole("button", { name: "Scan QR code" }),
       more,
-      name: screen.getByLabelText("Phone name"),
+      name: screen.getByLabelText("Device name"),
       link: screen.getByLabelText("No camera? Paste the pairing link"),
       pair: screen.getByRole("button", { name: "Pair" }),
     };
@@ -76,7 +83,7 @@ describe("the pair screen", () => {
     expect(small).toEqual([]);
   });
 
-  it("marks More as a disclosure, turned once it is open", () => {
+  it("marks More as a fold, its arrow turned once it is open", () => {
     render(
       <PairScreen
         onPair={async () => {}}
@@ -85,25 +92,23 @@ describe("the pair screen", () => {
         scanner={scanner}
       />,
     );
-    const summary = screen.getByText("More").closest("summary") as HTMLElement;
-    const marker = summary.querySelector("[data-disclosure-marker]");
+    const bar = screen.getByText("More").closest("[data-fold-bar]") as Element;
+    const press = screen.getByRole("button", { name: "Show more" });
     // Drawn, never a character: iOS shows ▶ as a colour emoji tile, which
     // ignores the text colour and reads as a sticker, not a control.
+    const arrow = () => bar.querySelector("[data-fold-arrow]");
     expect({
-      drawn: marker?.querySelector("svg") !== null,
-      glyph: marker?.textContent,
-      hidden: marker?.getAttribute("aria-hidden"),
-    }).toEqual({ drawn: true, glyph: "", hidden: "true" });
-    const turned = () =>
-      (marker?.getAttribute("class") ?? "").split(/\s+/).includes("rotate-90");
-    expect(turned()).toBe(false);
-    const details = summary.closest("details") as HTMLDetailsElement;
+      drawn: arrow()?.tagName.toLowerCase(),
+      hidden: arrow()?.getAttribute("aria-hidden"),
+      open: press.getAttribute("aria-expanded"),
+    }).toEqual({ drawn: "svg", hidden: "true", open: "false" });
+    const shut = arrow()?.innerHTML;
     act(() => {
-      details.open = true;
-      details.dispatchEvent(new Event("toggle"));
+      fireEvent.click(screen.getByText("More"));
     });
-    expect(turned()).toBe(true);
-    expect(touchSized(summary)).toBe(true);
+    expect(press.getAttribute("aria-expanded")).toBe("true");
+    expect(arrow()?.innerHTML).not.toBe(shut);
+    expect(touchSized(bar)).toBe(true);
   });
 
   it("sizes Open Settings for a finger when the camera is blocked", async () => {

@@ -1,93 +1,65 @@
 // @vitest-environment jsdom
 
-import type { RemoteConnection } from "@/lib/remote/connection";
-import { setLinkStatus } from "@/lib/remote/linkStatus";
-import { act, cleanup, render } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { RemoteTarget } from "./lib/remote-bridge";
+import { act, cleanup, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  DesktopIpc,
+  DesktopMirror,
+  type IpcAnswer,
+  installTerminalHost,
+  layOutCells,
+  renderPane,
+} from "./terminalBoundary.test-support";
 
-const world = vi.hoisted(() => ({ phone: false }));
+vi.mock("@xterm/addon-webgl", () => import("./terminalBoundary.test-support"));
 
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: async (cmd: string) =>
-    cmd === "desktop_name" ? "Evans-MacBook-Pro" : null,
-}));
-vi.mock("@/modules/theme", () => ({
-  useTheme: () => ({
-    resolvedMode: "light",
-    effectiveThemeId: "t",
-    customThemes: [],
-  }),
-}));
-vi.mock("@/modules/settings/settingsSheet", () => ({
-  isPhoneBuild: () => world.phone,
-}));
-vi.mock("./block/BlockOverlay", () => ({ BlockOverlay: () => null }));
-vi.mock("./block/BlockWatermark", () => ({ BlockWatermark: () => null }));
-// Who has control, as a mark the test can find: drawn only over a live screen.
-vi.mock("./TerminalOwnerCursor", () => ({
-  LeafOwnerCursor: () => <span data-testid="owner-mark" />,
-  TerminalOwnerCursor: () => <span data-testid="owner-mark" />,
-}));
-vi.mock("./lib/mirrorFit", () => ({
-  ROW_CUT_VAR: "--mirror-row-cut",
-  HELD_GRID_HEIGHT: "max(100%, var(--phone-rest-height, 0px))",
-  useMirrorFit: () => {},
-  drawnRowHeight: () => 20,
-}));
-vi.mock("./lib/rendererPool", () => ({
-  getLiveSlotForLeaf: () => null,
-}));
-vi.mock("./lib/useTerminalSession", () => ({
-  leafReplayCut: () => false,
-  subscribeReplayCut: () => () => {},
-  focusLeafInput: () => {},
-  submitToLeaf: () => {},
-  useTerminalSession: () => ({
-    applyTheme: () => {},
-    write: () => {},
-    focus: () => {},
-    getBuffer: () => null,
-    getSelection: () => null,
-    blockMode: "raw",
-  }),
-}));
+/** Who the desktop says has each terminal now; none until a test says. */
+let owner: unknown = null;
+/** The desktop, across IPC: it names itself and who has the terminal. */
+const desktop: IpcAnswer = (cmd) => {
+  if (cmd === "desktop_name") return "Evans-MacBook-Pro";
+  if (cmd === "terminal_owner") return owner;
+  return null;
+};
+const ipc = new DesktopIpc().install();
+ipc.reset(desktop);
+installTerminalHost();
+layOutCells({ width: 8, height: 20 });
 
-/** A mirrored view whose stream the test turns on and off. */
-function view() {
-  let streaming = true;
-  const heard = new Set<(s: boolean) => void>();
-  const connection = {
-    state: "attached",
-    get streaming() {
-      return streaming;
-    },
-    onStreaming(fn: (s: boolean) => void) {
-      heard.add(fn);
-      return () => heard.delete(fn);
-    },
-    on: () => () => {},
-  } as unknown as RemoteConnection;
-  return {
-    target: { sessionId: 7, connection } as unknown as RemoteTarget,
-    stream(next: boolean) {
-      streaming = next;
-      for (const fn of heard) fn(next);
-    },
+const { setLinkStatus } = await import("@/lib/remote/linkStatus");
+const { NOT_LIVE_AFTER_MS } = await import("./MirrorNotLive");
+const { TERMINAL_OWNER_EVENT } = await import("./lib/terminalOwner");
+const session = await import("./lib/useTerminalSession");
+
+const PTY = 7;
+
+/** The desktop saying another device has the terminal: who has control is drawn. */
+function heldBy(pty: number) {
+  owner = {
+    pty,
+    holder: null,
+    holdMs: 400,
+    owner: { device: "this Mac", connection: 3 },
   };
+  act(() => {
+    ipc.emit(TERMINAL_OWNER_EVENT, owner);
+  });
 }
+const ownerMark = (pane: HTMLElement) =>
+  pane.querySelector('[data-testid="terminal-owner-blur"]');
 
-beforeEach(() => {
-  vi.useFakeTimers();
-});
-
-afterEach(() => {
+afterEach(async () => {
   cleanup();
   vi.useRealTimers();
-  world.phone = false;
+  vi.unstubAllEnvs();
+  for (const s of session.terminalDebugStats().sessions)
+    session.disposeSession(s.leafId);
+  owner = null;
+  ipc.reset(desktop);
   setLinkStatus("live");
 });
 
+/** Time passing with no stream, under fake timers. */
 const pass = (ms: number) =>
   act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
@@ -100,19 +72,23 @@ const pass = (ms: number) =>
  */
 describe("TerminalPane says when its screen is not the terminal now", () => {
   it("covers a mirrored pane whose stream is away, inside the pane, over its grid", async () => {
-    const { TerminalPane } = await import("./TerminalPane");
-    const { NOT_LIVE_AFTER_MS } = await import("./MirrorNotLive");
-    const v = view();
-    const { container } = render(
-      <TerminalPane leafId={1} visible remote={v.target} />,
-    );
+    setLinkStatus("live");
+    const mirror = new DesktopMirror(ipc, desktop);
+    const connection = await mirror.connection();
+    const { container } = await renderPane({
+      leafId: 1,
+      remote: { connection, sessionId: PTY },
+    });
+    await waitFor(() => expect(connection.streaming).toBe(true));
     const pane = container.firstElementChild as HTMLElement;
     const grid = pane.querySelector("[data-mirror-scroll]");
     expect(grid).not.toBeNull();
     expect(pane.querySelector('[data-testid="mirror-not-live"]')).toBeNull();
-    expect(pane.querySelector('[data-testid="owner-mark"]')).not.toBeNull();
+    heldBy(PTY);
+    await waitFor(() => expect(ownerMark(pane)).not.toBeNull());
 
-    act(() => v.stream(false));
+    vi.useFakeTimers();
+    act(() => setLinkStatus("lost"));
     await pass(NOT_LIVE_AFTER_MS + 1);
 
     const cover = pane.querySelector<HTMLElement>(
@@ -125,24 +101,33 @@ describe("TerminalPane says when its screen is not the terminal now", () => {
     expect(cover?.parentElement).toBe(pane);
     expect(grid?.contains(cover as Node)).toBe(false);
     expect(cover?.className).toMatch(/\babsolute\b/);
-    expect(cover?.className).toMatch(/\binset-0\b/);
+    expect(cover?.className).toMatch(/\binset-x-0\b/);
+    expect(cover?.className).toMatch(/\bbottom-0\b/);
+    // From the pane's top, where nothing stands over the view.
+    expect(cover?.style.top).toBe("var(--terminal-cover-top, 0px)");
+    expect(pane.style.getPropertyValue("--terminal-cover-top")).toBe("");
     // Who has control is not said of a screen that is not the terminal now.
-    expect(pane.querySelector('[data-testid="owner-mark"]')).toBeNull();
+    expect(ownerMark(pane)).toBeNull();
 
-    act(() => v.stream(true));
+    // The link back, and the attach over it answered: no wait.
+    await act(async () => {
+      setLinkStatus("live");
+      await vi.advanceTimersByTimeAsync(0);
+    });
     expect(pane.querySelector('[data-testid="mirror-not-live"]')).toBeNull();
-    expect(pane.querySelector('[data-testid="owner-mark"]')).not.toBeNull();
+    expect(ownerMark(pane)).not.toBeNull();
   }, 60_000);
 
   it("covers the phone's own terminal while the link is away", async () => {
-    world.phone = true;
-    const { TerminalPane } = await import("./TerminalPane");
-    const { NOT_LIVE_AFTER_MS } = await import("./MirrorNotLive");
+    vi.stubEnv("MODE", "mobile");
     setLinkStatus("live");
-    const { container } = render(<TerminalPane leafId={2} visible />);
+    ipc.reset((cmd, args) => (cmd === "pty_open" ? 41 : desktop(cmd, args)));
+    const { container } = await renderPane({ leafId: 2 });
+    await waitFor(() => expect(session.ptyIdForLeaf(2)).toBe(41));
     const pane = container.firstElementChild as HTMLElement;
     expect(pane.querySelector('[data-testid="mirror-not-live"]')).toBeNull();
 
+    vi.useFakeTimers();
     act(() => setLinkStatus("lost"));
     await pass(NOT_LIVE_AFTER_MS + 1);
     expect(
@@ -155,9 +140,10 @@ describe("TerminalPane says when its screen is not the terminal now", () => {
 
   // A desktop window has no link to lose: nothing here ever covers it.
   it("never covers the desktop's own terminal", async () => {
-    const { TerminalPane } = await import("./TerminalPane");
-    const { NOT_LIVE_AFTER_MS } = await import("./MirrorNotLive");
-    const { container } = render(<TerminalPane leafId={3} visible />);
+    ipc.reset((cmd, args) => (cmd === "pty_open" ? 41 : desktop(cmd, args)));
+    const { container } = await renderPane({ leafId: 3 });
+    await waitFor(() => expect(session.ptyIdForLeaf(3)).toBe(41));
+    vi.useFakeTimers();
     act(() => setLinkStatus("lost"));
     await pass(NOT_LIVE_AFTER_MS * 2);
     expect(

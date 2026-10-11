@@ -3,7 +3,7 @@ import type { KanbanBoard } from "@/lib/hylla/types";
 import { requestQuestion } from "@/lib/questionLink";
 import { type OpenTerminalDeps, openLinkedTerminal } from "@/lib/terminalLink";
 import type { Tab } from "@/modules/tabs";
-import { hasLeaf, leafIdForPty } from "@/modules/terminal";
+import { hasLeaf, leafIdForPty, type PaneNode } from "@/modules/terminal";
 import { toast } from "sonner";
 
 export const TERMINAL_GONE = "That terminal is closed.";
@@ -108,6 +108,80 @@ export function noticeTerminal(
     (t) => t.kind === "terminal" && hasLeaf(t.paneTree, leafId),
   );
   return tab ? { tabId: tab.id, leafId } : null;
+}
+
+/** The leaf in `tree` still holding restored terminal `pty`, if any. */
+function leafHolding(tree: PaneNode, pty: number): number | null {
+  if (tree.kind === "leaf") return tree.pty === pty ? tree.id : null;
+  for (const child of tree.children) {
+    const found = leafHolding(child, pty);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+/**
+ * Where desktop terminal `session` is on this page: the pane bound to it, a
+ * restored pane not yet drawn that still holds it, or a tab mirroring it.
+ */
+function terminalBySession(
+  tabs: Tab[],
+  session: number,
+): { tabId: number; leafId: number } | null {
+  const bound = noticeTerminal(tabs, { tabId: 0, leafId: 0, session });
+  if (bound) return bound;
+  for (const t of tabs) {
+    if (t.kind !== "terminal") continue;
+    const leafId = leafHolding(t.paneTree, session);
+    if (leafId !== null) return { tabId: t.id, leafId };
+    if (t.remote?.sessionId === session) {
+      return { tabId: t.id, leafId: t.activeLeafId };
+    }
+  }
+  return null;
+}
+
+/**
+ * On the desktop: opens the terminal a bell notice another page kept names,
+ * by the desktop's terminal number, which never repeats. One the desktop no
+ * longer has, or a notice that names none, says so and the person stays put.
+ */
+export function openNoticeTerminal(
+  tabs: Tab[],
+  session: number | null,
+  go: (tabId: number, leafId: number) => void,
+): void {
+  if (session === null) {
+    toast.error(NOTICE_FROM_EARLIER, { description: STAYED });
+    return;
+  }
+  const found = terminalBySession(tabs, session);
+  if (!found) {
+    toast.error(TERMINAL_GONE, { description: STAYED });
+    return;
+  }
+  go(found.tabId, found.leafId);
+}
+
+/**
+ * On the phone: opens the desktop terminal a bell notice names with `open`,
+ * which checks the shell it ran is still the one there. A notice that names
+ * no terminal, or no shell, says it cannot and the person stays put.
+ */
+export function openNoticeOnPhone(
+  session: number | null,
+  shellPid: number | null,
+  open: (session: number, shellPid: number) => Promise<void>,
+): void {
+  if (session === null) {
+    toast.error(NOTICE_FROM_EARLIER, { description: STAYED });
+    return;
+  }
+  if (shellPid === null) {
+    toast.error(TERMINAL_GONE, { description: STAYED });
+    return;
+  }
+  void open(session, shellPid);
 }
 
 /**

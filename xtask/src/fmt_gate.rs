@@ -120,7 +120,7 @@ mod tests {
 
     #[test]
     fn another_tools_version_is_not_rustfmts() {
-        for s in ["cargo-fmt 1.0.0", "clippy 0.1.98", "1.9.0-stable"] {
+        for s in ["cargo-fmt 1.0.0", "clippy 0.1.99", "1.9.0-stable"] {
             assert!(proof(true, s).is_err(), "{s}");
         }
     }

@@ -284,7 +284,21 @@ impl DataDirs {
             provenance: PathProvenance::UnderRoot,
         }
     }
+
+    /// The socket of the terminal service that holds this root's terminals
+    /// (`sessions.sock` beneath [`DataDirs::root`]): one service per root, so
+    /// the desktop app, the CLI and MCP on one root list and close the same
+    /// terminals, and never another root's.
+    pub fn terminal_sessions_socket(&self) -> ResolvedPath {
+        ResolvedPath {
+            path: self.root.path.join(TERMINAL_SESSIONS_SOCKET),
+            provenance: PathProvenance::UnderRoot,
+        }
+    }
 }
+
+/// The file name of [`DataDirs::terminal_sessions_socket`] beneath a root.
+pub const TERMINAL_SESSIONS_SOCKET: &str = "sessions.sock";
 
 /// Resolve all Hylla data paths from a config cascade plus an optional
 /// Tauri-fed base directory.

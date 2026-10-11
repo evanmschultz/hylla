@@ -83,7 +83,7 @@ describe("why this phone's last connection failed", () => {
     expect(faultOfPhone("unknown")).toBe("unknown");
     expect(faultTitle("unknown")).toBe(null);
     expect(faultText("unknown")).toBe(
-      "Why: this phone could not tell what went wrong.",
+      "Why: this device could not tell what went wrong.",
     );
   });
 

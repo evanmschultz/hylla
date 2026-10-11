@@ -18,6 +18,11 @@ use std::time::{Duration, Instant};
 use background::free_port;
 pub use background::Reaped;
 
+/// This package's dir as the test runner names it (`background::manifest_dir`).
+pub fn manifest_dir() -> std::path::PathBuf {
+    background::manifest_dir()
+}
+
 /// Path to a binary built with `--features wdio`.
 pub const BIN_ENV: &str = "HYLLA_REALAPP_BIN";
 
@@ -87,6 +92,11 @@ impl RealApp {
         real
     }
 
+    /// The app's WebDriver, `http://127.0.0.1:<port>`, for a client of its own.
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
     /// Runs `script` in the page with WebDriver's async arm; the script hands
     /// its answer to the callback it receives last.
     pub async fn run_async(&self, script: &str) -> serde_json::Value {
@@ -146,6 +156,84 @@ impl RealApp {
         }
     }
 
+    /// The project the desktop has open, as `hylla_open_project` answers.
+    pub async fn opened_project(&self) -> Option<String> {
+        let answer = self
+            .run_async(
+                "const done = arguments[arguments.length - 1];
+                 window.__TAURI_INTERNALS__.invoke('hylla_open_project')
+                   .then((open) => done({ ok: true, open }), (e) => done({ ok: false, error: String(e) }));",
+            )
+            .await;
+        assert_eq!(answer["ok"], serde_json::Value::Bool(true), "{answer}");
+        answer["open"]["project"].as_str().map(str::to_owned)
+    }
+
+    /// Makes `dir`, the folder the app's terminal works in, a repository, as
+    /// `git init` does, and panics unless the app opens it as the project the
+    /// next time its window comes back, with nothing else done.
+    ///
+    /// The terminal's folder is offered at launch, refused while it is no
+    /// repository, and offered again when the window comes back. The window's
+    /// `focus` event is raised in the page: making the real window key would
+    /// take the developer's keyboard, which no test may do.
+    pub async fn make_repository_and_come_back(&self, dir: &Path) {
+        let want = dir.display().to_string();
+        let name = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("a named folder")
+            .to_owned();
+        // The terminal works in `dir`: the window is titled after it.
+        self.until_ok(
+            "the terminal works in the folder",
+            Duration::from_secs(30),
+            &format!(
+                "const done = arguments[arguments.length - 1];
+                 done({{ ok: document.title.startsWith({}), title: document.title }});",
+                serde_json::to_string(&name).expect("json")
+            ),
+        )
+        .await;
+        // Its offer answered by now; no repository, so not opened.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let before = self.opened_project().await;
+        assert_ne!(
+            before.as_deref(),
+            Some(want.as_str()),
+            "{want} opened before it was a repository"
+        );
+        std::fs::create_dir_all(dir.join(".git")).expect("a repository");
+        // A new repository sends no event: until the window comes back,
+        // what was open stays open.
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        assert_eq!(
+            self.opened_project().await,
+            before,
+            "the project changed with no moment to offer the folder again"
+        );
+        let raised = self
+            .run_async(
+                "const done = arguments[arguments.length - 1];
+                 window.dispatchEvent(new Event('focus'));
+                 done({ ok: true });",
+            )
+            .await;
+        assert_eq!(raised["ok"], serde_json::Value::Bool(true), "{raised}");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let open = self.opened_project().await;
+            if open.as_deref() == Some(want.as_str()) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the window came back and {want} is not the project: {open:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
     /// Writes the real window's pixels to `path`.
     ///
     /// Refuses when the page is not visible: WebKit stops painting a hidden or
@@ -191,11 +279,163 @@ impl RealApp {
     }
 }
 
+/// Where the specs write the screenshots they take, when set. Read them.
+pub const SHOT_DIR_ENV: &str = "HYLLA_REALAPP_SHOT_DIR";
+
+/// Longer than every spec's own timeouts together; a run past it is stuck.
+const SPEC_RUN_LIMIT: Duration = Duration::from_secs(900);
+
+/// Runs the vitest `specs` (relative to `app/`) against one app of their own,
+/// started in the background on a throwaway home and data dir and stopped
+/// after. Every spec must run and every test in it pass: a spec's own SKIP is
+/// a spec that saw no app, and proved nothing.
+///
+/// WHY one app per call and not one for every spec: vitest runs spec files in
+/// parallel, and two specs driving one app's focus, windows and AppKit keys at
+/// once break each other.
+pub async fn run_specs(test: &str, specs: &[&str]) {
+    run_specs_as(test, specs, Writer::None).await;
+}
+
+/// Who besides the person changes what the specs read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Writer {
+    /// Nobody: the specs drive the app alone.
+    None,
+    /// An orchestrator, through `hylla serve` on the app's own data dir, as
+    /// the board specs write cards, questions and comments. The CLI is the
+    /// app binary itself under the name `hylla`, as "Install hylla command"
+    /// links it (`src/main.rs`), so it is built from the same tree.
+    Orchestrator,
+}
+
+/// [`run_specs`], with `writer` given what it needs: for an orchestrator,
+/// `HYLLA_REALAPP_DATA_DIR` (the app's data dir) and `HYLLA_REALAPP_CLI`.
+pub async fn run_specs_as(test: &str, specs: &[&str], writer: Writer) {
+    let data = tempfile::tempdir().expect("data dir");
+    run_specs_in(test, specs, data.path(), &[], writer).await;
+}
+
+/// [`run_specs`] on `data`, a data dir the caller has already seeded, with
+/// `env` set for the specs as well.
+pub async fn run_specs_on(test: &str, specs: &[&str], data: &Path, env: &[(&str, &Path)]) {
+    run_specs_in(test, specs, data, env, Writer::None).await;
+}
+
+async fn run_specs_in(
+    test: &str,
+    specs: &[&str],
+    data: &Path,
+    env: &[(&str, &Path)],
+    writer: Writer,
+) {
+    let bin = wdio_bin(test);
+    let app = RealApp::launch(&bin, data).await;
+    let base = app.base().to_owned();
+    // The folder the app opens its file list on, inside its own home.
+    let workspace = app.app.home().join("workspace");
+    // The specs open a session of their own.
+    let mut running = app.end().await;
+    // Kept until the run ends: the CLI the specs spawn lives in it.
+    let cli_dir = tempfile::tempdir().expect("cli dir");
+    let cli = cli_dir.path().join("hylla");
+    if writer == Writer::Orchestrator {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&bin, &cli)
+            .unwrap_or_else(|e| panic!("link {} as {}: {e}", bin, cli.display()));
+        #[cfg(not(unix))]
+        panic!("NOT RUN {test}: the CLI-as-hylla link is unix-only");
+    }
+
+    let app_dir = manifest_dir()
+        .parent()
+        .expect("app/src-tauri has a parent")
+        .to_path_buf();
+    let vitest = app_dir.join("node_modules/.bin/vitest");
+    assert!(
+        vitest.exists(),
+        "NOT RUN: {} is missing; run `pnpm install --frozen-lockfile` in app/",
+        vitest.display()
+    );
+    let report = data.join("vitest.json");
+    let mut command = std::process::Command::new(&vitest);
+    command
+        .current_dir(&app_dir)
+        .arg("run")
+        .args(specs)
+        // A stray `.only` would narrow the run to itself.
+        .arg("--allowOnly=false")
+        .args(["--reporter=default", "--reporter=json"])
+        .arg(format!("--outputFile.json={}", report.display()))
+        .env("HYLLA_REALAPP_WEBDRIVER", &base)
+        .env("HYLLA_REALAPP_HOME", &workspace)
+        .env_remove("HYLLA_REALAPP_DATA_DIR")
+        .env_remove("HYLLA_REALAPP_CLI")
+        .env_remove("HYLLA_REALAPP_SHOTS")
+        .env_remove("HYLLA_REALAPP_PICTURES");
+    if writer == Writer::Orchestrator {
+        command
+            .env("HYLLA_REALAPP_DATA_DIR", data)
+            .env("HYLLA_REALAPP_CLI", &cli);
+    }
+    if let Ok(shots) = std::env::var(SHOT_DIR_ENV) {
+        command.env("HYLLA_REALAPP_SHOTS", shots);
+    }
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    let mut child = command.spawn().expect("start vitest");
+    let deadline = Instant::now() + SPEC_RUN_LIMIT;
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("vitest status") {
+            break status;
+        }
+        if Instant::now() > deadline {
+            // Best effort: the run has already failed, and the drop of the
+            // app stops what it was driving.
+            let _ = child.kill();
+            panic!("vitest ran past {SPEC_RUN_LIMIT:?}; stopped");
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    // A spec that timed out on an app that had died would otherwise read as
+    // the page's fault.
+    let gone = (!running.alive()).then(|| running.exit_report());
+    running.stop();
+
+    let text = std::fs::read_to_string(&report)
+        .unwrap_or_else(|e| panic!("no vitest report at {}: {e}", report.display()));
+    let summary: serde_json::Value = serde_json::from_str(&text).expect("vitest report json");
+    let count = |key: &str| summary[key].as_u64().unwrap_or(u64::MAX);
+    let (total, passed) = (count("numTotalTests"), count("numPassedTests"));
+    println!(
+        "{test}: {passed} of {total} passed, {} failed, {} skipped",
+        count("numFailedTests"),
+        count("numPendingTests")
+    );
+    if let Some(gone) = gone {
+        panic!("while the specs ran, {gone}");
+    }
+    assert!(status.success(), "vitest exited {status}");
+    assert!(
+        total > 0 && passed == total,
+        "{passed} of {total} passed; every one must run and pass"
+    );
+    for spec in specs {
+        assert!(
+            summary["testResults"].as_array().is_some_and(|files| files
+                .iter()
+                .any(|f| f["name"].as_str().is_some_and(|n| n.ends_with(spec)))),
+            "{spec} did not run"
+        );
+    }
+}
+
 async fn wait_for_status(client: &reqwest::Client, base: &str, app: &mut Reaped) {
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
         if !app.alive() {
-            panic!("the app ({:?}) exited before serving WebDriver", app.pid);
+            panic!("before serving WebDriver, {}", app.exit_report());
         }
         if let Ok(resp) = client.get(format!("{base}/status")).send().await {
             if resp.status().is_success() {

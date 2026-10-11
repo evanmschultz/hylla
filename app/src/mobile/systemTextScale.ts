@@ -24,8 +24,13 @@ export function readSystemTextScale(probe: HTMLElement): number {
  * The reader's iOS text size as a scale, kept current while the app is open.
  * A WKWebView's default font size never follows Dynamic Type; only the system
  * font keywords do. So a hidden element is drawn in `-apple-system-body`, read,
- * and watched: WebKit resizes it when Text Size changes. Its size is absolute,
- * so the root size this feeds can never feed back into it.
+ * and watched: WebKit resizes it when Text Size changes.
+ *
+ * The probe's size must never come from the root size this feeds. An engine
+ * without the keyword drops the whole `font` declaration, and an inherited
+ * size would then shrink the root on every resize until text hits the engine's
+ * floor. So the default body size is declared first: the keyword
+ * overrides it where it exists, and elsewhere there is no Text Size to follow.
  */
 export function useSystemTextScale(enabled: boolean): number {
   const [scale, setScale] = useState(1);
@@ -38,8 +43,7 @@ export function useSystemTextScale(enabled: boolean): number {
     probe.setAttribute(PROBE_ATTR, "");
     probe.setAttribute("aria-hidden", "true");
     probe.textContent = "M";
-    probe.style.cssText =
-      "position:absolute;visibility:hidden;pointer-events:none;white-space:nowrap;font:-apple-system-body;";
+    probe.style.cssText = `position:absolute;visibility:hidden;pointer-events:none;white-space:nowrap;font-size:${IOS_BODY_DEFAULT_PX}px;font:-apple-system-body;`;
     document.body.appendChild(probe);
     const read = () => {
       try {

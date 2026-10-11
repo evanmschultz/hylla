@@ -1,4 +1,5 @@
-import { mkdirSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 import embeddingsDeclarationEnv from "./tests/e2e/fixtures/embedding-declaration.json" with {
@@ -8,11 +9,14 @@ import {
   buildAndPin,
   DEVSERVER,
   PINNED_BINARIES,
+  PREBUILT_DIR_VAR,
   pinnedBinary,
+  pinPrebuilt,
 } from "./tests/e2e-bins";
+import { openRootFor, prepareOpenRoot, sweepRuns } from "./tests/e2e-open-root";
 import {
   assertSlotsDisjoint,
-  laneTargetDir,
+  cargoTargetDir,
   type PortSet,
   readCheckout,
   resolvePortOffset,
@@ -60,14 +64,15 @@ const PORT_OFFSET = resolvedOffset.offset;
 process.env.HYLLA_E2E_PORT_OFFSET = String(PORT_OFFSET);
 
 /**
- * A worktree builds into its own dir under the declared scratch root, so two
- * lanes never queue on one target dir's build lock. Exported so every cargo
- * child — webServer, globalSetup, specs — inherits it.
+ * Every cargo build lands under the declared scratch root, never in cargo's
+ * default `<checkout>/target`; a worktree gets its own dir there, so two lanes
+ * never queue on one target dir's build lock. Resolved before any build, so an
+ * undeclared root fails here. Exported so every cargo child — webServer,
+ * globalSetup, specs — inherits it.
  */
-const laneTarget = laneTargetDir(checkout, process.env, () =>
+process.env.CARGO_TARGET_DIR = cargoTargetDir(checkout, process.env, () =>
   scratchRootFromReap(checkout.toplevel),
 );
-if (laneTarget !== undefined) process.env.CARGO_TARGET_DIR = laneTarget;
 
 /** A cold build of the devserver under lock contention; matches its old webServer bound. */
 const PREBUILD_TIMEOUT_MS = 900_000;
@@ -206,6 +211,17 @@ process.env.HYLLA_E2E_RUN_ID = runId;
 const runDir = path.join(runsRoot, runId);
 
 /**
+ * The one folder the devserver treats as open, as the desktop treats a folder
+ * the person opened: a new attachment anywhere else is refused (DL-520), so
+ * a spec that adds files makes its projects in here. In the system's temporary
+ * folder, under a parent of this checkout's own, so the sweep below never
+ * reaches a folder another checkout's live run is using
+ * (`tests/e2e-open-root.ts`).
+ */
+const openRoot = openRootFor(checkout.toplevel, tmpdir(), runId);
+process.env.HYLLA_E2E_OPEN_DIR = openRoot;
+
+/**
  * Where this run's pinned binaries live. NOT in the run dir: Playwright empties
  * `outputDir` after this file loads and before any server starts, which would
  * delete them. Keyed by run id and swept like the run dirs, so a run killed
@@ -219,19 +235,23 @@ if (mintedRunId) {
   // Ahead of `webServer`, which writes the settings db below into it.
   mkdirSync(runDir, { recursive: true });
   mkdirSync(pinnedBinsRoot, { recursive: true });
-  for (const root of [runsRoot, pinnedBinsRoot]) {
-    for (const stale of readdirSync(root)
-      .filter((entry) => entry.startsWith("run-"))
-      .sort()
-      .slice(0, -RETAINED_RUNS)) {
-      rmSync(path.join(root, stale), { recursive: true, force: true });
-    }
+  for (const root of [runsRoot, pinnedBinsRoot]) sweepRuns(root, RETAINED_RUNS);
+  const prepared = prepareOpenRoot({
+    toplevel: checkout.toplevel,
+    tmp: tmpdir(),
+    runId,
+    retain: RETAINED_RUNS,
+  });
+  if (prepared !== openRoot) {
+    throw new Error(
+      `[hylla-e2e] open folder made at ${prepared}, but the run declares ${openRoot}`,
+    );
   }
   console.log(
     `[hylla-e2e] ports: embeddings ${EMBEDDINGS_PORT}, devserver ${DEVSERVER_PORT}, ` +
       `vite ${VITE_PORT} (offset ${PORT_OFFSET}, ${resolvedOffset.source}` +
       `${resolvedOffset.claim ? `, sentinel ${resolvedOffset.claim.sentinel}` : ""}); ` +
-      `CARGO_TARGET_DIR=${process.env.CARGO_TARGET_DIR ?? "<cargo default>"}`,
+      `CARGO_TARGET_DIR=${process.env.CARGO_TARGET_DIR}`,
   );
   prebuildCargoChildren();
 }
@@ -249,6 +269,17 @@ if (mintedRunId) {
  * for file lock" lines in view.
  */
 function prebuildCargoChildren(): void {
+  const prebuilt = process.env[PREBUILT_DIR_VAR];
+  if (prebuilt !== undefined && prebuilt !== "") {
+    for (const binary of PINNED_BINARIES) {
+      process.env[binary.envVar] = pinPrebuilt(binary, prebuilt, pinnedBinDir);
+      console.log(
+        `[hylla-e2e] pinned ${binary.name} from ${PREBUILT_DIR_VAR}=${prebuilt}, no cargo: ` +
+          `${binary.envVar}=${process.env[binary.envVar]}`,
+      );
+    }
+    return;
+  }
   for (const binary of PINNED_BINARIES) {
     console.log(
       `[hylla-e2e] prebuilding ${binary.name}: cargo ${binary.buildArgs.join(" ")}`,
@@ -373,9 +404,13 @@ export default defineConfig({
       // refusal. Declared only when offset, leaving the pinned tier untouched.
       command:
         `${JSON.stringify(pinnedBinary(DEVSERVER))} ` +
-        `--seed-fixture --seed-concepts fixtures/e2e-seed-concepts.json ` +
+        // The fixture dir is named: a prebuilt devserver was compiled in another
+        // checkout, and its built-in path is that checkout's, not this one's.
+        `--seed-fixture --seed-fixture-dir fixtures/e2e-seed ` +
+        `--seed-concepts fixtures/e2e-seed-concepts.json ` +
         `--seed-board fixtures/e2e-seed-board.json ` +
-        `--settings-db "${settingsDbPath}" --work-db "${workDbPath}"` +
+        `--settings-db "${settingsDbPath}" --work-db "${workDbPath}" ` +
+        `--open-folder "${openRoot}"` +
         (PORT_OFFSET === 0
           ? ""
           : ` --allow-origin http://localhost:${VITE_PORT}` +
@@ -442,7 +477,7 @@ export default defineConfig({
     ].map(([width, height]) => ({
       name: `webkit-${width}x${height}`,
       testMatch:
-        /(board-answer-header|board-card-actions|board-card-in-place|board-send-once|board-card-markdown|board-sort-filter|console-errors|board-long-question|phone-compose|phone-files|phone-keyboard-bar|phone-keyboard-typing|phone-nav|phone-select-copy|phone-status-strip|phone-terminal-drag|phone-terminal-edit|phone-terminal-keys|phone-terminal-typing|settings-search|zoom)\.spec\.ts$/,
+        /(board-answer-header|board-way-back|resize-loop|board-card-actions|board-card-load-error|board-fold-keys|board-card-in-place|board-send-once|board-card-markdown|board-new-attachment|board-sort-filter|board-typed-line|console-errors|board-long-question|phone-compose|phone-files|phone-keyboard-bar|phone-keyboard-typing|phone-nav|phone-select-copy|phone-status-strip|phone-terminal-cover|phone-terminal-drag|phone-terminal-edit|phone-terminal-keys|phone-terminal-select|phone-terminal-typing|settings-search|status-bar-path|zoom)\.spec\.ts$/,
       use: {
         ...devices["Desktop Safari"],
         viewport: { width, height },

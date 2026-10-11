@@ -8,12 +8,9 @@
  * everywhere would fail too.
  */
 
-import type {
-  ArtifactRef,
-  ArtifactSummary,
-  HyllaClient,
-  NodeDetail,
-} from "@/lib/hylla";
+import { desktop } from "@/features/kanban/desktop.test-support";
+import type { ArtifactRef, ArtifactSummary, NodeDetail } from "@/lib/hylla";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import { cleanup, render, screen } from "@testing-library/react";
 import { act } from "react";
 import { afterEach, describe, expect, it } from "vitest";
@@ -55,9 +52,9 @@ async function openDetail(structuralOnly: boolean): Promise<void> {
     scope: { Artifact: STRUCTURAL },
     selection: "structural@main/lib.rs",
   });
-  const client = {
-    nodeDetail: async () => detail(structuralOnly),
-  } as unknown as HyllaClient;
+  const { client } = desktop({
+    hylla_node_detail: () => detail(structuralOnly),
+  });
   await act(async () => {
     render(<NodeDetailPanel client={client} selectedFold={noFold} />);
   });
@@ -66,6 +63,7 @@ async function openDetail(structuralOnly: boolean): Promise<void> {
 describe("structure-only label", () => {
   afterEach(() => {
     cleanup();
+    clearMocks();
     useGraphStore.setState({ scope: null, selection: null });
   });
 
@@ -99,9 +97,7 @@ describe("structure-only label", () => {
         meta: { display_name: "embedded", latest_version: 1000000 },
       },
     ];
-    const client = {
-      listArtifacts: async () => rows,
-    } as unknown as HyllaClient;
+    const { client } = desktop({ hylla_list_artifacts: () => rows });
     await act(async () => {
       render(<ArtifactPane client={client} />);
     });

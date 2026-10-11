@@ -240,7 +240,7 @@ export function CommandPalette({
                 <CommandItem
                   value="theme:back"
                   onSelect={exitThemes}
-                  className="text-[0.78125rem]"
+                  className="text-label"
                 >
                   <HugeiconsIcon
                     icon={ArrowTurnBackwardIcon}
@@ -254,7 +254,7 @@ export function CommandPalette({
                     key={t.id}
                     value={`theme:${t.id}`}
                     onSelect={() => commitTheme(t.id)}
-                    className="text-[0.78125rem]"
+                    className="text-label"
                   >
                     <span className="truncate">{t.name}</span>
                     {t.id === themeId ? (
@@ -312,17 +312,17 @@ export function CommandPalette({
                         key={`${hit.path}:${hit.line}`}
                         value={`content:${hit.path}:${hit.line}`}
                         onSelect={() => openContent(hit.path, hit.line)}
-                        className="text-[0.78125rem]"
+                        className="text-label"
                       >
                         <img
                           src={fileIconUrl(basename(hit.rel), iconMode)}
                           alt=""
                           className="size-4 shrink-0"
                         />
-                        <span className="min-w-0 flex-1 truncate font-mono text-[0.71875rem]">
+                        <span className="min-w-0 flex-1 truncate font-mono text-label">
                           {hit.text.trim()}
                         </span>
-                        <span className="ml-auto max-w-64 shrink-0 truncate text-[0.6875rem] font-normal text-muted-foreground">
+                        <span className="ml-auto max-w-64 shrink-0 truncate text-small font-normal text-muted-foreground">
                           {hit.rel}:{hit.line}
                         </span>
                       </CommandItem>
@@ -347,7 +347,7 @@ export function CommandPalette({
                         key={`hist:${cmd}`}
                         value={`hist:${cmd}`}
                         onSelect={() => runHistory(cmd)}
-                        className="text-[0.78125rem]"
+                        className="text-label"
                       >
                         <HugeiconsIcon
                           icon={TerminalIcon}
@@ -355,7 +355,7 @@ export function CommandPalette({
                           strokeWidth={1.75}
                           className="text-muted-foreground"
                         />
-                        <span className="min-w-0 flex-1 truncate font-mono text-[0.71875rem]">
+                        <span className="min-w-0 flex-1 truncate font-mono text-label">
                           {cmd}
                         </span>
                       </CommandItem>
@@ -370,9 +370,9 @@ export function CommandPalette({
                     key={hint.sigil}
                     value={`hint:${hint.sigil}`}
                     onSelect={() => setQuery(hint.sigil)}
-                    className="text-[0.78125rem]"
+                    className="text-label"
                   >
-                    <kbd className="rounded bg-muted px-1.5 py-0.5 font-mono text-[0.6875rem]">
+                    <kbd className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-small">
                       {hint.sigil}
                     </kbd>
                     <span>{hint.label}</span>
@@ -425,7 +425,7 @@ function ActionItem({
       value={`cmd:${item.id}`}
       disabled={!!item.disabledReason}
       onSelect={onRun}
-      className="text-[0.78125rem]"
+      className="text-label"
     >
       {item.icon ? (
         <HugeiconsIcon
@@ -466,11 +466,7 @@ function AsyncBody({
     return (
       <>
         <StatusItem label="Search failed" tone="error" />
-        <CommandItem
-          value="retry"
-          onSelect={onRetry}
-          className="text-[0.78125rem]"
-        >
+        <CommandItem value="retry" onSelect={onRetry} className="text-label">
           <span>Retry</span>
         </CommandItem>
       </>
@@ -492,7 +488,7 @@ function StatusItem({
     <CommandItem
       value={`status:${label}`}
       disabled
-      className="text-[0.78125rem] font-normal"
+      className="text-label font-normal"
     >
       {tone === "error" ? (
         <HugeiconsIcon
@@ -515,7 +511,7 @@ function StatusItem({
 
 function EmptyHint() {
   return (
-    <div className="flex flex-col items-center gap-2 px-4 py-10 text-center text-sm text-muted-foreground">
+    <div className="flex flex-col items-center gap-2 px-4 py-10 text-center text-body text-muted-foreground">
       <HugeiconsIcon icon={CommandIcon} size={18} strokeWidth={1.5} />
       <span>No commands found. Type ? to see search modes.</span>
     </div>

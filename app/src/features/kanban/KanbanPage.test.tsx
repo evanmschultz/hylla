@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
 
-import { movingMark } from "@/lib/boardReader.test-support";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
-import type { HyllaClient, KanbanBoard } from "@/lib/hylla";
+import type { KanbanBoard } from "@/lib/hylla";
+import { HTTP_TIMEOUT_MS } from "@/lib/hylla/transport";
 import {
   pendingQuestion,
   requestQuestion,
   settleQuestion,
   useOpenBoardOnLinkedQuestion,
 } from "@/lib/questionLink";
+import { roleOf } from "@/styles/textRole.test-support";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -19,9 +21,24 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { answering } from "./boardSearch.test-support";
 import { pickCardAction } from "./cardActions.test-support";
+import { desktop, type TestDesktop } from "./desktop.test-support";
 import KanbanPage from "./KanbanPage";
+import { openPinnedBox } from "./pinnedBox.test-support";
 import { POLL_INTERVAL_MS } from "./useWorkflowEvents";
+
+// The page and Hylla's own client run for real; only the desktop answers,
+// through Tauri's own IPC mock (`desktop.test-support.ts`). Installed before
+// any module loads: some ask the desktop as they import.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  // Until a test's own desktop answers, a command is refused, never null.
+  mocks.mockIPC((cmd) => {
+    throw `the test's desktop has no ${cmd}`;
+  });
+});
 
 // An unsent answer is kept on the device: each test gets a store of its own.
 beforeEach(() => {
@@ -29,8 +46,16 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearMocks();
   vi.unstubAllGlobals();
 });
+
+/** The open card's pinned box, opened as the person does: it starts folded. */
+async function boxOf(label: string): Promise<HTMLTextAreaElement> {
+  await screen.findByTestId("kanban-card-detail");
+  openPinnedBox();
+  return (await screen.findByLabelText(label)) as HTMLTextAreaElement;
+}
 
 const CARD_ID = "hylla.work@main/card/r1:draft";
 const Q_ID = "hylla.work@main/question/q1";
@@ -47,6 +72,7 @@ function board(answered: boolean): KanbanBoard {
         column: "waiting_on_human",
         author: "runtime",
         created_seq: 1,
+        topped_seq: 1,
         updated_seq: answered ? 3 : 2,
         comments: [],
         questions: [
@@ -75,44 +101,34 @@ describe("KanbanPage answer whose link dropped", () => {
   it("waits out reads that fail and settles on the first read that lands", async () => {
     let linkUp = true;
     let answered = false;
-    const { HyllaClientError } = await import("@/lib/hylla");
+    // What the phone's own IPC throws when its link to the desktop is down.
     const { RemoteError } = await import("@/lib/remote/rpcClient");
     const { RemoteNotConnected } = await import("@/mobile/ipc/routes");
-    const kanbanBoard = vi.fn(async () => {
-      if (!linkUp)
-        throw new HyllaClientError("tauri", "invoke hylla_board failed", {
-          cause: new RemoteNotConnected("hylla_board"),
-        });
-      return board(answered);
+    const d = desktop({
+      hylla_kanban_board: () => {
+        if (!linkUp) throw new RemoteNotConnected("hylla_kanban_board");
+        return board(answered);
+      },
+      hylla_card_answer: () => {
+        answered = true;
+        linkUp = false;
+        throw new RemoteError("disconnected", "link to the desktop closed");
+      },
     });
-    const kanbanCardAnswer = vi.fn(async () => {
-      answered = true;
-      linkUp = false;
-      throw new HyllaClientError("tauri", "invoke hylla_card_answer failed", {
-        cause: new RemoteError("disconnected", "link to the desktop closed"),
-      });
-    });
-    const client = {
-      kanbanBoard,
-      kanbanBoardMark: movingMark(),
-      kanbanCardAnswer,
-      workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
-    } as unknown as HyllaClient;
+    const boardReads = () => d.calls("hylla_kanban_board").length;
 
-    render(<KanbanPage client={client} />);
+    render(<KanbanPage client={d.client} />);
     fireEvent.click(
       await screen.findByRole("button", { name: "Open card draft, new" }),
     );
-    const box = await screen.findByLabelText("Your answer to: may I publish?");
+    const box = await boxOf("Your reply to: may I publish?");
     fireEvent.change(box, { target: { value: "yes" } });
-    const reads = kanbanBoard.mock.calls.length;
+    const reads = boardReads();
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
     // The re-read the failure asks for, failing on the link that is down.
-    await waitFor(() =>
-      expect(kanbanBoard.mock.calls.length).toBeGreaterThan(reads),
-    );
+    await waitFor(() => expect(boardReads()).toBeGreaterThan(reads));
     await act(async () => {});
 
     const midway = screen.getByTestId("kanban-card-detail").textContent;
@@ -120,63 +136,63 @@ describe("KanbanPage answer whose link dropped", () => {
     await waitFor(
       () =>
         expect(
-          screen.queryByLabelText("Your answer to: may I publish?"),
+          screen.queryByLabelText("Your reply to: may I publish?"),
         ).toBeNull(),
       { timeout: POLL_INTERVAL_MS * 2 },
     );
 
-    expect(midway).not.toContain("No reply to your answer");
+    expect(midway).not.toContain("No response yet");
     expect(midway).not.toContain("Not sent");
     expect(midway).toContain("Checking");
     expect(screen.getByTestId("kanban-card-detail").textContent).toContain(
-      "Answered",
+      "Closed",
     );
   }, 20_000);
 
   it("keeps checking through several reads that fail on a link that is down", async () => {
     let linkUp = true;
-    const { HyllaClientError } = await import("@/lib/hylla");
     const { RemoteError } = await import("@/lib/remote/rpcClient");
-    const kanbanBoard = vi.fn(async () => {
-      if (!linkUp)
-        throw new HyllaClientError("tauri", "invoke hylla_board failed", {
-          cause: new RemoteError("disconnected", "link to the desktop closed"),
-        });
-      return board(false);
+    const d = desktop({
+      hylla_kanban_board: () => {
+        if (!linkUp)
+          throw new RemoteError("disconnected", "link to the desktop closed");
+        return board(false);
+      },
+      hylla_card_answer: () => {
+        linkUp = false;
+        throw new RemoteError("disconnected", "link to the desktop closed");
+      },
     });
-    const kanbanCardAnswer = vi.fn(async () => {
-      linkUp = false;
-      throw new HyllaClientError("tauri", "invoke hylla_card_answer failed", {
-        cause: new RemoteError("disconnected", "link to the desktop closed"),
-      });
-    });
-    const client = {
-      kanbanBoard,
-      kanbanBoardMark: movingMark(),
-      kanbanCardAnswer,
-      workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
-    } as unknown as HyllaClient;
+    const boardReads = () => d.calls("hylla_kanban_board").length;
 
-    render(<KanbanPage client={client} />);
+    render(<KanbanPage client={d.client} />);
     fireEvent.click(
       await screen.findByRole("button", { name: "Open card draft, new" }),
     );
-    const box = await screen.findByLabelText("Your answer to: may I publish?");
+    const box = await boxOf("Your reply to: may I publish?");
     fireEvent.change(box, { target: { value: "yes" } });
-    const reads = kanbanBoard.mock.calls.length;
+    const reads = boardReads();
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
-    await waitFor(
-      () => expect(kanbanBoard.mock.calls.length).toBeGreaterThan(reads + 2),
-      { timeout: POLL_INTERVAL_MS * 4 },
-    );
+    await waitFor(() => expect(boardReads()).toBeGreaterThan(reads + 2), {
+      timeout: POLL_INTERVAL_MS * 4,
+    });
     await act(async () => {});
 
     const dialog = screen.getByTestId("kanban-card-detail");
     expect(dialog.textContent).toContain("Checking");
-    expect(dialog.textContent).not.toContain("No reply to your answer");
-    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(dialog.textContent).not.toContain("No response yet");
+    // The reply raises nothing; the board's own read failing is said once,
+    // in the card's scrolling part.
+    expect(
+      within(screen.getByTestId("kanban-answer-form")).queryByRole("alert"),
+    ).toBeNull();
+    expect(
+      within(screen.getByTestId("kanban-card-body")).getByTestId(
+        "kanban-card-load-error",
+      ),
+    ).toBeTruthy();
   }, 20_000);
 });
 
@@ -185,55 +201,49 @@ describe("KanbanPage answer that timed out with the link up", () => {
   // waiting for a read to land could wait forever with the box locked.
   it("stops checking when board reads fail, and hands the box back", async () => {
     let broken = false;
-    const { HyllaClientError } = await import("@/lib/hylla");
-    const kanbanBoard = vi.fn(async () => {
-      if (broken)
-        throw new HyllaClientError("http", "500 /kanban_board: store locked", {
-          status: 500,
-        });
-      return board(false);
+    // The client's own deadline runs on these timers; real time still flows,
+    // so the page's polls and the test's waits behave as they do in the app.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const d = desktop({
+      hylla_kanban_board: () => {
+        if (broken) throw { error: "store locked" };
+        return board(false);
+      },
+      // The desktop never answers; the client gives up at its own deadline.
+      hylla_card_answer: () => {
+        broken = true;
+        return new Promise(() => {});
+      },
     });
-    const kanbanCardAnswer = vi.fn(async () => {
-      broken = true;
-      throw new HyllaClientError(
-        "tauri",
-        "invoke hylla_card_answer timed out after 10000ms",
-        { timeoutMs: 10000 },
-      );
-    });
-    const client = {
-      kanbanBoard,
-      kanbanBoardMark: movingMark(),
-      kanbanCardAnswer,
-      workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
-    } as unknown as HyllaClient;
 
-    render(<KanbanPage client={client} />);
+    render(<KanbanPage client={d.client} />);
     fireEvent.click(
       await screen.findByRole("button", { name: "Open card draft, new" }),
     );
-    const box = await screen.findByLabelText("Your answer to: may I publish?");
+    const box = await boxOf("Your reply to: may I publish?");
     fireEvent.change(box, { target: { value: "yes" } });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(HTTP_TIMEOUT_MS);
+    });
+    vi.useRealTimers();
 
     const dialog = screen.getByTestId("kanban-card-detail");
-    const alert = await within(dialog).findByRole(
-      "alert",
-      {},
-      { timeout: POLL_INTERVAL_MS * 3 },
-    );
-    expect(alert.textContent).toContain("No reply to your answer");
+    const alert = await within(
+      screen.getByTestId("kanban-answer-form"),
+    ).findByRole("alert", {}, { timeout: POLL_INTERVAL_MS * 3 });
+    expect(alert.textContent).toContain("No response yet");
     expect(alert.textContent).toContain("store locked");
     expect(dialog.textContent).not.toContain("Checking");
     const kept = screen.getByLabelText(
-      "Your answer to: may I publish?",
+      "Your reply to: may I publish?",
     ) as HTMLTextAreaElement;
     expect(kept.value).toBe("yes");
     expect(kept.disabled).toBe(false);
     expect(
-      (screen.getByRole("button", { name: "Send answer" }) as HTMLButtonElement)
+      (screen.getByRole("button", { name: "Send reply" }) as HTMLButtonElement)
         .disabled,
     ).toBe(false);
   }, 20_000);
@@ -242,53 +252,60 @@ describe("KanbanPage answer that timed out with the link up", () => {
 describe("KanbanPage card detail", () => {
   it("opens a card, answers its question, re-reads the board, and returns focus on close", async () => {
     let answered = false;
-    const kanbanBoard = vi.fn(async () => board(answered));
-    const kanbanCardAnswer = vi.fn(async () => {
-      answered = true;
-      return {
-        answer_id: "a1",
-        run_id: "r1",
-        step_key: "draft",
-        run_status: "completed",
-      };
+    const d = desktop({
+      hylla_kanban_board: () => board(answered),
+      hylla_card_answer: () => {
+        answered = true;
+        return {
+          answer_id: "a1",
+          run_id: "r1",
+          step_key: "draft",
+          run_status: "completed",
+        };
+      },
     });
-    const client = {
-      kanbanBoard,
-      kanbanBoardMark: movingMark(),
-      kanbanCardAnswer,
-      workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
-    } as unknown as HyllaClient;
+    const boardReads = () => d.calls("hylla_kanban_board").length;
 
-    render(<KanbanPage client={client} />);
+    render(<KanbanPage client={d.client} />);
     const cardButton = await screen.findByRole("button", {
       name: "Open card draft, new",
     });
     fireEvent.click(cardButton);
 
-    const box = await screen.findByLabelText("Your answer to: may I publish?");
+    const box = await boxOf("Your reply to: may I publish?");
     fireEvent.change(box, { target: { value: "yes" } });
-    const reads = kanbanBoard.mock.calls.length;
+    const reads = boardReads();
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
 
-    expect(kanbanCardAnswer).toHaveBeenCalledWith(CARD_ID, Q_ID, "yes");
+    // A board read that declares no default recipients: whoever asked.
+    expect(d.calls("hylla_card_answer")).toEqual([
+      {
+        request: {
+          card_id: CARD_ID,
+          question_id: Q_ID,
+          text: "yes",
+          to: ["builder"],
+        },
+      },
+    ]);
     // Well inside the poll interval, so only the answer's own re-read can pass.
     const beforeNextPoll = { timeout: POLL_INTERVAL_MS / 4 };
     await waitFor(
-      () => expect(kanbanBoard.mock.calls.length).toBeGreaterThan(reads),
+      () => expect(boardReads()).toBeGreaterThan(reads),
       beforeNextPoll,
     );
     // The refreshed card shows the question settled, with no answer box left.
     await waitFor(
       () =>
         expect(
-          screen.queryByLabelText("Your answer to: may I publish?"),
+          screen.queryByLabelText("Your reply to: may I publish?"),
         ).toBeNull(),
       beforeNextPoll,
     );
     expect(screen.getByTestId("kanban-card-detail").textContent).toContain(
-      "Answered",
+      "Closed",
     );
 
     fireEvent.keyDown(screen.getByTestId("kanban-card-detail"), {
@@ -325,6 +342,7 @@ function boardOnly(answered: boolean): KanbanBoard {
         version: "v1",
         author: "orchestrator",
         created_seq: 1,
+        topped_seq: 1,
         updated_seq: answered ? 3 : 2,
         comments: [],
         questions: [
@@ -342,30 +360,28 @@ function boardOnly(answered: boolean): KanbanBoard {
         outcomes: [],
       },
     ],
+    person: "developer",
+    recipients_default: ["lead"],
   };
 }
 
 describe("KanbanPage board card", () => {
   it("shows a board card with no run, answers it, and says the answer was saved", async () => {
     let answered = false;
-    const kanbanBoard = vi.fn(async () => boardOnly(answered));
-    const kanbanCardAnswer = vi.fn(async () => {
-      answered = true;
-      return {
-        answer_id: "a1",
-        run_id: null,
-        step_key: null,
-        run_status: null,
-      };
+    const d = desktop({
+      hylla_kanban_board: () => boardOnly(answered),
+      hylla_card_answer: () => {
+        answered = true;
+        return {
+          answer_id: "a1",
+          run_id: null,
+          step_key: null,
+          run_status: null,
+        };
+      },
     });
-    const client = {
-      kanbanBoard,
-      kanbanBoardMark: movingMark(),
-      kanbanCardAnswer,
-      workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
-    } as unknown as HyllaClient;
 
-    render(<KanbanPage client={client} />);
+    render(<KanbanPage client={d.client} />);
     const cardButton = await screen.findByRole("button", {
       name: "Open Release name, 1 open question, new",
     });
@@ -376,15 +392,25 @@ describe("KanbanPage board card", () => {
 
     const dialog = await screen.findByRole("region", { name: "Release name" });
     expect(dialog.textContent).not.toContain("Run ");
-    const box = await screen.findByLabelText("Your answer to: Which name?");
+    const box = await boxOf("Your reply to: Which name?");
     fireEvent.change(box, { target: { value: "Fjord" } });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
 
-    expect(kanbanCardAnswer).toHaveBeenCalledWith(BOARD_CARD, BOARD_Q, "Fjord");
+    // Whoever asked, then the default recipients the board read declared.
+    expect(d.calls("hylla_card_answer")).toEqual([
+      {
+        request: {
+          card_id: BOARD_CARD,
+          question_id: BOARD_Q,
+          text: "Fjord",
+          to: ["orchestrator", "lead"],
+        },
+      },
+    ]);
     const status = screen.getByTestId("kanban-answer-status");
-    expect(status.textContent).toBe("Answer saved.");
+    expect(status.textContent).toBe("Reply saved.");
     expect(document.activeElement).toBe(status);
     await waitFor(
       () =>
@@ -394,28 +420,23 @@ describe("KanbanPage board card", () => {
       { timeout: POLL_INTERVAL_MS / 4 },
     );
     expect(screen.getByTestId("kanban-card-detail").textContent).toContain(
-      "Answered",
+      "Closed",
     );
   });
 
   it("deletes a board card: the panel closes, the board re-reads, and focus lands on what was done", async () => {
     let deleted = false;
-    const kanbanBoard = vi.fn(async () =>
-      deleted ? { ...boardOnly(false), free_cards: [] } : boardOnly(false),
-    );
-    const kanbanCardDelete = vi.fn(async () => {
-      deleted = true;
-      return { card_id: BOARD_CARD, nodes_closed: 2 };
+    const d = desktop({
+      hylla_kanban_board: () =>
+        deleted ? { ...boardOnly(false), free_cards: [] } : boardOnly(false),
+      hylla_card_delete: () => {
+        deleted = true;
+        return { card_id: BOARD_CARD, nodes_closed: 2 };
+      },
     });
-    const client = {
-      kanbanBoard,
-      kanbanBoardMark: movingMark(),
-      kanbanCardAnswer: vi.fn(),
-      kanbanCardDelete,
-      workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
-    } as unknown as HyllaClient;
+    const boardReads = () => d.calls("hylla_kanban_board").length;
 
-    render(<KanbanPage client={client} />);
+    render(<KanbanPage client={d.client} />);
     fireEvent.click(
       await screen.findByRole("button", {
         name: "Open Release name, 1 open question, new",
@@ -426,22 +447,25 @@ describe("KanbanPage board card", () => {
     const ask = await screen.findByRole("alertdialog", {
       name: "Delete “Release name”?",
     });
-    const reads = kanbanBoard.mock.calls.length;
+    const reads = boardReads();
     await act(async () => {
       fireEvent.click(within(ask).getByRole("button", { name: "Delete card" }));
     });
 
-    expect(kanbanCardDelete).toHaveBeenCalledWith(BOARD_CARD, "v1", [BOARD_Q]);
+    expect(d.calls("hylla_card_delete")).toEqual([
+      {
+        request: { card_id: BOARD_CARD, card_version: "v1", thread: [BOARD_Q] },
+      },
+    ]);
     await waitFor(() =>
       expect(screen.queryByTestId("kanban-card-detail")).toBeNull(),
     );
     const notice = screen.getByTestId("kanban-notice");
     expect(notice.textContent).toBe("Deleted “Release name”.");
     await waitFor(() => expect(document.activeElement).toBe(notice));
-    await waitFor(
-      () => expect(kanbanBoard.mock.calls.length).toBeGreaterThan(reads),
-      { timeout: POLL_INTERVAL_MS / 4 },
-    );
+    await waitFor(() => expect(boardReads()).toBeGreaterThan(reads), {
+      timeout: POLL_INTERVAL_MS / 4,
+    });
     await waitFor(() =>
       expect(
         screen.queryByRole("button", { name: /Open Release name/ }),
@@ -457,25 +481,21 @@ describe("KanbanPage board card", () => {
       title: "Other",
       questions: [],
     };
-    const kanbanBoard = vi.fn(async () => {
-      const board = boardOnly(false);
-      return {
-        ...board,
-        free_cards: deleted ? [second] : [...board.free_cards, second],
-      };
-    });
-    const client = {
-      kanbanBoard,
-      kanbanBoardMark: movingMark(),
-      kanbanCardAnswer: vi.fn(),
-      kanbanCardDelete: vi.fn(async () => {
+    const d = desktop({
+      hylla_kanban_board: () => {
+        const board = boardOnly(false);
+        return {
+          ...board,
+          free_cards: deleted ? [second] : [...board.free_cards, second],
+        };
+      },
+      hylla_card_delete: () => {
         deleted = true;
         return { card_id: BOARD_CARD, nodes_closed: 2 };
-      }),
-      workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
-    } as unknown as HyllaClient;
+      },
+    });
 
-    render(<KanbanPage client={client} />);
+    render(<KanbanPage client={d.client} />);
     fireEvent.click(
       await screen.findByRole("button", {
         name: "Open Release name, 1 open question, new",
@@ -498,65 +518,17 @@ describe("KanbanPage board card", () => {
     await screen.findByRole("region", { name: "Other" });
     expect(notice.textContent).toBe("");
   });
-
-  it("names what waits on the developer up top, and opens it from there", async () => {
-    let answered = false;
-    const client = {
-      kanbanBoard: vi.fn(async () => boardOnly(answered)),
-      kanbanBoardMark: movingMark(),
-      kanbanCardAnswer: vi.fn(async () => {
-        answered = true;
-        return {
-          answer_id: "a1",
-          run_id: null,
-          step_key: null,
-          run_status: null,
-        };
-      }),
-      workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
-    } as unknown as HyllaClient;
-
-    render(<KanbanPage client={client} />);
-    const waiting = await screen.findByTestId("kanban-waiting");
-    const answer = within(waiting).getByRole("button", {
-      name: "Release name, 1 open, new",
-    });
-    // The card's title as written, nothing in front of it.
-    expect(answer.querySelector("[data-waiting-title]")?.textContent).toBe(
-      "Release name",
-    );
-    expect(answer.textContent).toBe("Release name1 open");
-    fireEvent.click(answer);
-    await screen.findByRole("region", { name: "Release name" });
-
-    fireEvent.change(screen.getByLabelText("Your answer to: Which name?"), {
-      target: { value: "Fjord" },
-    });
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
-    });
-    // Nothing left open, so nothing waits.
-    await waitFor(() =>
-      expect(screen.queryByTestId("kanban-waiting")).toBeNull(),
-    );
-  });
 });
 
-/** The board client with nothing to answer: the card is only opened. */
-function readOnly(read: () => KanbanBoard): HyllaClient {
-  return {
-    kanbanBoard: vi.fn(async () => read()),
-    kanbanBoardMark: movingMark(),
-    kanbanCardAnswer: vi.fn(),
-    workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
-  } as unknown as HyllaClient;
+/** A desktop that only serves the board: the card is only opened. */
+function readOnly(read: () => KanbanBoard): TestDesktop {
+  return desktop({ hylla_kanban_board: () => read() });
 }
 
 describe("KanbanPage card in the board's place (DL-460)", () => {
   it("shows the card where the board was, with Back, and never as a dialog", async () => {
-    render(<KanbanPage client={readOnly(() => boardOnly(false))} />);
+    render(<KanbanPage client={readOnly(() => boardOnly(false)).client} />);
     const board = await screen.findByTestId("kanban-board");
-    const waiting = screen.getByTestId("kanban-waiting");
     fireEvent.click(
       screen.getByRole("button", {
         name: "Open Release name, 1 open question, new",
@@ -567,15 +539,17 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     // Hidden, not removed: the way back finds it as it was.
     expect(board.hidden).toBe(true);
-    expect(waiting.hidden).toBe(true);
     expect(board.isConnected).toBe(true);
     expect(card.compareDocumentPosition(board)).toBe(
       Node.DOCUMENT_POSITION_PRECEDING,
     );
 
-    fireEvent.click(
-      within(card).getByRole("button", { name: "Back to board" }),
-    );
+    // The card's own one bar holds Back (DL-607): no board header row over
+    // it, so no search while a card is shown (DL-557 item 3).
+    expect(screen.queryByRole("banner")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Search cards" })).toBeNull();
+    const bar = within(card).getByTestId("kanban-card-bar");
+    fireEvent.click(within(bar).getByRole("button", { name: "Back" }));
     await waitFor(() =>
       expect(screen.queryByTestId("kanban-card-detail")).toBeNull(),
     );
@@ -589,11 +563,8 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
   });
 
   it("goes back to the board on Escape, but not on an Escape a dialog it opened takes", async () => {
-    const client = {
-      ...readOnly(() => boardOnly(false)),
-      kanbanCardDelete: vi.fn(),
-    } as unknown as HyllaClient;
-    render(<KanbanPage client={client} />);
+    const d = readOnly(() => boardOnly(false));
+    render(<KanbanPage client={d.client} />);
     fireEvent.click(
       await screen.findByRole("button", {
         name: "Open Release name, 1 open question, new",
@@ -614,21 +585,16 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
 
   it("puts a bubble on a card asking something unopened, clears it on open, and remembers that", async () => {
     let read = boardOnly(false);
-    const { unmount } = render(<KanbanPage client={readOnly(() => read)} />);
+    const { unmount } = render(
+      <KanbanPage client={readOnly(() => read).client} />,
+    );
     const unread = await screen.findByRole("button", {
       name: "Open Release name, 1 open question, new",
     });
     expect(unread.querySelector("[data-unseen]")).not.toBeNull();
-    expect(
-      within(screen.getByTestId("kanban-waiting"))
-        .getByRole("button", { name: "Release name, 1 open, new" })
-        .querySelector("[data-unseen]"),
-    ).not.toBeNull();
 
     fireEvent.click(unread);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Back to board" }),
-    );
+    fireEvent.click(await screen.findByRole("button", { name: "Back" }));
     const opened = await screen.findByRole("button", {
       name: "Open Release name, 1 open question",
     });
@@ -641,7 +607,7 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
       JSON.stringify([BOARD_Q]),
     );
     unmount();
-    render(<KanbanPage client={readOnly(() => read)} />);
+    render(<KanbanPage client={readOnly(() => read).client} />);
     const again = await screen.findByRole("button", {
       name: "Open Release name, 1 open question",
     });
@@ -654,6 +620,59 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
       { name: "Open Release name, 2 open questions, new" },
       { timeout: POLL_INTERVAL_MS * 2 },
     );
+  }, 20_000);
+
+  it("puts a bubble on a card someone else comments on, never for his own comment, and clears it on open", async () => {
+    const withComments = (...by: [string, string][]): KanbanBoard => {
+      const b = boardOnly(true);
+      b.free_cards[0].comments = by.map(([id, author]) => ({
+        id,
+        author,
+        body: "A note.",
+      }));
+      return b;
+    };
+    let read = withComments(["c-old", "orchestrator"]);
+    const d = readOnly(() => read);
+    const reads = () => d.calls("hylla_kanban_board").length;
+    render(<KanbanPage client={d.client} />);
+    // What was on the board the first time this device read it is not news.
+    const quiet = await screen.findByRole("button", {
+      name: "Open Release name",
+    });
+    expect(quiet.querySelector("[data-unseen]")).toBeNull();
+
+    // His own comment is never news to him.
+    read = withComments(["c-old", "orchestrator"], ["c-own", "developer"]);
+    const before = reads();
+    await waitFor(() => expect(reads()).toBeGreaterThan(before), {
+      timeout: POLL_INTERVAL_MS * 2,
+    });
+    await act(async () => {});
+    expect(document.querySelector("[data-unseen]")).toBeNull();
+
+    // Anyone else's is.
+    read = withComments(
+      ["c-old", "orchestrator"],
+      ["c-own", "developer"],
+      ["c-new", "orchestrator"],
+    );
+    const fresh = await screen.findByRole(
+      "button",
+      { name: "Open Release name, new" },
+      { timeout: POLL_INTERVAL_MS * 2 },
+    );
+    expect(fresh.querySelector("[data-unseen]")).not.toBeNull();
+
+    fireEvent.click(fresh);
+    fireEvent.click(await screen.findByRole("button", { name: "Back" }));
+    const opened = await screen.findByRole("button", {
+      name: "Open Release name",
+    });
+    expect(opened.querySelector("[data-unseen]")).toBeNull();
+    expect(
+      JSON.parse(localStorage.getItem("hylla:board-seen") ?? "[]"),
+    ).toContain("c-new");
   }, 20_000);
 
   it("takes the card's question notices out of the bell on open, and answered ones on the next read", async () => {
@@ -676,7 +695,7 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
     push("hylla.work@main/question/elsewhere");
 
     let read = boardOnly(false);
-    render(<KanbanPage client={readOnly(() => read)} />);
+    render(<KanbanPage client={readOnly(() => read).client} />);
     fireEvent.click(
       await screen.findByRole("button", {
         name: "Open Release name, 1 open question, new",
@@ -716,7 +735,7 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
 
     // Nothing is opened here, so only the page's own read can drop it.
     let read = twoQuestions();
-    render(<KanbanPage client={readOnly(() => read)} />);
+    render(<KanbanPage client={readOnly(() => read).client} />);
     await screen.findByRole("button", {
       name: "Open Release name, 2 open questions, new",
     });
@@ -751,15 +770,6 @@ function twoQuestions(): KanbanBoard {
   return b;
 }
 
-function linkClient(kanbanBoard: () => Promise<KanbanBoard>): HyllaClient {
-  return {
-    kanbanBoard: vi.fn(kanbanBoard),
-    kanbanBoardMark: movingMark(),
-    kanbanCardAnswer: vi.fn(),
-    workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
-  } as unknown as HyllaClient;
-}
-
 describe("KanbanPage linked question", () => {
   afterEach(() => {
     const left = pendingQuestion();
@@ -768,13 +778,13 @@ describe("KanbanPage linked question", () => {
 
   it("opens the card a tapped question is on, on that question's box", async () => {
     requestQuestion(BOARD_Q2);
-    render(<KanbanPage client={linkClient(async () => twoQuestions())} />);
+    render(<KanbanPage client={readOnly(twoQuestions).client} />);
 
     await screen.findByRole("region", { name: "Release name" });
     // Not the card's first open question: the one the push named.
     await waitFor(() =>
       expect(document.activeElement).toBe(
-        screen.getByLabelText("Your answer to: Ship it tonight?"),
+        screen.getByLabelText("Your reply to: Ship it tonight?"),
       ),
     );
     expect(
@@ -787,7 +797,7 @@ describe("KanbanPage linked question", () => {
 
   it("re-reads a board older than the tap before deciding", async () => {
     let reads = 0;
-    const client = linkClient(async () => {
+    const { client } = readOnly(() => {
       reads += 1;
       const b = twoQuestions();
       if (reads === 1) b.free_cards[0].questions.pop();
@@ -815,13 +825,15 @@ describe("KanbanPage linked question", () => {
    */
   it("closing the card a tap opened goes back; closing one opened by hand does not", async () => {
     const back = vi.fn();
+    const { client } = readOnly(twoQuestions);
     function Shell() {
       useOpenBoardOnLinkedQuestion(
         () => {},
         false,
         () => back,
+        true,
       );
-      return <KanbanPage client={linkClient(async () => twoQuestions())} />;
+      return <KanbanPage client={client} />;
     }
     render(<Shell />);
     act(() => requestQuestion(BOARD_Q2));
@@ -853,13 +865,15 @@ describe("KanbanPage linked question", () => {
    */
   it("a missed tap leaves no way back for a card opened by hand", async () => {
     const back = vi.fn();
+    const { client } = readOnly(() => boardOnly(false));
     function Shell() {
       useOpenBoardOnLinkedQuestion(
         () => {},
         false,
         () => back,
+        true,
       );
-      return <KanbanPage client={linkClient(async () => boardOnly(false))} />;
+      return <KanbanPage client={client} />;
     }
     render(<Shell />);
     act(() => requestQuestion("hylla.work@main/question/gone"));
@@ -878,7 +892,7 @@ describe("KanbanPage linked question", () => {
 
   it("says so when a board read after the tap lacks the question", async () => {
     requestQuestion("hylla.work@main/question/gone");
-    render(<KanbanPage client={linkClient(async () => boardOnly(false))} />);
+    render(<KanbanPage client={readOnly(() => boardOnly(false)).client} />);
 
     const missed = await screen.findByTestId("kanban-link-missed");
     expect(missed.getAttribute("role")).toBe("alert");
@@ -892,11 +906,9 @@ describe("KanbanPage linked question", () => {
 
 describe("KanbanPage unknown run status", () => {
   it("says the status is unknown instead of showing the run as in-flight", async () => {
-    const client = {
-      kanbanBoard: vi.fn(async () => board(false)),
-      kanbanBoardMark: movingMark(),
-      kanbanCardAnswer: vi.fn(),
-      workflowEvents: vi.fn(async () => ({
+    const { client } = desktop({
+      hylla_kanban_board: () => board(false),
+      hylla_workflow_events: () => ({
         items: [
           {
             id: "01",
@@ -911,8 +923,8 @@ describe("KanbanPage unknown run status", () => {
           },
         ],
         truncated: false,
-      })),
-    } as unknown as HyllaClient;
+      }),
+    });
 
     render(<KanbanPage client={client} />);
     const note = await screen.findByTestId("kanban-status-unknown");
@@ -941,6 +953,7 @@ describe("KanbanPage finding cards", () => {
       version: `${key}-v`,
       author: key === "c" ? "developer" : "orchestrator",
       created_seq: seq,
+      topped_seq: seq,
       updated_seq: seq,
       comments: [],
       questions: open
@@ -969,12 +982,17 @@ describe("KanbanPage finding cards", () => {
     };
   }
 
-  function client(b: KanbanBoard): HyllaClient {
-    return {
-      kanbanBoard: vi.fn(async () => b),
-      kanbanBoardMark: movingMark(),
-      workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
-    } as unknown as HyllaClient;
+  /** What the desktop's board search finds for each query these tests type. */
+  const FOUND = {
+    RELEASE: ["hylla.work@main/card/a", "hylla.work@main/card/b"],
+    phone: ["hylla.work@main/card/c"],
+  };
+
+  function client(b: KanbanBoard) {
+    return desktop({
+      hylla_kanban_board: () => b,
+      hylla_board_search: answering(FOUND),
+    }).client;
   }
 
   const order = () =>
@@ -982,41 +1000,57 @@ describe("KanbanPage finding cards", () => {
       e.getAttribute("data-board-card-id")?.split("/").pop(),
     );
 
+  /** The header row's magnifier, then the field it opens in that row. */
+  async function openSearch(): Promise<HTMLElement> {
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Search cards" }),
+    );
+    return screen.getByRole("searchbox", { name: "Search cards" });
+  }
+
   it("lists newest first, narrows by search and by a filter, counts, and clears", async () => {
     render(<KanbanPage client={client(three())} />);
-    const search = await screen.findByRole("searchbox", {
-      name: "Search cards",
-    });
+    const search = await openSearch();
     expect(order()).toEqual(["a", "c", "b"]);
     const shown = screen.getByTestId("kanban-shown");
     expect(shown.getAttribute("role")).toBe("status");
     expect(shown.textContent).toBe("3 of 3 cards");
     expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
 
+    // The cards whose own text holds the words show at once (DL-560); the
+    // count says the deeper search is still coming, then settles.
     fireEvent.change(search, { target: { value: "RELEASE" } });
     expect(order()).toEqual(["a", "b"]);
-    expect(shown.textContent).toBe("2 of 3 cards");
+    expect(shown.textContent).toBe("2 of 3 cards. Searching more…");
+    await waitFor(() => expect(shown.textContent).toBe("2 of 3 cards"));
+    expect(order()).toEqual(["a", "b"]);
 
-    // The filters open on request, from a button that says whether they are open.
-    const toggle = screen.getByRole("button", { name: "Filters" });
+    // The filters open on request, from the one fold that says whether it is
+    // open (DL-557).
+    const toggle = screen.getByRole("button", { name: "Show sort and filter" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.getByTestId("kanban-filters").hidden).toBe(true);
+    expect(
+      screen.getByTestId("kanban-filters").closest("[hidden]"),
+    ).not.toBeNull();
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     const group = screen.getByRole("group", { name: "Filters" });
-    expect(toggle.getAttribute("aria-controls")).toBe(group.id);
+    const body = document.getElementById(
+      toggle.getAttribute("aria-controls") ?? "",
+    );
+    expect(body?.contains(group)).toBe(true);
     fireEvent.click(
       within(group).getByRole("button", { name: "Waiting on you" }),
     );
     expect(order()).toEqual(["b"]);
     expect(shown.textContent).toBe("1 of 3 cards");
-    expect(
-      screen.getByRole("button", { name: /Filters/ }).textContent,
-    ).toContain("1");
+    expect(toggle.closest("[data-fold-bar]")?.textContent).toContain("1");
 
     fireEvent.change(search, { target: { value: "phone" } });
+    await waitFor(() =>
+      expect(shown.textContent).toBe("No cards match. 0 of 3 cards"),
+    );
     expect(order()).toEqual([]);
-    expect(shown.textContent).toBe("No cards match. 0 of 3 cards");
 
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     expect((search as HTMLInputElement).value).toBe("");
@@ -1029,36 +1063,75 @@ describe("KanbanPage finding cards", () => {
     ).toBe("false");
   });
 
-  it("Escape in the search box empties it, and the clear mark is a named button", async () => {
+  it("Escape in the search box empties it, then closes it; its one × closes it and clears what it held", async () => {
     render(<KanbanPage client={client(three())} />);
-    const search = await screen.findByRole("searchbox", {
-      name: "Search cards",
-    });
+    const search = await openSearch();
+    // Opened by a tap that asked to type.
+    expect(document.activeElement).toBe(search);
     fireEvent.change(search, { target: { value: "phone" } });
-    expect(order()).toEqual(["c"]);
-    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
-    expect(order()).toEqual(["a", "c", "b"]);
-    fireEvent.change(search, { target: { value: "phone" } });
+    await waitFor(() => expect(order()).toEqual(["c"]));
+    // One ×, the one that closes: no second mark that only clears.
+    expect(screen.queryByRole("button", { name: "Clear search" })).toBeNull();
     fireEvent.keyDown(search, { key: "Escape" });
     expect((search as HTMLInputElement).value).toBe("");
+    expect(order()).toEqual(["a", "c", "b"]);
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    // Focus goes back to the magnifier that opened it.
+    const magnifier = screen.getByRole("button", { name: "Search cards" });
+    expect(document.activeElement).toBe(magnifier);
+
+    const again = await openSearch();
+    fireEvent.change(again, { target: { value: "phone" } });
+    fireEvent.click(screen.getByRole("button", { name: "Close search" }));
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    // A filter left on with no search in sight would hide cards unseen.
+    expect(order()).toEqual(["a", "c", "b"]);
   });
 
-  it("the waiting list follows the sort and no filter hides it", async () => {
-    const b = three();
-    b.free_cards[0].questions = b.free_cards[1].questions;
-    render(<KanbanPage client={client(b)} />);
-    const search = await screen.findByRole("searchbox", {
+  // DL-557 / DL-578 item 1 (C2): one sticky header row holds "Board", New
+  // card and a magnifier; the search opens in that row beside a small
+  // "Board", which stays in view.
+  it("opens the search in the header row beside a small Board that stays in view", async () => {
+    render(<KanbanPage client={client(three())} />);
+    const magnifier = await screen.findByRole("button", {
       name: "Search cards",
     });
-    const waiting = () =>
-      [
-        ...screen
-          .getByTestId("kanban-waiting")
-          .querySelectorAll("[data-waiting-card-id]"),
-      ].map((e) => e.getAttribute("data-waiting-card-id")?.split("/").pop());
-    expect(waiting()).toEqual(["a", "b"]);
-    fireEvent.change(search, { target: { value: "phone" } });
-    expect(waiting()).toEqual(["a", "b"]);
+    const header = screen.getByRole("banner");
+    expect(header.hasAttribute("data-board-header")).toBe(true);
+    expect(header.className).toMatch(/\bsticky\b/);
+    expect(header.contains(magnifier)).toBe(true);
+    const title = within(header).getByRole("heading", { name: "Board" });
+    // The board's panel title, the size the graph's and every other panel's
+    // is (DL-598 item 2).
+    expect([roleOf(title), title.hasAttribute("data-panel-title")]).toEqual([
+      "panel",
+      true,
+    ]);
+    expect(
+      within(header).getByRole("button", { name: "New card" }),
+    ).toBeTruthy();
+    // Folded: no field anywhere on the board yet.
+    expect(screen.queryByRole("searchbox")).toBeNull();
+
+    fireEvent.click(magnifier);
+    const field = within(header).getByRole("searchbox", {
+      name: "Search cards",
+    });
+    const name = within(header).getByRole("heading", { name: "Board" });
+    // Small, beside the field, in the same row: a section title's size, not
+    // the page title's (DL-578 item 1).
+    expect(name.className).toMatch(/\btext-section\b/);
+    expect(
+      name.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      within(header).queryByRole("button", { name: "New card" }),
+    ).toBeNull();
+    // Sort and filters open with it, in the row too.
+    expect(within(header).getByTestId("kanban-sort")).toBeTruthy();
+    // One search on the board.
+    expect(screen.getAllByRole("searchbox")).toHaveLength(1);
   });
 
   it("has no finder when there are no cards to find", async () => {

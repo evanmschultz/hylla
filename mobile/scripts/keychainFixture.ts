@@ -70,7 +70,7 @@ afterAll(() => {
 });
 
 /** Puts a stand-in for the tool `name` in `dir`, creating `dir` if need be. */
-export function linkStubTool(dir: string, name: "security" | "codesign" | "xcrun" | "tauri") {
+export function linkStubTool(dir: string, name: "security" | "codesign" | "xcrun" | "tauri" | "xcodebuild") {
   if (stubTools === undefined) {
     stubTools = join(mkdtempSync(join(tmpdir(), "stub-tools-")), "stub-tools.sh");
     copyFileSync(join(dirname(fileURLToPath(import.meta.url)), "stub-tools.sh"), stubTools);

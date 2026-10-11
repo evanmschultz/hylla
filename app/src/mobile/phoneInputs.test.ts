@@ -227,11 +227,12 @@ describe("phone: every focusable text field renders >= 16px", () => {
         "height",
       ),
     ).toBe("var(--vv-height, 100dvh)");
+    const bottom = rule('[data-slot="sheet-content"][data-side="bottom"]');
+    expect(bottom?.getPropertyValue("bottom")).toBe("var(--vv-bottom, 0px)");
+    // Clear of the status bar: a tall sheet's close sat under the battery.
     expect(
-      rule('[data-slot="sheet-content"][data-side="bottom"]')?.getPropertyValue(
-        "bottom",
-      ),
-    ).toBe("var(--vv-bottom, 0px)");
+      (bottom?.getPropertyValue("max-height") ?? "").replace(/\s+/g, ""),
+    ).toBe("calc(var(--vv-height,100dvh)-var(--safe-top,0px))");
     for (const dialog of [
       '[data-slot="dialog-content"]',
       '[data-slot="alert-dialog-content"]',
@@ -248,6 +249,23 @@ describe("phone: every focusable text field renders >= 16px", () => {
     }
   });
 
+  // Folded to its one line, the keys sheet is a strip the reader keeps while
+  // using the screen; sat on the bottom edge it covered the tab bar.
+  it("the folded keys sheet stands above the tab bar", () => {
+    const rules = [...(style.sheet?.cssRules ?? [])] as CSSStyleRule[];
+    const folded = rules.find((r) =>
+      r.selectorText
+        ?.split(/,\s*/)
+        .includes(
+          '[data-slot="sheet-content"][data-side="bottom"][data-terminal-keys-sheet][data-folded]',
+        ),
+    )?.style;
+    const flat = (name: string) =>
+      (folded?.getPropertyValue(name) ?? "").replace(/\s+/g, "");
+    expect(flat("bottom")).toContain("var(--vv-bottom,0px)");
+    expect(flat("bottom")).toContain("var(--phone-tab-bar-height,0px)");
+  });
+
   // A height-only query also fires upright on a zoomed phone with the keyboard
   // up, where Send beside the box squeezes it to a sliver. jsdom evaluates no
   // container or media query, so this reads the nesting; the Playwright
@@ -257,7 +275,9 @@ describe("phone: every focusable text field renders >= 16px", () => {
     expect(code).toMatch(
       /@media \(orientation: landscape\) \{\s*@container card-panel \(max-height: 260px\) \{/,
     );
-    expect(code.match(/@container card-panel/g)).toHaveLength(1);
+    expect(
+      code.match(/@container card-panel \(max-height: 260px\)/g),
+    ).toHaveLength(1);
   });
 
   it("is loaded only by the phone entry", () => {

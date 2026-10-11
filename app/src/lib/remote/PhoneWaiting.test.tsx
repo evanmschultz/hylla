@@ -1,39 +1,63 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { emit } from "@tauri-apps/api/event";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PhoneWaiting, type PhoneWaitingClient } from "./PhoneWaiting";
+import { PhoneWaiting } from "./PhoneWaiting";
 
-afterEach(cleanup);
+afterEach(async () => {
+  cleanup();
+  // Each listener's unlisten reaches the mock before it goes.
+  await new Promise((r) => setTimeout(r, 0));
+  clearMocks();
+});
 
-function fake(start: number) {
-  let push: (count: number) => void = () => {};
-  const client: PhoneWaitingClient = {
-    waiting: vi.fn(async () => start),
-    onChange: vi.fn(async (next: (count: number) => void) => {
-      push = next;
-      return () => {};
-    }),
+/** One phone waiting, as `PairRequest` in `src-tauri/src/modules/remote/requests.rs` serializes it. */
+function request(n: number) {
+  return {
+    id: `req-${n}`,
+    label: `phone ${n}`,
+    fingerprint: `fp-${n}`,
+    code: `${n}${n}${n}-${n}${n}${n}`,
   };
-  return { client, push: (count: number) => push(count) };
+}
+
+/** The desktop as the webview reaches it: `remote_pair_requests` answers
+ * `waiting`, and the event is the desktop's own broadcast. */
+function desktop(waiting: unknown) {
+  mockIPC(
+    (cmd) => {
+      if (cmd === "remote_pair_requests") return waiting;
+      throw new Error(`unanswered command: ${cmd}`);
+    },
+    { shouldMockEvents: true },
+  );
+}
+
+/** The literal `src-tauri/src/lib.rs` emits, so a rename on either side fails here. */
+async function broadcast(waiting: unknown) {
+  await act(async () => {
+    await emit("hylla:remote-pair-requests", waiting);
+  });
 }
 
 describe("PhoneWaiting", () => {
   it("is absent until a phone waits, names it, opens Pairing, and leaves when it is answered", async () => {
-    const { client, push } = fake(0);
+    desktop([]);
     const onOpen = vi.fn();
     await act(async () => {
-      render(<PhoneWaiting client={client} onOpen={onOpen} />);
+      render(<PhoneWaiting onOpen={onOpen} />);
     });
     const before = screen.queryByTestId("phone-waiting");
 
-    await act(async () => push(1));
+    await broadcast([request(1)]);
     const one = screen.getByTestId("phone-waiting").textContent;
-    await act(async () => push(2));
+    await broadcast([request(1), request(2)]);
     const two = screen.getByRole("status").textContent;
     fireEvent.click(screen.getByTestId("phone-waiting"));
-    await act(async () => push(0));
+    await broadcast([]);
 
     expect({
       before,
@@ -43,62 +67,82 @@ describe("PhoneWaiting", () => {
       after: screen.queryByTestId("phone-waiting"),
     }).toEqual({
       before: null,
-      one: "Phone waiting — open Pairing",
-      two: "2 phones waiting — open Pairing",
+      one: "Device waiting — open Pairing",
+      two: "2 devices waiting — open Pairing",
       opened: 1,
       after: null,
     });
   });
 
   it("reads a phone already waiting when it mounts", async () => {
+    desktop([request(1)]);
     await act(async () => {
-      render(<PhoneWaiting client={fake(1).client} onOpen={() => {}} />);
+      render(<PhoneWaiting onOpen={() => {}} />);
     });
 
     expect(screen.getByRole("status").textContent).toBe(
-      "Phone waiting — open Pairing",
+      "Device waiting — open Pairing",
     );
   });
 
-  it("a first read that lands after a newer event never overwrites it", async () => {
-    let answer: (n: number) => void = () => {};
-    let push: (n: number) => void = () => {};
-    const client: PhoneWaitingClient = {
-      waiting: () =>
-        new Promise((resolve) => {
-          answer = resolve;
-        }),
-      onChange: async (next) => {
-        push = next;
-        return () => {};
-      },
-    };
+  // A host with no runtime behind the command answers nothing; that is no
+  // phone waiting, on the read and on the event alike.
+  it("counts an answer that is not a list as none waiting", async () => {
+    desktop(null);
     await act(async () => {
-      render(<PhoneWaiting client={client} onOpen={() => {}} />);
+      render(<PhoneWaiting onOpen={() => {}} />);
+    });
+    const read = screen.queryByTestId("phone-waiting");
+    await broadcast([request(1)]);
+    const heard = screen.getByRole("status").textContent;
+    await broadcast({ waiting: 3 });
+
+    expect({
+      read,
+      heard,
+      after: screen.queryByTestId("phone-waiting"),
+    }).toEqual({
+      read: null,
+      heard: "Device waiting — open Pairing",
+      after: null,
+    });
+  });
+
+  it("a first read that lands after a newer event never overwrites it", async () => {
+    let answer: (waiting: unknown) => void = () => {};
+    mockIPC(
+      (cmd) => {
+        if (cmd !== "remote_pair_requests") {
+          throw new Error(`unanswered command: ${cmd}`);
+        }
+        return new Promise((resolve) => {
+          answer = resolve;
+        });
+      },
+      { shouldMockEvents: true },
+    );
+    await act(async () => {
+      render(<PhoneWaiting onOpen={() => {}} />);
     });
 
-    await act(async () => push(2));
-    await act(async () => answer(0));
+    await broadcast([request(1), request(2)]);
+    await act(async () => answer([]));
 
     expect(screen.queryByRole("status")?.textContent).toBe(
-      "2 phones waiting — open Pairing",
+      "2 devices waiting — open Pairing",
     );
   });
 
   it("says it cannot check when the read is refused, and clears on the next event", async () => {
-    let push: (n: number) => void = () => {};
+    mockIPC(
+      (cmd) => {
+        throw `${cmd}: not allowed`;
+      },
+      { shouldMockEvents: true },
+    );
     const onOpen = vi.fn();
-    const client: PhoneWaitingClient = {
-      waiting: async () => {
-        throw "remote_pair_requests: not allowed";
-      },
-      onChange: async (next) => {
-        push = next;
-        return () => {};
-      },
-    };
     await act(async () => {
-      render(<PhoneWaiting client={client} onOpen={onOpen} />);
+      render(<PhoneWaiting onOpen={onOpen} />);
     });
     const shown = screen.getByTestId("phone-waiting-error");
     const refused = {
@@ -107,7 +151,7 @@ describe("PhoneWaiting", () => {
       tone: shown.getAttribute("data-tone"),
     };
     fireEvent.click(shown);
-    await act(async () => push(1));
+    await broadcast([request(1)]);
 
     expect({
       refused,
@@ -116,25 +160,28 @@ describe("PhoneWaiting", () => {
       gone: screen.queryByTestId("phone-waiting-error"),
     }).toEqual({
       refused: {
-        alert: "Can't check for waiting phones",
+        alert: "Can't check for waiting devices",
         why: "remote_pair_requests: not allowed",
         tone: "error",
       },
       opened: 1,
-      after: "Phone waiting — open Pairing",
+      after: "Device waiting — open Pairing",
       gone: null,
     });
   });
 
+  // Without event mocking the event plugin's own command reaches the handler,
+  // so a refused `listen` is refused where Tauri refuses it.
   it("says it cannot check when it cannot listen for changes", async () => {
-    const client: PhoneWaitingClient = {
-      waiting: async () => 0,
-      onChange: async () => {
+    mockIPC((cmd) => {
+      if (cmd === "remote_pair_requests") return [];
+      if (cmd === "plugin:event|listen") {
         throw new Error("event.listen not allowed");
-      },
-    };
+      }
+      throw new Error(`unanswered command: ${cmd}`);
+    });
     await act(async () => {
-      render(<PhoneWaiting client={client} onOpen={() => {}} />);
+      render(<PhoneWaiting onOpen={() => {}} />);
     });
 
     expect(

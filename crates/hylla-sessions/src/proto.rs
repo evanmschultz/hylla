@@ -103,6 +103,14 @@ pub enum Tag {
     /// Old daemon ↔ new daemon, on their private channel only: one step of
     /// a handover, as JSON.
     Step = 26,
+    /// Client → daemon, the request after `Hello`: [`Rename`]; the daemon
+    /// answers [`Tag::Done`] or [`Tag::NoSession`] and closes.
+    Rename = 27,
+    /// Client → daemon, the request after `Hello`: [`ResetModes`]; the
+    /// daemon answers [`Tag::Done`] or [`Tag::NoSession`] and closes.
+    ResetModes = 28,
+    /// Daemon → client, no payload: the request was carried out.
+    Done = 29,
 }
 
 impl Tag {
@@ -114,6 +122,9 @@ impl Tag {
             24 => Self::Handover,
             25 => Self::HandoverResult,
             26 => Self::Step,
+            27 => Self::Rename,
+            28 => Self::ResetModes,
+            29 => Self::Done,
             1 => Self::Open,
             2 => Self::Input,
             3 => Self::Resize,
@@ -155,6 +166,32 @@ pub struct Mismatch {
 /// does; an ended one goes now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dismiss {
+    pub session: String,
+    /// How long a hung-up shell's session has to end on its own before
+    /// whatever is left in it is killed: a job started with `nohup` ignores
+    /// the hang-up. Absent from a client that predates it, whose close only
+    /// hangs up.
+    #[serde(default)]
+    pub grace_ms: Option<u64>,
+}
+
+/// Give `session` the person's own name, or take it away with `None`. The
+/// daemon keeps it, so every app and device that lists the session shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rename {
+    pub session: String,
+    pub name: Option<String>,
+    /// The longest name kept, in characters, as the client's settings declare
+    /// it (`terminal.sessions` `name_max_chars`). Carried with each rename,
+    /// so a daemon an older build started, or one a handover moved, holds
+    /// every name to the limit declared now.
+    pub max_chars: u64,
+}
+
+/// Write [`crate::modes::PROMPT_RESET`] into `session`'s output, as if its
+/// shell had: every viewer, and every later replay, reads it in order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResetModes {
     pub session: String,
 }
 
@@ -266,7 +303,7 @@ pub struct NoSession {
 }
 
 /// One session a daemon holds.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listed {
     pub session: String,
     pub pid: u32,
@@ -277,6 +314,26 @@ pub struct Listed {
     /// client dismisses it, so its last output and exit are never lost to a
     /// client that heard them and then went away.
     pub exited: Option<Exited>,
+    /// The person's own name for it, when they gave one.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The program the session started, and its arguments.
+    #[serde(default)]
+    pub argv: Vec<String>,
+    /// The program in the terminal's foreground now, as it was typed: the
+    /// shell itself at a prompt. `None` once the shell has ended, or where
+    /// the system will not say.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// The folder that program is in now, under the same terms.
+    #[serde(default)]
+    pub folder: Option<String>,
+    /// When the session started, in milliseconds since the Unix epoch.
+    #[serde(default)]
+    pub started_ms: Option<u64>,
+    /// When it last printed anything, in the same units; `None` if never.
+    #[serde(default)]
+    pub output_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

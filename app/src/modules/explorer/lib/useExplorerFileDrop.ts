@@ -1,4 +1,5 @@
-import { dropPointToCss } from "@/lib/dropPoint";
+import { dropPointToCss, NO_PATH_DROP } from "@/lib/dropPoint";
+import { keptDrop } from "@/lib/fileDrop";
 import { currentWorkspaceEnv } from "@/modules/workspace";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -9,6 +10,8 @@ type Options = {
   rootPath: string | null;
   isDir: (path: string) => boolean | undefined;
   onCopied: (destDir: string) => void;
+  /** False for a list that takes no files: a drop on it copies nothing. */
+  enabled?: boolean;
 };
 
 function parentDir(path: string): string {
@@ -33,15 +36,45 @@ function dirAt(
   return null;
 }
 
+async function copyDrop(
+  dir: string,
+  tauriPaths: string[],
+  onCopied: (destDir: string) => void,
+) {
+  const { paths, problems } = await keptDrop(tauriPaths, null);
+  for (const problem of problems) toast.error(problem);
+  if (paths.length === 0) {
+    if (problems.length === 0) toast.error(NO_PATH_DROP);
+    return;
+  }
+  try {
+    await invoke("fs_copy", {
+      sources: paths,
+      destDir: dir,
+      workspace: currentWorkspaceEnv(),
+    });
+    onCopied(dir);
+  } catch (err) {
+    toast.error(`Copy failed: ${String(err)}`);
+  }
+}
+
 // Accepts files dropped from the OS onto an explorer folder (copy, not move),
-// via Tauri's native drag-drop. One webview-level listener; ignores drops that
+// via Tauri's native drag-drop, a file macOS removes after the drag copied
+// from the app's kept copy. One webview-level listener; ignores drops that
 // land outside the explorer (the terminal handles its own).
-export function useExplorerFileDrop({ rootPath, isDir, onCopied }: Options) {
+export function useExplorerFileDrop({
+  rootPath,
+  isDir,
+  onCopied,
+  enabled = true,
+}: Options) {
   const [targetDir, setTargetDir] = useState<string | null>(null);
   const optsRef = useRef({ rootPath, isDir, onCopied });
   optsRef.current = { rootPath, isDir, onCopied };
 
   useEffect(() => {
+    if (!enabled) return;
     let disposed = false;
     let unlisten: (() => void) | null = null;
 
@@ -60,14 +93,7 @@ export function useExplorerFileDrop({ rootPath, isDir, onCopied }: Options) {
         if (p.type === "drop") {
           const dir = dirAt(p.position, rootPath, isDir);
           setTargetDir(null);
-          if (!dir || p.paths.length === 0) return;
-          void invoke("fs_copy", {
-            sources: p.paths,
-            destDir: dir,
-            workspace: currentWorkspaceEnv(),
-          })
-            .then(() => onCopied(dir))
-            .catch((err) => toast.error(`Copy failed: ${String(err)}`));
+          if (dir) void copyDrop(dir, p.paths, onCopied);
         }
       })
       .then((fn) => {
@@ -75,7 +101,7 @@ export function useExplorerFileDrop({ rootPath, isDir, onCopied }: Options) {
         else unlisten = fn;
       })
       .catch((err) =>
-        console.error("[hylla] explorer drop listen failed:", err),
+        toast.error(`Hylla cannot receive dropped files: ${String(err)}`),
       );
 
     return () => {
@@ -83,7 +109,7 @@ export function useExplorerFileDrop({ rootPath, isDir, onCopied }: Options) {
       setTargetDir(null);
       unlisten?.();
     };
-  }, []);
+  }, [enabled]);
 
   return { externalTargetDir: targetDir };
 }

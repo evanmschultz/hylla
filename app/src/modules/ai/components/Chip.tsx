@@ -55,7 +55,7 @@ export function Chip({
     <div
       title={title}
       className={cn(
-        "group inline-flex h-[22px] items-center gap-1.5 rounded-md border text-[0.6875rem] leading-none",
+        "group inline-flex h-[22px] items-center gap-1.5 rounded-md border text-small leading-none",
         children ? "px-2" : "px-1.5",
         "animate-in fade-in-0 zoom-in-95 duration-150",
         !onRemove && "pointer-events-none select-none",
@@ -73,7 +73,7 @@ export function Chip({
         ))}
       {label && <span className="opacity-55">{label}</span>}
       {children != null && (
-        <span className="max-w-[12rem] truncate font-medium">{children}</span>
+        <span className="max-w-[12rem] truncate">{children}</span>
       )}
       {onRemove && (
         <button

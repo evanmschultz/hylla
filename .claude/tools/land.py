@@ -9,6 +9,7 @@ with "would be overwritten". This refuses that case up front instead.
     python3 -B land.py <lane> -m "type(scope): subject"
     python3 -B land.py <lane> --check      # report readiness, change nothing
     python3 -B land.py <lane> --reap       # already-merged lane: delete it only
+    python3 -B land.py <lane> --discard    # UNMERGED lane whose tip tag archive/<lane> holds
     python3 -B land.py --repo <bage> <lane> --reap [--base origin/main]
                                            # another repository's lane (`lanes.py --repo`)
 
@@ -19,8 +20,19 @@ tip that was checked, since `branch -d` asks the lagging `main`. Its one build d
 `<name>-gate-lane-<lane>` (`reap.lane_prefix`), cleaned from that repository's own checkout; a
 same-named Hylla lane's build dirs and test runtime are not its to touch.
 
+A LANE WHOSE WORK IS ALREADY COMMITTED LANDS THE SAME WAY: `-m` on a clean lane whose branch holds
+commits main lacks skips the stage and commit and merges, reaps and rebuilds as for any landing.
+So does a `work/<lane>` branch whose worktree is already gone. Committing is how work leaves the
+"parked" count, so refusing a committed lane is what stranded it.
+
+EVERY PATH THAT REMOVES A LANE DROPS ITS DISPOSITION (`lane.<lane>.*` in the common git config,
+`worktrees.record_mint`), so a later lane of the same name starts with none: this one, and
+`worktrees.remove`, `recover --remove`, `stale --delete` and `reap.py sweep` through
+`worktrees.forget_settled`, which keeps a disposition only while its lane is registered or its
+branch holds unmerged work. The sweep is the backstop for a lane removed by hand.
+
 REFUSES rather than guesses:
-  · a lane with nothing to commit
+  · a lane with nothing to commit and no commit main lacks
   · a lane whose formatting is dirty — the commit hook denies it anyway, and
     failing here names the cause instead of leaving it to the hook
   · main holding uncommitted changes to any path the lane also touches, which
@@ -31,14 +43,20 @@ REFUSES rather than guesses:
     A lock naming a dead pid is stale and is lifted; the owner landing its own
     lane is the owner acting
 
-Never passes --no-verify: the hooks are the point. The landing commit alone sets
-GRAPHIFY_SKIP_HOOK=1: that hook rebuilds a graph of a lane about to be deleted,
-detached and by absolute path, so it recreated the deleted lane's folder.
+Never passes --no-verify: the hooks are the point. The landing commit and the merge set
+GRAPHIFY_SKIP_HOOK=1 and nothing else does: the post-commit graph block would rebuild a lane
+about to be deleted, detached and by absolute path, recreating the deleted lane's folder, and the
+post-merge one would rebuild main in the background while this rebuilds it in the foreground.
 
 A LANDING ENDS BY REBUILDING MAIN'S GRAPH (`lanegraph.rebuild`), waited for and bounded; a failed
 rebuild exits 1 after the merge and reap, naming the step.
 
-REAPING a lane, on either path, removes everything the lane minted: its
+DISCARDING a superseded lane is a reap without the merged check, and the tag replaces it: the
+branch goes only when tag `archive/<lane>` points at exactly its tip, so every discarded commit stays
+reachable and the branch comes back with `git branch work/<lane> archive/<lane>`. It refuses
+uncommitted changes, which no tag keeps, and a live owner, as --reap does. Hylla's own lanes only.
+
+REAPING a lane, on every path, removes everything the lane minted: its
 worktree and branch, its six build dirs (`cargo clean`), and its test runtime
 (`lanetest.release`: recorded processes stopped by exact pid + identity, its
 `cas-sim-<job>-*` simulators, its data dir). A graphify rebuild still working in
@@ -63,7 +81,7 @@ import lanegraph  # noqa: E402
 import lanetest  # noqa: E402
 import worktrees  # noqa: E402
 
-REPO = Path("/Users/evanschultz/Developer/hylla/hylla/main")
+REPO = worktrees.main_checkout(Path(__file__).resolve().parents[2])
 LANES = REPO.parent / "lanes"
 SUBJECT_MAX = 72
 TYPES = ("feat", "fix", "refactor", "chore", "docs", "test", "ci", "style", "perf")
@@ -211,17 +229,54 @@ def owner_refusal(lane: Path) -> str | None:
             "from that session, or once that process has ended")
 
 
+def branch_paths(branch: str) -> set[str]:
+    """Paths the branch changes since it left main: what its merge writes into main's tree. A
+    branch that does not exist changes nothing; a diff that fails is a refusal."""
+    if not commit_of(f"refs/heads/{branch}"):
+        return set()
+    done = run(["git", "diff", "--name-only", f"main...{branch}"], REPO)
+    if done.returncode != 0:
+        raise Refusal(f"git diff main...{branch} failed: {(done.stderr or done.stdout).strip()}")
+    return {p for p in done.stdout.splitlines() if p.strip()}
+
+
+def ahead_of_main(branch: str) -> int:
+    """Commits on `branch` main lacks; 0 for a branch that does not exist."""
+    if not commit_of(f"refs/heads/{branch}"):
+        return 0
+    done = run(["git", "rev-list", "--count", f"main..{branch}"], REPO)
+    if done.returncode != 0 or not done.stdout.strip().isdigit():
+        raise Refusal(f"git rev-list main..{branch} failed: {(done.stderr or done.stdout).strip()}")
+    return int(done.stdout.strip())
+
+
 def readiness(lane_name: str) -> tuple[list[str], set[str]]:
+    """(problems, paths): paths are the lane's uncommitted ones, or, for a lane whose work is
+    already committed (or a branch whose worktree is gone), the ones its branch changes."""
     lane = LANES / f"{PREFIX}{lane_name}"
+    branch = f"{BRANCH_PREFIX}{lane_name}"
     problems: list[str] = []
     if not (lane / ".git").exists():
-        return [f"no worktree at {lane}"], set()
+        if os.path.lexists(lane):
+            return [f"{lane} is not a worktree git knows; look at it before landing"], set()
+        if not ahead_of_main(branch):
+            return [f"no worktree at {lane}, and no branch {branch} holding commits main "
+                    "lacks"], set()
+        paths = branch_paths(branch)
+        overlap = changed_paths(REPO) & paths
+        if overlap:
+            problems.append("main holds uncommitted changes to paths this lane also touches, so "
+                            "the merge would abort: " + ", ".join(sorted(overlap)[:4]))
+        return problems, paths
     if owned := owner_refusal(lane):
         problems.append(owned)
 
     lane_paths = changed_paths(lane)
     if not lane_paths:
-        problems.append("lane has nothing to commit")
+        if ahead_of_main(branch):
+            lane_paths = branch_paths(branch)
+        else:
+            problems.append("lane has nothing to commit and no commit main lacks")
 
     fmt = run(["cargo", "fmt", "--all", "--", "--check"], lane)
     if fmt.returncode != 0:
@@ -382,8 +437,9 @@ def delete_branch(branch: str, tip: str | None) -> int:
 
 
 def reap(lane: Path, branch: str, prefix: str | None = None, tip: str | None = None) -> int:
-    """`prefix` and `tip` are set for another repository's lane: its build-dir prefix, and the
-    branch tip the merge check passed."""
+    """`prefix` is set for another repository's lane: its build-dir prefix. `tip` is set wherever
+    `branch -d` cannot decide: the branch goes only while it still points at the tip that was
+    checked (another repository's merge, or the archive tag of a discard)."""
     running = settle(lane)
     generated = lane / GENERATED
     if generated.is_dir():
@@ -392,7 +448,7 @@ def reap(lane: Path, branch: str, prefix: str | None = None, tip: str | None = N
 
     if rc := remove_worktree(lane):
         return rc
-    if rc := delete_branch(branch, tip if prefix else None):
+    if rc := delete_branch(branch, tip):
         return rc
 
     # A writer that outlived the settle bound can recreate the folder after the remove.
@@ -410,6 +466,8 @@ def reap(lane: Path, branch: str, prefix: str | None = None, tip: str | None = N
         return 1
     run(["git", "worktree", "prune"], REPO)
     job = lane.name[len(PREFIX):]
+    if rc := forget_disposition(job):
+        return rc
     root = scratch_root()
     if root is None:
         return 1
@@ -418,6 +476,55 @@ def reap(lane: Path, branch: str, prefix: str | None = None, tip: str | None = N
         # Hylla lane's.
         return clean_build_dirs(job, root, prefix)
     return clean_build_dirs(job, root) or release_test_runtime(job, root)
+
+
+ARCHIVE_PREFIX = "archive/"
+
+
+def commit_of(ref: str) -> str | None:
+    """The commit `ref` names, peeled through an annotated tag; None when it names none."""
+    done = run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], REPO)
+    if done.returncode != 0:
+        return None
+    return done.stdout.strip() or None
+
+
+def discard(job: str, lane: Path, branch: str) -> int:
+    """Reap an unmerged lane once its archive tag holds exactly the branch tip.
+
+    The tag is the only ref left holding those commits once the branch goes, so a tag at any other
+    commit would leave some of them to git's gc. The delete is a compare-and-delete at the tip
+    checked here: a commit landing after the check fails it instead of going unarchived.
+    """
+    tag = f"{ARCHIVE_PREFIX}{job}"
+    refusals = []
+    # A checkout must prove itself clean; a folder git already deregistered is left to
+    # `remove_worktree`, which deletes it only when it holds nothing but regenerated output.
+    if os.path.lexists(lane / ".git") and (dirty := changed_paths(lane)):
+        refusals.append("lane holds uncommitted changes, which no tag keeps; commit them and "
+                        "re-tag, or remove them: " + ", ".join(sorted(dirty)))
+    if owned := owner_refusal(lane):
+        refusals.append(owned)
+    tip = commit_of(f"refs/heads/{branch}")
+    archived = commit_of(f"refs/tags/{tag}")
+    if tip is None:
+        refusals.append(f"no branch {branch}: nothing to discard (a lane folder left without its "
+                        "branch is --reap's)")
+    elif archived is None:
+        refusals.append(f"no tag {tag}: tag the tip first (`git tag {tag} {branch}`) so the work "
+                        "stays recoverable")
+    elif archived != tip:
+        refusals.append(f"tag {tag} is at {archived[:12]}, not at {branch}'s tip {tip[:12]}: "
+                        "re-tag the tip, or some of the lane's commits would be unreachable")
+    if refusals:
+        for r in refusals:
+            print(f"REFUSE: {r}", file=sys.stderr)
+        return 1
+    if rc := reap(lane, branch, tip=tip):
+        return rc
+    print(f"discarded {branch} (unmerged, tip {tip[:12]}); tag {tag} keeps it: recover with "
+          f"`git branch {branch} {tag}`")
+    return 0
 
 
 def scratch_root() -> Path | None:
@@ -505,11 +612,16 @@ def main() -> int:
     ap.add_argument("-m", "--message")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--reap", action="store_true", help="delete an already-merged lane")
+    ap.add_argument("--discard", action="store_true",
+                    help=f"delete an UNMERGED lane whose tip tag {ARCHIVE_PREFIX}<lane> holds")
     ap.add_argument("--repo", help="another repository whose lane this is (`lanes.py --repo`); "
                                    "only --reap is offered for it")
     ap.add_argument("--base", help="the branch --reap requires the lane merged into: main here, "
                                    "origin/main for another repository")
     args = ap.parse_args()
+    if args.discard and (args.reap or args.check or args.message):
+        print("REFUSE: --discard takes no --reap, --check or -m: it lands nothing", file=sys.stderr)
+        return 2
 
     global REPO, LANES
     prefix = None
@@ -567,7 +679,11 @@ def _main(args, lane_dir: Path, branch_name: str, base: str = "main",
             for r in refusals:
                 print(f"REFUSE: {r}", file=sys.stderr)
             return 1
-        return reap(lane_dir, branch_name, prefix, tip)
+        # Here `branch -d` re-checks the merge against HEAD; another repository's lags its remote.
+        return reap(lane_dir, branch_name, prefix, tip if prefix else None)
+
+    if args.discard:
+        return discard(args.lane, lane_dir, branch_name)
 
     problems, _ = readiness(args.lane)
     if args.check:
@@ -586,12 +702,16 @@ def _main(args, lane_dir: Path, branch_name: str, base: str = "main",
 
     lane = LANES / f"{PREFIX}{args.lane}"
     branch = f"{BRANCH_PREFIX}{args.lane}"
-    for step, cmd, cwd, env in (
-        ("stage", ["git", "add", "-A"], lane, None),
-        ("commit", ["git", "commit", "-q", "-m", args.message], lane, NO_GRAPH_REBUILD),
-        ("merge", ["git", "merge", "--no-ff", branch, "-m", f"merge: {args.message}"], REPO, None),
-    ):
-        done = run(cmd, cwd, env)
+    steps = []
+    if (lane / ".git").exists() and changed_paths(lane):
+        steps += [("stage", ["git", "add", "-A"], lane),
+                  ("commit", ["git", "commit", "-q", "-m", args.message], lane)]
+    else:
+        print(f"ok nothing to commit: {branch} already holds the work")
+    steps.append(("merge", ["git", "merge", "--no-ff", branch, "-m", f"merge: {args.message}"],
+                  REPO))
+    for step, cmd, cwd in steps:
+        done = run(cmd, cwd, NO_GRAPH_REBUILD)
         if done.returncode != 0:
             print(f"FAILED at {step}: {done.stderr.strip() or done.stdout.strip()}", file=sys.stderr)
             return 1
@@ -603,12 +723,22 @@ def _main(args, lane_dir: Path, branch_name: str, base: str = "main",
     return rebuild_main_graph()
 
 
+def forget_disposition(job: str) -> int:
+    """Drop `lane.<job>.*` from the common git config once the lane is gone."""
+    try:
+        worktrees.forget(str(REPO), job)
+    except worktrees.WorktreeError as e:
+        print(f"FAILED at forget the lane's disposition: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def rebuild_main_graph() -> int:
     """Rebuild main's graph now that the lane is in it, and wait for the result.
 
-    Nothing else does: `merge --no-ff` fires post-merge, which is not installed, and post-commit
-    exits while MERGE_HEAD exists. Waited for rather than detached because the next dispatch reads
-    this graph, and only a waited-for rebuild can fail the landing; a detached one fails into a log.
+    The merge ran with GRAPHIFY_SKIP_HOOK=1, so post-merge's graph block started nothing, and this
+    is the one rebuild. Waited for rather than detached because the next dispatch reads this graph,
+    and only a waited-for rebuild can fail the landing; a detached one fails into a log.
     """
     try:
         nodes, secs = lanegraph.rebuild(REPO)

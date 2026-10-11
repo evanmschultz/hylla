@@ -80,10 +80,7 @@ export function AttachmentLimitSetting({ client: injected }: Props = {}) {
 
   return (
     <div data-testid="attachment-limit" className="flex flex-col gap-2">
-      <SettingRow
-        title={TITLE}
-        description="The biggest file a board card can attach or show. Hylla checks a file's size before reading it."
-      >
+      <SettingRow title={TITLE} description="Biggest file a card can attach.">
         <Select
           // "" keeps the select controlled and shows the placeholder.
           value={current === null ? "" : String(current)}
@@ -92,7 +89,7 @@ export function AttachmentLimitSetting({ client: injected }: Props = {}) {
         >
           <SelectTrigger
             size="sm"
-            className="h-8 w-36 text-[0.75rem]"
+            className="h-8 w-36 text-label"
             aria-label={TITLE}
           >
             <SelectValue
@@ -104,7 +101,7 @@ export function AttachmentLimitSetting({ client: injected }: Props = {}) {
               <SelectItem
                 key={size}
                 value={String(size)}
-                className="text-[0.75rem]"
+                className="text-label"
               >
                 {formatBytes(size)}
               </SelectItem>
@@ -118,7 +115,7 @@ export function AttachmentLimitSetting({ client: injected }: Props = {}) {
         <p
           role="alert"
           data-tone="error"
-          className="text-[0.75rem] text-destructive"
+          className="text-body text-destructive"
         >
           {refused !== null
             ? `Not saved. ${refused}`

@@ -6,6 +6,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { useShortcutLabel } from "@/modules/shortcuts";
 import { labelFor, type Tab, TabIcon } from "@/modules/tabs";
 import {
@@ -17,7 +18,7 @@ import {
   PlusSignIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { InlineRename } from "./components/InlineRename";
 import { accentFor } from "./lib/spaceColor";
@@ -277,7 +278,7 @@ export function SpaceSwitcher({
             {compact ? (
               <SpaceAvatar space={current} size="sm" active />
             ) : (
-              <span className="max-w-36 truncate text-xs font-medium">
+              <span className="max-w-36 truncate text-label">
                 {current.name}
               </span>
             )}
@@ -301,10 +302,8 @@ export function SpaceSwitcher({
         }}
       >
         <div className="flex items-center justify-between px-1.5 pb-1.5 pt-0.5">
-          <span className="text-xs font-semibold text-foreground">Spaces</span>
-          {shortcut && (
-            <Kbd className="h-5 bg-muted/70 text-[0.625rem]">{shortcut}</Kbd>
-          )}
+          <span className="text-section text-foreground">Spaces</span>
+          {shortcut && <Kbd className="h-5 bg-muted/70">{shortcut}</Kbd>}
         </div>
         <div className="-mx-0.5 max-h-[60vh] overflow-y-auto px-0.5">
           {spaces.map((sp) => (
@@ -347,7 +346,7 @@ export function SpaceSwitcher({
           <button
             type="button"
             onClick={onNewSpace}
-            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-label text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
           >
             <HugeiconsIcon icon={PlusSignIcon} size={14} strokeWidth={1.75} />
             <span className="flex-1">New space</span>
@@ -427,6 +426,7 @@ function SpaceRow({
   onJumpTab,
   onCloseTab,
 }: SpaceRowProps) {
+  const tabsId = useId();
   const isDragging = dragging?.kind === "space" && dragging.id === space.id;
   const moveTarget = drop?.kind === "into-space" && drop.spaceId === space.id;
   const reorderEdge =
@@ -463,15 +463,26 @@ function SpaceRow({
               : "hover:bg-accent/50",
         )}
       >
+        {/* A tree row's arrow, as a folder's in the file tree (DL-564): the
+            row goes to the space, and only this shows or hides its tabs. A
+            finger's size on a phone. On a desktop a pointer's 24 px, its
+            margin keeping the row as tall and the name where they were. */}
         <button
           type="button"
           data-no-drag
-          aria-label={expanded ? "Collapse" : "Expand"}
+          aria-label={`${expanded ? "Hide" : "Show"} tabs in ${space.name}`}
+          aria-expanded={expanded}
+          aria-controls={expanded ? tabsId : undefined}
           onClick={(e) => {
             e.stopPropagation();
             onToggle();
           }}
-          className="flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground/60 hover:text-foreground"
+          className={cn(
+            "flex shrink-0 items-center justify-center rounded-sm text-muted-foreground/60 hover:text-foreground",
+            isPhoneBuild()
+              ? "-my-1.5 -ml-1.5 size-(--touch-target)"
+              : "-m-1 size-6",
+          )}
         >
           <HugeiconsIcon
             icon={expanded ? ArrowDown01Icon : ArrowRight01Icon}
@@ -488,13 +499,13 @@ function SpaceRow({
             className="ml-0.5"
           />
         ) : (
-          <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+          <span className="min-w-0 flex-1 truncate text-body text-foreground">
             {space.name}
           </span>
         )}
         {!editing && (
           <>
-            <span className="shrink-0 px-1 text-[0.625rem] tabular-nums text-muted-foreground/50 group-hover:hidden">
+            <span className="shrink-0 px-1 text-small tabular-nums text-muted-foreground/50 group-hover:hidden">
               {tabs.length}
             </span>
             <div
@@ -525,7 +536,7 @@ function SpaceRow({
       </div>
 
       {expanded && (
-        <div className="flex flex-col gap-px py-0.5 pl-10 pr-0.5">
+        <div id={tabsId} className="flex flex-col gap-px py-0.5 pl-10 pr-0.5">
           {tabs.map((t) => (
             <TabRow
               key={t.id}
@@ -540,7 +551,7 @@ function SpaceRow({
             />
           ))}
           {tabs.length === 0 && (
-            <span className="px-2 py-1 text-[0.65625rem] text-muted-foreground/50">
+            <span className="px-2 py-1 text-small text-muted-foreground/50">
               {draggingTabFromOther ? "Drop to move here" : "No tabs"}
             </span>
           )}
@@ -604,11 +615,11 @@ function TabRow({
       >
         <TabIcon tab={tab} />
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-[0.71875rem] leading-tight">
+          <span className="truncate text-body leading-tight">
             {labelFor(tab)}
           </span>
           {subtitle && (
-            <span className="truncate text-[0.59375rem] leading-tight text-muted-foreground/55">
+            <span className="truncate text-small leading-tight text-muted-foreground/55">
               {subtitle}
             </span>
           )}
@@ -621,7 +632,7 @@ function TabRow({
             onClose();
           }}
           aria-label="Close tab"
-          className="flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover/tab:opacity-70 hover:opacity-100"
+          className="flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover/tab:opacity-70 hover:opacity-100"
         >
           <HugeiconsIcon icon={Cancel01Icon} size={11} strokeWidth={2} />
         </button>
@@ -635,7 +646,7 @@ function DropLine({ edge }: { edge: Edge }) {
     <span
       aria-hidden
       className={cn(
-        "pointer-events-none absolute inset-x-1 z-10 h-0.5 rounded-full bg-primary",
+        "pointer-events-none absolute inset-x-1 z-10 h-0.5 bg-primary",
         edge === "top" ? "top-0 -translate-y-1/2" : "bottom-0 translate-y-1/2",
       )}
     />
@@ -652,7 +663,7 @@ function OverlayChip({
   label: string;
 }) {
   return (
-    <div className="flex items-center gap-2 rounded-md border border-border bg-popover px-2 py-1.5 text-xs shadow-lg">
+    <div className="flex items-center gap-2 rounded-md border border-border bg-popover px-2 py-1.5 text-body shadow-lg">
       {tab ? (
         <TabIcon tab={tab} />
       ) : (
@@ -662,7 +673,7 @@ function OverlayChip({
           style={{ backgroundColor: color }}
         />
       )}
-      <span className="max-w-44 truncate font-medium">{label}</span>
+      <span className="max-w-44 truncate">{label}</span>
     </div>
   );
 }
@@ -688,7 +699,7 @@ function RowAction({
         onClick();
       }}
       className={cn(
-        "flex size-5 items-center justify-center rounded text-muted-foreground/70 transition-colors",
+        "flex size-5 items-center justify-center rounded-sm text-muted-foreground/70 transition-colors",
         destructive
           ? "hover:bg-destructive/10 hover:text-destructive"
           : "hover:bg-accent hover:text-foreground",

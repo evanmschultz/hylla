@@ -37,7 +37,18 @@ NO_REAL_VAR = "HYLLA_TEST_NO_REAL_DATA_DIR"
 AUTHOR = "orchestrator"
 # Where a built lane CLI lives; the real tier takes the newest, or the one this names.
 REAL_CLI_VAR = "LANES_BOARD_SEED_CLI"
-REAL_CLI_GLOB = "/Volumes/HyllaBuild/hylla-gate-lane-*/debug/hylla"
+
+
+def _real_cli_glob():
+    """Built lane CLIs under this machine's declared scratch root, read before any case declares a
+    root of its own; a stand-in text when none is declared, which no glob matches."""
+    try:
+        return os.path.join(reap.scratch_root(), "hylla-gate-lane-*", "debug", "hylla")
+    except reap.ReapError:
+        return "<no declared scratch root>/hylla-gate-lane-*/debug/hylla"
+
+
+REAL_CLI_GLOB = _real_cli_glob()
 
 BOX = os.path.realpath(tempfile.mkdtemp(prefix="lanes-board-seed-test-box-"))
 atexit.register(shutil.rmtree, BOX, True)
@@ -59,6 +70,26 @@ here = os.path.dirname(os.path.abspath(__file__))
 SCHEMA_REFUSAL = {schema!r}
 mode_file = os.path.join(here, "mode")
 mode = open(mode_file).read().strip() if os.path.exists(mode_file) else "ok"
+if sys.argv[1:2] != ["serve"]:
+    with open(os.path.join(here, "settings.jsonl"), "a") as fh:
+        fh.write(json.dumps({{"argv": sys.argv[1:], "env": dict(os.environ),
+                             "cwd": os.getcwd()}}) + "\n")
+    if sys.argv[1:4] == ["--json", "settings", "get"]:
+        key = sys.argv[4]
+        fields = []
+        if mode == "declared" and key == "models.embed_content":
+            fields = [{{"key": key + ".embedding_dim", "value": 1536,
+                        "source": "settings:" + key}}]
+        print(json.dumps({{"key": key, "fields": fields}}))
+        sys.exit(0)
+    if sys.argv[1:3] == ["settings", "set"]:
+        if mode == "set-refused":
+            print("Error: providers.fixture.timeout_ms must be above 0", file=sys.stderr)
+            sys.exit(1)
+        print("saved " + sys.argv[3])
+        sys.exit(0)
+    print("stub: unknown command " + " ".join(sys.argv[1:]), file=sys.stderr)
+    sys.exit(2)
 lines = sys.stdin.read().splitlines()
 with open(os.path.join(here, "record.json"), "w") as fh:
     json.dump({{"argv": sys.argv[1:], "env": dict(os.environ), "cwd": os.getcwd(),
@@ -172,6 +203,15 @@ def calls(rec):
     return [json.loads(line) for line in rec["stdin"] if line.strip()]
 
 
+def settings_calls(bindir):
+    """Every `hylla settings` call the stand-in got, in order."""
+    path = os.path.join(bindir, "settings.jsonl")
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh if line.strip()]
+
+
 def expect(case, got, want_code, *needles):
     code, out, err = got
     if code != want_code:
@@ -245,8 +285,59 @@ def hands_the_cli_only_the_lane_data_dir_whatever_the_caller_says():
             fail("a caller-only variable reached the CLI")
         if rec["argv"] != ["serve"]:
             fail(f"the CLI ran as {rec['argv']}, not `hylla serve`")
-        if os.path.realpath(rec["cwd"]) != os.path.realpath(testdir):
-            fail(f"the CLI ran in {rec['cwd']}, not the lane test dir {testdir}")
+        # The serve's project is a git repository inside the lane test dir, so an attached file
+        # from elsewhere is copied there, never into the caller's checkout.
+        project = os.path.join(testdir, "project")
+        if os.path.realpath(rec["cwd"]) != os.path.realpath(project):
+            fail(f"the CLI ran in {rec['cwd']}, not the lane test dir's project {project}")
+        if not os.path.isdir(os.path.join(project, ".git")):
+            fail(f"the lane test dir's project {project} is not a git repository")
+
+
+@case
+def mints_the_project_repository_in_the_lane_test_dir_whatever_git_the_caller_points_at():
+    """A git hook runs with GIT_DIR and GIT_WORK_TREE set; reaching `git init`, they would make it
+    init (or re-init) that repository instead of the seed's project folder."""
+    elsewhere = os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="callers-git-"))
+    callers = os.path.join(elsewhere, "repo.git")
+    with lane() as (root, bindir):
+        env = {**os.environ, "GIT_DIR": callers, "GIT_WORK_TREE": elsewhere,
+               "GIT_INDEX_FILE": os.path.join(elsewhere, "index")}
+        code, out, err = seed("x", batch_file(ONE_CARD), env=env)
+        if code != 0:
+            return fail(f"seed under a caller's GIT_DIR: exit {code}\n{out}{err}")
+        project = os.path.join(root, lanetest.TESTDIR_PREFIX + "x", "project")
+        if not os.path.isdir(os.path.join(project, ".git")):
+            fail(f"seed under a caller's GIT_DIR: {project} is not a git repository")
+        if os.listdir(elsewhere):
+            fail(f"seed under a caller's GIT_DIR: git wrote in the caller's repository "
+                 f"{elsewhere}: {os.listdir(elsewhere)}")
+        rec = record(bindir)
+        if rec is None or os.path.realpath(rec["cwd"]) != os.path.realpath(project):
+            fail(f"seed under a caller's GIT_DIR: the CLI ran in "
+                 f"{rec and rec['cwd']}, not {project}")
+
+
+@case
+def refuses_a_project_that_is_a_link_or_a_file_and_never_runs_the_cli():
+    """The project folder is where attached files are copied; a link there would send the copies
+    wherever it points, outside the lane test dir `release` deletes."""
+    target = os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="link-target-"))
+    for kind in ("link", "file"):
+        with lane() as (root, bindir):
+            project = os.path.join(root, lanetest.TESTDIR_PREFIX + "x", "project")
+            if kind == "link":
+                os.symlink(target, project)
+            else:
+                with open(project, "w", encoding="utf-8") as fh:
+                    fh.write("not a folder\n")
+            expect(f"project is a {kind}", seed("x", batch_file(ONE_CARD)), 1,
+                   "is not a directory; nothing was seeded")
+            if record(bindir) is not None:
+                fail(f"project is a {kind}: the CLI ran anyway")
+            if os.listdir(target):
+                fail(f"project is a {kind}: something was written through it: "
+                     f"{os.listdir(target)}")
 
 
 @case
@@ -376,12 +467,91 @@ EMBED_ROWS = (
 )
 
 
-def declare_embedding(exe, data):
-    """`hylla settings set` each EMBED_ROWS row into `data`, under the same scrubbed env the verb
+@case
+def declares_the_unreachable_embedding_route_in_a_fresh_lanes_data_only():
+    """A fresh lane app's data declares no embedding model, and `hylla serve` refuses such data.
+    The verb asks the lane CLI, then declares EMBED_ROWS through `hylla settings set` under the
+    same scrubbed env and lane data dir as the serve, says so, and only then serves."""
+    with lane() as (root, bindir):
+        code, out, err = seed("x", batch_file(ONE_CARD))
+        if code != 0:
+            return fail(f"seed on a fresh lane: exit {code}\nstdout: {out}\nstderr: {err}")
+        got = settings_calls(bindir)
+        argvs = [c["argv"][:4] if c["argv"][:1] == ["--json"] else c["argv"][:3] for c in got]
+        want = [["--json", "settings", "get", "models.embed_content"],
+                ["settings", "set", "models.embed_content"],
+                ["settings", "set", "providers.fixture"]]
+        if argvs != want:
+            return fail(f"fresh lane: settings calls {argvs}, not {want}")
+        rows = [(c["argv"][2], json.loads(c["argv"][3])) for c in got[1:]]
+        if rows != [(k, v) for k, v in EMBED_ROWS]:
+            fail(f"fresh lane: declared {rows}, not {EMBED_ROWS}")
+        testdir = os.path.join(root, lanetest.TESTDIR_PREFIX + "x")
+        data = os.path.realpath(os.path.join(testdir, lanetest.DATA))
+        for c in got:
+            hylla = sorted(k for k in c["env"] if k.startswith("HYLLA_"))
+            if c["env"].get(DATA_VAR) != data or hylla != sorted([DATA_VAR, NO_REAL_VAR]):
+                fail(f"settings call {c['argv'][:3]} ran under HYLLA_ vars {hylla} with "
+                     f"{DATA_VAR}={c['env'].get(DATA_VAR)!r}, not only the lane's {data}")
+            if os.path.realpath(c["cwd"]) != os.path.realpath(testdir):
+                fail(f"settings call {c['argv'][:3]} ran in {c['cwd']}, not {testdir}")
+        if record(bindir) is None:
+            fail("fresh lane: the serve never ran after the declaration")
+        for needle in ("declared models.embed_content", "http://127.0.0.1:1/v1", data):
+            if needle not in out:
+                fail(f"fresh lane: stdout does not say what it declared ({needle!r}): {out}")
+
+
+@case
+def keeps_an_embedding_route_the_lane_already_declares():
+    with lane(mode="declared") as (_, bindir):
+        code, out, err = seed("x", batch_file(ONE_CARD))
+        if code != 0:
+            return fail(f"seed on a declared lane: exit {code}\nstdout: {out}\nstderr: {err}")
+        sets = [c["argv"] for c in settings_calls(bindir) if c["argv"][:2] == ["settings", "set"]]
+        if sets:
+            fail(f"a lane that declares its own embedding route was overwritten: {sets}")
+        if "declared models.embed_content" in out:
+            fail(f"a declared lane: said it declared a route: {out}")
+        if record(bindir) is None:
+            fail("a declared lane: the serve never ran")
+
+
+@case
+def a_refused_declaration_stops_before_the_serve():
+    with lane(mode="set-refused") as (_, bindir):
+        expect("declaration refused", seed("x", batch_file(ONE_CARD)), 1,
+               "settings set models.embed_content", "providers.fixture.timeout_ms")
+        if record(bindir) is not None:
+            fail("declaration refused: the serve ran anyway")
+
+
+@case
+def reads_a_relative_batch_from_the_lane_test_dir():
+    """The seed file lives in `hylla-lanetest-<job>/`, which `release` deletes with the rest of the
+    lane's test data; a relative path is read there whatever the caller's working dir."""
+    with lane() as (root, bindir):
+        testdir = os.path.join(root, lanetest.TESTDIR_PREFIX + "x")
+        with open(os.path.join(testdir, "seed.json"), "w", encoding="utf-8") as fh:
+            json.dump(ONE_CARD, fh)
+        elsewhere = tempfile.mkdtemp(dir=BOX, prefix="cwd-")
+        code, out, err = seed("x", "seed.json", cwd=elsewhere)
+        if code != 0:
+            return fail(f"relative batch in the lane test dir: exit {code}\n{out}{err}")
+        tools = [m for m in calls(record(bindir)) if m.get("method") == "tools/call"]
+        if not tools or tools[0]["params"]["arguments"]["items"] != ONE_CARD:
+            fail(f"relative batch: sent {tools}")
+        expect("relative batch absent from the lane test dir",
+               seed("x", "no-such-seed.json", cwd=elsewhere), 1,
+               os.path.join(testdir, "no-such-seed.json"))
+
+
+def declare_embedding(exe, data, rows=EMBED_ROWS):
+    """`hylla settings set` each of `rows` into `data`, under the same scrubbed env the verb
     gives the CLI. Returns an error string, or None."""
     env = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR") if k in os.environ}
     env.update({DATA_VAR: data, NO_REAL_VAR: "1"})
-    for key, row in EMBED_ROWS:
+    for key, row in rows:
         p = subprocess.run([exe, "settings", "set", key, json.dumps(row)], capture_output=True,
                            text=True, timeout=120, env=env, cwd=os.path.dirname(data))
         if p.returncode:
@@ -389,11 +559,57 @@ def declare_embedding(exe, data):
     return None
 
 
+def embedding_dim(exe, data):
+    """(value, source) of models.embed_content.embedding_dim in `data`, read by the real CLI, or
+    None when it declares none."""
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR") if k in os.environ}
+    env.update({DATA_VAR: data, NO_REAL_VAR: "1"})
+    p = subprocess.run([exe, "--json", "settings", "get", "models.embed_content"],
+                       capture_output=True, text=True, timeout=120, env=env,
+                       stdin=subprocess.DEVNULL)
+    if p.returncode:
+        return f"settings get: exit {p.returncode}: {p.stderr.strip()[-2000:]}"
+    for f in json.loads(p.stdout).get("fields") or []:
+        if f.get("key") == "models.embed_content.embedding_dim":
+            return f.get("value"), f.get("source")
+    return None
+
+
+@case
+def the_real_cli_keeps_an_embedding_route_the_lane_already_declares():
+    exe = real_cli()
+    if exe is None:
+        print(f"SKIP the real-CLI declared-lane tier: no {REAL_CLI_GLOB} built and no "
+              f"{REAL_CLI_VAR}")
+        return
+    with lane(cli=exe) as (root, _):
+        data = os.path.join(root, lanetest.TESTDIR_PREFIX + "x", lanetest.DATA)
+        if embedding_dim(exe, data) is not None:
+            return fail(f"control: fresh lane data already declares {embedding_dim(exe, data)}")
+        own = ((EMBED_ROWS[0][0], {**EMBED_ROWS[0][1], "embedding_dim": 16}), EMBED_ROWS[1])
+        why = declare_embedding(exe, data, own)
+        if why:
+            return fail(f"real CLI, the lane's own route: {why}")
+        code, out, err = seed("x", batch_file(ONE_CARD))
+        if code != 0:
+            return fail(f"real CLI on a declared lane: exit {code}\nstdout: {out}\nstderr: {err}")
+        if embedding_dim(exe, data) != (16, "settings:models.embed_content"):
+            fail(f"real CLI: the lane's own route was replaced: {embedding_dim(exe, data)}")
+        if "declared models.embed_content" in out:
+            fail(f"real CLI on a declared lane: said it declared a route: {out}")
+
+
 def real_cli():
-    """The real lane CLI this run uses: the one REAL_CLI_VAR names, else the newest built."""
+    """The real lane CLI this run uses: the one REAL_CLI_VAR names, else this checkout's own build
+    (CARGO_TARGET_DIR, as the gate passes it), else the newest built. Another lane's CLI carries
+    that lane's unlanded behaviour, so it is the last resort."""
     named = os.environ.get(REAL_CLI_VAR)
     if named:
         return named
+    target = os.environ.get("CARGO_TARGET_DIR")
+    own = os.path.join(target, "debug", "hylla") if target else None
+    if own and os.access(own, os.X_OK):
+        return own
     built = [p for p in glob.glob(REAL_CLI_GLOB) if os.access(p, os.X_OK)]
     return max(built, key=os.path.getmtime) if built else None
 
@@ -413,15 +629,15 @@ def the_real_cli_lands_the_batch_in_the_lane_data_and_reports_its_refusals():
     with lane(cli=exe) as (root, _):
         env = {**os.environ, DATA_VAR: os.path.join(BOX, "not-the-lane")}
         data = os.path.join(root, lanetest.TESTDIR_PREFIX + "x", lanetest.DATA)
-        # Before any declaration the server refuses, and the verb passes that refusal on.
-        expect("real CLI, no embedding model declared", seed("x", batch_file(batch), env=env), 1,
-               "never answered initialize", "embedding_dim")
-        why = declare_embedding(exe, data)
-        if why:
-            return fail(f"real CLI: {why}")
+        # A fresh lane's data declares no embedding model; the verb declares the unreachable route
+        # there, so the serve starts and the board write lands.
         code, out, err = seed("x", batch_file(batch), env=env)
         if code != 0:
-            return fail(f"real CLI: exit {code}\nstdout: {out}\nstderr: {err}")
+            return fail(f"real CLI on fresh lane data: exit {code}\nstdout: {out}\nstderr: {err}")
+        dim = embedding_dim(exe, data)
+        if dim != (8, "settings:models.embed_content"):
+            fail(f"real CLI: the lane data's declared embedding is {dim}, not the route EMBED_ROWS "
+                 "names")
         cards = [line.split(None, 1)[1] for line in out.splitlines() if line.startswith("card ")]
         if cards != ["seed-a", "seed-b"]:
             fail(f"real CLI printed cards {cards}: {out}")
@@ -443,6 +659,16 @@ def the_real_cli_lands_the_batch_in_the_lane_data_and_reports_its_refusals():
                               "--attach", shot)
         if code != 0 or "card seed-c" not in out or "landed 2 item(s)" not in out:
             fail(f"real CLI, create + attach: exit {code}\nstdout: {out}\nstderr: {err}")
+        # The shot is outside the seed's project, so it is copied into the project inside the
+        # lane test dir, where release deletes it, never linked where it lies.
+        copies = os.path.join(os.path.dirname(data), "project", ".hylla", "attachments")
+        landed = os.listdir(copies) if os.path.isdir(copies) else []
+        if len(landed) != 1:
+            fail(f"real CLI, create + attach: {copies} holds {landed}, not the one copy")
+        else:
+            with open(os.path.join(copies, landed[0]), "rb") as fh:
+                if fh.read() != b"\x89PNG\r\n\x1a\nbody":
+                    fail(f"real CLI, create + attach: the copy {landed[0]} differs from the shot")
         # A file that is not there refuses the whole batch, naming the attach item, and the card
         # the same batch would create does not land.
         missing = os.path.join(BOX, "no-such-shot.png")

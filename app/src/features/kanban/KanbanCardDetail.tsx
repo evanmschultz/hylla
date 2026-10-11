@@ -1,24 +1,31 @@
 /**
  * One card's thread, shown in the board's own area in place of the columns
- * (DL-460): its questions with the answers that settle them, its comments and
- * outcomes, and an answer box on each open question. Back, Escape, or the
- * phone's back gesture returns to the board. Nothing is drawn over the board,
- * so nothing on screen jumps or changes size. A board card can also be
- * deleted from the end of it, after one confirming question. The header gives
- * its room to the question while an answer is typed on a phone
- * (`useCardHeader`).
+ * (DL-460). The thread is comments (DL-546 item 2): an agent's question is a
+ * comment that asks, the replies that close it sit under it as comments, then
+ * the other comments, then any outcome. Back, Escape, or the phone's back
+ * gesture returns to the board. Nothing is drawn over the board, so nothing on
+ * screen jumps or changes size. A board card can also be deleted, after one
+ * confirming question.
  *
- * Two card shapes share it. A run's step card is headed by its step key, and an
- * answer resumes the run waiting at its gate, so the call holds until that run
- * stops. A board card is tied to no run: it is headed by its title, and an
- * answer is only recorded. Either way the board then re-reads the work graph.
+ * The person writes in ONE box, pinned under the thread so what they type
+ * stays in view as the thread scrolls. It starts as one line, grows with the
+ * text to `COMPOSER_MAX_LINES`, then scrolls inside, and folds away with the
+ * one fold arrow. It writes a comment, or a reply to the question picked with
+ * that question's Reply; a card opens replying to its first open question.
+ * A reply closes its question and a comment does not (DL-534 item 6). The
+ * stored kind stays `answer`; the app says "Reply".
+ *
+ * Two card shapes share it. A run's step card is headed by its step key, and
+ * a reply resumes the run waiting at its gate, so the call holds until that
+ * run stops. A board card is tied to no run: it is headed by its title, and a
+ * reply is only recorded. Either way the board then re-reads the work graph.
  *
  * Each question leads with one line; the full text is on request, so a long
- * question never lands on the reader first (HYLLA.md Rule Zero). Its answer
- * box sits under it in the flow: one line, growing with the text to
- * `ANSWER_MAX_LINES`, then scrolling inside.
+ * question never lands on the reader first (HYLLA.md Rule Zero). The header
+ * gives its room to the thread while a reply is typed on a phone
+ * (`useCardHeader`).
  *
- * ERROR SURFACE (HYLLA.md §9): a refused answer renders `[role="alert"]
+ * ERROR SURFACE (HYLLA.md §9): a refused reply renders `[role="alert"]
  * [data-tone="error"]` with the server's message and keeps the typed text, so
  * the developer can read why and retry.
  */
@@ -34,6 +41,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { BackArrow } from "@/components/ui/back-arrow";
 import { Button, focusWithRing } from "@/components/ui/button";
 import {
   Dialog,
@@ -49,12 +57,15 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Label } from "@/components/ui/label";
+import { Fold, FoldBar } from "@/components/ui/fold-bar";
+import { More } from "@/components/ui/fold-more";
 import { Textarea } from "@/components/ui/textarea";
+import { useAttachmentPlace } from "@/features/attachments/AddFiles";
 import { useBack } from "@/lib/back";
 import {
   clearFieldDraft,
   fieldDraftKey,
+  readFieldDraft,
   readFieldDraftsUnder,
   useFieldDraft,
 } from "@/lib/fieldDraft";
@@ -68,51 +79,37 @@ import {
   type KanbanEntry,
   type KanbanFreeCard,
   type KanbanQuestion,
+  type SavedAttachment,
 } from "@/lib/hylla";
+import { useWorkingFolder } from "@/lib/workingFolder";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
-import { KEYBOARD_BAR, useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
+import { KEYBOARD_BAR } from "@/mobile/KeyboardKeysBar";
 import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
-import { applyMark, type MarkdownMark } from "@/modules/markdown/markdownMarks";
 import type { HeadingLevel } from "@/modules/markdown/MarkdownText";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
-import { useTap } from "@/modules/terminal/lib/useTap";
 import {
   Archive02Icon,
-  ArrowDown01Icon,
-  ArrowLeft01Icon,
-  ArrowUp01Icon,
   Cancel01Icon,
-  CheckListIcon,
   Delete02Icon,
-  HeadingIcon,
-  LeftToRightListBulletIcon,
-  Link01Icon,
   MoreHorizontalIcon,
   MoveLeftIcon,
   MoveRightIcon,
   MoveToIcon,
-  QuoteDownIcon,
-  SourceCodeIcon,
-  TextBoldIcon,
-  TextItalicIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { HugeiconsIcon } from "@hugeicons/react";
 import {
-  type CSSProperties,
-  type FormEvent,
-  type KeyboardEvent,
   type MouseEvent,
   type ReactElement,
   type ReactNode,
   type Ref,
-  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import {
   AttachmentContext,
   AttachmentList,
@@ -123,94 +120,60 @@ import {
   type Opening,
 } from "./Attachments";
 import { columnLabel, isBoardCard, questionText } from "./board";
-import { CardText, type ShownAs, ShownAsSwitch } from "./CardText";
-import { useCardHeader } from "./useCardHeader";
+import {
+  CardText,
+  rendersDifferently,
+  type ShownAs,
+  ShownAsSwitch,
+} from "./CardText";
+import {
+  COMPOSER,
+  COMPOSER_MAX_LINES,
+  Composer,
+  focusComposerBox,
+  newKey,
+  type SendFailure,
+  SendRefused,
+  sendFailure,
+} from "./Composer";
+import { DeliveryLine } from "./Delivery";
+import {
+  answerToKey,
+  commentToKey,
+  keepRecipients,
+  readKeptRecipients,
+} from "./keptRecipients";
+import { BOARD_DOWN, FEED_DOWN, LoadError } from "./LoadError";
+import {
+  DesktopMarkupSheet,
+  DesktopMarkupStatus,
+  useDesktopMarkup,
+} from "./markup/DesktopMarkup";
+import { useMarkupStore } from "./markup/markupStore";
+// The extension tells this module from `phoneMarkup.ts` on a case-blind disk.
+import {
+  MarkupStatus,
+  PhoneMarkupSheet,
+  UnsentMarkup,
+} from "./markup/PhoneMarkup.tsx";
+import { canMarkUp } from "./markup/phoneMarkup";
+import {
+  defaultRecipients,
+  pickableRecipients,
+  replyRecipients,
+  respondAllDiffers,
+  respondAllTo,
+  respondTo,
+} from "./recipients";
+import { othersCommentsOn } from "./seen";
+import { leavesTooLittleRoom, useCardHeader } from "./useCardHeader";
 
 /** Either card the board shows. */
 export type DetailCard = KanbanCard | KanbanFreeCard;
 
-/**
- * The most lines the answer box grows to; past them its text scrolls inside.
- * Any taller and the box crowds out the question it answers.
- */
-export const ANSWER_MAX_LINES = 6;
-/** About four lines of answer: the least a tight panel must leave the box. */
-export const ANSWER_GROW_MIN_PX = 96;
-
-/** What the way back to the board says, on its button and to a screen reader. */
-export const BACK_TO_BOARD = "Back to board";
-
-/** The bar's Markdown keys over an answer box, in the order they show. */
-const MARKDOWN_KEYS: readonly {
-  mark: MarkdownMark;
-  label: string;
-  icon: IconSvgElement;
-}[] = [
-  { mark: "bold", label: "Bold", icon: TextBoldIcon },
-  { mark: "italic", label: "Italic", icon: TextItalicIcon },
-  { mark: "heading", label: "Heading", icon: HeadingIcon },
-  { mark: "list", label: "List", icon: LeftToRightListBulletIcon },
-  { mark: "checkbox", label: "Checkbox", icon: CheckListIcon },
-  { mark: "code", label: "Code", icon: SourceCodeIcon },
-  { mark: "link", label: "Link", icon: Link01Icon },
-  { mark: "quote", label: "Quote", icon: QuoteDownIcon },
-];
-
 const NO_COLUMNS: readonly KanbanColumn[] = [];
+const NO_NAMES: readonly string[] = [];
 const NONE_SENT: Readonly<Record<string, KanbanEntry>> = {};
-
-/** The header while it is out of the way: no room taken, nothing drawn, and
- * everything in it still there for a screen reader and for focus. */
-const HEADER_AWAY: CSSProperties = {
-  position: "absolute",
-  width: 1,
-  height: 1,
-  padding: 0,
-  margin: -1,
-  overflow: "hidden",
-  clipPath: "inset(50%)",
-  whiteSpace: "nowrap",
-  border: 0,
-};
-
-/**
- * The header's arrow: up folds the header, down opens it and keeps it open.
- * A press never takes focus, so an answer being typed keeps the keyboard.
- * Open, it sits in the header's top corner beside Back; folded, at the end
- * of its one line.
- */
-function HeadToggle({
-  folded,
-  onToggle,
-}: {
-  folded: boolean;
-  onToggle: () => void;
-}): ReactElement {
-  const name = folded ? "Show header" : "Hide header";
-  // On a finger's lift, as the bar's keys are: iOS WebKit can hold the click
-  // back, and the lift's own default, a press that moves focus, is stopped.
-  const tap = useTap(onToggle);
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-touch"
-      data-testid="kanban-card-head-toggle"
-      data-card-head-toggle=""
-      aria-label={name}
-      title={name}
-      onMouseDown={(e) => e.preventDefault()}
-      {...tap}
-      className={folded ? "shrink-0" : "absolute top-2 right-2"}
-    >
-      <HugeiconsIcon
-        icon={folded ? ArrowDown01Icon : ArrowUp01Icon}
-        aria-hidden="true"
-        className="size-5"
-      />
-    </Button>
-  );
-}
 
 /**
  * Makes the phone's back gesture go back to the board. Mounted only while a
@@ -231,11 +194,13 @@ function BackToBoard({
 }
 
 /**
- * Marks `panel` with `data-card-tight` while its body, under the whole
- * header, is too short for the open answer box at its smallest together with
- * its Send. `phoneInputs.css` then gives most of the header's height to the
- * answer while the keyboard is up: a title that wraps, on a zoomed phone,
- * otherwise leaves Send under the keyboard however the body scrolls.
+ * Marks `panel` with `data-card-tight` while the whole header leaves the
+ * thread and its pinned box too little room: the thread is shorter than
+ * `THREAD_MIN_PX`, or the box no longer fits its own area and scrolls inside
+ * it. `phoneInputs.css` then gives most of the header's height back while the
+ * keyboard is up: a title that wraps, on a zoomed phone, otherwise leaves
+ * Send out of sight. The pinned box says who it goes to on its label line in
+ * place of its "To" row while nothing in it has focus (`Composer`).
  *
  * Decided with the header whole, so the header giving way never feeds back
  * into the decision. The flip is read and undone inside one task, before any
@@ -243,18 +208,7 @@ function BackToBoard({
  */
 export function markTightPanel(panel: HTMLElement): void {
   delete panel.dataset.cardTight;
-  const body = panel.querySelector('[data-testid="kanban-card-body"]');
-  const form = panel.querySelector('[data-testid="kanban-answer-form"]');
-  const box = form?.querySelector("textarea");
-  const send = form?.querySelector('[type="submit"]');
-  if (!body || !box || !send) return;
-  const need =
-    ANSWER_GROW_MIN_PX +
-    Math.max(
-      0,
-      send.getBoundingClientRect().bottom - box.getBoundingClientRect().bottom,
-    );
-  if (body.clientHeight < need) panel.dataset.cardTight = "";
+  if (leavesTooLittleRoom(panel)) panel.dataset.cardTight = "";
 }
 
 /** The surface every kept answer is named under, then its card and question. */
@@ -265,44 +219,212 @@ export function answerDraftKey(cardId: string, questionId: string): string {
   return fieldDraftKey(ANSWER_SURFACE, cardId, questionId);
 }
 
-function setRef<T>(ref: Ref<T> | undefined, value: T | null): void {
-  if (typeof ref === "function") ref(value);
-  else if (ref != null) (ref as { current: T | null }).current = value;
+/**
+ * The first line of a thread item, a comment's or a question's: who wrote it,
+ * then its controls at the right edge, the fold arrow last. The whole line
+ * folds the item (DL-564). A long name wraps within its own room and never
+ * runs under the controls; where the line is too narrow for both, the
+ * controls go to the line under it, still at the right.
+ */
+function EntryHead({
+  children,
+  controls,
+  folded,
+  onToggle,
+  what,
+  bodyId,
+  foldable = true,
+}: {
+  children: ReactNode;
+  controls?: ReactNode;
+  folded: boolean;
+  onToggle: () => void;
+  what: string;
+  bodyId: string;
+  /** False where nothing lies under the line: it is words, with no fold. */
+  foldable?: boolean;
+}): ReactElement {
+  if (!foldable)
+    return (
+      <div
+        data-entry-head=""
+        className="flex min-h-(--touch-target) min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5"
+      >
+        <p
+          data-entry-by=""
+          className="min-w-0 flex-[1_1_6rem] text-small wrap-anywhere text-muted-foreground"
+        >
+          {children}
+        </p>
+        {controls ? (
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
+            {controls}
+          </div>
+        ) : null}
+      </div>
+    );
+  return (
+    <FoldBar
+      data-entry-head=""
+      folded={folded}
+      onToggle={onToggle}
+      what={what}
+      bodyId={bodyId}
+      controls={controls}
+    >
+      {/* A name of one word, an agent's id among them, breaks anywhere
+          rather than running out of its room. Room for a short name first,
+          or the controls take the next line. */}
+      <p
+        data-entry-by=""
+        className="min-w-0 flex-[1_1_6rem] text-small wrap-anywhere text-muted-foreground"
+      >
+        {children}
+      </p>
+    </FoldBar>
+  );
 }
 
 /**
- * One answer, comment or outcome: its text, its files, who wrote it, and the
- * switch to its raw text.
+ * One reply, comment or outcome: who wrote it, then its text and files, which
+ * fold away with the one fold arrow at the end of that first line (DL-546
+ * item 1). Folded, the line still says whose it is. Text whose Markdown shows
+ * differently rendered also has the switch to its raw text.
  *
- * @param kind what it is, said with its switch: "answer", "comment"
+ * @param kind what it is, said with its arrow and switch: "reply", "comment"
  */
 function Entry({
   entry,
   kind,
   under,
+  fresh = false,
+  linked = false,
+  respond,
 }: {
   entry: KanbanEntry;
   kind: string;
   /** The level of the heading the entry is listed under. */
   under: HeadingLevel;
+  /** Written by someone else while the card was open. */
+  fresh?: boolean;
+  /** The one a tapped push opened. */
+  linked?: boolean;
+  /**
+   * Respond and Respond all, on an entry someone else wrote: each opens the
+   * comment box addressed to exactly whom it says (DL-555 item 3). `all` is
+   * absent when it would address no one Respond does not.
+   */
+  respond?: Respond;
 }): ReactElement {
   const [shownAs, setShownAs] = useState<ShownAs>("rendered");
+  const [folded, setFolded] = useState(false);
+  const bodyId = useId();
+  const what = `${kind} by ${entry.author}`;
   return (
     <li
       data-entry-id={entry.id}
-      className="flex flex-col gap-1.5 rounded-md border px-2 py-1.5"
+      data-entry-new={fresh || undefined}
+      // Focus lands here from a tapped push or the "New comment" button.
+      tabIndex={-1}
+      className={`flex flex-col gap-1.5 rounded-md border py-1 pr-1 pl-3 focus-visible:outline-2 focus-visible:outline-ring ${
+        fresh || linked ? "border-primary" : ""
+      }`}
     >
-      <CardText text={entry.body} shownAs={shownAs} under={under} />
-      <AttachmentList attachments={entry.attachments} />
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-        <p className="text-xs text-muted-foreground">{entry.author}</p>
-        <ShownAsSwitch
-          shownAs={shownAs}
-          onChange={setShownAs}
-          of={`${kind} by ${entry.author}`}
-        />
+      <EntryHead
+        folded={folded}
+        onToggle={() => setFolded((was) => !was)}
+        what={what}
+        bodyId={bodyId}
+        controls={
+          (respond !== undefined ||
+            (!folded && rendersDifferently(entry.body))) && (
+            <>
+              {respond !== undefined && (
+                <RespondButtons respond={respond} author={entry.author} />
+              )}
+              {!folded && rendersDifferently(entry.body) && (
+                <ShownAsSwitch
+                  shownAs={shownAs}
+                  onChange={setShownAs}
+                  of={what}
+                />
+              )}
+            </>
+          )
+        }
+      >
+        {fresh && (
+          <>
+            {/* What the reader has not seen yet: bold marks it (DL-598). */}
+            <span className="font-bold text-primary">New</span>
+            {" · "}
+          </>
+        )}
+        {entry.author}
+      </EntryHead>
+      <div
+        id={bodyId}
+        hidden={folded}
+        className="flex flex-col gap-1.5 pr-2 pb-1.5"
+      >
+        <CardText text={entry.body} shownAs={shownAs} under={under} />
+        <AttachmentList attachments={entry.attachments} />
+        <DeliveryLine item={entry} />
       </div>
     </li>
+  );
+}
+
+/** What an entry's Respond and Respond all do. */
+interface Respond {
+  one: () => void;
+  /** Who Respond all addresses, and what it does; absent when it says nothing more. */
+  all?: { names: string[]; run: () => void };
+}
+
+/**
+ * Respond and Respond all, in an entry's first line. Each puts the pinned
+ * comment box under the reader's hand already addressed, as a question's
+ * Reply does: focus moves inside the press, so the phone raises its keyboard.
+ */
+function RespondButtons({
+  respond,
+  author,
+}: {
+  respond: Respond;
+  author: string;
+}): ReactElement {
+  const size = isPhoneBuild() ? "touch" : "sm";
+  return (
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        size={size}
+        data-reply-button=""
+        data-respond="one"
+        // The visible word first, so a voice command that says it still works.
+        aria-label={`Respond to ${author}`}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={respond.one}
+      >
+        Respond
+      </Button>
+      {respond.all !== undefined && (
+        <Button
+          type="button"
+          variant="outline"
+          size={size}
+          data-reply-button=""
+          data-respond="all"
+          aria-label={`Respond all: ${respond.all.names.join(", ")}`}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={respond.all.run}
+        >
+          Respond all
+        </Button>
+      )}
+    </>
   );
 }
 
@@ -314,79 +436,70 @@ const TITLE_LEVEL = 2;
 const SECTION_LEVEL = 3;
 const QUESTION_LEVEL = 4;
 
-/** A board card's own text, with the switch to its raw text under it. */
+/**
+ * A board card's own text, with the switch to its raw text under it where
+ * its Markdown shows differently.
+ */
 function CardBody({ text }: { text: string }): ReactElement {
   const [shownAs, setShownAs] = useState<ShownAs>("rendered");
   return (
     <div className="flex flex-col gap-1.5">
       <CardText text={text} shownAs={shownAs} under={TITLE_LEVEL} />
-      <div className="flex justify-end">
-        <ShownAsSwitch
-          shownAs={shownAs}
-          onChange={setShownAs}
-          of="this card's text"
-        />
-      </div>
+      {rendersDifferently(text) && (
+        <div className="flex justify-end">
+          <ShownAsSwitch
+            shownAs={shownAs}
+            onChange={setShownAs}
+            of="this card's text"
+          />
+        </div>
+      )}
     </div>
   );
 }
 
+/**
+ * A part of the open card under a heading of its own, which folds and
+ * unfolds from its whole heading line with the shared arrow (DL-610 item 3).
+ * Open at first: what a card holds is what the reader came to read; only
+ * Details and the reply box start folded (DL-605 item 3).
+ *
+ * @param what the arrow's name, "comments" for "Hide comments", where the
+ *   heading carries a count
+ */
 function Section({
   title,
+  what,
   children,
 }: {
   title: string;
+  what: string;
   children: ReactNode;
 }): ReactElement {
   const id = useId();
   return (
-    <section aria-labelledby={id} className="flex flex-col gap-2">
-      <h3 id={id} className="text-sm font-medium">
-        {title}
-      </h3>
-      {children}
+    <section aria-labelledby={id}>
+      <Fold
+        title={title}
+        what={what}
+        defaultFolded={false}
+        label={
+          <h3 id={id} className="text-section">
+            {title}
+          </h3>
+        }
+        bodyClassName="flex flex-col gap-2 pt-1"
+      >
+        {children}
+      </Fold>
     </section>
   );
 }
 
-/** Text shown only when asked for; native, so keyboard and screen readers get it free. */
-function More({
-  summary,
-  ofId,
-  children,
-}: {
-  summary: string;
-  /**
-   * The element whose words are heard after the summary where several share
-   * its words, so each names what it opens.
-   */
-  ofId?: string;
-  children: ReactNode;
-}): ReactElement {
-  const summaryId = useId();
-  return (
-    <details className="group rounded-md">
-      <summary
-        // Named by its own words, then the named element's words as shown, so
-        // rendered Markdown is heard, never its marks. No separator of our own:
-        // WebKit joins the parts of a name with a space, and a hidden ": "
-        // between them was heard as "question : …".
-        aria-labelledby={
-          ofId === undefined ? undefined : `${summaryId} ${ofId}`
-        }
-        className="cursor-pointer rounded-sm text-sm text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
-      >
-        <span id={summaryId}>{summary}</span>
-      </summary>
-      <div className="mt-1 whitespace-pre-wrap">{children}</div>
-    </details>
-  );
-}
-
-/** What the panel says once an answer is accepted. */
+/** What the panel says once a reply is accepted. */
 export function answeredMessage(outcome: CardAnswerOutcome): string {
-  if (outcome.run_id === null) return "Answer saved.";
-  return `Answer sent. Run ${outcome.run_status ?? "status unknown"}.`;
+  if (outcome.run_id === null) return "Reply saved.";
+  return `Reply sent. Run ${outcome.run_status ?? "status unknown"}.`;
 }
 
 /**
@@ -488,11 +601,15 @@ function CopyText({ text }: { text: string }): ReactElement {
         Copy my text
       </Button>
       {/* Always mounted: a live region inserted with its text is not announced. */}
-      <span role="status" className="text-sm text-muted-foreground">
+      <span role="status" className="text-body text-muted-foreground">
         {copied ? "Copied." : null}
       </span>
       {refused !== null && (
-        <p role="alert" data-tone="error" className="text-sm text-destructive">
+        <p
+          role="alert"
+          data-tone="error"
+          className="text-body text-destructive"
+        >
           Couldn't copy. Select the text and copy it. Reason: {refused}
         </p>
       )}
@@ -510,33 +627,26 @@ export function strandedOn(question: KanbanQuestion, text: string): boolean {
   return !question.answers.some((a) => a.body.trim() === text.trim());
 }
 
-/** A question's kept answer: the text, its setter, and "it was sent". */
-type AnswerDraft = ReturnType<typeof useFieldDraft>;
-
-/**
- * How far to scroll a view so the span from `top` to `bottom` shows in it:
- * the least that does, in CSS px, down positive. A span too tall for the view
- * keeps its bottom edge in, which is where its newest line is.
- */
-export function scrollToShow(
-  view: { top: number; bottom: number },
-  top: number,
-  bottom: number,
-): number {
-  // Whole px, rounded towards showing more: WebKit keeps a scroll offset as
-  // a whole number, and would leave the last part of a pixel out of view.
-  const below = bottom - view.bottom;
-  if (below > 0) return Math.ceil(below);
-  const up = Math.min(Math.ceil(view.top - top), Math.floor(-below));
-  return up > 0 ? -up : 0;
+/** How the pinned box is shown: its fold, and its way back to a comment. */
+interface DockShape {
+  fold: { folded: boolean; onToggle: () => void; what: string };
+  /** Turns a reply into a comment; absent on the comment box. */
+  commentInstead?: () => void;
+  /** The box holds nothing more to show for its question. */
+  release: () => void;
+  /** The whole card: files dropped anywhere on it go with the box. */
+  dropRegion: HTMLElement | null;
 }
 
+/** The pinned box's name in its fold arrow: a reply is a comment too. */
+const DOCK_WHAT = "comment box";
+
 /**
- * The answer box for one question. `closed` is a question that was answered
- * or withdrawn while this box held other text: the box stays, with the text
- * still in it, and says so instead of offering to send. Who closed it is not
- * known here: a send of this reader's that got no reply can land after the
- * text was changed.
+ * The pinned box replying to one question. `closed` is a question that was
+ * replied to or withdrawn while this box held other text: the box stays, with
+ * the text still in it, and says so instead of offering to send. Who closed
+ * it is not known here: a send of this reader's that got no response can land
+ * after the text was changed.
  */
 function AnswerForm({
   cardId,
@@ -549,77 +659,55 @@ function AnswerForm({
   misses,
   boardError,
   boxRef,
-  draft,
-  closed = false,
+  dock,
+  defaultTo,
+  choices,
 }: {
   cardId: string;
   question: KanbanQuestion;
+  /** Who the reply goes to unless the person picks otherwise. */
+  defaultTo: readonly string[];
+  /** Everyone the person may pick. */
+  choices: readonly string[];
   /**
    * The question's heading, which names the box: its words as shown, so a
    * screen reader hears rendered Markdown, not its marks.
    */
   headingId: string;
   client: HyllaClient;
-  /** The answer landed; `text` is what was sent. */
-  onAnswered: (outcome: CardAnswerOutcome, text: string) => void;
+  /** The reply landed; `text` is what was sent, to `to`. */
+  onAnswered: (outcome: CardAnswerOutcome, text: string, to: string[]) => void;
   onStale?: () => void;
   reads: number;
   misses: number;
   boardError: string | null;
   boxRef?: Ref<HTMLTextAreaElement>;
-  /**
-   * Kept on the device until sent: closing the card, leaving the screen, a
-   * dropped link and a relaunch all leave the answer as it was typed.
-   */
-  draft: AnswerDraft;
-  closed?: boolean;
+  dock: DockShape;
 }): ReactElement | null {
-  const boxId = useId();
-  const [text, setText, draftSent] = draft;
-  const [state, setState] = useState<AnswerState>({ kind: "idle" });
-  const form = useRef<HTMLFormElement | null>(null);
-  const box = useRef<HTMLTextAreaElement | null>(null);
-  // A keyboard shortcut is no use where there is no keyboard to press it on.
-  const shortcutHint = !isPhoneBuild();
-  const attachBox = useCallback(
-    (el: HTMLTextAreaElement | null) => {
-      box.current = el;
-      setRef(boxRef, el);
-    },
-    [boxRef],
+  // Kept on the device until sent: closing the card, leaving the screen, a
+  // dropped link and a relaunch all leave the reply as it was typed.
+  const [text, setText, draftSent] = useFieldDraft(
+    answerDraftKey(cardId, question.id),
   );
+  const closed = question.answers.length > 0;
+  const [state, setState] = useState<AnswerState>({ kind: "idle" });
+  // Files saved on the desktop for this reply, sent with it.
+  const [files, setFiles] = useState<SavedAttachment[]>([]);
+  // Whoever asked and the default recipients, until the person picks others;
+  // what they pick is kept with the text.
+  const toKey = answerToKey(cardId, question.id);
+  const [to, setToShown] = useState<string[]>(
+    () => readKeptRecipients(toKey) ?? [...defaultTo],
+  );
+  const setTo = (names: string[]): void => {
+    keepRecipients(toKey, names);
+    setToShown(names);
+  };
 
   // The board keeps polling through a slow send, so the counts that matter are
   // the ones when the send gave up, not when it began.
   const countsNow = useRef({ reads, misses });
   countsNow.current = { reads, misses };
-  // The question closing under a box being typed in puts its answer above the
-  // box and pushes it down. On a phone with the keyboard up that leaves the
-  // box, and the lines saying what became of its text, under the keyboard.
-  // The reader's place is the box: it is kept in view, with what the form now
-  // says and offers under it.
-  const wasClosed = useRef(closed);
-  const settling = useRef(false);
-  useLayoutEffect(() => {
-    if (closed && !wasClosed.current) settling.current = true;
-    wasClosed.current = closed;
-    const scroller = form.current?.closest<HTMLElement>(
-      '[data-testid="kanban-card-body"]',
-    );
-    if (!settling.current || !scroller || !form.current || !box.current) {
-      return;
-    }
-    scroller.scrollTop += scrollToShow(
-      scroller.getBoundingClientRect(),
-      box.current.getBoundingClientRect().top,
-      form.current.getBoundingClientRect().bottom,
-    );
-    // Once the form has settled the view is the reader's to scroll again.
-    const settled = requestAnimationFrame(() => {
-      settling.current = false;
-    });
-    return () => cancelAnimationFrame(settled);
-  }, [closed]);
   const sending = state.kind === "sending" || state.kind === "checking";
   // The server refuses a blank answer too; refusing here spares the round trip.
   const sendable = text.trim() !== "" && !sending;
@@ -644,17 +732,28 @@ function AnswerForm({
   // and the rest find it on its way.
   const inFlight = useRef(false);
   const submit = async (): Promise<void> => {
-    if (inFlight.current || !sendable || closed) return;
+    if (inFlight.current || !sendable || closed || to.length === 0) return;
     inFlight.current = true;
     setState({ kind: "sending" });
     try {
-      const outcome = await client.kanbanCardAnswer(cardId, question.id, text);
+      const outcome =
+        files.length === 0
+          ? await client.kanbanCardAnswer(cardId, question.id, text, to)
+          : await client.kanbanCardAnswer(
+              cardId,
+              question.id,
+              text,
+              to,
+              files.map((f) => f.path),
+            );
       // Sent: the one moment the kept copy goes, and the text with it, so
       // the answered question never reads as still holding text to send.
       draftSent();
+      keepRecipients(toKey, null);
       setText("");
+      setFiles([]);
       setState({ kind: "answered" });
-      onAnswered(outcome, text);
+      onAnswered(outcome, text, to);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const dropped = droppedUnderway(err);
@@ -671,148 +770,20 @@ function AnswerForm({
     }
   };
 
-  const onSubmit = (e: FormEvent): void => {
-    e.preventDefault();
-    void submit();
-  };
-
-  // On a finger's lift, not on the click after it: iOS WebKit can hold that
-  // click back or never send it, and by then the press has moved focus off
-  // the box, which takes the keyboard and the bar above it away under the
-  // finger. A mouse, a key or a screen reader still sends with the click.
-  const tap = useTap(() => void submit());
-  const onSendClick = (e: MouseEvent<HTMLButtonElement>): void => {
-    // The submit the click would also start is this same send.
-    e.preventDefault();
-    tap.onClick(e);
-  };
-
-  // The bar above the phone's keyboard helps write the answer's Markdown and
-  // shows it as the card will (DL-497). It carries no Send: the form's own
-  // is the card's one Send.
-  const [previewing, setPreviewing] = useState(false);
-  const preview = useRef<HTMLElement | null>(null);
-  // Where focus goes once the render that shows it has landed.
-  const focusNext = useRef<"preview" | "box" | null>(null);
-  useLayoutEffect(() => {
-    const next = focusNext.current;
-    focusNext.current = null;
-    if (next === "preview") preview.current?.focus();
-    else if (next === "box" && box.current !== null)
-      focusAnswerBox(box.current);
-  });
-  const switchTo = (next: "write" | "preview"): void => {
-    focusNext.current = next === "preview" ? "preview" : "box";
-    setPreviewing(next === "preview");
-  };
-  const mark = (m: MarkdownMark) => (): void => {
-    if (box.current !== null) setText(applyMark(box.current, m));
-  };
-  const declareKeys = useKeyboardKeys(
-    closed
-      ? []
-      : [
-          {
-            id: "write",
-            label: "Write",
-            pressed: !previewing,
-            run: () => switchTo("write"),
-          },
-          {
-            id: "preview",
-            label: "Preview",
-            title: "Preview your answer as the card will show it",
-            pressed: previewing,
-            disabled: sending,
-            run: () => switchTo("preview"),
-          },
-          ...MARKDOWN_KEYS.map(({ mark: m, label, icon }) => ({
-            id: m,
-            label,
-            icon,
-            disabled: previewing || sending,
-            run: mark(m),
-          })),
-        ],
-  );
-  const attachForm = useCallback(
-    (el: HTMLFormElement | null) => {
-      form.current = el;
-      declareKeys(el);
-    },
-    [declareKeys],
-  );
-
-  // Plain Enter keeps its newline; the modifier chord is the keyboard submit.
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-      e.preventDefault();
-      void submit();
-    }
-  };
-
-  // The panel announces the outcome; the question re-renders answered on the next read.
+  // The panel announces the outcome; the question re-renders closed on the next read.
   if (state.kind === "answered") return null;
 
-  // In the flow under its question, never pinned over it: a box held in view
-  // covers the very lines being read.
-  return (
-    <form
-      ref={attachForm}
-      onSubmit={onSubmit}
-      data-testid="kanban-answer-form"
-      className="flex flex-col gap-1.5 border-t pt-2"
-    >
-      <Label htmlFor={boxId}>Your answer</Label>
-      <span id={`${boxId}-to`} hidden>
-        Your answer to:
-      </span>
-      <Textarea
-        id={boxId}
-        ref={attachBox}
-        aria-labelledby={`${boxId}-to ${headingId}`}
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={onKeyDown}
-        disabled={sending}
-        aria-describedby={shortcutHint && !closed ? `${boxId}-hint` : undefined}
-        // One line until there is more to say, so the question stays in view.
-        maxLines={ANSWER_MAX_LINES}
-        className="min-h-0"
-        hidden={previewing}
-      />
-      {previewing && (
-        // The posted card's own rendering of the same text (`Entry`), so it
-        // shows nothing the card would not. It holds focus, and with it the
-        // bar and its way back; focus going anywhere else is the reader done
-        // with it, and the text comes back.
-        <section
-          ref={preview}
-          aria-label="Preview of your answer"
-          tabIndex={-1}
-          data-keeps-keyboard-bar=""
-          onBlur={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget as Node | null))
-              setPreviewing(false);
-          }}
-          className="max-h-60 overflow-y-auto rounded-md border px-3 py-2 focus-visible:outline-2 focus-visible:outline-ring"
-        >
-          {text.trim() === "" ? (
-            <p className="text-muted-foreground">Nothing to preview yet.</p>
-          ) : (
-            <CardText text={text} shownAs="rendered" under={QUESTION_LEVEL} />
-          )}
-        </section>
-      )}
+  const notices = (
+    <>
       {state.kind === "checking" && (
         <p
           role="status"
           data-testid="kanban-answer-checking"
-          className="text-sm text-muted-foreground"
+          className="text-body text-muted-foreground"
         >
           {state.dropped
-            ? "The link dropped before your computer replied. Checking the board once it's back…"
-            : "No reply yet. Checking the board…"}
+            ? "The link dropped before your computer responded. Checking the board once it's back…"
+            : "No response yet. Checking the board…"}
         </p>
       )}
       {state.kind === "failed" && (
@@ -829,30 +800,30 @@ function AnswerForm({
               {state.away
                 ? "The link is down"
                 : state.unsure
-                  ? "No reply to your answer"
-                  : "Answer refused"}
+                  ? "No response yet"
+                  : "Reply refused"}
             </AlertTitle>
             <AlertDescription>
               {state.away
-                ? "The phone can't reach your computer right now. Your text is kept."
+                ? "This device can't reach your computer right now. Your text is kept."
                 : state.unsure
                   ? state.boardError !== undefined
-                    ? "The desktop did not reply, and the board could not be read to check. Your text is kept."
-                    : // No reply settles nothing, and neither does one board
-                      // read: the answer can land later, and a card off the
-                      // board is not on it to be read.
-                      "The desktop did not reply, so Hylla cannot tell if your answer was saved. Your text is kept."
+                    ? "The desktop did not respond, and the board could not be read to check. Your text is kept."
+                    : // No response settles nothing, and neither does one
+                      // board read: the reply can land later, and a card off
+                      // the board is not on it to be read.
+                      "The desktop did not respond, so Hylla cannot tell if your reply was saved. Your text is kept."
                   : refusalReason(state.message)}
             </AlertDescription>
             {!state.away && !state.unsure && (
-              <p className="text-sm">Your text is kept.</p>
+              <p className="text-body">Your text is kept.</p>
             )}
             {state.boardError !== undefined && (
-              <p className="text-sm break-words">
+              <p className="text-body break-words">
                 Board read failed: {state.boardError}
               </p>
             )}
-            {state.unsure && <More summary="Details">{state.message}</More>}
+            {state.unsure && <More title="More">{state.message}</More>}
           </div>
           <Button
             type="button"
@@ -865,52 +836,93 @@ function AnswerForm({
           </Button>
         </Alert>
       )}
-      {closed ? (
-        <>
-          {/* One idea per line: what happened, what became of the text. */}
-          <p
-            role="status"
-            data-testid="kanban-answer-closed"
-            className="text-sm font-medium"
-          >
-            This question was answered or withdrawn.
-            <br />
-            Your text is kept here to copy.
-          </p>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <CopyText text={text} />
-            <Button
-              type="button"
-              variant="ghost"
-              size="touch"
-              onClick={() => setText("")}
-            >
-              Discard my text
-            </Button>
-          </div>
-        </>
-      ) : (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+    </>
+  );
+
+  return (
+    <Composer
+      client={client}
+      testId="kanban-answer-form"
+      // The question shows once, above; the box does not restate it
+      // (DL-559 item 3). A screen reader still hears which it answers
+      // (`namedBy`).
+      label="Your reply"
+      labelExtra={
+        // The reply's own ×, as a chat app's reply line has: it leaves the
+        // label the line's width on a narrow phone.
+        dock.commentInstead !== undefined && (
           <Button
-            type="submit"
-            disabled={!sendable}
-            {...tap}
-            onClick={onSendClick}
+            type="button"
+            variant="ghost"
+            size={isPhoneBuild() ? "icon-touch" : "icon-sm"}
+            className="shrink-0"
+            aria-label="Comment instead"
+            title="Comment instead"
+            disabled={sending}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={dock.commentInstead}
           >
-            {state.kind === "checking"
-              ? "Checking…"
-              : state.kind === "sending"
-                ? "Sending…"
-                : "Send answer"}
+            <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
           </Button>
-          {shortcutHint && (
-            <p id={`${boxId}-hint`} className="text-xs text-muted-foreground">
-              Ctrl+Enter or ⌘+Enter sends.
+        )
+      }
+      namedBy={{ lead: "Your reply to:", id: headingId }}
+      fold={dock.fold}
+      dropRegion={dock.dropRegion}
+      recipients={{ picked: to, choices, onChange: setTo }}
+      text={text}
+      setText={setText}
+      files={files}
+      setFiles={setFiles}
+      filesLabel="Files sent with your reply"
+      filesTestId="kanban-answer-files"
+      sending={sending}
+      sendable={sendable && !closed}
+      sendLabel={
+        state.kind === "checking"
+          ? "Checking…"
+          : state.kind === "sending"
+            ? "Sending…"
+            : "Send reply"
+      }
+      onSend={() => void submit()}
+      closed={closed}
+      previewOf="your reply"
+      previewUnder={QUESTION_LEVEL}
+      maxLines={COMPOSER_MAX_LINES}
+      boxRef={boxRef}
+      notices={notices}
+      footer={
+        closed ? (
+          <>
+            {/* One idea per line: what happened, what became of the text. */}
+            <p
+              role="status"
+              data-testid="kanban-answer-closed"
+              className="text-body"
+            >
+              This question was closed.
+              <br />
+              Your text is kept here to copy.
             </p>
-          )}
-        </div>
-      )}
-    </form>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <CopyText text={text} />
+              <Button
+                type="button"
+                variant="ghost"
+                size="touch"
+                onClick={() => {
+                  setText("");
+                  dock.release();
+                }}
+              >
+                Discard my text
+              </Button>
+            </div>
+          </>
+        ) : undefined
+      }
+    />
   );
 }
 
@@ -939,19 +951,27 @@ function focusesBoxUnasked(): boolean {
 }
 
 /**
- * Moves focus to the question a tapped push named — its answer box when it is
- * open and the build focuses one unasked — and brings it into view. `false`
- * when the panel does not hold it.
+ * Brings the question or comment a tapped push named into view, and moves
+ * focus to it, or, for an open question where the build focuses a box
+ * unasked, to the pinned box replying to it. `box` is the pinned box, already
+ * replying to the question while it is open. `false` when the panel does not
+ * hold it.
  */
-function focusLinkedQuestion(questionId: string): boolean {
+function focusLinkedQuestion(
+  nodeId: string,
+  box: HTMLTextAreaElement | null,
+): boolean {
   const panel = document.querySelector('[data-testid="kanban-card-detail"]');
-  const item = [
-    ...(panel?.querySelectorAll<HTMLElement>("[data-question-id]") ?? []),
-  ].find((el) => el.dataset.questionId === questionId);
+  const item =
+    [
+      ...(panel?.querySelectorAll<HTMLElement>("[data-question-id]") ?? []),
+    ].find((el) => el.dataset.questionId === nodeId) ??
+    entryIn(panel, nodeId) ??
+    undefined;
   if (item === undefined) return false;
-  const box = item.querySelector("textarea");
-  if (box === null || !focusesBoxUnasked()) item.focus();
-  else focusAnswerBox(box);
+  const open = item.dataset.questionOpen === "true";
+  if (box === null || !open || !focusesBoxUnasked()) item.focus();
+  else focusComposerBox(box);
   item.scrollIntoView?.({ block: "center" });
   return true;
 }
@@ -960,12 +980,15 @@ function focusLinkedQuestion(questionId: string): boolean {
 const FIELD =
   'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
 
+/** A question's Reply: it puts the reply in the pinned box being typed in. */
+const REPLY_BUTTON = "[data-reply-button]";
+
 /**
- * Whether a touch at `target` leaves the keyboard up while an answer box in
- * `panel` is typed in (DL-495 item 6): one on the card's header, on the
- * answer's own form (its box and its Send), on another field, which takes
- * the keyboard over, or on the bar above the keyboard. Anywhere else, the
- * question's text above all, puts it away, as other apps do.
+ * Whether a touch at `target` leaves the keyboard up while a box in `panel`
+ * is typed in (DL-495 item 6): one on the card's header, on the pinned box's
+ * own form (its box and its Send), on a question's Reply, on another field,
+ * which takes the keyboard over, or on the bar above the keyboard. Anywhere
+ * else, the thread's text above all, puts it away, as other apps do.
  */
 export function keepsKeyboard(
   panel: HTMLElement,
@@ -977,7 +1000,8 @@ export function keepsKeyboard(
   if (!panel.contains(target)) return false;
   return (
     target.closest('[data-slot="card-header"]') !== null ||
-    target.closest('[data-testid="kanban-answer-form"]') !== null
+    target.closest(COMPOSER) !== null ||
+    target.closest(REPLY_BUTTON) !== null
   );
 }
 
@@ -1054,16 +1078,6 @@ function useTouchOutsidePutsKeyboardAway(panel: HTMLElement | null): void {
   }, [panel]);
 }
 
-/**
- * Focus an answer box with the caret after its text. A kept answer is carried
- * on from where it stopped; WebKit would put the caret before its first word.
- */
-function focusAnswerBox(box: HTMLTextAreaElement): void {
-  box.focus();
-  const end = box.value.length;
-  box.setSelectionRange(end, end);
-}
-
 /** Whether two pieces of card text say the same thing, spacing aside. */
 function sameWords(a: string | null, b: string | null): boolean {
   return a !== null && b !== null && a.trim() !== "" && a.trim() === b.trim();
@@ -1090,6 +1104,29 @@ export function questionShown(
   };
 }
 
+/** The DOM id of a question's own heading, which names its reply box. */
+function questionHeadingId(index: number): string {
+  return `${questionDomId(index)}-heading`;
+}
+
+/**
+ * What names a question: its heading's id. A question asked in the card's own
+ * words is named by the card's title, which is drawn once (DL-521 item 11).
+ */
+function questionName(
+  question: KanbanQuestion,
+  index: number,
+  card: { title: string; body: string | null },
+  cardTitleId: string,
+): { id: string } {
+  const { headline } = questionShown(question, card);
+  return { id: headline === null ? cardTitleId : questionHeadingId(index) };
+}
+
+/**
+ * One question in the thread: a comment that asks, its replies under it as
+ * comments, and its Reply, which puts the pinned box on it.
+ */
 function QuestionItem({
   cardId,
   cardWords,
@@ -1097,17 +1134,15 @@ function QuestionItem({
   question,
   index,
   questions,
-  client,
-  onAnswered,
-  onStale,
-  reads,
-  misses,
-  boardError,
-  boxRef,
   linked,
   sent,
+  replying,
+  onReply,
+  respond,
 }: {
   cardId: string;
+  /** Respond and Respond all for a reply, absent on the reader's own. */
+  respond: (entry: KanbanEntry) => Respond | undefined;
   /** The card's title and body, which a question never repeats. */
   cardWords: { title: string; body: string | null };
   /** The card's title, which names a question asked in the card's words. */
@@ -1115,21 +1150,17 @@ function QuestionItem({
   question: KanbanQuestion;
   index: number;
   questions: KanbanQuestion[];
-  client: HyllaClient;
-  onAnswered: (outcome: CardAnswerOutcome, text: string) => void;
-  onStale?: () => void;
-  reads: number;
-  misses: number;
-  boardError: string | null;
-  boxRef?: Ref<HTMLTextAreaElement>;
   /** The question a tapped push opened. */
   linked: boolean;
   /**
-   * The answer this reader sent from here, shown until a board read holds
+   * The reply this reader sent from here, shown until a board read holds
    * it. A card that left the board is not read again, and its question must
-   * not go on saying Open over an answer that was saved.
+   * not go on saying Open over a reply that was saved.
    */
   sent: KanbanEntry | null;
+  /** The pinned box is replying to it. */
+  replying: boolean;
+  onReply: () => void;
 }): ReactElement {
   const answers =
     question.answers.length > 0 || sent === null ? question.answers : [sent];
@@ -1137,27 +1168,31 @@ function QuestionItem({
   const { headline, detail } = questionShown(question, cardWords);
   // One switch for the whole question: its first line and the rest of it.
   const [shownAs, setShownAs] = useState<ShownAs>("rendered");
-  const switchToRaw = (
+  const [folded, setFolded] = useState(false);
+  const bodyId = useId();
+  // Only where its Markdown shows differently is there anything to switch.
+  const switchToRaw = rendersDifferently(
+    `${headline ?? ""}\n\n${detail ?? ""}`,
+  ) ? (
     <ShownAsSwitch
       shownAs={shownAs}
       onChange={setShownAs}
       of={`question by ${question.author}`}
     />
-  );
-  const ownHeadingId = useId();
-  // A question in the card's own words is named by the card's title.
-  const headingId = headline === null ? cardTitleId : ownHeadingId;
-  const draft = useFieldDraft(answerDraftKey(cardId, question.id));
-  const [text, , draftSent] = draft;
-  // Text kept here on a question that closed with other words: its box
-  // stays, so the text is still on screen to read and copy.
-  const stranded = strandedOn(question, text);
-  // Kept text on a closed question that is not stranded is this reader's own
-  // answer, landed after its send gave up: sent, so the kept copy goes.
+  ) : null;
+  const headingId = questionName(question, index, cardWords, cardTitleId).id;
+  // Kept text on a closed question that is no longer stranded on it is this
+  // reader's own reply, landed after its send gave up: sent, so the kept copy
+  // goes.
+  const keyed = answerDraftKey(cardId, question.id);
+  const kept = readFieldDraft(keyed);
+  const landed = !open && kept.trim() !== "" && !strandedOn(question, kept);
   useEffect(() => {
-    if (!open && !stranded) draftSent();
-  }, [open, stranded, draftSent]);
-  // The answer takes the box's place, and a long one pushes the line saying
+    if (!landed) return;
+    clearFieldDraft(keyed);
+    keepRecipients(answerToKey(cardId, question.id), null);
+  }, [landed, keyed, cardId, question.id]);
+  // The reply takes the box's place, and a long one pushes the line saying
   // it was sent below what shows. That line is brought into view as the send
   // lands, once: a card opened again later is read from its top. A frame
   // later, after the header has come back over the body and the body has
@@ -1177,6 +1212,19 @@ function QuestionItem({
     question.caused_by === null
       ? -1
       : questions.findIndex((q) => q.id === question.caused_by);
+  // Asked in the card's own words, the question is the card's header, shown
+  // once there (DL-559 item 3): this item draws no panel of its own and
+  // nothing pointing back at it, and while it is open with the reply box
+  // pinned below, it has nothing under its line, so no fold either.
+  const asksTheCard = headline === null;
+  const hasBody =
+    !asksTheCard ||
+    question.caused_by !== null ||
+    detail !== null ||
+    (question.attachments?.length ?? 0) > 0 ||
+    !open ||
+    sent !== null ||
+    !replying;
   return (
     <li
       id={questionDomId(index)}
@@ -1185,98 +1233,134 @@ function QuestionItem({
       data-question-id={question.id}
       data-question-open={open}
       data-question-linked={linked || undefined}
-      className={`flex flex-col gap-2 rounded-md border px-3 py-2 focus-visible:outline-2 focus-visible:outline-ring ${
-        linked ? "border-primary" : ""
+      className={`flex flex-col gap-2 focus-visible:outline-2 focus-visible:outline-ring ${
+        asksTheCard
+          ? ""
+          : `rounded-md border px-4 py-3 ${linked || replying ? "border-primary" : ""}`
       }`}
     >
-      {headline !== null && (
-        <h4 id={headingId} className="text-base font-medium break-words">
+      {headline !== null ? (
+        // A heading of the card's own, as its sections' are: the questions
+        // lead the card, under no section of their own.
+        <h3 id={headingId} className="text-section break-words">
           <CardText
             inline
             text={headline}
             shownAs={shownAs}
-            under={QUESTION_LEVEL}
+            under={SECTION_LEVEL}
           />
-        </h4>
-      )}
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-        <p className="text-xs text-muted-foreground">
-          {open ? "Open" : "Answered"} · asked by {question.author}
-        </p>
-        {/* A question with more to it has its switch with that text, out of
-            the room between the question and its answer box. One drawn in
-            none of its own words has nothing to switch. */}
-        {detail === null && headline !== null && switchToRaw}
-      </div>
-      {question.caused_by !== null && (
-        <p className="text-sm" data-follows-up={question.caused_by}>
-          {priorIndex === -1 ? (
-            "Follows up a question on another card."
-          ) : (
-            <>
-              Follows up:{" "}
-              <a
-                href={`#${questionDomId(priorIndex)}`}
-                onClick={(e) => jumpTo(e, questionDomId(priorIndex))}
-                className="rounded-sm text-primary underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
+        </h3>
+      ) : null}
+      <EntryHead
+        folded={folded}
+        onToggle={() => setFolded((was) => !was)}
+        what={`question by ${question.author}`}
+        bodyId={bodyId}
+        // A question with more to it has its switch with that text, out of
+        // the room between the question and its replies. One drawn in none
+        // of its own words has nothing to switch.
+        controls={
+          !folded && detail === null && headline !== null && switchToRaw
+        }
+        // Nothing under the line to fold: the line is only words.
+        foldable={hasBody}
+      >
+        Question · {open ? "Open" : "Closed"} · asked by {question.author}
+      </EntryHead>
+      {/* Folded, as a comment is: what it asks and who asked stay. */}
+      <div
+        id={bodyId}
+        hidden={folded || !hasBody}
+        className="flex flex-col gap-2"
+      >
+        {question.caused_by !== null && (
+          <p className="text-body" data-follows-up={question.caused_by}>
+            {priorIndex === -1 ? (
+              "Follows up a question on another card."
+            ) : (
+              <>
+                Follows up:{" "}
+                <a
+                  href={`#${questionDomId(priorIndex)}`}
+                  onClick={(e) => jumpTo(e, questionDomId(priorIndex))}
+                  className="rounded-sm text-primary underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  {questionText(questions[priorIndex]).headline}
+                </a>
+              </>
+            )}
+          </p>
+        )}
+        {detail !== null && (
+          <More title="Full question" ofId={headingId}>
+            <div className="flex flex-col gap-1.5">
+              <CardText text={detail} shownAs={shownAs} under={SECTION_LEVEL} />
+              {switchToRaw !== null && (
+                <div className="flex justify-end">{switchToRaw}</div>
+              )}
+            </div>
+          </More>
+        )}
+        <AttachmentList attachments={question.attachments} />
+        <DeliveryLine item={question} />
+        {!open && (
+          <ul aria-label="Replies" className="flex flex-col gap-2">
+            {answers.map((a) => (
+              <Entry
+                key={a.id}
+                entry={a}
+                kind="reply"
+                under={SECTION_LEVEL}
+                respond={respond(a)}
+              />
+            ))}
+          </ul>
+        )}
+        {/* Under the question, so the eye that was on it sees the reply went.
+          The header's status line says it to a screen reader; this one is
+          not a live region, so it is not heard twice. */}
+        {sent !== null && (
+          <p
+            ref={sentLine}
+            data-testid="kanban-answer-sent"
+            className="flex items-center gap-1.5 text-body"
+          >
+            <HugeiconsIcon
+              icon={Tick02Icon}
+              aria-hidden="true"
+              className="size-4 shrink-0"
+            />
+            Sent. Your reply is on the board.
+          </p>
+        )}
+        {open &&
+          (replying ? (
+            // One of several questions says which the box answers; the
+            // card's own question needs no pointer to the one box.
+            asksTheCard ? null : (
+              <p
+                data-testid="kanban-replying-here"
+                className="text-body text-muted-foreground"
               >
-                {questionText(questions[priorIndex]).headline}
-              </a>
-            </>
-          )}
-        </p>
-      )}
-      {detail !== null && (
-        <More summary="Show full question" ofId={headingId}>
-          <div className="flex flex-col gap-1.5">
-            <CardText text={detail} shownAs={shownAs} under={QUESTION_LEVEL} />
-            <div className="flex justify-end">{switchToRaw}</div>
-          </div>
-        </More>
-      )}
-      <AttachmentList attachments={question.attachments} />
-      {!open && (
-        <ul aria-label="Answer" className="flex flex-col gap-1">
-          {answers.map((a) => (
-            <Entry key={a.id} entry={a} kind="answer" under={QUESTION_LEVEL} />
+                Your reply goes in the box below.
+              </p>
+            )
+          ) : (
+            <div>
+              <Button
+                type="button"
+                variant="outline"
+                size={isPhoneBuild() ? "touch" : "sm"}
+                data-reply-button=""
+                aria-describedby={headingId}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={onReply}
+              >
+                Reply
+              </Button>
+            </div>
           ))}
-        </ul>
-      )}
-      {/* Where the box was, so the eye that was on Send sees it went. The
-          header's status line says it to a screen reader; this one is not
-          a live region, so it is not heard twice. */}
-      {sent !== null && (
-        <p
-          ref={sentLine}
-          data-testid="kanban-answer-sent"
-          className="flex items-center gap-1.5 text-sm font-medium"
-        >
-          <HugeiconsIcon
-            icon={Tick02Icon}
-            aria-hidden="true"
-            className="size-4 shrink-0"
-          />
-          Sent. Your answer is on the board.
-        </p>
-      )}
-      {/* One element for both states, so the box, its text, its focus and
-          the keyboard under it all stay when the question closes. */}
-      {(open || stranded) && (
-        <AnswerForm
-          cardId={cardId}
-          question={question}
-          headingId={headingId}
-          client={client}
-          onAnswered={onAnswered}
-          onStale={onStale}
-          reads={reads}
-          misses={misses}
-          boardError={boardError}
-          boxRef={boxRef}
-          draft={draft}
-          closed={!open}
-        />
-      )}
+      </div>
     </li>
   );
 }
@@ -1288,14 +1372,14 @@ function Entries({
   empty,
 }: {
   title: string;
-  /** What one of them is called: "comment". */
+  /** What one of them is called: "outcome". */
   kind: string;
   entries: KanbanEntry[];
   empty: string | null;
 }): ReactElement | null {
   if (entries.length === 0 && empty === null) return null;
   return (
-    <Section title={`${title} (${entries.length})`}>
+    <Section title={`${title} (${entries.length})`} what={title.toLowerCase()}>
       {entries.length === 0 ? (
         <p className="text-muted-foreground">{empty}</p>
       ) : (
@@ -1307,6 +1391,261 @@ function Entries({
       )}
     </Section>
   );
+}
+
+/** The surface every kept comment is named under, then its card. */
+const COMMENT_SURFACE = "board-comment";
+
+/** One card's comment, kept until it is sent (`fieldDraft.ts`). */
+export function commentDraftKey(cardId: string): string {
+  return fieldDraftKey(COMMENT_SURFACE, cardId);
+}
+
+/**
+ * The pinned box writing a comment on a card, in the one composer (DL-540
+ * item 3), with its "+" for files. The files hang on the comment, so the card
+ * shows them with the words they came with.
+ */
+function CommentForm({
+  cardId,
+  client,
+  onSaved,
+  boxRef,
+  dock,
+  to,
+  setTo,
+  choices,
+}: {
+  cardId: string;
+  client: HyllaClient;
+  /** The comment landed, as this node, so the board is stale. */
+  onSaved: (nodeId: string) => void;
+  boxRef?: Ref<HTMLTextAreaElement>;
+  dock: DockShape;
+  /**
+   * Who it goes to. Held by the card, so Respond and Respond all can fill it
+   * from the thread.
+   */
+  to: readonly string[];
+  setTo: (to: string[]) => void;
+  /** Everyone the person may pick. */
+  choices: readonly string[];
+}): ReactElement {
+  const [text, setText, draftSent] = useFieldDraft(commentDraftKey(cardId));
+  const [files, setFiles] = useState<SavedAttachment[]>([]);
+  // Kept until the comment is saved, so sending again never saves it twice.
+  const [key, setKey] = useState(newKey);
+  const [sending, setSending] = useState(false);
+  const [failure, setFailure] = useState<SendFailure | null>(null);
+  const inFlight = useRef(false);
+  const sendable = text.trim() !== "" && !sending;
+  const send = async (): Promise<void> => {
+    if (inFlight.current || !sendable || to.length === 0) return;
+    inFlight.current = true;
+    setSending(true);
+    setFailure(null);
+    try {
+      const made = await client.kanbanCardComment(
+        cardId,
+        key,
+        text,
+        [...to],
+        files.map((f) => f.path),
+      );
+      draftSent();
+      setText("");
+      setFiles([]);
+      setKey(newKey());
+      onSaved(made.node_id);
+    } catch (err) {
+      setFailure(sendFailure(err));
+    } finally {
+      inFlight.current = false;
+      setSending(false);
+    }
+  };
+  return (
+    <Composer
+      client={client}
+      testId="kanban-comment-form"
+      sendKey={key}
+      label="Comment"
+      fold={dock.fold}
+      dropRegion={dock.dropRegion}
+      recipients={{ picked: to, choices, onChange: setTo }}
+      boxRef={boxRef}
+      text={text}
+      setText={setText}
+      files={files}
+      setFiles={setFiles}
+      filesLabel="Files sent with your comment"
+      filesTestId="kanban-comment-files"
+      sending={sending}
+      sendable={sendable}
+      sendLabel={sending ? "Sending…" : "Send comment"}
+      onSend={() => void send()}
+      previewOf="your comment"
+      previewUnder={SECTION_LEVEL}
+      maxLines={COMPOSER_MAX_LINES}
+      notices={
+        failure !== null && (
+          <SendRefused
+            what="Comment"
+            failure={failure}
+            onDismiss={() => setFailure(null)}
+          />
+        )
+      }
+    />
+  );
+}
+
+const NONE_FRESH: ReadonlySet<string> = new Set();
+
+/** Within this many pixels of the end, the reader is reading the newest. */
+const NEAR_END_PX = 48;
+
+function nearEnd(scroller: HTMLElement): boolean {
+  return (
+    scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <=
+    NEAR_END_PX
+  );
+}
+
+/** A thread entry on the open card, by its node id. */
+function entryIn(panel: Element | null, id: string): HTMLElement | null {
+  return (
+    [...(panel?.querySelectorAll<HTMLElement>("[data-entry-id]") ?? [])].find(
+      (el) => el.dataset.entryId === id,
+    ) ?? null
+  );
+}
+
+/** What has come in on the open card since it opened. */
+type Arrivals = {
+  cardId: string;
+  /** Comments others wrote while it was open, each marked new. */
+  fresh: ReadonlySet<string>;
+  /** The newest, offered with a button while the reader is higher up. */
+  waiting: string | null;
+};
+
+/**
+ * The comments someone else writes while a card is open, from one board read
+ * to the next. Each is marked new, and `say` is told who wrote the newest. A
+ * reader at the end of the card, where the newest shows, is taken to it; one
+ * reading higher up is offered a button, so nothing moves under them. His own
+ * comments are never news.
+ */
+function useArrivingComments(
+  card: DetailCard | null,
+  scroller: HTMLElement | null,
+  say: (cardId: string, text: string) => void,
+): {
+  fresh: ReadonlySet<string>;
+  waiting: string | null;
+  goToWaiting: () => void;
+  onScroll: () => void;
+} {
+  const [arrivals, setArrivals] = useState<Arrivals | null>(null);
+  const known = useRef<{ cardId: string; ids: Set<string> } | null>(null);
+  // Measured after every render and every scroll, so a new comment is judged
+  // by where the reader was before it came.
+  const atEnd = useRef(true);
+  const cardId = card?.id ?? null;
+  const othersIds = card === null ? [] : othersCommentsOn(card);
+  const othersKey = othersIds.join("\n");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `othersKey` stands for the ids; a re-read with the same comments changes nothing.
+  useLayoutEffect(() => {
+    if (cardId === null) {
+      known.current = null;
+      return;
+    }
+    if (known.current?.cardId !== cardId) {
+      known.current = { cardId, ids: new Set(othersIds) };
+      return;
+    }
+    const seen = known.current.ids;
+    const came = othersIds.filter((id) => !seen.has(id));
+    if (came.length === 0) return;
+    for (const id of came) seen.add(id);
+    const newest = came[came.length - 1];
+    const author =
+      card?.comments.find((c) => c.id === newest)?.author ?? "someone";
+    const follow = atEnd.current;
+    setArrivals((was) => {
+      const prior = was?.cardId === cardId ? was.fresh : NONE_FRESH;
+      return {
+        cardId,
+        fresh: new Set([...prior, ...came]),
+        waiting: follow ? null : newest,
+      };
+    });
+    say(cardId, `New comment from ${author}.`);
+    if (follow)
+      entryIn(scroller, newest)?.scrollIntoView?.({ block: "nearest" });
+  }, [cardId, othersKey, scroller]);
+  useLayoutEffect(() => {
+    if (scroller !== null) atEnd.current = nearEnd(scroller);
+  });
+  const mine =
+    arrivals !== null && arrivals.cardId === cardId ? arrivals : null;
+  const clearWaiting = () =>
+    setArrivals((was) => (was === null ? was : { ...was, waiting: null }));
+  // Focus moves once the button is gone: the button held it, and taking a
+  // focused element off the page drops focus to the page itself.
+  const [landing, setLanding] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    if (landing === null) return;
+    const el = entryIn(scroller, landing);
+    // Centred where it fits; taller than the thread's room, from its start,
+    // so the reader lands on its first line rather than its middle.
+    const tall =
+      el != null &&
+      scroller !== null &&
+      el.offsetHeight > scroller.clientHeight;
+    el?.scrollIntoView?.({ block: tall ? "start" : "center" });
+    el?.focus({ preventScroll: true });
+    setLanding(null);
+  }, [landing, scroller]);
+  return {
+    fresh: mine?.fresh ?? NONE_FRESH,
+    waiting: mine?.waiting ?? null,
+    goToWaiting: () => {
+      const waiting = mine?.waiting ?? null;
+      if (waiting === null) return;
+      setLanding(waiting);
+      clearWaiting();
+    },
+    onScroll: () => {
+      if (scroller === null) return;
+      atEnd.current = nearEnd(scroller);
+      if (atEnd.current && mine?.waiting != null) clearWaiting();
+    },
+  };
+}
+
+/**
+ * The comment this reader just sent, brought into view once a board read
+ * shows it: it lands at the thread's end, and the thread, its box shrinking
+ * back and the keyboard going, would otherwise leave it out of sight. A frame
+ * later, after the header has come back and the body has been scrolled to
+ * keep its text in place (`useCardHeader`).
+ *
+ * @returns what is told the new comment's node id once it is saved
+ */
+function useOwnCommentInView(
+  scroller: HTMLElement | null,
+): (nodeId: string) => void {
+  const [waiting, setWaiting] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    if (waiting === null) return;
+    const el = entryIn(scroller, waiting);
+    if (el === null) return;
+    setWaiting(null);
+    requestAnimationFrame(() => el.scrollIntoView?.({ block: "nearest" }));
+  });
+  return setWaiting;
 }
 
 /** Every thread node a delete takes: questions, their answers, comments, outcomes. */
@@ -1340,7 +1679,7 @@ function counted(n: number, one: string, many: string): string {
  * added a moment later would have been safe.
  */
 export const DELETE_TAKES =
-  "Its questions, answers, comments and outcomes go with it.";
+  "Its questions, replies, comments and outcomes go with it.";
 
 /** One plain line counting what is on the card now. */
 export function threadSummary(card: KanbanFreeCard): string {
@@ -1351,7 +1690,7 @@ export function threadSummary(card: KanbanFreeCard): string {
     const questions = counted(card.questions.length, "question", "questions");
     parts.push(open > 0 ? `${questions} (${open} still open)` : questions);
   }
-  if (answers > 0) parts.push(counted(answers, "answer", "answers"));
+  if (answers > 0) parts.push(counted(answers, "reply", "replies"));
   if (card.comments.length > 0) {
     parts.push(counted(card.comments.length, "comment", "comments"));
   }
@@ -1369,13 +1708,16 @@ export function threadSummary(card: KanbanFreeCard): string {
 /** A change of state the card actions control makes. */
 type CardAction = "move" | "archive" | "delete";
 
-/** What the card actions control says, idle and while each change is on its way. */
-const ACTIONS_LABELS: readonly [CardAction | null, string][] = [
-  [null, "Card actions"],
-  ["move", "Moving…"],
-  ["archive", "Archiving…"],
-  ["delete", "Deleting…"],
-];
+/**
+ * What each action's row says, and what the card's status line says while its
+ * change is on its way: the ⋯ itself never changes, so the list hung on it
+ * never moves.
+ */
+const ACTION_LABELS: Record<CardAction, { idle: string; busy: string }> = {
+  move: { idle: "Move", busy: "Moving…" },
+  archive: { idle: "Archive…", busy: "Archiving…" },
+  delete: { idle: "Delete…", busy: "Deleting…" },
+};
 
 /** Why the last change of state was refused, in the desktop's words. */
 interface ActionFailure {
@@ -1431,9 +1773,9 @@ function ordered(columns: readonly KanbanColumn[]): KanbanColumn[] {
 }
 
 /**
- * The one control that changes a board card's state (DL-434 item 2): move one
- * column left or right, move to any declared column, archive, delete. There
- * is no lone Archive or Delete button. Archive and delete each ask first
+ * What changes a board card's state, in the list the one "⋯" at the right of
+ * the card's bar opens (DL-610 item 1): a move (one column left or right, or
+ * to any declared column), Archive and Delete. Archive and delete each ask first
  * (DL-432 item 2), with Cancel holding focus, so Enter alone never acts.
  *
  * Each question is asked about the card as it stood when it was asked, and
@@ -1450,6 +1792,7 @@ function CardActions({
   onDeleted,
   onTakingOff,
   onFailed,
+  onWorking,
 }: {
   card: KanbanFreeCard;
   columns: readonly KanbanColumn[];
@@ -1462,6 +1805,8 @@ function CardActions({
   onTakingOff: (underway: boolean) => void;
   /** Told why a change was refused, and `null` as the next one is asked for. */
   onFailed: (failure: ActionFailure | null) => void;
+  /** What a change on its way says ("Moving…"), and `null` once it ends. */
+  onWorking: (words: string | null) => void;
 }): ReactElement {
   const [working, setWorking] = useState<CardAction | null>(null);
   const [asking, setAsking] = useState<{
@@ -1469,6 +1814,8 @@ function CardActions({
     card: KanbanFreeCard;
   } | null>(null);
   const [picking, setPicking] = useState(false);
+  const actionsButton = useRef<HTMLButtonElement | null>(null);
+  // The button whose question or list is open, for focus to go back to.
   const trigger = useRef<HTMLButtonElement | null>(null);
   const busy = working !== null;
   const declared = ordered(columns);
@@ -1482,6 +1829,7 @@ function CardActions({
     act: () => Promise<void>,
   ): Promise<void> => {
     setWorking(what);
+    onWorking(ACTION_LABELS[what].busy);
     onFailed(null);
     if (what !== "move") onTakingOff(true);
     try {
@@ -1494,6 +1842,7 @@ function CardActions({
       });
     } finally {
       setWorking(null);
+      onWorking(null);
     }
   };
   const move = (column: string) =>
@@ -1516,40 +1865,63 @@ function CardActions({
     });
 
   const shown = asking?.card ?? card;
+  // Where focus goes back to once a question or the column list closes: the
+  // button that opened it.
+  const ask = (
+    what: "archive" | "delete",
+    from: HTMLButtonElement | null,
+  ): void => {
+    trigger.current = from;
+    setAsking({ what, card });
+  };
+  // The moves, the list's first rows. `from` is the button the list hangs
+  // on, for focus to go back to once the column list closes.
+  const moves = (from: { current: HTMLButtonElement | null }) => (
+    <>
+      <DropdownMenuItem
+        disabled={left === null}
+        onSelect={() => left !== null && move(left.name)}
+      >
+        <HugeiconsIcon icon={MoveLeftIcon} aria-hidden="true" />
+        {left === null ? "Move left" : `Move left to ${label(left)}`}
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        disabled={right === null}
+        onSelect={() => right !== null && move(right.name)}
+      >
+        <HugeiconsIcon icon={MoveRightIcon} aria-hidden="true" />
+        {right === null ? "Move right" : `Move right to ${label(right)}`}
+      </DropdownMenuItem>
+      {/* Every declared column, in a window of its own: listed in the
+          menu or beside it, they run off a phone's screen. */}
+      <DropdownMenuItem
+        disabled={declared.length === 0}
+        onSelect={() => {
+          trigger.current = from.current;
+          setPicking(true);
+        }}
+      >
+        <HugeiconsIcon icon={MoveToIcon} aria-hidden="true" />
+        Move to…
+      </DropdownMenuItem>
+    </>
+  );
   return (
     <>
-      {/* Not modal: the question it opens takes focus from it cleanly. */}
+      {/* ONE "⋯" at the bar's right on every size (DL-610 item 1): the
+          title keeps the rest of its line. Not modal: the column list and
+          the questions it opens take focus from it cleanly. */}
       <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
           <Button
-            ref={trigger}
-            variant="outline"
-            size="touch"
+            variant="ghost"
+            size="icon-touch"
             disabled={busy}
-            data-testid="kanban-card-actions"
+            ref={actionsButton}
+            aria-label="Card actions"
+            data-testid="kanban-card-actions-open"
           >
             <HugeiconsIcon icon={MoreHorizontalIcon} aria-hidden="true" />
-            {/* Every label laid out in one cell and only the current one
-                seen, so the button never changes size. The menu is anchored
-                to it and still closing as a change starts and ends; the
-                menu's own resize observer renders whatever is pending, so a
-                quick change resized the button twice in one resize pass,
-                which the engine reports as a "ResizeObserver loop" error. */}
-            <span className="grid justify-items-start">
-              {ACTIONS_LABELS.map(([what, text]) => (
-                <span
-                  key={text}
-                  className={
-                    what === working
-                      ? "col-start-1 row-start-1"
-                      : "invisible col-start-1 row-start-1"
-                  }
-                  aria-hidden={what === working ? undefined : true}
-                >
-                  {text}
-                </span>
-              ))}
-            </span>
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent
@@ -1557,42 +1929,20 @@ function CardActions({
           className="w-auto min-w-56"
           data-testid="kanban-card-actions-menu"
         >
-          <DropdownMenuItem
-            disabled={left === null}
-            onSelect={() => left !== null && move(left.name)}
-          >
-            <HugeiconsIcon icon={MoveLeftIcon} aria-hidden="true" />
-            {left === null ? "Move left" : `Move left to ${label(left)}`}
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            disabled={right === null}
-            onSelect={() => right !== null && move(right.name)}
-          >
-            <HugeiconsIcon icon={MoveRightIcon} aria-hidden="true" />
-            {right === null ? "Move right" : `Move right to ${label(right)}`}
-          </DropdownMenuItem>
-          {/* Every declared column, in a window of its own: listed in the
-              menu or beside it, they run off a phone's screen. */}
-          <DropdownMenuItem
-            disabled={declared.length === 0}
-            onSelect={() => setPicking(true)}
-          >
-            <HugeiconsIcon icon={MoveToIcon} aria-hidden="true" />
-            Move to…
-          </DropdownMenuItem>
+          {moves(actionsButton)}
           <DropdownMenuSeparator />
           <DropdownMenuItem
-            onSelect={() => setAsking({ what: "archive", card })}
+            onSelect={() => ask("archive", actionsButton.current)}
           >
             <HugeiconsIcon icon={Archive02Icon} aria-hidden="true" />
-            Archive…
+            {ACTION_LABELS.archive.idle}
           </DropdownMenuItem>
           <DropdownMenuItem
             variant="destructive"
-            onSelect={() => setAsking({ what: "delete", card })}
+            onSelect={() => ask("delete", actionsButton.current)}
           >
             <HugeiconsIcon icon={Delete02Icon} aria-hidden="true" />
-            Delete…
+            {ACTION_LABELS.delete.idle}
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -1664,8 +2014,7 @@ function CardActions({
             if (cancel !== null) focusWithRing(cancel);
           }}
           onCloseAutoFocus={(e) => {
-            // The menu item that asked is gone; its control is where the
-            // reader was.
+            // Back to the button that asked, where the reader was.
             if (trigger.current?.isConnected) {
               e.preventDefault();
               trigger.current.focus();
@@ -1701,16 +2050,17 @@ function CardActions({
             </AlertDialogDescription>
           </AlertDialogHeader>
           {/* Stacked, as on a phone, Cancel is last: nearest the thumb,
-              where iOS puts it, and the filled, heavier one of the two. The
+              where iOS puts it, and the filled one of the two. The
               action is outlined above it, so the button the eye lands on
               first is never the one that acts. The wider gap keeps a thumb
-              that falls short of Cancel off it. */}
+              that falls short of Cancel off it. Bold too: the safe choice
+              is the heavier one, at the same size. */}
           <AlertDialogFooter className="gap-4 sm:gap-2">
             <AlertDialogCancel
               data-ask-cancel
               variant="default"
               size="touch"
-              className="font-semibold"
+              className="font-bold"
             >
               Cancel
             </AlertDialogCancel>
@@ -1789,19 +2139,34 @@ export function keptOn(card: DetailCard): KeptText[] | null {
 }
 
 /**
- * Kept text whose question the card no longer holds, so no box shows it.
- * Empty when the store could not be read: there is then no text to show.
+ * Kept text no box shows: text whose question the card no longer holds, and
+ * text left on a question that closed with other words, unless the pinned
+ * box is replying to that question. Text typed for an open question waits in
+ * its own draft until that question's Reply brings it back. Empty when the
+ * store could not be read: there is then no text to show.
  */
-export function keptWithoutQuestion(card: DetailCard): KeptText[] {
-  return keptOn(card)?.filter((k) => k.headline === null) ?? [];
+export function keptOutsideTheBox(
+  card: DetailCard,
+  replyingTo: string | null,
+): KeptText[] {
+  const closed = new Set(
+    card.questions.filter((q) => q.answers.length > 0).map((q) => q.id),
+  );
+  return (
+    keptOn(card)?.filter(
+      (k) =>
+        k.questionId !== replyingTo &&
+        (k.headline === null || closed.has(k.questionId)),
+    ) ?? []
+  );
 }
 
 /**
  * Kept text, each in a box that is read-only and never disabled, so it can
  * be selected and copied by hand where the clipboard refuses.
  *
- * @param onDiscard throws away text whose question is gone; without it the
- *   list only shows and copies
+ * @param onDiscard throws text away; without it the list only shows and
+ *   copies
  */
 function KeptList({
   kept,
@@ -1815,7 +2180,7 @@ function KeptList({
     <ul className="flex flex-col gap-3">
       {kept.map((k) => (
         <li key={k.questionId} className="flex flex-col gap-1.5">
-          <p className="text-sm break-words">
+          <p className="text-body break-words">
             {k.headline ?? "Its question is no longer shown."}
           </p>
           <Textarea
@@ -1831,7 +2196,7 @@ function KeptList({
           />
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <CopyText text={k.text} />
-            {onDiscard !== undefined && k.headline === null && (
+            {onDiscard !== undefined && (
               <Button
                 type="button"
                 variant="ghost"
@@ -1904,17 +2269,70 @@ function CardGone({
             data-gone-keep
             variant="default"
             size="touch"
-            className="font-semibold"
+            className="font-bold"
           >
             Keep it open
           </AlertDialogCancel>
           <AlertDialogAction variant="outline" size="touch" onClick={onClose}>
-            {BACK_TO_BOARD}
+            Close card
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
   );
+}
+
+/**
+ * What the pinned box writes: a question's id to reply to it, or `null` for
+ * a comment, on the card and under the push it was shown for.
+ */
+interface BoxOn {
+  cardId: string;
+  linkedTo: string | null;
+  questionId: string | null;
+}
+
+/**
+ * The question the pinned box replies to, or `null` for a comment.
+ *
+ * What the reader picked holds while it still takes a reply. Else the box
+ * stays on what it was showing, so a board read never moves it from under
+ * what is being typed: a question while it takes a reply, a comment while it
+ * holds text. Else the question a push named; else the first open question,
+ * since a question is why the reader is here. A question this reader has
+ * sent a reply to takes no other, and one that closed while text was kept
+ * for it still shows that text in the box.
+ */
+function replyTarget(
+  card: DetailCard,
+  picked: BoxOn | null,
+  shown: BoxOn | null,
+  linked: string | null,
+  sent: Readonly<Record<string, KanbanEntry>>,
+): KanbanQuestion | null {
+  const open = (q: KanbanQuestion) => q.answers.length === 0 && !(q.id in sent);
+  const takes = (q: KanbanQuestion | undefined): q is KanbanQuestion =>
+    q !== undefined &&
+    (open(q) || strandedOn(q, readFieldDraft(answerDraftKey(card.id, q.id))));
+  const find = (id: string) => card.questions.find((q) => q.id === id);
+  const here = (on: BoxOn | null): on is BoxOn =>
+    on !== null && on.cardId === card.id && on.linkedTo === linked;
+  if (here(picked)) {
+    if (picked.questionId === null) return null;
+    const q = find(picked.questionId);
+    if (takes(q)) return q;
+  }
+  if (here(shown)) {
+    if (shown.questionId === null) {
+      if (readFieldDraft(commentDraftKey(card.id)).trim() !== "") return null;
+    } else {
+      const q = find(shown.questionId);
+      if (takes(q)) return q;
+    }
+  }
+  const named = linked === null ? undefined : find(linked);
+  if (takes(named)) return named;
+  return card.questions.find(open) ?? null;
 }
 
 /**
@@ -1939,7 +2357,12 @@ function CardGone({
  * @param misses board reads failed with the link up; one after a send that got no
  *   reply ends the wait, since the board may not be readable again soon
  * @param boardError why the last board read failed, shown when the wait ends on it
- * @param focusQuestionId the question a tapped push opened; focus lands on it
+ * @param loadFailed why the board cannot be read now, said at the top of the
+ *   card's scrolling part; null where the read is fine or where the link's
+ *   own band already says so
+ * @param feedFailed the same for the workflow runs feed
+ * @param focusQuestionId the question or comment a tapped push opened; focus
+ *   lands on it
  */
 export function KanbanCardDetail({
   card,
@@ -1956,13 +2379,27 @@ export function KanbanCardDetail({
   reads = 0,
   misses = 0,
   boardError = null,
+  loadFailed = null,
+  feedFailed = null,
   focusQuestionId = null,
   columns = NO_COLUMNS,
+  person = null,
+  recipientsDefault = NO_NAMES,
+  barEnd,
 }: {
   card: DetailCard | null;
   gone?: boolean;
+  /** What the view offers, at the end of the card's one bar (DL-607). */
+  barEnd?: ReactNode;
   /** The board's declared columns, for the words the card's column shows by. */
   columns?: readonly KanbanColumn[];
+  /**
+   * Who the desktop writes this reader's comments and replies as, from the
+   * board read; `null` where it names no one.
+   */
+  person?: string | null;
+  /** Who what the reader writes goes to unless they pick otherwise. */
+  recipientsDefault?: readonly string[];
   client: HyllaClient;
   onClose: () => void;
   onAnswered: () => void;
@@ -1975,16 +2412,19 @@ export function KanbanCardDetail({
   reads?: number;
   misses?: number;
   boardError?: string | null;
+  loadFailed?: string | null;
+  feedFailed?: string | null;
   focusQuestionId?: string | null;
 }): ReactElement | null {
-  const firstBox = useRef<HTMLTextAreaElement>(null);
+  // The pinned box's text box, whichever question or comment it is on.
+  const dockBox = useRef<HTMLTextAreaElement | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   const titleId = useId();
+  const detailsId = useId();
   // Keyed by card: a message belongs to the card it was sent from.
   const [saved, setSaved] = useState<{ cardId: string; text: string } | null>(
     null,
   );
-  const firstOpen = card?.questions.find((q) => q.answers.length === 0);
   const board = card !== null && isBoardCard(card);
   const savedText =
     saved !== null && saved.cardId === card?.id ? saved.text : null;
@@ -2005,15 +2445,6 @@ export function KanbanCardDetail({
     };
   }, [client, cardId]);
 
-  // A tap naming another question on the card already open: no open event
-  // fires, so focus moves here.
-  const cardOpen = card !== null;
-  useEffect(() => {
-    if (cardOpen && focusQuestionId !== null) {
-      focusLinkedQuestion(focusQuestionId);
-    }
-  }, [cardOpen, focusQuestionId]);
-
   // What this reader sent from a card, by question (`QuestionItem`). Keyed by
   // card, as the message above is.
   const [sentFrom, setSentFrom] = useState<{
@@ -2022,33 +2453,174 @@ export function KanbanCardDetail({
   } | null>(null);
   const sent =
     sentFrom !== null && sentFrom.cardId === card?.id ? sentFrom.by : NONE_SENT;
+
+  // What the reader picked for the pinned box with a Reply or "Comment
+  // instead", and what it showed at the last render. Each is held with the
+  // card and the push it came under: a new card, or a push naming a
+  // question, starts from what they name. Refs, so no board read is needed
+  // to keep the box where it is, and a render is asked for whenever one is
+  // set by hand.
+  const picked = useRef<BoxOn | null>(null);
+  const shownOn = useRef<BoxOn | null>(null);
+  const [, setRedraw] = useState(0);
+  // The pinned box starts folded: nothing on a card is open until the person
+  // opens it (DL-605 item 3). A Reply or a Respond opens it, and on the
+  // desktop a tapped push does too.
+  // Held per card and per push, so a card, or a push naming a question,
+  // starts from its own default in the very render it arrives in, and focus
+  // can land in the box a push opened.
+  const foldKey = `${cardId ?? ""}\n${focusQuestionId ?? ""}`;
+  const [foldHeld, setFoldHeld] = useState<{
+    key: string;
+    folded: boolean;
+  } | null>(null);
+  // A card opened again, after another or after the board, starts from its
+  // default too: what the person opened stays open only while it is shown.
+  const [foldFor, setFoldFor] = useState(cardId);
+  if (foldFor !== cardId) {
+    setFoldFor(cardId);
+    setFoldHeld(null);
+  }
+  // On a phone it starts folded always, a push included (DL-610 item 4): an
+  // open box there takes the screen the named question needs to be seen.
+  const folded =
+    foldHeld?.key === foldKey
+      ? foldHeld.folded
+      : focusQuestionId === null || isPhoneBuild();
+  const setFolded = (next: boolean): void =>
+    setFoldHeld({ key: foldKey, folded: next });
+  const replyTo =
+    card === null
+      ? null
+      : replyTarget(
+          card,
+          picked.current,
+          shownOn.current,
+          focusQuestionId,
+          sent,
+        );
+  useLayoutEffect(() => {
+    shownOn.current =
+      card === null
+        ? null
+        : {
+            cardId: card.id,
+            linkedTo: focusQuestionId,
+            questionId: replyTo?.id ?? null,
+          };
+  });
+  // Who the comment box addresses, once the reader or a Respond changed it
+  // from the default: kept on the device with its card's comment, so another
+  // card starts afresh and this one keeps it however the board is redrawn.
+  const [, redrawTo] = useState(0);
+  const setCommentTo = (cardId: string, names: string[] | null): void => {
+    keepRecipients(commentToKey(cardId), names);
+    redrawTo((n) => n + 1);
+  };
+  /**
+   * Puts the pinned box on `questionId`, or on a comment when `null`; `to`
+   * addresses that comment, as Respond and Respond all do.
+   */
+  const pick = (questionId: string | null, to?: string[]): void => {
+    if (card === null) return;
+    picked.current = { cardId: card.id, linkedTo: focusQuestionId, questionId };
+    // Rendered before focus moves, inside the press: iOS raises the keyboard
+    // only for focus given while the finger's press is still being handled.
+    flushSync(() => {
+      if (to !== undefined) setCommentTo(card.id, to);
+      setRedraw((n) => n + 1);
+      setFolded(false);
+    });
+    if (dockBox.current !== null) focusComposerBox(dockBox.current);
+  };
+  const writers = card?.writers ?? NO_NAMES;
+  const choices = pickableRecipients(recipientsDefault, writers, person);
+  const commentRecipients =
+    (card === null ? null : readKeptRecipients(commentToKey(card.id))) ??
+    defaultRecipients(recipientsDefault, person);
+  // Only on what someone else wrote: the reader does not respond to themself.
+  // A desktop that names no reader cannot say which entries are someone
+  // else's, nor leave the reader out of Respond all, so it offers neither.
+  const respond = (entry: KanbanEntry): Respond | undefined => {
+    if (person === null || entry.author === person) return undefined;
+    const all = respondAllTo(writers, person);
+    // The box opening takes room from the thread: what is answered stays
+    // in sight above it.
+    const answer = (to: string[]) => {
+      pick(null, to);
+      entryIn(cardBody, entry.id)?.scrollIntoView?.({ block: "nearest" });
+    };
+    return {
+      one: () => answer(respondTo(entry.author)),
+      all: respondAllDiffers(writers, entry.author, person)
+        ? { names: all, run: () => answer(all) }
+        : undefined,
+    };
+  };
+  const dock = (commentInstead?: () => void): DockShape => ({
+    fold: {
+      folded,
+      onToggle: () => setFolded(!folded),
+      what: DOCK_WHAT,
+    },
+    commentInstead,
+    // A discard changes only the device's store, which no render watches.
+    release: () => {
+      picked.current = null;
+      shownOn.current = null;
+      setRedraw((n) => n + 1);
+    },
+    dropRegion: panel,
+  });
+
+  // A tap naming another question on the card already open: no open event
+  // fires, so focus moves here. The box already replies to it.
+  const cardOpen = card !== null;
+  useEffect(() => {
+    if (cardOpen && focusQuestionId !== null)
+      focusLinkedQuestion(focusQuestionId, dockBox.current);
+  }, [cardOpen, focusQuestionId]);
   const answered = (
     cardId: string,
     questionId: string,
     outcome: CardAnswerOutcome,
     text: string,
+    to: string[],
   ): void => {
     setSaved({ cardId, text: answeredMessage(outcome) });
     setSentFrom((was) => ({
       cardId,
       by: {
         ...(was?.cardId === cardId ? was.by : NONE_SENT),
-        [questionId]: { id: outcome.answer_id, author: "You", body: text },
+        [questionId]: {
+          id: outcome.answer_id,
+          // As the board will name it. A desktop too old to say who that
+          // is names no one, and the reply is still the reader's own.
+          author: person ?? "You",
+          body: text,
+          to,
+          receipts: [],
+        },
       },
     }));
-    // The answer box just left the page; keep focus where the result is said.
+    // The reply box just left the page; keep focus where the result is said.
     statusRef.current?.focus();
     onAnswered();
   };
 
   const cardFiles = card?.attachments ?? [];
+  const workingFolder = useWorkingFolder((s) => s.folder);
+  // The project files are said from: where new ones are saved, else the
+  // folder being worked in.
+  const [place] = useAttachmentPlace(client, workingFolder);
+  const project = place.kind === "ready" ? place.place.project : workingFolder;
   // A discard changes only the device's store, which no render watches: the
   // questions whose text this reader threw away are held here to leave it out.
   const [discarded, setDiscarded] = useState<string[]>([]);
   const orphaned =
     card === null
       ? []
-      : keptWithoutQuestion(card).filter(
+      : keptOutsideTheBox(card, replyTo?.id ?? null).filter(
           (k) => !discarded.includes(k.questionId),
         );
 
@@ -2062,11 +2634,14 @@ export function KanbanCardDetail({
   const [actionFailure, setActionFailure] = useState<ActionFailure | null>(
     null,
   );
+  // A change the reader asked for, while it is on its way ("Moving…").
+  const [actionUnderway, setActionUnderway] = useState<string | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new card starts untold.
   useEffect(() => {
     setKeptId(null);
     setTakingOff(false);
     setActionFailure(null);
+    setActionUnderway(null);
   }, [cardId]);
   // A move the desktop answered, shown until the board's next read holds it:
   // the card as the move left it, so its status and a second move are right.
@@ -2109,6 +2684,12 @@ export function KanbanCardDetail({
   // Re-decided when the keyboard or a turn resizes the panel, and when the
   // card's header or answer box may have changed.
   const [panel, setPanel] = useState<HTMLElement | null>(null);
+  const [cardBody, setCardBody] = useState<HTMLDivElement | null>(null);
+  // Said on the card's status line, as its other news is.
+  const arriving = useArrivingComments(card, cardBody, (cardId, text) =>
+    setSaved({ cardId, text }),
+  );
+  const keepInView = useOwnCommentInView(cardBody);
   const head = useCardHeader(panel, cardId);
   useTouchOutsidePutsKeyboardAway(panel);
   useLayoutEffect(() => {
@@ -2122,10 +2703,9 @@ export function KanbanCardDetail({
   }, [panel]);
 
   // Where focus lands as a card opens: the question a tapped push named;
-  // else an open question's box, where a box is focused unasked, since that
-  // question is why the developer is here; else the card itself, never
-  // whichever control comes first. Once per card shown: a re-read of the same
-  // card leaves focus where the reader put it.
+  // else the card itself, never whichever control comes first, and never the
+  // pinned box, which starts folded (DL-605 item 3). Once per card shown: a
+  // re-read of the same card leaves focus where the reader put it.
   const focusedFor = useRef<string | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: lands once per card; `focusQuestionId` is read as it was then.
   useEffect(() => {
@@ -2135,11 +2715,10 @@ export function KanbanCardDetail({
     }
     if (focusedFor.current === cardId) return;
     focusedFor.current = cardId;
-    if (focusQuestionId !== null && focusLinkedQuestion(focusQuestionId)) {
-      return;
-    }
-    if (firstBox.current !== null && focusesBoxUnasked()) {
-      focusAnswerBox(firstBox.current);
+    if (
+      focusQuestionId !== null &&
+      focusLinkedQuestion(focusQuestionId, dockBox.current)
+    ) {
       return;
     }
     panel.focus({ preventScroll: true });
@@ -2147,6 +2726,61 @@ export function KanbanCardDetail({
 
   if (card === null) return null;
   const title = isBoardCard(card) ? card.title : card.step_key;
+  // The bar's title: one line cut short until it is pressed, then whole
+  // (DL-607 item 1). The press is the title itself; the bar draws no arrow.
+  // Its room: on a narrow bar whatever the controls leave, so the one ⋯
+  // stays on its row; on a wide one at least 12rem, so the view's controls
+  // take the line under it before they squeeze the title to a word; pressed,
+  // as wide as its words, at least 12rem or the row beside back, so a long
+  // title takes the row and the controls the line under it, and a short one
+  // keeps them beside it.
+  const cardTitle = (
+    <h2
+      id={titleId}
+      data-slot="card-title"
+      // The open card's title is a panel title; folded to the one line kept
+      // while a reply is typed, it is body text, so that line stays one line
+      // (the one place a card's title leaves its role).
+      className={`text-foreground ${
+        head.hidden
+          ? "min-w-0 flex-[1_1_0] truncate text-body @min-[40rem]/cardbar:flex-[1_1_min(12rem,calc(100%-3.5rem))]"
+          : "max-w-[calc(100%-3.5rem)] min-w-[min(12rem,calc(100%-3.5rem))] flex-[1_1_auto] text-panel break-words"
+      }`}
+    >
+      <button
+        type="button"
+        data-testid="kanban-card-head-toggle"
+        data-card-head-toggle=""
+        aria-expanded={!head.hidden}
+        aria-controls={detailsId}
+        // A press never takes focus: text being typed keeps the keyboard.
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={head.hidden ? head.show : head.hide}
+        className={`block min-h-11 w-full cursor-pointer rounded-md py-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-ring ${
+          head.hidden ? "truncate" : "break-words"
+        }`}
+      >
+        {title}
+      </button>
+    </h2>
+  );
+  const cardWords = { title, body: isBoardCard(card) ? card.body : null };
+  const replyName =
+    replyTo === null
+      ? null
+      : questionName(
+          replyTo,
+          card.questions.indexOf(replyTo),
+          cardWords,
+          titleId,
+        );
+  // A marked copy landed on a new comment: said where a comment's is.
+  const markupSent = (nodeId: string): void => {
+    setSaved({ cardId: card.id, text: "Marked copy sent." });
+    head.sent();
+    keepInView(nodeId);
+    onAnswered();
+  };
   return (
     <AttachmentContext.Provider
       value={{
@@ -2154,6 +2788,12 @@ export function KanbanCardDetail({
         open: (attachment, opener) => setOpening({ attachment, opener }),
         answers,
         answered: () => setAnswers((n) => n + 1),
+        project,
+        // Off the phone a copy is marked up in Preview (DL-585 item 3); on
+        // the phone a file is marked up as it opens.
+        markUp: isPhoneBuild()
+          ? undefined
+          : (a) => void useDesktopMarkup.getState().begin(client, card.id, a),
       }}
     >
       <section
@@ -2163,16 +2803,18 @@ export function KanbanCardDetail({
         data-testid="kanban-card-detail"
         data-card-id={card.id}
         data-card-kind={board ? "board" : "step"}
-        // Gives way to the answer where the keyboard leaves too little
-        // room for both (`phoneInputs.css`).
+        // Gives way to the thread and its box where the keyboard leaves too
+        // little room for all of it (`phoneInputs.css`).
         data-card-panel=""
         // Everything a card says can be selected and copied
         // (`globals.css`); its controls still only press.
         data-readable=""
         data-card-head={head.hidden ? "hidden" : "shown"}
         // Only the body scrolls: with the keyboard up the card is short, and
-        // a scrolling header slides the title and Back out of reach.
-        className="relative flex min-h-0 flex-1 flex-col rounded-lg border bg-card text-sm text-card-foreground outline-none focus-visible:outline-2 focus-visible:outline-ring"
+        // a scrolling header slides the title out of reach. It takes the
+        // board's whole place, with no box, border or padding round it
+        // (DL-605 item 1), in the card's own colour (DL-583 item 1).
+        className="relative flex min-h-0 w-full flex-1 flex-col bg-card text-body text-card-foreground outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
         onKeyDown={(e) => {
           // A dialog opened from the card (a file, a delete) is drawn
           // elsewhere in the page but still hands its keys up here: its own
@@ -2202,131 +2844,148 @@ export function KanbanCardDetail({
         }}
       >
         <BackToBoard onBack={onClose} active={shown} />
-        {/* One element, open or folded (DL-495 item 6). Folded, it is one
-            line: the title and the arrow that opens it. Back, the column and
-            the status line take no room and are not drawn, and are still
-            read out; focus on Back opens it. */}
+        {/* The card's ONE bar, in the board's place (DL-583 item 2, DL-607):
+            back, then the title on one line, which opens to show it whole
+            with where the card is; the view's own controls, then the card's
+            one "⋯" at the right (DL-610 item 1). A named container, so the
+            title's room follows the bar's own width, not the window's. */}
         <div
           data-slot="card-header"
-          className={
-            head.hidden
-              ? "flex min-h-[44px] shrink-0 items-center gap-2 border-b pl-4 pr-1"
-              : "relative flex flex-col gap-1.5 p-4"
-          }
+          className="@container/cardbar flex shrink-0 flex-col border-b px-4"
         >
-          {/* Back, and on a board card the one control that changes its
-              state (DL-434 item 2), share the top row: the header is no
-              taller for it, and the arrow keeps its corner. */}
           <div
-            data-card-head-top=""
-            className={
-              head.hidden
-                ? undefined
-                : "flex flex-wrap items-center gap-2 pr-12"
-            }
-            // Inline, so no stylesheet outranks it.
-            style={head.hidden ? HEADER_AWAY : undefined}
+            data-testid="kanban-card-bar"
+            data-card-head-bar=""
+            className={`flex min-h-11 flex-wrap gap-x-2 gap-y-1 ${
+              head.hidden ? "items-center" : "items-start"
+            }`}
           >
-            <Button
-              variant="outline"
-              size={isPhoneBuild() ? "touch" : "default"}
-              onClick={onClose}
+            <BackArrow
               data-testid="kanban-card-back"
-            >
-              <HugeiconsIcon icon={ArrowLeft01Icon} aria-hidden="true" />
-              {BACK_TO_BOARD}
-            </Button>
-            {/* Only a board card changes state here; a run's card is its
-                run's projection. With the keyboard leaving too little room
-                it gives way, as the status line does (`phoneInputs.css`). */}
-            {shownCard !== null && isBoardCard(shownCard) && (
-              <span data-card-head-extra="" className="contents">
-                <CardActions
-                  key={shownCard.id}
-                  card={shownCard}
-                  columns={columns}
-                  client={client}
-                  onMoved={afterMove}
-                  onArchived={onArchived}
-                  onDeleted={onDeleted}
-                  onTakingOff={setTakingOff}
-                  onFailed={setActionFailure}
-                />
-              </span>
-            )}
-          </div>
-          <h2
-            id={titleId}
-            data-slot="card-title"
-            className={
-              head.hidden
-                ? "min-w-0 flex-1 truncate text-sm font-medium text-foreground"
-                : isBoardCard(card)
-                  ? "text-lg font-medium break-words text-foreground"
-                  : "text-base font-medium text-foreground"
-            }
-          >
-            {title}
-          </h2>
-          <HeadToggle
-            folded={head.hidden}
-            onToggle={head.hidden ? head.show : head.hide}
-          />
-          {shownCard !== null && isBoardCard(shownCard) ? (
-            <div
-              data-card-head-extra=""
-              className="flex flex-col gap-2"
-              style={head.hidden ? HEADER_AWAY : undefined}
-            >
-              <p
-                data-slot="card-description"
-                className="text-muted-foreground [overflow-wrap:anywhere]"
-              >
-                In {columnLabel(columns, shownCard.column)}
-                {shownCard.branch !== null && <> · branch {shownCard.branch}</>}
-              </p>
-              {actionFailure !== null && (
-                <ActionRefused
-                  failure={actionFailure}
-                  onDismiss={() => setActionFailure(null)}
-                />
+              onBack={onClose}
+              className="ml-0"
+            />
+            {cardTitle}
+            {/* The bar's end, at its right on the title's row or, where the
+                title needs the row, on the line under it, still at the
+                right: the view's own controls, then the card's, in reading
+                and in focus order. */}
+            <div className="ml-auto flex min-h-11 shrink-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
+              {barEnd !== undefined && barEnd !== null && (
+                <div className="flex min-h-11 shrink-0 items-center gap-1">
+                  {barEnd}
+                </div>
+              )}
+              {/* On a board card only: a run's card is its run's projection
+                and changes nothing here. */}
+              {shownCard !== null && isBoardCard(shownCard) && (
+                <div
+                  data-testid="kanban-card-actions"
+                  data-card-actions=""
+                  className="flex min-h-11 shrink-0 items-center justify-end gap-2"
+                >
+                  <CardActions
+                    key={shownCard.id}
+                    card={shownCard}
+                    columns={columns}
+                    client={client}
+                    onMoved={afterMove}
+                    onArchived={onArchived}
+                    onDeleted={onDeleted}
+                    onTakingOff={setTakingOff}
+                    onFailed={setActionFailure}
+                    onWorking={setActionUnderway}
+                  />
+                </div>
               )}
             </div>
-          ) : isBoardCard(card) ? null : (
+          </div>
+          <div
+            id={detailsId}
+            data-card-head-extra=""
+            hidden={head.hidden}
+            className="pb-2"
+          >
             <p
               data-slot="card-description"
-              className="text-muted-foreground"
-              style={head.hidden ? HEADER_AWAY : undefined}
+              className="text-muted-foreground [overflow-wrap:anywhere]"
             >
-              Run {card.run_id} · {columnLabel(columns, card.column)}
+              {shownCard !== null && isBoardCard(shownCard) ? (
+                <>
+                  In {columnLabel(columns, shownCard.column)}
+                  {shownCard.branch !== null && (
+                    <> · branch {shownCard.branch}</>
+                  )}
+                </>
+              ) : isBoardCard(card) ? null : (
+                <>
+                  Run {card.run_id} · {columnLabel(columns, card.column)}
+                </>
+              )}
             </p>
-          )}
-          {/* Always mounted: a live region inserted with its text is not announced. */}
+          </div>
+          {/* Seen whether or not the header is open: what the reader just
+              did, or why it was refused. Always mounted: a live region
+              inserted with its text is not announced. */}
           <p
             ref={statusRef}
             role="status"
             tabIndex={-1}
             data-testid="kanban-answer-status"
-            className="text-sm font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-            style={head.hidden ? HEADER_AWAY : undefined}
+            // It can name an agent, whose id is often one long word.
+            className={`text-body wrap-break-word text-foreground focus-visible:outline-2 focus-visible:outline-ring ${
+              (actionUnderway ?? savedText) === null ? "" : "pb-2"
+            }`}
           >
-            {savedText}
+            {actionUnderway ?? savedText}
           </p>
+          {actionFailure !== null && (
+            <div className="pb-2">
+              <ActionRefused
+                failure={actionFailure}
+                onDismiss={() => setActionFailure(null)}
+              />
+            </div>
+          )}
         </div>
         <div
+          ref={setCardBody}
+          onScroll={arriving.onScroll}
           data-testid="kanban-card-body"
-          // No bottom padding: a pinned answer box sticks to the padding's
-          // edge, which would leave the question showing below it. The
-          // spacer at the end gives the same room.
-          // With the header away the first line would touch the top edge.
+          // No bottom padding: the spacer at the end gives the room, and
+          // keeps it when the thread scrolls to its end.
           // Positioned, so what is placed out of sight inside it (a switch's
           // hidden legend) is held by its scroll: placed against the card, a
           // legend far down a long question made the board page scroll too,
           // and the keyboard's reveal could scroll the card off the strip.
-          className={`relative flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 ${
-            head.hidden ? "pt-3" : ""
-          }`}
+          // Takes the room the box leaves, and asks for `THREAD_MIN_PX` of
+          // it: where a short window has less than the header, that and the
+          // box need, the thread and the box's own area give way together,
+          // each scrolling. While a reply is typed on a phone the box wins
+          // the rest (`phoneInputs.css`), down to the thread's floor: four
+          // lines, or a quarter of the card where that is less, so a tall
+          // box scrolls inside rather than leave the thread a sliver.
+          // Details, first, touch the header with no room between (DL-610
+          // item 2); anything else that comes first keeps a little.
+          className="relative flex min-h-[min(6rem,25%)] flex-[1_1_6rem] flex-col gap-4 overflow-y-auto px-4 [&>:first-child:not([data-testid=kanban-card-details])]:mt-3"
         >
+          {isBoardCard(card) && card.body.trim() !== "" && (
+            <More title="Details" testId="kanban-card-details">
+              <CardBody key={card.id} text={card.body} />
+            </More>
+          )}
+          {/* In the part that scrolls, so it never takes the thread's or the
+              reply box's room: the card shown is the last one read. */}
+          <LoadError
+            testId="kanban-card-load-error"
+            title={BOARD_DOWN}
+            error={loadFailed}
+          />
+          <LoadError
+            testId="kanban-card-feed-error"
+            title={FEED_DOWN}
+            error={feedFailed}
+          />
           {left && (
             // A notice, not an error: nothing here failed. An archived
             // card's questions still take an answer and a deleted card's
@@ -2339,7 +2998,7 @@ export function KanbanCardDetail({
                 {answerable && (
                   <>
                     <br />
-                    You can still send an answer.
+                    You can still send a reply.
                     <br />
                     An archived card saves it.
                     <br />A deleted card refuses it, and your text stays here.
@@ -2348,76 +3007,171 @@ export function KanbanCardDetail({
               </AlertDescription>
             </Alert>
           )}
-          {isBoardCard(card) && card.body.trim() !== "" && (
-            <More summary="About this card">
-              <CardBody key={card.id} text={card.body} />
-            </More>
-          )}
+          {/* While a file from this card opens for markup, or why it did not. */}
+          <MarkupStatus cardId={card.id} />
+          <DesktopMarkupStatus cardId={card.id} />
+          {/* A copy from this card whose sheet was closed unsent. */}
+          {isPhoneBuild() && <UnsentMarkup cardId={card.id} />}
+          {/* Who the card itself was sent to as it was made. */}
+          {isBoardCard(card) && <DeliveryLine item={card} />}
+          {/* The files the card was made with, or that an agent put on the
+              card itself. A file the person adds goes with a comment, below,
+              so it shows with the words it came with (DL-532 item 3). */}
           {cardFiles.length > 0 && (
-            <Section title={`Linked files (${cardFiles.length})`}>
+            <Section
+              title={`Linked files (${cardFiles.length})`}
+              what="linked files"
+            >
               <p className="text-muted-foreground">{LINK_NOTE}</p>
               <AttachmentList attachments={cardFiles} />
             </Section>
           )}
-          <Section title={`Questions (${card.questions.length})`}>
-            {card.questions.length === 0 ? (
-              <p className="text-muted-foreground">No questions.</p>
-            ) : (
-              <ul className="flex flex-col gap-3">
-                {card.questions.map((q, i) => (
-                  <QuestionItem
-                    key={q.id}
-                    cardId={card.id}
-                    cardWords={{
-                      title,
-                      body: isBoardCard(card) ? card.body : null,
-                    }}
-                    cardTitleId={titleId}
-                    question={q}
-                    index={i}
-                    questions={card.questions}
-                    client={client}
-                    onAnswered={(outcome, text) =>
-                      answered(card.id, q.id, outcome, text)
-                    }
-                    onStale={onStale}
-                    reads={reads}
-                    misses={misses}
-                    boardError={boardError}
-                    boxRef={q === firstOpen ? firstBox : undefined}
-                    linked={q.id === focusQuestionId}
-                    sent={sent[q.id] ?? null}
+          {/* Each question once, with its replies under it, ahead of the
+              comments (DL-559 item 3). A question is not a comment, so
+              "Comments (n)" counts the comments alone, and with none the
+              heading is not drawn. */}
+          {card.questions.length > 0 && (
+            <ul
+              data-testid="kanban-questions"
+              aria-label={
+                card.questions.length === 1 ? "Question" : "Questions"
+              }
+              className="flex flex-col gap-3"
+            >
+              {card.questions.map((q, i) => (
+                <QuestionItem
+                  key={q.id}
+                  cardId={card.id}
+                  cardWords={cardWords}
+                  cardTitleId={titleId}
+                  question={q}
+                  index={i}
+                  questions={card.questions}
+                  linked={q.id === focusQuestionId}
+                  sent={sent[q.id] ?? null}
+                  replying={q.id === replyTo?.id}
+                  onReply={() => pick(q.id)}
+                  respond={respond}
+                />
+              ))}
+            </ul>
+          )}
+          {card.comments.length > 0 && (
+            <Section
+              title={`Comments (${card.comments.length})`}
+              what="comments"
+            >
+              <ul data-testid="kanban-thread" className="flex flex-col gap-3">
+                {card.comments.map((e) => (
+                  <Entry
+                    key={e.id}
+                    entry={e}
+                    kind="comment"
+                    under={SECTION_LEVEL}
+                    fresh={arriving.fresh.has(e.id)}
+                    linked={e.id === focusQuestionId}
+                    respond={respond(e)}
                   />
                 ))}
               </ul>
-            )}
-          </Section>
-          {/* No question above holds this text, so no box there shows it. */}
+            </Section>
+          )}
+          {/* No box shows this text: its question is gone, or closed with
+              other words while the box is on another. */}
           {orphaned.length > 0 && (
-            <Section title="Text kept from this card">
+            <Section title="Text kept from this card" what="kept text">
               <KeptList
                 kept={orphaned}
                 onDiscard={(questionId) => {
                   clearFieldDraft(answerDraftKey(card.id, questionId));
+                  keepRecipients(answerToKey(card.id, questionId), null);
                   setDiscarded((was) => [...was, questionId]);
                 }}
               />
             </Section>
           )}
-          {/* A board card's empty thread is noise; a step's says it has none. */}
-          <Entries
-            title="Comments"
-            kind="comment"
-            entries={card.comments}
-            empty={board ? null : "No comments."}
-          />
           <Entries
             title="Outcome"
             kind="outcome"
             entries={card.outcomes}
             empty={board ? null : "No outcome yet."}
           />
+          {arriving.waiting !== null && (
+            // Held at the foot of what shows while the reader is higher up,
+            // so the comment below is one press away. A band the thread's
+            // full width, ruled off above, that the thread scrolls under as
+            // under the card's edge: a button floating on its own left a
+            // comment's first line showing round it, cut through. Inside the
+            // thread, so it never takes room a short card does not have.
+            <div
+              data-new-comment-band=""
+              className="sticky bottom-0 z-10 -mx-4 flex shrink-0 justify-center border-t bg-card px-4 py-1"
+            >
+              <Button
+                variant="default"
+                size={isPhoneBuild() ? "touch" : "sm"}
+                onClick={arriving.goToWaiting}
+              >
+                New comment
+                <span aria-hidden="true"> ↓</span>
+              </Button>
+            </div>
+          )}
           <div aria-hidden className="h-2 shrink-0" />
+        </div>
+        {/* Pinned under the thread, never over it: the thread scrolls above
+            it and what is typed stays in view (DL-546 item 2). As tall as
+            what it holds, until the thread is down to its least; past that
+            it scrolls. */}
+        <div
+          data-card-dock=""
+          className="min-h-0 overflow-y-auto border-t px-4 pt-1 pb-3"
+        >
+          {replyTo !== null ? (
+            <AnswerForm
+              key={replyTo.id}
+              cardId={card.id}
+              question={replyTo}
+              headingId={replyName?.id ?? titleId}
+              client={client}
+              onAnswered={(outcome, text, to) =>
+                answered(card.id, replyTo.id, outcome, text, to)
+              }
+              onStale={onStale}
+              reads={reads}
+              misses={misses}
+              boardError={boardError}
+              boxRef={dockBox}
+              dock={dock(() => pick(null))}
+              defaultTo={replyRecipients(
+                replyTo.author,
+                recipientsDefault,
+                person,
+              )}
+              choices={choices}
+            />
+          ) : (
+            <CommentForm
+              key={card.id}
+              cardId={card.id}
+              client={client}
+              boxRef={dockBox}
+              dock={dock()}
+              to={commentRecipients}
+              setTo={(names) => setCommentTo(card.id, names)}
+              choices={choices}
+              onSaved={(nodeId) => {
+                // The next comment starts from the default again.
+                setCommentTo(card.id, null);
+                setSaved({ cardId: card.id, text: "Comment saved." });
+                // Said in the header, which a short window folded for the
+                // writing.
+                head.sent();
+                keepInView(nodeId);
+                onAnswered();
+              }}
+            />
+          )}
         </div>
         <CardFileOpen
           opening={opening}
@@ -2431,7 +3185,32 @@ export function KanbanCardDetail({
                 read: () => client.attachmentRead(a.attachment_id, a.size),
               }))
           }
+          // On the phone a picture or PDF opens full screen in Apple's
+          // viewer, with its markup tools on a copy (DL-577, DL-585).
+          onMarkup={
+            isPhoneBuild()
+              ? {
+                  takes: canMarkUp,
+                  open: (a) =>
+                    void useMarkupStore.getState().begin(client, card.id, a),
+                }
+              : undefined
+          }
           onDone={() => setOpening(null)}
+        />
+        <PhoneMarkupSheet
+          client={client}
+          cardId={card.id}
+          choices={choices}
+          defaultTo={commentRecipients}
+          onSent={markupSent}
+        />
+        <DesktopMarkupSheet
+          client={client}
+          cardId={card.id}
+          choices={choices}
+          defaultTo={commentRecipients}
+          onSent={markupSent}
         />
         <CardGone
           card={card}

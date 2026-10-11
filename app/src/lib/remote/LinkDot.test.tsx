@@ -3,6 +3,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { roleOf } from "@/styles/textRole.test-support";
 import { LinkDot } from "./LinkDot";
 
 afterEach(cleanup);
@@ -131,23 +132,7 @@ describe("the link indicator", () => {
   });
 });
 
-/** The rem a Tailwind text class asks for, on the element or above it. */
-function drawnRem(el: Element | null): number | null {
-  for (let at = el; at !== null; at = at.parentElement) {
-    for (const c of (at.getAttribute("class") ?? "").split(/\s+/)) {
-      if (c === "text-xs") return 0.75;
-      if (c === "text-sm") return 0.875;
-      const m = /^text-\[([\d.]+)rem\]$/.exec(c);
-      if (m) return Number(m[1]);
-    }
-  }
-  return null;
-}
-
-/** The phone's body size: what a line meant to be read is drawn at. */
-const BODY_REM = 0.8125;
-
-function openDot(touch: boolean): Record<string, number | null> {
+function openDot(touch: boolean): Record<string, string | null> {
   render(
     <LinkDot
       tone="live"
@@ -159,26 +144,26 @@ function openDot(touch: boolean): Record<string, number | null> {
   );
   fireEvent.click(screen.getByRole("button", { name: "Connected" }));
   return {
-    label: drawnRem(screen.getByText("Connected")),
-    detail: drawnRem(screen.getByText("Encrypted link to mac")),
-    action: drawnRem(screen.getByRole("button", { name: "Pause" })),
+    label: roleOf(screen.getByText("Connected")),
+    detail: roleOf(screen.getByText("Encrypted link to mac")),
+    action: roleOf(screen.getByRole("button", { name: "Pause" })),
   };
 }
 
 describe("the link indicator's words", () => {
-  it("read at body size where a finger opens it", () => {
+  it("read as body text where a finger opens it", () => {
     expect(openDot(true)).toEqual({
-      label: BODY_REM,
-      detail: BODY_REM,
-      action: BODY_REM,
+      label: "body",
+      detail: "body",
+      action: "body",
     });
   });
 
-  it("keep the status bar's size on the desktop", () => {
+  it("are the status bar's small text on the desktop", () => {
     expect(openDot(false)).toEqual({
-      label: 0.625,
-      detail: 0.6875,
-      action: 0.6875,
+      label: "small",
+      detail: "small",
+      action: "small",
     });
   });
 });

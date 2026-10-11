@@ -21,6 +21,8 @@ import {
   readTerminalClipboard,
   writeTerminalClipboard,
 } from "./terminalClipboard";
+import { loadTerminalFace, terminalStack } from "./terminalFace";
+import { TextLayerAddon } from "./textLayer";
 
 export const POOL_MAX_SIZE = 5;
 const FIT_DEBOUNCE_MS = 8;
@@ -39,6 +41,9 @@ export type SlotAdapter = {
 
 export type LeafBridge = {
   writeToPty(data: string): void;
+  // Why typing sent now would reach no shell, in words for the person; null
+  // when it would. A paste must not report success for bytes dropped here.
+  inputRefusal(): string | null;
   resizePty(cols: number, rows: number): void;
   // Force a SIGWINCH on the underlying PTY at the given dims. Implemented
   // as a +1 row / restore bump because the Linux kernel suppresses winsize
@@ -65,6 +70,10 @@ export type Slot = {
   // disables reflow on the alternate screen, so the cells past the new width
   // are deleted rather than rewrapped: the content is gone, not hidden.
   ownsSize: boolean;
+  // Writes xterm has queued and not yet parsed. A grid holding any is never
+  // given to another leaf: what is queued would draw on that leaf's screen,
+  // and the queries in it would be answered into that leaf's shell.
+  unparsed: number;
   parked: boolean;
   oscDisposers: (() => void)[];
   observer: ResizeObserver | null;
@@ -117,13 +126,46 @@ export function configureRendererPool(a: SlotAdapter): void {
 }
 
 let terminalFontBound = false;
+let lastTerminalFont: string | null = null;
 
 /** The terminal's font on this build, after the override rule, as xterm takes it. */
 function terminalFontNow(
   prefs: ReturnType<typeof usePreferencesStore.getState>,
 ): TerminalFont {
   const font = terminalFont(prefs, isPhoneBuild());
-  return { ...font, family: resolveFontFamily(font.family) };
+  const stack = resolveFontFamily(font.family);
+  return {
+    ...font,
+    family: terminalStack(stack, font.weight, font.boldWeight),
+  };
+}
+
+/**
+ * Brings every slot to the font now. Only a change to the font itself: a
+ * mirrored grid's font is the fit's, and an unrelated setting must not put it
+ * back to the reader's.
+ */
+function syncTerminalFont(): void {
+  const font = terminalFontNow(usePreferencesStore.getState());
+  const key = JSON.stringify(font);
+  if (key === lastTerminalFont) return;
+  lastTerminalFont = key;
+  applyTerminalFont(font);
+}
+
+/**
+ * Registers the installed face the terminal font names, then brings every
+ * slot onto it. The phone mirrors a desktop and has no installed faces.
+ */
+export async function ensureTerminalFace(): Promise<void> {
+  if (isPhoneBuild()) return;
+  const font = terminalFont(usePreferencesStore.getState(), false);
+  await loadTerminalFace(
+    resolveFontFamily(font.family),
+    font.weight,
+    font.boldWeight,
+  );
+  syncTerminalFont();
 }
 
 /**
@@ -134,16 +176,14 @@ function terminalFontNow(
 function bindTerminalFont(): void {
   if (terminalFontBound) return;
   terminalFontBound = true;
-  // Only a change to the font itself: a mirrored grid's font is the fit's,
-  // and an unrelated setting must not put it back to the reader's.
-  let last = JSON.stringify(terminalFontNow(usePreferencesStore.getState()));
-  usePreferencesStore.subscribe((now) => {
-    const font = terminalFontNow(now);
-    const key = JSON.stringify(font);
-    if (key === last) return;
-    last = key;
-    applyTerminalFont(font);
+  lastTerminalFont = JSON.stringify(
+    terminalFontNow(usePreferencesStore.getState()),
+  );
+  usePreferencesStore.subscribe(() => {
+    syncTerminalFont();
+    void ensureTerminalFace();
   });
+  void ensureTerminalFace();
 }
 
 export function forEachSlot(fn: (slot: Slot) => void): void {
@@ -180,13 +220,25 @@ export function poolSlotStats(): PoolSlotStat[] {
   }));
 }
 
+export type PasteOutcome =
+  | { reached: true }
+  | { reached: false; reason: string };
+
 // Bracketed paste via xterm, so an app that enabled it (Claude Code) treats a
 // dropped path as a real paste while a plain shell gets the literal text.
-export function pasteIntoLeaf(leafId: number, text: string): boolean {
+// xterm discards a paste while stdin is disabled and the bridge drops typing
+// it cannot deliver, both silently, so either is reported rather than pasted.
+export function pasteIntoLeaf(leafId: number, text: string): PasteOutcome {
   const slot = slots.find((s) => s.currentLeafId === leafId);
-  if (!slot) return false;
+  if (!slot) return { reached: false, reason: "it is not open" };
+  const bridge = adapter?.resolveLeaf(leafId);
+  const reason = bridge
+    ? (bridge.inputRefusal() ??
+      (slot.term.options.disableStdin ? "it is not accepting typing" : null))
+    : "it has no shell";
+  if (reason !== null) return { reached: false, reason };
   slot.term.paste(text);
-  return true;
+  return { reached: true };
 }
 
 function getRecycler(): HTMLDivElement {
@@ -215,6 +267,7 @@ function termOptions() {
   return {
     fontFamily: font.family,
     fontWeight: font.weight as FontWeight,
+    fontWeightBold: font.boldWeight as FontWeight,
     letterSpacing: font.letterSpacing,
     // Page zoom scales the terminal with the rest of the window.
     fontSize: font.size,
@@ -225,6 +278,10 @@ function termOptions() {
     scrollback: prefs.terminalScrollback,
     allowProposedApi: true,
     minimumContrastRatio: bgActive(prefs) ? MCR_BG_ACTIVE : MCR_BG_INACTIVE,
+    // A program that asked for the mouse (Claude Code does) gets every drag,
+    // so a drag selects nothing. Elsewhere Shift-drag selects anyway; on a
+    // Mac xterm reads only Option, and only with this on.
+    macOptionClickForcesSelection: true,
   };
 }
 
@@ -254,6 +311,8 @@ function createSlot(): Slot {
   getRecycler().appendChild(host);
   term.open(host);
   installDomCharMeasure(term);
+  // Disposed with the terminal, as every addon is.
+  if (isPhoneBuild()) term.loadAddon(new TextLayerAddon());
 
   const slot: Slot = {
     id: slots.length,
@@ -267,6 +326,7 @@ function createSlot(): Slot {
     currentLeafId: null,
     retainedLeafId: null,
     ownsSize: true,
+    unparsed: 0,
     parked: false,
     oscDisposers: [],
     observer: null,
@@ -280,6 +340,17 @@ function createSlot(): Slot {
     lastW: 0,
     lastH: 0,
     lastUsedAt: 0,
+  };
+
+  // Counted at the grid itself, so no writer can miss it: xterm has no way to
+  // ask what it has yet to parse.
+  term.write = (data, callback) => {
+    slot.unparsed++;
+    Terminal.prototype.write.call(term, data, () => {
+      slot.unparsed--;
+      if (slot.unparsed === 0) settlePoolSize();
+      callback?.();
+    });
   };
 
   term.attachCustomKeyEventHandler((event) => {
@@ -437,7 +508,16 @@ export function acquireSlot(params: AcquireParams): Slot {
     return existing;
   }
 
-  const pick = pickSlotFor(params.leafId);
+  let pick = pickSlotFor(params.leafId);
+  if (
+    pick.slot.unparsed > 0 &&
+    pick.slot.retainedLeafId !== params.leafId &&
+    pick.slot.currentLeafId !== params.leafId
+  ) {
+    // Its owner's output is still queued in it. The pool runs over its size
+    // until that output is parsed, then shrinks back.
+    pick = { slot: createSlot(), previousLeafId: null };
+  }
   if (pick.previousLeafId !== null) {
     adapter?.evictLeaf(pick.previousLeafId);
   }
@@ -576,6 +656,27 @@ function bindSlot(slot: Slot, p: AcquireParams): void {
   }
 
   p.onSearchReady(slot.searchAddon);
+  for (const fn of [...(slotListeners.get(p.leafId) ?? [])]) fn();
+}
+
+const slotListeners = new Map<number, Set<() => void>>();
+
+/**
+ * Hears each time `leafId` is given a grid. A pane mounts before its session
+ * binds one, and a stolen slot comes back as another terminal, so whatever
+ * watches a leaf's terminal looks again here; returns the unsubscribe.
+ */
+export function onLeafSlot(leafId: number, fn: () => void): () => void {
+  let set = slotListeners.get(leafId);
+  if (!set) {
+    set = new Set();
+    slotListeners.set(leafId, set);
+  }
+  set.add(fn);
+  return () => {
+    set.delete(fn);
+    if (set.size === 0) slotListeners.delete(leafId);
+  };
 }
 
 function scheduleUnhide(slot: Slot, stale: boolean): void {
@@ -788,6 +889,62 @@ function reapIdleSlot(slot: Slot): void {
   disposeSlot(slot);
 }
 
+let shrinkQueued = false;
+
+/**
+ * Brings a pool that went over its size back to it, once a grid has parsed
+ * what was queued in it. After xterm's parse loop, never inside it: the grid
+ * given up may be the one it is parsing.
+ */
+function settlePoolSize(): void {
+  if (shrinkQueued || slots.length <= POOL_MAX_SIZE) return;
+  shrinkQueued = true;
+  queueMicrotask(() => {
+    shrinkQueued = false;
+    shrinkPool();
+  });
+}
+
+/** The grid the pool takes next, in the order `pickSlotFor` takes one. */
+function nextToGiveUp(): Slot | null {
+  const idle = slots.filter((s) => s.currentLeafId === null);
+  const clean = idle.find((s) => s.retainedLeafId === null);
+  if (clean) return clean;
+  let pick: Slot | null = null;
+  for (const s of idle) {
+    if (!pick || s.lastUsedAt < pick.lastUsedAt) pick = s;
+  }
+  if (pick) return pick;
+  let bestScore = Number.POSITIVE_INFINITY;
+  for (const s of slots) {
+    const score = evictionScore(s);
+    if (score < bestScore) {
+      bestScore = score;
+      pick = s;
+    }
+  }
+  return pick;
+}
+
+/**
+ * Gives up grids until the pool is at its size. One still parsing is waited
+ * for, never passed over for one on screen: its own finish asks again.
+ */
+function shrinkPool(): void {
+  while (slots.length > POOL_MAX_SIZE) {
+    const victim = nextToGiveUp();
+    if (!victim || victim.unparsed > 0) return;
+    if (victim.currentLeafId !== null) {
+      adapter?.evictLeaf(victim.currentLeafId);
+      if (victim.currentLeafId !== null) detachSlotFromLeaf(victim, true);
+    }
+    if (victim.retainedLeafId !== null) {
+      adapter?.storeSnapshot(victim.retainedLeafId, serializeSlot(victim));
+    }
+    disposeSlot(victim);
+  }
+}
+
 function disposeSlot(slot: Slot): void {
   cancelSlotReap(slot);
   cancelWebglReap(slot);
@@ -972,6 +1129,9 @@ export function applyTerminalFont(font: TerminalFont): void {
       o.letterSpacing = font.letterSpacing;
     }
     if (o.fontWeight !== font.weight) o.fontWeight = font.weight as FontWeight;
+    if (o.fontWeightBold !== font.boldWeight) {
+      o.fontWeightBold = font.boldWeight as FontWeight;
+    }
     if (cells) refitSlot(slot);
   }
 }

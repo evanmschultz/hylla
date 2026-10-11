@@ -1,3 +1,4 @@
+import { DropOverlay as DropSign } from "@/components/ui/drop-overlay";
 import {
   ResizableHandle,
   ResizablePanel,
@@ -24,6 +25,8 @@ type Props = {
   blocks: boolean;
   remote?: RemoteTarget;
   onFocusLeaf: (leafId: number) => void;
+  /** The person dragged split `splitId` to `sizes`, percent per pane. */
+  onSplitSized: (splitId: number, sizes: number[]) => void;
   getBundle: (leafId: number) => LeafBundle;
 };
 
@@ -48,6 +51,9 @@ export function PaneTreeView(props: Props) {
           if (!focused) onFocusLeaf(node.id);
         }}
         data-pane-leaf={node.id}
+        // Read by the file drop: a shell on another computer cannot open a
+        // file dropped on this device.
+        data-pane-remote={remote ? "" : undefined}
         className="relative h-full w-full"
       >
         <TerminalPane
@@ -67,9 +73,25 @@ export function PaneTreeView(props: Props) {
     );
   }
 
+  const paneId = (child: PaneNode) => `pane-${child.id}`;
+  // Opened at the sizes the person last dragged it to (DL-606); only their
+  // own drag or key changes them.
+  const kept =
+    node.sizes?.length === node.children.length
+      ? Object.fromEntries(
+          node.children.map((c, i) => [paneId(c), node.sizes?.[i] ?? 0]),
+        )
+      : undefined;
   return (
     <ResizablePanelGroup
       orientation={node.dir === "row" ? "horizontal" : "vertical"}
+      defaultLayout={kept}
+      onLayoutChanged={(layout, meta) => {
+        if (!meta.isUserInteraction) return;
+        const sizes = node.children.map((c) => layout[paneId(c)]);
+        if (sizes.every((s) => typeof s === "number"))
+          props.onSplitSized(node.id, sizes);
+      }}
     >
       {node.children.map((child, i) => (
         // Keyed by the subtree's first leaf, not the node id: when a leaf is
@@ -77,7 +99,7 @@ export function PaneTreeView(props: Props) {
         // otherwise remount the surviving pane.
         <Fragment key={leafIds(child)[0]}>
           {i > 0 && <ResizableHandle />}
-          <ResizablePanel id={`pane-${child.id}`} minSize="10%">
+          <ResizablePanel id={paneId(child)} minSize="10%">
             <PaneTreeView {...props} node={child} />
           </ResizablePanel>
         </Fragment>
@@ -89,9 +111,5 @@ export function PaneTreeView(props: Props) {
 function DropOverlay({ leafId }: { leafId: number }) {
   const active = useTerminalDropStore((s) => s.targetLeafId === leafId);
   if (!active) return null;
-  return (
-    <div className="pointer-events-none absolute inset-2 grid place-items-center rounded-lg border border-primary/45 bg-background/70 text-xs font-medium text-foreground shadow-lg backdrop-blur-sm">
-      Drop file path here
-    </div>
-  );
+  return <DropSign className="text-body">Drop file path here</DropSign>;
 }

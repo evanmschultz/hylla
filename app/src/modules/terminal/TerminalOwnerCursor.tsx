@@ -20,6 +20,7 @@ import {
   watchTerminalOwner,
 } from "./lib/terminalOwner";
 import { ptyIdForLeaf, subscribePtyId } from "./lib/useTerminalSession";
+import { CoverOnTouch, TerminalCover } from "./TerminalCover";
 
 /**
  * What a refused take says: short, and never silent. Named only where the name
@@ -40,15 +41,22 @@ export { whoHasIt };
  * Who has this terminal, drawn over the terminal and nothing else: every other
  * part of the app stays live on both devices.
  *
- * Not ours: the view blurs and says who has it and how to take it. Ours: a
- * dot, in the spirit of the system microphone dot.
+ * Not ours: the view blurs and says who has it and how to take it, a bar of
+ * those words while its rows are being read. Ours: a dot, in the spirit of
+ * the system microphone dot.
  */
 export function TerminalOwnerCursor({
   pty,
   onTap,
+  onLose,
   inStrip = true,
 }: {
   pty: number | null;
+  /**
+   * Runs when another device takes control from this one. A phone puts its
+   * keyboard away there: what it types no longer goes in.
+   */
+  onLose?: () => void;
   /**
    * Runs inside the tap's click, before the desktop answers: iOS raises the
    * keyboard only for a focus made there (`focusAfresh`). A refusal is shown on
@@ -59,18 +67,25 @@ export function TerminalOwnerCursor({
   inStrip?: boolean;
 }): React.ReactElement | null {
   const strip = useTerminalOwnerSlot();
+  const touch = React.useContext(CoverOnTouch) !== null;
   const [state, setState] = React.useState<OwnerState>({ held: "nobody" });
   const [refused, setRefused] = React.useState<string | null>(null);
+  // Heard without watching again: a new function each render is no new pty.
+  const onLoseRef = React.useRef(onLose);
+  onLoseRef.current = onLose;
 
   React.useEffect(() => {
     if (pty === null) return;
     setState({ held: "nobody" });
     let drawn = "";
+    let mine = false;
     return watchTerminalOwner(pty, (next) => {
       // A renewal repeats the same word; only a real change answers the tap.
       const key = JSON.stringify(next);
       if (key === drawn) return;
       drawn = key;
+      if (mine && next.held === "them") onLoseRef.current?.();
+      mine = next.held === "me";
       setState(next);
       setRefused(null);
     });
@@ -110,7 +125,7 @@ export function TerminalOwnerCursor({
       <span
         data-testid="terminal-owner-dot"
         data-held="me"
-        className="pointer-events-none absolute right-2 top-2 z-10 inline-flex items-center gap-1.5 rounded-full bg-background/80 px-1.5 py-0.5 text-[0.625rem] text-muted-foreground"
+        className="pointer-events-none absolute right-2 top-2 z-10 inline-flex items-center gap-1.5 rounded-sm bg-background/80 px-1.5 py-0.5 text-small text-muted-foreground"
       >
         {dot}
         <span>Yours</span>
@@ -118,24 +133,21 @@ export function TerminalOwnerCursor({
     );
   }
 
-  // The phone has no pointer to click with, and telling it to click is the
+  // A finger has no pointer to click with, and telling it to click is the
   // kind of wrong word a reader has to stop and translate.
-  const how = isPhoneBuild()
-    ? "Tap to take control."
-    : "Click or type to take control.";
+  const how =
+    touch || isPhoneBuild()
+      ? "Tap to take control."
+      : "Click or type to take control.";
 
   return (
-    // Never focusable: keyboard focus stays in the terminal beneath, where
-    // typing takes control. The click handler is that same act by finger.
-    // biome-ignore lint/a11y/useKeyWithClickEvents: never a tab stop by design; a keyboard takes control by typing into the terminal beneath.
-    <div
-      data-testid="terminal-owner-blur"
-      data-held="them"
-      role="status"
-      aria-live="polite"
-      // A focus change here would leave the keyboard typing into nothing:
-      // the terminal underneath keeps it.
-      onMouseDown={(e) => e.preventDefault()}
+    // Keyboard focus stays in the terminal beneath, where typing takes
+    // control. The tap is that same act by finger.
+    <TerminalCover
+      testId="terminal-owner-blur"
+      attrs={{ "data-held": "them" }}
+      layer="z-10"
+      wash="bg-background/50"
       // The tap is the click, never the press: see `focusAfresh`. A handler
       // that cancels the press would cancel the click with it.
       onClick={() => {
@@ -145,24 +157,23 @@ export function TerminalOwnerCursor({
           setRefused(refusalText(refusal)),
         );
       }}
-      className="absolute inset-0 z-10 flex cursor-pointer select-none flex-col items-center justify-center gap-1 bg-background/50 text-center backdrop-blur-[2px]"
     >
       {/* One idea per line: who has it, then what to do. */}
-      <span className="text-sm font-medium text-foreground">
+      <span className="text-body text-foreground">
         {whoHasIt(state.device)} has control.
       </span>
-      <span className="text-xs text-muted-foreground">{how}</span>
+      <span className="text-small text-muted-foreground">{how}</span>
       {refused !== null && (
         <span
           data-testid="terminal-owner-refused"
           role="alert"
           data-tone="error"
-          className="text-xs font-medium text-destructive"
+          className="text-body font-bold text-destructive"
         >
           {refused}
         </span>
       )}
-    </div>
+    </TerminalCover>
   );
 }
 
@@ -202,10 +213,12 @@ export function sharedWithAnotherDevice(live: LiveConnection[]): boolean {
 export function LeafOwnerCursor({
   leafId,
   onTap,
+  onLose,
   inStrip,
 }: {
   leafId: number;
   onTap?: () => void;
+  onLose?: () => void;
   inStrip?: boolean;
 }): React.ReactElement | null {
   const pty = React.useSyncExternalStore(
@@ -215,5 +228,12 @@ export function LeafOwnerCursor({
   );
   const { live } = usePhoneLink(tauriPhoneLinkClient);
   if (!sharedWithAnotherDevice(live)) return null;
-  return <TerminalOwnerCursor pty={pty} onTap={onTap} inStrip={inStrip} />;
+  return (
+    <TerminalOwnerCursor
+      pty={pty}
+      onTap={onTap}
+      onLose={onLose}
+      inStrip={inStrip}
+    />
+  );
 }

@@ -1,9 +1,13 @@
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { useBoardNews } from "@/features/kanban/boardNews";
 import { PairApproval } from "@/features/pairing/PairApproval";
 import { GddTrustPrompt } from "@/features/trust/GddTrustPrompt";
 import { RunWorkflowDialog } from "@/features/workflow/RunWorkflowDialog";
+import { goBoardHome } from "@/lib/boardHome";
+import { createHyllaClient } from "@/lib/hylla";
 import { getLaunchDir } from "@/lib/launchDir";
+import { useOpenProjectSync } from "@/lib/openProject";
 import { useOpenBoardOnLinkedQuestion } from "@/lib/questionLink";
 import { sayLinkNotice } from "@/lib/remote/linkStatus";
 import { quoteShellArg } from "@/lib/shellQuote";
@@ -14,8 +18,11 @@ import { isMarkdownPath } from "@/lib/utils";
 import { TABS_VIEW_NAME, VIEW_NAME } from "@/lib/viewNames";
 import {
   AgentNotificationsBridge,
+  NotificationBell,
   nextAttentionTarget,
 } from "@/modules/agents";
+import type { ElsewhereTarget } from "@/modules/agents/components/NotificationBell";
+import { useAgentStore } from "@/modules/agents/store/agentStore";
 import {
   AgentRunBridge,
   AiMiniWindow,
@@ -49,8 +56,14 @@ import {
   type SpaceSwitcherSlot,
 } from "@/modules/header";
 import { setLspNavigator } from "@/modules/lsp";
+import { BellBridge } from "@/modules/notices/BellBridge";
 import { NoticesBridge } from "@/modules/notices/NoticesBridge";
-import { loadNoticeBoard, openTappedTerminal } from "@/modules/notices/open";
+import {
+  loadNoticeBoard,
+  openNoticeOnPhone,
+  openNoticeTerminal,
+  openTappedTerminal,
+} from "@/modules/notices/open";
 import { PhoneNav, terminalsPanel, usePhoneDrawer } from "@/modules/phoneNav";
 import type { PreviewPaneHandle } from "@/modules/preview";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
@@ -80,6 +93,7 @@ import {
   listDesktopSessions,
   thisDevice,
 } from "@/modules/sidebar/lib/desktopSession";
+import { PhoneDrawerFoot } from "@/modules/sidebar/PhoneDrawerFoot";
 import { useSourceControlContext } from "@/modules/source-control";
 import {
   SpaceSwitcher,
@@ -151,6 +165,13 @@ import {
   useRef,
   useState,
 } from "react";
+import {
+  type BoardPlace,
+  focusBeforePush,
+  focusToReturnTo,
+  returnSteps,
+} from "./boardReturn";
+import { boardOnScreen } from "./boardShown";
 import { CloseDialogs } from "./components/CloseDialogs";
 import { FeatureSurface } from "./components/FeatureSurface";
 import { MainViewsArea } from "./components/MainViews";
@@ -164,11 +185,16 @@ import { WorkspaceSurface } from "./components/WorkspaceSurface";
 import { useAppCloseGuard } from "./hooks/useAppCloseGuard";
 import { useTabCloseGuards } from "./hooks/useTabCloseGuards";
 import {
+  resetTabTerminal,
+  useRenameTerminalTab,
+  useShellFolders,
+  useTerminalNameSync,
+} from "./hooks/useTerminalNames";
+import {
   useActivateTerminalTarget,
   usePhoneLaunchMirror,
 } from "./hooks/useTerminalTargets";
 import { useWorkspaceSwitcher } from "./hooks/useWorkspaceSwitcher";
-import { boardOnScreen } from "./boardShown";
 import { useTabTrail } from "./tabTrail";
 import {
   type DockedSidebar,
@@ -217,6 +243,7 @@ export default function App() {
     reorderTabByGap,
     newTabInSpace,
     removeTabsForSpace,
+    booted,
     markBooted,
     setActiveSpaceForNewTabs,
     newTab,
@@ -240,7 +267,9 @@ export default function App() {
     updateTab,
     selectByIndex,
     setLeafCwd,
+    setSessionTitles,
     setTabLaunch,
+    setSplitSizes,
     focusPane,
     focusNextPaneInTab,
     splitActivePane,
@@ -253,6 +282,8 @@ export default function App() {
   // (e.g. cdInNewTab) read the latest pane state instead of a stale closure.
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
+
+  useTerminalNameSync(tabs, setSessionTitles, updateTab);
 
   const activeTerminalTab = useMemo(() => {
     const t = tabs.find((x) => x.id === activeId);
@@ -437,6 +468,11 @@ export default function App() {
   const [dockFolded, setDockFolded] = useState<
     Partial<Record<"primary" | "secondary", boolean>>
   >({});
+  // Each sidebar drawn open at least once this session: a fold after that is
+  // one the window forced, given back once there is room (DL-606).
+  const drawnOpen = useRef<Partial<Record<"primary" | "secondary", boolean>>>(
+    {},
+  );
 
   const compact = useCompactLayout();
   const bothSidebarsFit = useBothSidebarsFit();
@@ -672,6 +708,13 @@ export default function App() {
 
   const activeTab = tabs.find((t) => t.id === activeId);
   const isTerminalTab = activeTab?.kind === "terminal";
+  // A terminal on screen has been seen: what it said is read, so its count
+  // leaves the phone's bar and the bell (DL-556 item 3).
+  const markTabRead = useAgentStore((s) => s.markTabRead);
+  useEffect(() => {
+    if (isTerminalTab) markTabRead(activeId);
+  }, [isTerminalTab, activeId, markTabRead]);
+  const boardNews = useBoardNews(isPhoneBuild(), activeTab?.kind === "kanban");
   const isBlockTab = activeTerminalTab?.blocks === true;
   const isEditorTab = activeTab?.kind === "editor";
   const isGitHistoryTab = activeTab?.kind === "git-history";
@@ -692,10 +735,59 @@ export default function App() {
     view: FEATURE_VIEW.kanban,
     inSidebar: LIVE_IN_SIDEBAR.kanban && isViewShowing(FEATURE_VIEW.kanban),
   });
+  // On the desktop the board is a view, so the way back undoes where the
+  // push brought it forward, and focus goes back where the person was.
+  const boardPlace = (): BoardPlace => {
+    const view = FEATURE_VIEW.kanban;
+    const group = [sidebarGroups.primary, sidebarGroups.secondary].find((g) =>
+      g.panels.some((p) => p.id === view),
+    );
+    return {
+      inMain: isOpen(mainViews, view),
+      minimized: mainViews.minimized.includes(view),
+      sidebarShows: group?.activeView ?? null,
+    };
+  };
+  const placeNow = useRef(boardPlace);
+  placeNow.current = boardPlace;
+  const undoBoard = useRef({ updateMain, showSidebarView, foldSidebarView });
+  undoBoard.current = { updateMain, showSidebarView, foldSidebarView };
+  // Where focus would go back to from what last took it, read as it took it:
+  // a bell row's list is gone, and focus with it, by the time its push is
+  // read (`focusBeforePush`).
+  const lastFocused = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const note = (e: FocusEvent) => {
+      if (e.target instanceof Element)
+        lastFocused.current = focusToReturnTo(e.target);
+    };
+    document.addEventListener("focusin", note, true);
+    return () => document.removeEventListener("focusin", note, true);
+  }, []);
+  const leaveDesktopForBoard = useCallback(() => {
+    const before = placeNow.current();
+    const focus = focusBeforePush(document.activeElement, lastFocused.current);
+    return () => {
+      const view = FEATURE_VIEW.kanban;
+      const act = undoBoard.current;
+      for (const step of returnSteps(before, placeNow.current(), view)) {
+        if (step.kind === "close-main")
+          act.updateMain((m) => closeView(m, view));
+        else if (step.kind === "minimize")
+          act.updateMain((m) => minimizeView(m, view));
+        else if (step.show === null) act.foldSidebarView(view);
+        else act.showSidebarView(step.show);
+      }
+      if (focus?.isConnected) requestAnimationFrame(() => focus.focus());
+    };
+  }, []);
+  // Not before the saved tabs are back: restoring them sets the saved front
+  // tab, which would replace a board a cold start's tap opened first.
   useOpenBoardOnLinkedQuestion(
     () => showFeature("kanban"),
     boardShown,
-    compact ? () => tabTrail.returnHere() : undefined,
+    compact ? () => tabTrail.returnHere() : leaveDesktopForBoard,
+    booted,
   );
 
   useEditorFileSync({ tabs, tabsRef, editorRefs });
@@ -704,13 +796,20 @@ export default function App() {
   });
   useThemeFileEditing({ tabsRef, openFileTab });
 
+  const shellFolders = useShellFolders(activeId, !isPhoneBuild());
   const { explorerRoot, inheritedCwdForNewTab } = useWorkspaceCwd(
     activeTab,
     tabs,
     launchCwd ?? home,
+    shellFolders,
   );
 
   useWindowTitle(activeTab, explorerRoot);
+  // A new attachment goes to the project the desktop has open: the desktop
+  // opens the project of the terminal the person works in, and the phone
+  // follows it rather than guessing from a mirrored terminal.
+  const openProjectClient = useMemo(() => createHyllaClient(), []);
+  useOpenProjectSync(openProjectClient, isPhoneBuild() ? null : explorerRoot);
 
   useEffect(() => {
     setActiveSearchAddon(
@@ -1100,6 +1199,10 @@ export default function App() {
       "terminal.clear": () => {
         clearFocusedTerminal();
       },
+      "terminal.reset": () =>
+        resetTabTerminal(
+          tabsRef.current.find((t) => t.id === activeId) ?? null,
+        ),
       "terminal.toggleInput": () =>
         window.dispatchEvent(new CustomEvent(TOGGLE_BLOCK_INPUT_EVENT)),
       "blocks.prev": () => navigateFocusedBlocks(-1),
@@ -1309,8 +1412,9 @@ export default function App() {
     [setActiveId],
   );
 
-  // A tapped phone push opens that desktop terminal here; Back returns.
-  useOpenLinkedTerminal(isPhoneBuild() && spacesHydrated, ({ id, pid }) => {
+  // On the phone, a desktop terminal a push or a bell notice names opens
+  // here; Back returns.
+  const openDesktopTerminal = (id: number, pid: number) => {
     const back = activeId;
     return openTappedTerminal(id, pid, {
       tabs: mirrorTabs(tabsRef.current),
@@ -1326,7 +1430,20 @@ export default function App() {
         }),
       back: () => showTab(back),
     });
-  });
+  };
+  useOpenLinkedTerminal(isPhoneBuild() && spacesHydrated, ({ id, pid }) =>
+    openDesktopTerminal(id, pid),
+  );
+
+  // A bell notice another page kept names its terminal by the desktop's
+  // number; its tab numbers are that page's.
+  const onOpenNoticeElsewhere = ({ session, shellPid }: ElsewhereTarget) => {
+    if (isPhoneBuild()) {
+      openNoticeOnPhone(session, shellPid, openDesktopTerminal);
+    } else {
+      openNoticeTerminal(tabsRef.current, session, activateAgentTarget);
+    }
+  };
 
   const onActivateLocalAgent = useCallback(() => {
     openPanel();
@@ -1355,10 +1472,7 @@ export default function App() {
     [updateTab],
   );
 
-  const handleRenameTab = useCallback(
-    (id: number, title: string) => updateTab(id, { customTitle: title.trim() }),
-    [updateTab],
-  );
+  const handleRenameTab = useRenameTerminalTab(tabsRef, updateTab);
 
   const searchTarget = useMemo<SearchTarget>(() => {
     if (isTerminalTab && activeLeafId !== null && activeSearchAddon)
@@ -1503,6 +1617,10 @@ export default function App() {
             closeActiveTabOrPane: handleCloseTabOrPane,
             splitPaneRight: () => splitActivePaneInActiveTab("row"),
             splitPaneDown: () => splitActivePaneInActiveTab("col"),
+            resetTerminal: () =>
+              resetTabTerminal(tabs.find((t) => t.id === activeId) ?? null),
+            openTerminalSessions: () =>
+              void openSettingsWindow("terminal-sessions"),
             focusSearch: () => searchInlineRef.current?.focus(),
             focusExplorerSearch: () => explorerRef.current?.focusSearch(),
             toggleSidebar,
@@ -1703,20 +1821,35 @@ export default function App() {
       maxSize: `${SIDEBAR_MAX_WIDTH}px`,
       collapsedSize,
       onResize: (size) => {
-        // Below the open minimum is folded. Not `<= collapsedSize`: a folded
-        // edge is held as a PERCENTAGE, so a growing window briefly reports it
-        // wider, and that width must never be saved as the open width.
-        const isFolded = size.inPixels < SIDEBAR_MIN_WIDTH;
+        // Folded is what the group says it is: a window narrowing draws an
+        // open sidebar narrower for a frame before its width is given back
+        // (DL-606), and that is never a fold.
+        const isFolded =
+          group.panelRef.current?.isCollapsed() ??
+          size.inPixels < SIDEBAR_MIN_WIDTH;
+        if (!isFolded) drawnOpen.current[group.id] = true;
         setDockFolded((prev) =>
           prev[group.id] === isFolded
             ? prev
             : { ...prev, [group.id]: isFolded },
         );
-        if (!isFolded) group.persistWidth(size.inPixels);
-        // A fold the WINDOW forced is not a fold the user declared, so it is
-        // never written back over their choice.
-        if (!startFolded) group.persistCollapsed(isFolded);
       },
+      // Only the person's own drag or key is their size: a width or a fold
+      // the window, a restart or another panel caused is never written over
+      // it (DL-606).
+      onSizedByPerson: (size) => {
+        const isFolded = size.inPixels < SIDEBAR_MIN_WIDTH;
+        if (!isFolded) group.persistWidth(size.inPixels);
+        group.persistCollapsed(isFolded);
+      },
+      wantedPx: () => group.widthRef.current,
+      // Open as the person left it, so a fold the window forced is undone
+      // once there is room (DL-606). A window too narrow for both sidebars
+      // STARTS the second folded, by design; until it has been drawn open,
+      // that start is not a fold to undo.
+      openByPerson: () =>
+        group.activeView !== null &&
+        (!startFolded || drawnOpen.current[group.id] === true),
       content: (
         <SidebarDock
           label={group.label}
@@ -1724,7 +1857,17 @@ export default function App() {
           panels={group.panels}
           ctx={sidebarCtx}
           activeView={group.activeView}
-          onSelectView={group.select}
+          onSelectView={(view) => {
+            // The board's item goes to the board's home, as the phone's does:
+            // a press on the board showing with a card open closes the card
+            // and keeps the sidebar open. On a
+            // board already home it folds the sidebar, as every item does.
+            if (view === FEATURE_VIEW.kanban) {
+              const showing = !folded && group.activeView === view;
+              if (goBoardHome() && showing) return;
+            }
+            group.select(view);
+          }}
           folded={folded}
           onUnfold={group.toggle}
         />
@@ -1771,9 +1914,15 @@ export default function App() {
               onToggleSidebar={toggleSidebar}
               onOpenCommandPalette={() => openCommandPalette("commands")}
               onOpenGraph={openGraphFeature}
-              onActivateAgent={onActivateAgent}
-              onActivateLocalAgent={onActivateLocalAgent}
               onOpenSettings={() => void openSettingsWindow()}
+              // For global things: beside the settings gear (DL-604).
+              bell={
+                <NotificationBell
+                  onActivate={onActivateAgent}
+                  onActivateLocal={onActivateLocalAgent}
+                  onOpenElsewhere={onOpenNoticeElsewhere}
+                />
+              }
               spaceSwitcher={spaceSwitcher}
               onOpenSpaces={() => setSwitcherOpen(true)}
               searchTarget={searchTarget}
@@ -1814,6 +1963,30 @@ export default function App() {
                   pick={phoneDrawer.view}
                   onPick={phoneDrawer.pick}
                   onSelectView={cycleSidebarView}
+                  footer={
+                    isPhoneBuild() ? (
+                      <PhoneDrawerFoot
+                        filePath={activeFilePath ?? null}
+                        onWorkspaceChange={handleWorkspaceChange}
+                        hasComposer={hasComposer}
+                        onOpenCommandPalette={closeDrawerAfter(() =>
+                          openCommandPalette("commands"),
+                        )}
+                        onOpenSettings={closeDrawerAfter(
+                          () => void openSettingsWindow(),
+                        )}
+                        bell={
+                          <NotificationBell
+                            touch
+                            onActivate={onActivateAgent}
+                            onActivateLocal={onActivateLocalAgent}
+                            onOpenElsewhere={onOpenNoticeElsewhere}
+                            onWent={() => setDrawerOpen(false)}
+                          />
+                        }
+                      />
+                    ) : undefined
+                  }
                 />
               }
               workspace={withMainViews(
@@ -1828,6 +2001,7 @@ export default function App() {
                       onCwd={handleTerminalCwd}
                       onExit={handleLeafExit}
                       onFocusLeaf={handleFocusLeaf}
+                      onSplitSized={setSplitSizes}
                       registerEditorHandle={registerEditorHandle}
                       onEditorDirtyChange={handleEditorDirty}
                       onEditorCloseTab={disposeTab}
@@ -1864,7 +2038,10 @@ export default function App() {
             </div>
           </main>
 
-          {!zenMode && (
+          {/* The phone has no status strip (DL-559 item 2): only a terminal's
+              own row, or an editor's Save, stands here. */}
+          {!zenMode &&
+          (!isPhoneBuild() || isTerminalTab || activeEditorDirty) ? (
             <StatusBar
               cwd={activeCwd}
               filePath={activeFilePath}
@@ -1880,9 +2057,8 @@ export default function App() {
               compact={compact}
               saveDirty={activeEditorDirty}
               onSave={saveActiveFile}
-              showPath={!isPhoneBuild()}
             />
-          )}
+          ) : null}
 
           {/* Phone chrome, keyed to the phone build and never to width: a
               narrow desktop window is still the desktop app. */}
@@ -1892,6 +2068,15 @@ export default function App() {
               activeId={activeId}
               openFeature={openHyllaFeature}
               drawer={phoneDrawer}
+              terminals={{
+                terminals: tabs.filter((t) => t.kind === "terminal"),
+                activeId,
+                onPick: jumpToTab,
+                onNew: openNewTab,
+                desktop: desktopSessions,
+                shells: TERMINAL_SHELLS,
+              }}
+              boardNews={boardNews}
             />
           ) : null}
 
@@ -1900,6 +2085,8 @@ export default function App() {
             activeId={activeId}
             onActivate={onActivateAgent}
           />
+          {/* One kept list, on the desktop and the phone alike. */}
+          <BellBridge />
           {/* The desktop owns the shells and the choices; the phone hears by push. */}
           {isPhoneBuild() ? null : (
             <NoticesBridge

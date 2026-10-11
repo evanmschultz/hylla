@@ -27,6 +27,27 @@ const UNFINISHED_MAX: usize = 256;
 /// The longest [`Modes::header`].
 pub const HEADER_MAX: usize = MODES_MAX + UNFINISHED_MAX;
 
+/// What a shell writes before each prompt, and what "Reset terminal" writes:
+/// every mode a full-screen program switches on and must switch off as it
+/// exits. A program killed outright never does, and the terminal then types
+/// each mouse scroll into the shell as text. At a prompt nothing is in the
+/// foreground, so nothing wants any of them.
+///
+/// The screen goes back with 1047, never 1049: leaving 1049 also restores the
+/// cursor saved on entering it, and on the normal screen, where a prompt
+/// almost always is, that jumps the cursor to wherever it was last saved.
+/// Bracketed paste (2004) and cursor keys (1) are left alone: the shell's line
+/// editor sets both for itself.
+///
+/// The shell integration scripts carry these same bytes; a test in the app
+/// holds every script to this constant.
+pub const PROMPT_RESET: &[u8] = b"\x1b[?1047l\
+\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\
+\x1b[?1004l\
+\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1016l\
+\x1b[?2026l\
+\x1b[?25h";
+
 #[derive(Debug, Clone, Default)]
 pub struct Modes {
     /// 47, 1047 or 1049: whichever switched to the alternate screen.
@@ -354,6 +375,30 @@ mod tests {
             header(&[b"\x1b[?1006h\x1b[?1015h\x1b[?1005l"]),
             "\x1b[?1006h"
         );
+    }
+
+    /// A full-screen program killed outright, then the next prompt: the mouse,
+    /// focus reports, the alternate screen and the hidden cursor are gone, and
+    /// only what the line editor owns is left.
+    #[test]
+    fn the_prompt_reset_ends_what_a_killed_full_screen_program_left_on() {
+        assert_eq!(
+            header(&[b"$ claude\r\n", FULLSCREEN, b"drawn", PROMPT_RESET]),
+            "\x1b[?2004h\x1b[?1h"
+        );
+        // Every mouse mode and encoding, one at a time: none survives it.
+        for mode in [9, 1000, 1002, 1003, 1006, 1016] {
+            let on = format!("\x1b[?{mode}h");
+            assert_eq!(header(&[on.as_bytes(), PROMPT_RESET]), "", "{mode}");
+        }
+        // Whichever switch took the screen, the reset gives it back.
+        for screen in [47, 1047, 1049] {
+            let on = format!("\x1b[?{screen}h");
+            let modes = after(&[on.as_bytes(), PROMPT_RESET]);
+            assert!(!modes.alternate_screen(), "{screen}");
+        }
+        // At a prompt already in these modes it changes nothing.
+        assert_eq!(header(&[PROMPT_RESET]), "");
     }
 
     #[test]

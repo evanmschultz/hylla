@@ -10,7 +10,7 @@ use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize};
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
-use super::agent_detect::{AgentDetector, AgentSignal};
+use super::agent_detect::{AgentDetector, AgentNow, AgentNowSignal, AgentSignal};
 use super::da_filter::DaFilter;
 use super::fanout::{Fanout, FanoutLimits, ReplayRing};
 use super::shell_init;
@@ -19,8 +19,7 @@ use crate::modules::workspace::WorkspaceEnv;
 
 #[cfg(unix)]
 use super::daemon;
-
-const AGENT_EVENT: &str = "hylla:agent-signal";
+use super::AGENT_EVENT;
 
 // Flusher coalesces a short window after first-byte arrival so we send chunks,
 // not single bytes. MAX_IDLE is only a safety net for missed signals.
@@ -76,6 +75,9 @@ pub struct Session {
     /// Every resize takes this turn, so one that reads the size to choose the
     /// next can hold it across both and no other resize lands in between.
     resizing: Mutex<()>,
+    /// Where this terminal's agent stands. Each signal is reported while it
+    /// is held, so one read under it falls wholly before or after a signal.
+    agent: Arc<Mutex<Option<AgentNow>>>,
 }
 
 /// A turn at sizing one terminal: while it is held no other resize lands, so a
@@ -175,6 +177,19 @@ impl Session {
         }
     }
 
+    /// The daemon session this terminal is held under, and the link to it:
+    /// a phone's terminal has a name of its own. `None` for a shell this
+    /// process holds itself.
+    #[cfg(unix)]
+    pub(super) fn held(&self) -> Option<(&'static daemon::Link, &str)> {
+        match &self.control {
+            Control::Local { .. } => None,
+            Control::Daemon { link, name, .. } | Control::Ended { link, name, .. } => {
+                Some((link, name))
+            }
+        }
+    }
+
     /// Whether the shell keeps running once this process lets go of it.
     pub(super) fn outlives_app(&self) -> bool {
         match &self.control {
@@ -215,6 +230,13 @@ impl Session {
             #[cfg(unix)]
             Control::Ended { size, .. } => Some(*size),
         }
+    }
+
+    /// Hands `tell` where terminal `id`'s agent stands. No signal is reported
+    /// meanwhile, so a listener added before this call misses none after it.
+    pub(super) fn tell_agent(&self, id: u32, tell: impl FnOnce(AgentNowSignal)) {
+        let now = lock(&self.agent);
+        tell(AgentNowSignal::of(id, now.as_ref()));
     }
 
     /// The only way to resize: wait for the turn, then size through it.
@@ -438,6 +460,22 @@ fn deliver(fanout: Option<&Fanout>, chunk: Vec<u8>, sink: impl FnOnce(Vec<u8>) -
     sink(chunk)
 }
 
+/// The prompt reset for a shell this process holds itself, delivered as its
+/// output is: the page, the phone's fanout and the reload ring read it in
+/// order. A daemon's shell is reset in the daemon instead, where its ring is.
+#[cfg(any(not(unix), test))]
+pub(super) fn reset_local(session: &Session) {
+    let mut sink = lock_sink(&session.sink);
+    deliver(
+        session.fanout.as_deref(),
+        hylla_sessions::modes::PROMPT_RESET.to_vec(),
+        |chunk| {
+            sink.send(chunk);
+            true
+        },
+    );
+}
+
 /// Returns once `done` is set with nothing pending, or when `emit` refuses.
 fn run_flusher(pending: &Pending, done: &AtomicBool, mut emit: impl FnMut(Vec<u8>) -> bool) {
     let (lock, cv) = pending;
@@ -480,8 +518,8 @@ pub fn spawn<R: Runtime>(
     on_exit: Channel<i32>,
 ) -> Result<(Arc<Session>, PtySize), String> {
     let cascade = fanout_cascade(&app)?;
-    let cmd = shell_init::build_command(cwd, workspace, blocks, shell)?;
-    let host = app_host(app, id);
+    let cmd = terminal_command(id, cwd, workspace, blocks, shell)?;
+    let host = app_host(app, id, owner);
     let size = PtySize {
         rows,
         cols,
@@ -519,6 +557,36 @@ pub fn spawn<R: Runtime>(
     )
 }
 
+/// The shell terminal `id` runs, named in its environment: an agent there,
+/// and the `hylla serve` it starts, inherit the name, so a question raised
+/// from this terminal names it.
+fn terminal_command(
+    id: u32,
+    cwd: Option<String>,
+    workspace: WorkspaceEnv,
+    blocks: bool,
+    shell: Option<String>,
+) -> Result<CommandBuilder, String> {
+    let mut cmd = shell_init::build_command(cwd, workspace, blocks, shell)?;
+    cmd.env(
+        hylla_config::TERMINAL_IDENTITY_VAR,
+        super::ids::identity(id)?,
+    );
+    Ok(cmd)
+}
+
+/// The name terminal `id`'s shell is started with, read off the real command,
+/// so a test elsewhere can ask a question exactly as that shell's `hylla serve`
+/// would name it.
+#[cfg(test)]
+pub(crate) fn exported_terminal_name(id: u32) -> Result<String, String> {
+    let cmd = terminal_command(id, None, WorkspaceEnv::from_option(None), false, None)?;
+    cmd.get_env(hylla_config::TERMINAL_IDENTITY_VAR)
+        .and_then(|v| v.to_str())
+        .map(str::to_owned)
+        .ok_or_else(|| format!("terminal {id}'s shell carries no name"))
+}
+
 /// Per spawn, so a phone-link edit reaches the next terminal opened.
 fn fanout_cascade<R: Runtime>(app: &AppHandle<R>) -> Result<hylla_config::Cascade, String> {
     Ok(app
@@ -527,13 +595,26 @@ fn fanout_cascade<R: Runtime>(app: &AppHandle<R>) -> Result<hylla_config::Cascad
         .cascade())
 }
 
-fn app_host<R: Runtime>(app: AppHandle<R>, id: u32) -> SessionHost {
+/// An agent signal as the app's event carries it: with whose terminal it is,
+/// which the phone link reads to choose who hears it.
+#[derive(Clone, serde::Serialize)]
+struct Emitted {
+    #[serde(flatten)]
+    signal: AgentSignal,
+    opener: Option<[u8; 32]>,
+}
+
+fn app_host<R: Runtime>(app: AppHandle<R>, id: u32, owner: Owner) -> SessionHost {
     let app_agent = app.clone();
     let app_lost = app.clone();
     SessionHost {
         // Emit fails only once the app is shutting down; nothing listens then.
         on_agent: Box::new(move |signal| {
-            let _ = app_agent.emit(AGENT_EVENT, signal);
+            let emitted = Emitted {
+                signal,
+                opener: owner.opener(),
+            };
+            let _ = app_agent.emit(AGENT_EVENT, emitted);
         }),
         on_lost: Box::new(move |message| {
             if let Err(e) = app_lost.emit(LOST_EVENT, LostShell { id, message }) {
@@ -638,7 +719,8 @@ pub(super) fn adopt<R: Runtime>(
     ring_bytes: usize,
 ) -> Result<Arc<Session>, String> {
     let fanout = declared_fanout(&fanout_cascade(app)?)?;
-    let host = app_host(app.clone(), id);
+    // Only the desktop's terminals are adopted.
+    let host = app_host(app.clone(), id, Owner::Desktop);
     adopt_with(link, id, client, fanout, host, ring_bytes)
 }
 
@@ -695,6 +777,7 @@ pub(super) fn ended(
             ..Sink::default()
         })),
         resizing: Mutex::default(),
+        agent: Arc::default(),
     })
 }
 
@@ -771,6 +854,7 @@ fn start_daemon_session(
             ended: None,
         })),
         resizing: Mutex::default(),
+        agent: Arc::default(),
     });
     start_threads(
         id,
@@ -914,6 +998,7 @@ pub(super) fn spawn_command(
             ended: None,
         })),
         resizing: Mutex::default(),
+        agent: Arc::default(),
     });
     start_threads(id, &session, host, Feed::Local(reader), Exit::Child(child));
     Ok((session, size))
@@ -939,10 +1024,16 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
     let pending_r = pending.clone();
     let writer_for_da = writer;
     let SessionHost {
-        on_agent,
+        on_agent: report,
         on_reaped,
         on_lost,
     } = host;
+    let agent_now = session.agent.clone();
+    let on_agent = move |signal: AgentSignal| {
+        let mut now = lock(&agent_now);
+        *now = AgentNow::after(now.take(), &signal);
+        report(signal);
+    };
     let first_byte_r = first_byte;
     let reader_thread = thread::Builder::new()
         .name("hylla-pty-reader".into())
@@ -1300,6 +1391,7 @@ mod tests {
             owner: Owner::Desktop,
             sink: Default::default(),
             resizing: Mutex::default(),
+            agent: Arc::default(),
         });
 
         assert!(
@@ -1356,6 +1448,7 @@ mod tests {
             owner: Owner::Desktop,
             sink: Default::default(),
             resizing: Mutex::default(),
+            agent: Arc::default(),
         });
 
         drop_session(session);
@@ -1447,6 +1540,31 @@ mod tests {
             String::from_utf8_lossy(&viewer),
             String::from_utf8_lossy(&desktop)
         );
+    }
+
+    /// Every terminal's shell carries the terminal's own name, the one the
+    /// app looks a covered wait up by, and two terminals never share one.
+    #[test]
+    fn a_terminals_shell_carries_its_own_name() {
+        let name_of = |id: u32| {
+            let cmd = super::terminal_command(
+                id,
+                None,
+                WorkspaceEnv::from_option(None),
+                false,
+                Some("/bin/sh".to_owned()),
+            )
+            .expect("command");
+            cmd.get_env(hylla_config::TERMINAL_IDENTITY_VAR)
+                .and_then(|v| v.to_str())
+                .map(str::to_owned)
+        };
+        let first = name_of(7101).expect("the shell is named");
+        assert_eq!(
+            Some(first.as_str()),
+            super::super::ids::identity(7101).ok().as_deref()
+        );
+        assert_ne!(name_of(7102), Some(first));
     }
 
     /// Each approval prompt in one agent turn is its own wait. The person

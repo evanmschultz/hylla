@@ -5,13 +5,19 @@
 //! the way up to the artifact (DL-348 item 3). Without this, every re-ingest
 //! re-spends the whole corpus's tokens.
 //!
-//! "Changed" is the node's [`hylla_model::content_fingerprint`], which already
-//! folds in the file hashes, so any edit to a file drifts every node located in
-//! it. "Depends on" is [`Edge::is_dependency_ordering`] plus containment: a
+//! "Changed" is a node that is new, whose [`hylla_model::content_fingerprint`]
+//! drifted (it folds in the file hashes, so any edit to a file drifts every
+//! node located in it), or whose own dependencies are not the ones it had: a
+//! summary built from a callee that is gone describes a call that is not
+//! there. "Depends on" is [`Edge::is_dependency_ordering`] plus containment: a
 //! container's summary accumulates from its children, which is what carries
 //! staleness up to the artifact node.
+//!
+//! The same set is what the unchanged-row keep must restate: a dependant owes
+//! a new generation, and with it a new row id, whether or not it held a
+//! summary (DL-217).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU32;
 
 use hylla_llm::EmbedOutcome;
@@ -34,34 +40,76 @@ pub struct CarryOverReport {
 /// Copies each previous summary onto its candidate node, except where the node
 /// or anything it depends on changed.
 ///
-/// `previous` is the open node set at the base snapshot; `nodes` are the
-/// candidate's nodes, which ingest builds with no enrichment.
+/// `previous` is the node set at the base snapshot and `previous_edges` its
+/// edges there; `nodes` are the candidate's nodes, which ingest builds with
+/// no enrichment, and `edges` the candidate's.
 pub fn carry_summaries(
     previous: &HashMap<NodeId, Node>,
+    previous_edges: &[Edge],
     nodes: &mut [Node],
     edges: &[Edge],
 ) -> CarryOverReport {
+    let stale = restated(previous, previous_edges, nodes, edges);
+    carry(previous, nodes, &stale)
+}
+
+/// Whether `edge` makes its `from` node's summary accumulate its `to` node's.
+fn accumulates(edge: &Edge) -> bool {
+    edge.edge_family == EdgeFamily::Contains || edge.is_dependency_ordering()
+}
+
+/// One dependency of a node: what it depends on, and how.
+type Dependency<'a> = (&'a str, &'a str, &'a str);
+
+/// Each node's accumulating dependencies among `edges`.
+fn dependencies<'a>(
+    edges: impl Iterator<Item = &'a Edge>,
+) -> HashMap<&'a NodeId, BTreeSet<Dependency<'a>>> {
+    let mut out: HashMap<&NodeId, BTreeSet<Dependency<'_>>> = HashMap::new();
+    for edge in edges.filter(|edge| accumulates(edge)) {
+        out.entry(&edge.from).or_default().insert((
+            edge.to.as_str(),
+            edge.edge_family.as_str(),
+            edge.relation_kind.as_deref().unwrap_or(""),
+        ));
+    }
+    out
+}
+
+/// Every candidate node that owes a new generation: new, changed, depending on
+/// other nodes than before, or depending — transitively — on one that is.
+#[must_use]
+pub fn restated(
+    previous: &HashMap<NodeId, Node>,
+    previous_edges: &[Edge],
+    nodes: &[Node],
+    edges: &[Edge],
+) -> HashSet<NodeId> {
     let index: HashMap<&NodeId, usize> = nodes
         .iter()
         .enumerate()
         .map(|(i, n)| (&n.core.id, i))
         .collect();
 
+    // The base graph as read at the base, whatever closed after it: a retry of
+    // an applied candidate reads the same rows its first attempt did.
+    let before = dependencies(previous_edges.iter());
+    let after = dependencies(edges.iter());
+
     let mut stale: Vec<bool> = nodes
         .iter()
         .map(|n| match previous.get(&n.core.id) {
             None => true,
-            Some(prev) => prev.core.content_fingerprint() != n.core.content_fingerprint(),
+            Some(prev) => {
+                prev.core.content_fingerprint() != n.core.content_fingerprint()
+                    || before.get(&n.core.id) != after.get(&n.core.id)
+            }
         })
         .collect();
 
     // dependants[i] = the candidate nodes whose summary accumulates node i.
     let mut dependants: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
-    for edge in edges {
-        let accumulates = edge.edge_family == EdgeFamily::Contains || edge.is_dependency_ordering();
-        if !accumulates {
-            continue;
-        }
+    for edge in edges.iter().filter(|edge| accumulates(edge)) {
         if let (Some(&from), Some(&to)) = (index.get(&edge.from), index.get(&edge.to)) {
             dependants[to].push(from);
         }
@@ -82,16 +130,30 @@ pub fn carry_summaries(
             }
         }
     }
+    nodes
+        .iter()
+        .zip(stale)
+        .filter(|(_, stale)| *stale)
+        .map(|(node, _)| node.core.id.clone())
+        .collect()
+}
 
+/// Copies each previous summary onto its candidate node, except onto the
+/// `restated` ones.
+pub(crate) fn carry(
+    previous: &HashMap<NodeId, Node>,
+    nodes: &mut [Node],
+    restated: &HashSet<NodeId>,
+) -> CarryOverReport {
     let mut report = CarryOverReport::default();
-    for (i, node) in nodes.iter_mut().enumerate() {
+    for node in nodes.iter_mut() {
         let Some(enrichment) = previous
             .get(&node.core.id)
             .and_then(|prev| prev.enrichment.as_ref())
         else {
             continue;
         };
-        if stale[i] {
+        if restated.contains(&node.core.id) {
             report.summaries_invalidated += 1;
         } else {
             node.enrichment = Some(enrichment.clone());
@@ -367,14 +429,14 @@ mod tests {
     #[test]
     fn a_node_whose_own_bytes_changed_loses_its_summary() {
         let (previous, mut candidate, edges) = world();
-        carry_summaries(&previous, &mut candidate, &edges);
+        carry_summaries(&previous, &edges, &mut candidate, &edges);
         assert_eq!(summary_of(&candidate, "callee"), None);
     }
 
     #[test]
     fn a_node_whose_dependency_changed_loses_its_summary() {
         let (previous, mut candidate, edges) = world();
-        carry_summaries(&previous, &mut candidate, &edges);
+        carry_summaries(&previous, &edges, &mut candidate, &edges);
         assert_eq!(
             summary_of(&candidate, "caller"),
             None,
@@ -385,14 +447,14 @@ mod tests {
     #[test]
     fn staleness_reaches_the_artifact_through_containment() {
         let (previous, mut candidate, edges) = world();
-        carry_summaries(&previous, &mut candidate, &edges);
+        carry_summaries(&previous, &edges, &mut candidate, &edges);
         assert_eq!(summary_of(&candidate, "artifact"), None);
     }
 
     #[test]
     fn an_unrelated_node_keeps_its_summary() {
         let (previous, mut candidate, edges) = world();
-        let report = carry_summaries(&previous, &mut candidate, &edges);
+        let report = carry_summaries(&previous, &edges, &mut candidate, &edges);
         assert_eq!(
             summary_of(&candidate, "unrelated"),
             Some("summary of unrelated".to_owned())
@@ -416,7 +478,7 @@ mod tests {
         ]);
         let mut candidate = vec![node("cited", "new"), node("citer", "citer body")];
         let edges = vec![edge("citer", "cited", EdgeFamily::DependsOn, Some("cites"))];
-        carry_summaries(&previous, &mut candidate, &edges);
+        carry_summaries(&previous, &edges, &mut candidate, &edges);
         assert_eq!(
             summary_of(&candidate, "citer"),
             Some("summary of citer".to_owned())
@@ -435,9 +497,31 @@ mod tests {
             ]);
             let mut candidate = vec![node("used", "new"), node("user", "user body")];
             let edges = vec![edge("user", "used", EdgeFamily::DependsOn, Some(verb))];
-            carry_summaries(&previous, &mut candidate, &edges);
+            carry_summaries(&previous, &edges, &mut candidate, &edges);
             assert_eq!(summary_of(&candidate, "user"), None, "{verb}");
         }
+    }
+
+    /// A node whose bytes did not move but whose dependencies did — a call the
+    /// server no longer reports — owes a new summary, and so does everything
+    /// above it; a node beside it does not.
+    #[test]
+    fn a_node_whose_dependencies_changed_loses_its_summary() {
+        let (previous, mut candidate, edges) = world();
+        let mut candidate_edges = edges.clone();
+        candidate_edges.retain(|e| e.relation_kind.as_deref() != Some("calls"));
+        let mut previous = previous;
+        // The callee's bytes as the candidate holds them: only the call moved.
+        previous.insert(id("callee"), summarized("callee", "new"));
+        let report = carry_summaries(&previous, &edges, &mut candidate, &candidate_edges);
+        assert_eq!(summary_of(&candidate, "caller"), None, "its call is gone");
+        assert_eq!(summary_of(&candidate, "artifact"), None, "above it");
+        assert_eq!(
+            summary_of(&candidate, "callee"),
+            Some("summary of callee".to_owned()),
+            "nothing it depends on changed"
+        );
+        assert_eq!(report.summaries_invalidated, 2, "{report:?}");
     }
 
     /// Mutual recursion is a cycle in the dependency graph: it must settle,
@@ -450,7 +534,7 @@ mod tests {
             edge("ping", "pong", EdgeFamily::DependsOn, Some("calls")),
             edge("pong", "ping", EdgeFamily::DependsOn, Some("calls")),
         ];
-        carry_summaries(&previous, &mut candidate, &edges);
+        carry_summaries(&previous, &edges, &mut candidate, &edges);
         assert_eq!(summary_of(&candidate, "ping"), None);
         assert_eq!(summary_of(&candidate, "pong"), None);
     }
@@ -459,14 +543,14 @@ mod tests {
 
     fn carried_world() -> Vec<CarriedSummary> {
         let (previous, mut candidate, edges) = world();
-        carry_summaries(&previous, &mut candidate, &edges);
+        carry_summaries(&previous, &edges, &mut candidate, &edges);
         carried_summaries(&candidate)
     }
 
     #[test]
     fn only_carried_summaries_owe_a_vector_anchored_at_the_new_generation() {
         let (previous, mut candidate, edges) = world();
-        carry_summaries(&previous, &mut candidate, &edges);
+        carry_summaries(&previous, &edges, &mut candidate, &edges);
         let unrelated = candidate
             .iter()
             .find(|n| n.core.id == id("unrelated"))
@@ -623,7 +707,7 @@ mod tests {
     #[test]
     fn an_empty_previous_carries_nothing() {
         let (_, mut candidate, edges) = world();
-        let report = carry_summaries(&HashMap::new(), &mut candidate, &edges);
+        let report = carry_summaries(&HashMap::new(), &[], &mut candidate, &edges);
         assert_eq!(report, CarryOverReport::default());
         assert!(candidate.iter().all(|n| n.enrichment.is_none()));
     }

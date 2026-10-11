@@ -35,6 +35,8 @@ export type NoticeRequest = {
   looking: boolean;
   /** A private tab: fixed words only, and nothing reaches the phone. */
   private: boolean;
+  /** A terminal's wait that is its agent's idle prompt: nothing was asked. */
+  idle: boolean;
 };
 
 export type DesktopRoute = "system" | "in_app" | "seen" | "off" | "short";
@@ -44,14 +46,25 @@ export type PhoneRoute =
   | "off"
   | "short"
   | "by_board"
+  | "covered"
   | "private"
   | "sink_off"
   | "failed";
 
 export type NoticeOutcome = {
   desktop: DesktopRoute;
+  /**
+   * The system notice was due and could not be shown. The phone's route is
+   * attempted all the same.
+   */
+  desktopError: string | null;
   phone: PhoneRoute;
   phoneError: string | null;
+  /**
+   * The phone was due this wait, but the desktop could not read whether a
+   * board question already covered it, so it pushed without that check.
+   */
+  boardUnchecked: boolean;
 };
 
 /** `NOTICE_OPEN_EVENT` in `src-tauri/src/notices/mod.rs`. */

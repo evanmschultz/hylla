@@ -6,9 +6,11 @@ import {
   type KanbanAttachment,
   type KanbanFreeCard,
 } from "@/lib/hylla";
+import { useWorkingFolder } from "@/lib/workingFolder";
 import { MobileShell } from "@/mobile/MobileShell";
 import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import { loadAppDesign } from "@/styles/tailwindDesign";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -18,7 +20,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { StrictMode } from "react";
 import {
   afterEach,
@@ -29,19 +30,28 @@ import {
   it,
   vi,
 } from "vitest";
-import { attachmentView, formatSize, LINK_NOTE } from "./Attachments";
+import {
+  attachmentView,
+  formatSize,
+  LINK_NOTE,
+  TIME_NOT_RECORDED,
+  typeLabel,
+} from "./Attachments";
 import { attachmentCount } from "./board";
 import { KanbanBoardView } from "./KanbanBoardView";
 import { KanbanCardDetail } from "./KanbanCardDetail";
 
 // The card, its files, the trust question and Hylla's own client run for
 // real. Only the desktop answers, through Tauri's own IPC mock, at the true
-// boundary. Installed before any module loads: some ask the desktop as they
-// import.
+// boundary, each test its own. Between them, and as modules load, a command
+// nobody answered is refused, so a page that asks for something new fails
+// loud.
 await vi.hoisted(async () => {
   const mocks = await import("@tauri-apps/api/mocks");
   mocks.mockWindows("main");
-  mocks.mockIPC(() => null);
+  mocks.mockIPC((cmd) => {
+    throw `the test's desktop has no ${cmd}`;
+  });
 });
 
 afterEach(() => {
@@ -77,10 +87,23 @@ function file(id: string, name: string, media_type: string): KanbanAttachment {
   };
 }
 
-const SHOT = file("a1", "shot.png", "image/png");
+/** When SHOT was added, as the desktop sends it. */
+const SHOT_ADDED = "2026-10-05T14:25:16Z";
+
+const SHOT = {
+  ...file("a1", "shot.png", "image/png"),
+  added_at: SHOT_ADDED,
+  folder: "/Users/dev/project/.hylla/attachments",
+};
 const NOTES = file("a2", "notes.md", "text/markdown");
 const ZIP = file("a3", "bundle.zip", "application/zip");
-const ON_COMMENT = file("a4", "detail.png", "image/png");
+// Attached before the time was kept: the desktop sends `null`.
+const ON_COMMENT = {
+  ...file("a4", "detail.png", "image/png"),
+  author: "developer",
+  added_at: null,
+  folder: "/Users/dev/elsewhere",
+};
 const PAPER = file("a5", "paper.pdf", "application/pdf");
 const ALL = [SHOT, NOTES, ZIP, ON_COMMENT, PAPER];
 
@@ -95,6 +118,7 @@ function boardCard(): KanbanFreeCard {
     version: "v1",
     author: "orchestrator",
     created_seq: 1,
+    topped_seq: 1,
     updated_seq: 2,
     comments: [
       {
@@ -162,6 +186,14 @@ function gatedDesktop(start: Record<string, AttachmentTrust["state"]> = {}) {
         }
         return args.offset === 0 ? new ArrayBuffer(a.size) : new ArrayBuffer(0);
       }
+      case "hylla_attachment_place":
+        return {
+          project: "/Users/dev/project",
+          in_repo: true,
+          folder: "/Users/dev/project/.hylla/attachments",
+          chosen: false,
+          choose_in: "/Users/dev/project/.hylla/attachments",
+        };
       case "hylla_attachment_trust": {
         if (refuseRead !== null) throw refuseRead;
         const a = find(args.attachmentId);
@@ -243,6 +275,66 @@ describe("board attachments", () => {
     expect(attachmentView("application/pdf")).toBe("pdf");
     expect(attachmentView("application/zip")).toBe("other");
     expect(formatSize(2048)).toBe("2.0 KB");
+  });
+
+  it("says each file's type, size, who added it, when, and where it was saved", async () => {
+    expect(typeLabel("image/png")).toBe("PNG image");
+    expect(typeLabel("application/pdf")).toBe("PDF");
+    expect(typeLabel("text/markdown")).toBe("Markdown");
+    expect(typeLabel("application/zip")).toBe("application/zip");
+    gatedDesktop();
+    // Working in a folder inside the project: the place is said from the
+    // project's name, as where new files go is.
+    useWorkingFolder.getState().set("/Users/dev/project/src");
+    try {
+      panel();
+      const when = new Intl.DateTimeFormat(undefined, {
+        dateStyle: "medium",
+        timeStyle: "short",
+      }).format(new Date(SHOT_ADDED));
+      const shot = document.querySelector(
+        `[data-file-id="${SHOT.attachment_id}"]`,
+      ) as HTMLElement;
+      const facts = within(shot).getByTestId("attachment-facts");
+      await waitFor(() =>
+        expect([...facts.children].map((line) => line.textContent)).toEqual([
+          "PNG image · 2.0 KB",
+          `Added by orchestrator · ${when}`,
+          "Saved in project/.hylla/attachments",
+        ]),
+      );
+      // A file is shown with the comment it came with, never on the card's
+      // own list.
+      const comment = document.querySelector(
+        '[data-entry-id="hylla.work@main/comment/c1"]',
+      ) as HTMLElement;
+      const older = within(comment).getByTestId("attachment-facts");
+      expect([...older.children].map((line) => line.textContent)).toEqual([
+        "PNG image · 2.0 KB",
+        `Added by developer · ${TIME_NOT_RECORDED}`,
+        "Saved in /Users/dev/elsewhere",
+      ]);
+      const cardFiles = screen.getByRole("heading", {
+        name: "Linked files (4)",
+      }).parentElement as HTMLElement;
+      expect(
+        cardFiles.querySelector(`[data-file-id="${ON_COMMENT.attachment_id}"]`),
+      ).toBeNull();
+      // A desktop that sends no time or folder: said, never left blank.
+      const chip = document.querySelector(
+        `[data-file-id="${PAPER.attachment_id}"]`,
+      ) as HTMLElement;
+      expect(
+        [...within(chip).getByTestId("attachment-facts").children].map(
+          (line) => line.textContent,
+        ),
+      ).toEqual([
+        "PDF · 2.0 KB",
+        `Added by orchestrator · ${TIME_NOT_RECORDED}`,
+      ]);
+    } finally {
+      useWorkingFolder.getState().set(null);
+    }
   });
 
   it("shows trusted images as thumbnails and every other file as a chip", async () => {
@@ -328,23 +420,24 @@ describe("board attachments", () => {
     const open = await screen.findByTestId("card-file-open");
     const alert = await within(open).findByRole("alert");
     expect(alert.getAttribute("data-tone")).toBe("error");
-    const more = within(alert).getByTestId(
-      "attachment-refusal-more",
-    ) as HTMLDetailsElement;
-    // Everything outside "More" is the short sentence, with no path in it.
+    // "More" is the one fold arrow every fold on a card uses (DL-546 item 1),
+    // never a native disclosure.
+    expect(alert.querySelector("details, summary")).toBeNull();
+    const more = within(alert).getByTestId("attachment-refusal-more");
+    const arrow = within(more).getByRole("button", { name: "Show more" });
+    expect(arrow.getAttribute("aria-expanded")).toBe("false");
+    // Everything shown is the short sentence, with no path in it.
     const outside = alert.cloneNode(true) as HTMLElement;
-    outside.querySelector('[data-testid="attachment-refusal-more"]')?.remove();
+    for (const hidden of outside.querySelectorAll("[hidden]")) hidden.remove();
     const shown = outside.textContent ?? "";
     expect(shown).toContain(
       "The file shot.png can't be read where it was attached.",
     );
     expect(shown).not.toContain("/");
-    expect(more.open).toBe(false);
-    expect(more.textContent).toContain("/Users/dev/Desktop/shot.png");
-    const summary = more.querySelector("summary");
-    const chevron = within(more).getByTestId("attachment-refusal-more-chevron");
-    expect(summary?.contains(chevron)).toBe(true);
-    expect(chevron.getAttribute("aria-hidden")).toBe("true");
+    const path = within(more).getByText(/\/Users\/dev\/Desktop\/shot\.png/);
+    expect(path.closest("[hidden]")).not.toBeNull();
+    fireEvent.click(arrow);
+    expect(path.closest("[hidden]")).toBeNull();
     expect(onOpenFile).not.toHaveBeenCalled();
     // No "Back to card": closing returns to the card.
     expect(within(open).queryByText("Back to card")).toBeNull();
@@ -546,11 +639,17 @@ describe("trust this file?", () => {
     expect(within(open).queryByRole("alert")).toBeNull();
 
     // Two answers, the safe one holding focus; Close leaves it undecided.
+    // The reasons' fold comes first, above the answers.
     expect(
       within(open)
         .getAllByRole("button")
-        .map((b) => b.textContent?.trim()),
-    ).toEqual(["Don't open", "Trust and open", "Close"]);
+        .map((b) => b.textContent?.trim() || b.getAttribute("aria-label")),
+    ).toEqual([
+      "Show why does Hylla ask?",
+      "Don't open",
+      "Trust and open",
+      "Close",
+    ]);
     const deny = within(open).getByRole("button", { name: "Don't open" });
     expect(document.activeElement).toBe(deny);
     expect(deny.hasAttribute("data-focus-ring")).toBe(true);
@@ -573,13 +672,16 @@ describe("trust this file?", () => {
     gatedDesktop();
     panel();
     fireEvent.click(screen.getByRole("button", { name: PAPER_CHIP }));
-    const why = (await screen.findByTestId(
-      "file-trust-why",
-    )) as HTMLDetailsElement;
-    expect(why.open).toBe(false);
-    const summary = why.querySelector("summary");
-    expect(summary?.textContent).toBe("Why does Hylla ask?");
-    expect(summary?.className.split(/\s+/)).toContain("min-h-11");
+    const why = await screen.findByTestId("file-trust-why");
+    const press = within(why).getByRole("button", {
+      name: "Show why does Hylla ask?",
+    });
+    expect(press.getAttribute("aria-expanded")).toBe("false");
+    const bar = why.querySelector<HTMLElement>("[data-fold-bar]");
+    expect(bar?.textContent).toBe("Why does Hylla ask?");
+    expect(bar?.className.split(/\s+/)).toContain("min-h-(--touch-target)");
+    const body = why.querySelector<HTMLElement>("[data-fold-body]");
+    expect(body?.hidden).toBe(true);
     expect([...why.querySelectorAll("li")].map((li) => li.textContent)).toEqual(
       [
         "A file can carry code that attacks the program that opens it.",
@@ -589,12 +691,13 @@ describe("trust this file?", () => {
         "So Hylla does not open a file until you say you trust it.",
       ],
     );
-    expect(why.lastElementChild?.textContent).toBe(
+    expect(body?.lastElementChild?.textContent).toBe(
       "Know how to make this safe for any file? Help build it at github.com/evanmschultz/hylla.",
     );
     expect(why.querySelector("a")).toBeNull();
     fireEvent.click(within(why).getByText("Why does Hylla ask?"));
-    expect(why.open).toBe(true);
+    expect(press.getAttribute("aria-expanded")).toBe("true");
+    expect(body?.hidden).toBe(false);
   });
 
   it("Escape answers nothing: the file stays unopened and is asked about again", async () => {
@@ -824,12 +927,14 @@ describe("the answers to the question stay on screen", () => {
     const deny = within(open).getByRole("button", { name: "Don't open" });
     const footer = [...open.children].find((c) => c.contains(deny));
     const window = layout(open);
+    // The height is cut down to a whole pixel: a fractional one leaves the
+    // footer a fraction of a pixel past the edge of what scrolls it.
     expect([
       window.get("display"),
       window.get("flex-direction"),
       window.scrolls,
       window.get("max-height"),
-    ]).toEqual(["flex", "column", false, "92vh"]);
+    ]).toEqual(["flex", "column", false, "round(down, 92vh, 1px)"]);
     expect(body.parentElement).toBe(open);
     expect(layout(body).scrolls).toBe(true);
     expect(footer).toBeDefined();

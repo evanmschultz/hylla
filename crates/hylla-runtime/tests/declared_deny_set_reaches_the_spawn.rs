@@ -324,7 +324,8 @@ fn shipped_floor_names() -> Vec<String> {
     names
 }
 
-/// The settings every Claude role floor ships (DL-384 unit A1, DL-387 item 4).
+/// The settings every Claude role floor ships (DL-384 unit A1, DL-387 item 4; peer messaging
+/// refused, DL-501).
 fn role_floor_settings() -> serde_json::Value {
     serde_json::json!({
         "autoMemoryEnabled": false,
@@ -333,6 +334,7 @@ fn role_floor_settings() -> serde_json::Value {
         "disableBundledSkills": true,
         "disableWorkflows": true,
         "enableArtifact": false,
+        "crossSessionInbound": "refuse",
         "env": {
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
@@ -373,6 +375,8 @@ async fn every_shipped_floor_is_exactly_this_document() {
         "NotebookEdit",
         "Glob",
         "Grep",
+        "SendMessage",
+        "ListAgents",
     ];
     const CLAUDE_ARGV: &[&str] = &["claude", "-p", "--output-format", "--verbose", "--model"];
     const ROLE_BASE_ARGS: &[&str] = &[
@@ -430,15 +434,7 @@ async fn every_shipped_floor_is_exactly_this_document() {
         ),
         (
             "claude-default",
-            &[
-                "Bash",
-                "Read",
-                "Edit",
-                "Write",
-                "NotebookEdit",
-                "Glob",
-                "Grep",
-            ][..],
+            CLAUDE_DENY,
             &["mcp__hylla__*"][..],
             &[
                 "--permission-mode",
@@ -449,7 +445,7 @@ async fn every_shipped_floor_is_exactly_this_document() {
                 "--tools",
                 "",
             ][..],
-            serde_json::json!({ "autoMemoryEnabled": false }),
+            serde_json::json!({ "autoMemoryEnabled": false, "crossSessionInbound": "refuse" }),
             &["claude", "-p", "--output-format", "--verbose", "--model"][..],
             // ANNOTATED because no shipped set declares a non-empty `config_allow` to infer from.
             &[] as &[&str],

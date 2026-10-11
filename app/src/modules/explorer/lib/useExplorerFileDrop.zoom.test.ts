@@ -83,7 +83,7 @@ describe("an OS file drop on the explorer under page zoom", () => {
           position: { x: 40 * zoom, y: cssY * zoom },
         },
       });
-      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
       expect(copies.destDirs.pop()).toBe(dir);
     }
   });

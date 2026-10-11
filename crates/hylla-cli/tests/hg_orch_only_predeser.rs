@@ -553,11 +553,14 @@ const WITNESS_GROUP_MISSING: &str = "group-not-found";
 /// declared mode token, group name, variable name, query key or workflow identity — nor a phone link a
 /// synthesized `enabled: true` with no address could declare. Reaching any of these proves the
 /// parameters deserialized. The board tools' card, column and question refusals come from the
-/// same stage: a synthesized string names no declared column and no stored card or question.
+/// same stage: a synthesized string names no declared column and no stored card or question. A
+/// synthesized board search setting with embeddings on names no model, or weighs both legs 0.
 ///
 /// ENUMERATED, never "any error": accepting an unnamed tag is how a re-stubbed handler would pass
 /// this test. Each tag owes a nonempty `data` field naming WHAT it refused, asserted below.
-const WITNESS_DECLARATION_REFUSED: [(&str, &str); 13] = [
+const WITNESS_DECLARATION_REFUSED: [(&str, &str); 16] = [
+    ("not-approved", "approved_by"),
+    ("invalid-board-search", "field"),
     ("artifact-type-not-found", "name"),
     ("invalid-covers", "name"),
     ("invalid-query-setting", "key"),
@@ -569,6 +572,7 @@ const WITNESS_DECLARATION_REFUSED: [(&str, &str); 13] = [
     ("invalid-phone-link", "refused"),
     ("invalid-prompt-group", "hylla_error"),
     ("invalid-route-env-name", "column"),
+    ("no-such-terminal", "id"),
     ("unknown-harness-profile", "profile_name"),
     ("workflow-definition-invalid", "field"),
 ];
@@ -759,6 +763,10 @@ fn assert_sm_refusal(wire_name: &str, response: &Value) {
             | "hylla_card_archive"
             | "hylla_card_unarchive"
             | "hylla_card_delete"
+            | "hylla_card_pin"
+            | "hylla_card_edit"
+            | "hylla_card_style"
+            | "hylla_board_column_change"
             | "hylla_board_batch"
     ) {
         "board-write-forbidden"

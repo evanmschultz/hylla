@@ -1,13 +1,35 @@
 // @vitest-environment jsdom
 
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
-import type { HyllaClient, KanbanFreeCard } from "@/lib/hylla";
+import type { KanbanFreeCard } from "@/lib/hylla";
 import { initWorkbench } from "@/modules/workbench/store";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ANSWER_MAX_LINES, KanbanCardDetail } from "./KanbanCardDetail";
+import { COMPOSER_MAX_LINES } from "./Composer";
+import { desktop } from "./desktop.test-support";
+import { KanbanCardDetail } from "./KanbanCardDetail";
+import { openPinnedBox } from "./pinnedBox.test-support";
 
-const BOX = "Your answer to: Which name should the release use?";
+// The card and Hylla's own client run for real; only the desktop answers,
+// through Tauri's own IPC mock (`desktop.test-support.ts`). Installed before
+// any module loads: some ask the desktop as they import.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  // Until a test's own desktop answers, a command is refused, never null.
+  mocks.mockIPC((cmd) => {
+    throw `the test's desktop has no ${cmd}`;
+  });
+});
+
+const BOX = "Your reply to: Which name should the release use?";
 
 function longCard(): KanbanFreeCard {
   return {
@@ -19,6 +41,7 @@ function longCard(): KanbanFreeCard {
     version: "v-long",
     author: "orchestrator",
     created_seq: 1,
+    topped_seq: 1,
     updated_seq: 1,
     comments: [],
     questions: [
@@ -36,10 +59,10 @@ function longCard(): KanbanFreeCard {
 }
 
 function renderPanel() {
-  return render(
+  const shown = render(
     <KanbanCardDetail
       card={longCard()}
-      client={{} as HyllaClient}
+      client={desktop({}).client}
       onAnswered={vi.fn()}
       onClose={vi.fn()}
       onDeleted={vi.fn()}
@@ -47,13 +70,16 @@ function renderPanel() {
       onMoved={vi.fn()}
     />,
   );
+  // The box starts folded; the person opens it to write.
+  openPinnedBox();
+  return shown;
 }
 
 /** One line of text, and the box's padding around its lines. */
 const LINE_PX = 24;
 const PAD_PX = 24;
 const ONE_LINE_PX = LINE_PX + PAD_PX;
-const CAP_PX = ANSWER_MAX_LINES * LINE_PX + PAD_PX;
+const CAP_PX = COMPOSER_MAX_LINES * LINE_PX + PAD_PX;
 
 let scrollerHeight = 0;
 
@@ -75,7 +101,7 @@ beforeEach(async () => {
       return 0;
     },
   );
-  // An unsent answer is kept on the device: each test gets a store of its own.
+  // An unsent reply is kept on the device: each test gets a store of its own.
   stubDraftStorage();
   vi.stubGlobal("innerHeight", 900);
   vi.stubGlobal("innerWidth", 1400);
@@ -84,11 +110,20 @@ beforeEach(async () => {
 // vitest here does not clean up after itself.
 afterEach(() => {
   cleanup();
+  clearMocks();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
-describe("KanbanCardDetail answer box", () => {
+describe.each([
+  ["the desktop build", "development"],
+  ["the phone build", "mobile"],
+])("the pinned box on %s", (_build, mode) => {
+  beforeEach(() => {
+    vi.stubEnv("MODE", mode);
+  });
+
   it("starts as one line, grows with what is typed, and shrinks back", () => {
     renderPanel();
     const box = screen.getByLabelText(BOX) as HTMLTextAreaElement;
@@ -104,7 +139,7 @@ describe("KanbanCardDetail answer box", () => {
     expect(box.style.height).toBe(`${ONE_LINE_PX}px`);
   });
 
-  it(`stops at ${ANSWER_MAX_LINES} lines and scrolls inside, however much room the panel has`, () => {
+  it(`stops at ${COMPOSER_MAX_LINES} lines and scrolls inside, however much room the panel has`, () => {
     // A tall panel on a tall window: room for far more than the cap.
     scrollerHeight = 2000;
     vi.stubGlobal("innerHeight", 2400);
@@ -114,25 +149,61 @@ describe("KanbanCardDetail answer box", () => {
     expect(box.style.height).toBe(`${CAP_PX}px`);
     expect(box.style.overflowY).toBe("auto");
     // Six lines is what the developer asked for: "about six".
-    expect(ANSWER_MAX_LINES).toBe(6);
+    expect(COMPOSER_MAX_LINES).toBe(6);
   });
 
-  it("sits in the flow under its question, never pinned over it", () => {
-    for (const height of [120, 400, 800, 2000]) {
-      scrollerHeight = height;
-      renderPanel();
-      const form = screen.getByTestId("kanban-answer-form");
-      expect(form.className).not.toMatch(/\bsticky\b/);
-      expect(form.className).not.toMatch(/\bfixed\b/);
-      cleanup();
-    }
+  it.each([
+    120, 400, 800, 2000,
+  ])("is pinned under the thread, outside what scrolls, with a %ipx thread", (height) => {
+    scrollerHeight = height;
+    renderPanel();
+    const body = screen.getByTestId("kanban-card-body");
+    const dock = screen
+      .getByTestId("kanban-card-detail")
+      .querySelector<HTMLElement>("[data-card-dock]");
+    if (dock === null) throw new Error("no pinned box");
+    const form = screen.getByTestId("kanban-answer-form");
+    // A sibling after the thread, never inside it and never over it.
+    expect(dock.parentElement).toBe(body.parentElement);
+    expect(body.nextElementSibling).toBe(dock);
+    expect(body.contains(form)).toBe(false);
+    expect(dock.contains(form)).toBe(true);
+    expect(`${dock.className} ${form.className}`).not.toMatch(
+      /\b(sticky|fixed|absolute)\b/,
+    );
+    // The thread asks for four lines of the room; in a short window it and
+    // the box's area give way together, each scrolling. The layout itself is
+    // measured in the browser (`board-long-question.spec.ts`).
+    expect(body.className).toMatch(/\bflex-\[1_1_6rem\]/);
+    expect(dock.className).toMatch(/\bmin-h-0\b/);
+    expect(dock.className).toMatch(/\boverflow-y-auto\b/);
+  });
+
+  // Six lines and a file left the thread a sliver on a phone. The thread
+  // keeps a floor of its own, in rem, and the box scrolls inside what is left.
+  it("leaves the thread a usable least height however tall the box grows", () => {
+    renderPanel();
+    const thread = screen.getByTestId("kanban-card-body");
+    expect(thread.className).toMatch(/\bmin-h-\[min\(\d+(\.\d+)?rem,\d+%\)\]/);
+    expect(thread.className).not.toMatch(/\bmin-h-0\b/);
   });
 
   it("has no drag handle, so no remembered height can open it tall", () => {
     renderPanel();
-    expect(screen.queryByRole("separator", { name: "Resize answer box" })).toBe(
-      null,
+    expect(screen.queryByRole("separator")).toBe(null);
+  });
+
+  it("keeps its text off its edges, and the thread's text off the thread's", () => {
+    renderPanel();
+    const box = screen.getByLabelText(BOX);
+    // Wider than the rounded ends, so no letter runs into the curve.
+    expect(box.className).toMatch(/\bpx-4\b/);
+    const item = within(screen.getByTestId("kanban-questions")).getByRole(
+      "listitem",
+      { name: "Which name should the release use?" },
     );
+    expect(item.className).toMatch(/\bpx-4\b/);
+    expect(item.className).toMatch(/\bpy-3\b/);
   });
 });
 
@@ -145,31 +216,5 @@ describe("KanbanCardDetail size", () => {
     expect(card.className).toMatch(/\bflex-1\b/);
     expect(card.getAttribute("style")).toBeNull();
     expect(screen.queryByRole("separator")).toBe(null);
-  });
-});
-
-describe("KanbanCardDetail answer box on the phone build", () => {
-  beforeEach(() => {
-    vi.stubEnv("MODE", "mobile");
-  });
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
-
-  it("the phone's card has no width handle; the box is the same", () => {
-    renderPanel();
-    expect(screen.queryByRole("separator", { name: "Resize panel" })).toBe(
-      null,
-    );
-    expect(screen.queryByRole("separator", { name: "Resize answer box" })).toBe(
-      null,
-    );
-    expect(screen.getByTestId("kanban-answer-form").className).not.toMatch(
-      /\bsticky\b/,
-    );
-    const box = screen.getByLabelText(BOX) as HTMLTextAreaElement;
-    expect(box.style.height).toBe(`${ONE_LINE_PX}px`);
-    fireEvent.change(box, { target: { value: "line\n".repeat(40) } });
-    expect(box.style.height).toBe(`${CAP_PX}px`);
   });
 });

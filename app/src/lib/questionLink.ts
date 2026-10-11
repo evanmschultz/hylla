@@ -29,6 +29,16 @@ export function requestQuestion(id: string): void {
   changed();
 }
 
+/**
+ * Whether a question was asked for since this page loaded, settled or not.
+ * The board settles a tap as soon as it opens the card, but the phone's
+ * launch mirror can finish listing the desktop's terminals after that, and
+ * must not then put a terminal over the card the person tapped to read.
+ */
+export function questionRequestedThisLaunch(): boolean {
+  return seq > 0;
+}
+
 /** The board opened it, or the person dismissed it. */
 export function settleQuestion(which: LinkedQuestion): void {
   if (pending?.seq !== which.seq) return;
@@ -68,6 +78,14 @@ export function leaveLinkedQuestion(): void {
 }
 
 /**
+ * The reader went somewhere else on their own, as the board's home: the
+ * screen a tap took them from is no longer where closing a card goes.
+ */
+export function forgetLinkedReturn(): void {
+  returnFor = null;
+}
+
+/**
  * Brings the board to the front while a tapped question waits for it. Another
  * tab taking the front before the board has read — the phone attaching the
  * desktop's session on connect — brings it back, until the board settles the
@@ -75,11 +93,15 @@ export function leaveLinkedQuestion(): void {
  *
  * `leaving` is asked once per tap, before the board comes forward, for how to
  * return to the screen on the front now.
+ *
+ * Nothing moves until `restored`: putting the saved tabs back sets the saved
+ * front tab, which would replace a board opened before it.
  */
 export function useOpenBoardOnLinkedQuestion(
   openBoard: () => void,
   boardShown: boolean,
-  leaving?: () => () => void,
+  leaving: (() => () => void) | undefined,
+  restored: boolean,
 ): void {
   const linked = useLinkedQuestion();
   const open = React.useRef(openBoard);
@@ -87,15 +109,19 @@ export function useOpenBoardOnLinkedQuestion(
   const leave = React.useRef(leaving);
   leave.current = leaving;
   React.useEffect(() => {
-    if (linked === null) return;
+    if (linked === null || !restored) return;
     // The first screen this tap found is the one it took the reader from; a
     // tab that pushed in front of the board afterwards was never theirs.
+    // A tap landing on a board an earlier tap brought forward keeps that
+    // tap's way back: the reader still came from the screen before it.
     if (returnFor?.seq !== linked.seq) {
       returnFor = {
         seq: linked.seq,
-        back: boardShown ? null : (leave.current?.() ?? null),
+        back: boardShown
+          ? (returnFor?.back ?? null)
+          : (leave.current?.() ?? null),
       };
     }
     if (!boardShown) open.current();
-  }, [linked, boardShown]);
+  }, [linked, boardShown, restored]);
 }

@@ -82,7 +82,7 @@ function fileIcon(f: FileAttachment): ReactNode {
       <img
         src={f.url}
         alt=""
-        className="size-4 shrink-0 rounded object-cover"
+        className="size-4 shrink-0 rounded-sm object-cover"
       />
     );
   }
@@ -97,7 +97,7 @@ function fileIcon(f: FileAttachment): ReactNode {
     );
   }
   return (
-    <span className="shrink-0 font-mono text-[0.625rem] opacity-70">
+    <span className="shrink-0 font-mono text-small opacity-70">
       {extOf(f.name)}
     </span>
   );

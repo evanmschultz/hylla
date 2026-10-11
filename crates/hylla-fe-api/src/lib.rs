@@ -1,7 +1,6 @@
 //! FE contract for the Hylla desktop app.
 //!
-//! Per `docs/archive/RUST_REWRITE_EVALUATION.md`'s `hylla-fe-api` sketch, this crate
-//! is shared by two front ends over the same [`api::FeApi`] trait: the
+//! This crate is shared by two front ends over the same [`api::FeApi`] trait: the
 //! `bin/devserver.rs` axum server (JSON, the Playwright e2e target,
 //! since a "binding-less Vite dev server" was the exact v1 postmortem
 //! failure this rebuild fixes) and, in a later wave, a thin
@@ -9,15 +8,37 @@
 //! a second, parallel path — both hold the same `Arc<dyn FeApi>`.
 
 pub mod api;
+/// A new file attached from the app, saved into the project's attachments
+/// folder and attached by reference; feature-gated with the board it lands on.
+#[cfg(feature = "work-board")]
+pub mod attachment_save;
+/// The person's board control: pins, edits, kinds and colours, history, and
+/// the board's columns and declarations; feature-gated with the board.
+#[cfg(feature = "work-board")]
+pub mod board_control;
+/// One search over the board, and the setting that turns board embeddings on;
+/// feature-gated with the board it searches.
+#[cfg(feature = "work-board")]
+pub mod board_search;
 /// The developer answers a card's question and the run waiting on it resumes;
 /// feature-gated because it binds the runtime that drives the run.
 #[cfg(feature = "card-answer")]
 pub mod card_answer;
+/// The person makes a card or comments on one, with the files they added.
+#[cfg(feature = "work-board")]
+pub mod card_write;
 pub mod dto;
+/// A copy of a card's file for another app to mark up, where the desktop has
+/// no markup tools of its own (DL-585 item 3).
+#[cfg(feature = "work-board")]
+pub mod markup;
 /// The HTTP route table over [`FeApi`], feature-gated so the default contract
 /// build links no `hylla-settings`/`hylla-workflow`.
 #[cfg(feature = "router")]
 pub mod router;
+/// Files saved for a send, settled once it lands or waits past its keep.
+#[cfg(feature = "work-board")]
+pub mod unsent_upload;
 /// The kanban board read over `work.db`, feature-gated because `hylla-work`
 /// binds the storage adapter.
 #[cfg(feature = "work-board")]
@@ -42,9 +63,12 @@ pub use hylla_work::Author;
 /// `work.db` it holds.
 #[cfg(feature = "work-board")]
 pub use hylla_work::{
-    AttachPolicy, AttachmentFile, DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind, WorkNode,
-    WorkNodeKind, plain_size, probe_all,
+    AttachPolicy, AttachmentFile, DEVELOPER, DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind,
+    WorkLimits, WorkNode, WorkNodeKind, plain_size, probe_all,
 };
+/// What a host needs to keep the bell's notices in the `work.db` it holds.
+#[cfg(feature = "work-board")]
+pub use hylla_work::{NewNotice, Notice, NoticeKind as BellKind, NoticeSource as BellSource};
 /// Re-exported so a host opens `work.db` through the seam it already holds,
 /// never a second dep edge that could resolve the path differently.
 #[cfg(feature = "work-board")]
@@ -54,14 +78,17 @@ pub use hylla_work::{WorkError, WorkGraph};
 pub use api::SettingsPromptGate;
 pub use api::{FeApi, IngestDeclared, LanguageServerSource, LiveFeApi, PromptProfileGate};
 pub use dto::{
-    ArtifactSummary, ArtifactTypeChoice, CardAnswerOutcome, CardAnswerRequest, CardArchiveRequest,
-    CardChangeOutcome, CardDeleteOutcome, CardDeleteRequest, CardMoveRequest,
-    DECL_LEVEL_EXCLUDED_KINDS, EnrichmentCoverage, FeError, GraphExclusions, GraphNode, GraphView,
-    GraphViewQuery, IngestChoices, IngestRequest, IngestSummary, IngestTypeDefaultRequest,
-    KanbanAttachment, KanbanBoard, KanbanBoardMark, KanbanCard, KanbanCardRead, KanbanColumn,
-    KanbanEntry, KanbanFreeCard, KanbanQuestion, KanbanRun, NodeDetail, PromptSetChoice,
-    SearchRequest, ServerWithoutReadySignal, UnservedLanguage, VectorMode, VectorRefusal,
-    WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest, parse_node_id,
+    ArchivedLaneRequest, ArtifactSummary, ArtifactTypeChoice, BoardColumnRequest, BoardTagRequest,
+    CardAnswerOutcome, CardAnswerRequest, CardArchiveRequest, CardChangeOutcome,
+    CardCommentRequest, CardCreateRequest, CardDeleteOutcome, CardDeleteRequest, CardEditRequest,
+    CardMoveRequest, CardPinRequest, CardStyleRequest, CardWriteOutcome, DECL_LEVEL_EXCLUDED_KINDS,
+    EnrichmentCoverage, FeError, GraphExclusions, GraphNode, GraphView, GraphViewQuery,
+    IngestChoices, IngestRequest, IngestSummary, IngestTypeDefaultRequest, KanbanAttachment,
+    KanbanBoard, KanbanBoardMark, KanbanCard, KanbanCardRead, KanbanCardVersion, KanbanColumn,
+    KanbanCopyOf, KanbanEntry, KanbanFreeCard, KanbanQuestion, KanbanReceipt, KanbanRun, KanbanTag,
+    MarkupCopy, MarkupOriginal, NodeDetail, PromptSetChoice, SearchRequest,
+    ServerWithoutReadySignal, UnservedLanguage, VectorMode, VectorRefusal, WorkflowEvent,
+    WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest, parse_node_id,
     passes_decl_level_filter,
 };
 /// DL-163: the ONE path by which `app/src-tauri` reaches the shared

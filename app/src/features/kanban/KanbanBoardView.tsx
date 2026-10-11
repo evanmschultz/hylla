@@ -10,24 +10,34 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import type { KanbanBoard, KanbanCard, KanbanFreeCard } from "@/lib/hylla";
+import { cn } from "@/lib/utils";
 import type { ReactElement } from "react";
 import { LinkMark } from "./Attachments";
 import { attachmentCount, layoutBoard } from "./board";
-import { DEFAULT_SORT, NO_FILTER, viewBoard } from "./boardView";
+import {
+  DEFAULT_SORT,
+  MATCH_MARK,
+  type MatchMark,
+  NO_FILTER,
+  viewBoard,
+} from "./boardView";
 import { unseenOn } from "./seen";
 
 /** Opens a card's detail; the button is handed back so focus can return to it. */
 export type OpenCard = (cardId: string, opener: HTMLButtonElement) => void;
 
 /** What a card's name adds while it wears the bubble. */
-export const NEW_WORDS = ", new";
+const NEW_WORDS = ", new";
 
 /**
- * The bubble on a card's upper-right corner while it asks something this
- * reader has not opened yet (`seen.ts`). Drawn only: the card's own name says
- * "new", so it is read out once.
+ * The bubble on a card's upper-right corner while it asks something, or holds
+ * a comment someone else wrote, that this reader has not opened yet
+ * (`seen.ts`). Drawn only: the card's own name says
+ * "new", so it is read out once. While it shows, the card's words are bold at
+ * their usual size: bold marks attention, never structure, and is never
+ * larger (DL-598 items 3 and 4).
  */
-export function UnseenBubble(): ReactElement {
+function UnseenBubble(): ReactElement {
   return (
     <span
       aria-hidden
@@ -37,16 +47,36 @@ export function UnseenBubble(): ReactElement {
   );
 }
 
+/** What a card's name adds while the search found it outside its own text. */
+function markWords(mark: MatchMark | undefined): string {
+  return mark === undefined ? "" : `, found ${MATCH_MARK[mark].toLowerCase()}`;
+}
+
+/**
+ * Where the search found a card whose own text does not show why: in a
+ * comment, a question, an answer, or by meaning (DL-560). Drawn only; the
+ * card's name says it.
+ */
+function FoundMark({ mark }: { mark: MatchMark }): ReactElement {
+  return (
+    <Badge variant="secondary" aria-hidden data-match-mark={mark}>
+      {MATCH_MARK[mark]}
+    </Badge>
+  );
+}
+
 /** One card: `data-step-key` is the step instance; annotation counts show only
  * when non-zero so an unannotated card stays a single line. A button, so the
  * detail opens from the keyboard as from the pointer. */
 function StepCard({
   card,
   unseen,
+  mark,
   onOpenCard,
 }: {
   card: KanbanCard;
   unseen: boolean;
+  mark?: MatchMark;
   onOpenCard?: OpenCard;
 }): ReactElement {
   const comments = card.comments.length;
@@ -58,14 +88,19 @@ function StepCard({
       type="button"
       data-step-key={card.step_key}
       data-card-id={card.id}
-      aria-label={`Open card ${card.step_key}${unseen ? NEW_WORDS : ""}`}
+      aria-label={`Open card ${card.step_key}${markWords(mark)}${unseen ? NEW_WORDS : ""}`}
       onClick={(e) => onOpenCard?.(card.id, e.currentTarget)}
-      className="relative flex w-full items-center justify-between gap-2 rounded-md border bg-background px-2 py-1.5 text-left text-xs font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+      data-attention={unseen ? "" : undefined}
+      className={cn(
+        "relative flex w-full items-center justify-between gap-2 rounded-md border bg-background px-2 py-1.5 text-left text-body text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+        unseen && "font-bold",
+      )}
       title={card.step_key}
     >
       {unseen && <UnseenBubble />}
       <span className="truncate">{card.step_key}</span>
       <span className="flex shrink-0 gap-1">
+        {mark !== undefined && <FoundMark mark={mark} />}
         {comments > 0 && (
           <Badge variant="outline" aria-label={`${comments} comments`}>
             {comments}c
@@ -89,10 +124,12 @@ function StepCard({
 function BoardCard({
   card,
   unseen,
+  mark,
   onOpenCard,
 }: {
   card: KanbanFreeCard;
   unseen: boolean;
+  mark?: MatchMark;
   onOpenCard?: OpenCard;
 }): ReactElement {
   const open = card.questions.filter((q) => q.answers.length === 0).length;
@@ -102,14 +139,19 @@ function BoardCard({
     <button
       type="button"
       data-board-card-id={card.id}
-      aria-label={`Open ${card.title}${open > 0 ? `, ${open} open question${open === 1 ? "" : "s"}` : ""}${files > 0 ? `, ${filesText}` : ""}${unseen ? NEW_WORDS : ""}`}
+      aria-label={`Open ${card.title}${markWords(mark)}${open > 0 ? `, ${open} open question${open === 1 ? "" : "s"}` : ""}${files > 0 ? `, ${filesText}` : ""}${unseen ? NEW_WORDS : ""}`}
       onClick={(e) => onOpenCard?.(card.id, e.currentTarget)}
-      className="relative flex w-full flex-col items-start gap-1 rounded-md border border-primary/40 bg-background px-2 py-1.5 text-left text-sm font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+      data-attention={unseen ? "" : undefined}
+      className={cn(
+        "relative flex w-full flex-col items-start gap-1 rounded-md border border-primary/40 bg-background px-2 py-1.5 text-left text-body text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+        unseen && "font-bold",
+      )}
     >
       {unseen && <UnseenBubble />}
       <span className="break-words">{card.title}</span>
-      {(open > 0 || files > 0) && (
+      {(mark !== undefined || open > 0 || files > 0) && (
         <span className="flex flex-wrap gap-1">
+          {mark !== undefined && <FoundMark mark={mark} />}
           {open > 0 && (
             <Badge variant="secondary" aria-hidden>
               {open} open
@@ -134,6 +176,7 @@ function BoardCard({
 export function KanbanBoardView({
   board,
   shown,
+  marks,
   onlyColumn = null,
   runId,
   seen,
@@ -146,6 +189,8 @@ export function KanbanBoardView({
   board: KanbanBoard;
   /** The cards to show, in order ({@link viewBoard}); newest first by default. */
   shown?: KanbanBoard;
+  /** Where the search found each card it added, by id ({@link viewBoard}). */
+  marks?: ReadonlyMap<string, MatchMark>;
   /** Show this one declared column; `null` shows them all. */
   onlyColumn?: string | null;
   /** The run whose steps show; `null` shows board cards only. */
@@ -204,10 +249,15 @@ export function KanbanBoardView({
             className="flex w-[78%] shrink-0 snap-start flex-col gap-2 rounded-lg border bg-card/40 p-2 @min-[28rem]:w-[44%] @min-[40rem]:w-56"
           >
             <div className="flex items-center justify-between px-1">
-              <span data-column-label="" className="text-sm font-medium">
+              <span data-column-label="" className="text-section">
                 {label}
               </span>
-              <Badge variant="outline" data-testid={`kanban-count-${name}`}>
+              {/* A count: round, one digit a circle (DL-551). */}
+              <Badge
+                variant="outline"
+                data-testid={`kanban-count-${name}`}
+                className="h-5 min-w-5 rounded-full px-1.5"
+              >
                 {cards.length + boardCards.length}
               </Badge>
             </div>
@@ -219,6 +269,7 @@ export function KanbanBoardView({
                   key={card.id}
                   card={card}
                   unseen={seen !== undefined && unseenOn(card, seen)}
+                  mark={marks?.get(card.id)}
                   onOpenCard={onOpenCard}
                 />
               ))}
@@ -227,6 +278,7 @@ export function KanbanBoardView({
                   key={card.id}
                   card={card}
                   unseen={seen !== undefined && unseenOn(card, seen)}
+                  mark={marks?.get(card.id)}
                   onOpenCard={onOpenCard}
                 />
               ))}

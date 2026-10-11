@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import { fireEvent } from "@testing-library/dom";
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import type { Terminal } from "@xterm/xterm";
 import {
   afterEach,
   beforeAll,
@@ -11,118 +12,87 @@ import {
   it,
   vi,
 } from "vitest";
+import {
+  DesktopIpc,
+  DesktopMirror,
+  drawnWithWebgl,
+  type IpcAnswer,
+  installTerminalHost,
+  layOutCells,
+  parsed,
+  remeasure,
+  resized,
+} from "../terminalBoundary.test-support";
 
-const pool = vi.hoisted(() => {
-  const resized = new Set<() => void>();
-  const moved = new Set<() => void>();
-  const term = {
-    cols: 80,
-    rows: 24,
-    options: { fontSize: 14 } as { fontSize: number },
-    // Rows back through the history; 0 is the newest.
-    scrolledBack: 0,
-    scrollToBottom() {
-      this.scrolledBack = 0;
-    },
-    buffer: {
-      active: { cursorX: 0, cursorY: 0 },
-      onBufferChange: () => ({ dispose: () => {} }),
-    },
-    onCursorMove: (fn: () => void) => {
-      moved.add(fn);
-      return { dispose: () => moved.delete(fn) };
-    },
-    onResize: (fn: () => void) => {
-      resized.add(fn);
-      return { dispose: () => resized.delete(fn) };
-    },
-    _core: {
-      _renderService: {
-        dimensions: { css: { cell: { width: 8.4, height: 17.5 } } },
-      },
-    },
-  };
-  return { term, resized, moved };
-});
+vi.mock("@xterm/addon-webgl", () => import("../terminalBoundary.test-support"));
 
-vi.mock("./rendererPool", () => ({
-  getLiveSlotForLeaf: () => ({ term: pool.term }),
-}));
+/** The phone's own shell's output channel, once `pty_open` handed it over. */
+let shellOutput: { onmessage: (m: ArrayBuffer) => void } | null = null;
+/**
+ * The desktop, across IPC: a phone's own shell opens as pty 900, and it knows
+ * no installed font by the names these tests try.
+ */
+const desktop: IpcAnswer = (cmd, args) => {
+  if (cmd === "installed_font_family") {
+    throw { kind: "not_installed", family: (args as { name: string }).name };
+  }
+  if (cmd === "pty_open") {
+    shellOutput = (args as { onData: typeof shellOutput }).onData;
+    return 900;
+  }
+  return null;
+};
+const ipc = new DesktopIpc().install();
+const mirror = new DesktopMirror(ipc, desktop);
+installTerminalHost();
 
-const said = vi.hoisted(() => ({ screens: [] as [number, number, number][] }));
+/** A face whose glyph is 0.6 px wide and 1.25 px tall per px of font. */
+const SCALING = (font: number) => ({ width: 0.6 * font, height: 1.25 * font });
+layOutCells(SCALING);
+/** Device pixels fine enough that the renderer's cell is the glyph itself. */
+const FINE = 1000;
 
-vi.mock("./useTerminalSession", () => ({
-  reportRemoteScreen: (leafId: number, cols: number, rows: number) => {
-    said.screens.push([leafId, cols, rows]);
-  },
-}));
+const session = await import("./useTerminalSession");
+const pool = await import("./rendererPool");
+const { usePreferencesStore } = await import("@/modules/settings/preferences");
 
-const prefs = vi.hoisted(() => {
-  // The terminal's own font, so each case below moves one setting of it.
-  const base = {
-    fontSize: 14,
-    codeFontFamily: "",
-    terminalFontOverride: true,
-    terminalFontSize: 13,
-    phoneTerminalFontSize: 13,
-    terminalFontFamily: "",
-    terminalFontWeight: "normal",
-    terminalLetterSpacing: 0,
-  };
-  const listeners = new Set<
-    (now: Record<string, unknown>, before: Record<string, unknown>) => void
-  >();
-  return { base, now: { ...base } as Record<string, unknown>, listeners };
-});
+/** The reader's settings: the terminal's own font, at 13. */
+const READER = {
+  fontSize: 14,
+  codeFontFamily: "",
+  terminalFontOverride: true,
+  terminalFontSize: 13,
+  phoneTerminalFontSize: 13,
+  terminalFontFamily: "",
+  terminalFontWeight: "normal",
+  terminalLetterSpacing: 0,
+};
 
 /** A settings write, as the store makes one: subscribers hear it at once. */
 function setPrefs(patch: Record<string, unknown>): void {
-  const before = prefs.now;
-  prefs.now = { ...before, ...patch };
-  for (const fn of [...prefs.listeners]) fn(prefs.now, before);
+  usePreferencesStore.setState(patch);
 }
 
-vi.mock("@/modules/settings/preferences", () => ({
-  usePreferencesStore: {
-    getState: () => prefs.now,
-    subscribe: (
-      fn: (
-        now: Record<string, unknown>,
-        before: Record<string, unknown>,
-      ) => void,
-    ) => {
-      prefs.listeners.add(fn);
-      return () => prefs.listeners.delete(fn);
-    },
-  },
-}));
-
-// jsdom ships none; the hook only needs it to exist.
-class NoopResizeObserver {
-  observe(): void {}
-  disconnect(): void {}
-  unobserve(): void {}
-}
-vi.stubGlobal("ResizeObserver", NoopResizeObserver);
-
-// The first import transforms the settings graph; paid once here rather than
-// inside whichever test happens to run first.
 beforeAll(async () => {
+  // The first import transforms the settings graph; paid once here rather than
+  // inside whichever test happens to run first.
   await import("./mirrorFit");
 }, 60_000);
 
-afterEach(() => {
-  pool.term.options.fontSize = 14;
-  pool.term.cols = 80;
-  pool.term.rows = 24;
-  pool.term.buffer.active.cursorY = 0;
-  pool.term.scrolledBack = 0;
-  // The whole object: a case may have put a cell that follows the font here.
-  pool.term._core._renderService.dimensions.css = {
-    cell: { width: 8.4, height: 17.5 },
-  };
-  said.screens.length = 0;
-  prefs.now = { ...prefs.base };
+beforeEach(() => {
+  ipc.reset(ipc.answer);
+  setPrefs(READER);
+});
+
+afterEach(async () => {
+  cleanup();
+  await frame();
+  for (const s of session.terminalDebugStats().sessions)
+    session.disposeSession(s.leafId);
+  layOutCells(SCALING);
+  setPrefs(READER);
+  shellOutput = null;
+  document.body.replaceChildren();
 });
 
 const frame = () =>
@@ -138,12 +108,20 @@ const settled = () =>
     await new Promise((r) => requestAnimationFrame(() => r(null)));
   });
 
+/** Every screen this phone told the desktop for `leaf`, in order. */
+const screens = (leaf: number) =>
+  ipc
+    .argsOf("pty_resize")
+    .map((a) => a as { id: number; cols: number; rows: number })
+    .filter((a) => a.id === leaf)
+    .map((a) => [leaf, a.cols, a.rows] as [number, number, number]);
+
 /** Every screen said for `leaf`, once each, in the order first said. */
 const distinct = (leaf: number) => [
-  ...new Set(
-    said.screens.filter(([l]) => l === leaf).map(([, c, r]) => `${c}x${r}`),
-  ),
+  ...new Set(screens(leaf).map(([, c, r]) => `${c}x${r}`)),
 ];
+
+const lastScreen = (leaf: number) => screens(leaf).pop() as number[];
 
 const two = (gap: number) => [
   { clientX: 0, clientY: 0 },
@@ -159,15 +137,96 @@ function view(width: number, height: number): HTMLDivElement {
   return el;
 }
 
-async function mount() {
+/**
+ * A leaf mirroring desktop session `leaf` through the phone's real session,
+ * its grid `cols`x`rows` as the desktop sizes it, drawn by the app's renderer
+ * at `dpr`. Writes reach it as the desktop's output.
+ */
+async function mirrored(
+  leaf: number,
+  { cols = 80, rows = 24, dpr = FINE } = {},
+) {
+  const connection = await mirror.connection();
+  renderHook(() =>
+    session.useTerminalSession({
+      leafId: leaf,
+      container: { current: document.createElement("div") },
+      visible: true,
+      remote: { connection, sessionId: leaf },
+    }),
+  );
+  await waitFor(() => expect(pool.getSlotForLeaf(leaf)).not.toBeNull());
+  await waitFor(() => expect(mirror.attaches()).toContain(leaf));
+  const term = pool.getSlotForLeaf(leaf)?.term as Terminal;
+  drawnWithWebgl(term, dpr);
+  const grid = {
+    term,
+    /** The desktop resizing its terminal to `cols`x`rows`. */
+    async sizeTo(c: number, r: number) {
+      mirror.send({ kind: "size", cols: c, rows: r });
+      await parsed(term);
+    },
+    /** The desktop's output, parsed. */
+    async output(text: string) {
+      mirror.send({ kind: "output", data: new TextEncoder().encode(text) });
+      await parsed(term);
+    },
+  };
+  await grid.sizeTo(cols, rows);
+  return grid;
+}
+
+/** The phone's own terminal on `leaf`, fitted to `cols`x`rows` of its box. */
+async function own(leaf: number, cols: number, rows: number) {
+  renderHook(() =>
+    session.useTerminalSession({
+      leafId: leaf,
+      container: { current: document.createElement("div") },
+      visible: true,
+    }),
+  );
+  await waitFor(() => expect(pool.getSlotForLeaf(leaf)).not.toBeNull());
+  await waitFor(() => expect(shellOutput).not.toBeNull());
+  const term = pool.getSlotForLeaf(leaf)?.term as Terminal;
+  drawnWithWebgl(term, FINE);
+  // The pool's fit of its box.
+  term.resize(cols, rows);
+  return {
+    term,
+    async output(text: string) {
+      shellOutput?.onmessage(new TextEncoder().encode(text).buffer);
+      await parsed(term);
+    },
+  };
+}
+
+/** The cursor to `row`, `col` (0-based), as a program moves it. */
+const at = (row: number, col = 0) => `\x1b[${row + 1};${col + 1}H`;
+
+/** `count` rows of text from the top, then the cursor to `row`. */
+const written = (count: number, row: number) =>
+  `${"x\r\n".repeat(count - 1)}x${at(row)}`;
+
+/** The renderer's cell as the app draws it now. */
+const cellOf = (term: Terminal) =>
+  (
+    term as unknown as {
+      _core: {
+        _renderService: {
+          dimensions: { css: { cell: { width: number; height: number } } };
+        };
+      };
+    }
+  )._core._renderService.dimensions.css.cell;
+
+async function mount(leaf = 1) {
   const { useMirrorFit } = await import("./mirrorFit");
+  const grid = await mirrored(leaf);
   const el = view(390, 700);
   const ref = { current: el };
-  renderHook(() => useMirrorFit(1, true, ref));
-  await act(async () => {
-    await new Promise((r) => requestAnimationFrame(() => r(null)));
-  });
-  return el;
+  renderHook(() => useMirrorFit(leaf, true, ref));
+  await frame();
+  return { el, term: grid.term };
 }
 
 describe("useMirrorFit screen", () => {
@@ -180,13 +239,12 @@ describe("useMirrorFit screen", () => {
    */
   it("tells the session the grid this screen holds at the reader's font", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
+    await mirrored(7);
     const ref = { current: view(400, 700) };
     renderHook(() => useMirrorFit(7, true, ref));
-    await act(async () => {
-      await new Promise((r) => requestAnimationFrame(() => r(null)));
-    });
+    await frame();
 
-    expect(said.screens[said.screens.length - 1]).toEqual([7, 51, 43]);
+    expect(lastScreen(7)).toEqual([7, 51, 43]);
   });
 
   /**
@@ -198,10 +256,12 @@ describe("useMirrorFit screen", () => {
   it("says one screen through the grid moving and the cell re-measuring", async () => {
     // Drawn at the reader's font from the start: a screen counted at another
     // font is counted once more at this one, which is not the echo.
-    // A hook left mounted on the same terminal would set its font too.
-    cleanup();
-    pool.term.options.fontSize = 13;
-    await mount();
+    const { useMirrorFit } = await import("./mirrorFit");
+    const { term, sizeTo } = await mirrored(1);
+    term.options.fontSize = 13;
+    const el = view(390, 700);
+    renderHook(() => useMirrorFit(1, true, { current: el }));
+    await frame();
     expect(distinct(1)).toHaveLength(1);
     const [cols, rows] = distinct(1)[0].split("x").map(Number);
 
@@ -209,10 +269,10 @@ describe("useMirrorFit screen", () => {
       { width: 8.0, height: 16.9 },
       { width: 8.7, height: 18.1 },
     ]) {
-      pool.term.cols = cols;
-      pool.term.rows = rows;
-      pool.term._core._renderService.dimensions.css.cell = cell;
-      for (const fn of [...pool.resized]) fn();
+      await sizeTo(cols, rows);
+      layOutCells(cell);
+      remeasure(term);
+      resized(el);
       await frame();
     }
 
@@ -221,6 +281,7 @@ describe("useMirrorFit screen", () => {
 
   it("says the screen again when the view itself changes size", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
+    await mirrored(2);
     const box = { width: 390, height: 700 };
     const el = document.createElement("div");
     Object.defineProperty(el, "clientWidth", { get: () => box.width });
@@ -231,7 +292,7 @@ describe("useMirrorFit screen", () => {
 
     box.width = 844;
     box.height = 350;
-    for (const fn of [...pool.resized]) fn();
+    resized(el);
     await frame();
     await settled();
 
@@ -246,6 +307,7 @@ describe("useMirrorFit screen", () => {
    */
   it("says one screen for a view that moves through sizes to settle", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
+    await mirrored(8);
     const box = { width: 390, height: 700 };
     const el = document.createElement("div");
     Object.defineProperty(el, "clientWidth", { get: () => box.width });
@@ -261,12 +323,12 @@ describe("useMirrorFit screen", () => {
     ]) {
       box.width = width;
       box.height = height;
-      for (const fn of [...pool.resized]) fn();
+      resized(el);
       await frame();
     }
     await settled();
 
-    expect(said.screens.filter(([l]) => l === 8)).toHaveLength(2);
+    expect(screens(8)).toHaveLength(2);
   });
 
   /**
@@ -277,6 +339,7 @@ describe("useMirrorFit screen", () => {
    */
   it("a keyboard sliding in tells the desktop nothing new", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
+    await mirrored(9);
     const box = { width: 390, height: 700 };
     const el = document.createElement("div");
     Object.defineProperty(el, "clientWidth", { get: () => box.width });
@@ -295,7 +358,7 @@ describe("useMirrorFit screen", () => {
       ] as const) {
         box.height = height;
         root.dataset.keyboard = keyboard;
-        for (const fn of [...pool.resized]) fn();
+        resized(el);
         await frame();
       }
       await settled();
@@ -303,22 +366,13 @@ describe("useMirrorFit screen", () => {
       delete root.dataset.keyboard;
     }
 
-    expect(said.screens.filter(([l]) => l === 9)).toHaveLength(1);
+    expect(screens(9)).toHaveLength(1);
   });
 
   /**
    * A view whose box the test moves, as a turn or a keyboard moves it.
    */
   function movable(width: number, height: number) {
-    // A renderer's cell scales with the font it draws at, so a row stays
-    // 16.25 px of screen at the reader's 13 px whatever the grid is drawn at.
-    const dims = pool.term._core._renderService.dimensions;
-    dims.css = {
-      get cell() {
-        const font = pool.term.options.fontSize;
-        return { width: 0.6 * font, height: 1.25 * font };
-      },
-    };
     const box = { width, height };
     const el = document.createElement("div");
     Object.defineProperty(el, "clientWidth", { get: () => box.width });
@@ -326,7 +380,7 @@ describe("useMirrorFit screen", () => {
     document.body.append(el);
     const move = async (to: Partial<typeof box>) => {
       Object.assign(box, to);
-      for (const fn of [...pool.resized]) fn();
+      resized(el);
       await frame();
       await settled();
     };
@@ -357,8 +411,7 @@ describe("useMirrorFit screen", () => {
     };
   }
 
-  const lastRows = (leaf: number) =>
-    said.screens.filter(([l]) => l === leaf).pop()?.[2];
+  const lastRows = (leaf: number) => screens(leaf).pop()?.[2];
 
   /**
    * Turned with the keyboard up, the phone has no resting height for the new
@@ -369,6 +422,7 @@ describe("useMirrorFit screen", () => {
    */
   it("a rotation with the keyboard up says the screen, not the strip the keyboard leaves", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
+    await mirrored(10);
     const { el, move } = movable(390, 700);
     renderHook(() => useMirrorFit(10, true, { current: el }));
     await frame();
@@ -396,6 +450,7 @@ describe("useMirrorFit screen", () => {
    */
   it("a turn back with the keyboard up says the height measured that way round", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
+    await mirrored(17);
     const { el, move } = movable(390, 700);
     renderHook(() => useMirrorFit(17, true, { current: el }));
     await frame();
@@ -424,15 +479,16 @@ describe("useMirrorFit screen", () => {
    */
   it("a full-screen program is drawn for the rows the keyboard leaves", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
+    const { output } = await mirrored(18);
     const { el, move } = movable(390, 700);
     renderHook(() => useMirrorFit(18, true, { current: el }));
     await frame();
     const whole = lastRows(18);
-    const active = pool.term.buffer.active as { type?: string };
     const root = document.documentElement;
 
     try {
-      active.type = "alternate";
+      // The program takes the whole screen.
+      await output("\x1b[?1049h");
       root.dataset.keyboard = "open";
       await move({ height: 380 });
       // 380 px at 16.25 px a row.
@@ -448,7 +504,6 @@ describe("useMirrorFit screen", () => {
       await move({ height: 700 });
       expect(lastRows(18)).toBe(whole);
     } finally {
-      delete active.type;
       delete root.dataset.keyboard;
       delete root.dataset.terminalKeys;
     }
@@ -462,21 +517,25 @@ describe("useMirrorFit screen", () => {
    */
   it("says the screen again when the reader's font face or spacing changes", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
-    renderHook(() => useMirrorFit(3, true, { current: view(390, 700) }));
+    // At a phone's 3x: xterm adds the spacing in device pixels.
+    const { term } = await mirrored(3, { dpr: 3 });
+    const el = view(390, 700);
+    renderHook(() => useMirrorFit(3, true, { current: el }));
     await frame();
     expect(distinct(3)).toHaveLength(1);
 
-    for (const [pref, value, width] of [
+    for (const [pref, value, face] of [
       ["terminalFontFamily", "Wide Mono", 11.2],
-      ["terminalLetterSpacing", 2, 13.5],
+      ["terminalLetterSpacing", 2, 11.2],
     ] as const) {
-      prefs.now = { ...prefs.now, [pref]: value };
-      const at = pool.term.options.fontSize;
-      pool.term._core._renderService.dimensions.css.cell = {
-        width: (width / 14) * at,
-        height: (17.5 / 14) * at,
-      };
-      for (const fn of [...pool.resized]) fn();
+      // The face the setting names, as the page draws it.
+      layOutCells((font) => ({
+        width: (face / 14) * font,
+        height: 1.25 * font,
+      }));
+      setPrefs({ [pref]: value });
+      remeasure(term);
+      resized(el);
       await frame();
     }
 
@@ -490,25 +549,26 @@ describe("useMirrorFit screen", () => {
    */
   it("re-measures on the setting itself, with no grid event to prompt it", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
+    // At a phone's 3x: xterm adds the spacing in device pixels.
+    await mirrored(4, { dpr: 3 });
     renderHook(() => useMirrorFit(4, true, { current: view(390, 700) }));
     await frame();
     expect(distinct(4)).toHaveLength(1);
 
-    for (const [pref, value, width] of [
+    for (const [pref, value, face] of [
       ["terminalFontFamily", "Wide Mono", 11.2],
-      ["terminalLetterSpacing", 2, 13.5],
+      ["terminalLetterSpacing", 2, 11.2],
     ] as const) {
-      const at = pool.term.options.fontSize;
-      pool.term._core._renderService.dimensions.css.cell = {
-        width: (width / 14) * at,
-        height: (17.5 / 14) * at,
-      };
+      layOutCells((font) => ({
+        width: (face / 14) * font,
+        height: 1.25 * font,
+      }));
       setPrefs({ [pref]: value });
       await frame();
     }
 
     expect(distinct(4)).toHaveLength(3);
-    expect(said.screens.filter(([l]) => l === 4)).toHaveLength(3);
+    expect(screens(4)).toHaveLength(3);
   });
 
   /**
@@ -519,38 +579,36 @@ describe("useMirrorFit screen", () => {
   it("re-measures when the General font moves and the override is off", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
     setPrefs({ terminalFontOverride: false });
+    await mirrored(6);
     renderHook(() => useMirrorFit(6, true, { current: view(390, 700) }));
     await frame();
     expect(distinct(6)).toHaveLength(1);
 
-    for (const [pref, value, width] of [
+    for (const [pref, value, face] of [
       ["fontSize", 18, 8.4],
       ["codeFontFamily", "Wide Mono", 11.2],
     ] as const) {
-      const at = pool.term.options.fontSize;
-      pool.term._core._renderService.dimensions.css.cell = {
-        width: (width / 14) * at,
-        height: (17.5 / 14) * at,
-      };
+      layOutCells((font) => ({
+        width: (face / 14) * font,
+        height: 1.25 * font,
+      }));
       setPrefs({ [pref]: value });
       await frame();
     }
-    expect(said.screens.filter(([l]) => l === 6)).toHaveLength(3);
+    expect(screens(6)).toHaveLength(3);
 
     // The terminal's own settings count for nothing while it is off.
     setPrefs({ terminalFontFamily: "Other Mono", terminalFontSize: 22 });
     await frame();
-    expect(said.screens.filter(([l]) => l === 6)).toHaveLength(3);
+    expect(screens(6)).toHaveLength(3);
   });
 
   it("does not re-measure for a setting that leaves the cell alone", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
+    await mirrored(5);
     renderHook(() => useMirrorFit(5, true, { current: view(390, 700) }));
     await frame();
-    pool.term._core._renderService.dimensions.css.cell = {
-      width: 8.0,
-      height: 16.9,
-    };
+    layOutCells({ width: 8.0, height: 16.9 });
 
     setPrefs({ terminalScrollback: 5000 });
     await frame();
@@ -561,57 +619,34 @@ describe("useMirrorFit screen", () => {
 
 describe("useMirrorFit pinch", () => {
   it("magnifies while the fingers are down and fits again on release", async () => {
-    const el = await mount();
-    const fitted = pool.term.options.fontSize;
+    const { el, term } = await mount();
+    const fitted = term.options.fontSize as number;
     expect(fitted).toBeGreaterThan(0);
 
     fireEvent.touchStart(el, { touches: two(100) });
     fireEvent.touchMove(el, { touches: two(200) });
-    await act(async () => {
-      await new Promise((r) => requestAnimationFrame(() => r(null)));
-    });
-    expect(pool.term.options.fontSize).toBeGreaterThan(fitted);
+    await frame();
+    expect(term.options.fontSize).toBeGreaterThan(fitted);
 
     fireEvent.touchEnd(el, { touches: [] });
-    await act(async () => {
-      await new Promise((r) => requestAnimationFrame(() => r(null)));
-    });
-    expect(pool.term.options.fontSize).toBe(fitted);
+    await frame();
+    expect(term.options.fontSize).toBe(fitted);
   });
 
   // The mirror re-measures its font from the scale, so pinching IN shows more
   // rows. That is why its floor is below 1 while the magnifier's is not.
   it("pinches out to show more of the desktop's grid", async () => {
-    const el = await mount();
-    const fitted = pool.term.options.fontSize;
+    const { el, term } = await mount();
+    const fitted = term.options.fontSize as number;
 
     fireEvent.touchStart(el, { touches: two(200) });
     fireEvent.touchMove(el, { touches: two(100) });
-    await act(async () => {
-      await new Promise((r) => requestAnimationFrame(() => r(null)));
-    });
-    expect(pool.term.options.fontSize).toBeLessThan(fitted);
+    await frame();
+    expect(term.options.fontSize).toBeLessThan(fitted);
   });
 });
 
 describe("useMirrorFit opens on the latest output", () => {
-  const dims = pool.term._core._renderService.dimensions;
-  beforeEach(() => {
-    // Earlier specs leave their hooks mounted on the same terminal.
-    cleanup();
-    // A renderer's cell scales with the font it draws at.
-    const font = () => pool.term.options.fontSize;
-    dims.css = {
-      get cell() {
-        return { width: 0.6 * font(), height: 1.25 * font() };
-      },
-    };
-  });
-  afterEach(() => {
-    cleanup();
-    dims.css = { cell: { width: 8.4, height: 17.5 } };
-  });
-
   /**
    * A view that scrolls as a browser's does: scrollTop is clamped to what the
    * content reaches now, and the content grows only once the grid has drawn.
@@ -631,33 +666,28 @@ describe("useMirrorFit opens on the latest output", () => {
     return { el, box };
   }
 
-  const cursorMoves = async () => {
-    for (const fn of [...pool.moved]) fn();
-    await frame();
-  };
-
   /** Where the pin puts the cursor row, at the font the hook chose. */
-  async function pinFor(cursorRow: number, viewHeight: number) {
+  async function pinFor(term: Terminal, cursorRow: number, viewHeight: number) {
     const { pinScrollTop } = await import("@/mobile/gridFit");
-    const row = 1.25 * pool.term.options.fontSize;
-    return pinScrollTop(cursorRow, row, pool.term.rows * row, viewHeight);
+    const row = 1.25 * (term.options.fontSize as number);
+    return pinScrollTop(cursorRow, row, term.rows * row, viewHeight);
   }
 
   // The desktop's grid arrives as one replay: the cursor goes from the top
   // row to the prompt many rows down between two frames.
   it("follows a replay that moves the cursor many rows at once", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
-    pool.term.rows = 60;
+    const { term, output } = await mirrored(11, { rows: 60 });
     const { el, box } = scroller(390, 700);
     box.reach = 10_000;
     renderHook(() => useMirrorFit(11, true, { current: el }));
     await frame();
     expect(el.scrollTop).toBe(0);
 
-    pool.term.buffer.active.cursorY = 55;
-    await cursorMoves();
+    await output(at(55));
+    await frame();
 
-    const pin = await pinFor(55, 700);
+    const pin = await pinFor(term, 55, 700);
     expect(pin).toBeGreaterThan(0);
     expect(el.scrollTop).toBe(pin);
   });
@@ -666,35 +696,36 @@ describe("useMirrorFit opens on the latest output", () => {
   // view at the top. That is the view not reaching, not the reader leaving.
   it("still reaches the prompt once the grid has grown under a clamped pin", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
-    pool.term.rows = 60;
-    pool.term.buffer.active.cursorY = 55;
+    const { term, output } = await mirrored(12, { rows: 60 });
+    await output(at(55));
     const { el, box } = scroller(390, 700);
     renderHook(() => useMirrorFit(12, true, { current: el }));
     await frame();
     expect(el.scrollTop).toBe(0);
 
     box.reach = 10_000;
-    await cursorMoves();
+    await output(at(55, 1));
+    await frame();
 
-    expect(el.scrollTop).toBe(await pinFor(55, 700));
+    expect(el.scrollTop).toBe(await pinFor(term, 55, 700));
   });
 
   it("does not drag back a reader who scrolled up", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
-    pool.term.rows = 60;
-    pool.term.buffer.active.cursorY = 55;
+    const { term, output } = await mirrored(13, { rows: 60 });
+    await output(at(55));
     const { el, box } = scroller(390, 700);
     box.reach = 10_000;
     renderHook(() => useMirrorFit(13, true, { current: el }));
     await frame();
-    const pin = await pinFor(55, 700);
+    const pin = await pinFor(term, 55, 700);
     expect(el.scrollTop).toBe(pin);
 
     // A reader's scroll comes with a gesture: a wheel, or a finger moving.
     fireEvent.wheel(el);
     el.scrollTop = 0;
-    pool.term.buffer.active.cursorY = 56;
-    await cursorMoves();
+    await output(at(56));
+    await frame();
 
     expect(el.scrollTop).toBe(0);
   });
@@ -714,23 +745,34 @@ describe("useMirrorFit opens on the latest output", () => {
     async function pinnedView(leaf: number) {
       const { useMirrorFit } = await import("./mirrorFit");
       const { trackTouchScroll } = await import("./touchScroll");
-      // A grid many rows taller than the view, as a keyboard leaves it.
-      pool.term.rows = 120;
-      pool.term.buffer.active.cursorY = 115;
+      // A grid many rows taller than the view, as a keyboard leaves it, over
+      // a history of its own.
+      const { term, output } = await mirrored(leaf, { rows: 120 });
+      // The prompt on row 115, nothing under it.
+      await output(`${"history\r\n".repeat(200)}${at(115)}\x1b[J`);
       const { el, box } = scroller(390, 700);
       box.reach = 10_000;
-      renderHook(() => useMirrorFit(leaf, true, { current: el }));
+      let back: boolean | null = null;
+      renderHook(() =>
+        useMirrorFit(leaf, true, { current: el }, "mirror", undefined, (b) => {
+          back = b;
+        }),
+      );
       const off = trackTouchScroll(el, {
         scroller: () => el,
-        term: () => pool.term as never,
-        rowHeight: () => 1.25 * pool.term.options.fontSize,
+        term: () => term,
+        rowHeight: () => 1.25 * (term.options.fontSize as number),
       });
       await frame();
-      const pin = await pinFor(115, 700);
+      const pin = await pinFor(term, 115, 700);
       expect(pin).toBeGreaterThan(400);
       expect(el.scrollTop).toBe(pin);
-      return { el, pin, off };
+      return { el, pin, off, term, back: () => back };
     }
+
+    /** Rows the terminal's own history is back from its newest. */
+    const scrolledBack = (term: Terminal) =>
+      term.buffer.active.baseY - term.buffer.active.viewportY;
 
     /** A finger held still before it lifts, so the lift starts no glide. */
     async function rest(el: HTMLElement, y: number) {
@@ -739,8 +781,8 @@ describe("useMirrorFit opens on the latest output", () => {
     }
 
     it("a slow drag up from the prompt moves the view and is not put back", async () => {
-      const { el, pin, off } = await pinnedView(19);
-      const row = 1.25 * pool.term.options.fontSize;
+      const { el, pin, off, term } = await pinnedView(19);
+      const row = 1.25 * (term.options.fontSize as number);
 
       fireEvent.touchStart(el, finger(100));
       let y = 100;
@@ -762,8 +804,8 @@ describe("useMirrorFit opens on the latest output", () => {
     });
 
     it("let go within a row of the prompt, the view follows again", async () => {
-      const { el, pin, off } = await pinnedView(20);
-      const row = 1.25 * pool.term.options.fontSize;
+      const { el, pin, off, term } = await pinnedView(20);
+      const row = 1.25 * (term.options.fontSize as number);
 
       fireEvent.touchStart(el, finger(100));
       fireEvent.touchMove(el, finger(112));
@@ -775,6 +817,55 @@ describe("useMirrorFit opens on the latest output", () => {
       fireEvent.touchEnd(el, { touches: [] });
       await frame();
       expect(el.scrollTop).toBe(pin);
+      off();
+    });
+
+    /**
+     * Seen on a simulator: the phone shows part of a taller desktop screen, so
+     * a drag back first moves this view, and the terminal's own history has
+     * not moved at all. The rows shown were not the live ones, yet the cover
+     * over them came back whole, as if the reader were at the bottom.
+     */
+    it("says the view is back while the reader has it above the prompt", async () => {
+      const { el, pin, off, back, term } = await pinnedView(29);
+      expect(back(), "pinned to the prompt").toBe(false);
+
+      fireEvent.touchStart(el, finger(100));
+      fireEvent.touchMove(el, finger(300));
+      await frame();
+      await rest(el, 300);
+      fireEvent.touchEnd(el, { touches: [] });
+      await frame();
+      expect(el.scrollTop).toBe(pin - 200);
+      expect(scrolledBack(term), "the history itself").toBe(0);
+      expect(back(), "left above the prompt").toBe(true);
+
+      // Back down to the prompt: following it, so live again.
+      fireEvent.touchStart(el, finger(300));
+      fireEvent.touchMove(el, finger(100));
+      await frame();
+      await rest(el, 100);
+      fireEvent.touchEnd(el, { touches: [] });
+      await frame();
+      expect(el.scrollTop).toBe(pin);
+      expect(back(), "at the prompt again").toBe(false);
+      off();
+    });
+
+    it("is live again when typing brings the view back to the line", async () => {
+      const { noteTypedInto } = await import("./mirrorFit");
+      const { el, off, back } = await pinnedView(30);
+      fireEvent.touchStart(el, finger(100));
+      fireEvent.touchMove(el, finger(300));
+      await frame();
+      await rest(el, 300);
+      fireEvent.touchEnd(el, { touches: [] });
+      await frame();
+      expect(back()).toBe(true);
+
+      noteTypedInto(30);
+      await frame();
+      expect(back()).toBe(false);
       off();
     });
 
@@ -822,39 +913,41 @@ describe("useMirrorFit opens on the latest output", () => {
         await rest(view.el, 300);
         fireEvent.touchEnd(view.el, { touches: [] });
         await frame();
-        pool.term.scrolledBack = 40;
+        // And on into the terminal's own history.
+        view.term.scrollLines(-40);
+        expect(scrolledBack(view.term)).toBe(40);
         expect(view.el.scrollTop).toBe(view.pin - 200);
         return view;
       }
 
       it("a key typed in the grid brings the view back to the line", async () => {
-        const { el, pin, off } = await draggedBack(26);
+        const { el, pin, off, term } = await draggedBack(26);
         fireEvent.keyDown(el.appendChild(document.createElement("textarea")), {
           key: "Enter",
         });
         await frame();
         expect(el.scrollTop).toBe(pin);
-        expect(pool.term.scrolledBack).toBe(0);
+        expect(scrolledBack(term)).toBe(0);
         off();
       });
 
       it("a key sent from the keys bar brings the view back to the line", async () => {
         const { noteTypedInto } = await import("./mirrorFit");
-        const { el, pin, off } = await draggedBack(27);
+        const { el, pin, off, term } = await draggedBack(27);
         noteTypedInto(27);
         await frame();
         expect(el.scrollTop).toBe(pin);
-        expect(pool.term.scrolledBack).toBe(0);
+        expect(scrolledBack(term)).toBe(0);
         off();
       });
 
       it("another terminal's keys leave this view where the reader put it", async () => {
         const { noteTypedInto } = await import("./mirrorFit");
-        const { el, pin, off } = await draggedBack(28);
+        const { el, pin, off, term } = await draggedBack(28);
         noteTypedInto(99);
         await frame();
         expect(el.scrollTop).toBe(pin - 200);
-        expect(pool.term.scrolledBack).toBe(40);
+        expect(scrolledBack(term)).toBe(40);
         off();
       });
     });
@@ -868,17 +961,18 @@ describe("useMirrorFit opens on the latest output", () => {
    */
   it("keeps following when the browser, not the reader, moved the view", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
-    pool.term.rows = 60;
-    pool.term.buffer.active.cursorY = 55;
+    const { term, output } = await mirrored(14, { rows: 60 });
+    await output(at(55));
     const { el, box } = scroller(390, 700);
     box.reach = 10_000;
     renderHook(() => useMirrorFit(14, true, { current: el }));
     await frame();
-    const pin = await pinFor(55, 700);
+    const pin = await pinFor(term, 55, 700);
     expect(el.scrollTop).toBe(pin);
 
     el.scrollTop = 0;
-    await cursorMoves();
+    await output(at(55, 1));
+    await frame();
 
     expect(el.scrollTop).toBe(pin);
   });
@@ -892,42 +986,39 @@ describe("useMirrorFit opens on the latest output", () => {
    */
   it("pans back to the left edge once the cursor fits there, and leaves a reader's pan alone", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
-    pool.term.cols = 145;
-    pool.term.rows = 55;
+    const { term, output } = await mirrored(16, { cols: 145, rows: 55 });
     const { el, box } = scroller(390, 700);
     box.reach = 10_000;
     Object.defineProperty(el, "scrollLeft", { value: 0, writable: true });
     renderHook(() => useMirrorFit(16, true, { current: el }));
     await frame();
-    const col = 0.6 * pool.term.options.fontSize;
+    const col = 0.6 * (term.options.fontSize as number);
     expect(145 * col).toBeGreaterThan(390);
+    const cursorTo = async (x: number) => {
+      await output(at(0, x));
+      await frame();
+    };
 
     // A long command line: the cursor is far past the right edge.
-    pool.term.buffer.active.cursorX = 140;
-    await cursorMoves();
+    await cursorTo(140);
     expect(el.scrollLeft).toBeCloseTo(141 * col - 390);
 
     // Then a short line. The whole of it must be on screen again.
-    pool.term.buffer.active.cursorX = 24;
-    await cursorMoves();
+    await cursorTo(24);
     expect(el.scrollLeft).toBe(0);
 
     // A reader who drags the view sideways keeps it there.
     fireEvent.touchMove(el);
     el.scrollLeft = 120;
-    pool.term.buffer.active.cursorX = 30;
-    await cursorMoves();
+    await cursorTo(30);
     expect(el.scrollLeft).toBe(120);
 
     // And gets the following pan back by returning to the left edge.
     fireEvent.touchMove(el);
     el.scrollLeft = 0;
-    pool.term.buffer.active.cursorX = 140;
-    await cursorMoves();
-    pool.term.buffer.active.cursorX = 24;
-    await cursorMoves();
+    await cursorTo(140);
+    await cursorTo(24);
     expect(el.scrollLeft).toBe(0);
-    pool.term.buffer.active.cursorX = 0;
   });
 
   /**
@@ -936,14 +1027,14 @@ describe("useMirrorFit opens on the latest output", () => {
    */
   it("clips the part-row at the top while it follows, and not for a reader", async () => {
     const { useMirrorFit, ROW_CUT_VAR } = await import("./mirrorFit");
-    pool.term.rows = 60;
-    pool.term.buffer.active.cursorY = 55;
+    const { term, output } = await mirrored(16, { rows: 60 });
+    await output(at(55));
     const { el, box } = scroller(390, 300);
     box.reach = 10_000;
     renderHook(() => useMirrorFit(16, true, { current: el }));
     await frame();
 
-    const row = 1.25 * pool.term.options.fontSize;
+    const row = 1.25 * (term.options.fontSize as number);
     const over = el.scrollTop % row;
     expect(over).toBeGreaterThan(1);
     expect(
@@ -952,7 +1043,8 @@ describe("useMirrorFit opens on the latest output", () => {
 
     fireEvent.wheel(el);
     el.scrollTop = 7;
-    await cursorMoves();
+    await output(at(55, 1));
+    await frame();
     expect(el.style.getPropertyValue(ROW_CUT_VAR)).toBe("0px");
   });
 
@@ -964,73 +1056,40 @@ describe("useMirrorFit opens on the latest output", () => {
   it("shows the rows a program keeps under its cursor", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
     const { pinScrollTop } = await import("@/mobile/gridFit");
-    pool.term.rows = 60;
-    pool.term.buffer.active.cursorY = 55;
-    const active = pool.term.buffer.active as typeof pool.term.buffer.active & {
-      baseY?: number;
-      getLine?: (y: number) => { translateToString: () => string };
-    };
-    active.baseY = 0;
+    const { term, output } = await mirrored(15, { rows: 60 });
     // Two status lines under the prompt's own box edge, then an empty row.
-    active.getLine = (y) => ({
-      translateToString: () => (y <= 58 ? "x" : ""),
-    });
+    await output(written(59, 55));
     const { el, box } = scroller(390, 300);
     box.reach = 10_000;
-    try {
-      renderHook(() => useMirrorFit(15, true, { current: el }));
-      await frame();
+    renderHook(() => useMirrorFit(15, true, { current: el }));
+    await frame();
 
-      const row = 1.25 * pool.term.options.fontSize;
-      expect(el.scrollTop).toBe(pinScrollTop(58, row, 60 * row, 300));
-      expect(el.scrollTop).toBeGreaterThan(await pinFor(55, 300));
-    } finally {
-      delete active.baseY;
-      delete active.getLine;
-    }
+    const row = 1.25 * (term.options.fontSize as number);
+    expect(el.scrollTop).toBe(pinScrollTop(58, row, 60 * row, 300));
+    expect(el.scrollTop).toBeGreaterThan(await pinFor(term, 55, 300));
   });
 });
 
 describe("useMirrorFit font", () => {
-  const core = pool.term._core as typeof pool.term._core & {
-    _charSizeService?: { width: number; height: number };
-  };
-  const dims = core._renderService.dimensions;
+  /** The phone's device pixels: the renderer snaps the cell to these. */
   const DPR = 3;
   /** What 1 px of font is worth in glyph advance and line, before any snap. */
   const GLYPH = { advance: 0.6, line: 1.4 };
 
   beforeEach(() => {
-    cleanup();
-    const font = () => pool.term.options.fontSize;
-    // The renderer as xterm's WebGL one snaps it: the advance down to a
-    // device pixel, the line up to one.
-    dims.css = {
-      get cell() {
-        return {
-          width: Math.floor(GLYPH.advance * font() * DPR) / DPR,
-          height: Math.ceil(GLYPH.line * font() * DPR) / DPR,
-        };
-      },
-    };
-    core._charSizeService = {
-      get width() {
-        return GLYPH.advance * font();
-      },
-      get height() {
-        return GLYPH.line * font();
-      },
-    };
-  });
-  afterEach(() => {
-    cleanup();
-    dims.css = { cell: { width: 8.4, height: 17.5 } };
-    delete core._charSizeService;
+    layOutCells((font) => ({
+      width: GLYPH.advance * font,
+      height: GLYPH.line * font,
+    }));
   });
 
-  const keystroke = async () => {
-    pool.term.buffer.active.cursorX += 1;
-    for (const fn of [...pool.moved]) fn();
+  /** A grid on `leaf`, drawn at the phone's device pixels. */
+  const snapped = (leaf: number, cols = 80, rows = 24) =>
+    mirrored(leaf, { cols, rows, dpr: DPR });
+
+  /** One key typed: the cursor moves a cell. */
+  const keystroke = async (grid: { output(text: string): Promise<void> }) => {
+    await grid.output("k");
     await frame();
   };
 
@@ -1043,22 +1102,21 @@ describe("useMirrorFit font", () => {
    */
   it("holds one font through keystrokes while the drawn cell snaps to device pixels", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
-    pool.term.cols = 45;
-    pool.term.rows = 20;
+    const grid = await snapped(21, 45, 20);
     renderHook(() => useMirrorFit(21, true, { current: view(378, 512) }));
     await frame();
-    await keystroke();
-    const drawn = pool.term.options.fontSize;
+    await keystroke(grid);
+    const drawn = grid.term.options.fontSize;
 
-    const seen = new Set<number>();
+    const seen = new Set<number | undefined>();
     for (let i = 0; i < 12; i++) {
-      await keystroke();
-      seen.add(pool.term.options.fontSize);
+      await keystroke(grid);
+      seen.add(grid.term.options.fontSize);
     }
 
     expect([...seen]).toEqual([drawn]);
     // And the grid it holds fits the screen it was fitted to.
-    expect(dims.css.cell.width * 45).toBeLessThanOrEqual(378);
+    expect(cellOf(grid.term).width * 45).toBeLessThanOrEqual(378);
   });
 
   /**
@@ -1068,20 +1126,20 @@ describe("useMirrorFit font", () => {
    */
   it("holds one font while the glyph measures a hair either side of a tenth", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
-    pool.term.cols = 45;
-    pool.term.rows = 20;
+    const grid = await snapped(24, 45, 20);
     // 45 columns at 0.6 px a px of font fill 378 px at exactly 14.
     renderHook(() => useMirrorFit(24, true, { current: view(378, 512) }));
     await frame();
-    const drawn = pool.term.options.fontSize;
+    const drawn = grid.term.options.fontSize;
     expect(drawn).toBe(14);
 
-    const seen = new Set<number>();
+    const seen = new Set<number | undefined>();
     try {
       for (let i = 0; i < 8; i++) {
         GLYPH.advance = i % 2 === 0 ? 0.6004 : 0.6;
-        await keystroke();
-        seen.add(pool.term.options.fontSize);
+        remeasure(grid.term);
+        await keystroke(grid);
+        seen.add(grid.term.options.fontSize);
       }
     } finally {
       GLYPH.advance = 0.6;
@@ -1097,17 +1155,16 @@ describe("useMirrorFit font", () => {
    */
   it("draws this screen's own grid at the reader's font exactly", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
+    const grid = await snapped(22);
     renderHook(() => useMirrorFit(22, true, { current: view(378, 512) }));
     await frame();
-    const [, cols, rows] = said.screens[said.screens.length - 1];
+    const [, cols, rows] = lastScreen(22);
 
-    pool.term.cols = cols;
-    pool.term.rows = rows;
-    for (const fn of [...pool.resized]) fn();
+    await grid.sizeTo(cols, rows);
     await frame();
-    await keystroke();
+    await keystroke(grid);
 
-    expect(pool.term.options.fontSize).toBe(13);
+    expect(grid.term.options.fontSize).toBe(13);
   });
 
   /**
@@ -1120,18 +1177,13 @@ describe("useMirrorFit font", () => {
    */
   it("counts the screen from the cell at the reader's font once it is drawn there", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
-    const font = () => pool.term.options.fontSize;
     // Line metrics rounded to a whole pixel, as the browser rounds them.
-    core._charSizeService = {
-      get width() {
-        return GLYPH.advance * font();
-      },
-      get height() {
-        return Math.round(1.42 * font());
-      },
-    };
-    pool.term.cols = 136;
-    pool.term.rows = 55;
+    layOutCells((font) => ({
+      width: GLYPH.advance * font,
+      height: Math.round(1.42 * font),
+    }));
+    const grid = await snapped(26, 136, 55);
+    const font = () => grid.term.options.fontSize;
     const H = 588;
     renderHook(() => useMirrorFit(26, true, { current: view(378, H) }));
     await frame();
@@ -1139,21 +1191,19 @@ describe("useMirrorFit font", () => {
 
     // The computer resizes to every screen said; the phone has control.
     const take = async () => {
-      const [, cols, rows] = said.screens[said.screens.length - 1];
-      pool.term.cols = cols;
-      pool.term.rows = rows;
-      for (const fn of [...pool.resized]) fn();
+      const [, cols, rows] = lastScreen(26);
+      await grid.sizeTo(cols, rows);
       await frame();
-      await keystroke();
+      await keystroke(grid);
     };
     await take();
     await take();
-    for (let i = 0; i < 6; i++) await keystroke();
+    for (let i = 0; i < 6; i++) await keystroke(grid);
 
-    const row = dims.css.cell.height;
+    const row = cellOf(grid.term).height;
     expect(font()).toBe(13);
-    expect(pool.term.rows * row).toBeLessThanOrEqual(H);
-    expect((pool.term.rows + 1) * row).toBeGreaterThan(H);
+    expect(grid.term.rows * row).toBeLessThanOrEqual(H);
+    expect((grid.term.rows + 1) * row).toBeGreaterThan(H);
     expect(distinct(26).length).toBeLessThanOrEqual(2);
   });
 
@@ -1162,16 +1212,15 @@ describe("useMirrorFit font", () => {
   it("draws this screen's own grid at a reader's font above the cap", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
     setPrefs({ terminalFontSize: 21, phoneTerminalFontSize: 21 });
+    const grid = await snapped(23);
     renderHook(() => useMirrorFit(23, true, { current: view(378, 512) }));
     await frame();
-    const [, cols, rows] = said.screens[said.screens.length - 1];
+    const [, cols, rows] = lastScreen(23);
 
-    pool.term.cols = cols;
-    pool.term.rows = rows;
-    for (const fn of [...pool.resized]) fn();
+    await grid.sizeTo(cols, rows);
     await frame();
 
-    expect(pool.term.options.fontSize).toBe(21);
+    expect(grid.term.options.fontSize).toBe(21);
   });
 });
 
@@ -1183,6 +1232,7 @@ describe("useMirrorFit keys sheet", () => {
    */
   it("the keys sheet taking height tells the desktop nothing new", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
+    await mirrored(31);
     const box = { width: 390, height: 700 };
     const el = document.createElement("div");
     Object.defineProperty(el, "clientWidth", { get: () => box.width });
@@ -1195,14 +1245,14 @@ describe("useMirrorFit keys sheet", () => {
     try {
       root.dataset.terminalKeys = "open";
       box.height = 260;
-      for (const fn of [...pool.resized]) fn();
+      resized(el);
       await frame();
       await settled();
     } finally {
       delete root.dataset.terminalKeys;
     }
 
-    expect(said.screens.filter(([l]) => l === 31)).toHaveLength(1);
+    expect(screens(31)).toHaveLength(1);
   });
 });
 
@@ -1215,27 +1265,9 @@ describe("useMirrorFit keys sheet", () => {
  * it to 346. The view stayed where it was and the prompt went under the keys.
  */
 describe("useMirrorFit keyboard up", () => {
-  const dims = pool.term._core._renderService.dimensions;
-  const active = pool.term.buffer.active as typeof pool.term.buffer.active & {
-    baseY?: number;
-    getLine?: (y: number) => { translateToString: () => string };
-  };
   const root = document.documentElement;
 
-  beforeEach(() => {
-    cleanup();
-    const font = () => pool.term.options.fontSize;
-    dims.css = {
-      get cell() {
-        return { width: 0.6 * font(), height: 1.25 * font() };
-      },
-    };
-  });
   afterEach(() => {
-    cleanup();
-    dims.css = { cell: { width: 8.4, height: 17.5 } };
-    delete active.baseY;
-    delete active.getLine;
     delete root.dataset.keyboard;
   });
 
@@ -1259,14 +1291,14 @@ describe("useMirrorFit keyboard up", () => {
    * A view that scrolls as a browser's does over the phone's own grid box:
    * never above its top, never past where the box or the grid ends.
    */
-  function heldPane(width: number, rest: number) {
+  function heldPane(term: Terminal, width: number, rest: number) {
     const box = { height: rest, top: 0 };
     const el = document.createElement("div");
     const reach = () =>
       Math.max(
         0,
         Math.max(
-          pool.term.rows * 1.25 * pool.term.options.fontSize,
+          term.rows * 1.25 * (term.options.fontSize as number),
           Number.parseFloat(el.style.getPropertyValue("--phone-rest-height")) ||
             0,
           box.height,
@@ -1285,21 +1317,30 @@ describe("useMirrorFit keyboard up", () => {
   }
 
   /** The keyboard, or what stands on it, leaving `height` of the view. */
-  async function keyboardTo(height: number, box: { height: number }) {
+  async function keyboardTo(
+    height: number,
+    box: { height: number },
+    el: Element,
+  ) {
     root.dataset.keyboard = "open";
     box.height = height;
-    for (const fn of [...pool.moved]) fn();
+    resized(el);
     await frame();
   }
 
   /** The keyboard going away, and the frames after it settles. */
-  async function keyboardDown(height: number, box: { height: number }) {
+  async function keyboardDown(
+    height: number,
+    box: { height: number },
+    el: Element,
+    grid: { output(text: string): Promise<void> },
+  ) {
     delete root.dataset.keyboard;
     box.height = height;
-    for (const fn of [...pool.moved]) fn();
+    resized(el);
     await frame();
     // Output, a blink, the browser's own scroll event: frames go on.
-    for (const fn of [...pool.moved]) fn();
+    await grid.output(" \b");
     await frame();
   }
 
@@ -1312,15 +1353,13 @@ describe("useMirrorFit keyboard up", () => {
    */
   it("keeps a reader's place through any number of keyboard cycles", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
-    pool.term.cols = 43;
-    pool.term.rows = 35;
-    pool.term.options.fontSize = 13;
-    active.cursorY = 34;
-    const { el, box } = heldPane(378, 570);
+    const grid = await own(44, 43, 35);
+    await grid.output(written(35, 34));
+    const { el, box } = heldPane(grid.term, 378, 570);
     renderHook(() => useMirrorFit(44, true, { current: el }, "own"));
     await frame();
 
-    await keyboardTo(346, box);
+    await keyboardTo(346, box, el);
     expect(el.scrollTop).toBeGreaterThan(200);
 
     // A drag up past the pane's top and on into the history.
@@ -1333,9 +1372,9 @@ describe("useMirrorFit keyboard up", () => {
     expect(reading).toBe(0);
 
     for (let cycle = 0; cycle < 3; cycle += 1) {
-      await keyboardDown(570, box);
+      await keyboardDown(570, box, el, grid);
       expect(el.scrollTop).toBe(0);
-      await keyboardTo(346, box);
+      await keyboardTo(346, box, el);
       expect(el.scrollTop).toBe(reading);
     }
   });
@@ -1347,18 +1386,14 @@ describe("useMirrorFit keyboard up", () => {
    */
   it("keeps the prompt on screen when only a few lines are written", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
-    pool.term.cols = 43;
-    pool.term.rows = 35;
-    pool.term.options.fontSize = 13;
-    active.cursorY = 2;
-    active.baseY = 0;
-    active.getLine = (y) => ({ translateToString: () => (y <= 2 ? "x" : "") });
-    const { el, box } = heldPane(378, 570);
+    const grid = await own(45, 43, 35);
+    await grid.output(written(3, 2));
+    const { el, box } = heldPane(grid.term, 378, 570);
     renderHook(() => useMirrorFit(45, true, { current: el }, "own"));
     await frame();
     const row = 1.25 * 13;
 
-    await keyboardTo(346, box);
+    await keyboardTo(346, box, el);
 
     // Every written row, the prompt's with them, is inside the view.
     expect(el.scrollTop).toBeLessThanOrEqual(0);
@@ -1374,48 +1409,42 @@ describe("useMirrorFit keyboard up", () => {
   // keyboard, never above a band of empty rows.
   it("keeps a program's last rows above the keyboard and Compose", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
-    pool.term.cols = 43;
-    pool.term.rows = 25;
-    active.cursorY = 5;
-    active.baseY = 0;
-    active.getLine = (y) => ({
-      translateToString: () => (y <= 5 || y === 24 ? "x" : ""),
-    });
+    const grid = await mirrored(41, { cols: 43, rows: 25 });
+    await grid.output(`${written(6, 5)}${at(24)}x${at(5)}`);
     const { el, box } = pane(378, 570);
     renderHook(() => useMirrorFit(41, true, { current: el }));
     await frame();
-    const row = 1.25 * pool.term.options.fontSize;
+    const row = 1.25 * (grid.term.options.fontSize as number);
     // The whole grid shows with nothing over it.
     expect(25 * row).toBeLessThanOrEqual(570);
     const before = bottomEdge(el);
     expect(before).toBe(570);
 
-    await keyboardTo(346, box);
+    await keyboardTo(346, box, el);
     expect(bottomEdge(el)).toBeCloseTo(25 * row, 6);
 
     // Compose stands on the keyboard and takes more of the view.
-    await keyboardTo(208, box);
+    await keyboardTo(208, box, el);
     expect(bottomEdge(el)).toBeCloseTo(25 * row, 6);
-    expect(pool.term.rows).toBe(25);
+    expect(grid.term.rows).toBe(25);
   });
 
   // A reader scrolled back keeps the lines they were reading at the bottom.
   it("slides a reader's own place up with the keyboard", async () => {
     const { useMirrorFit } = await import("./mirrorFit");
-    pool.term.cols = 43;
-    pool.term.rows = 60;
-    active.cursorY = 59;
+    const grid = await mirrored(42, { cols: 43, rows: 60 });
+    await grid.output(at(59));
     const { el, box } = pane(378, 570);
     renderHook(() => useMirrorFit(42, true, { current: el }));
     await frame();
 
     fireEvent.wheel(el);
     el.scrollTop = 100;
-    for (const fn of [...pool.moved]) fn();
+    await grid.output(at(59, 1));
     await frame();
     expect(el.scrollTop).toBe(100);
 
-    await keyboardTo(346, box);
+    await keyboardTo(346, box, el);
     expect(bottomEdge(el)).toBe(100 + 570);
   });
 
@@ -1426,22 +1455,20 @@ describe("useMirrorFit keyboard up", () => {
    */
   it("holds the phone's own grid box and slides its view, font untouched", async () => {
     const mod = await import("./mirrorFit");
-    pool.term.cols = 43;
-    pool.term.rows = 28;
-    pool.term.options.fontSize = 13;
-    active.cursorY = 27;
+    const grid = await own(43, 43, 28);
+    await grid.output(at(27));
     const { el, box } = pane(378, 570);
     renderHook(() => mod.useMirrorFit(43, true, { current: el }, "own"));
     await frame();
-    expect(pool.term.options.fontSize).toBe(13);
+    expect(grid.term.options.fontSize).toBe(13);
     expect(el.style.getPropertyValue(mod.REST_HEIGHT_VAR)).toBe("570px");
 
-    await keyboardTo(346, box);
+    await keyboardTo(346, box, el);
     expect(el.style.getPropertyValue(mod.REST_HEIGHT_VAR)).toBe("570px");
     // The prompt's row, the grid's last, sits right on the keyboard.
     expect(bottomEdge(el)).toBe(28 * 1.25 * 13);
-    expect(pool.term.options.fontSize).toBe(13);
-    expect(said.screens.filter(([l]) => l === 43)).toHaveLength(0);
+    expect(grid.term.options.fontSize).toBe(13);
+    expect(screens(43)).toHaveLength(0);
     // The pane's grid box reads the height held here.
     expect(mod.HELD_GRID_HEIGHT).toBe(
       `max(100%, var(${mod.REST_HEIGHT_VAR}, 0px))`,

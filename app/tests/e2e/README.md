@@ -40,6 +40,19 @@ and the live-update leg. That leg re-runs the same two steps mid-test, in the de
 project only: `kanban_demo`'s event ids carry no entropy, so two seeders on one
 `settings.db` in the same millisecond collide.
 
+## New attachments are saved only inside the devserver's open folder
+
+The desktop saves a new file only inside a folder the person opened. The devserver has no
+file browser, so it is told its folders with `--open-folder <dir>`, repeatable; with none,
+every new attachment is refused. `playwright.config.ts` declares one per run, in the
+system's temporary folder (never this checkout, so a project made there is in no git
+repository unless the spec makes it one), and exports it as `HYLLA_E2E_OPEN_DIR`. A spec
+that adds files makes its projects there.
+
+Each checkout has its own parent for these folders, `hylla-e2e-open/<checkout>-<hash>`
+in the temporary folder (`tests/e2e-open-root.ts`). A run keeps its checkout's newest
+five and deletes the rest, so it never deletes a folder another lane's run is using.
+
 ## The accessibility scan, and why it carries its own control
 
 `a11y.spec.ts` runs over the app window `/` and the dev-only graph route `/graph.html` at all three
@@ -79,8 +92,8 @@ A page taller than one 16,000px pass is judged in overlapping slices. A control 
 past that height, plants a grey line at its bottom, and watches the first pass miss it and
 the slices catch it. A region nobody can see, such as a closed licence list, is left out.
 
-Hosted CI runs none of this. It runs the jsdom tier through `frontend-unit`, on every push
-and in the pre-push hook:
+Hosted CI runs none of this. It runs the jsdom tier through `frontend-unit`, on every push,
+and so does the local gate:
 
 - `src/a11y-surfaces.test.tsx`: the settings shell, every pairing state, the phone screens.
 - `src/settings/a11y-sections.test.tsx`: every settings section, and each form it opens.
@@ -148,11 +161,14 @@ including unset and the `0` that `test:e2e:graph-scale` pins, refuses reuse.
 Just run `pnpm test:e2e`. The first line says which ports and build dir it chose.
 
 - **Main checkout** (`main/`, or any ordinary clone): the pinned ports, offset 0.
-  Build dir unchanged.
+  Cargo builds go to the gate's `GATE_TARGET`, else `<scratch root>/hylla-gate`.
 - **Any other worktree**: claims the first free slot — offset 10, 20, … 500.
 - **Its cargo builds** go to `<scratch root>/hylla-gate-lane-<lane>`
   (`reap.py root`; a `wt-` prefix is dropped from the lane name).
-- **Explicit wins**: a set `HYLLA_E2E_PORT_OFFSET` or `CARGO_TARGET_DIR` is used as is.
+- **Explicit wins**: a set `HYLLA_E2E_PORT_OFFSET` is used as is, and so is a set
+  `CARGO_TARGET_DIR` inside the scratch root.
+- **Never cargo's default `<checkout>/target`.** An undeclared scratch root, or a target
+  dir outside it, fails the run before anything builds.
 
 Why two runs cannot collide:
 
@@ -197,9 +213,11 @@ not match under an offset. `a11y.spec.ts` reads `HYLLA_FE_API_ADDR`, which the c
 (`concept-groups.spec.ts`). `--seed-board` writes the board cards
 `fixtures/e2e-seed-board.json` declares into `work.db` — one per viewport project, because a
 question takes one answer and `board-card.spec.ts` answers it — plus one card per viewport size
-holding a single long question, which `board-long-question.spec.ts` reads and never answers. That
-spec also runs in the `webkit-*` projects, the desktop app's engine, which need Playwright's WebKit
-browser installed (`pnpm exec playwright install webkit`). Specs
+holding a single long question, which specs such as `board-answer-header.spec.ts` read and never
+answer. `board-long-question.spec.ts` makes its own long question instead, sized from the window it
+runs in, so the thread scrolls however tall the window is. Specs in the `webkit-*` projects, the
+desktop app's engine, need Playwright's WebKit browser installed (`pnpm exec playwright install
+webkit`). Specs
 that deep-link `/graph.html` with no scope take the largest artifact and run against that.
 
 That fixture is a committed, dependency-free crate carrying its own `[workspace]`, and it has

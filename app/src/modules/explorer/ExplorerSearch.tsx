@@ -15,6 +15,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { FoldBar } from "@/components/ui/fold-bar";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { PressedTick } from "@/components/ui/tick-toggle";
@@ -23,7 +24,6 @@ import { cn } from "@/lib/utils";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { currentWorkspaceEnv } from "@/modules/workspace";
 import {
-  ArrowRight01Icon,
   Cancel01Icon,
   FilterHorizontalIcon,
   Folder01Icon,
@@ -75,10 +75,9 @@ const PAGE = 200;
  * A line the search says to the reader. It is read, not glanced at, so it is
  * the explorer's body size, a tree row's, never a caption's.
  */
-const SAYS = "px-3 py-2 text-[0.8125rem] text-muted-foreground";
-const SAYS_ERROR = "px-3 py-2 text-[0.8125rem] text-destructive";
-const SAYS_WARNING =
-  "px-3 py-2 text-[0.8125rem] text-amber-700 dark:text-amber-400";
+const SAYS = "px-3 py-2 text-body text-muted-foreground";
+const SAYS_ERROR = "px-3 py-2 text-body text-destructive";
+const SAYS_WARNING = "px-3 py-2 text-body text-amber-700 dark:text-amber-400";
 /**
  * The phone panel's one left edge, the `pl-4` its title, path line and tree
  * rows take: with a finger, the box, the hits and every line said start there.
@@ -400,7 +399,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                 autoCorrect="off"
                 spellCheck={false}
                 className={cn(
-                  "pl-6.5 text-xs",
+                  "rounded-full pl-6.5 text-label",
                   // The clear control sits inside the box's right end.
                   touch ? "h-(--touch-target) pr-(--touch-target)" : "h-7 pr-7",
                 )}
@@ -410,7 +409,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                   type="button"
                   onClick={() => setQuery("")}
                   className={cn(
-                    "absolute top-1/2 -translate-y-1/2 rounded text-muted-foreground hover:bg-accent hover:text-foreground",
+                    "absolute top-1/2 -translate-y-1/2 rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground",
                     touch
                       ? "right-0 flex size-(--touch-target) items-center justify-center"
                       : "right-1.5 p-0.5",
@@ -509,7 +508,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                           className={cn(
                             // Body size, as a tree row's name: the name searched
                             // for is never smaller than the path beside it.
-                            "flex w-full items-center gap-1.5 px-2 py-1 text-left text-[0.8125rem] transition-colors",
+                            "flex w-full items-center gap-1.5 px-2 py-1 text-left text-body transition-colors",
                             touch && ["min-h-(--touch-target)", TOUCH_EDGE],
                             isSelected
                               ? "bg-accent text-foreground"
@@ -539,7 +538,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                           {/* Where it is, never its name a second time: a
                               hit right where the search began has none. */}
                           {folderOf(hit.rel) ? (
-                            <span className="ml-auto min-w-0 truncate text-[0.8125rem] text-muted-foreground">
+                            <span className="ml-auto min-w-0 truncate text-body text-muted-foreground">
                               {folderOf(hit.rel)}
                             </span>
                           ) : null}
@@ -662,52 +661,42 @@ function SkippedProtected({
   useEffect(() => {
     if (open) listRef.current?.scrollIntoView?.({ block: "nearest" });
   }, [open]);
+  const said = `${n} protected folder${n === 1 ? "" : "s"} skipped`;
   return (
     <div>
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls={listId}
-        onClick={() => setOpen((o) => !o)}
+      <FoldBar
+        folded={!open}
+        onToggle={() => setOpen((o) => !o)}
+        what={said}
+        bodyId={listId}
         data-testid="explorer-search-skipped-protected"
-        className={cn(
-          SAYS,
-          "flex w-full items-center gap-1 text-left hover:text-foreground",
-          touch && ["min-h-(--touch-target)", TOUCH_EDGE],
-        )}
+        // A whole row of the list, its words set in by the list's own edge.
+        bleed={false}
+        className={cn(SAYS, "py-0 pr-1", touch && TOUCH_EDGE)}
       >
-        <HugeiconsIcon
-          icon={ArrowRight01Icon}
-          size={13}
-          strokeWidth={2}
-          aria-hidden="true"
-          className={cn("shrink-0 transition-transform", open && "rotate-90")}
-        />
-        {`${n} protected folder${n === 1 ? "" : "s"} skipped`}
-      </button>
-      {open ? (
-        <ul id={listId} ref={listRef} className="pb-1">
-          {folders.map((f) => (
-            <li
-              key={f}
-              title={f}
-              // Under the line's words, past its arrow.
-              className={cn(
-                "flex min-w-0 items-center gap-1.5 px-3 py-1 pl-7 text-[0.8125rem]",
-                touch && "pl-8",
-              )}
-            >
-              {/* The end of a guarded folder's path is what tells it from
-                  the next, and their starts are alike: the path gives way at
-                  its start. Right-to-left puts the cut there; a left-to-right
-                  mark at each end keeps the path's own slashes in place. */}
-              <span dir="rtl" className="min-w-0 flex-1 truncate text-left">
-                {`${LRM}${f}${LRM}`}
-              </span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
+        <span className="min-w-0 flex-1">{said}</span>
+      </FoldBar>
+      <ul id={listId} ref={listRef} hidden={!open} className="pb-1">
+        {folders.map((f) => (
+          <li
+            key={f}
+            title={f}
+            // Set in under the line's words, as what it holds.
+            className={cn(
+              "flex min-w-0 items-center gap-1.5 px-3 py-1 pl-7 text-body",
+              touch && "pl-8",
+            )}
+          >
+            {/* The end of a guarded folder's path is what tells it from the
+                next, and their starts are alike: the path gives way at its
+                start. Right-to-left puts the cut there; a left-to-right mark
+                at each end keeps the path's own slashes in place. */}
+            <span dir="rtl" className="min-w-0 flex-1 truncate text-left">
+              {`${LRM}${f}${LRM}`}
+            </span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

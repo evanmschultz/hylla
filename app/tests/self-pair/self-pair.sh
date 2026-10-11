@@ -62,9 +62,11 @@ hold=${SELFPAIR_HOLD_SECONDS:-0}
 
 repo=$(cd "$here/../../.." && pwd)
 tools="$repo/.claude/tools"
-# Before minutes of building: a list that does not ship refuses now.
+# Before minutes of building: a list that does not ship refuses now. Both apps
+# are built from this checkout, not from a job worktree, so its list is the one
+# the desktop ships and the one declared.
 (( declaring == 0 )) ||
-  python3 -B "$tools/lanes.py" declare "$tag" "$declare_list" --check >/dev/null
+  python3 -B "$tools/lanes.py" declare "$tag" "$declare_list" --check --lane "$repo" >/dev/null
 # The tag is the lane test job, which a bundle identifier carries verbatim.
 python3 -B -c '
 import sys
@@ -144,10 +146,13 @@ print(data)
 ' "$tools" "$tag" "$identifier")
 say "starting the desktop $identifier in the background (webdriver $wd_port, data $data)"
 focus_rc=0
+#    `--job` gives it the tag's own HOME inside that test dir, never the
+#    developer's: focus.py refuses a launch without one.
 launched=$(python3 -B "$tools/focus.py" open-binary "$bin" \
-  --bundle-id "$identifier" --log "$work/desktop.log" \
+  --bundle-id "$identifier" --job "$tag" --log "$work/desktop.log" \
   --env "HYLLA_DATA_DIR=$data" --env "TAURI_WEBDRIVER_PORT=$wd_port" --seconds 5) || focus_rc=$?
-desktop_pid=${launched#pid }
+desktop_pid=${launched%%$'\n'*}
+desktop_pid=${desktop_pid#pid }
 [[ "$desktop_pid" =~ ^[0-9]+$ ]] || desktop_pid=""
 (( focus_rc == 0 )) || { echo "self-pair: the desktop failed to launch or took focus" >&2; exit 1; }
 until curl -fsS -m 2 "http://127.0.0.1:$wd_port/status" >/dev/null 2>&1; do sleep 1; done
@@ -169,7 +174,7 @@ say "$sim_out"
 # 4-8. Link on, link minted, typed into the phone, allowed on the desktop,
 #    unlocked, and (with --declare) the list declared: `lanes.py pair`.
 pair_args=(pair "$tag" --port "$wd_port" --udid "$udid" --shot "$shots/terminal.png")
-(( declaring == 0 )) || pair_args+=(--declare "$declare_list")
+(( declaring == 0 )) || pair_args+=(--declare "$declare_list" --lane "$repo")
 python3 -B "$tools/lanes.py" "${pair_args[@]}"
 grep -c 'remote rpc: attached session' "$work/desktop.log" >/dev/null ||
   { echo "self-pair: the desktop logged no attached session" >&2; exit 1; }

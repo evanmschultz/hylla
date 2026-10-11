@@ -252,15 +252,31 @@ export function ThemeProvider({
 
   useEffect(() => {
     let alive = true;
-    void loadPreferences().then((p) => {
-      if (!alive) return;
-      setModeState(p.theme);
-      writeFastMode(p.theme);
-      if (!authorityReadyRef.current) {
-        setThemeIdState(p.themeId);
-        writeFastThemeId(p.themeId);
-      }
-    });
+    loadPreferences().then(
+      (p) => {
+        if (!alive) return;
+        setModeState(p.theme);
+        writeFastMode(p.theme);
+        if (!authorityReadyRef.current) {
+          setThemeIdState(p.themeId);
+          writeFastThemeId(p.themeId);
+        }
+      },
+      // The same read fails the settings load, which tells the person; the
+      // theme keeps the last look this window drew until a change arrives.
+      (error: unknown) => {
+        console.error(
+          `The theme could not read the saved settings: ${errorMessage(error)}`,
+        );
+      },
+    );
+    // Outside the desktop shell no IPC carries a settings change, and asking
+    // to hear one only raises a bridge error nobody can act on.
+    if (!isTauriRuntime()) {
+      return () => {
+        alive = false;
+      };
+    }
     const unlistenP = onPreferencesChange((key, value) => {
       if (
         key === "theme" &&
@@ -274,6 +290,13 @@ export function ThemeProvider({
           writeFastThemeId(value);
         }
       }
+    }).catch((error: unknown) => {
+      // The window keeps the look it has; a change made elsewhere will not
+      // reach it until a reload, and that is said rather than dropped.
+      console.error(
+        `The theme cannot hear settings changes: ${errorMessage(error)}`,
+      );
+      return () => {};
     });
     return () => {
       alive = false;
@@ -433,7 +456,7 @@ export function ThemeProvider({
         <div
           role="alert"
           // Below a phone's status bar, which draws over the page.
-          className="fixed inset-x-3 top-[calc(var(--safe-top)+0.75rem)] z-[100] rounded-md border border-destructive/40 bg-background/95 px-3 py-2 text-xs text-destructive shadow-lg backdrop-blur"
+          className="fixed inset-x-3 top-[calc(var(--safe-top)+0.75rem)] z-[100] rounded-md border border-destructive/40 bg-background/95 px-3 py-2 text-body text-destructive shadow-lg backdrop-blur"
         >
           {themeAuthorityError}
         </div>

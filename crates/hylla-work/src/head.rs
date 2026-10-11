@@ -5,14 +5,15 @@
 //! shows it half a change. [`WorkGraph::head`] reads every open row and edge at
 //! one pinned snapshot instead, and the walk then runs in memory.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use futures::TryStreamExt;
 use hylla_model::{Edge, EdgeQuery, Node, NodeId, NodeQuery, Scope, Snapshot, SnapshotPredicate};
 use hylla_storage::StorageError;
 
 use super::{
-    WorkEdge, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind, WorkNodeVersion, decode,
+    Receipt, WorkEdge, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind, WorkNodeVersion,
+    decode, receipt_from,
 };
 
 /// Every work node and edge open at one snapshot.
@@ -41,6 +42,21 @@ impl WorkHead {
                 id: id.clone(),
             })
         })
+    }
+
+    /// The stored row of `id`, undecoded.
+    pub(crate) fn row_of(&self, id: &NodeId) -> Result<&Node, WorkError> {
+        self.row(id)
+    }
+
+    /// How many rows are open here, of every kind.
+    pub(crate) fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Every edge this view read.
+    pub(crate) fn edge_count(&self) -> usize {
+        self.from.values().map(Vec::len).sum()
     }
 
     /// The ids of every node of `kind`, in id order.
@@ -133,6 +149,181 @@ impl WorkHead {
             .iter()
             .map(|id| self.node(id))
             .collect()
+    }
+
+    /// The attachment the attachment `id` is a marked copy of, if it is one.
+    ///
+    /// # Errors
+    /// An edge of a kind the work graph does not write, or a copy whose
+    /// original has no open row here.
+    pub fn copy_of(&self, id: &NodeId) -> Result<Option<WorkNode>, WorkError> {
+        self.edges_from(id)?
+            .into_iter()
+            .find(|e| e.kind == WorkEdgeKind::CopyOf)
+            .map(|e| self.node(&e.to))
+            .transpose()
+    }
+
+    /// The receipts on `item`, in the order they were written.
+    ///
+    /// # Errors
+    /// A receipt edge from a node with no open row, or a malformed row.
+    pub fn receipts_of(&self, item: &NodeId) -> Result<Vec<Receipt>, WorkError> {
+        self.sources_into(item, WorkEdgeKind::ReceiptOf)
+            .iter()
+            .map(|id| receipt_from(item, self.node(id)?))
+            .collect()
+    }
+
+    /// How many rows the read behind this view returned, nodes and edges: what
+    /// one look at the whole board costs.
+    #[must_use]
+    pub fn rows_read(&self) -> usize {
+        self.rows.len() + self.from.values().map(Vec::len).sum::<usize>()
+    }
+
+    /// The order node of `column` here, if the person ever ordered it.
+    ///
+    /// # Errors
+    /// A malformed order row.
+    pub fn order_node(&self, column: &str) -> Result<Option<WorkNode>, WorkError> {
+        for id in self.ids_of(WorkNodeKind::Order) {
+            let node = self.node(&id)?;
+            if node.body == column {
+                return Ok(Some(node));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The column card `id` sits in: its own, or for a run's card the one its
+    /// body holds. `None` for a card on no column.
+    ///
+    /// # Errors
+    /// A missing or malformed row, or an edge of a kind the graph does not
+    /// write.
+    pub fn column_of(&self, id: &NodeId) -> Result<Option<String>, WorkError> {
+        let card = self.node(id)?;
+        if card.column.is_some() {
+            return Ok(card.column);
+        }
+        let step = self
+            .edges_from(id)?
+            .iter()
+            .any(|e| e.kind == WorkEdgeKind::StepOf);
+        Ok(step.then_some(card.body))
+    }
+
+    /// The write that put card `id` on top: its creation (`created`), or the
+    /// latest escalation on it.
+    ///
+    /// # Errors
+    /// A thread row missing or malformed.
+    pub fn topped_at(&self, id: &NodeId, created: Snapshot) -> Result<Snapshot, WorkError> {
+        let mut topped = created;
+        for from in self.sources_into(id, WorkEdgeKind::On) {
+            let read = self.version(&from)?;
+            if read.node.escalated {
+                topped = topped.max(read.window.version_start);
+            }
+        }
+        Ok(topped)
+    }
+
+    /// "Your order" (DL-574 item 2) for every column, and the archived cards
+    /// newest-archived first.
+    ///
+    /// In each column, pinned cards come first; then cards that arrived since
+    /// the person last put the column in order, newest on top (DL-452 item
+    /// 1), an escalation counting as an arrival; then the cards in the order
+    /// the person put them. Pinned cards keep that same order among
+    /// themselves. `created` holds each card's first version.
+    ///
+    /// # Errors
+    /// A card with no first version in `created`, or a malformed row.
+    pub fn board_order(
+        &self,
+        created: &BTreeMap<NodeId, WorkNodeVersion>,
+    ) -> Result<BoardOrder, WorkError> {
+        let mut lists: HashMap<String, (Vec<NodeId>, Snapshot)> = HashMap::new();
+        for id in self.ids_of(WorkNodeKind::Order) {
+            let read = self.version(&id)?;
+            let order = read.node.order.unwrap_or_default();
+            lists.insert(read.node.body, (order, read.window.version_start));
+        }
+        let mut members: BTreeMap<String, Vec<(NodeId, bool, Snapshot)>> = BTreeMap::new();
+        let mut archived: Vec<(Snapshot, NodeId)> = Vec::new();
+        for id in self.ids_of(WorkNodeKind::Card) {
+            let Some(column) = self.column_of(&id)? else {
+                continue;
+            };
+            let read = self.version(&id)?;
+            if read.node.archived {
+                archived.push((read.window.version_start, id));
+                continue;
+            }
+            let first = created.get(&id).ok_or_else(|| WorkError::Corrupt {
+                id: id.clone(),
+                reason: "card at HEAD has no first version".to_owned(),
+            })?;
+            let topped = self.topped_at(&id, first.window.version_start)?;
+            members
+                .entry(column)
+                .or_default()
+                .push((id, read.node.pinned, topped));
+        }
+        let mut columns = BTreeMap::new();
+        for (column, cards) in members {
+            let (list, placed_at) = lists
+                .get(&column)
+                .map_or((&[][..], None), |(list, at)| (list.as_slice(), Some(*at)));
+            // A card listed and not escalated since keeps the place it was put.
+            let kept = |id: &NodeId, topped: Snapshot| {
+                list.contains(id) && placed_at.is_some_and(|at| topped <= at)
+            };
+            let mut arrived: Vec<&(NodeId, bool, Snapshot)> = cards
+                .iter()
+                .filter(|(id, _, topped)| !kept(id, *topped))
+                .collect();
+            arrived.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+            let placed = list.iter().filter_map(|id| {
+                cards
+                    .iter()
+                    .find(|(card, _, topped)| card == id && kept(card, *topped))
+            });
+            let yours: Vec<&(NodeId, bool, Snapshot)> = arrived.into_iter().chain(placed).collect();
+            let order = yours
+                .iter()
+                .filter(|(_, pinned, _)| *pinned)
+                .chain(yours.iter().filter(|(_, pinned, _)| !*pinned))
+                .map(|(id, _, _)| id.clone())
+                .collect();
+            columns.insert(column, order);
+        }
+        archived.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        Ok(BoardOrder {
+            columns,
+            archived: archived.into_iter().map(|(_, id)| id).collect(),
+        })
+    }
+}
+
+/// "Your order" across the board.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BoardOrder {
+    /// Every column holding a card, by column, its cards top first.
+    pub columns: BTreeMap<String, Vec<NodeId>>,
+    /// Archived cards, the most recently archived first.
+    pub archived: Vec<NodeId>,
+}
+
+impl BoardOrder {
+    /// Where card `id` sits in `column`, counted from the top.
+    #[must_use]
+    pub fn position(&self, column: &str, id: &NodeId) -> Option<usize> {
+        self.columns
+            .get(column)
+            .and_then(|cards| cards.iter().position(|c| c == id))
     }
 }
 

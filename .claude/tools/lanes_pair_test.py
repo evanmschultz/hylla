@@ -38,8 +38,12 @@ SECRETS = (LINK, "SECRETKEYMATERIAL0123", "PINSECRET987")
 RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-26-4"
 LANE_UDID = "AAAAAAAA-1111-2222-3333-444444444444"
 PRO_UDID = "BBBBBBBB-1111-2222-3333-444444444444"
-# Where each label sits on the stand-in phone's centre column.
-LABELS = {"More": 24, "No camera? Paste the pairing link": 60, "Pair": 120, "Unlock": 180}
+# A developer's own simulators, made up: no list of them is declared, so pair refuses them for
+# their names alone.
+OWN_PHONES = ("Dev Phone", "Dev Phone Small")
+# Where each label sits on the stand-in phone's centre column. The pair screen's "More" is a fold
+# bar, met at its centre as its one button, named "Show more".
+LABELS = {"Show more": 24, "No camera? Paste the pairing link": 60, "Pair": 120, "Unlock": 180}
 SCREEN = {"width": 200, "height": 240}
 
 failures = []
@@ -236,6 +240,56 @@ def refuses_every_desktop_but_the_jobs_lane_test_app():
             expect_untouched(f"identifier {ident}", r)
 
 
+SHARED = "app.hylla.test.shared"
+
+
+@case
+def pairs_the_shared_backend_only_when_it_is_the_jobs_own_recorded_app():
+    """`lanes.py app --backend main` runs main's shared binary, which names itself
+    app.hylla.test.shared. Taken only when the process on the port is the app `lanes.py app x`
+    launched and recorded; the same identifier from any other process is refused."""
+    with rig(identifier=SHARED) as r:
+        lanetest.record("x", os.getpid(), "app", r["root"])
+        got = pair(r)
+        expect("shared backend, recorded as x's app", got, 0)
+        if got[0] == 0 and steps_of(r) != PAIR_STEPS:
+            fail("shared backend: steps out of order or missing:\n  "
+                 + "\n  ".join(map(str, steps_of(r))))
+    with rig(identifier=SHARED) as r:
+        lanetest.record("x", os.getpid(), "app", r["root"])
+        expect("shared backend, then --declare", pair(r, "--declare", "full-app", "--lane",
+                                                       dt.LANE), 0)
+    with rig(identifier=SHARED) as r:
+        expect("shared backend, nothing recorded", pair(r), 3, f"'{SHARED}'",
+               "not the lane test app app.hylla.test.x")
+        expect_untouched("shared backend, nothing recorded", r)
+    with rig(identifier=SHARED) as r:
+        lanetest.record("x", os.getpid(), "frontend", r["root"])
+        expect("shared backend, recorded in another role", pair(r), 3, f"'{SHARED}'")
+        expect_untouched("shared backend, recorded in another role", r)
+    with rig(identifier=SHARED) as r:
+        lanetest.ensure("y", r["root"])
+        lanetest.record("y", os.getpid(), "app", r["root"])
+        expect("shared backend, another job's app", pair(r), 3, f"'{SHARED}'")
+        expect_untouched("shared backend, another job's app", r)
+    with rig(identifier=SHARED) as r:
+        lanetest.record("x", os.getpid(), "app", r["root"])
+        rewrite_record(r, os.getpid(), comm="/bin/not-the-app")
+        expect("shared backend, pid reused", pair(r), 3, f"'{SHARED}'")
+        expect_untouched("shared backend, pid reused", r)
+
+
+def rewrite_record(r, pid, **change):
+    path = os.path.join(lanetest.testdir("x", r["root"]), lanetest.PIDS)
+    with open(path, encoding="utf-8") as fh:
+        recs = json.load(fh)
+    for rec in recs:
+        if rec.get("pid") == pid and rec.get("role") == "app":
+            rec.update(change)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(recs, fh)
+
+
 @case
 def refuses_a_desktop_holding_another_settings_db_and_never_asks_it():
     with rig(held=("data", "elsewhere")) as r:
@@ -306,8 +360,8 @@ def refuses_a_simulator_whose_recorded_keeper_no_longer_runs_as_recorded():
 
 @case
 def refuses_the_developers_own_phones():
-    """His booted iPhone 17 Pro and iPhone 17e: never chosen, and refused when named."""
-    for name in ("iPhone 17 Pro", "iPhone 17e"):
+    """His own booted simulators: never chosen, and refused when named."""
+    for name in OWN_PHONES:
         with rig(devices=[(name, PRO_UDID, "Booted")]) as r:
             expect(f"only {name} booted", pair(r), 3, "no booted simulator")
             expect_untouched(f"only {name} booted", r, asked=False)
@@ -333,6 +387,10 @@ def refuses_a_list_that_does_not_ship_before_anything_else():
         expect("--declare board", pair(r, "--declare", "board"), 3,
                "the one that ships is full-app")
         expect_untouched("--declare board", r, asked=False)
+    with rig() as r:
+        expect("--declare with no lane checkout", pair(r, "--declare", "full-app"), 3,
+               "no lane checkout", f"{os.sep}wt-x")
+        expect_untouched("--declare with no lane checkout", r, asked=False)
 
 
 def steps_of(r):
@@ -357,7 +415,7 @@ PAIR_STEPS = [
     ("desktop", "remote_link_settings_show"),
     ("desktop", "remote_link_settings_save"),
     ("desktop", "remote_pairing_show"),
-    ("tap", "More"),
+    ("tap", "Show more"),
     ("tap", "No camera? Paste the pairing link"),
     ("text", True),
     ("tap", "Pair"),
@@ -374,7 +432,7 @@ PAIR_STEPS = [
 @case
 def pairs_in_order_on_the_lane_simulator_and_never_prints_the_link():
     with rig(devices=[("cas-sim-x-{keeper}", LANE_UDID, "Booted"),
-                      ("iPhone 17 Pro", PRO_UDID, "Booted")]) as r:
+                      (OWN_PHONES[0], PRO_UDID, "Booted")]) as r:
         shot = os.path.join(r["work"], "terminal.png")
         got = pair(r, "--shot", shot)
         expect("pair", got, 0)
@@ -426,7 +484,7 @@ def a_failing_phone_step_fails_loud_without_the_link():
 @case
 def declare_runs_after_pairing_through_the_declare_verb():
     with rig() as r:
-        got = pair(r, "--declare", "full-app")
+        got = pair(r, "--declare", "full-app", "--lane", dt.LANE)
         expect("pair --declare full-app", got, 0)
         code, out, _ = got
         if code:

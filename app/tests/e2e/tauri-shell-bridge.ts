@@ -82,6 +82,8 @@ export const KANBAN_ROUTES: Record<string, string> = {
   hylla_card_delete: "POST /card_delete",
   hylla_card_move: "POST /card_move",
   hylla_card_archive: "POST /card_archive",
+  hylla_card_create: "POST /card_create",
+  hylla_card_comment: "POST /card_comment",
 };
 
 /**
@@ -307,6 +309,7 @@ export async function installTauriShellBridge(
       };
 
       const callbacks = new Map<number, (data: unknown) => unknown>();
+      const bellKept = new Map<string, Record<string, unknown>>();
       w.__TAURI_INTERNALS__.invoke = async (
         cmd: string,
         args: Record<string, unknown>,
@@ -330,6 +333,10 @@ export async function installTauriShellBridge(
             return shells;
           // What the desktop answers everywhere but Windows.
           case "wsl_list_distros":
+            return [];
+          // This page starts no shell (`pty_open` answers null below), so the
+          // terminal service the bridge stands in for holds none.
+          case "pty_sessions":
             return [];
           case "plugin:window|get_all_windows":
             return ["main", ...windowRequests.map((r) => r.label)];
@@ -359,6 +366,55 @@ export async function installTauriShellBridge(
           // No Notices row for this context (see noticesUndeclared).
           case "hylla_notices_get":
             return notices;
+          // The bell's kept notices are a desktop-only command with no
+          // devserver route (proven against work.db in src-tauri/src/bell.rs
+          // and the real-app tier): this page keeps them for itself, so a
+          // notice a spec sends stays shown as it does on the desktop.
+          case "hylla_bell_list":
+            return [...bellKept.values()];
+          case "hylla_bell_add": {
+            const notice = args.notice as { id: string };
+            const kept = {
+              ...notice,
+              shellPid: null,
+              at: new Date().toISOString(),
+            };
+            bellKept.set(notice.id, kept);
+            return kept;
+          }
+          case "hylla_bell_read":
+          case "hylla_bell_clear": {
+            let n = 0;
+            for (const id of args.ids as string[]) {
+              const kept = bellKept.get(id);
+              if (kept === undefined) continue;
+              n++;
+              if (cmd === "hylla_bell_clear") bellKept.delete(id);
+              else bellKept.set(id, { ...kept, read: true });
+            }
+            return n;
+          }
+          // The devserver's open project is ONE row per backend, shared by
+          // every spec running at once, so no page opens one: none is open,
+          // and a folder the page offers is refused as the desktop refuses a
+          // folder it opens no project for.
+          case "hylla_open_project":
+            return { project: null };
+          case "hylla_open_project_set":
+            throw {
+              error: `e2e bridge opens no project (offered ${String(args?.dir)})`,
+              choose_project: true,
+            };
+          // The desktop's terminal registers an installed font's file because
+          // WKWebView's detached canvas draws only fonts macOS ships. This
+          // page's canvas draws every installed font already, which is what
+          // `system: true` tells the terminal, so it asks for no file.
+          case "installed_font_family":
+            return { family: String(args.name), system: true, bold: true };
+          case "installed_font_face":
+            throw new Error(
+              `e2e bridge serves no font file (asked for ${String(args.family)})`,
+            );
           default:
             if (cmd.startsWith("hylla_"))
               throw new Error(`e2e bridge has no route for ${cmd}`);

@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button";
+import { CountBubble, newWords } from "@/components/ui/count-bubble";
 import {
   Popover,
   PopoverContent,
@@ -19,12 +20,23 @@ import { AgentIcon } from "../lib/agentIcon";
 import { displayAgent } from "../lib/format";
 import type { AgentNotification, AgentStatus } from "../lib/types";
 import { useAgentStore } from "../store/agentStore";
+import { useAgentAttention } from "../store/attention";
+
+/** The terminal a notice kept by another page names, by the desktop's number. */
+export type ElsewhereTarget = {
+  session: number | null;
+  shellPid: number | null;
+};
 
 type Props = {
   onActivate: (tabId: number, leafId: number) => void;
   onActivateLocal: () => void;
-  /** A finger, not a pointer, taps it: the bell takes 44 pt. */
+  /** Opens the terminal of a notice another page kept, or says it is gone. */
+  onOpenElsewhere: (target: ElsewhereTarget) => void;
+  /** On a phone: a word button sized to tap, beside Commands and Settings. */
   touch?: boolean;
+  /** A row took the person somewhere: what holds the bell gets out of the way. */
+  onWent?: () => void;
 };
 
 function relativeTime(ts: number): string {
@@ -41,30 +53,36 @@ function StatusRow({
   agent,
   status,
   onClick,
+  touch,
 }: {
   agent: string;
   status: AgentStatus;
   onClick: () => void;
+  touch: boolean;
 }) {
   const waiting = status === "waiting";
   return (
     <button
       type="button"
       onClick={onClick}
-      className="flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left transition-colors hover:bg-accent"
+      className={cn(
+        "flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left transition-colors hover:bg-accent",
+        touch && "min-h-(--touch-target)",
+      )}
     >
       <AgentIcon
         agent={agent}
         size={16}
         className="shrink-0 text-muted-foreground"
       />
-      <span className="flex-1 truncate text-sm text-foreground">
+      <span className="flex-1 truncate text-body text-foreground">
         {displayAgent(agent)}
       </span>
       <span
         className={cn(
-          "flex items-center gap-1.5 text-xs",
-          waiting ? "font-medium text-primary" : "text-muted-foreground",
+          "flex items-center gap-1.5 text-small",
+          // An agent waiting on the person: bold marks it (DL-598 item 4).
+          waiting ? "font-bold text-primary" : "text-muted-foreground",
         )}
       >
         {waiting ? <span className="size-1.5 rounded-full bg-primary" /> : null}
@@ -74,15 +92,37 @@ function StatusRow({
   );
 }
 
-const NOTIF_LABEL: Record<AgentNotification["kind"], string> = {
+/** What an agent's or a command's row says after its name. */
+const NOTIF_LABEL: Record<
+  Exclude<AgentNotification["kind"], keyof typeof BOARD_KIND>,
+  string
+> = {
   attention: "needs input",
   finished: "finished",
   error: "failed",
   command: "finished",
-  question: "· board question",
 };
 
+/**
+ * What a board notice is, said first: its title can be long and is the part
+ * cut short, so the kind always shows.
+ */
+const BOARD_KIND = {
+  question: "Question",
+  comment: "Comment",
+} as const;
+
+function isBoardKind(
+  kind: AgentNotification["kind"],
+): kind is keyof typeof BOARD_KIND {
+  return kind in BOARD_KIND;
+}
+
 const HOOK_AGENTS = ["claude", "codex", "gemini"] as const;
+
+/** The phone's list: the screen's usual gutter, and the desktop list's width at most. */
+const PHONE_GUTTER = 16;
+const PHONE_LIST_MAX = 320;
 
 function HookAgentRow({
   id,
@@ -90,12 +130,14 @@ function HookAgentRow({
   ready,
   installing,
   onEnable,
+  touch,
 }: {
   id: string;
   label: string;
   ready: boolean;
   installing: boolean;
   onEnable: () => void;
+  touch: boolean;
 }) {
   return (
     <div className="flex items-center gap-2 px-2 py-1">
@@ -104,11 +146,11 @@ function HookAgentRow({
         size={14}
         className="shrink-0 text-muted-foreground"
       />
-      <span className="flex-1 truncate text-[0.75rem] text-muted-foreground">
+      <span className="flex-1 truncate text-body text-muted-foreground">
         {label}
       </span>
       {ready ? (
-        <span className="flex items-center gap-1 text-[0.6875rem] font-medium text-primary">
+        <span className="flex items-center gap-1 text-small text-primary">
           <HugeiconsIcon
             icon={CheckmarkCircle02Icon}
             size={13}
@@ -121,7 +163,11 @@ function HookAgentRow({
           type="button"
           onClick={onEnable}
           disabled={installing}
-          className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.6875rem] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-60"
+          className={cn(
+            "flex items-center gap-1 rounded-md px-1.5 py-0.5 text-label text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-60",
+            touch &&
+              "min-h-(--touch-target) min-w-(--touch-target) justify-center px-2.5",
+          )}
         >
           {installing ? (
             <HugeiconsIcon
@@ -141,17 +187,31 @@ function HookAgentRow({
 function NotificationRow({
   n,
   onClick,
+  touch,
 }: {
   n: AgentNotification;
   onClick: () => void;
+  touch: boolean;
 }) {
+  // A phone row is too narrow to cut titles short: rows that start alike
+  // would read the same, so there the whole title wraps.
+  const fit = touch ? "whitespace-normal break-words" : "truncate";
   return (
     <button
       type="button"
       onClick={onClick}
-      className="flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left transition-colors hover:bg-accent"
+      className={cn(
+        "flex w-full gap-2.5 rounded-lg px-2 py-2 text-left transition-colors hover:bg-accent",
+        touch ? "min-h-(--touch-target) items-start" : "items-center",
+      )}
     >
-      <span className="flex w-4 shrink-0 items-center justify-center">
+      <span
+        className={cn(
+          "flex w-4 shrink-0 items-center justify-center",
+          // Level with the first line of a wrapped title.
+          touch && "h-[1lh] text-body",
+        )}
+      >
         {n.kind === "finished" || n.kind === "command" ? (
           <HugeiconsIcon
             icon={CheckmarkCircle02Icon}
@@ -168,11 +228,36 @@ function NotificationRow({
           />
         )}
       </span>
-      <span className="min-w-0 flex-1 truncate text-sm text-foreground">
-        {n.title ?? displayAgent(n.agent)}{" "}
-        <span className="text-muted-foreground">{NOTIF_LABEL[n.kind]}</span>
-      </span>
-      <span className="shrink-0 text-[0.625rem] tabular-nums text-muted-foreground">
+      {isBoardKind(n.kind) ? (
+        // The separator is the row's own text, never inside an element, so
+        // its spaces stay in the row's name. On a phone a title too long for
+        // the first line takes the next one whole, not a column beside it.
+        <span
+          className={cn(
+            "flex min-w-0 flex-1 gap-1 text-body text-foreground",
+            touch && "flex-wrap",
+          )}
+        >
+          <span className="shrink-0" data-board-kind="">
+            {BOARD_KIND[n.kind]}
+          </span>
+          {" · "}
+          <span className={cn("min-w-0", fit)}>
+            {n.title ?? displayAgent(n.agent)}
+          </span>
+        </span>
+      ) : (
+        <span className={cn("min-w-0 flex-1 text-body text-foreground", fit)}>
+          <span>{n.title ?? displayAgent(n.agent)}</span>{" "}
+          <span className="text-muted-foreground">{NOTIF_LABEL[n.kind]}</span>
+        </span>
+      )}
+      <span
+        className={cn(
+          "shrink-0 text-small tabular-nums text-muted-foreground",
+          touch && "leading-(--text-body--line-height)",
+        )}
+      >
         {relativeTime(n.at)}
       </span>
     </button>
@@ -182,7 +267,9 @@ function NotificationRow({
 export function NotificationBell({
   onActivate,
   onActivateLocal,
+  onOpenElsewhere,
   touch = false,
+  onWent,
 }: Props) {
   const [open, setOpen] = useState(false);
   const [hooks, setHooks] = useState<Record<string, boolean>>({});
@@ -196,15 +283,7 @@ export function NotificationBell({
 
   const active = useMemo(() => Object.values(sessions), [sessions]);
   const activeCount = active.length + (localAgent ? 1 : 0);
-  const waitingCount =
-    active.filter((s) => s.status === "waiting").length +
-    (localAgent?.status === "waiting" ? 1 : 0);
-  // attention maps to an active waiting session, so only completed events add
-  // to the badge to avoid double-counting.
-  const unreadDone = notifications.filter(
-    (n) => !n.read && n.kind !== "attention",
-  ).length;
-  const badge = waitingCount + unreadDone;
+  const badge = useAgentAttention();
 
   const refreshHooks = () => {
     for (const id of HOOK_AGENTS) {
@@ -214,8 +293,30 @@ export function NotificationBell({
     }
   };
 
+  // On a phone the bell sits in the drawer, which is narrower than the screen:
+  // the list keeps inside it, with a gutter each side.
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const [drawer, setDrawer] = useState<{ el: Element; width: number } | null>(
+    null,
+  );
+
   const onOpenChange = (next: boolean) => {
     setOpen(next);
+    if (next && touch) {
+      const el = triggerRef.current?.closest('[data-slot="sheet-content"]');
+      setDrawer(
+        el
+          ? {
+              el,
+              width: Math.min(
+                PHONE_LIST_MAX,
+                el.getBoundingClientRect().width - 2 * PHONE_GUTTER,
+              ),
+            }
+          : null,
+      );
+    }
     if (next) {
       markAllRead();
       refreshHooks();
@@ -243,12 +344,14 @@ export function NotificationBell({
     wentSomewhere.current = true;
     onActivate(tabId, leafId);
     setOpen(false);
+    onWent?.();
   };
 
   const activateLocal = () => {
     wentSomewhere.current = true;
     onActivateLocal();
     setOpen(false);
+    onWent?.();
   };
 
   // An opened notice has done its job, so it leaves the list.
@@ -259,77 +362,108 @@ export function NotificationBell({
     else if (n.questionId !== undefined) {
       setOpen(false);
       openQuestion(n.questionId);
+      onWent?.();
+    } else if (n.elsewhere) {
+      setOpen(false);
+      onOpenElsewhere({
+        session: n.session ?? null,
+        shellPid: n.shellPid ?? null,
+      });
+      onWent?.();
     } else activate(n.tabId, n.leafId);
   };
 
   const empty = activeCount === 0 && notifications.length === 0;
 
   return (
-    <Popover open={open} onOpenChange={onOpenChange}>
+    // On a phone the drawer is a modal sheet that blocks touch scrolling
+    // outside itself, and the list is portalled out of it: a modal list takes
+    // that lock over, so every notice can be scrolled to.
+    <Popover open={open} onOpenChange={onOpenChange} modal={touch}>
       <PopoverTrigger asChild>
-        <Button
-          variant="ghost"
-          size={touch ? "icon-touch" : "icon"}
-          className={cn(
-            "relative shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground",
-            !touch && "size-7",
-          )}
-          title="Agent notifications"
-        >
-          <HugeiconsIcon
-            icon={Notification01Icon}
-            size={16}
-            strokeWidth={1.75}
-          />
-          {badge > 0 ? (
-            <span
-              className={cn(
-                "absolute flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 text-[0.5625rem] font-semibold leading-none text-primary-foreground",
-                // On the bell, not out at the corner of a finger's target.
-                touch ? "top-2 right-2" : "-top-0.5 -right-0.5",
-              )}
-            >
-              {badge > 9 ? "9+" : badge}
-            </span>
-          ) : null}
-        </Button>
+        {touch ? (
+          <Button
+            ref={triggerRef}
+            variant="ghost"
+            size="touch"
+            className="relative text-label text-muted-foreground"
+            aria-label={`Notifications${newWords(badge)}`}
+          >
+            <HugeiconsIcon
+              icon={Notification01Icon}
+              size={16}
+              strokeWidth={1.75}
+            />
+            Notifications
+            <CountBubble count={badge} />
+          </Button>
+        ) : (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="relative size-7 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+            title="Agent notifications"
+            aria-label={`Agent notifications${newWords(badge)}`}
+          >
+            <HugeiconsIcon
+              icon={Notification01Icon}
+              size={16}
+              strokeWidth={1.75}
+            />
+            <CountBubble count={badge} className="absolute -top-1 -right-1.5" />
+          </Button>
+        )}
       </PopoverTrigger>
       <PopoverContent
-        align="end"
+        ref={contentRef}
+        // On a phone the bell sits at the drawer's left: the list opens from
+        // there and keeps a gutter from every screen edge.
+        align={touch ? "start" : "end"}
+        collisionPadding={touch ? PHONE_GUTTER : undefined}
+        collisionBoundary={touch ? drawer?.el : undefined}
+        style={touch && drawer ? { width: `${drawer.width}px` } : undefined}
         sideOffset={8}
-        className="w-80 overflow-hidden p-0 gap-0.5"
+        className={cn(
+          "overflow-hidden p-0 gap-0.5",
+          touch ? "w-[min(20rem,calc(100vw-2rem))]" : "w-80",
+        )}
         onCloseAutoFocus={(e) => {
           if (wentSomewhere.current) e.preventDefault();
           wentSomewhere.current = false;
         }}
       >
         <div className="flex h-10 items-center gap-2 px-3 pt-0.5">
-          <span className="flex gap-1 text-[0.8125rem] text-foreground">
+          <span className="flex gap-1 text-section text-foreground">
             Notifications
           </span>
           <div className="ml-auto flex items-center gap-2">
             {activeCount > 0 ? (
-              <span className="rounded-full bg-accent px-1.5 py-0.5 text-[0.625rem] font-medium tabular-nums text-muted-foreground">
+              <span className="rounded-sm bg-accent px-1.5 py-0.5 text-small tabular-nums text-muted-foreground">
                 {activeCount} active
               </span>
             ) : null}
             {notifications.length > 0 ? (
-              <button
-                type="button"
-                onClick={clearNotifications}
-                className="rounded-md px-1.5 py-0.5 text-[0.6875rem] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              <Button
+                variant="ghost"
+                size={touch ? "touch" : "sm"}
+                onClick={() => {
+                  clearNotifications();
+                  // The button leaves with the list: focus stays in the panel,
+                  // never dropped to the page.
+                  contentRef.current?.focus();
+                }}
+                className="text-label text-muted-foreground"
               >
-                Clear
-              </button>
+                Clear all
+              </Button>
             ) : null}
           </div>
         </div>
 
         {empty ? (
-          <div className="border-t border-border/60 px-3 py-5 text-center text-xs leading-relaxed text-muted-foreground">
-            No agent activity yet.
-            <br />
-            Run the Hylla agent or a coding agent to track it here.
+          <div className="border-t border-border/60 px-3 py-5 text-center text-body leading-relaxed text-muted-foreground">
+            <p>No notifications.</p>
+            <p>Agents and the board will show new ones here.</p>
           </div>
         ) : (
           <div className="max-h-80 overflow-y-auto border-t border-border/60 p-1">
@@ -337,6 +471,7 @@ export function NotificationBell({
               <StatusRow
                 agent={localAgent.agent}
                 status={localAgent.status}
+                touch={touch}
                 onClick={activateLocal}
               />
             ) : null}
@@ -345,6 +480,7 @@ export function NotificationBell({
                 key={s.leafId}
                 agent={s.agent}
                 status={s.status}
+                touch={touch}
                 onClick={() => activate(s.tabId, s.leafId)}
               />
             ))}
@@ -355,6 +491,7 @@ export function NotificationBell({
               <NotificationRow
                 key={n.id}
                 n={n}
+                touch={touch}
                 onClick={() => activateNotification(n)}
               />
             ))}
@@ -362,7 +499,7 @@ export function NotificationBell({
         )}
 
         <div className="border-t border-border/60 p-1">
-          <div className="flex items-center gap-1.5 px-2 pt-1 pb-0.5 text-[0.625rem] font-medium uppercase tracking-wide text-muted-foreground/70">
+          <div className="flex items-center gap-1.5 px-2 pt-1 pb-0.5 text-small uppercase tracking-wide text-muted-foreground/70">
             <HugeiconsIcon
               icon={Notification03Icon}
               size={11}
@@ -378,6 +515,7 @@ export function NotificationBell({
               ready={hooks[id] === true}
               installing={installing === id}
               onEnable={() => enableHooks(id)}
+              touch={touch}
             />
           ))}
         </div>

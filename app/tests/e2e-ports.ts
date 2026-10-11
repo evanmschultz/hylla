@@ -323,20 +323,47 @@ export async function resolvePortOffset(
   return { offset: claimed.offset, source: "claimed", claim: claimed };
 }
 
+/** The standing gate dir the push gate builds in (`docs/constitution/gate.md`). */
+const STANDING_GATE_DIR = "hylla-gate";
+
+function insideRoot(variable: string, dir: string, root: string): string {
+  const rel = path.relative(root, path.resolve(dir));
+  if (
+    !path.isAbsolute(dir) ||
+    rel === "" ||
+    rel.startsWith("..") ||
+    path.isAbsolute(rel)
+  ) {
+    throw new Error(
+      `${variable}=${dir} is not inside the declared scratch root ${root}. ` +
+        `Every cargo build lands under it (HYLLA.md §2); point ${variable} at a dir inside it.`,
+    );
+  }
+  return dir;
+}
+
 /**
- * The target dir a worktree's cargo builds into, or undefined to leave cargo's
- * resolution alone. A worktree sharing the primary's dir blocks on its build
- * lock for a whole cold build; the global package-cache lock is NOT removed by
+ * The target dir every cargo child of this run builds into, ALWAYS under the
+ * declared scratch root: cargo's own default is `<checkout>/target`, outside
+ * every sweep's reach. A worktree gets its own dir, since sharing the
+ * primary's blocks on its build lock for a whole cold build; the primary uses
+ * the gate's standing dir. The global package-cache lock is NOT removed by
  * this and is why the config prebuilds before any server waits.
  */
-export function laneTargetDir(
+export function cargoTargetDir(
   checkout: Checkout,
   env: Record<string, string | undefined>,
   scratchRoot: () => string,
-): string | undefined {
-  if ((env.CARGO_TARGET_DIR ?? "").trim() !== "") return undefined;
-  if (checkout.kind === "primary") return undefined;
-  return path.join(scratchRoot(), `hylla-gate-lane-${checkout.lane}`);
+): string {
+  const root = scratchRoot();
+  const explicit = (env.CARGO_TARGET_DIR ?? "").trim();
+  if (explicit !== "") return insideRoot("CARGO_TARGET_DIR", explicit, root);
+  if (checkout.kind === "worktree") {
+    return path.join(root, `hylla-gate-lane-${checkout.lane}`);
+  }
+  const gate = (env.GATE_TARGET ?? "").trim();
+  if (gate !== "") return insideRoot("GATE_TARGET", gate, root);
+  return path.join(root, STANDING_GATE_DIR);
 }
 
 /** The declared, marker-verified scratch root, from the one tool that owns it. */
@@ -350,8 +377,8 @@ export function scratchRootFromReap(toplevel: string): string {
   } catch (cause) {
     const stderr = (cause as { stderr?: string }).stderr?.trim() ?? "";
     throw new Error(
-      `this worktree needs its own cargo target dir, but ${tool} root failed: ${stderr}\n` +
-        `Declare the scratch root, or set CARGO_TARGET_DIR yourself.`,
+      `the e2e run's cargo builds must land under the declared scratch root, but ${tool} root failed: ${stderr}\n` +
+        `Declare the scratch root (CASCADE_SCRATCH_ROOT); cargo's default <checkout>/target is never used.`,
       { cause },
     );
   }

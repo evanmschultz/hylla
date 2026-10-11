@@ -2,23 +2,10 @@
 
 import { Terminal } from "@xterm/xterm";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { installTerminalHost } from "../terminalBoundary.test-support";
 import { takePhoneKey } from "./phoneTyping";
 
-beforeAll(() => {
-  // jsdom has neither; xterm's open() reaches for both.
-  globalThis.ResizeObserver ??= class {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  } as unknown as typeof ResizeObserver;
-  window.matchMedia ??= (() => ({
-    matches: false,
-    addListener() {},
-    removeListener() {},
-    addEventListener() {},
-    removeEventListener() {},
-  })) as unknown as typeof window.matchMedia;
-});
+beforeAll(installTerminalHost);
 
 const opened: Terminal[] = [];
 afterEach(() => {

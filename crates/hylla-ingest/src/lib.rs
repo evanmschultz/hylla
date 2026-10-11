@@ -18,10 +18,12 @@ pub mod lsp {
     pub mod bodies;
     pub mod calls;
     pub mod detect;
+    pub mod documents;
     pub mod implements;
     pub mod imports;
     pub mod pool;
     pub mod re_exports;
+    pub mod ready;
     pub mod session;
     pub mod symbols;
     pub mod workspace;
@@ -37,6 +39,7 @@ pub mod runner;
 pub mod skiplist;
 pub mod source;
 pub mod split;
+pub mod unchanged;
 pub mod surfaces {
     //! Build-surface walkers: `.github/workflows` CI, `Dockerfile`s, and
     //! dependency lockfiles — flat, whole-file nodes for build artifacts the
@@ -73,27 +76,28 @@ pub use git::{
 };
 pub use ignore_list::{CallIgnore, CallIgnoreError};
 pub use lsp::detect::{
-    DetectedServer, LanguageServerMissing, LanguageServers, ReadyFailure, ReadyMode, ReadySignal,
-    ServerCandidate, UnrunnableServer,
+    DetectedServer, LanguageServerMissing, LanguageServers, ProjectDirs, ProjectDiscovery,
+    ReadyFailure, ReadyMode, ReadySignal, ServerCandidate, UnrunnableServer,
 };
-pub use lsp::pool::{LspSessionPool, SessionKey, SessionLease, SessionPoolPolicy};
+pub use lsp::pool::{LspSessionPool, SessionKey, SessionLease, SessionPoolPolicy, WarmServers};
 pub use lsp::session::{
     LanguageServerSessionError, LspSessions, ServerNotReady, SessionBounds, SessionCloseFailure,
+    SessionScope, UnlocatedDir,
 };
 pub use lsp::workspace::{LspWorkspace, WorkspaceError};
 pub use not_read::{NotRead, NotReadGroup, NotReadReason};
 pub use parser::{FileParser, ParseFileError, ParsedBlock, ParsedFile, ReExportSite};
-pub use pipeline::{EditSessionOpen, IngestError, IngestPipeline};
+pub use pipeline::{EditSessionOpen, IngestError, IngestPipeline, StorageNodeLookup};
 pub use plan::{IngestPlan, KindSource, PlanGate, PlanRefusal, plan_kinds};
 pub use refutation::{
     RefutationError, RefutationMarkReport, RefutationPolicy, SEED_CREDIBILITY_FACTOR,
     dependants_of, mark_refuted, review_due_nodes,
 };
 pub use report::{
-    ContentSplitReport, DeclaredBodyGap, DeclaredBodyGapReason, ImplementsGap, ImplementsGapReason,
-    IngestReport, NO_READY_SIGNAL_WARNING, PlainTextReport, ReExportGap, ReExportGapReason,
-    STRUCTURAL_ONLY_WARNING, ServerWithoutReadySignal, SkipReason, SkippedFile,
-    StructuralOnlyReport, UnservedLanguage,
+    CallHierarchyGap, ContentSplitReport, DeclaredBodyGap, DeclaredBodyGapReason, ImplementsGap,
+    ImplementsGapReason, IngestReport, NO_READY_SIGNAL_WARNING, PlainTextReport, ReExportGap,
+    ReExportGapReason, STRUCTURAL_ONLY_WARNING, ServerWithoutReadySignal, SkipReason, SkippedFile,
+    StructuralOnlyReport, UnchangedReport, UnservedLanguage,
 };
 pub use retraction::{
     RetractionError, RetractionEvent, RetractionKind, RetractionSource, normalize_doi,
@@ -113,9 +117,10 @@ pub use surfaces::lockfile::{
     LockfileDependencyReport, LockfileError, LockfileSurface, LockfileWalker,
 };
 pub use unparseable::{
-    ArtifactTypeCover, PLAIN_TEXT_OPT_IN, PlainTextNeedsSplitSize, TextRouteRefusal,
+    ArtifactTypeCover, PLAIN_TEXT_OPT_IN, PlainTextNeedsSplitSize, Refused, TextRouteRefusal,
     TypeDoesNotCover, TypeSplitMismatch, UncoveredKind, Unparseable, UnparseableFormat,
-    UnparseableReason, UnsupportedLanguage, UnsupportedLanguageFiles,
+    UnparseableReason, UnservedLayout, UnsupportedLanguage, UnsupportedLanguageFiles,
+    paste_ignores,
 };
 pub use walker::{
     Walk, WalkError, WalkedFile, walk, walk_declared, walk_source, walk_source_declared,

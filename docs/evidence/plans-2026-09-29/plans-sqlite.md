@@ -181,7 +181,7 @@ Card 095851a2 is marked [done] while its body says it is blocked on BIG-1.
 
 2. **How far "no libsql in any doc" reaches.**
    - What happened: DL-363 exempts only the decisions log. `docs/evidence/*` records past measurements (67 hits in the 09-20 plan alone), and `docs/PLATFORM_VISION.md:199` says "libsql" in a bullet that runs on into the protected lines 200-204.
-   - Question: do evidence records, `docs/archive/`, and line 199 need rewriting?
+   - Question: do evidence records, the archive folder (deleted under DL-540), and line 199 need rewriting?
    - Options: (a) exempt evidence and archive as history, and leave line 199 alone; (b) rewrite everything; (c) exempt them, but edit line 199.
    - Recommendation: (a), because rewriting a record falsifies what was measured.
 

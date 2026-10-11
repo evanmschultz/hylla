@@ -13,19 +13,28 @@ import {
   DEFAULT_FE_API_URL,
   HyllaClientError,
   httpBytes,
+  httpPostBytes,
   httpRequest,
   isTauriRuntime,
   resolveFeApiUrl,
   type Transport,
   tauriInvoke,
+  tauriInvokeRaw,
 } from "./transport";
 import type {
   ArtifactRef,
   ArtifactSummary,
+  AttachmentPlace,
   AttachmentTrust,
+  BoardColumnRequest,
+  BoardSearchAnswer,
+  BoardSearchRequest,
+  BoardSearchSettings,
+  BoardTagRequest,
   CardAnswerOutcome,
   CardChangeOutcome,
   CardDeleteOutcome,
+  CardWriteOutcome,
   ConfidenceTier,
   Edge,
   EdgeFamily,
@@ -40,20 +49,26 @@ import type {
   HarnessAuthMode,
   HarnessOutputMode,
   HarnessProfile,
+  Node as HyllaNode,
   IngestChoices,
   IngestRequest,
   IngestSummary,
   IngestTypeDefaultRequest,
+  KanbanAttachment,
   KanbanBoard,
   KanbanBoardMark,
   KanbanCardRead,
+  KanbanCardVersion,
+  KanbanColumn,
+  MarkupCopySend,
   ModelSettingWire,
-  Node as HyllaNode,
   NodeDetail,
   NodeId,
+  OpenProject,
   Page,
   PromptTemplate,
   ProviderSettingWire,
+  SavedAttachment,
   Scope,
   SearchHit,
   SearchQuery,
@@ -135,6 +150,99 @@ function expectList<T>(what: string, raw: unknown): T[] {
     "decode",
     `${what} came back as ${JSON.stringify(raw) ?? String(raw)}, not a list`,
   );
+}
+
+/**
+ * A board search answer must carry its cards and modes as lists. An IPC
+ * bridge can answer `null` for a command it does not know, which would
+ * otherwise surface as a TypeError naming nothing.
+ */
+function parseBoardSearchAnswer(raw: unknown): BoardSearchAnswer {
+  const answer = raw as Partial<BoardSearchAnswer> | null;
+  expectList("the board search's cards", answer?.cards);
+  expectList("the board search's modes", answer?.modes);
+  return raw as BoardSearchAnswer;
+}
+
+/**
+ * One part of a new attachment, in bytes. A frame on the phone's link holds
+ * 4 MiB (`rpc-vectors.json`), which this leaves room under for the part's
+ * header and framing; the desktop's own window sends the same parts, so the
+ * two never take different paths.
+ */
+export const SAVE_PART_BYTES = 2 * 1024 * 1024;
+
+/** The header naming which file a part belongs to; mirror of the desktop's. */
+export const SAVE_PART_HEADER = "x-hylla-part";
+
+/**
+ * How long one part may take. A part crosses the phone's link and is written
+ * to disk when it completes the file, which can outlast a read's deadline.
+ */
+const SAVE_PART_TIMEOUT_MS = 60_000;
+
+/** What one part of a new attachment did, as both backends send it. */
+export type UploadStepWire =
+  | { state: "receiving"; received: number }
+  | { state: "saved"; saved: SavedAttachment };
+
+/**
+ * What one part's answer means once `sent` bytes of `name` have gone: the
+ * saved file, or `undefined` while the desktop holds exactly what was sent.
+ * Holding anything else is a typed `decode` error, so a lost or doubled
+ * part never passes for a saved file.
+ */
+export function partLanded(
+  step: UploadStepWire,
+  sent: number,
+  name: string,
+): SavedAttachment | undefined {
+  if (step.state === "saved") return step.saved;
+  if (step.received !== sent) {
+    throw new HyllaClientError(
+      "decode",
+      `the desktop holds ${step.received} bytes of ${name}, not the ${sent} sent`,
+    );
+  }
+  return undefined;
+}
+
+/** An id for one file being sent: letters, digits and dashes, as the desktop takes. */
+function uploadId(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * `value` as JSON in ASCII alone: a header cannot carry other characters,
+ * and a file or folder name often holds them. JSON's own `\u` escapes keep
+ * the text exactly what the desktop parses back.
+ */
+export function asciiJson(value: unknown): string {
+  return JSON.stringify(value).replace(
+    /[\u007f-￿]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
+/**
+ * Runs `call`, and puts a refusal in the backend's own short words: the
+ * HTTP leg otherwise reads its status and the whole body as the message.
+ */
+async function refusedInWords<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (e) {
+    if (e instanceof HyllaClientError && e.body !== undefined) {
+      throw new HyllaClientError(e.kind, e.body.error, {
+        status: e.status,
+        cause: e,
+        body: e.body,
+      });
+    }
+    throw e;
+  }
 }
 
 /** The attachment size limit as both backends send it. */
@@ -363,6 +471,90 @@ function parseWorkflowEventPage(raw: WorkflowEventPage): WorkflowEventPage {
   };
 }
 
+/** A file decision list, fail-loud on any row that is not one. */
+function parseFileTrustRows(rows: unknown): FileTrustRow[] {
+  if (
+    !Array.isArray(rows) ||
+    !rows.every(
+      (r) =>
+        typeof r?.path === "string" &&
+        (r.decision === "trusted" || r.decision === "denied") &&
+        typeof r.decided_at === "number",
+    )
+  ) {
+    throw new HyllaClientError(
+      "decode",
+      `file decisions came back as ${JSON.stringify(rows)}`,
+    );
+  }
+  return rows as FileTrustRow[];
+}
+
+/** Whether a revoke removed a row, fail-loud on anything but true/false. */
+function parseRemoved(what: string, removed: unknown): boolean {
+  if (typeof removed !== "boolean") {
+    throw new HyllaClientError(
+      "decode",
+      `${what} came back as ${JSON.stringify(removed)}, not true/false`,
+    );
+  }
+  return removed;
+}
+
+/**
+ * The checks the client runs on every answer a backend sends. A real backend
+ * never sends the shapes they refuse, so their refusals are proven by
+ * calling them on those shapes directly; what each backend does send is
+ * proven against the real devserver and the real app.
+ */
+export const wireChecks = {
+  trustDecision: parseTrustDecision,
+  storableDecision: parseStorableDecision,
+  list: expectList,
+  graphViewEdge: parseGraphViewEdge,
+  edge: parseEdge,
+  node: parseNode,
+  harnessProfile: parseHarnessProfile,
+  workflowEventPage: parseWorkflowEventPage,
+  fileTrustRows: parseFileTrustRows,
+  removed: parseRemoved,
+};
+
+/**
+ * The bytes of attachment `attachmentId`, `size` long, read in parts from
+ * `offset` on by `read` until all are held. The phone's link carries one
+ * frame per answer, so the desktop answers it in parts; the desktop's own
+ * webview gets the whole file in one. An answer that ends short of `size`,
+ * or runs past it, is a typed `decode` error.
+ */
+export async function readInParts(
+  attachmentId: string,
+  size: number,
+  read: (offset: number) => Promise<ArrayBuffer>,
+): Promise<ArrayBuffer> {
+  const parts: Uint8Array[] = [];
+  let held = 0;
+  do {
+    const part = new Uint8Array(await read(held));
+    if (part.byteLength === 0) break;
+    parts.push(part);
+    held += part.byteLength;
+  } while (held < size);
+  if (held !== size) {
+    throw new HyllaClientError(
+      "decode",
+      `attachment ${attachmentId} came back as ${held} bytes, not the ${size} recorded`,
+    );
+  }
+  const whole = new Uint8Array(held);
+  let at = 0;
+  for (const part of parts) {
+    whole.set(part, at);
+    at += part.byteLength;
+  }
+  return whole.buffer;
+}
+
 /**
  * The FE-facing Hylla capability surface — the exact method set the graph UI,
  * search box, node inspector, ingest flow, trust modal, and settings screens
@@ -535,6 +727,23 @@ export interface HyllaClient {
    */
   kanbanCard(cardId: string): Promise<KanbanCardRead>;
   /**
+   * The one board search the MCP runs too: words matched by keyword, or by
+   * meaning while board embeddings are on, over every card's text and its
+   * comments, questions and answers. `modes` says what this host offers now;
+   * a mode it does not offer is refused naming the `board.search` setting.
+   */
+  boardSearch(request: BoardSearchRequest): Promise<BoardSearchAnswer>;
+  /** The declared `board.search` setting; `null` when none is declared. */
+  boardSearchSettingsGet(): Promise<BoardSearchSettings | null>;
+  /**
+   * Declares the `board.search` setting, resolving to the row read back.
+   * Turning embeddings on checks the named model first; a refusal names the
+   * field or the model, and nothing is written.
+   */
+  boardSearchSettingsSet(
+    settings: BoardSearchSettings,
+  ): Promise<BoardSearchSettings>;
+  /**
    * One board attachment's bytes, by its id alone, size-checked against the
    * declared limit and verified against the hash recorded when it was
    * attached. `size` is the size recorded when it was attached, which the
@@ -582,7 +791,116 @@ export interface HyllaClient {
     cardId: string,
     questionId: string,
     text: string,
+    /** Who the answer goes to, by name, as the person picked them. */
+    to: string[],
+    /** Desktop paths of saved files to attach to the answer. */
+    attachments?: string[],
   ): Promise<CardAnswerOutcome>;
+  /**
+   * Where a new attachment made while working in `dir` is saved; `folder` is
+   * `null` until the person chooses one for a project outside any repository.
+   */
+  attachmentPlace(dir: string): Promise<AttachmentPlace>;
+  /**
+   * Records `folder` as where `project` saves new attachments; `null` returns
+   * it to the default. Resolves to the new place.
+   */
+  attachmentPlaceChoose(
+    project: string,
+    folder: string | null,
+  ): Promise<AttachmentPlace>;
+  /**
+   * The project the desktop has open: where a new file is saved on every
+   * surface, the phone's included. `null` until one is opened or chosen.
+   */
+  openProject(): Promise<string | null>;
+  /**
+   * Opens the project `dir` is in, on the desktop and the paired phone at
+   * once, and resolves to it. A folder in no project Hylla saves files in,
+   * such as the home folder or one Hylla cannot write in, is refused with
+   * `choose_project` in the refusal's body, and the open project stays as it
+   * was. So is a folder outside any git repository unless `chosen`: the
+   * person picked it in the project picker, not a terminal moving there.
+   */
+  openProjectSet(dir: string, chosen?: boolean): Promise<string | null>;
+  /**
+   * Saves `file` as a new attachment made while working in `dir`, sent in
+   * parts so it fits the phone's link; resolves once the desktop holds all
+   * of it. A refusal raises a {@link HyllaClientError} whose `body` carries
+   * `choose_folder_for` when a folder must be chosen first.
+   *
+   * `send` is the key of the comment the file is saved for, when it is saved
+   * only to be linked by that comment, as a marked copy is: the same file
+   * sent again for it is the file already saved, never a numbered second,
+   * and a file the comment never links is removed on the desktop.
+   */
+  attachmentSave(
+    dir: string,
+    file: Blob,
+    name: string,
+    send?: string,
+  ): Promise<SavedAttachment>;
+  /**
+   * Saves a copy of `source`, a file dropped from the desktop's own folders,
+   * as a new attachment. Only the desktop window takes such a drop. `send`
+   * is as {@link attachmentSave}'s.
+   */
+  attachmentCopyIn(
+    dir: string,
+    source: string,
+    send?: string,
+  ): Promise<SavedAttachment>;
+  /**
+   * Saves a copy of attachment `attachmentId` beside it, as
+   * `<name>-markup`, for another app to mark up (DL-585 item 3). The file
+   * is read as an open reads it: trusted, and as attached. `send` is the key
+   * the copy's comment is written under; a copy it never links is removed.
+   */
+  markupCopy(attachmentId: string, send: string): Promise<SavedAttachment>;
+  /** The marked copy at `path` as it is now; its hash moves once saved. */
+  markupCopyNow(path: string): Promise<SavedAttachment>;
+  /** Opens the marked copy at `path` in Preview. The desktop app only. */
+  markupOpenElsewhere(path: string): Promise<void>;
+  /**
+   * Attaches saved files to card `cardId`, or to the node `targetId` on it.
+   * Every file is checked before anything is written.
+   */
+  cardAttach(
+    cardId: string,
+    targetId: string | null,
+    paths: string[],
+  ): Promise<KanbanAttachment[]>;
+  /**
+   * Makes a board card as the person, with saved files attached to it.
+   * `key` names this card: the same key sent again is refused as already
+   * saved, never a second card. Every file and field is checked before
+   * anything is written; a refusal raises a {@link HyllaClientError} whose
+   * message is the person's words and whose `body.detail` says more.
+   */
+  kanbanCardCreate(card: {
+    key: string;
+    title: string;
+    body: string;
+    column: string;
+    /** Who the card goes to, by name, as the person picked them. */
+    to: string[];
+    attachments: string[];
+  }): Promise<CardWriteOutcome>;
+  /**
+   * Writes a comment on card `cardId` as the person, to the names in `to`,
+   * with saved files attached to the comment. `key` names the comment, as in
+   * {@link kanbanCardCreate}. Refused as that is. `markups` are marked copies,
+   * each attached to the comment linked to the file it was made from, in the
+   * same write as the comment.
+   */
+  kanbanCardComment(
+    cardId: string,
+    key: string,
+    text: string,
+    to: string[],
+    attachments: string[],
+    markups?: MarkupCopySend[],
+  ): Promise<CardWriteOutcome>;
   /**
    * Deletes board card `cardId` with its whole thread. `cardVersion` is the
    * card version and `thread` every thread node id the person was shown; a
@@ -597,25 +915,72 @@ export interface HyllaClient {
     thread: string[],
   ): Promise<CardDeleteOutcome>;
   /**
-   * Moves board card `cardId` to the declared column `column`. `cardVersion`
-   * is the card version the person was shown; a card changed since is
-   * refused. A refusal raises a {@link HyllaClientError} carrying the
-   * server's message (HTTP: its status — 400 a run's card or an undeclared
-   * column, 404 unknown card, 409 it changed since it was read).
+   * Moves board card `cardId` to the declared column `column`, at `position`
+   * in its "Your order" when given (0 is the top; its own column reorders
+   * it). `cardVersion` is the card version the person was shown; a card
+   * changed since is refused. A refusal raises a {@link HyllaClientError}
+   * carrying the server's message (HTTP: its status — 400 a run's card or an
+   * undeclared column, 404 unknown card, 409 it changed since it was read).
    */
   kanbanCardMove(
     cardId: string,
     cardVersion: string,
     column: string,
+    position?: number,
   ): Promise<CardChangeOutcome>;
   /**
-   * Takes board card `cardId` off the board; nothing on it is deleted.
-   * Refused as {@link kanbanCardMove} is.
+   * Takes board card `cardId` off the board into the Archived lane; nothing
+   * on it is deleted. Refused as {@link kanbanCardMove} is.
    */
   kanbanCardArchive(
     cardId: string,
     cardVersion: string,
   ): Promise<CardChangeOutcome>;
+  /** Restores an archived card to its column. Refused as {@link kanbanCardMove} is. */
+  kanbanCardRestore(
+    cardId: string,
+    cardVersion: string,
+  ): Promise<CardChangeOutcome>;
+  /** Pins a card to the top of its column, or unpins it. */
+  kanbanCardPin(
+    cardId: string,
+    cardVersion: string,
+    pinned: boolean,
+  ): Promise<CardChangeOutcome>;
+  /**
+   * Changes a card's title, its text, or both; the earlier text stays in its
+   * history (HTTP 400 a title or text the board refuses).
+   */
+  kanbanCardEdit(
+    cardId: string,
+    cardVersion: string,
+    edit: { title?: string; body?: string },
+  ): Promise<CardChangeOutcome>;
+  /**
+   * Sets a card's kind or colour, each one the board declares; an empty
+   * string clears it (HTTP 400 one the board does not declare, naming those
+   * it does).
+   */
+  kanbanCardStyle(
+    cardId: string,
+    cardVersion: string,
+    style: { kind?: string; colour?: string },
+  ): Promise<CardChangeOutcome>;
+  /** Every stored version of a card, oldest first. */
+  kanbanCardHistory(cardId: string): Promise<KanbanCardVersion[]>;
+  /**
+   * One change to the board's columns, answering every column after it
+   * (HTTP 400 a column the board does not declare, 409 removing one that
+   * still holds cards, naming them).
+   */
+  boardColumnChange(request: BoardColumnRequest): Promise<KanbanColumn[]>;
+  /** Shows or hides the Archived lane. */
+  boardArchivedLaneSet(shown: boolean): Promise<{ shown: boolean }>;
+  /**
+   * One change to the board's colours, card kinds or entry labels (HTTP 409
+   * a colour still in use).
+   */
+  boardTagChange(request: BoardTagRequest): Promise<void>;
   /**
    * Starts the declared workflow `request.workflow_id`, resolving once that run stops or stops to
    * wait. A refusal raises a {@link HyllaClientError} carrying the server's message (HTTP: its
@@ -790,19 +1155,14 @@ class HyllaTransportClient implements HyllaClient {
 
   async trustRevoke(path: string): Promise<boolean> {
     const t = this.transport;
-    const removed =
+    return parseRemoved(
+      "trust revoke",
       t.kind === "tauri"
         ? await tauriInvoke<unknown>("hylla_trust_revoke", { path })
         : await httpRequest<unknown>(t.baseUrl, "/trust_revoke", {
             body: { path },
-          });
-    if (typeof removed !== "boolean") {
-      throw new HyllaClientError(
-        "decode",
-        `trust revoke came back as ${JSON.stringify(removed)}, not true/false`,
-      );
-    }
-    return removed;
+          }),
+    );
   }
 
   async trustRequests(): Promise<TrustRequest[]> {
@@ -1118,6 +1478,52 @@ class HyllaTransportClient implements HyllaClient {
       : httpRequest(t.baseUrl, "/kanban_card", { query: { id: cardId } });
   }
 
+  // A refusal carries the desktop's words as the message and its typed kind
+  // on `body`, on either leg (`boardSearchWords`).
+  async boardSearch(request: BoardSearchRequest): Promise<BoardSearchAnswer> {
+    const t = this.transport;
+    return parseBoardSearchAnswer(
+      await refusedInWords(() =>
+        t.kind === "tauri"
+          ? tauriInvoke("hylla_board_search", { request })
+          : httpRequest(t.baseUrl, "/board_search", { body: request }),
+      ),
+    );
+  }
+
+  async boardSearchSettingsGet(): Promise<BoardSearchSettings | null> {
+    const t = this.transport;
+    return refusedInWords(async () =>
+      t.kind === "tauri"
+        ? await tauriInvoke<BoardSearchSettings | null>(
+            "hylla_board_search_settings_get",
+          )
+        : (
+            await httpRequest<{ settings: BoardSearchSettings | null }>(
+              t.baseUrl,
+              "/board_search_settings",
+            )
+          ).settings,
+    );
+  }
+
+  async boardSearchSettingsSet(
+    settings: BoardSearchSettings,
+  ): Promise<BoardSearchSettings> {
+    const t = this.transport;
+    return refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<BoardSearchSettings>("hylla_board_search_settings_set", {
+            settings,
+          })
+        : httpRequest<BoardSearchSettings>(
+            t.baseUrl,
+            "/board_search_settings",
+            { body: settings },
+          ),
+    );
+  }
+
   async attachmentRead(
     attachmentId: string,
     size: number,
@@ -1126,34 +1532,12 @@ class HyllaTransportClient implements HyllaClient {
     if (t.kind !== "tauri") {
       return httpBytes(t.baseUrl, "/attachment", { id: attachmentId });
     }
-    // The phone's link carries one frame per answer, so the desktop answers
-    // it in parts; the desktop's own webview gets the whole file at once.
-    const parts: Uint8Array[] = [];
-    let held = 0;
-    do {
-      const part = new Uint8Array(
-        await tauriInvoke<ArrayBuffer>("hylla_attachment_read", {
-          attachmentId,
-          offset: held,
-        }),
-      );
-      if (part.byteLength === 0) break;
-      parts.push(part);
-      held += part.byteLength;
-    } while (held < size);
-    if (held !== size) {
-      throw new HyllaClientError(
-        "decode",
-        `attachment ${attachmentId} came back as ${held} bytes, not the ${size} recorded`,
-      );
-    }
-    const whole = new Uint8Array(held);
-    let at = 0;
-    for (const part of parts) {
-      whole.set(part, at);
-      at += part.byteLength;
-    }
-    return whole.buffer;
+    return readInParts(attachmentId, size, (offset) =>
+      tauriInvoke<ArrayBuffer>("hylla_attachment_read", {
+        attachmentId,
+        offset,
+      }),
+    );
   }
 
   async attachmentTrust(attachmentId: string): Promise<AttachmentTrust> {
@@ -1200,42 +1584,23 @@ class HyllaTransportClient implements HyllaClient {
 
   async fileTrustList(): Promise<FileTrustRow[]> {
     const t = this.transport;
-    const rows =
+    return parseFileTrustRows(
       t.kind === "tauri"
         ? await tauriInvoke<unknown>("hylla_file_trust_list")
-        : await httpRequest<unknown>(t.baseUrl, "/file_trust_list");
-    if (
-      !Array.isArray(rows) ||
-      !rows.every(
-        (r) =>
-          typeof r?.path === "string" &&
-          (r.decision === "trusted" || r.decision === "denied") &&
-          typeof r.decided_at === "number",
-      )
-    ) {
-      throw new HyllaClientError(
-        "decode",
-        `file decisions came back as ${JSON.stringify(rows)}`,
-      );
-    }
-    return rows as FileTrustRow[];
+        : await httpRequest<unknown>(t.baseUrl, "/file_trust_list"),
+    );
   }
 
   async fileTrustRevoke(path: string): Promise<boolean> {
     const t = this.transport;
-    const removed =
+    return parseRemoved(
+      "file trust revoke",
       t.kind === "tauri"
         ? await tauriInvoke<unknown>("hylla_file_trust_revoke", { path })
         : await httpRequest<unknown>(t.baseUrl, "/file_trust_revoke", {
             body: { path },
-          });
-    if (typeof removed !== "boolean") {
-      throw new HyllaClientError(
-        "decode",
-        `file trust revoke came back as ${JSON.stringify(removed)}, not true/false`,
-      );
-    }
-    return removed;
+          }),
+    );
   }
 
   async attachmentLimitsGet(): Promise<number | null> {
@@ -1275,12 +1640,252 @@ class HyllaTransportClient implements HyllaClient {
     cardId: string,
     questionId: string,
     text: string,
+    to: string[],
+    attachments: string[] = [],
   ): Promise<CardAnswerOutcome> {
     const t = this.transport;
-    const request = { card_id: cardId, question_id: questionId, text };
+    const request = {
+      card_id: cardId,
+      question_id: questionId,
+      text,
+      to,
+      // Absent rather than empty, as the backend writes it.
+      ...(attachments.length > 0 ? { attachments } : {}),
+    };
     return t.kind === "tauri"
       ? tauriInvoke("hylla_card_answer", { request })
       : httpRequest(t.baseUrl, "/card_answer", { body: request });
+  }
+
+  async attachmentPlace(dir: string): Promise<AttachmentPlace> {
+    const t = this.transport;
+    return refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<AttachmentPlace>("hylla_attachment_place", { dir })
+        : httpRequest<AttachmentPlace>(t.baseUrl, "/attachment_place", {
+            query: { dir },
+          }),
+    );
+  }
+
+  async attachmentPlaceChoose(
+    project: string,
+    folder: string | null,
+  ): Promise<AttachmentPlace> {
+    const t = this.transport;
+    return refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<AttachmentPlace>("hylla_attachment_place_choose", {
+            project,
+            folder,
+          })
+        : httpRequest<AttachmentPlace>(t.baseUrl, "/attachment_place_choose", {
+            body: { project, folder },
+          }),
+    );
+  }
+
+  async openProject(): Promise<string | null> {
+    const t = this.transport;
+    const open = await refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<OpenProject>("hylla_open_project")
+        : httpRequest<OpenProject>(t.baseUrl, "/open_project"),
+    );
+    return open.project ?? null;
+  }
+
+  async openProjectSet(dir: string, chosen = false): Promise<string | null> {
+    const t = this.transport;
+    const open = await refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<OpenProject>("hylla_open_project_set", { dir, chosen })
+        : httpRequest<OpenProject>(t.baseUrl, "/open_project", {
+            body: { dir, chosen },
+          }),
+    );
+    return open.project ?? null;
+  }
+
+  async attachmentSave(
+    dir: string,
+    file: Blob,
+    name: string,
+    send?: string,
+  ): Promise<SavedAttachment> {
+    const t = this.transport;
+    const upload = uploadId();
+    const total = file.size;
+    let offset = 0;
+    // An empty file is one empty part.
+    do {
+      const part = new Uint8Array(
+        await file.slice(offset, offset + SAVE_PART_BYTES).arrayBuffer(),
+      );
+      const header = asciiJson({
+        upload,
+        dir,
+        name,
+        offset,
+        total,
+        ...(send !== undefined ? { send } : {}),
+      });
+      const step = await refusedInWords(() =>
+        t.kind === "tauri"
+          ? tauriInvokeRaw<UploadStepWire>(
+              "hylla_attachment_save",
+              part,
+              { [SAVE_PART_HEADER]: header },
+              SAVE_PART_TIMEOUT_MS,
+            )
+          : httpPostBytes<UploadStepWire>(
+              t.baseUrl,
+              "/attachment_save",
+              { part: header },
+              part,
+              SAVE_PART_TIMEOUT_MS,
+            ),
+      );
+      offset += part.byteLength;
+      const saved = partLanded(step, offset, name);
+      if (saved !== undefined) return saved;
+    } while (offset < total);
+    throw new HyllaClientError(
+      "decode",
+      `the desktop never said ${name} was saved after all ${total} bytes`,
+    );
+  }
+
+  async attachmentCopyIn(
+    dir: string,
+    source: string,
+    send?: string,
+  ): Promise<SavedAttachment> {
+    const t = this.transport;
+    if (t.kind !== "tauri") {
+      throw new HyllaClientError(
+        "http",
+        "Only the desktop app takes a file dropped from its own folders.",
+      );
+    }
+    return refusedInWords(() =>
+      tauriInvoke<SavedAttachment>("hylla_attachment_copy_in", {
+        dir,
+        source,
+        ...(send !== undefined ? { send } : {}),
+      }),
+    );
+  }
+
+  async markupCopy(
+    attachmentId: string,
+    send: string,
+  ): Promise<SavedAttachment> {
+    const t = this.transport;
+    return refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<SavedAttachment>("hylla_markup_copy", {
+            attachmentId,
+            send,
+          })
+        : httpRequest<SavedAttachment>(t.baseUrl, "/markup_copy", {
+            body: { attachment_id: attachmentId, send },
+          }),
+    );
+  }
+
+  async markupCopyNow(path: string): Promise<SavedAttachment> {
+    const t = this.transport;
+    return refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<SavedAttachment>("hylla_markup_copy_now", { path })
+        : httpRequest<SavedAttachment>(t.baseUrl, "/markup_copy_now", {
+            query: { path },
+          }),
+    );
+  }
+
+  async markupOpenElsewhere(path: string): Promise<void> {
+    const t = this.transport;
+    if (t.kind !== "tauri") {
+      throw new HyllaClientError(
+        "http",
+        "Only the desktop app opens a copy in Preview.",
+      );
+    }
+    await refusedInWords(() =>
+      tauriInvoke<null>("hylla_markup_open_elsewhere", { path }),
+    );
+  }
+
+  async cardAttach(
+    cardId: string,
+    targetId: string | null,
+    paths: string[],
+  ): Promise<KanbanAttachment[]> {
+    const t = this.transport;
+    const request = {
+      card_id: cardId,
+      ...(targetId === null ? {} : { target_id: targetId }),
+      paths,
+    };
+    const attached = await refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<unknown>("hylla_card_attach", { request })
+        : httpRequest<unknown>(t.baseUrl, "/card_attach", { body: request }),
+    );
+    return expectList<KanbanAttachment>("the attached files", attached);
+  }
+
+  async kanbanCardCreate(card: {
+    key: string;
+    title: string;
+    body: string;
+    column: string;
+    to: string[];
+    attachments: string[];
+  }): Promise<CardWriteOutcome> {
+    const t = this.transport;
+    const { attachments, ...fields } = card;
+    // Absent rather than empty, as the backend writes it.
+    const request = {
+      ...fields,
+      ...(attachments.length > 0 ? { attachments } : {}),
+    };
+    return refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<CardWriteOutcome>("hylla_card_create", { request })
+        : httpRequest<CardWriteOutcome>(t.baseUrl, "/card_create", {
+            body: request,
+          }),
+    );
+  }
+
+  async kanbanCardComment(
+    cardId: string,
+    key: string,
+    text: string,
+    to: string[],
+    attachments: string[],
+    markups: MarkupCopySend[] = [],
+  ): Promise<CardWriteOutcome> {
+    const t = this.transport;
+    // Each list absent rather than empty, as the backend writes it.
+    const request = {
+      card_id: cardId,
+      key,
+      text,
+      to,
+      ...(attachments.length > 0 ? { attachments } : {}),
+      ...(markups.length > 0 ? { markups } : {}),
+    };
+    return refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<CardWriteOutcome>("hylla_card_comment", { request })
+        : httpRequest<CardWriteOutcome>(t.baseUrl, "/card_comment", {
+            body: request,
+          }),
+    );
   }
 
   async kanbanCardDelete(
@@ -1295,13 +1900,24 @@ class HyllaTransportClient implements HyllaClient {
       : httpRequest(t.baseUrl, "/card_delete", { body: request });
   }
 
+  /**
+   * Moves a card to `column`; with `position` (0 is the top of the column's
+   * "Your order") it lands there, its own column included. Absent, a card
+   * entering a column arrives on top and one already there stays.
+   */
   async kanbanCardMove(
     cardId: string,
     cardVersion: string,
     column: string,
+    position?: number,
   ): Promise<CardChangeOutcome> {
     const t = this.transport;
-    const request = { card_id: cardId, card_version: cardVersion, column };
+    const request = {
+      card_id: cardId,
+      card_version: cardVersion,
+      column,
+      ...(position === undefined ? {} : { position }),
+    };
     return t.kind === "tauri"
       ? tauriInvoke("hylla_card_move", { request })
       : httpRequest(t.baseUrl, "/card_move", { body: request });
@@ -1316,6 +1932,94 @@ class HyllaTransportClient implements HyllaClient {
     return t.kind === "tauri"
       ? tauriInvoke("hylla_card_archive", { request })
       : httpRequest(t.baseUrl, "/card_archive", { body: request });
+  }
+
+  /** Brings an archived card back to its column. */
+  async kanbanCardRestore(
+    cardId: string,
+    cardVersion: string,
+  ): Promise<CardChangeOutcome> {
+    const t = this.transport;
+    const request = { card_id: cardId, card_version: cardVersion };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_card_restore", { request })
+      : httpRequest(t.baseUrl, "/card_restore", { body: request });
+  }
+
+  /** Pins a card to the top of its column, or unpins it. */
+  async kanbanCardPin(
+    cardId: string,
+    cardVersion: string,
+    pinned: boolean,
+  ): Promise<CardChangeOutcome> {
+    const t = this.transport;
+    const request = { card_id: cardId, card_version: cardVersion, pinned };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_card_pin", { request })
+      : httpRequest(t.baseUrl, "/card_pin", { body: request });
+  }
+
+  /** Changes a card's title, its text, or both; the earlier text is kept. */
+  async kanbanCardEdit(
+    cardId: string,
+    cardVersion: string,
+    edit: { title?: string; body?: string },
+  ): Promise<CardChangeOutcome> {
+    const t = this.transport;
+    const request = { card_id: cardId, card_version: cardVersion, ...edit };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_card_edit", { request })
+      : httpRequest(t.baseUrl, "/card_edit", { body: request });
+  }
+
+  /** Sets a card's kind or colour; an empty string clears one. */
+  async kanbanCardStyle(
+    cardId: string,
+    cardVersion: string,
+    style: { kind?: string; colour?: string },
+  ): Promise<CardChangeOutcome> {
+    const t = this.transport;
+    const request = { card_id: cardId, card_version: cardVersion, ...style };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_card_style", { request })
+      : httpRequest(t.baseUrl, "/card_style", { body: request });
+  }
+
+  /** Every stored version of a card, oldest first. */
+  async kanbanCardHistory(cardId: string): Promise<KanbanCardVersion[]> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_card_history", { cardId })
+      : httpRequest(t.baseUrl, "/card_history", {
+          query: { card_id: cardId },
+        });
+  }
+
+  /** One change to the board's columns; answers every column after it. */
+  async boardColumnChange(
+    request: BoardColumnRequest,
+  ): Promise<KanbanColumn[]> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_board_column", { request })
+      : httpRequest(t.baseUrl, "/board_column", { body: request });
+  }
+
+  /** Shows or hides the Archived lane. */
+  async boardArchivedLaneSet(shown: boolean): Promise<{ shown: boolean }> {
+    const t = this.transport;
+    const request = { shown };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_board_archived_lane", { request })
+      : httpRequest(t.baseUrl, "/board_archived_lane", { body: request });
+  }
+
+  /** One change to the board's colours, card kinds or entry labels. */
+  async boardTagChange(request: BoardTagRequest): Promise<void> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_board_tag", { request })
+      : httpRequest(t.baseUrl, "/board_tag", { body: request });
   }
 
   async workflowRun(

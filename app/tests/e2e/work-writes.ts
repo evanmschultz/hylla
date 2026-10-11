@@ -1,5 +1,8 @@
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
+import { refuseDataDirInCheckout, refuseInCheckout } from "../checkout-own";
 import { HYLLA_CLI, pinnedBinary } from "../e2e-bins";
 import embeddingsDeclarationEnv from "./fixtures/embedding-declaration.json" with {
   type: "json",
@@ -12,6 +15,9 @@ import embeddingsDeclarationEnv from "./fixtures/embedding-declaration.json" wit
  * about that uses the same door rather than a route the app itself calls.
  */
 
+/** The most of serve's output one session may return before it fails loud. */
+const SERVE_OUTPUT_BYTES = 256 * 1024 * 1024;
+
 /** One tool call: its name and its arguments. */
 export type WorkCall = readonly [tool: string, args: Record<string, unknown>];
 
@@ -21,25 +27,72 @@ interface RpcAnswer {
   error?: { message?: string };
 }
 
-/** The data dir whose `work.db` the devserver serves (`playwright.config.ts`). */
+/**
+ * The environment the product's own CLI runs in against the devserver's data
+ * dir: serve refuses to start with no embedding route declared, and no call
+ * made through it embeds.
+ */
+export function cliEnv(): NodeJS.ProcessEnv {
+  return {
+    PATH: process.env.PATH ?? "",
+    ...embeddingsDeclarationEnv,
+    HYLLA_DATA_DIR: dataDir(),
+  };
+}
+
+/**
+ * The data dir whose `work.db` the devserver serves (`playwright.config.ts`);
+ * one in this checkout outside the e2e run folders is refused
+ * (`refuseDataDirInCheckout`).
+ */
 function dataDir(): string {
   const workDb = process.env.HYLLA_WORK_DB;
   if (workDb === undefined || workDb === "")
     throw new Error(
       "HYLLA_WORK_DB is unset: playwright.config.ts exports it; run the suite through it",
     );
-  return path.dirname(workDb);
+  const dir = path.dirname(workDb);
+  refuseDataDirInCheckout(dir, "the data dir the CLI writes");
+  return dir;
+}
+
+let ownFolder: string | undefined;
+
+/**
+ * The folder a `hylla serve` starts in when the test names none: an empty
+ * folder of this process's own, in no repository, so it is no project and
+ * nothing is copied anywhere. It sits in the run's open folder when there is
+ * one (`HYLLA_E2E_OPEN_DIR`), which the run's sweep removes, else in the
+ * system's temporary folder; a process that ends normally removes it.
+ *
+ * WHY not the data dir: the e2e data dir sits in this checkout, and serve
+ * takes the nearest repository above the folder it starts in as its project.
+ */
+export function serveFolder(): string {
+  if (ownFolder === undefined) {
+    const open = process.env.HYLLA_E2E_OPEN_DIR;
+    const base = open !== undefined && open !== "" ? open : tmpdir();
+    const made = mkdtempSync(path.join(realpathSync(base), "hylla-serve-"));
+    process.once("exit", () => rmSync(made, { recursive: true, force: true }));
+    ownFolder = made;
+  }
+  refuseInCheckout(ownFolder, "the folder hylla serve starts in");
+  return ownFolder;
 }
 
 /**
  * Runs `calls` in order in one serve session and returns each structured
- * result. A refused call throws with the server's own message.
+ * result. A refused call throws with the server's own message, and a `cwd` in
+ * this checkout is refused before serve starts (`refuseInCheckout`).
  */
 export function workWrites(
   calls: readonly WorkCall[],
   /** A card's own agent, for the tools only a card-pinned serve answers. */
   pin?: { cardKey: string; agentId: string },
+  /** The folder serve starts in: the project an orchestrator works in. */
+  cwd: string = serveFolder(),
 ): unknown[] {
+  refuseInCheckout(cwd, "the folder hylla serve starts in");
   const lines = [
     {
       jsonrpc: "2.0",
@@ -67,14 +120,17 @@ export function workWrites(
     input: `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`,
     encoding: "utf8",
     timeout: 120_000,
-    env: {
-      PATH: process.env.PATH ?? "",
-      // Serve refuses to start with no embedding route declared; no call
-      // here embeds.
-      ...embeddingsDeclarationEnv,
-      HYLLA_DATA_DIR: dataDir(),
-    },
+    // Node keeps 1 MiB of a child's output by default and cuts the rest; a
+    // board read late in a full suite runs past that.
+    maxBuffer: SERVE_OUTPUT_BYTES,
+    env: cliEnv(),
+    cwd,
   });
+  // A cut-off, timed-out or unstarted serve says so, never a half-read line.
+  if (run.error !== undefined)
+    throw new Error(
+      `hylla serve failed: ${run.error.message}; stderr: ${(run.stderr ?? "").slice(-2000)}`,
+    );
   const answers = new Map<number, RpcAnswer>();
   for (const line of (run.stdout ?? "").split("\n")) {
     if (!line.startsWith("{")) continue;
@@ -93,10 +149,11 @@ export function workWrites(
   });
 }
 
-/** One call, for the common case. */
+/** One call, for the common case; `cwd` as {@link workWrites}'. */
 export function workWrite(
   tool: string,
   args: Record<string, unknown>,
+  cwd?: string,
 ): unknown {
-  return workWrites([[tool, args]])[0];
+  return workWrites([[tool, args]], undefined, cwd)[0];
 }

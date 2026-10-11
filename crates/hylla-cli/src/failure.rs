@@ -6,10 +6,14 @@
 //! why the command failed. Stdout carries the JSON because that is the stream
 //! a `--json` caller already parses on success.
 
+use hylla_config::ConfigError;
+use hylla_ingest::lsp::calls::{CallEdgeError, ServerTimedOut};
 use hylla_ingest::{
     EditSessionOpen, LanguageServerMissing, TypeDoesNotCover, TypeSplitMismatch, Unparseable,
     UnsupportedLanguage,
 };
+use hylla_settings::SettingsError;
+use hylla_work::{BoardControlError, WorkError};
 use serde::Serialize;
 
 /// A failed run, tagged `kind: "Error"` so it shares the `--json` envelope
@@ -43,33 +47,90 @@ pub enum FailureKind {
     /// The artifact holds an open GDD edit session; carries the artifact, its
     /// band and the working rows it holds.
     EditSessionOpen(EditSessionOpen),
+    /// A language server did not answer within a declared session bound;
+    /// carries the server, the file, the bound by its settings name and its
+    /// value.
+    ServerTimedOut(ServerTimedOut),
+    /// A stored settings row is not a value its reader accepts; `detail`
+    /// names the row and what is wrong with it.
+    CorruptSettingsRow {
+        /// The reader's refusal, verbatim.
+        detail: String,
+    },
+    /// A value given for a settings row was refused before anything was
+    /// written; carries the row and why.
+    InvalidSetting {
+        /// The row the value was for.
+        key: String,
+        /// The refusal, naming the field where there is one.
+        detail: String,
+    },
+    /// A card was written into a column a removal marked: one running, or
+    /// one that stopped before it finished. `message` says how to finish it.
+    ColumnBeingRemoved {
+        /// The column.
+        column: String,
+    },
     /// No typed refusal in the chain.
     Other,
+}
+
+/// The typed refusal `cause` is, if it is one of those a caller branches on.
+fn kind_of(cause: &(dyn std::error::Error + 'static)) -> Option<FailureKind> {
+    if let Some(missing) = cause.downcast_ref::<LanguageServerMissing>() {
+        Some(FailureKind::LanguageServerMissing(missing.clone()))
+    } else if let Some(refusal) = cause.downcast_ref::<Unparseable>() {
+        Some(FailureKind::Unparseable(refusal.clone()))
+    } else if let Some(refusal) = cause.downcast_ref::<UnsupportedLanguage>() {
+        Some(FailureKind::UnsupportedLanguage(refusal.clone()))
+    } else if let Some(refusal) = cause.downcast_ref::<TypeSplitMismatch>() {
+        Some(FailureKind::TypeSplitMismatch(refusal.clone()))
+    } else if let Some(refusal) = cause.downcast_ref::<EditSessionOpen>() {
+        Some(FailureKind::EditSessionOpen(refusal.clone()))
+    } else if let Some(refusal) = cause.downcast_ref::<TypeDoesNotCover>() {
+        Some(FailureKind::TypeDoesNotCover(refusal.clone()))
+    } else if let Some(refusal) = cause.downcast_ref::<CallEdgeError>() {
+        // A transparent variant, so the box it holds is never a chain element
+        // of its own.
+        match refusal {
+            CallEdgeError::TimedOut(timed) => Some(FailureKind::ServerTimedOut((**timed).clone())),
+            _ => None,
+        }
+    } else if let Some(SettingsError::CorruptRow(detail)) = cause.downcast_ref::<SettingsError>() {
+        Some(FailureKind::CorruptSettingsRow {
+            detail: detail.clone(),
+        })
+    } else if let Some(ConfigError::InvalidSettingsRow { key, detail }) =
+        cause.downcast_ref::<ConfigError>()
+    {
+        Some(FailureKind::InvalidSetting {
+            key: key.clone(),
+            detail: detail.clone(),
+        })
+    } else {
+        column_going(cause).map(|column| FailureKind::ColumnBeingRemoved { column })
+    }
+}
+
+/// The column of a [`WorkError::ColumnGoing`] `cause` is, bare or inside a
+/// [`BoardControlError`], whose transparent variant is never a chain element
+/// of its own.
+fn column_going(cause: &(dyn std::error::Error + 'static)) -> Option<String> {
+    let work = match cause.downcast_ref::<BoardControlError>() {
+        Some(BoardControlError::Work(work)) => Some(&**work),
+        Some(_) => None,
+        None => cause.downcast_ref::<WorkError>(),
+    };
+    match work {
+        Some(WorkError::ColumnGoing { column }) => Some(column.clone()),
+        _ => None,
+    }
 }
 
 impl Failure {
     /// Classifies `err` by the first typed refusal anywhere in its chain.
     pub fn from_error(err: &anyhow::Error) -> Self {
-        let error = err
-            .chain()
-            .find_map(|cause| {
-                if let Some(missing) = cause.downcast_ref::<LanguageServerMissing>() {
-                    Some(FailureKind::LanguageServerMissing(missing.clone()))
-                } else if let Some(refusal) = cause.downcast_ref::<Unparseable>() {
-                    Some(FailureKind::Unparseable(refusal.clone()))
-                } else if let Some(refusal) = cause.downcast_ref::<UnsupportedLanguage>() {
-                    Some(FailureKind::UnsupportedLanguage(refusal.clone()))
-                } else if let Some(refusal) = cause.downcast_ref::<TypeSplitMismatch>() {
-                    Some(FailureKind::TypeSplitMismatch(refusal.clone()))
-                } else if let Some(refusal) = cause.downcast_ref::<EditSessionOpen>() {
-                    Some(FailureKind::EditSessionOpen(refusal.clone()))
-                } else {
-                    cause
-                        .downcast_ref::<TypeDoesNotCover>()
-                        .map(|refusal| FailureKind::TypeDoesNotCover(refusal.clone()))
-                }
-            })
-            .unwrap_or(FailureKind::Other);
+        let error = err.chain().find_map(kind_of).unwrap_or(FailureKind::Other);
         Self {
             message: format!("{err:#}"),
             error,
@@ -137,6 +198,98 @@ mod tests {
         assert_eq!(json["error"]["type"], "unparseable");
         assert_eq!(json["error"]["formats"][0]["format"], "jl");
         assert_eq!(json["error"]["formats"][0]["files"][0], "solver.jl");
+    }
+
+    /// The refusals `hylla ingest` raises inside `IngestError`, wrapped as it
+    /// wraps them.
+    fn from_ingest(refusal: CallEdgeError) -> anyhow::Error {
+        anyhow::Error::new(hylla_ingest::IngestError::<hylla_doc::DocLoadError>::CallEdges(refusal))
+            .context("ingest /repo")
+    }
+
+    #[test]
+    fn a_declared_bound_running_out_is_typed_with_the_bound_and_its_value() {
+        let err = from_ingest(CallEdgeError::TimedOut(Box::new(ServerTimedOut {
+            language: "tsx".into(),
+            command: "tsc".into(),
+            path: "web/counter.tsx".into(),
+            request: "the readiness probe".into(),
+            bound: "ready_deadline_ms",
+            after: std::time::Duration::from_secs(120),
+            per_attempt: None,
+            still_loading: false,
+            cause: "lsp: not ready".into(),
+        })));
+        let failure = Failure::from_error(&err);
+        let json = serde_json::to_value(&failure).expect("serialize");
+        assert_eq!(json["error"]["type"], "server_timed_out");
+        assert_eq!(json["error"]["bound"], "ready_deadline_ms");
+        assert_eq!(json["error"]["after_ms"], 120_000);
+        assert_eq!(json["error"]["per_attempt_ms"], serde_json::Value::Null);
+        assert_eq!(json["error"]["path"], "web/counter.tsx");
+        assert!(
+            failure
+                .message
+                .contains("hylla settings set lsp.session_bounds '{\"ready_deadline_ms\": <ms>}'"),
+            "{}",
+            failure.message
+        );
+        // A readiness deadline is most often a project the server never
+        // loaded, which no machine load explains and no wait cures.
+        assert!(
+            failure.message.contains("not told to load"),
+            "{}",
+            failure.message
+        );
+        assert!(
+            !failure.message.contains("time limit on this system"),
+            "{}",
+            failure.message
+        );
+    }
+
+    #[test]
+    fn a_corrupt_settings_row_is_typed_with_its_detail() {
+        let err = anyhow::Error::new(SettingsError::CorruptRow(
+            "settings `lsp.session_pool`: missing field `query_in_flight`".into(),
+        ))
+        .context("read the declared language servers ingest detects");
+        let json = serde_json::to_value(Failure::from_error(&err)).expect("serialize");
+        assert_eq!(json["error"]["type"], "corrupt_settings_row");
+        assert_eq!(
+            json["error"]["detail"],
+            "settings `lsp.session_pool`: missing field `query_in_flight`"
+        );
+    }
+
+    #[test]
+    fn a_refused_settings_value_is_typed_with_its_row_and_detail() {
+        let err = anyhow::Error::new(ConfigError::InvalidSettingsRow {
+            key: "lsp.session_bounds".into(),
+            detail: "`call_timeout_ms` is 0".into(),
+        })
+        .context("refused `lsp.session_bounds`; nothing was written");
+        let json = serde_json::to_value(Failure::from_error(&err)).expect("serialize");
+        assert_eq!(json["error"]["type"], "invalid_setting");
+        assert_eq!(json["error"]["key"], "lsp.session_bounds");
+        assert_eq!(json["error"]["detail"], "`call_timeout_ms` is 0");
+    }
+
+    #[test]
+    fn a_column_being_removed_is_typed_with_its_column_bare_or_from_the_board() {
+        let going = || WorkError::ColumnGoing {
+            column: "spare".into(),
+        };
+        for err in [
+            anyhow::Error::new(going()).context("move"),
+            anyhow::Error::new(BoardControlError::Work(Box::new(going()))).context("move"),
+        ] {
+            let json = serde_json::to_value(Failure::from_error(&err)).expect("serialize");
+            assert_eq!(
+                json["error"],
+                serde_json::json!({"type": "column_being_removed", "column": "spare"})
+            );
+        }
     }
 
     #[test]

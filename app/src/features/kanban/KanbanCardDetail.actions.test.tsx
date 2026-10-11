@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
-import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import { goBack } from "@/lib/back";
+import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import {
   type AttachmentTrust,
   createHyllaClient,
@@ -9,6 +9,7 @@ import {
   type KanbanColumn,
   type KanbanFreeCard,
 } from "@/lib/hylla";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -18,7 +19,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pickCardAction } from "./cardActions.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
@@ -29,7 +29,10 @@ import { KanbanCardDetail } from "./KanbanCardDetail";
 await vi.hoisted(async () => {
   const mocks = await import("@tauri-apps/api/mocks");
   mocks.mockWindows("main");
-  mocks.mockIPC(() => null);
+  // Until a test's own desktop answers, a command is refused, never null.
+  mocks.mockIPC((cmd) => {
+    throw `the test's desktop has no ${cmd}`;
+  });
 });
 
 /** Every command the card sent the desktop, with its arguments. */
@@ -42,12 +45,17 @@ beforeEach(() => {
   sent = [];
   desktop = {};
   mockWindows("main");
-  mockIPC((cmd, args) => {
-    sent.push({ cmd, args });
-    const answer = desktop[cmd];
-    if (answer === undefined) throw `the test's desktop has no ${cmd}`;
-    return answer(args);
-  });
+  // Event listens (the card's file drop zone) go to Tauri's own event mock,
+  // as in the app; everything else is a command the desktop answers.
+  mockIPC(
+    (cmd, args) => {
+      sent.push({ cmd, args });
+      const answer = desktop[cmd];
+      if (answer === undefined) throw `the test's desktop has no ${cmd}`;
+      return answer(args);
+    },
+    { shouldMockEvents: true },
+  );
 });
 afterEach(() => {
   cleanup();
@@ -82,6 +90,7 @@ function boardCard(): KanbanFreeCard {
     version: "v1",
     author: "orchestrator",
     created_seq: 1,
+    topped_seq: 1,
     updated_seq: 3,
     comments: [],
     questions: [],
@@ -257,7 +266,7 @@ describe("the card actions control", () => {
 
   it("shows a refused move with the desktop's reason, and keeps the card", async () => {
     desktop.hylla_card_move = () => {
-      throw `card "${ID}" changed since it was read; reload and try again`;
+      throw `another writer moved it to done first, so card "${ID}" was not changed; reload and try again`;
     };
     const { onMoved } = open();
     await pick("Move right to Done");
@@ -265,9 +274,120 @@ describe("the card actions control", () => {
     expect(alert.getAttribute("role")).toBe("alert");
     expect(alert.getAttribute("data-tone")).toBe("error");
     expect(alert.textContent).toContain("Move refused");
-    expect(alert.textContent).toContain("changed since it was read");
+    expect(alert.textContent).toContain(
+      "another writer moved it to done first, so card",
+    );
     expect(onMoved).not.toHaveBeenCalled();
     expect(status()).toBe("In Waiting on you");
+  });
+});
+
+/**
+ * The card's actions are ONE "⋯" at the right of its bar, on every size
+ * (DL-610 item 1): no named buttons, no "Actions" word, nothing on the left.
+ * Nothing is hidden by a width rule, so no size can show another control.
+ */
+describe("the card's one actions control", () => {
+  const actions = () => screen.getByRole("button", { name: "Card actions" });
+
+  it("is one ⋯ button, the bar's last control, and the only action control at any width", () => {
+    open();
+    const bar = screen.getByTestId("kanban-card-bar");
+    const title = within(bar).getByRole("heading", { level: 2 });
+    const button = within(bar).getByRole("button", { name: "Card actions" });
+    expect(
+      title.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(button.getAttribute("aria-haspopup")).toBe("menu");
+    // Drawn as the ellipsis alone: no word beside it.
+    expect(button.textContent?.trim()).toBe("");
+    expect(button.querySelector("svg")).not.toBeNull();
+    const controls = within(bar).getAllByRole("button");
+    expect(controls[controls.length - 1]).toBe(button);
+    for (const name of ["Move", "Archive…", "Delete…", "Actions"])
+      expect(within(bar).queryByRole("button", { name })).toBeNull();
+    // No width rule hides or swaps it.
+    for (
+      let el: Element | null = button;
+      el !== null && el !== bar;
+      el = el.parentElement
+    )
+      expect(el.className).not.toMatch(/cardbar:hidden/);
+    // Whatever the header shows, the button stays on the title's row: the
+    // actions never wait in the opened header.
+    fireEvent.click(within(bar).getByTestId("kanban-card-head-toggle"));
+    expect(
+      screen
+        .getByTestId("kanban-card-actions")
+        .className.includes("basis-full"),
+    ).toBe(false);
+  });
+
+  it("opens Move left and right, Move to…, Archive… and Delete…", async () => {
+    open();
+    fireEvent.keyDown(actions(), { key: "Enter" });
+    const menu = await screen.findByRole("menu");
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((i) => i.textContent),
+    ).toEqual([
+      "Move left to Backlog",
+      "Move right to Done",
+      "Move to…",
+      "Archive…",
+      "Delete…",
+    ]);
+  });
+
+  it("moves from the menu, and asks before archiving or deleting, focus back on the ⋯", async () => {
+    desktop.hylla_card_move = () => ({
+      card_id: ID,
+      version: "v2",
+      column: "done",
+      archived: false,
+    });
+    open();
+    fireEvent.keyDown(actions(), { key: "Enter" });
+    fireEvent.click(
+      within(await screen.findByRole("menu")).getByRole("menuitem", {
+        name: "Move right to Done",
+      }),
+    );
+    await waitFor(() => expect(status()).toBe("In Done"));
+
+    for (const [item, name] of [
+      ["Archive…", "Archive “Release name”?"],
+      ["Delete…", "Delete “Release name”?"],
+    ] as const) {
+      fireEvent.keyDown(actions(), { key: "Enter" });
+      fireEvent.click(
+        within(await screen.findByRole("menu")).getByRole("menuitem", {
+          name: item,
+        }),
+      );
+      const ask = await screen.findByRole("alertdialog", { name });
+      fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(actions()));
+    }
+    expect(sent.map((s) => s.cmd)).toEqual(["hylla_card_move"]);
+  });
+
+  it("opens the column list from Move to…, and back to the ⋯ after", async () => {
+    open();
+    fireEvent.keyDown(actions(), { key: "Enter" });
+    fireEvent.click(
+      within(await screen.findByRole("menu")).getByRole("menuitem", {
+        name: "Move to…",
+      }),
+    );
+    const columns = await screen.findByTestId("kanban-card-move-to");
+    fireEvent.keyDown(columns, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByTestId("kanban-card-move-to")).toBeNull(),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(actions()));
   });
 });
 

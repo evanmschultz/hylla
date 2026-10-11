@@ -36,10 +36,11 @@ Rule Zero supplements any rule that half-covers it and wins any conflict. Full t
   range**; locate a ruling by its text.
 - `docs/PLATFORM_VISION.md` is NOT protected: it is a summary, and the decisions log wins (DL-449).
   `AGENTS.md` is deleted — never recreate it. `CLAUDE.md` (bare root and `main/`) only points here.
-  `docs/archive/` is historical, never current state (DL-203).
+  **NOTHING STALE IS KEPT (DL-540)**: no finished plan, snapshot, old evidence or archive folder in
+  the tree; git history is the archive. Evidence lives only while a live card or open lane links it.
 - Read first: the board (the order of work, what is running, what waits on the developer) ·
-  `docs/MVP_EXECUTION_PLAN.md` · `docs/PLATFORM_VISION.md` · `docs/DEFERRED.md`. There is no
-  handoff file (DL-447).
+  `docs/PLATFORM_VISION.md` · `docs/DEFERRED.md`. `docs/MVP_EXECUTION_PLAN.md` holds unit specs
+  only, never order or status (DL-544 item 4). There is no handoff file (DL-447).
 - **DEPENDENCY STATE IS THE MANIFESTS AND NOTHING ELSE**: `Cargo.toml` + `Cargo.lock`;
   `app/package.json` + `app/pnpm-workspace.yaml` + `app/pnpm-lock.yaml`. A held-back FE pin belongs
   in a pnpm catalog in that workspace file, beside its `WHY` (DL-323 item 1); whether the catalog
@@ -129,7 +130,7 @@ its subsystem.**
 - **Concept mapping = cross-domain concept groups**: embeddings PREFILTER + LLM pairwise VERDICT,
   never slug-match, over enforced bottom-up summaries. Exact-sense identity by corpus `NodeId`;
   zero/one/many lookup NEVER guesses; CAS-guarded mutation; **partial per-scope refine lowering is
-  FORBIDDEN**; per-model thresholds. Sequencing: the plan under DL-113/DL-117/DL-119; no
+  FORBIDDEN**; per-model thresholds. Sequencing: DL-113/DL-117/DL-119 and the board (DL-447); no
   cross-artifact polysemy claim before E8.
 - **Summary enforcement**: ready-NOW per-node feed (`hylla_enrichment_ready`,
   `hylla_enrichment_context`, `hylla_submit_summary`), child-completeness gate. **ALL summary and
@@ -179,7 +180,8 @@ its subsystem.**
     formats and lints, builds edges from the language server and tree-sitter, and writes a new node
     per edit; summaries come from another agent. Merge: user checks green → byte-verify structural
     ingest → fast-forward git merge through Hylla (conflicts loud, fixed with GDD) → enrichment of
-    changed nodes, everything above them and their dependents → promotion into the parent branch,
+    changed nodes, everything above them and their dependents (a dependant of a changed node
+    re-summarises (DL-348 item 3)) → promotion into the parent branch,
     replaced nodes' windows closing at merge → automatic cleanup. A GDD merge never re-ingests.
   - Today's shipped mechanism edits live state in place — a defect; DL-323 item 4 lists what is KEPT
     and what is REPLACED. **Contained-arm ambiguity returns a typed fail-loud error (SPEC INV-179)**;
@@ -296,6 +298,9 @@ attribution kept) · Playwright · rquickjs · `hylla-config` = sole env/config 
 - **NO STRONG-COPYLEFT (GPL/AGPL) IN THE SHIPPED BINARY, and no licence violation (DL-254). MPL-2.0
   IS PERMITTED (DL-308)**; minimising it is a preference, never a blocker. Prefer Rust; a non-Rust
   dep needs a written reason. Failing HARDCODES-NOTHING rejects a crate like a licence would.
+  **New deps lean to MIT or Apache-2.0, credited; weak copyleft (MPL, EPL) is permitted and we never
+  modify its files (DL-594); "inspiration" comes only from MIT (maybe Apache-2.0) sources and is
+  credited too; every credit is kept current (DL-593).**
 - **A NEW DEPENDENCY NEEDS THE DEVELOPER'S APPROVAL on a written justification (DL-382)**; moving an
   existing one within these rules does not. Only the orchestrator runs `cargo add`/`update`; a
   lane agent may add a workspace-internal `path` dep (DL-259). Never downgrade silently; record a
@@ -314,17 +319,20 @@ what hosted CI does and does not run.
   A tier is skipped only by that map, and every skipped tier is named with its reason. A tier that
   reaches changed code through another layer still runs. A docs-only change runs no test tier; a
   front-end-only change runs no cargo tests.
-- **THE MAP IS NOT BUILT. Until it is, the recipe runs every tier for any change that is not
-  docs-only.** A docs-only change runs no test tier and may be pushed by itself (DL-440).
+- **THE MAP IS `cargo xtask gate-plan` (`xtask/src/gate_map.rs`)**: the recipe runs only the tiers
+  it selects and names every skip. A docs-only change runs no test tier and may be pushed by itself
+  (DL-440). Open ruling: a front-end-only change still runs the real-app tier (a cargo call that
+  runs front-end specs inside the desktop app).
 - **PUSH, until MVP (DL-436 item 2)**: after `GATE_RESULT: PASS`, `git push --no-verify`. The
   pre-push hook's container run is retired (DL-440 item 3); hosted CI is the second check, watched.
 - Quiet tree only: no agent building, no other Cargo process.
 - `GATE_TARGET` is ONE standing path, reused, never `mktemp -d` (DL-167), exported to every Cargo
-  step including `xtask`; `PATH` starts with `/Users/evanschultz/.cargo/bin`.
+  step including `xtask`; `PATH` starts with `$HOME/.cargo/bin`.
 - **`GATE_RESULT: PASS` with exit 0 is the ONLY pass.** Never `|| echo`, never pipe to `tail`;
   redirect to a log and read the token. Name every skipped tier.
 - **Hosted CI and this gate overlap; neither contains the other.** CI does not run doctests,
-  `owned-pins`, `xtask size` or `pnpm test:e2e`. **`doc-counts` and `doc-foundation` run only in
+  `owned-pins`, `xtask size`, `pnpm test:e2e`, the real-app files tier (`real-app-files`) or
+  the `.claude/tools` suites (`tool-suites`, DL-533 item 5). **`doc-counts` and `doc-foundation` run only in
   `cargo xtask ci`** — neither this recipe nor hosted CI runs them.
 - An enum variant added to a crate the devserver uses → `cargo check --workspace --all-targets
   --all-features`. A `pub` fe-api or devserver-startup change → run the Tauri and e2e steps.
@@ -372,14 +380,21 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
   code and confirms the guard fires. Findings are claims; verify both directions; uncertain = "not
   proven".
 - **A BOUNDED PASS SAYS WHAT IT DROPPED.**
+- **EVERY LANE THAT TOUCHES A USER SURFACE RUNS AN ENTROPY AGENT IN ITS CHECK (DL-576)**: it
+  abuses the real app or simulator the way careless people do, then checks the app relaunches with
+  its data and old behaviour intact. Each failure becomes a reproducing test, then a fix. A sweep
+  of the whole app runs before every release.
 - **A mutating agent works in its own lane and build dir** — never the live tree or another's lane.
 - **AT MOST TWO RUST WORKFLOWS AT ONCE, AND TWO IS THE TARGET; UP TO THREE FRONT-END-ONLY ONES BESIDE
   THEM (DL-431).** A front-end-only lane closes with no cargo test, clippy or nextest, after a check
   that no Rust file changed; if one did, it is a Rust lane and takes the Rust gate. It still proves
   itself on a real Rust backend, the real app and a simulator, seen.
-- **UNTIL MVP, SPEED FIRST (DL-436).** Each lane brings the code area it touches up to DL-435; its
-  independent check refuses the lane if a stand-in for Hylla's own code is left there. Fixing all
-  the tests is never one separate job that blocks feature work. The orchestrator uses the board ONLY
+- **UNTIL MVP, SPEED FIRST (DL-436).** Each lane brings **every package it touches, whole,** up to
+  DL-435 (DL-566): it replaces stand-ins for Hylla's own code with the real thing, and where a
+  replaced test shows something was broken all along, it fixes that too. Its independent check
+  refuses the lane if a stand-in for Hylla's own code is left in a touched package. Fixing all the
+  tests is never one separate job that blocks feature work; once lanes stop finding bad tests, a
+  research team sweeps for the rest and one cleanup lane finishes them. The orchestrator uses the board ONLY
   through the MCP; a workaround is reported to the developer.
 - **The orchestrator does not write production Rust or TS**; it plans, dispatches, verifies,
   commits, and writes governance, docs and config.
@@ -410,17 +425,21 @@ Read `docs/constitution/process.md` §6 before committing or auditing a delegate
 - Commits: `type(scope): message`, subject line only, ≤~72 chars, lowercase except proper nouns and
   acronyms; doesn't fit = split.
 - **A BRANCH IS TRASH THE MOMENT ITS WORK IS MERGED** — merge, then delete branch and worktree.
-- `commit_fmt_guard.py` and `subagent_gate.py` are conveniences, NOT boundaries (DL-288). **The
-  boundary is the delegate's ACTUAL tool calls plus the EFFECT-LEVEL COMPARE** (`git status --short`
-  and `git log --oneline -1` before and after each dispatch); an unexplained change is a stop and a
-  security finding. Audit rows are truncated, so an absence there proves nothing.
+- `.githooks/pre-commit` (it runs `.githooks/commit_fmt_guard.py`, only where a clone installed
+  the fail-loud shim in `CONTRIBUTING.md`, DL-544 item 2) and `.claude/hooks/subagent_gate.py` (refuses a subagent's git and gh
+  writes on the exact list in `process.md` §6, no more) are conveniences, NOT boundaries (DL-288,
+  DL-543). **The
+  boundary is the delegate's returned report, checked against the EFFECT-LEVEL COMPARE**
+  (`git status --short` and `git log --oneline -1` before and after each dispatch), **plus the
+  independent check stage** (§4, DL-541). An unexplained change is a stop and a security finding.
 - The bare root's `settings.json` is untracked; its hook wiring is re-added by hand.
 
 ## 7. Code understanding — GRAPHIFY-FIRST (HARD RULE)
 
 - `graphify query`/`path`/`explain` to LOCATE, then read the real bytes; then rust-analyzer and
   `rg`. bage contract = `HYLLA_NODE_CONTRACT.md` at the PINNED tag, never `main`.
-- The orchestrator runs `graphify update .` after every commit AND before every dispatch.
+- Lane hooks rebuild a checkout's graph on every move of HEAD; before every dispatch, and on a
+  stale refusal, run `lanegraph.py wait <checkout>`. Never `graphify hook install`.
 - Graphify is TEMPORARY scaffolding for code, removed once Hylla dogfoods at parity (topological
   communities, DL-173). Records stay out of graphify and the corpus graph (SPEC INV-213, DL-336).
   Detail: `docs/constitution/process.md` §7.
@@ -469,7 +488,7 @@ changing it. It holds no state; state lives in graphify, git and the board.
 
 Before trusting a surprising tool result, read `docs/constitution/gotchas.md`. In brief:
 
-- Homebrew Rust shadows rustup: `/Users/evanschultz/.cargo/bin` first on `PATH` for every cargo
+- Homebrew Rust shadows rustup: `$HOME/.cargo/bin` first on `PATH` for every cargo
   call. Under shadowing, `cargo fmt` exits 0 without running and coverage fails.
 - A nextest filter selecting zero looks like a pass; `-E 'test(a|b)'` selects ZERO. Check the count.
 - Three standing gate dirs (`hylla-gate`, `-tauri`, `-mobile`), reused, never rotated (DL-167).
@@ -513,3 +532,5 @@ Full text: `docs/constitution/process.md` §12.
 board (running and waiting columns, newest order card) and `docs/DEFERRED.md`; dependency state from
 `Cargo.lock`.
 4. Refresh graphify; run the quiet-tree gate before pushing.
+5. `python3 -B .claude/tools/scheduled_runs.py`: a scheduled run that failed since the last check
+   becomes a card at once; exit 2 means it could not read, never "all clear".

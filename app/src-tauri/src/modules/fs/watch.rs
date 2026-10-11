@@ -1545,6 +1545,10 @@ pub(crate) fn held(state: &FsWatchState) -> Vec<(String, String)> {
 mod tests {
     use super::*;
 
+    /// Stands in for the platform's file watcher, a thing outside Hylla, at
+    /// the `WatchBackend` boundary, so a failed add or remove can be made to
+    /// happen; `the_platform_watcher_answers_what_the_fake_stands_in_for`
+    /// holds it to the real watcher.
     #[derive(Default)]
     struct FakeWatcher {
         watched: HashSet<PathBuf>,
@@ -1576,6 +1580,30 @@ mod tests {
             self.watched.remove(path);
             Ok(())
         }
+    }
+
+    /// The platform watcher answers what `FakeWatcher` stands in for: a missing
+    /// path is refused on add, a held path is let go, and a path no longer held
+    /// is `WatchNotFound`, which `remove_watch_or_absent` takes as already gone.
+    #[test]
+    fn the_platform_watcher_answers_what_the_fake_stands_in_for() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().canonicalize().expect("canonical tempdir");
+        let mut watcher = RecommendedWatcher::new(|_: notify::Result<Event>| {}, Config::default())
+            .expect("a platform watcher");
+
+        let missing = watcher.add_watch(&path.join("absent")).is_err();
+        let added = watcher.add_watch(&path).is_ok();
+        let removed = remove_watch_or_absent(&mut watcher, &path).is_ok();
+        let again = watcher
+            .remove_watch(&path)
+            .map_err(|e| matches!(e.kind, ErrorKind::WatchNotFound));
+        let absent = remove_watch_or_absent(&mut watcher, &path).is_ok();
+
+        assert_eq!(
+            (missing, added, removed, again, absent),
+            (true, true, true, Err(true), true)
+        );
     }
 
     fn authority(window: &str, owner: &str) -> LeaseAuthority {

@@ -9,27 +9,108 @@
 @custom-variant dark (&:is(.dark *));
 
 /*
- * THE GENERAL FONT SIZE IS THE ROOT FONT SIZE (`useApplyFonts`), so every text
- * size written in rem follows it. Tailwind also sizes spacing, widths and radii
- * in rem; they are pinned to the same px here so the setting moves text only.
- * Page zoom is what scales the whole layout.
+ * THE GENERAL FONT SIZE SCALES THE ROOT (`useApplyFonts`), and every spacing,
+ * width and corner here is rem, so the room around text grows with it and
+ * with zoom together (DL-550). A hard pixel is only for what a device pixel is
+ * the point of; `hardPx.test.ts` counts them.
+ *
+ * TEXT IS SIZED BY ITS ROLE, NEVER BY THE ROOT (DL-598): `text-small`,
+ * `text-body`, `text-label`, `text-section`, `text-panel`, `text-page`. Each
+ * reads a `--fs-<role>` variable `useApplyFonts` writes in whole px from the
+ * base, on the root and, for a surface with its own size, on that surface
+ * (`[data-font-surface]`). `typeSizes.test.ts` refuses any other size.
  */
+@theme inline {
+    /* A role's line height is whole px too (`LINE_HEIGHTS`); each fallback is
+     * that rule at the shipped base, for a page that writes no variables. */
+    --text-small: var(--fs-small, 0.6875rem);
+    --text-small--line-height: var(--lh-small, 1.0625rem);
+    --text-body: var(--fs-body, 0.75rem);
+    --text-body--line-height: var(--lh-body, 1.125rem);
+    --text-label: var(--fs-label, 0.75rem);
+    --text-label--line-height: var(--lh-label, 1.125rem);
+    --text-section: var(--fs-section, 0.875rem);
+    --text-section--line-height: var(--lh-section, 1.25rem);
+    --text-panel: var(--fs-panel, 1rem);
+    --text-panel--line-height: var(--lh-panel, 1.3125rem);
+    --text-page: var(--fs-page, 1.125rem);
+    --text-page--line-height: var(--lh-page, 1.4375rem);
+    /* Tailwind's own steps, for markup the app does not write (Markdown from
+     * Streamdown): each is a role, so nothing draws at a size no role gives. */
+    --text-xs: var(--fs-small, 0.6875rem);
+    --text-xs--line-height: var(--lh-small, 1.0625rem);
+    --text-sm: var(--fs-body, 0.75rem);
+    --text-sm--line-height: var(--lh-body, 1.125rem);
+    --text-base: var(--fs-body, 0.75rem);
+    --text-base--line-height: var(--lh-body, 1.125rem);
+    --text-lg: var(--fs-section, 0.875rem);
+    --text-lg--line-height: var(--lh-section, 1.25rem);
+    --text-xl: var(--fs-section, 0.875rem);
+    --text-xl--line-height: var(--lh-section, 1.25rem);
+    --text-2xl: var(--fs-panel, 1rem);
+    --text-2xl--line-height: var(--lh-panel, 1.3125rem);
+    --text-3xl: var(--fs-page, 1.125rem);
+    --text-3xl--line-height: var(--lh-page, 1.4375rem);
+    --text-4xl: var(--fs-page, 1.125rem);
+    --text-4xl--line-height: var(--lh-page, 1.4375rem);
+    --text-5xl: var(--fs-page, 1.125rem);
+    --text-5xl--line-height: var(--lh-page, 1.4375rem);
+    --text-6xl: var(--fs-page, 1.125rem);
+    --text-6xl--line-height: var(--lh-page, 1.4375rem);
+    --text-7xl: var(--fs-page, 1.125rem);
+    --text-7xl--line-height: var(--lh-page, 1.4375rem);
+    --text-8xl: var(--fs-page, 1.125rem);
+    --text-8xl--line-height: var(--lh-page, 1.4375rem);
+    --text-9xl: var(--fs-page, 1.125rem);
+    --text-9xl--line-height: var(--lh-page, 1.4375rem);
+    /* TWO WEIGHTS (DL-589, DL-598): the chosen weight, and bold at the bold
+     * weight. Bold is thicker, never larger. Tailwind's other steps, for markup
+     * the app does not write, are one of the two: Streamdown draws Markdown's
+     * bold and headings `font-semibold`, so semibold is bold, or a reader of
+     * Markdown would see no bold at all. */
+    --font-weight-normal: var(--weight-normal, 400);
+    --font-weight-bold: var(--weight-bold, 700);
+    --font-weight-thin: var(--weight-normal, 400);
+    --font-weight-extralight: var(--weight-normal, 400);
+    --font-weight-light: var(--weight-normal, 400);
+    --font-weight-medium: var(--weight-normal, 400);
+    --font-weight-semibold: var(--weight-bold, 700);
+    --font-weight-extrabold: var(--weight-bold, 700);
+    --font-weight-black: var(--weight-bold, 700);
+}
 @theme {
-    --spacing: 4px;
-    --radius-xs: 2px;
-    --container-3xs: 256px;
-    --container-2xs: 288px;
-    --container-xs: 320px;
-    --container-sm: 384px;
-    --container-md: 448px;
-    --container-lg: 512px;
-    --container-xl: 576px;
-    --container-2xl: 672px;
-    --container-3xl: 768px;
-    --container-4xl: 896px;
-    --container-5xl: 1024px;
-    --container-6xl: 1152px;
-    --container-7xl: 1280px;
+    --spacing: 0.25rem;
+    --container-3xs: 16rem;
+    --container-2xs: 18rem;
+    --container-xs: 20rem;
+    --container-sm: 24rem;
+    --container-md: 28rem;
+    --container-lg: 32rem;
+    --container-xl: 36rem;
+    --container-2xl: 42rem;
+    --container-3xl: 48rem;
+    --container-4xl: 56rem;
+    --container-5xl: 64rem;
+    --container-6xl: 72rem;
+    --container-7xl: 80rem;
+}
+
+/*
+ * ONE corner size, `--radius` (DL-425, DL-551): every step is a fixed share
+ * of it, the shadcn scale, so changing `--radius` changes every corner.
+ * `rounded-full` is only for what is round by nature (DL-551): switches,
+ * circles and the search input; `no-pills.test.ts` holds that list. Static,
+ * so stylesheets and editor themes can name the steps too.
+ */
+@theme static {
+    --radius-xs: calc(var(--radius) * 0.2);
+    --radius-sm: calc(var(--radius) * 0.6);
+    --radius-md: calc(var(--radius) * 0.8);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-2xl: calc(var(--radius) * 1.8);
+    --radius-3xl: calc(var(--radius) * 2.2);
+    --radius-4xl: calc(var(--radius) * 2.6);
 }
 
 @theme inline {
@@ -67,19 +148,14 @@
     --color-secondary: var(--secondary);
     --color-primary-foreground: var(--primary-foreground);
     --color-primary: var(--primary);
+    --color-count-accent: var(--count-accent);
+    --color-new-dot: var(--new-dot);
     --color-popover-foreground: var(--popover-foreground);
     --color-popover: var(--popover);
     --color-card-foreground: var(--card-foreground);
     --color-card: var(--card);
     --color-foreground: var(--foreground);
     --color-background: var(--background);
-    --radius-sm: calc(var(--radius) * 0.6);
-    --radius-md: calc(var(--radius) * 0.8);
-    --radius-lg: var(--radius);
-    --radius-xl: calc(var(--radius) * 1.4);
-    --radius-2xl: calc(var(--radius) * 1.8);
-    --radius-3xl: calc(var(--radius) * 2.2);
-    --radius-4xl: calc(var(--radius) * 2.6);
 }
 
 :root {
@@ -91,6 +167,15 @@
     --popover-foreground: oklch(0.148 0.004 228.8);
     --primary: oklch(0.218 0.008 223.9);
     --primary-foreground: oklch(0.987 0.002 197.1);
+    /* A count bubble's fill: the accent, which these defaults already draw
+       readably in both looks. A theme's own accent is adjusted just enough
+       for AA where it is not (`readableAccent.ts`, written by `applyTheme`). */
+    --count-accent: var(--primary);
+    /* The phone bar's new dot: the accent, which these defaults already draw
+       at 3:1 or more on the bar in both looks. A theme's own accent is nudged
+       just enough where it is not (`readableAccent.ts`, written by
+       `applyTheme`). */
+    --new-dot: var(--primary);
     --secondary: oklch(0.963 0.002 197.1);
     --secondary-foreground: oklch(0.218 0.008 223.9);
     --muted: oklch(0.963 0.002 197.1);
@@ -109,7 +194,8 @@
     --chart-3: oklch(0.45 0.017 213.2);
     --chart-4: oklch(0.378 0.015 216);
     --chart-5: oklch(0.275 0.011 216.9);
-    --radius: 10px;
+    /* The developer picks this from screenshots of the candidates (DL-545). */
+    --radius: 0.625rem;
     --sidebar: oklch(0.987 0.002 197.1);
     --sidebar-foreground: oklch(0.148 0.004 228.8);
     --sidebar-primary: oklch(0.218 0.008 223.9);
@@ -169,12 +255,38 @@
     }
   html {
     @apply font-sans;
+    font-weight: var(--weight-normal, 400);
+    }
+  /* Text no class sizes is body text; the root's size is for spacing. A
+   * surface sets it again: an inherited size is the computed px of the
+   * element above, so a surface's own roles would otherwise reach only text
+   * that names a role. */
+  body,
+  [data-font-surface] {
+    font-size: var(--fs-body, 0.75rem);
+    line-height: var(--lh-body, 1.125rem);
+    }
+  /* The browser's own sizes and weights are no role: `small` is the small
+   * role, and bold is the bold weight, never `bolder`, which from a light
+   * weight is barely heavier. */
+  small,
+  sub,
+  sup {
+    font-size: var(--fs-small, 0.6875rem);
+    line-height: var(--lh-small, 1.0625rem);
+    }
+  b,
+  strong {
+    font-weight: var(--weight-bold, 700);
+    }
+  th {
+    font-weight: inherit;
     }
   /* The setting a Settings search opened: one mark, drawn the same on any row. */
   [data-setting-found] {
-    outline: 2px solid var(--ring);
-    outline-offset: 2px;
-    border-radius: var(--radius-lg, 0.5rem);
+    outline: 0.125rem solid var(--ring);
+    outline-offset: 0.125rem;
+    border-radius: var(--radius-lg);
     }
 }
 
@@ -206,9 +318,9 @@
   /* Mirrors the page zoom; `useZoom` sets it. Only what must keep a physical
    * size reads it. */
   --app-zoom: 1;
-  /* Rem, so it follows the General font size until `useApplyFonts` writes the
-   * editor's resolved size. */
-  --editor-font-size: 0.8125rem;
+  /* The body role, so it follows the General font size until `useApplyFonts`
+   * writes the editor's resolved size. */
+  --editor-font-size: var(--fs-body, 0.75rem);
   /* The notch and home-bar insets. iOS reports them unscaled under the phone's
    * zoom, so read raw they would grow with it and eat the screen. */
   --safe-top: calc(env(safe-area-inset-top) / var(--app-zoom));
@@ -228,10 +340,12 @@
   --sheet-pad-bottom: max(0px, calc(var(--spacing) * 2 - var(--safe-bottom)));
   --sheet-pad-left: max(0px, calc(var(--spacing) * 3 - var(--safe-left)));
   /* The terminal's keys sheet on a screen too short for its usual room
-   * (`phoneInputs.css`). The height that shows its title row, two rows of
-   * keys and its Send row; and the least of the terminal it leaves above
-   * itself, a prompt's line and the one over it. Rem: the text in both is. */
-  --keys-sheet-height: 14rem;
+   * (`phoneInputs.css`). The height that shows its first row, two rows of
+   * keys (the arrows and Escape), its group row and its Send row, the first
+   * and the group row each wrapped to two lines on a zoomed phone; and the
+   * least of the terminal it leaves above itself, a prompt's line and the one
+   * over it. Rem: the text in both is. */
+  --keys-sheet-height: 22rem;
   --keys-sheet-leaves: 3rem;
 }
 
@@ -383,7 +497,7 @@ textarea,
   width: 0.85em;
   height: 0.85em;
   margin-right: 0.35em;
-  border-radius: 3px;
+  border-radius: var(--radius-xs);
   border: 1px solid rgba(128, 128, 128, 0.4);
   vertical-align: middle;
   position: relative;
@@ -506,7 +620,7 @@ html *::-webkit-scrollbar {
 @keyframes hylla-panel-in {
   from {
     opacity: 0;
-    transform: translateX(-40px);
+    transform: translateX(-2.5rem);
   }
   to {
     opacity: 1;
@@ -534,7 +648,7 @@ html *::-webkit-scrollbar {
 @keyframes hylla-pill-in {
   from {
     opacity: 0;
-    transform: translateY(2px) scale(0.96);
+    transform: translateY(0.125rem) scale(0.96);
   }
   to {
     opacity: 1;

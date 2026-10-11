@@ -36,16 +36,15 @@ function message(e: unknown): string {
  * learn it is waiting. Absent while nothing waits.
  */
 export function PhoneWaiting({
-  client = tauriPhoneWaitingClient,
   onOpen,
 }: {
-  client?: PhoneWaitingClient;
   onOpen: () => void;
 }): JSX.Element | null {
   const [count, setCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    const client = tauriPhoneWaitingClient;
     let live = true;
     /** An event is newer than the first read, whichever lands last. */
     let heard = false;
@@ -73,7 +72,7 @@ export function PhoneWaiting({
         () => {},
       );
     };
-  }, [client]);
+  }, []);
 
   if (error !== null) {
     return (
@@ -83,13 +82,13 @@ export function PhoneWaiting({
         data-tone="error"
         title={error}
         onClick={onOpen}
-        className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-1.5 py-0.5 text-[0.625rem] font-medium text-destructive hover:bg-muted/60"
+        className="inline-flex shrink-0 items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-small font-bold text-destructive hover:bg-muted/60"
       >
         <span
           aria-hidden="true"
           className="size-1.5 shrink-0 rounded-full bg-destructive"
         />
-        <span role="alert">Can't check for waiting phones</span>
+        <span role="alert">Can't check for waiting devices</span>
       </button>
     );
   }
@@ -99,14 +98,14 @@ export function PhoneWaiting({
       type="button"
       data-testid="phone-waiting"
       onClick={onOpen}
-      className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-1.5 py-0.5 text-[0.625rem] font-medium text-amber-700 hover:bg-muted/60 dark:text-amber-400"
+      className="inline-flex shrink-0 items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-small font-bold text-amber-700 hover:bg-muted/60 dark:text-amber-400"
     >
       <span
         aria-hidden="true"
         className="size-1.5 shrink-0 rounded-full bg-amber-500"
       />
       <span role="status">
-        {count === 1 ? "Phone waiting" : `${count} phones waiting`} — open
+        {count === 1 ? "Device waiting" : `${count} devices waiting`} — open
         Pairing
       </span>
     </button>

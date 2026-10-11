@@ -17,7 +17,8 @@ import type { PdfEngine } from "@/features/kanban/pdf/pdfEngine";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { type ReactElement, useEffect, useRef, useState } from "react";
-import { type LinkedFile, linkedFile } from "./lib/linkedFiles";
+import { ImageView } from "./ImageView";
+import { type LinkedFile, useLinkedFile } from "./lib/linkedFiles";
 
 export type MediaKind = "image" | "video" | "audio" | "pdf";
 
@@ -49,7 +50,7 @@ export function mediaKind(path: string): MediaKind | null {
 
 /** Said on the phone for a file it has no way to read. */
 export const PHONE_CANNOT_SHOW =
-  "The phone can't show this file. Open it from its card, or on the computer.";
+  "This device can't show this file. Open it from its card, or on the computer.";
 
 type Source =
   | { kind: "loading" }
@@ -158,14 +159,14 @@ export function MediaView({
   kind: MediaKind;
   engine?: PdfEngine;
 }): ReactElement {
-  const linked = linkedFile(path);
+  const linked = useLinkedFile(path);
   const source = useSource(path, kind, linked);
   const name = path.split("/").pop() ?? path;
   if (source.kind === "loading") {
     return (
       <p
         role="status"
-        className="flex h-full items-center justify-center text-xs text-muted-foreground"
+        className="flex h-full items-center justify-center text-body text-muted-foreground"
       >
         Loading…
       </p>
@@ -185,23 +186,9 @@ export function MediaView({
     return <PdfPane data={source.data} name={name} engine={engine} />;
   }
   const url = source.url;
+  if (kind === "image") return <ImageView url={url} name={name} />;
   return (
     <div className="flex h-full min-h-0 flex-col items-center justify-center overflow-auto bg-background p-4">
-      {kind === "image" && (
-        <img
-          src={url}
-          data-testid="editor-image"
-          loading="lazy"
-          decoding="async"
-          className="max-h-full max-w-full rounded-md border border-border object-contain shadow-sm"
-          style={{
-            backgroundImage:
-              "conic-gradient(var(--muted) 0.25turn, transparent 0.25turn 0.5turn, var(--muted) 0.5turn 0.75turn, transparent 0.75turn)",
-            backgroundSize: "20px 20px",
-          }}
-          alt={name}
-        />
-      )}
       {kind === "video" && (
         // biome-ignore lint/a11y/useMediaCaption: local media preview opens arbitrary files with no caption track
         <video

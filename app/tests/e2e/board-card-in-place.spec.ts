@@ -1,5 +1,5 @@
-import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
+import { AxeBuilder } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
 import { workWrite } from "./work-writes";
 
@@ -253,16 +253,32 @@ test.describe("a card in the board's own area (live devserver)", () => {
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(detail).toHaveAccessibleName("In place scroll 0");
     await expect(page.getByTestId("kanban-board")).toBeHidden();
-    const toBoard = detail.getByRole("button", { name: "Back to board" });
+    // Back leads the card's own one bar; no board header row stands over it
+    // (DL-607).
+    await expect(page.locator("[data-board-header]")).toHaveCount(0);
+    const toBoard = detail
+      .getByTestId("kanban-card-bar")
+      .getByRole("button", { name: "Back" });
     await expect(toBoard).toBeVisible();
-    // It fills the board's width: no strip of the board shows beside it.
+    // It fills the board's whole place, edge to edge and top to bottom, with
+    // no box, border or padding round it (DL-605 item 1).
     const viewport = page.viewportSize();
     if (viewport === null) throw new Error("no viewport");
     const card = await detail.boundingBox();
     if (card === null) throw new Error("the card is not laid out");
-    expect(card.x + card.width).toBeLessThanOrEqual(viewport.width);
-    expect(card.width).toBeGreaterThan(viewport.width - 64);
-    expect(card.y + card.height).toBeLessThanOrEqual(viewport.height + 1);
+    expect(card.x, "from the left edge").toBeLessThanOrEqual(1);
+    expect(card.y, "from the top edge").toBeLessThanOrEqual(1);
+    expect(card.width).toBeGreaterThanOrEqual(viewport.width - 1);
+    expect(
+      Math.abs(card.y + card.height - viewport.height),
+      "to the bottom edge",
+    ).toBeLessThanOrEqual(1);
+    expect(
+      await detail.evaluate((el) => {
+        const s = getComputedStyle(el);
+        return [s.borderTopWidth, s.borderLeftWidth, s.borderRadius];
+      }),
+    ).toEqual(["0px", "0px", "0px"]);
     const axe = await new AxeBuilder({ page })
       .include('[data-testid="kanban-card-detail"]')
       .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
@@ -357,10 +373,7 @@ test.describe("a card in the board's own area (live devserver)", () => {
     });
 
     await opener.click();
-    await page
-      .getByTestId("kanban-card-detail")
-      .getByRole("button", { name: "Back to board" })
-      .click();
+    await page.getByTestId("kanban-card-back").click();
     await expect(opener).toHaveAccessibleName(`Open ${title}, 1 open question`);
     await expect(bubble).toHaveCount(0);
     await opener.screenshot({

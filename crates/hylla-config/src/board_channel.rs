@@ -76,10 +76,73 @@ pub fn validate_board_channel_author(value: &str) -> Result<(), ConfigError> {
     Ok(())
 }
 
+/// Why one recipient name in a list cannot be stored: names are kept exactly
+/// as given, so `" x"` and `"x"` would be two people, and a repeat two
+/// deliveries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecipientRefusal {
+    /// The refused name.
+    pub name: String,
+    /// What is wrong with it.
+    pub reason: &'static str,
+}
+
+/// The first name in `names` a reader could not tell apart from another: a
+/// blank or padded name, one holding a control character, or one listed
+/// twice. `None` when every name is plain. The one rule the work graph, the
+/// default-recipients setting and every write check share.
+#[must_use]
+pub fn recipient_refusal(names: &[String]) -> Option<RecipientRefusal> {
+    names.iter().enumerate().find_map(|(i, name)| {
+        let reason = if name.trim().is_empty() {
+            "it is blank"
+        } else if name.trim() != name {
+            "it has leading or trailing whitespace"
+        } else if name.chars().any(char::is_control) {
+            "it holds a control character"
+        } else if names[..i].contains(name) {
+            "it is listed twice"
+        } else {
+            return None;
+        };
+        Some(RecipientRefusal {
+            name: name.clone(),
+            reason,
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::layers::Layer;
+
+    #[test]
+    fn a_name_a_reader_cannot_tell_apart_is_refused() {
+        let names = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        for (list, bad, reason) in [
+            (names(&["a", ""]), "", "it is blank"),
+            (names(&["  "]), "  ", "it is blank"),
+            (
+                names(&[" a"]),
+                " a",
+                "it has leading or trailing whitespace",
+            ),
+            (names(&["a\tb"]), "a\tb", "it holds a control character"),
+            (names(&["a", "b", "a"]), "a", "it is listed twice"),
+        ] {
+            assert_eq!(
+                recipient_refusal(&list),
+                Some(RecipientRefusal {
+                    name: bad.to_owned(),
+                    reason
+                }),
+                "{list:?}"
+            );
+        }
+        assert_eq!(recipient_refusal(&names(&["a", "b c", "d.e"])), None);
+        assert_eq!(recipient_refusal(&[]), None);
+    }
 
     fn cascade(toml: &str) -> Cascade {
         let mut c = Cascade::new();

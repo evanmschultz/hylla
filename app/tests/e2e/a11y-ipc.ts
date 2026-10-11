@@ -99,6 +99,38 @@ export async function answerFromRoute(
   );
 }
 
+/**
+ * `pty_sessions` as the desktop answers it with three terminals: two running
+ * in one folder, so their names take numbers, and one the person named whose
+ * shell has ended. Every row shape the Terminal sessions tab draws is drawn,
+ * and judged. The service's sessions have no devserver route: they are the
+ * desktop's native side.
+ */
+export function terminalSessions(now: number): unknown[] {
+  const row = (id: number, over: Record<string, unknown>) => ({
+    id,
+    shellPid: 40_000 + id,
+    name: null,
+    command: "zsh",
+    folder: "/Users/someone/code/hylla",
+    startedMs: now - 2 * 3_600_000,
+    outputMs: now - 40_000,
+    ended: null,
+    service: "/Users/someone/Library/Application Support/app.hylla/sessions",
+    ...over,
+  });
+  return [
+    row(1, {}),
+    row(2, { command: "claude" }),
+    row(3, {
+      name: "Release build",
+      command: null,
+      folder: null,
+      ended: 1,
+    }),
+  ];
+}
+
 /** General's attachment-limit row, read from the live settings.db. */
 export async function answerAttachmentLimits(page: Page): Promise<void> {
   await answerFromRoute(
@@ -106,6 +138,16 @@ export async function answerAttachmentLimits(page: Page): Promise<void> {
     "hylla_attachment_limits_get",
     "/attachment_limits",
     "limits",
+  );
+}
+
+/** General's search-by-meaning rows, read from the live settings.db. */
+export async function answerBoardSearchSettings(page: Page): Promise<void> {
+  await answerFromRoute(
+    page,
+    "hylla_board_search_settings_get",
+    "/board_search_settings",
+    "settings",
   );
 }
 

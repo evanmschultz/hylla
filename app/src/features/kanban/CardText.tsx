@@ -53,6 +53,22 @@ export function CardText({
 }
 
 /**
+ * Marks that make rendered text differ from what was written: emphasis, code,
+ * links and tags, escapes, headings, quotes, lists, tables, a bare web
+ * address, and a single line break, which rendering joins into one line.
+ */
+const MARKDOWN_SHOWS =
+  /[*_`~[\]<>|\\&]|^\s*(#|>|[-+]\s|\d+[.)]\s)|https?:\/\/|[^\n]\n(?!\n)/m;
+
+/**
+ * Whether `text` shows any differently rendered than as written: only then
+ * is there anything for the Rendered and Raw switch to switch.
+ */
+export function rendersDifferently(text: string): boolean {
+  return MARKDOWN_SHOWS.test(text.trim());
+}
+
+/**
  * The switch between a piece's rendered and raw text.
  *
  * @param of what it switches, heard with the two choices: "comment by Ada"

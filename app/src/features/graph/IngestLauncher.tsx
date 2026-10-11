@@ -1,5 +1,6 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Fold } from "@/components/ui/fold-bar";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -85,9 +86,7 @@ function RefusalSections({
           )}
           {s.heading && s.items.length > 0 && (
             // A div: the alert's `p` spacing would part a heading from its items.
-            <div className="font-semibold" data-testid="ingest-error-heading">
-              {withCode(s.heading)}
-            </div>
+            <div data-testid="ingest-error-heading">{withCode(s.heading)}</div>
           )}
           {s.items.length > 0 && (
             <ul className="list-disc pl-4">
@@ -107,7 +106,7 @@ function withCode(text: string): React.ReactNode[] {
   return text.split("`").map((part, i) =>
     i % 2 === 1 ? (
       // biome-ignore lint/suspicious/noArrayIndexKey: the split is positional and never reordered.
-      <code key={i} className="font-mono font-semibold">
+      <code key={i} className="font-mono">
         {part}
       </code>
     ) : (
@@ -188,16 +187,17 @@ function LeftOut({
 }): React.ReactElement | null {
   if (groups.length === 0) return null;
   return (
-    <details className="mt-1" data-testid={testId}>
-      <summary className="cursor-pointer">
-        {heading}: {files(groups.reduce((n, g) => n + g.files.length, 0))}
-      </summary>
+    <Fold
+      title={`${heading}: ${files(groups.reduce((n, g) => n + g.files.length, 0))}`}
+      className="mt-1"
+      testId={testId}
+    >
       <ul className="mt-1 list-disc pl-4">
         {notReadLines(groups).map((line) => (
           <li key={line}>{line}</li>
         ))}
       </ul>
-    </details>
+    </Fold>
   );
 }
 
@@ -369,7 +369,7 @@ export function IngestLauncher({
 
   const refusal = error ? splitRefusal(error) : null;
   const selectClass =
-    "h-8 w-full min-w-0 rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+    "h-8 w-full min-w-0 rounded-md border border-input bg-background px-2 text-label focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
   return (
     <div className="fixed bottom-4 left-4 z-40 flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2 rounded-lg border bg-card p-2 shadow-sm">
@@ -395,21 +395,21 @@ export function IngestLauncher({
             Ingest
           </Button>
         </div>
-        <details
-          className="text-xs text-amber-700 dark:text-amber-400"
-          data-testid="ingest-untrusted-warning"
+        <Fold
+          title="Do not ingest untrusted code."
+          className="text-body text-amber-700 dark:text-amber-400"
+          // A warning to heed: bold, at its role's size (DL-598).
+          labelClassName="font-bold"
+          testId="ingest-untrusted-warning"
         >
-          <summary className="cursor-pointer select-none font-medium">
-            Do not ingest untrusted code.
-          </summary>
           <p className="mt-1">
             Ingest starts language servers, and they run code from the repo.
           </p>
-        </details>
+        </Fold>
         {/* Name above select, and the pair wraps: in a docked pane a name
             beside its select left the select too narrow to show its value. */}
         <div className="flex flex-wrap gap-2">
-          <label className="flex min-w-36 flex-1 flex-col gap-1 text-xs font-medium">
+          <label className="flex min-w-36 flex-1 flex-col gap-1 text-label">
             <span>Type</span>
             <select
               value={type}
@@ -433,7 +433,7 @@ export function IngestLauncher({
               ))}
             </select>
           </label>
-          <label className="flex min-w-36 flex-1 flex-col gap-1 text-xs font-medium">
+          <label className="flex min-w-36 flex-1 flex-col gap-1 text-label">
             <span>Prompt set</span>
             <select
               value={promptSet}
@@ -466,21 +466,20 @@ export function IngestLauncher({
             type="button"
             variant="link"
             size="sm"
-            className="h-auto self-start p-0 text-xs"
+            className="h-auto self-start p-0"
             onClick={() => void saveDefault()}
             data-testid="ingest-save-default"
           >
             Remember “{promptSet}” for {type}
           </Button>
         )}
-        <details
-          open={ignoreOpen}
-          onToggle={(e) => setIgnoreOpen(e.currentTarget.open)}
-          className="text-xs"
+        <Fold
+          title="Leave files out"
+          folded={!ignoreOpen}
+          onFoldedChange={(folded) => setIgnoreOpen(!folded)}
+          className="text-body"
+          labelClassName="text-label"
         >
-          <summary className="cursor-pointer select-none font-medium">
-            Leave files out
-          </summary>
           <label htmlFor={ignoreId} className="mt-1 flex flex-col gap-1">
             <span id={ignoreHintId} className="text-muted-foreground">
               One pattern per line, for example <code>*.jl</code>. This ingest
@@ -493,15 +492,14 @@ export function IngestLauncher({
               aria-label="Patterns to leave out"
               aria-describedby={ignoreHintId}
               data-testid="ingest-ignore"
-              className="text-xs"
               disabled={busy}
             />
           </label>
-        </details>
+        </Fold>
       </form>
       {busy && choices && (
         <div
-          className="rounded-md bg-muted px-2 py-1 text-xs"
+          className="rounded-md bg-muted px-2 py-1 text-body"
           data-testid="ingest-progress"
         >
           <p role="status">Ingesting…</p>
@@ -525,8 +523,7 @@ export function IngestLauncher({
               <li>The ingest may still be running.</li>
               <li>Check the artifact list before you ingest again.</li>
             </ul>
-            <details className="mt-1">
-              <summary className="cursor-pointer">How to wait longer</summary>
+            <Fold title="How to wait longer" className="mt-1">
               {raiseWaitCommand(gaveUpAfter) === null ? (
                 <p className="mt-1">This is already the longest wait.</p>
               ) : (
@@ -541,13 +538,13 @@ export function IngestLauncher({
                   </code>
                 </>
               )}
-            </details>
+            </Fold>
           </AlertDescription>
         </Alert>
       )}
       {status && (
         <div
-          className="rounded-md bg-muted px-2 py-1 text-xs"
+          className="rounded-md bg-muted px-2 py-1 text-body"
           role="status"
           data-testid="ingest-status"
         >
@@ -584,8 +581,7 @@ export function IngestLauncher({
                 </li>
               ))}
             </ul>
-            <details className="mt-1">
-              <summary className="cursor-pointer">What this means</summary>
+            <Fold title="What this means" className="mt-1">
               <ul className="mt-1 list-disc pl-4">
                 <li>A server that is still loading answers empty.</li>
                 <li>Its calls and other cross-file edges are then missing.</li>
@@ -595,7 +591,7 @@ export function IngestLauncher({
               <code className="block break-words font-mono">
                 hylla lsp add &lt;language&gt; --ready-signal
               </code>
-            </details>
+            </Fold>
           </AlertDescription>
         </Alert>
       )}
@@ -615,12 +611,9 @@ export function IngestLauncher({
                 <RefusalSections sections={refusal.sections} />
               )}
             {refusal.lineCount > DETAIL_LINES_SHOWN && (
-              <details className="mt-1">
-                <summary className="cursor-pointer">
-                  Show all {refusal.lineCount}
-                </summary>
+              <Fold title={`All ${refusal.lineCount} lines`} className="mt-1">
                 <RefusalSections sections={refusal.sections} />
-              </details>
+              </Fold>
             )}
           </AlertDescription>
         </Alert>

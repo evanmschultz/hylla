@@ -4,11 +4,22 @@
  * Plain HTTP, so this tier needs nothing the app's own tests do not.
  */
 
+import { existsSync, readFileSync, rmSync } from "node:fs";
+
 /** The W3C name of an element reference in a reply. */
 const ELEMENT = "element-6066-11e4-a52e-4f735466cecf";
 
 /** Every request is bounded: a driver that stops answering fails the test. */
 const REQUEST_MS = 30_000;
+
+/**
+ * The command palette's box, only while the palette is open. A palette that
+ * just ran a command stays in the page while it fades out, and a window
+ * covered by others stops animating, so that fade can last until the window
+ * shows again: text typed there is lost when it goes.
+ */
+export const OPEN_PALETTE =
+  '[role="dialog"][data-state="open"] input[placeholder^="Type a command"]';
 
 export class WebDriver {
   private constructor(
@@ -66,6 +77,64 @@ export class WebDriver {
     );
   }
 
+  /**
+   * `invoke` for a command that takes raw bytes, as the app sends a file:
+   * `bytes` as the body and `headers` beside it.
+   */
+  async invokeRaw(
+    cmd: string,
+    bytes: Uint8Array,
+    headers: Record<string, string>,
+  ): Promise<{ ok: unknown } | { err: unknown }> {
+    return this.runAsync(
+      `const done = arguments[arguments.length - 1];
+       window.__TAURI_INTERNALS__.invoke(arguments[0], new Uint8Array(arguments[1]), { headers: arguments[2] })
+         .then((ok) => done({ ok: ok === undefined ? null : ok }))
+         .catch((err) => done({ err: err === undefined ? null : err }));`,
+      cmd,
+      Array.from(bytes),
+      headers,
+    );
+  }
+
+  /**
+   * Sends `input` through AppKit (`src-tauri/src/wdio_native.rs`): WebDriver's
+   * own pointer actions are page events, and a page event never shows what
+   * the OS's own mouse does. Returns what AppKit reported, read from
+   * `report`, a file this test may write.
+   */
+  async nativeInput(
+    report: string,
+    input: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    rmSync(report, { force: true });
+    const asked = await this.invoke("plugin:event|emit", {
+      event: "wdio-native-input",
+      payload: { input, report },
+    });
+    if (!("ok" in asked)) {
+      throw new Error(`native input ${JSON.stringify(input)}: ${asked.err}`);
+    }
+    return this.until(
+      `AppKit's report for ${JSON.stringify(input)}`,
+      async () => {
+        if (!existsSync(report)) return null;
+        const answer = JSON.parse(readFileSync(report, "utf8"));
+        rmSync(report, { force: true });
+        if (answer.error) throw new Error(`native input: ${answer.error}`);
+        return answer;
+      },
+      20_000,
+    );
+  }
+
+  /** How long a script may run before the driver gives up on its answer. */
+  async scriptTimeout(ms: number): Promise<void> {
+    await call(this.base, "POST", `/session/${this.id}/timeouts`, {
+      script: ms,
+    });
+  }
+
   /** The first element matching a CSS selector, or null. */
   async find(css: string): Promise<string | null> {
     const res = await raw(this.base, "POST", `/session/${this.id}/element`, {
@@ -103,6 +172,26 @@ export class WebDriver {
     });
   }
 
+  /**
+   * Types `text` into whatever has focus, key by key, as a person does.
+   * Element Send Keys also scrolls its element into view after typing, which
+   * hides what the page itself does with the scroll as text is typed.
+   */
+  async keys(text: string): Promise<void> {
+    await call(this.base, "POST", `/session/${this.id}/actions`, {
+      actions: [
+        {
+          type: "key",
+          id: "keyboard",
+          actions: [...text].flatMap((key) => [
+            { type: "keyDown", value: key },
+            { type: "keyUp", value: key },
+          ]),
+        },
+      ],
+    });
+  }
+
   /** Types `text` into an element, as WebDriver's Element Send Keys does. */
   async type(element: string, text: string): Promise<void> {
     await call(
@@ -113,6 +202,91 @@ export class WebDriver {
     );
   }
 
+  /** Empties an editable element, as WebDriver's Element Clear does. */
+  async clear(element: string): Promise<void> {
+    await call(
+      this.base,
+      "POST",
+      `/session/${this.id}/element/${element}/clear`,
+      {},
+    );
+  }
+
+  /** The window's size, as W3C Get Window Rect gives it. */
+  async size(): Promise<{ width: number; height: number }> {
+    return (await call(
+      this.base,
+      "GET",
+      `/session/${this.id}/window/rect`,
+    )) as { width: number; height: number };
+  }
+
+  /** Sizes the window, as W3C Set Window Rect does. */
+  async setSize(width: number, height: number): Promise<void> {
+    await call(this.base, "POST", `/session/${this.id}/window/rect`, {
+      width,
+      height,
+    });
+  }
+
+  /** The window this session drives now, as W3C Get Window Handle names it. */
+  async windowHandle(): Promise<string> {
+    return (await call(
+      this.base,
+      "GET",
+      `/session/${this.id}/window`,
+    )) as string;
+  }
+
+  /** Every window the app has open, as W3C Get Window Handles names them. */
+  async windowHandles(): Promise<string[]> {
+    return (await call(
+      this.base,
+      "GET",
+      `/session/${this.id}/window/handles`,
+    )) as string[];
+  }
+
+  /** Drives the window `handle` from now on, as W3C Switch To Window does. */
+  async switchTo(handle: string): Promise<void> {
+    await call(this.base, "POST", `/session/${this.id}/window`, { handle });
+  }
+
+  /**
+   * The path of the page window `handle` shows, that window made current.
+   * Read with Get Current URL, one script answered by the page it ran in.
+   * Execute Script leaves its answer in the page for a second script to
+   * collect, so a page that changes between the two, as a window just built
+   * changes from its blank page, takes the answer with it and the request
+   * waits out the driver's whole script timeout.
+   */
+  async pagePath(handle: string): Promise<string> {
+    await this.switchTo(handle);
+    const url = (await call(
+      this.base,
+      "GET",
+      `/session/${this.id}/url`,
+    )) as string;
+    // The page's own `location.pathname` is "/" at the root; a parsed
+    // `tauri://localhost`, a scheme the URL standard does not know, is "".
+    return new URL(url).pathname || "/";
+  }
+
+  /** The open window whose page path matches `page`, made current. */
+  async windowShowing(page: RegExp): Promise<string> {
+    return this.until(`the window on ${page}`, async () => {
+      for (const h of await this.windowHandles()) {
+        if (page.test(await this.pagePath(h))) return h;
+      }
+      return null;
+    });
+  }
+
+  /** Closes the window this session drives, as W3C Close Window does. */
+  async closeWindow(): Promise<void> {
+    await call(this.base, "DELETE", `/session/${this.id}/window`);
+  }
+
   /** The window as it is drawn, PNG bytes. */
   async screenshot(): Promise<Buffer> {
     const b64 = (await call(
@@ -121,6 +295,37 @@ export class WebDriver {
       `/session/${this.id}/screenshot`,
     )) as string;
     return Buffer.from(b64, "base64");
+  }
+
+  /**
+   * The Hylla sidebar's tab whose words are `words`, its folded edge opened
+   * first, as a person does once the window has drawn. Waits for the drawn
+   * sidebars first: the IPC bridge answers before the app has drawn them, and
+   * an edge looked for then is not there yet, so it would never be opened.
+   * The edge is pressed once, never per try: it toggles.
+   */
+  async hyllaTab(words: string): Promise<string> {
+    await this.until("the sidebars drawn", async () =>
+      (await this.run<boolean>(
+        "return document.querySelector('aside[data-sidebar-group]') !== null;",
+      ))
+        ? true
+        : null,
+    );
+    const edge = await this.find('button[aria-label="Show Hylla"]');
+    if (edge) await this.click(edge);
+    return this.until(`the ${words} tab`, async () =>
+      (await this.run<boolean>(
+        `document.querySelectorAll("[data-realapp-hylla-tab]").forEach((b) => b.removeAttribute("data-realapp-hylla-tab"));
+         const tab = [...document.querySelectorAll("button")]
+           .find((b) => (b.textContent ?? "").trim() === arguments[0]);
+         tab?.setAttribute("data-realapp-hylla-tab", "");
+         return tab !== undefined;`,
+        words,
+      ))
+        ? this.find("[data-realapp-hylla-tab]")
+        : null,
+    );
   }
 
   /** Polls `check` until it returns a value that is not null, or throws. */

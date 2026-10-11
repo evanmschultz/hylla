@@ -13,7 +13,10 @@ import "@/mobile/phoneInputs.css";
 import { WorkspaceLayout } from "@/app/WorkspaceLayout";
 import { useBackSwipe } from "@/lib/back";
 import { KeyboardBar } from "@/mobile/KeyboardKeysBar";
+import { DraftOffer } from "@/modules/editor/DraftOffer";
 import { EditorPane } from "@/modules/editor/EditorPane";
+import { EditorStack } from "@/modules/editor/EditorStack";
+import { linkFile } from "@/modules/editor/lib/linkedFiles";
 import { FileExplorer } from "@/modules/explorer/FileExplorer";
 import {
   FakeDisk,
@@ -79,6 +82,10 @@ function answerDesktopFiles(): void {
   internals.invoke = async (cmd, args) => {
     const a = (args ?? {}) as Record<string, unknown>;
     if (cmd === "fs_read_file") {
+      // A linked picture is on the desktop's disk too, and reads as binary.
+      if (String(a.path) === `${ROOT}/${LINKED.image.name}`) {
+        return { kind: "binary", size: 0 };
+      }
       const content = FILES[String(a.path)];
       if (content === undefined) throw "No such file or directory (os error 2)";
       return {
@@ -94,6 +101,11 @@ function answerDesktopFiles(): void {
       window.__phoneFiles.push(`saved ${String(a.path)}`);
       return { status: "saved", mtime: 1, version: "v2" };
     }
+    if (cmd === "fs_rename") {
+      DISK.rename(String(a.from), String(a.to));
+      window.__phoneFiles.push(`moved ${String(a.from)} to ${String(a.to)}`);
+      return null;
+    }
     const answer = DISK.handle(cmd, args);
     return answer === undefined ? rest(cmd, args) : answer;
   };
@@ -107,6 +119,9 @@ const unused = {
   maxSize: "0px",
   collapsedSize: 0,
   onResize: () => {},
+  onSizedByPerson: () => {},
+  wantedPx: () => 0,
+  openByPerson: () => false,
   content: null,
 };
 
@@ -192,7 +207,6 @@ function Editor() {
       </div>
       <StatusBar
         compact
-        showPath={false}
         cwd={ROOT}
         filePath={`${ROOT}/notes.txt`}
         home={null}
@@ -209,10 +223,140 @@ function Editor() {
   );
 }
 
-/** Mounts the Files drawer, open, or the editor, over the whole page. */
-export function mountPhoneFiles(what: "files" | "editor"): void {
+/** A tracked fixture file, read as a card's link reads it. */
+function fixture(name: string): () => Promise<ArrayBuffer> {
+  return () =>
+    fetch(`/tests/e2e/fixtures/${name}`).then((r) => {
+      if (!r.ok) throw new Error(`fixture: ${r.status}`);
+      return r.arrayBuffer();
+    });
+}
+
+/**
+ * A PNG the size of a phone's full-page screenshot (1170 x 3174), drawn on
+ * the page at test time: a screenshot is never committed. Numbered bands, so
+ * a picture of a zoom or a pan shows where it landed.
+ */
+async function tallPicture(): Promise<ArrayBuffer> {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1170;
+  canvas.height = 3174;
+  const g = canvas.getContext("2d");
+  if (!g) throw new Error("fixture: the page has no 2D canvas");
+  // 23 whole bands, so the picture's last edge is a band's edge.
+  const band = canvas.height / 23;
+  g.font = "56px sans-serif";
+  for (let row = 0; row < 23; row++) {
+    g.fillStyle = row % 2 === 0 ? "#f4f6fa" : "#d9e2f0";
+    g.fillRect(0, row * band, canvas.width, band);
+    g.fillStyle = "#1b2433";
+    g.fillText(`Row ${row + 1}`, 56, row * band + 89);
+    g.fillRect(canvas.width - 176, row * band + 41, 120, 56);
+  }
+  const blob = await new Promise<Blob | null>((done) =>
+    canvas.toBlob(done, "image/png"),
+  );
+  if (!blob) throw new Error("fixture: the canvas made no PNG");
+  return blob.arrayBuffer();
+}
+
+/** Files a card links, by name, and where each one's bytes come from. */
+const LINKED = {
+  pdf: {
+    name: "twelve-pages.pdf",
+    mediaType: "application/pdf",
+    read: fixture("twelve-pages.pdf"),
+  },
+  image: {
+    name: "tall-picture.png",
+    mediaType: "image/png",
+    read: tallPicture,
+  },
+} as const;
+
+/**
+ * A file a card links, open in the app's own editor stack, as a tap on it
+ * opens one on the phone: its bytes come by the link.
+ */
+function Linked({ what }: { what: keyof typeof LINKED }) {
+  const { name } = LINKED[what];
+  return (
+    <div
+      data-testid={`phone-${what}`}
+      style={{ display: "flex", flexDirection: "column", height: "100%" }}
+    >
+      <header className="flex h-11 shrink-0 items-center px-3 text-sm">
+        {name}
+      </header>
+      <div className="min-h-0 flex-1">
+        <EditorStack
+          tabs={[
+            {
+              id: 1,
+              kind: "editor",
+              spaceId: "s",
+              title: name,
+              path: `${ROOT}/${name}`,
+              dirty: false,
+              preview: false,
+            },
+          ]}
+          activeId={1}
+          onDirtyChange={() => {}}
+          registerHandle={() => {}}
+          onCloseTab={() => {}}
+          onSetMarkdownView={() => {}}
+        />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The offer of edits the phone kept, as the editor draws it above a file it
+ * opened and above one it could not open. The editor makes the offer only in
+ * the phone build, which this page is not, so the offer is drawn by itself.
+ */
+function Draft() {
+  const at = new Date(2026, 9, 5, 9, 30).getTime();
+  return (
+    <div
+      data-testid="phone-draft"
+      style={{ display: "flex", flexDirection: "column", height: "100%" }}
+    >
+      <DraftOffer
+        savedAt={at}
+        unopened
+        onRestore={() => note("restore")}
+        onSaveAsNew={() => note("save as new")}
+        onDiscard={() => note("discard unopened")}
+      />
+      <p className="px-6 py-4 text-center text-xs text-destructive">
+        No such file or directory (os error 2)
+      </p>
+      <DraftOffer
+        savedAt={at}
+        unopened={false}
+        onRestore={() => note("restore")}
+        onSaveAsNew={() => note("save as new")}
+        onDiscard={() => note("discard opened")}
+      />
+    </div>
+  );
+}
+
+/**
+ * Mounts the Files drawer, open, the editor, or a linked PDF or picture,
+ * over the page.
+ */
+export function mountPhoneFiles(
+  what: "files" | "editor" | "pdf" | "image" | "draft",
+): void {
   window.__phoneFiles = [];
   answerDesktopFiles();
+  for (const { name, mediaType, read } of Object.values(LINKED)) {
+    linkFile(`${ROOT}/${name}`, { mediaType, read });
+  }
   const host = document.createElement("div");
   Object.assign(host.style, {
     position: "fixed",
@@ -222,6 +366,16 @@ export function mountPhoneFiles(what: "files" | "editor"): void {
   });
   document.body.append(host);
   createRoot(host).render(
-    <ThemeProvider>{what === "files" ? <Files /> : <Editor />}</ThemeProvider>,
+    <ThemeProvider>
+      {what === "files" ? (
+        <Files />
+      ) : what === "editor" ? (
+        <Editor />
+      ) : what === "draft" ? (
+        <Draft />
+      ) : (
+        <Linked what={what} />
+      )}
+    </ThemeProvider>,
   );
 }

@@ -1,4 +1,5 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Fold } from "@/components/ui/fold-bar";
 import { Input } from "@/components/ui/input";
 import { useEffect, useId, useMemo, useState } from "react";
 import {
@@ -111,21 +112,31 @@ function Group({
     shown.length === items.length
       ? `${items.length}`
       : `${shown.length} of ${items.length}`;
+  // A search opens every list, so what it finds is in view; clearing it
+  // folds them again.
+  const searching = query.trim() !== "";
+  const [folded, setFolded] = useState(!searching);
+  useEffect(() => setFolded(!searching), [searching]);
   return (
-    <details
-      className="group rounded-xl border border-border/60 bg-card/60"
-      data-testid={testId}
-      open={query.trim() !== "" || undefined}
+    <Fold
+      title={title}
+      label={
+        <>
+          {title} <span className="text-muted-foreground">({count})</span>
+        </>
+      }
+      what={`${title} (${count})`}
+      folded={folded}
+      onFoldedChange={setFolded}
+      className="rounded-xl border border-border/60 bg-card/60"
+      barClassName="rounded-xl px-3"
+      labelClassName="text-label"
+      testId={testId}
     >
-      <summary className="cursor-pointer rounded-xl px-3 py-2 text-[0.8125rem] font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/30">
-        {title} <span className="text-muted-foreground">({count})</span>
-      </summary>
       {shown.length === 0 ? (
-        <p className="px-3 pb-3 text-[0.8125rem] text-muted-foreground">
-          No match.
-        </p>
+        <p className="px-3 pb-3 text-body text-muted-foreground">No match.</p>
       ) : (
-        <ul className="max-h-80 overflow-y-auto border-t border-border/60 px-3 py-2 text-[0.78125rem]">
+        <ul className="max-h-80 overflow-y-auto border-t border-border/60 px-3 py-2 text-body">
           {shown.map((p) => (
             <li
               key={`${p.name}@${p.version}`}
@@ -136,7 +147,7 @@ function Group({
                   wraps there, rather than being squeezed to nothing. */}
               <span className="max-w-full shrink-0 break-words">
                 {p.name}{" "}
-                <span className="font-mono text-[0.71875rem] text-muted-foreground">
+                <span className="font-mono text-small text-muted-foreground">
                   {p.version}
                 </span>
               </span>
@@ -152,7 +163,7 @@ function Group({
           ))}
         </ul>
       )}
-    </details>
+    </Fold>
   );
 }
 
@@ -185,10 +196,10 @@ export function LicenceLists({
       className="flex flex-col gap-3 break-words"
       data-testid="about-licences"
     >
-      <h2 id="about-licences-heading" className="text-sm font-semibold">
+      <h2 id="about-licences-heading" className="text-section">
         Open-source licences
       </h2>
-      <p className="text-[0.8125rem] text-muted-foreground">
+      <p className="text-body text-muted-foreground">
         Hylla is built with these packages. Each keeps its own licence. Choose a
         licence to read its full text.
       </p>
@@ -201,7 +212,7 @@ export function LicenceLists({
       ) : null}
 
       {file === null && !error ? (
-        <p className="text-[0.8125rem] text-muted-foreground" role="status">
+        <p className="text-body text-muted-foreground" role="status">
           Loading…
         </p>
       ) : null}
@@ -209,7 +220,7 @@ export function LicenceLists({
       {file ? (
         <>
           <div className="flex flex-col gap-1.5">
-            <label htmlFor={filterId} className="text-[0.8125rem] font-medium">
+            <label htmlFor={filterId} className="text-label">
               Find a package or licence
             </label>
             <Input
@@ -218,7 +229,7 @@ export function LicenceLists({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="e.g. serde or MIT"
-              className="h-8 text-[0.8125rem]"
+              className="h-8"
               autoComplete="off"
               spellCheck={false}
             />

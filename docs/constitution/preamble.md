@@ -51,9 +51,9 @@
 > document contradicting this one on EXECUTION loses.
 > Read-first set: the BOARD first — it holds the order of work, what is running and the developer's
 > open questions. There is no handoff file (DL-447) ·
-> `docs/MVP_EXECUTION_PLAN.md` (unit specs/tracks) ·
 > `docs/PLATFORM_VISION.md` (ratified rulings) · `docs/DEFERRED.md` (everything postponed +
-> why).
+> why). `docs/MVP_EXECUTION_PLAN.md` holds unit specs and tracks only; its header points at the
+> board for order and status (DL-544 item 4).
 > **DEPENDENCY STATE IS THE MANIFESTS AND NOTHING ELSE: `Cargo.toml` + `Cargo.lock` for Cargo, and
 > `app/package.json` + `app/pnpm-workspace.yaml` + `app/pnpm-lock.yaml` for the FE tree.** A held-back
 > FE pin moves into a pnpm catalog in `app/pnpm-workspace.yaml`, which `app/package.json` references —
@@ -63,7 +63,10 @@
 > MANIFEST, not prose. Deviation rationale — observed
 > failure, rejected alternatives, advisory/yank status, re-evaluation trigger — lives in
 > `docs/MVP_DECISIONS_LOG.md`, beside a `WHY` comment at the pin itself. Never re-create a successor.
-> `docs/archive/` is HISTORICAL — never cite it as current state (DL-203).
+> **NOTHING STALE IS KEPT (DL-540, superseding DL-203's archive folder).** No finished plan,
+> point-in-time snapshot, old evidence or archive folder stays in the tree or in an untracked
+> folder "in case"; git history is where to find it again. Evidence lives only while a live card,
+> an open lane or the prototype links to it, and is deleted when that ends.
 
 ## 4. How work is run
 

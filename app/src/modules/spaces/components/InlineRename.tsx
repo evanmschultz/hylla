@@ -37,7 +37,7 @@ export function InlineRename({
       defaultValue={initial}
       aria-label="Rename space"
       className={cn(
-        "w-full min-w-0 rounded-sm bg-background px-1.5 py-0.5 text-xs text-foreground outline-none ring-1 ring-border focus:ring-ring",
+        "w-full min-w-0 rounded-sm bg-background px-1.5 py-0.5 text-label text-foreground outline-none ring-1 ring-border focus:ring-ring",
         className,
       )}
       onKeyDown={(e) => {

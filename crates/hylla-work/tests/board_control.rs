@@ -1,0 +1,1330 @@
+//! Board control on the real stores: a real `work.db` and a real
+//! `settings.db`, through the public surface every caller uses.
+//!
+//! "Your order" and pins (DL-452 item 1, DL-574 item 2), moves within and
+//! between columns (DL-531 item 2), the thread line every change writes and
+//! who it reaches (DL-574 items 3-4), edits kept in history, declared kinds
+//! and colours (DL-452 items 2-3), entry labels and notify flags (DL-582),
+//! and removing a column only once it is empty (DL-568 item 2).
+
+use camino::Utf8PathBuf;
+use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
+use hylla_model::NodeId;
+use hylla_settings::{BoardRecipients, SettingsDb, SettingsError};
+use hylla_work::{
+    Author, Board, BoardChange, BoardControlError, CardChange, ChangeLine, EntryMeta, NewCard,
+    NewWorkNode, OrderWrite, WorkEdgeKind, WorkError, WorkGraph, WorkLimits, WorkNode,
+    WorkNodeKind, board_columns,
+};
+
+fn cascade() -> Cascade {
+    let mut cascade = Cascade::new();
+    cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage definition"));
+    cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits definition"));
+    cascade
+}
+
+struct Stores {
+    _dir: tempfile::TempDir,
+    work: WorkGraph,
+    settings: SettingsDb,
+}
+
+async fn stores() -> Stores {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+    let work = WorkGraph::open_at(&root.join("work.db"), &cascade())
+        .await
+        .expect("work.db");
+    let settings = SettingsDb::open(root.join("settings.db"))
+        .await
+        .expect("settings.db");
+    settings
+        .board_recipients_set(&BoardRecipients {
+            default: vec!["orchestrator".to_owned()],
+        })
+        .await
+        .expect("recipients");
+    Stores {
+        _dir: dir,
+        work,
+        settings,
+    }
+}
+
+fn developer() -> Author {
+    Author::new(hylla_work::DEVELOPER).expect("author")
+}
+
+fn agent() -> Author {
+    Author::new("orchestrator").expect("author")
+}
+
+async fn card(s: &Stores, key: &str, column: &str) -> WorkNode {
+    let columns = board_columns(&s.settings)
+        .await
+        .expect("columns")
+        .declared()
+        .expect("declared");
+    s.work
+        .create_card(
+            NewCard {
+                key: key.to_owned(),
+                author: agent(),
+                title: format!("Card {key}"),
+                column: column.to_owned(),
+                body: format!("text of {key}"),
+                to: Vec::new(),
+            },
+            &columns,
+        )
+        .await
+        .expect("card")
+}
+
+async fn order_of(s: &Stores, column: &str) -> Vec<NodeId> {
+    Board::new(&s.work, &s.settings)
+        .order()
+        .await
+        .expect("order")
+        .columns
+        .get(column)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Every board-change line on `card`, oldest first.
+async fn lines(s: &Stores, card: &WorkNode) -> Vec<WorkNode> {
+    let head = s.work.head().await.expect("head");
+    head.sources_into(&card.id, WorkEdgeKind::On)
+        .iter()
+        .map(|id| head.node(id).expect("entry"))
+        .filter(|n| n.change.is_some())
+        .collect()
+}
+
+async fn now(s: &Stores, card: &WorkNode) -> WorkNode {
+    s.work.node(&card.id).await.expect("read")
+}
+
+/// New cards arrive on top; a card put in a place keeps it; a card that
+/// arrives after the person ordered the column goes above the ordered ones; a
+/// pinned card stays on top in every case.
+#[tokio::test]
+async fn your_order_keeps_the_persons_places_new_cards_on_top_and_pins_first() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let a = card(&s, "a", "backlog").await;
+    let b = card(&s, "b", "backlog").await;
+    let c = card(&s, "c", "backlog").await;
+    assert_eq!(
+        order_of(&s, "backlog").await,
+        [c.id.clone(), b.id.clone(), a.id.clone()],
+        "newest first until the person orders the column"
+    );
+
+    board
+        .place(&now(&s, &a).await, &developer(), "backlog", Some(0))
+        .await
+        .expect("put a on top");
+    assert_eq!(
+        order_of(&s, "backlog").await,
+        [a.id.clone(), c.id.clone(), b.id.clone()]
+    );
+
+    let d = card(&s, "d", "backlog").await;
+    assert_eq!(
+        order_of(&s, "backlog").await,
+        [d.id.clone(), a.id.clone(), c.id.clone(), b.id.clone()],
+        "a card that arrives later goes on top of the ones the person placed"
+    );
+
+    board
+        .pin(&now(&s, &b).await, &developer(), true)
+        .await
+        .expect("pin b");
+    assert_eq!(
+        order_of(&s, "backlog").await,
+        [b.id.clone(), d.id.clone(), a.id.clone(), c.id.clone()],
+        "a pinned card stays on top"
+    );
+    board
+        .place(&now(&s, &d).await, &developer(), "backlog", Some(0))
+        .await
+        .expect("drag d to the very top");
+    assert_eq!(
+        order_of(&s, "backlog").await[0],
+        b.id,
+        "dragging above a pinned card still leaves the pin on top"
+    );
+
+    // An escalation after the person placed a card brings it back to the top
+    // of the unpinned cards.
+    s.work
+        .escalate(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "esc".to_owned(),
+                author: agent(),
+                body: "look at c".to_owned(),
+                to: Vec::new(),
+            },
+            c.id.clone(),
+        )
+        .await
+        .expect("escalate");
+    assert_eq!(
+        order_of(&s, "backlog").await[..2],
+        [b.id.clone(), c.id.clone()],
+        "an escalation is an arrival"
+    );
+
+    // Unpinning drops the card back into the person's order.
+    board
+        .pin(&now(&s, &b).await, &developer(), false)
+        .await
+        .expect("unpin");
+    assert!(!now(&s, &b).await.pinned);
+}
+
+/// A move to another column at a place lands there and leaves its old
+/// column's order; a move with no place arrives on top. Each writes one line
+/// in the card's thread naming who and when, and the person's moves are sent
+/// to the declared recipients while an agent's reach no one.
+#[tokio::test]
+async fn a_move_lands_where_asked_and_writes_a_line_that_reaches_the_orchestrator() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let a = card(&s, "a", "backlog").await;
+    let b = card(&s, "b", "backlog").await;
+    let r1 = card(&s, "r1", "ready").await;
+    let r2 = card(&s, "r2", "ready").await;
+    board
+        .place(&now(&s, &b).await, &developer(), "backlog", Some(1))
+        .await
+        .expect("order backlog");
+
+    let moved = board
+        .place(&now(&s, &b).await, &developer(), "ready", Some(1))
+        .await
+        .expect("move b to ready, second place");
+    assert_eq!(moved.column.as_deref(), Some("ready"));
+    assert_eq!(
+        order_of(&s, "ready").await,
+        [r2.id.clone(), b.id.clone(), r1.id.clone()]
+    );
+    let backlog_list = s
+        .work
+        .column_order("backlog")
+        .await
+        .expect("read")
+        .expect("ordered")
+        .order
+        .expect("list");
+    assert!(
+        !backlog_list.contains(&b.id),
+        "the card left the order of the column it left"
+    );
+
+    let by_agent = board
+        .place(&now(&s, &a).await, &agent(), "ready", None)
+        .await
+        .expect("agent moves a");
+    assert_eq!(by_agent.author.as_str(), "orchestrator");
+    assert_eq!(
+        order_of(&s, "ready").await[0],
+        a.id,
+        "with no place, the card arrives on top"
+    );
+
+    let mine = lines(&s, &b).await;
+    let last = mine.last().expect("a line");
+    assert_eq!(last.author.as_str(), hylla_work::DEVELOPER);
+    assert_eq!(last.body, "Moved from Backlog to Ready. Put at place 2.");
+    assert_eq!(
+        last.to,
+        ["orchestrator"],
+        "the person's move reaches the orchestrator"
+    );
+    assert_eq!(last.notify, Some(true));
+    assert!(last.sent_at.is_some(), "when");
+    assert_eq!(
+        last.change,
+        Some(BoardChange::Moved {
+            from: "backlog".to_owned(),
+            to: "ready".to_owned(),
+            position: Some(1),
+            revealed: false,
+            concealed: false,
+        })
+    );
+    let theirs = lines(&s, &a).await;
+    assert_eq!(theirs.len(), 1);
+    assert!(
+        theirs[0].to.is_empty(),
+        "an agent's move is recorded, sent to no one"
+    );
+    assert_eq!(theirs[0].notify, Some(false));
+
+    // A card put back where it already is writes nothing.
+    let before = s.work.high_water().await.expect("mark");
+    board
+        .place(&now(&s, &b).await, &developer(), "ready", Some(2))
+        .await
+        .expect("same place");
+    assert_eq!(s.work.high_water().await.expect("mark"), before);
+}
+
+/// Drafts are the person's: moving into Drafts sends one line, moving among
+/// private cards sends nothing, and moving out reveals the card.
+#[tokio::test]
+async fn drafts_send_one_line_in_nothing_inside_and_the_card_on_the_way_out() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let a = card(&s, "a", "backlog").await;
+    board
+        .place(&now(&s, &a).await, &developer(), "drafts", None)
+        .await
+        .expect("into drafts");
+    board
+        .pin(&now(&s, &a).await, &developer(), true)
+        .await
+        .expect("pin in drafts");
+    board
+        .place(&now(&s, &a).await, &developer(), "ready", None)
+        .await
+        .expect("out of drafts");
+    let seen = lines(&s, &a).await;
+    assert_eq!(seen.len(), 3);
+    assert!(matches!(
+        seen[0].change,
+        Some(BoardChange::Moved {
+            concealed: true,
+            revealed: false,
+            ..
+        })
+    ));
+    assert_eq!(seen[0].to, ["orchestrator"], "moving in sends one line");
+    assert!(
+        seen[1].to.is_empty(),
+        "a change inside Drafts reaches no one"
+    );
+    assert!(matches!(
+        seen[2].change,
+        Some(BoardChange::Moved {
+            revealed: true,
+            concealed: false,
+            ..
+        })
+    ));
+    assert_eq!(seen[2].to, ["orchestrator"]);
+}
+
+/// Archive and Restore, and an edit of title and text: each a new version
+/// whose earlier text stays in the card's history, each with its line.
+#[tokio::test]
+async fn archive_restore_and_edit_are_versioned_lines() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    let a = card(&s, "a", "ready").await;
+    let archived = board
+        .archive(&now(&s, &a).await, &developer(), true)
+        .await
+        .expect("archive");
+    assert!(archived.archived);
+    let order = board.order().await.expect("order");
+    assert_eq!(order.archived, std::slice::from_ref(&a.id));
+    assert!(
+        order
+            .columns
+            .get("ready")
+            .is_none_or(|c| !c.contains(&a.id))
+    );
+    let restored = board
+        .archive(&now(&s, &a).await, &developer(), false)
+        .await
+        .expect("restore");
+    assert!(!restored.archived);
+    assert_eq!(
+        lines(&s, &a)
+            .await
+            .last()
+            .map(|l| l.body.clone())
+            .as_deref(),
+        Some("Restored to Ready.")
+    );
+
+    let edited = board
+        .edit(
+            &now(&s, &a).await,
+            &agent(),
+            Some("A sharper title".to_owned()),
+            Some("New text".to_owned()),
+            &limits,
+        )
+        .await
+        .expect("edit");
+    assert_eq!(edited.title.as_deref(), Some("A sharper title"));
+    assert_eq!(edited.body, "New text");
+    let history = board.history(&a.id).await.expect("history");
+    assert!(
+        history
+            .iter()
+            .any(|v| v.node.title.as_deref() == Some("Card a") && v.node.body == "text of a"),
+        "the earlier title and text stay in history"
+    );
+    assert_eq!(
+        lines(&s, &a)
+            .await
+            .last()
+            .map(|l| l.body.clone())
+            .as_deref(),
+        Some("Renamed from “Card a” to “A sharper title” and edited the text.")
+    );
+    let refused = board
+        .edit(
+            &now(&s, &a).await,
+            &agent(),
+            Some(String::new()),
+            None,
+            &limits,
+        )
+        .await
+        .expect_err("blank title");
+    assert!(
+        matches!(&refused, BoardControlError::Work(e) if matches!(**e, WorkError::EmptyTitle)),
+        "{refused:?}"
+    );
+    let unchanged = s.work.high_water().await.expect("mark");
+    board
+        .edit(
+            &now(&s, &a).await,
+            &agent(),
+            Some("A sharper title".to_owned()),
+            None,
+            &limits,
+        )
+        .await
+        .expect("same title");
+    assert_eq!(s.work.high_water().await.expect("mark"), unchanged);
+}
+
+/// A kind and a colour must be declared; an undeclared one is refused naming
+/// the board's own, and nothing is written.
+#[tokio::test]
+async fn kind_and_colour_come_from_the_declarations() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let a = card(&s, "a", "ready").await;
+    let styled = board
+        .style(
+            &now(&s, &a).await,
+            &developer(),
+            Some(Some("question".to_owned())),
+            Some(Some("teal".to_owned())),
+        )
+        .await
+        .expect("style");
+    assert_eq!(
+        (styled.card_kind.as_deref(), styled.colour.as_deref()),
+        (Some("question"), Some("teal"))
+    );
+    let before = s.work.high_water().await.expect("mark");
+    let refused = board
+        .style(
+            &now(&s, &a).await,
+            &developer(),
+            Some(Some("bug".to_owned())),
+            None,
+        )
+        .await
+        .expect_err("undeclared kind");
+    let BoardControlError::Settings(e) = &refused else {
+        panic!("{refused:?}");
+    };
+    let SettingsError::UnknownBoardDeclaration { declared, .. } = e.as_ref() else {
+        panic!("{e:?}");
+    };
+    assert!(
+        declared.contains(&"Question (question)".to_owned()),
+        "{declared:?}"
+    );
+    assert!(
+        board
+            .style(
+                &now(&s, &a).await,
+                &developer(),
+                None,
+                Some(Some("chartreuse".to_owned()))
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(s.work.high_water().await.expect("mark"), before);
+    let cleared = board
+        .style(&now(&s, &a).await, &developer(), Some(None), Some(None))
+        .await
+        .expect("clear");
+    assert_eq!((cleared.card_kind, cleared.colour), (None, None));
+}
+
+/// A column is removed only once it holds no card, archived ones included;
+/// the refusal names each card by title.
+#[tokio::test]
+async fn a_column_with_cards_cannot_be_removed() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    s.settings
+        .board_column_add("review", Some("In review"))
+        .await
+        .expect("add");
+    let a = card(&s, "a", "review").await;
+    board
+        .archive(&now(&s, &a).await, &developer(), true)
+        .await
+        .expect("archive");
+    let refused = board
+        .remove_column("review", &developer())
+        .await
+        .expect_err("held");
+    let BoardControlError::ColumnNotEmpty { column, cards, ids } = &refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(column, "In review");
+    assert_eq!(cards, &["“Card a”".to_owned()]);
+    assert_eq!(ids, std::slice::from_ref(&a.id));
+    assert!(refused.to_string().contains("“Card a”"));
+
+    board
+        .place(&now(&s, &a).await, &developer(), "backlog", None)
+        .await
+        .expect("move it out");
+    board
+        .remove_column("review", &developer())
+        .await
+        .expect("now empty");
+    assert!(matches!(
+        board.remove_column("review", &developer()).await,
+        Err(BoardControlError::Settings(_))
+    ));
+}
+
+/// Two writers placing from the same read: one lands, the other is refused as
+/// drift and its order never lands.
+#[tokio::test]
+async fn racing_placements_from_one_read_land_once() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let a = card(&s, "a", "backlog").await;
+    let b = card(&s, "b", "backlog").await;
+    board
+        .place(&now(&s, &a).await, &developer(), "backlog", Some(0))
+        .await
+        .expect("first order");
+    let a_read = now(&s, &a).await;
+    let b_read = now(&s, &b).await;
+    board
+        .place(&b_read, &developer(), "ready", None)
+        .await
+        .expect("b moves");
+    // `b_read` is the version before the move.
+    let stale = board
+        .place(&b_read, &developer(), "done", None)
+        .await
+        .expect_err("stale card");
+    assert!(
+        matches!(&stale, BoardControlError::Work(e) if matches!(**e, WorkError::Drift { .. })),
+        "{stale:?}"
+    );
+    assert_eq!(now(&s, &b).await.column.as_deref(), Some("ready"));
+    // `a_read` is still current, so it moves.
+    board
+        .place(&a_read, &developer(), "ready", Some(5))
+        .await
+        .expect("a moves");
+}
+
+/// Writers racing from one read, through two handles on one `work.db`: of
+/// moves of one card version exactly one lands; of reorders of one column,
+/// each made from the same order, exactly one lands and the rest are drift,
+/// so no placement silently overwrites another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn racing_writers_through_two_handles_land_exactly_once() {
+    use std::sync::Arc;
+    use tokio::sync::Barrier;
+    const RACERS: usize = 12;
+
+    let s = stores().await;
+    let path = Utf8PathBuf::from_path_buf(s._dir.path().join("work.db")).expect("utf8");
+    let second = WorkGraph::open_at(&path, &cascade()).await.expect("second");
+    let handles = Arc::new([s.work, second]);
+    let settings = s.settings.clone();
+    let columns = board_columns(&settings)
+        .await
+        .expect("columns")
+        .declared()
+        .expect("declared");
+    let mut cards = Vec::new();
+    for i in 0..RACERS {
+        let made = handles[0]
+            .create_card(
+                NewCard {
+                    key: format!("c{i}"),
+                    author: agent(),
+                    title: format!("Card {i}"),
+                    column: "backlog".to_owned(),
+                    body: "x".to_owned(),
+                    to: Vec::new(),
+                },
+                &columns,
+            )
+            .await
+            .expect("card");
+        cards.push(made);
+    }
+    Board::new(&handles[0], &settings)
+        .place(&cards[0], &developer(), "backlog", Some(0))
+        .await
+        .expect("an order to race over");
+
+    // Each racer moves ANOTHER card to the top: every placement reads the
+    // same order node, so each new list drops every rival's. The first card
+    // is on top already, so moving it would land nothing to race.
+    let barrier = Arc::new(Barrier::new(RACERS - 1));
+    let mut tasks = Vec::new();
+    for (i, card) in cards.iter().enumerate().skip(1) {
+        let (handles, settings, barrier) =
+            (Arc::clone(&handles), settings.clone(), Arc::clone(&barrier));
+        let card = handles[i % 2].node(&card.id).await.expect("read");
+        tasks.push(tokio::spawn(async move {
+            barrier.wait().await;
+            let id = card.id.clone();
+            let placed = Board::new(&handles[i % 2], &settings)
+                .place(&card, &developer(), "backlog", Some(0))
+                .await;
+            (id, placed)
+        }));
+    }
+    let mut landed = std::collections::BTreeSet::new();
+    for task in tasks {
+        match task.await.expect("racer") {
+            (id, Ok(_)) => {
+                landed.insert(id);
+            }
+            (_, Err(BoardControlError::Work(e))) if matches!(*e, WorkError::Drift { .. }) => {}
+            (_, Err(other)) => panic!("a racer failed other than as drift: {other:?}"),
+        }
+    }
+    assert!(!landed.is_empty(), "at least one placement lands");
+    let list = handles[0]
+        .column_order("backlog")
+        .await
+        .expect("read")
+        .expect("ordered")
+        .order
+        .expect("list");
+    let lines_written = {
+        let head = handles[0].head().await.expect("head");
+        cards
+            .iter()
+            .map(|c| {
+                head.sources_into(&c.id, WorkEdgeKind::On)
+                    .iter()
+                    .filter(|id| head.node(id).expect("entry").change.is_some())
+                    .count()
+            })
+            .sum::<usize>()
+    };
+    assert_eq!(
+        lines_written,
+        landed.len() + 1,
+        "a line for each placement that landed, and for none that did not"
+    );
+    assert_eq!(
+        list.len(),
+        RACERS,
+        "every card in the column is in its order once"
+    );
+    // Each landed card went on top of the list it was placed in, so together
+    // they hold the top places; a list made before a rival's landing and
+    // written after it would push that rival's card back down.
+    let top: std::collections::BTreeSet<NodeId> = list[..landed.len()].iter().cloned().collect();
+    assert_eq!(
+        top, landed,
+        "every placement that landed is still where it was put: none was overwritten by a list made before it"
+    );
+
+    // One card version moved by every racer: exactly one move lands.
+    let target = handles[0].node(&cards[1].id).await.expect("read");
+    let barrier = Arc::new(Barrier::new(RACERS));
+    let mut tasks = Vec::new();
+    for i in 0..RACERS {
+        let (handles, settings, barrier, target) = (
+            Arc::clone(&handles),
+            settings.clone(),
+            Arc::clone(&barrier),
+            target.clone(),
+        );
+        let column = if i % 2 == 0 { "ready" } else { "done" };
+        tasks.push(tokio::spawn(async move {
+            barrier.wait().await;
+            Board::new(&handles[i % 2], &settings)
+                .place(&target, &developer(), column, None)
+                .await
+        }));
+    }
+    let mut moved = 0;
+    for task in tasks {
+        match task.await.expect("mover") {
+            Ok(_) => moved += 1,
+            Err(BoardControlError::Work(e)) if matches!(*e, WorkError::Drift { .. }) => {}
+            Err(other) => panic!("a mover failed other than as drift: {other:?}"),
+        }
+    }
+    assert_eq!(moved, 1, "one move of one card version");
+}
+
+/// A new list made from an order that has changed since is refused as drift
+/// and lands nothing, and so is one made where no order was read but one now
+/// exists: the person's placement is never overwritten by an older view.
+#[tokio::test]
+async fn a_list_made_from_an_order_since_changed_is_refused() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let a = card(&s, "a", "backlog").await;
+    let b = card(&s, "b", "backlog").await;
+    let c = card(&s, "c", "backlog").await;
+    board
+        .place(&now(&s, &a).await, &developer(), "backlog", Some(0))
+        .await
+        .expect("first order");
+    let stale = s
+        .work
+        .column_order("backlog")
+        .await
+        .expect("read")
+        .expect("ordered");
+    board
+        .place(&now(&s, &b).await, &developer(), "backlog", Some(0))
+        .await
+        .expect("b on top");
+    let declared = board_columns(&s.settings)
+        .await
+        .expect("columns")
+        .declared()
+        .expect("declared");
+    let line = || ChangeLine {
+        author: developer(),
+        body: "Moved.".to_owned(),
+        change: BoardChange::Reordered {
+            column: "backlog".to_owned(),
+            position: 0,
+        },
+        to: Vec::new(),
+    };
+    let before = s.work.high_water().await.expect("mark");
+    for (read, said) in [
+        (
+            Some(stale),
+            "another writer reordered the column backlog first",
+        ),
+        (None, "another writer put the column backlog in order first"),
+    ] {
+        let refused = s
+            .work
+            .change_card(
+                &now(&s, &c).await,
+                CardChange::default(),
+                vec![OrderWrite {
+                    column: "backlog".to_owned(),
+                    read,
+                    cards: vec![c.id.clone(), a.id.clone(), b.id.clone()],
+                }],
+                line(),
+                &declared,
+            )
+            .await
+            .expect_err("made from an older order");
+        assert!(
+            matches!(&refused, WorkError::Drift { what, .. } if what == said),
+            "the refusal names the order that clashed, not the card: {refused}"
+        );
+    }
+    assert_eq!(
+        s.work.high_water().await.expect("mark"),
+        before,
+        "nothing landed"
+    );
+    assert_eq!(order_of(&s, "backlog").await[0], b.id, "b keeps the top");
+}
+
+/// An entry carries its own label and notify flag (DL-582); a label on a
+/// kind that is no entry is refused.
+#[tokio::test]
+async fn an_entry_carries_its_label_and_notify_flag() {
+    let s = stores().await;
+    let a = card(&s, "a", "ready").await;
+    let entry = s
+        .work
+        .create_entry(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "note".to_owned(),
+                author: agent(),
+                body: "fyi".to_owned(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, a.id.clone())],
+            EntryMeta {
+                label: Some("note".to_owned()),
+                notify: Some(false),
+            },
+        )
+        .await
+        .expect("entry");
+    let read = s.work.node(&entry.id).await.expect("read");
+    assert_eq!(read.label.as_deref(), Some("note"));
+    assert_eq!(read.notify, Some(false));
+    let refused = s
+        .work
+        .create_entry(
+            NewWorkNode {
+                kind: WorkNodeKind::Run,
+                key: "run".to_owned(),
+                author: agent(),
+                body: "wf".to_owned(),
+                to: Vec::new(),
+            },
+            &[],
+            EntryMeta {
+                label: Some("note".to_owned()),
+                notify: None,
+            },
+        )
+        .await
+        .expect_err("a run is no entry");
+    assert!(
+        matches!(refused, WorkError::EntryMetaNotTaken { .. }),
+        "{refused:?}"
+    );
+    assert!(matches!(
+        hylla_work::check_entry_label(&s.settings, Some("nope")).await,
+        Err(SettingsError::UnknownBoardDeclaration { .. })
+    ));
+    assert_eq!(
+        hylla_work::check_entry_label(&s.settings, Some("escalation"))
+            .await
+            .expect("declared")
+            .as_deref(),
+        Some("Escalation"),
+        "the words the board shows for the label"
+    );
+}
+
+/// A removal and moves into the same column, racing through two handles:
+/// whichever lands first, no card is ever left in a column the board no
+/// longer has, a removal and a move into the column never both succeed, and
+/// a removal that a card beat is refused with the column as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_column_removal_racing_moves_never_strands_a_card() {
+    use std::sync::Arc;
+    use tokio::sync::Barrier;
+    const ROUNDS: usize = 30;
+    const MOVERS: usize = 4;
+
+    let s = stores().await;
+    let path = Utf8PathBuf::from_path_buf(s._dir.path().join("work.db")).expect("utf8");
+    let second = WorkGraph::open_at(&path, &cascade()).await.expect("second");
+    let handles = Arc::new([s.work, second]);
+    let settings = s.settings.clone();
+    let mut refused = 0;
+    for round in 0..ROUNDS {
+        let column = format!("review-{round}");
+        settings
+            .board_column_add(&column, Some("In review"))
+            .await
+            .expect("add");
+        settings
+            .board_column_set_colour(&column, Some("blue"))
+            .await
+            .expect("colour");
+        let declared = board_columns(&settings)
+            .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let mut cards = Vec::new();
+        for m in 0..MOVERS {
+            cards.push(
+                handles[0]
+                    .create_card(
+                        NewCard {
+                            key: format!("r{round}-{m}"),
+                            author: agent(),
+                            title: format!("Card {round}-{m}"),
+                            column: "backlog".to_owned(),
+                            body: "x".to_owned(),
+                            to: Vec::new(),
+                        },
+                        &declared,
+                    )
+                    .await
+                    .expect("card"),
+            );
+        }
+        let barrier = Arc::new(Barrier::new(MOVERS + 1));
+        let mut movers = Vec::new();
+        for (m, card) in cards.into_iter().enumerate() {
+            let (handles, settings, barrier, column) = (
+                Arc::clone(&handles),
+                settings.clone(),
+                Arc::clone(&barrier),
+                column.clone(),
+            );
+            movers.push(tokio::spawn(async move {
+                barrier.wait().await;
+                Board::new(&handles[m % 2], &settings)
+                    .place(&card, &developer(), &column, None)
+                    .await
+            }));
+        }
+        let remover = {
+            let (handles, settings, barrier, column) = (
+                Arc::clone(&handles),
+                settings.clone(),
+                Arc::clone(&barrier),
+                column.clone(),
+            );
+            tokio::spawn(async move {
+                barrier.wait().await;
+                Board::new(&handles[1], &settings)
+                    .remove_column(&column, &developer())
+                    .await
+            })
+        };
+        let mut moved = 0;
+        for mover in movers {
+            if mover.await.expect("mover").is_ok() {
+                moved += 1;
+            }
+        }
+        let removal = remover.await.expect("remover");
+        if matches!(removal, Err(BoardControlError::ColumnNotEmpty { .. })) {
+            refused += 1;
+        }
+        assert!(
+            !(removal.is_ok() && moved > 0),
+            "round {round}: the removal and {moved} moves into {column} all answered ok"
+        );
+        let now = board_columns(&settings).await.expect("columns");
+        let head = handles[0].head().await.expect("head");
+        let mut held = 0;
+        for id in head.ids_of(WorkNodeKind::Card) {
+            let Some(in_column) = head.column_of(&id).expect("column") else {
+                continue;
+            };
+            assert!(
+                now.get(&in_column).is_ok(),
+                "round {round}: card {id} is in {in_column}, which the board no longer has ({removal:?}, {moved} moved)"
+            );
+            if in_column == column {
+                held += 1;
+            }
+        }
+        if held > 0 {
+            let kept = now.get(&column).expect("kept");
+            assert_eq!(kept.label.as_deref(), Some("In review"), "put back whole");
+            assert_eq!(kept.colour.as_deref(), Some("blue"), "put back whole");
+        }
+    }
+    eprintln!("{refused} of {ROUNDS} removals were refused by a card that arrived");
+}
+
+/// New cards racing a removal of their column, each made as every surface
+/// makes one: checked against the columns read before, then written. No card
+/// is left in a column the board no longer has, and the removal and a new
+/// card in the column never both succeed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_column_removal_racing_new_cards_never_strands_one() {
+    use std::sync::Arc;
+    use tokio::sync::Barrier;
+    const ROUNDS: usize = 30;
+    const MAKERS: usize = 4;
+
+    let s = stores().await;
+    let path = Utf8PathBuf::from_path_buf(s._dir.path().join("work.db")).expect("utf8");
+    let second = WorkGraph::open_at(&path, &cascade()).await.expect("second");
+    let handles = Arc::new([s.work, second]);
+    let settings = s.settings.clone();
+    let mut refused = 0;
+    for round in 0..ROUNDS {
+        let column = format!("intake-{round}");
+        settings.board_column_add(&column, None).await.expect("add");
+        let barrier = Arc::new(Barrier::new(MAKERS + 1));
+        let mut makers = Vec::new();
+        for m in 0..MAKERS {
+            let (handles, settings, barrier, column) = (
+                Arc::clone(&handles),
+                settings.clone(),
+                Arc::clone(&barrier),
+                column.clone(),
+            );
+            makers.push(tokio::spawn(async move {
+                let columns = board_columns(&settings).await.expect("columns");
+                let declared = columns.declared().expect("declared");
+                barrier.wait().await;
+                handles[m % 2]
+                    .create_card(
+                        NewCard {
+                            key: format!("n{round}-{m}"),
+                            author: agent(),
+                            title: format!("New {round}-{m}"),
+                            column: column.clone(),
+                            body: "x".to_owned(),
+                            to: Vec::new(),
+                        },
+                        &declared,
+                    )
+                    .await
+            }));
+        }
+        let remover = {
+            let (handles, settings, barrier, column) = (
+                Arc::clone(&handles),
+                settings.clone(),
+                Arc::clone(&barrier),
+                column.clone(),
+            );
+            tokio::spawn(async move {
+                barrier.wait().await;
+                Board::new(&handles[1], &settings)
+                    .remove_column(&column, &developer())
+                    .await
+            })
+        };
+        let mut made = 0;
+        for maker in makers {
+            match maker.await.expect("maker") {
+                Ok(_) => made += 1,
+                Err(WorkError::ColumnGoing { column: going }) => assert_eq!(going, column),
+                Err(other) => panic!("round {round}: a new card failed: {other:?}"),
+            }
+        }
+        let removal = remover.await.expect("remover");
+        if matches!(removal, Err(BoardControlError::ColumnNotEmpty { .. })) {
+            refused += 1;
+        }
+        assert!(
+            !(removal.is_ok() && made > 0),
+            "round {round}: the removal and {made} new cards in {column} all answered ok"
+        );
+        let now = board_columns(&settings).await.expect("columns");
+        assert!(
+            made == 0 || now.get(&column).is_ok(),
+            "round {round}: {made} cards were made in {column}, which the board no longer has"
+        );
+    }
+    eprintln!("{refused} of {ROUNDS} removals were refused by a card that arrived");
+}
+
+/// An agent changes the person's columns only with the person's yes to
+/// exactly that change (DL-574 item 6): no answer, an answer that is not the
+/// person's, a no, or a question naming another change is refused with
+/// nothing changed; one answer approves one change, recorded in its card's
+/// thread.
+#[tokio::test]
+async fn an_agents_column_change_needs_the_persons_yes_to_exactly_it() {
+    use hylla_work::{ColumnChange, NewQuestion};
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    let on = card(&s, "ask", "ready").await;
+    let ask = |key: &str, text: &str| NewQuestion {
+        key: key.to_owned(),
+        author: agent(),
+        title: text.to_owned(),
+        body: text.to_owned(),
+        refs: Vec::new(),
+        to: Vec::new(),
+        terminal: None,
+    };
+    let rename = ColumnChange::Rename {
+        name: "backlog".to_owned(),
+        label: Some("Later".to_owned()),
+    };
+    let label_of = |name: &'static str| {
+        let settings = s.settings.clone();
+        async move {
+            board_columns(&settings)
+                .await
+                .expect("columns")
+                .get(name)
+                .expect("column")
+                .label
+                .clone()
+        }
+    };
+    let before = label_of("backlog").await;
+
+    // Not an answer at all.
+    let not_approved = |e: &BoardControlError| matches!(e, BoardControlError::NotApproved { .. });
+    let e = board
+        .change_column_approved(&rename, &on.id, &agent())
+        .await
+        .expect_err("a card is no answer");
+    assert!(not_approved(&e), "{e:?}");
+
+    // The person's no, with the reason, goes back to the asker.
+    let q_no = s
+        .work
+        .ask(
+            &on.id,
+            ask("q-no", "May I rename backlog to Later?"),
+            &limits,
+            &[],
+        )
+        .await
+        .expect("ask");
+    let no = s
+        .work
+        .answer(&q_no, developer(), "No, keep it: I search for it by name")
+        .await
+        .expect("answer");
+    let e = board
+        .change_column_approved(&rename, &no.id, &agent())
+        .await
+        .expect_err("a no approves nothing");
+    assert!(not_approved(&e), "{e:?}");
+    assert!(e.to_string().contains("I search for it by name"), "{e}");
+
+    // A yes that is not the person's.
+    let q_agent = s
+        .work
+        .ask(
+            &on.id,
+            ask("q-agent", "May I rename backlog to Later?"),
+            &limits,
+            &[],
+        )
+        .await
+        .expect("ask");
+    let agents = s
+        .work
+        .answer(&q_agent, agent(), "yes")
+        .await
+        .expect("answer");
+    let e = board
+        .change_column_approved(&rename, &agents.id, &agent())
+        .await
+        .expect_err("not the person");
+    assert!(e.to_string().contains("not the person"), "{e}");
+
+    // The person's yes to another change.
+    let q_other = s
+        .work
+        .ask(&on.id, ask("q-other", "May I hide backlog?"), &limits, &[])
+        .await
+        .expect("ask");
+    let other = s
+        .work
+        .answer(&q_other, developer(), "Yes")
+        .await
+        .expect("answer");
+    let e = board
+        .change_column_approved(&rename, &other.id, &agent())
+        .await
+        .expect_err("another change");
+    assert!(e.to_string().contains("“rename”"), "{e}");
+    let e = board
+        .change_column_approved(
+            &ColumnChange::Rename {
+                name: "backlog".to_owned(),
+                label: Some("Someday".to_owned()),
+            },
+            &other.id,
+            &agent(),
+        )
+        .await
+        .expect_err("other words");
+    assert!(not_approved(&e), "{e:?}");
+    assert_eq!(label_of("backlog").await, before, "nothing changed yet");
+
+    // The person's yes to exactly this change: it lands once.
+    let q_yes = s
+        .work
+        .ask(
+            &on.id,
+            ask("q-yes", "May I rename the column backlog to Later?"),
+            &limits,
+            &[],
+        )
+        .await
+        .expect("ask");
+    let yes = s
+        .work
+        .answer(&q_yes, developer(), "Yes, go ahead.")
+        .await
+        .expect("answer");
+    board
+        .change_column_approved(&rename, &yes.id, &agent())
+        .await
+        .expect("approved");
+    assert_eq!(label_of("backlog").await.as_deref(), Some("Later"));
+    let recorded = {
+        let head = s.work.head().await.expect("head");
+        head.sources_into(&on.id, WorkEdgeKind::On)
+            .iter()
+            .map(|id| head.node(id).expect("entry"))
+            .filter(|n| n.body.contains(yes.id.as_str()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(recorded.len(), 1, "the use is a line in the card's thread");
+    assert!(
+        recorded[0].to.is_empty(),
+        "a column change is sent to no one"
+    );
+
+    let e = board
+        .change_column_approved(
+            &ColumnChange::Rename {
+                name: "backlog".to_owned(),
+                label: Some("Later".to_owned()),
+            },
+            &yes.id,
+            &agent(),
+        )
+        .await
+        .expect_err("one answer, one change");
+    assert!(matches!(e, BoardControlError::ApprovalUsed { .. }), "{e:?}");
+
+    // Removal and reorder name their columns the same way.
+    s.settings
+        .board_column_add("spare", None)
+        .await
+        .expect("add");
+    let q_rm = s
+        .work
+        .ask(
+            &on.id,
+            ask("q-rm", "Remove the column spare?"),
+            &limits,
+            &[],
+        )
+        .await
+        .expect("ask");
+    let rm = s
+        .work
+        .answer(&q_rm, developer(), "yes")
+        .await
+        .expect("answer");
+    board
+        .change_column_approved(
+            &ColumnChange::Remove {
+                name: "spare".to_owned(),
+            },
+            &rm.id,
+            &agent(),
+        )
+        .await
+        .expect("removed");
+    assert!(
+        board_columns(&s.settings)
+            .await
+            .expect("columns")
+            .get("spare")
+            .is_err()
+    );
+}
+
+/// A change refused because another writer got there first says what that
+/// writer changed: a style, a pin, a move, an edit, an archive, or the card
+/// going. Each refusal writes nothing.
+#[tokio::test]
+async fn a_clash_names_what_the_other_writer_changed() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    let what = |e: BoardControlError| match e {
+        BoardControlError::Work(w) => match *w {
+            WorkError::Drift { what, .. } => what,
+            other => panic!("not a clash: {other:?}"),
+        },
+        other => panic!("not a clash: {other:?}"),
+    };
+
+    let read = card(&s, "styled", "backlog").await;
+    board
+        .style(&read, &agent(), Some(Some("note".to_owned())), None)
+        .await
+        .expect("style");
+    let e = board
+        .pin(&read, &developer(), true)
+        .await
+        .expect_err("pinned what was styled since");
+    assert_eq!(what(e), "another writer changed its kind or colour first");
+
+    let read = card(&s, "pinned", "backlog").await;
+    board.pin(&read, &agent(), true).await.expect("pin");
+    let e = board
+        .edit(&read, &developer(), Some("New".to_owned()), None, &limits)
+        .await
+        .expect_err("edited what was pinned since");
+    assert_eq!(what(e), "another writer pinned it first");
+
+    let read = card(&s, "moved", "backlog").await;
+    board
+        .place(&read, &agent(), "ready", None)
+        .await
+        .expect("move");
+    let e = board
+        .archive(&read, &developer(), true)
+        .await
+        .expect_err("archived what was moved since");
+    assert_eq!(what(e), "another writer moved it to ready first");
+
+    let read = card(&s, "edited", "backlog").await;
+    board
+        .edit(
+            &read,
+            &agent(),
+            None,
+            Some("other text".to_owned()),
+            &limits,
+        )
+        .await
+        .expect("edit");
+    board
+        .archive(&now(&s, &read).await, &agent(), true)
+        .await
+        .expect("archive");
+    let e = board
+        .style(&read, &developer(), None, Some(Some("red".to_owned())))
+        .await
+        .expect_err("styled what was edited and archived since");
+    assert_eq!(
+        what(e),
+        "another writer archived it and edited its text first"
+    );
+
+    let read = card(&s, "gone", "backlog").await;
+    let shown = read.uuid.to_string();
+    board
+        .edit(&read, &agent(), Some("Renamed".to_owned()), None, &limits)
+        .await
+        .expect("edit");
+    let e = s
+        .work
+        .as_shown(&read.id, &shown)
+        .await
+        .expect_err("shown an older version");
+    assert!(
+        matches!(&e, WorkError::Drift { what, .. } if what == "another writer edited its text first"),
+        "{e}"
+    );
+    assert!(
+        e.to_string()
+            .ends_with(": another writer edited its text first"),
+        "the message says it: {e}"
+    );
+}

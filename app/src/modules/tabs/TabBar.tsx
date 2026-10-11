@@ -385,6 +385,7 @@ export function TabBar({
           size="icon"
           className="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
           title="New tab"
+          aria-label="New tab"
         >
           <HugeiconsIcon icon={PlusSignIcon} size={14} strokeWidth={2} />
         </Button>
@@ -467,7 +468,7 @@ export function TabBar({
                   <div
                     data-tab-id={t.id}
                     className={cn(
-                      "flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-accent text-xs text-foreground",
+                      "flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-accent text-label text-foreground",
                       compact ? "px-1.5" : "px-2",
                     )}
                   >
@@ -519,7 +520,7 @@ export function TabBar({
                       onSelect={() => {
                         onOverrideLanguage?.(t.id, null);
                       }}
-                      className="flex items-center gap-2 px-2.5 py-1.5 text-xs rounded-lg cursor-default focus:bg-accent focus:text-accent-foreground"
+                      className="flex items-center gap-2 px-2.5 py-1.5 text-label rounded-lg cursor-default focus:bg-accent focus:text-accent-foreground"
                     >
                       <img
                         src={fileIconUrl(t.title, iconMode)}
@@ -528,7 +529,7 @@ export function TabBar({
                       />
                       <div className="flex flex-1 flex-col">
                         <span>Auto Detect</span>
-                        <span className="text-[0.625rem] text-muted-foreground italic">
+                        <span className="text-small text-muted-foreground italic">
                           Mode: {resolveDisplayName(t.title)}
                         </span>
                       </div>
@@ -544,7 +545,7 @@ export function TabBar({
                         e.preventDefault();
                         setShowAllLanguages((v) => !v);
                       }}
-                      className="w-full px-2.5 py-1.5 text-left text-xs text-primary/60 hover:text-primary rounded-lg transition-colors hover:bg-accent"
+                      className="w-full px-2.5 py-1.5 text-left text-label text-primary/60 hover:text-primary rounded-lg transition-colors hover:bg-accent"
                     >
                       {showAllLanguages
                         ? "↑ Fewer languages"
@@ -561,7 +562,7 @@ export function TabBar({
                             onSelect={() =>
                               onOverrideLanguage?.(t.id, lang.ext)
                             }
-                            className="flex items-center gap-2 px-2.5 py-1.5 text-xs rounded-lg cursor-default focus:bg-accent focus:text-accent-foreground"
+                            className="flex items-center gap-2 px-2.5 py-1.5 text-label rounded-lg cursor-default focus:bg-accent focus:text-accent-foreground"
                           >
                             <img
                               src={fileIconUrl(`dummy.${lang.ext}`, iconMode)}
@@ -587,6 +588,9 @@ export function TabBar({
               <div
                 data-tab-id={t.id}
                 data-tab-active={isActive ? "true" : undefined}
+                // The strip is shared chrome: a view's own size stays in the
+                // view, so every label here is the window's size.
+                data-tab-kind={t.kind}
                 onAuxClick={(e) => {
                   if (e.button === 1 && tabs.length > 1) {
                     e.preventDefault();
@@ -595,7 +599,7 @@ export function TabBar({
                   }
                 }}
                 className={cn(
-                  "group relative z-[1] flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-transparent text-xs transition-colors",
+                  "group relative z-[1] flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-transparent text-label transition-colors",
                   isNew && "hylla-tab-in",
                   isActive
                     ? "text-foreground dark:text-foreground"
@@ -615,6 +619,9 @@ export function TabBar({
                 <button
                   type="button"
                   data-tab-activation={t.id}
+                  // A long label ends in an ellipsis; the whole of it shows on
+                  // hover, and the text a screen reader reads is never cut.
+                  title={labelFor(t)}
                   aria-pressed={isActive}
                   tabIndex={isActive ? 0 : -1}
                   onClick={(e) => {
@@ -699,7 +706,7 @@ export function TabBar({
                     if (e.button === 1) e.preventDefault();
                   }}
                   className={cn(
-                    "inline-flex h-full min-w-0 flex-initial items-center justify-center gap-1.5 rounded-md bg-transparent px-0 py-0 text-xs font-medium whitespace-nowrap text-inherit transition-all hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "inline-flex h-full min-w-0 flex-initial items-center justify-center gap-1.5 rounded-md bg-transparent px-0 py-0 text-label whitespace-nowrap text-inherit transition-all hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     compact ? "max-w-48" : "max-w-80",
                   )}
                 >
@@ -723,7 +730,7 @@ export function TabBar({
                       e.stopPropagation();
                       onClose(t.id);
                     }}
-                    className="shrink-0 rounded p-0.5 opacity-0 transition-opacity hover:bg-accent hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-60"
+                    className="shrink-0 rounded-sm p-0.5 opacity-0 transition-opacity hover:bg-accent hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-60"
                   >
                     <HugeiconsIcon
                       icon={Cancel01Icon}
@@ -744,7 +751,7 @@ export function TabBar({
                     onCloseAutoFocus={(e) => e.preventDefault()}
                   >
                     <ContextMenuItem
-                      className="gap-2 rounded-xl px-2.5 py-1.5 text-[0.8125rem]"
+                      className="gap-2 rounded-sm px-2.5 py-1.5 text-label"
                       onSelect={() => setEditingId(t.id)}
                     >
                       <HugeiconsIcon
@@ -756,7 +763,7 @@ export function TabBar({
                     </ContextMenuItem>
                     {onSetLaunch && launchable(t) && (
                       <ContextMenuItem
-                        className="gap-2 rounded-xl px-2.5 py-1.5 text-[0.8125rem]"
+                        className="gap-2 rounded-sm px-2.5 py-1.5 text-label"
                         onSelect={() => setLaunchTabId(t.id)}
                       >
                         <HugeiconsIcon
@@ -771,7 +778,7 @@ export function TabBar({
                       <>
                         <ContextMenuSeparator />
                         <ContextMenuItem
-                          className="gap-2 rounded-xl px-2.5 py-1.5 text-[0.8125rem]"
+                          className="gap-2 rounded-sm px-2.5 py-1.5 text-label"
                           onSelect={() => onClose(t.id)}
                         >
                           <HugeiconsIcon
@@ -906,7 +913,7 @@ export function NewTabMenuItems({
           strokeWidth={1.75}
         />
         <span className="flex-1">Terminal</span>
-        <span className="text-xs text-muted-foreground">
+        <span className="text-small text-muted-foreground">
           {fmtShortcut(MOD_KEY, "T")}
         </span>
       </DropdownMenuItem>
@@ -917,28 +924,28 @@ export function NewTabMenuItems({
           strokeWidth={1.75}
         />
         <span className="flex-1">Blocks</span>
-        <span className="text-xs text-muted-foreground">
+        <span className="text-small text-muted-foreground">
           {fmtShortcut(MOD_KEY, SHIFT_KEY, "T")}
         </span>
       </DropdownMenuItem>
       <DropdownMenuItem onSelect={() => onNewPrivate()}>
         <HugeiconsIcon icon={IncognitoIcon} size={14} strokeWidth={1.75} />
         <span className="flex-1">Privacy</span>
-        <span className="text-xs text-muted-foreground">
+        <span className="text-small text-muted-foreground">
           {fmtShortcut(MOD_KEY, "R")}
         </span>
       </DropdownMenuItem>
       <DropdownMenuItem onSelect={() => onNewEditor()}>
         <HugeiconsIcon icon={PencilEdit02Icon} size={14} strokeWidth={1.75} />
         <span className="flex-1">Editor</span>
-        <span className="text-xs text-muted-foreground">
+        <span className="text-small text-muted-foreground">
           {fmtShortcut(MOD_KEY, "E")}
         </span>
       </DropdownMenuItem>
       <DropdownMenuItem onSelect={() => onNewPreview()}>
         <HugeiconsIcon icon={Globe02Icon} size={14} strokeWidth={1.75} />
         <span className="flex-1">Preview</span>
-        <span className="text-xs text-muted-foreground">
+        <span className="text-small text-muted-foreground">
           {fmtShortcut(MOD_KEY, "P")}
         </span>
       </DropdownMenuItem>
@@ -1011,7 +1018,7 @@ function DropIndicator() {
     <span
       aria-hidden
       data-drop-indicator
-      className="my-0.5 w-0.5 shrink-0 self-stretch rounded-full bg-primary"
+      className="my-0.5 w-0.5 shrink-0 self-stretch bg-primary"
     />
   );
 }
@@ -1171,7 +1178,7 @@ function TabRenameInput({
       defaultValue={initial}
       aria-label="Rename tab"
       className={cn(
-        "w-28 min-w-0 rounded-sm bg-background px-1 text-xs text-foreground",
+        "w-28 min-w-0 rounded-sm bg-background px-1 text-label text-foreground",
         "outline-none ring-1 ring-border focus:ring-ring",
       )}
       onKeyDown={(e) => {

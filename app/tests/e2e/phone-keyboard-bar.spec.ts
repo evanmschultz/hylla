@@ -1,7 +1,5 @@
 import { copyFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
-
-import AxeBuilder from "@axe-core/playwright";
 import {
   expect,
   type Locator,
@@ -9,9 +7,10 @@ import {
   type TestInfo,
   test,
 } from "@playwright/test";
-
 import { BACKEND, SETTINGS_ROUTES, transitionsDone } from "./a11y-ipc";
+import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
+import { openPinnedBox } from "./card-box";
 import {
   fakeKeyboard,
   mountPhoneHandling,
@@ -140,7 +139,7 @@ type TextScreen = {
 const SCREENS: TextScreen[] = [
   {
     name: "card",
-    // No Send: the card's "Send answer" is its one Send (DL-497).
+    // No Send: the card's "Send reply" is its one Send (DL-497).
     keys: [
       "Write",
       "Preview",
@@ -162,10 +161,13 @@ const SCREENS: TextScreen[] = [
       await opener.click();
       await mountPhoneHandling(page);
       await addTheBar(page);
-      const box = page
-        .getByTestId("kanban-card-detail")
-        .getByRole("textbox", { name: `Your answer to: ${HEADLINE}` });
-      // The card opens with its box focused; the reader taps it to type.
+      const detail = page.getByTestId("kanban-card-detail");
+      // The card opens with its box folded (DL-605 item 3): the reader opens
+      // it, then taps it to type.
+      await openPinnedBox(detail);
+      const box = detail.getByRole("textbox", {
+        name: `Your reply to: ${HEADLINE}`,
+      });
       await box.blur();
       await expect(keysBar(page)).toHaveCount(0);
       return box;
@@ -315,8 +317,9 @@ test("card: Markdown keys act on the selection, and Preview is the posted card's
   await mountPhoneHandling(page);
   await addTheBar(page);
   const detail = page.getByTestId("kanban-card-detail");
+  await openPinnedBox(detail);
   const box = detail.getByRole("textbox", {
-    name: "Your answer to: Write it here?",
+    name: "Your reply to: Write it here?",
   });
   await box.blur();
   await box.click();
@@ -344,11 +347,11 @@ test("card: Markdown keys act on the selection, and Preview is the posted card's
   await expect(box).toHaveValue("`x`make **this** bold");
   await picture(page, info, "card-markdown-keys");
 
-  // Preview of what was typed is the posted answer's own rendering.
+  // Preview of what was typed is the posted reply's own rendering.
   await box.fill(TEXT);
   await bar.getByRole("button", { name: "Preview" }).click();
   const preview = detail.getByRole("region", {
-    name: "Preview of your answer",
+    name: "Preview of your reply",
   });
   await expect(preview).toBeVisible();
   await expect(preview).toBeFocused();

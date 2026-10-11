@@ -61,6 +61,9 @@ pub struct WorkbenchLayout {
     pub primary_side: WorkbenchSide,
     pub regions: WorkbenchRegions,
     pub active: WorkbenchActive,
+    /// The view the person last chose per sidebar, kept while it is folded so
+    /// unfolding it, in this session or after a relaunch, shows that view again.
+    pub chosen: WorkbenchActive,
     /// Main-area views folded to their edge. Always a subset of `regions.main`.
     pub minimized: Vec<String>,
     /// Sizes the user chose, by name: sidebar widths in px, and panel and box
@@ -197,6 +200,8 @@ impl WorkbenchLayout {
         for (field, active, members) in [
             ("active.primary", &self.active.primary, &primary),
             ("active.secondary", &self.active.secondary, &secondary),
+            ("chosen.primary", &self.chosen.primary, &primary),
+            ("chosen.secondary", &self.chosen.secondary, &secondary),
         ] {
             if let Some(id) = active
                 && !members.contains(id.as_str())
@@ -282,10 +287,76 @@ mod tests {
                 "main": ["terminal", "board"]
             },
             "active": { "primary": "explorer", "secondary": null },
+            "chosen": { "primary": "explorer", "secondary": "board" },
             "minimized": ["board"],
             "sizes": { "primary": 260.0, "secondary": 300.0 }
         }))
         .expect("the wire shape parses")
+    }
+
+    /// A folded sidebar keeps the view the person last chose in it, so a
+    /// relaunch unfolds it to that view rather than the first in its rail.
+    #[tokio::test]
+    async fn a_folded_sidebars_chosen_view_survives_a_save() {
+        let db = SettingsDb::open_in_memory().await.unwrap();
+        db.workbench_set(&layout()).await.unwrap();
+        let read = db.workbench().await.unwrap().expect("saved");
+        assert_eq!(read.active.secondary, None, "the sidebar is folded");
+        assert_eq!(read.chosen.secondary.as_deref(), Some("board"));
+    }
+
+    /// A chosen view its sidebar no longer holds is refused, as an active one is.
+    #[test]
+    fn a_chosen_view_outside_its_sidebar_is_refused() {
+        let mut l = layout();
+        l.chosen.secondary = Some("explorer".into());
+        assert_eq!(
+            l.validate(),
+            Err(vec![InvalidWorkbench::ActiveNotInSidebar {
+                field: "chosen.secondary",
+                id: "explorer".into()
+            }])
+        );
+    }
+
+    /// A row saved before `chosen` existed reads cleanly after the upgrade,
+    /// taking each sidebar's showing view as its choice; a row that holds its
+    /// own choice keeps it.
+    #[tokio::test]
+    async fn a_row_from_before_chosen_gains_the_showing_views() {
+        let mut older = serde_json::to_value(layout()).unwrap();
+        older.as_object_mut().unwrap().remove("chosen");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf-8 path");
+        async fn rewind(db: &SettingsDb) -> Result<(), SettingsError> {
+            db.conn()
+                .execute_batch(&format!(
+                    "PRAGMA user_version = {}",
+                    crate::migrate::WORKBENCH_CHOSEN_STEP - 1
+                ))
+                .await?;
+            Ok(())
+        }
+        let db = SettingsDb::open(&path).await.expect("open");
+        db.setting_set(WORKBENCH_KEY, &older).await.unwrap();
+        rewind(&db).await.expect("the file predates the step");
+        drop(db);
+        let db = SettingsDb::open(&path).await.expect("reopen migrates");
+        let read = db.workbench().await.expect("reads cleanly").expect("kept");
+        assert_eq!(
+            read.chosen,
+            WorkbenchActive {
+                primary: Some("explorer".into()),
+                secondary: None,
+            }
+        );
+
+        db.workbench_set(&layout()).await.unwrap();
+        rewind(&db).await.expect("rewind");
+        drop(db);
+        let db = SettingsDb::open(&path).await.expect("reopen migrates");
+        assert_eq!(db.workbench().await.unwrap(), Some(layout()));
     }
 
     #[tokio::test]

@@ -1,0 +1,436 @@
+import {
+  expect,
+  type Locator,
+  type Page,
+  type TestInfo,
+  test,
+} from "@playwright/test";
+import { transitionsDone } from "./a11y-ipc";
+import { AxeBuilder } from "./a11y-scan";
+import { collectBrowserErrors } from "./console-collectors";
+import {
+  GRAPH_ROUTES,
+  installTauriShellBridge,
+  KANBAN_ROUTES,
+} from "./tauri-shell-bridge";
+import { workWrite, workWrites } from "./work-writes";
+
+/**
+ * WRITING ON A CARD IN THE BOARD SIDEBAR OF A SHORT DESKTOP WINDOW, the app's
+ * first window, 800 by 600, against the live devserver:
+ *
+ * - the card's header folds while the person writes, so the "To" row and the
+ *   box both show in the pinned area, and opens again when they go back to
+ *   the thread;
+ * - moving the board to the main area (Expand) keeps who the comment goes
+ *   to, as it keeps the text;
+ * - each delivery line takes one or two readable lines in the narrow pane,
+ *   never a word a line.
+ *
+ * One window size, so it runs in the desktop project only.
+ */
+
+const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
+const FIRST_SCREEN = "/?artifact_id=hylla-fixture/e2e-seed&branch=main";
+const ORCH = "e2e-orchestrator";
+const WCAG = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
+
+test.skip(
+  ({ viewport }) => viewport?.width !== 1280,
+  "one window size, set by the test: the desktop project runs it",
+);
+
+/** A short stamp no other project, test or retry shares. */
+function stamp(info: TestInfo): string {
+  const raw = `${info.project.name}-${info.testId}-${info.retry}-${Date.now().toString(36)}`;
+  let h = 0;
+  for (const c of raw) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return `${h.toString(36)}${Date.now().toString(36).slice(-4)}`;
+}
+
+/** A board card made by the orchestrator, then commented on by two agents. */
+function mint(info: TestInfo) {
+  const s = stamp(info);
+  const key = `e2e-side-${s}`;
+  const builder = `e2e-builder-${s}`;
+  const reviewer = `e2e-reviewer-${s}`;
+  const card = workWrite("hylla_card_create", {
+    card_id: key,
+    author: ORCH,
+    column: "backlog",
+    title: `Sidebar send ${s}`,
+    body: "Minted by board-send-sidebar.spec.ts.",
+  }) as { node_id: string };
+  for (const [agentId, body] of [
+    [builder, "Built it."],
+    [reviewer, "Reviewed it."],
+  ] as const) {
+    workWrites(
+      [["hylla_card_comment", { card_id: key, agent_id: agentId, body }]],
+      { cardKey: key, agentId },
+    );
+  }
+  return { id: card.node_id, builder, reviewer };
+}
+
+async function shot(page: Page, info: TestInfo, name: string) {
+  await transitionsDone(page);
+  const file = info.outputPath(`${name}.png`);
+  await page.screenshot({ path: file });
+  await info.attach(name, { path: file, contentType: "image/png" });
+}
+
+/** The app in a short window, its board in the Hylla sidebar, a card open there. */
+async function cardInSidebar(page: Page, id: string): Promise<Locator> {
+  await page.setViewportSize({ width: 800, height: 600 });
+  await installTauriShellBridge(page, BACKEND, {
+    ...KANBAN_ROUTES,
+    ...GRAPH_ROUTES,
+  });
+  await page.goto(FIRST_SCREEN);
+  const hylla = page.getByRole("complementary", { name: "Hylla" });
+  await expect(hylla).toBeVisible();
+  const unfold = hylla.getByRole("button", { name: "Show Hylla" });
+  if (await unfold.isVisible()) await unfold.click();
+  await hylla
+    .getByRole("toolbar", { name: "Hylla panels" })
+    .getByRole("button", { name: "Board" })
+    .click();
+  const side = page.locator('aside [data-feature-surface="kanban"]');
+  const opener = side.locator(`[data-board-card-id="${id}"]`);
+  await expect(opener).toBeAttached({ timeout: 60_000 });
+  await opener.scrollIntoViewIfNeeded();
+  await opener.click();
+  const detail = side.getByTestId("kanban-card-detail");
+  await expect(detail).toBeVisible();
+  return detail;
+}
+
+/** Whom the comment box addresses, as its row carries them. */
+async function recipients(form: Locator): Promise<string[]> {
+  return JSON.parse(
+    (await form
+      .locator("[data-composer-to]")
+      .getAttribute("data-recipients")) ?? "null",
+  ) as string[];
+}
+
+/**
+ * What of the pinned box is out of sight: the "To" row's parts, the text box
+ * and Send, each inside the pinned area and the window and drawn on top.
+ */
+async function outOfSight(form: Locator): Promise<string[]> {
+  return form.evaluate((f) => {
+    const dock = f.closest("[data-card-dock]");
+    if (dock === null) return ["no pinned area"];
+    const area = dock.getBoundingClientRect();
+    const row = f.querySelector("[data-composer-to]");
+    const parts: [string, Element | null][] = [
+      ["To", row?.querySelector("span") ?? null],
+      ...[...(row?.querySelectorAll("button") ?? [])].map(
+        (b) => [b.getAttribute("aria-label") ?? "", b] as [string, Element],
+      ),
+      ["the box", f.querySelector("textarea")],
+      ["Send", f.querySelector('button[type="submit"]')],
+    ];
+    return parts.flatMap(([name, el]) => {
+      if (el === null) return [`${name}: missing`];
+      const r = el.getBoundingClientRect();
+      // Sideways, inside the form, which keeps the pinned area's own margin.
+      const across = f.getBoundingClientRect();
+      const inside =
+        r.height > 0 &&
+        r.left >= across.left - 1 &&
+        r.right <= across.right + 1 &&
+        r.top >= Math.max(area.top, 0) - 1 &&
+        r.bottom <= Math.min(area.bottom, window.innerHeight) + 1;
+      const hit = document.elementFromPoint(
+        r.left + r.width / 2,
+        r.top + Math.min(r.height / 2, 10),
+      );
+      const onTop = hit !== null && el.contains(hit);
+      return inside && onTop
+        ? []
+        : [
+            `${name} at ${Math.round(r.top)}-${Math.round(r.bottom)} in ${Math.round(area.top)}-${Math.round(area.bottom)}${onTop ? "" : ", covered"}`,
+          ];
+    });
+  });
+}
+
+test.describe("the board in a short window's sidebar (live devserver)", () => {
+  test("the To row, the box, Send and some of the thread all show while the person writes, down to the sidebar's narrowest", async ({
+    page,
+  }, info) => {
+    test.setTimeout(120_000);
+    const errors = collectBrowserErrors(page);
+    const { id } = mint(info);
+    const detail = await cardInSidebar(page, id);
+    // Opened with nothing open on it (DL-605 item 3): one bar.
+    await expect(detail).toHaveAttribute("data-card-head", "hidden");
+    await shot(page, info, "side-1-card-open");
+
+    await detail
+      .locator("[data-entry-id]")
+      .filter({ hasText: "Reviewed it." })
+      .getByRole("button", { name: /^Respond all/ })
+      .click();
+    const form = detail.getByTestId("kanban-comment-form");
+    await expect(form.getByRole("textbox")).toBeFocused();
+    await expect(detail).toHaveAttribute("data-card-head", "hidden");
+    // Something typed, so Send is live: a disabled button takes no pointer and
+    // so cannot be hit-tested as drawn on top. Long enough to wrap and grow
+    // the box (card 652ef8a9 item 4).
+    await form
+      .getByRole("textbox")
+      .fill(
+        `${"Looks right to me. ".repeat(12)}\nA second line.\nA third line.`,
+      );
+    /** How much of the thread shows above the pinned box, px. */
+    const threadShown = () =>
+      detail.getByTestId("kanban-card-body").evaluate((el) => el.clientHeight);
+    const check = async (step: string) => {
+      await expect
+        .poll(() => outOfSight(form))
+        .toEqual([])
+        .catch(async (e) => {
+          await shot(page, info, `side-${step}-out-of-sight`);
+          throw e;
+        });
+      // At least two lines of the thread stay in sight (card 652ef8a9 items
+      // 4 and 5).
+      expect(await threadShown(), `${step}: the thread`).toBeGreaterThan(40);
+      await shot(page, info, `side-${step}`);
+    };
+    await check("2-writing");
+    expect(
+      (
+        await new AxeBuilder({ page })
+          .include('[data-testid="kanban-card-detail"]')
+          .withTags(WCAG)
+          .analyze()
+      ).violations,
+    ).toEqual([]);
+
+    // The sidebar at its narrowest: Send is never cut at its edge (card
+    // 652ef8a9 items 2 and 3).
+    const handle = page.locator('[data-slot="resizable-handle"]').nth(1);
+    const grip = await handle.boundingBox();
+    if (grip === null) throw new Error("the Hylla sidebar has no handle");
+    const y = grip.y + grip.height / 2;
+    await page.mouse.move(grip.x + grip.width / 2, y);
+    await page.mouse.down();
+    // Its least open width is 220px: further folds it to its edge.
+    await page.mouse.move(800 - 222, y, { steps: 6 });
+    await page.mouse.up();
+    const aside = page.getByRole("complementary", { name: "Hylla" });
+    expect(
+      await aside.evaluate((el) =>
+        Math.round(el.getBoundingClientRect().width),
+      ),
+      "the sidebar at its narrowest, still open",
+    ).toBeLessThanOrEqual(230);
+    await check("3-narrowest");
+
+    // Back to the thread: the header stays as the person left it.
+    await detail
+      .locator("[data-entry-id]")
+      .filter({ hasText: "Built it." })
+      .focus();
+    await page.waitForTimeout(200);
+    await expect(detail).toHaveAttribute("data-card-head", "hidden");
+    // The shared layout as it was, for the specs that follow.
+    const back = await handle.boundingBox();
+    if (back !== null) {
+      await page.mouse.move(back.x + back.width / 2, y);
+      await page.mouse.down();
+      await page.mouse.move(540, y, { steps: 6 });
+      await page.mouse.up();
+    }
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("Expand keeps who the comment goes to, and its text", async ({
+    page,
+  }, info) => {
+    test.setTimeout(120_000);
+    const errors = collectBrowserErrors(page);
+    const { id, builder, reviewer } = mint(info);
+    const detail = await cardInSidebar(page, id);
+    await detail
+      .locator("[data-entry-id]")
+      .filter({ hasText: "Reviewed it." })
+      .getByRole("button", { name: /^Respond all/ })
+      .click();
+    const form = detail.getByTestId("kanban-comment-form");
+    const all = await recipients(form);
+    expect(all).toEqual(expect.arrayContaining([ORCH, builder, reviewer]));
+    const text = `Both of you ${stamp(info)}`;
+    await form.getByRole("textbox").fill(text);
+
+    await page
+      .locator('aside [data-feature-surface="kanban"]')
+      .getByRole("button", { name: "Expand board" })
+      .click();
+    const main = page.locator(
+      '[data-main-view="board"] [data-feature-surface="kanban"]',
+    );
+    await expect(main).toBeVisible();
+    const moved = main.getByTestId("kanban-comment-form");
+    await expect(moved.getByRole("textbox")).toHaveValue(text);
+    expect(await recipients(moved)).toEqual(all);
+    await shot(page, info, "side-3-expanded");
+
+    const sent = page.waitForRequest(
+      (r) => r.method() === "POST" && r.url().endsWith("/card_comment"),
+    );
+    await moved.getByRole("button", { name: "Send comment" }).click();
+    expect(((await sent).postDataJSON() as { to: unknown }).to).toEqual(all);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("each delivery line takes one or two readable lines in the narrow pane", async ({
+    page,
+  }, info) => {
+    test.setTimeout(120_000);
+    const errors = collectBrowserErrors(page);
+    const { id } = mint(info);
+    const detail = await cardInSidebar(page, id);
+    await detail
+      .locator("[data-entry-id]")
+      .filter({ hasText: "Reviewed it." })
+      .getByRole("button", { name: /^Respond all/ })
+      .click();
+    const form = detail.getByTestId("kanban-comment-form");
+    const text = `Everyone ${stamp(info)}`;
+    await form.getByRole("textbox").fill(text);
+    await form.getByRole("textbox").press("Control+Enter");
+    const mine = detail.locator("[data-entry-id]").filter({ hasText: text });
+    const line = mine.locator("[data-delivery-state]");
+    await expect(line).toHaveCount(1, { timeout: 30_000 });
+    // Its own words, then the first name and how many more.
+    await expect(line).toHaveText(/^Not delivered to \S+ and 2 more$/);
+    const shape = await line.evaluate((li) => {
+      const lineHeight = Number.parseFloat(getComputedStyle(li).lineHeight);
+      // The line boxes of its words, by their tops: a word a line is as many
+      // lines as words.
+      const walk = document.createTreeWalker(li, NodeFilter.SHOW_TEXT);
+      const tops: number[] = [];
+      for (let n = walk.nextNode(); n !== null; n = walk.nextNode()) {
+        const range = document.createRange();
+        range.selectNodeContents(n);
+        for (const r of range.getClientRects())
+          if (r.width > 0) tops.push(r.top);
+      }
+      tops.sort((a, b) => a - b);
+      const lines = tops.filter(
+        (t, i) => i === 0 || t - tops[i - 1] > lineHeight / 2,
+      ).length;
+      return {
+        lines,
+        height: li.getBoundingClientRect().height,
+        lineHeight,
+        width: li.getBoundingClientRect().width,
+      };
+    });
+    expect(shape.lines, JSON.stringify(shape)).toBeLessThanOrEqual(2);
+    expect(shape.height, JSON.stringify(shape)).toBeLessThanOrEqual(
+      shape.lineHeight * 2 + 2,
+    );
+    const delivery = mine.getByTestId("delivery");
+    await delivery.scrollIntoViewIfNeeded();
+    await transitionsDone(page);
+    const file = info.outputPath("side-4-delivery-line.png");
+    await delivery.screenshot({ path: file });
+    await info.attach("side-4-delivery-line", {
+      path: file,
+      contentType: "image/png",
+    });
+    // The times and every name, on request.
+    await delivery
+      .getByRole("button", { name: /^Show delivery times/ })
+      .click();
+    await expect(delivery.locator("[data-fold-body]")).toContainText(
+      "not delivered yet",
+    );
+    await delivery.screenshot({
+      path: info.outputPath("side-5-delivery-times.png"),
+    });
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  /**
+   * In the narrow sidebar the one bar holds back, the title cut to one line,
+   * then the view's own controls and the card's ONE "⋯" at its right, all on
+   * one row. Pressed, a long title takes the row beside back, whole, and the
+   * controls stand on the line under it, still at the right: the title is
+   * never squeezed to a word a line.
+   */
+  test("in the narrow sidebar, the bar keeps one ⋯ at its right, and an opened title its own row", async ({
+    page,
+  }, info) => {
+    test.setTimeout(120_000);
+    const errors = collectBrowserErrors(page);
+    const { id } = mint(info);
+    const detail = await cardInSidebar(page, id);
+    const rows = () =>
+      detail.evaluate((d) => {
+        const bar = d.querySelector("[data-card-head-bar]");
+        const title = d.querySelector("[data-card-head-toggle]");
+        const back = d.querySelector('[data-testid="kanban-card-back"]');
+        if (bar === null || title === null || back === null) return null;
+        const t = title.getBoundingClientRect();
+        const b = bar.getBoundingClientRect();
+        const mid = (el: Element) => {
+          const r = el.getBoundingClientRect();
+          return r.top + r.height / 2;
+        };
+        const controls = [...bar.querySelectorAll("button")].filter(
+          (x) => x.getClientRects().length > 0 && x !== title && x !== back,
+        );
+        const actions = controls.find(
+          (x) => x.getAttribute("aria-label") === "Card actions",
+        );
+        const range = document.createRange();
+        range.selectNodeContents(title);
+        const lines = new Set(
+          [...range.getClientRects()].map((r) => Math.round(r.top)),
+        ).size;
+        return {
+          controls: controls.length,
+          onBackRow: controls.map((x) => Math.abs(mid(x) - mid(back)) < 2),
+          actionsAtRight:
+            actions === undefined
+              ? null
+              : Math.round(b.right - actions.getBoundingClientRect().right),
+          inside: controls.every((x) => {
+            const r = x.getBoundingClientRect();
+            return r.left >= b.left - 1 && r.right <= b.right + 1;
+          }),
+          titleWidth: Math.round(t.width),
+          titleLines: lines,
+          titleOnBackRow:
+            Math.abs(t.top - back.getBoundingClientRect().top) < 2,
+        };
+      });
+    const folded = await rows();
+    expect(folded?.controls, "the view's controls and the ⋯").toBeGreaterThan(
+      1,
+    );
+    expect(folded?.onBackRow.every(Boolean), "folded: one row").toBe(true);
+    expect(folded?.actionsAtRight ?? 99).toBeLessThanOrEqual(1);
+    expect(folded?.titleLines).toBe(1);
+    expect(folded?.inside).toBe(true);
+    await detail.getByTestId("kanban-card-head-toggle").click();
+    await expect(detail).toHaveAttribute("data-card-head", "shown");
+    const open = await rows();
+    await shot(page, info, "side-6-header-open");
+    expect(open?.titleOnBackRow, "the title beside back").toBe(true);
+    expect(open?.onBackRow.some(Boolean), "the controls under it").toBe(false);
+    // Whole, a few words to a line: never a word or a letter a line.
+    expect(open?.titleWidth ?? 0).toBeGreaterThan(120);
+    expect(open?.actionsAtRight ?? 99).toBeLessThanOrEqual(1);
+    expect(open?.inside).toBe(true);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+});

@@ -34,7 +34,7 @@ export function MarkdownViewToggle({
   // No colour fade: the choice shows the moment it is made, including in a
   // window behind others, where the app was seen still showing the old one.
   const choice = cn(
-    "rounded px-2 py-0.5 focus-visible:outline-2 focus-visible:outline-ring",
+    "rounded-sm px-2 py-0.5 focus-visible:outline-2 focus-visible:outline-ring",
     placement === "inline" &&
       "inline-flex min-h-6 min-w-6 items-center justify-center",
     touch && "h-(--touch-target) min-w-(--touch-target)",
@@ -45,8 +45,8 @@ export function MarkdownViewToggle({
       className={cn(
         "m-0 inline-flex min-w-0 items-center gap-0.5 rounded-md border border-border/60 p-0.5",
         placement === "overlay"
-          ? "absolute right-3 top-3 z-10 bg-card/85 text-[0.6875rem] shadow-sm backdrop-blur"
-          : "shrink-0 text-xs",
+          ? "absolute right-3 top-3 z-10 bg-card/85 text-label shadow-sm backdrop-blur"
+          : "shrink-0 text-label",
       )}
     >
       <legend className="sr-only">{label}</legend>
