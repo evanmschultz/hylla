@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -1374,6 +1374,18 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
   }, 120_000);
 
   /**
+   * A git project beside the app's data dir, where the orchestrator works:
+   * a file it attaches from here is linked where it lies, so the editor
+   * opens and saves that very file. Serve copies a file from outside its
+   * project into the project, and refuses with no project at all.
+   */
+  function orchestratorProject(): string {
+    const dir = path.join(path.dirname(DATA as string), "realapp-files");
+    mkdirSync(path.join(dir, ".git"), { recursive: true });
+    return realpathSync(dir);
+  }
+
+  /**
    * DL-456: a file a card links opens where every file opens, the app's own
    * editor, with no viewer of the card's own; closing it with changes asks
    * to save or revert, and the card is where the person left it.
@@ -1381,16 +1393,15 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
   it("opens a card's file in the app's own editor, asks first, and closing with changes asks to save", async () => {
     await showBoard();
     const q = mint("file", "Plain text.", "Read the notes?");
-    const dir = path.join(path.dirname(DATA as string), "realapp-files");
-    mkdirSync(dir, { recursive: true });
+    const dir = orchestratorProject();
     const name = `notes-${stamp}.txt`;
     const file = path.join(dir, name);
     writeFileSync(file, "first line\n");
-    workWrite("hylla_card_attach", {
-      card_key: q.key,
-      author: ORCH,
-      paths: [file],
-    });
+    workWrite(
+      "hylla_card_attach",
+      { card_key: q.key, author: ORCH, paths: [file] },
+      dir,
+    );
     const opener = await wd.until(
       "the card",
       () => wd.find(`[data-board-card-id="${q.cardId}"]`),
@@ -1501,8 +1512,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
   it("shows a card's picture and PDF in the editor from the bytes its link reads", async () => {
     await showBoard();
     const q = mint("media", "A picture and a paper.", "Which one?");
-    const dir = path.join(path.dirname(DATA as string), "realapp-files");
-    mkdirSync(dir, { recursive: true });
+    const dir = orchestratorProject();
     const repo = path.resolve(
       path.dirname(new URL(import.meta.url).pathname),
       "../../..",
@@ -1517,11 +1527,11 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       paper,
       readFileSync(path.join(repo, "app/tests/e2e/fixtures/twelve-pages.pdf")),
     );
-    workWrite("hylla_card_attach", {
-      card_key: q.key,
-      author: ORCH,
-      paths: [picture, paper],
-    });
+    workWrite(
+      "hylla_card_attach",
+      { card_key: q.key, author: ORCH, paths: [picture, paper] },
+      dir,
+    );
     await wd.click(
       await wd.until(
         "the card",
