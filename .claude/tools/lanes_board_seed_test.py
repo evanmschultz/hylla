@@ -600,10 +600,16 @@ def the_real_cli_keeps_an_embedding_route_the_lane_already_declares():
 
 
 def real_cli():
-    """The real lane CLI this run uses: the one REAL_CLI_VAR names, else the newest built."""
+    """The real lane CLI this run uses: the one REAL_CLI_VAR names, else this checkout's own build
+    (CARGO_TARGET_DIR, as the gate passes it), else the newest built. Another lane's CLI carries
+    that lane's unlanded behaviour, so it is the last resort."""
     named = os.environ.get(REAL_CLI_VAR)
     if named:
         return named
+    target = os.environ.get("CARGO_TARGET_DIR")
+    own = os.path.join(target, "debug", "hylla") if target else None
+    if own and os.access(own, os.X_OK):
+        return own
     built = [p for p in glob.glob(REAL_CLI_GLOB) if os.access(p, os.X_OK)]
     return max(built, key=os.path.getmtime) if built else None
 
