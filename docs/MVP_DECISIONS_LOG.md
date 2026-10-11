@@ -19066,3 +19066,28 @@ a name without its UUID.
    graph.
 
 Broken if: the prototype's code graph shows anything but the latest structural ingest of Hylla.
+
+## DL-619 · A MESSAGE IS ADDRESSED BY PICKING OR BY TYPING @NAME; ACTIVITY ALWAYS MOVES A CARD TO THE TOP; PINNING MEANS THE TOP (dev-ruled 2026-10-11, card 81834898; settles DL-616's open items; amends DL-554 item 2 and DL-534 item 6; keeps DL-574 item 2's pinned-on-top)
+
+1. **A message gets its recipients either way: picked from a list, or typed as `@name` in the
+   text.** Hylla resolves each name to its UUID when the message is sent. People may do either;
+   agents type `@name` or set the recipient field. This replaces DL-554 item 2's "never parsed from
+   the text" and DL-534 item 6's "only the agents @-mentioned"; both ways now address. Respond /
+   Respond all (DL-554 item 3) stay.
+2. **New activity always moves a card to the top, even one the person dragged elsewhere.** A drag
+   places a card only until its next comment, message, answer or other change.
+3. **Pinning keeps a card at the top of its column, and nowhere else.** There is no pinning to a
+   chosen spot. Pinned cards sit above the rest, ordered among themselves by newest activity.
+   Pinning is the only way to keep a card from moving.
+
+Broken if: a typed `@name` or a picked recipient fails to reach exactly that UUID; a name that
+resolves to no live agent or person is sent silently (DL-534 item 7 keeps the refusal, the kept
+text and the forward option); a card with new activity does not rise to the top; a pinned card
+falls below an unpinned one; a card can be pinned anywhere but the top.
+
+## DL-620 · A BRANCH'S `/` BECOMES `.` IN AGENT AND AUTHOR NAMES (dev-ruled 2026-10-11, card bca00d4f; settles how DL-597 item 2 applies to branch names)
+
+1. **A branch's `/` becomes `.` in an agent or author name** (`work/planview` → `work.planview`),
+   because `-` already separates a name's parts (DL-597 item 2).
+
+Broken if: a name built from a branch keeps a `/` or maps it to anything but `.`.
