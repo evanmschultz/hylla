@@ -1,10 +1,7 @@
 import { goBoardHome } from "@/lib/boardHome";
 // The store alone: the module's index pulls in the terminal, whose import
 // binds a Tauri listener.
-import {
-  useAttentionByTab,
-  useTerminalAttention,
-} from "@/modules/agents/store/attention";
+import { useAttentionByTab } from "@/modules/agents/store/attention";
 import type { FeatureKind } from "@/modules/tabs/lib/useTabs";
 import { useState } from "react";
 import { DEFAULT_PHONE_CONTEXT, PHONE_BARS, type PhoneContextId } from "./bar";
@@ -12,6 +9,7 @@ import { PhoneTabBar } from "./PhoneTabBar";
 import { barStateOf } from "./route";
 import { TerminalPicker, terminalsWithNews } from "./TerminalPicker";
 import type { TerminalsListProps } from "./TerminalsList";
+import { useTerminalNews } from "./terminalNews";
 import type { PhoneDrawerControl } from "./usePhoneDrawer";
 
 type Props = {
@@ -34,10 +32,11 @@ type Props = {
  * place, so the app hands over its own actions and nothing else. Which items
  * show is the context's list; what each does is its declared action.
  *
- * What is new shows as a count on the item for its place (DL-556 item 3):
- * agents waiting or done on Terminals, since they run in terminals, and new
- * questions and comments on Board. With news in two terminals or more,
- * Terminals asks which one first (DL-578 item 3).
+ * What is new shows as a dot on the item for its place, never a count, and
+ * goes once the reader goes there (DL-612): agents waiting or done on
+ * Terminals, since they run in terminals (`terminalNews.ts`), and new
+ * questions and comments on Board (`boardNews.ts`). With news in two
+ * terminals or more, Terminals asks which one first (DL-578 item 3).
  */
 export function PhoneNav({
   tabs,
@@ -48,18 +47,21 @@ export function PhoneNav({
   terminals,
   boardNews = 0,
 }: Props) {
-  const terminalCount = useTerminalAttention();
   const byTab = useAttentionByTab();
   const [picking, setPicking] = useState(false);
   const active = tabs.find((t) => t.id === activeId);
-  const counts: Record<string, number> = {
-    terminals: terminalCount,
-    board: boardNews,
+  const terminalNews = useTerminalNews({
+    listShown: picking || drawer.showing === "terminals",
+    onTab: active?.kind === "terminal" ? active.id : null,
+  });
+  const news: Record<string, boolean> = {
+    terminals: terminalNews,
+    board: boardNews > 0,
   };
   const items = PHONE_BARS[context].map((item) => ({
     item,
     state: barStateOf(item, active, drawer.showing),
-    count: counts[item.id] ?? 0,
+    news: news[item.id] ?? false,
   }));
   return (
     <>

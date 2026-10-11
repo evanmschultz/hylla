@@ -1,18 +1,36 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buttonVariants } from "@/components/ui/button";
 import { COUNT_BUBBLE } from "@/components/ui/count-bubble";
 import { tabsTriggerClasses } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
-import { describe, expect, it } from "vitest";
-import { readableAccent } from "../readableAccent";
+import { NEW_DOT } from "@/components/ui/new-dot";
+import { afterAll, describe, expect, it } from "vitest";
+import { newDotFill, readableAccent } from "../readableAccent";
 import type { ThemeColors } from "../types";
 import { listBuiltinThemes } from "./index";
 
 // WCAG 2.2 SC 1.4.3 AA for body-size text. Muted text carries hints, shortcuts
 // and secondary labels, which are small, so the large-text 3:1 floor never applies.
 const AA_BODY = 4.5;
+// WCAG 2.2 SC 1.4.11: a graphic that carries meaning, against what it sits on.
+const NON_TEXT = 3;
+
+/** Every dot measured, written to the file HYLLA_DOT_TABLE names, for the record. */
+const DOT_TABLE: {
+  id: string;
+  primary: string;
+  card: string;
+  fill: string;
+  r: number;
+}[] = [];
+
+/**
+ * Measured with the dot drawing each theme's accent as written: only
+ * Everforest light's green, #8da101 on its bar #f4f0d9, is under 3:1 (2.53).
+ */
+const DOT_NUDGED_EXPECTED: string[] = ["everforest light"];
 
 // Every surface muted text is drawn on somewhere in the app: page, muted chips
 // and Kbd, sidebars, hovered rows, cards and popovers (the command palette).
@@ -476,6 +494,79 @@ describe("shipped theme contrast", () => {
       .map((c) => c.id)
       .sort();
     expect(adjusted).toEqual(ADJUSTED);
+  });
+
+  /**
+   * THE PHONE BAR'S NEW DOT (DL-612): the theme's own accent, standing out at
+   * 3:1 (WCAG 1.4.11, non-text) from the bar it sits on, which is `card`.
+   * Where a theme's accent falls short it is nudged JUST enough; Catppuccin
+   * keeps its own colours exactly.
+   */
+  it("the new dot is drawn from the dot token on the bar's card colour", () => {
+    const dot = NEW_DOT.split(/\s+/);
+    expect(dot.filter((c) => c.startsWith("bg-"))).toEqual(["bg-new-dot"]);
+  });
+
+  /** The variants whose own accent is under 3:1 on the bar: the ones nudged. */
+  const DOT_NUDGED: string[] = DOT_NUDGED_EXPECTED;
+
+  it.each(cases)("$id: the new dot stands out from the bar at 3:1", ({
+    id,
+    colors,
+  }) => {
+    const { primary, card } = colors;
+    expect([primary, card]).not.toContain(undefined);
+    const fill = newDotFill(primary ?? "", card ?? "");
+    expect(fill, "every shipped accent is measurable").not.toBeNull();
+    if (fill === null) return;
+    const r = contrast(fill, card ?? "");
+    DOT_TABLE.push({ id, primary: primary ?? "", card: card ?? "", fill, r });
+    expect(r, `${fill} on bar ${card}`).toBeGreaterThanOrEqual(NON_TEXT);
+    if (contrast(primary ?? "", card ?? "") >= NON_TEXT) {
+      expect(fill).toBe(primary?.toLowerCase());
+    } else {
+      expect(r, `${fill} moved past what 3:1 needs`).toBeLessThan(
+        NON_TEXT + 0.1,
+      );
+    }
+  });
+
+  it("nudges the dot on exactly the variants whose accent is under 3:1 on the bar, and never Catppuccin's", () => {
+    const nudged = cases
+      .filter(
+        ({ colors }) =>
+          newDotFill(colors.primary ?? "", colors.card ?? "") !==
+          colors.primary?.toLowerCase(),
+      )
+      .map((c) => c.id)
+      .sort();
+    expect(nudged).toEqual(DOT_NUDGED);
+    expect(nudged.filter((id) => id.startsWith("catppuccin"))).toEqual([]);
+  });
+
+  it.each([
+    ":root",
+    ".dark",
+  ])("stylesheet default %s: the new dot stands out from the bar at 3:1", (selector) => {
+    const block = GLOBALS.split(`\n${selector} {`)[1]?.split("\n}")[0] ?? "";
+    const token = (name: string) =>
+      new RegExp(`--${name}:\\s*([^;]+);`).exec(block)?.[1] ?? "";
+    const fill = oklchHex(token("primary"));
+    const bar = oklchHex(token("card"));
+    const r = contrast(fill, bar);
+    DOT_TABLE.push({
+      id: `terax ${selector}`,
+      primary: fill,
+      card: bar,
+      fill,
+      r,
+    });
+    expect(r >= NON_TEXT, `${selector} ${r.toFixed(2)}:1`).toBe(true);
+  });
+
+  afterAll(() => {
+    const out = process.env.HYLLA_DOT_TABLE;
+    if (out) writeFileSync(out, JSON.stringify(DOT_TABLE, null, 1));
   });
 
   it("names only variants that exist in the debt list", () => {

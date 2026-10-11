@@ -12,6 +12,9 @@ import embeddingsDeclarationEnv from "./fixtures/embedding-declaration.json" wit
  * about that uses the same door rather than a route the app itself calls.
  */
 
+/** The most of serve's output one session may return before it fails loud. */
+const SERVE_OUTPUT_BYTES = 256 * 1024 * 1024;
+
 /** One tool call: its name and its arguments. */
 export type WorkCall = readonly [tool: string, args: Record<string, unknown>];
 
@@ -80,8 +83,16 @@ export function workWrites(
     input: `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`,
     encoding: "utf8",
     timeout: 120_000,
+    // Node keeps 1 MiB of a child's output by default and cuts the rest; a
+    // board read late in a full suite runs past that.
+    maxBuffer: SERVE_OUTPUT_BYTES,
     env: cliEnv(),
   });
+  // A cut-off, timed-out or unstarted serve says so, never a half-read line.
+  if (run.error !== undefined)
+    throw new Error(
+      `hylla serve failed: ${run.error.message}; stderr: ${(run.stderr ?? "").slice(-2000)}`,
+    );
   const answers = new Map<number, RpcAnswer>();
   for (const line of (run.stdout ?? "").split("\n")) {
     if (!line.startsWith("{")) continue;

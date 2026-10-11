@@ -6,7 +6,9 @@ export const COUNT_BUBBLE =
   "pointer-events-none inline-flex h-[1.125rem] min-w-[1.125rem] items-center justify-center rounded-full bg-count-accent px-1 text-small leading-none font-bold text-primary-foreground tabular-nums";
 
 /**
- * A count on an icon: how much is new at the place the icon opens. In the
+ * A count on an icon: how much is new at the place the icon opens — the
+ * bell's, and each terminal row's on the phone. The phone's bar draws a dot
+ * instead (`new-dot.tsx`, DL-612). In the
  * theme's accent, so it follows the theme, never a fixed colour (DL-604 item
  * 2), darkened or lightened just enough where the theme's own accent leaves
  * its number under AA (`readableAccent.ts`).

@@ -1,11 +1,14 @@
 /**
- * The fill a count bubble draws: the theme's accent, darkened or lightened
- * just enough that the accent's own label colour on it clears WCAG AA
- * (4.5:1). A theme whose accent already clears it keeps its accent exactly
- * (DL-604 item 2: a count follows the theme's accent).
+ * Fills drawn from the theme's accent, each darkened or lightened just enough
+ * for what it must clear, and the accent exactly where it already does:
  *
- * Mixed toward black or white in sRGB, whichever end the label stands
- * further from, so the hue stays the accent's and the least change wins.
+ * - a count bubble's fill, under its number: the accent's own label on it
+ *   clears WCAG AA, 4.5:1 (DL-604 item 2). Still drawn by the bell's count
+ *   and the counts on the phone's terminal rows.
+ * - the phone bar's new dot: 3:1 against the bar (WCAG 1.4.11, DL-612).
+ *
+ * Mixed toward black or white in sRGB, so the hue stays the accent's and the
+ * least change wins.
  */
 
 /** WCAG 2.2 SC 1.4.3 AA for body-size text: the bubble's number is small. */
@@ -71,6 +74,36 @@ function mix(from: Rgb, to: Rgb, t: number): Rgb {
 const BLACK: Rgb = [0, 0, 0];
 const WHITE: Rgb = [255, 255, 255];
 
+/** WCAG 2.2 SC 1.4.11: a graphic that carries meaning, against its surround. */
+export const NON_TEXT = 3;
+
+/**
+ * `fill` exactly where it already stands `ratio` from `against`; else `fill`
+ * mixed toward black or white, whichever end `against` stands further from,
+ * by the least amount that reaches `ratio`.
+ */
+function nudged(fill: Rgb, against: Rgb, ratio: number): string {
+  if (contrastOf(against, fill) >= ratio) return hex(fill);
+  const toward =
+    contrastOf(against, BLACK) >= contrastOf(against, WHITE) ? BLACK : WHITE;
+  // Contrast only grows as the fill moves toward that end.
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 24; i++) {
+    const mid = (lo + hi) / 2;
+    if (contrastOf(against, mix(fill, toward, mid)) >= ratio) hi = mid;
+    else lo = mid;
+  }
+  // Rounding to whole channels can land a hair short; one more step clears.
+  let t = hi;
+  let out = mix(fill, toward, t);
+  while (contrastOf(against, out) < ratio && t < 1) {
+    t = Math.min(1, t + 1 / 255);
+    out = mix(fill, toward, t);
+  }
+  return hex(out);
+}
+
 /**
  * The accent a count bubble draws under its number.
  *
@@ -83,23 +116,21 @@ export function readableAccent(accent: string, label: string): string | null {
   const bg = parseRgb(accent);
   const fg = parseRgb(label);
   if (bg === null || fg === null) return null;
-  if (contrastOf(fg, bg) >= AA_BODY) return hex(bg);
-  const toward = contrastOf(fg, BLACK) >= contrastOf(fg, WHITE) ? BLACK : WHITE;
-  // The least mix that clears AA: contrast only grows as the fill moves
-  // toward the end the label stands furthest from.
-  let lo = 0;
-  let hi = 1;
-  for (let i = 0; i < 24; i++) {
-    const mid = (lo + hi) / 2;
-    if (contrastOf(fg, mix(bg, toward, mid)) >= AA_BODY) hi = mid;
-    else lo = mid;
-  }
-  // Rounding to whole channels can land a hair short; one more step clears.
-  let t = hi;
-  let out = mix(bg, toward, t);
-  while (contrastOf(fg, out) < AA_BODY && t < 1) {
-    t = Math.min(1, t + 1 / 255);
-    out = mix(bg, toward, t);
-  }
-  return hex(out);
+  return nudged(bg, fg, AA_BODY);
+}
+
+/**
+ * The phone bar's new dot (DL-612): the theme's accent, nudged just enough to
+ * stand out from the bar at 3:1 where it does not already. It carries no
+ * text, so the label's 4.5:1 does not apply to it.
+ *
+ * @param accent the theme's accent (`primary`)
+ * @param bar the bar the dot sits on (`card`)
+ * @returns `#rrggbb`, or `null` when either colour cannot be read
+ */
+export function newDotFill(accent: string, bar: string): string | null {
+  const fill = parseRgb(accent);
+  const under = parseRgb(bar);
+  if (fill === null || under === null) return null;
+  return nudged(fill, under, NON_TEXT);
 }

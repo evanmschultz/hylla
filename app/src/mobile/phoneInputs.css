@@ -536,11 +536,11 @@ html[data-keyboard="open"] [data-slot="sheet-content"][data-side="left"] {
     min-height: var(--touch-target);
   }
 
-  /* The count stands out past its icon's corner: with the word beside the
-     icon rather than under it, the word steps aside so the count never
-     covers its first letters. */
-  [data-testid="phone-tab-bar"] [data-bar-icon]:has([data-count-bubble]) {
-    margin-right: 0.625rem;
+  /* The new dot stands out past its icon's corner: with the word beside the
+     icon rather than under it, the word steps aside so the dot never covers
+     its first letter. */
+  [data-testid="phone-tab-bar"] [data-bar-icon]:has([data-new-dot]) {
+    margin-right: 0.375rem;
   }
 
   /*

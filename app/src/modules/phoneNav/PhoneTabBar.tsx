@@ -1,4 +1,4 @@
-import { CountBubble, newWords } from "@/components/ui/count-bubble";
+import { NewDot, newWord } from "@/components/ui/new-dot";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useLayoutEffect, useState } from "react";
@@ -10,8 +10,11 @@ type Props = {
   items: readonly {
     item: PhoneBarItem;
     state: PhoneBarState;
-    /** How much is new at the place the item opens (DL-556 item 3). */
-    count?: number;
+    /**
+     * Something is new at the place the item opens: a dot, never a count
+     * (DL-612).
+     */
+    news?: boolean;
   }[];
   onTap: (item: PhoneBarItem) => void;
 };
@@ -67,7 +70,7 @@ export function PhoneTabBar({ items, onTap }: Props) {
       // and its items stay inside them.
       className="flex shrink-0 border-t border-border/60 bg-card select-none [[data-keyboard=open]_&]:hidden [[data-keyboard-bar]_&]:hidden"
     >
-      {items.map(({ item, state, count = 0 }) => {
+      {items.map(({ item, state, news = false }) => {
         const lit = state.current || state.expanded === true;
         return (
           <button
@@ -78,7 +81,7 @@ export function PhoneTabBar({ items, onTap }: Props) {
             // says open or shut instead.
             aria-current={state.current ? "page" : undefined}
             aria-expanded={state.expanded}
-            aria-label={`${item.label}${newWords(count)}`}
+            aria-label={`${item.label}${newWord(news)}`}
             data-bar-item={item.id}
             className={cn(
               // 49 pt is the iPhone tab bar; 44 pt is the smallest target a
@@ -96,10 +99,7 @@ export function PhoneTabBar({ items, onTap }: Props) {
                 strokeWidth={lit ? 2 : 1.75}
                 aria-hidden="true"
               />
-              <CountBubble
-                count={count}
-                className="absolute -top-1.5 -right-2.5"
-              />
+              <NewDot show={news} className="absolute -top-1 -right-1.5" />
             </span>
             <span className="text-center break-words">{item.label}</span>
           </button>

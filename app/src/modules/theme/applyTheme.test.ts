@@ -78,3 +78,29 @@ describe("a count bubble's fill follows the theme (DL-604 item 2)", () => {
     expect(root().getPropertyValue("--count-accent")).toBe("");
   });
 });
+
+describe("the phone bar's new dot follows the theme's accent (DL-612)", () => {
+  const theme = (primary: string, card: string): Theme => ({
+    id: "dotted",
+    name: "Dotted",
+    variants: { light: { colors: { primary, card } } },
+  });
+
+  it("is the accent itself where it already stands out from the bar at 3:1", () => {
+    applyTheme(theme("#1d4ed8", "#ffffff"), "light");
+    expect(root().getPropertyValue("--new-dot")).toBe("#1d4ed8");
+  });
+
+  it("is the accent nudged just enough where it does not", () => {
+    applyTheme(theme("#d0d0ff", "#ffffff"), "light");
+    const fill = root().getPropertyValue("--new-dot");
+    expect(fill).toMatch(/^#[0-9a-f]{6}$/);
+    expect(fill).not.toBe("#d0d0ff");
+  });
+
+  it("goes with the theme", () => {
+    applyTheme(theme("#d0d0ff", "#ffffff"), "light");
+    clearTheme();
+    expect(root().getPropertyValue("--new-dot")).toBe("");
+  });
+});

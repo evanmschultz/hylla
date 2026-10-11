@@ -270,6 +270,13 @@ export function ThemeProvider({
         );
       },
     );
+    // Outside the desktop shell no IPC carries a settings change, and asking
+    // to hear one only raises a bridge error nobody can act on.
+    if (!isTauriRuntime()) {
+      return () => {
+        alive = false;
+      };
+    }
     const unlistenP = onPreferencesChange((key, value) => {
       if (
         key === "theme" &&
@@ -283,6 +290,13 @@ export function ThemeProvider({
           writeFastThemeId(value);
         }
       }
+    }).catch((error: unknown) => {
+      // The window keeps the look it has; a change made elsewhere will not
+      // reach it until a reload, and that is said rather than dropped.
+      console.error(
+        `The theme cannot hear settings changes: ${errorMessage(error)}`,
+      );
+      return () => {};
     });
     return () => {
       alive = false;

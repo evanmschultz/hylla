@@ -9,15 +9,22 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-const open = vi.hoisted(() => ({
-  openQuestion: vi.fn(),
-}));
-vi.mock("@/modules/notices/open", () => open);
+// The Tauri bridge is the boundary: in place before any module loads, since
+// the real notice opener pulls in terminal code that listens for events as it
+// loads. The bell asks only whether an agent's hooks are on.
+await vi.hoisted(async () => {
+  const { mockIPC } = await import("@tauri-apps/api/mocks");
+  mockIPC(
+    (cmd) => {
+      if (cmd !== "agent_hooks_status")
+        throw new Error(`the bell was asked for ${cmd}`);
+      return false;
+    },
+    { shouldMockEvents: true },
+  );
+});
 
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(async () => false),
-}));
-
+import { pendingQuestion, settleQuestion } from "@/lib/questionLink";
 import { useAgentStore } from "../store/agentStore";
 import { NotificationBell } from "./NotificationBell";
 
@@ -32,7 +39,8 @@ beforeAll(() => {
 
 afterEach(() => {
   cleanup();
-  open.openQuestion.mockClear();
+  const left = pendingQuestion();
+  if (left) settleQuestion(left);
   useAgentStore.setState({ notifications: [] });
 });
 
@@ -61,9 +69,9 @@ describe("a bell row", () => {
 
     fireEvent.click(await screen.findByText("Which lane?"));
 
-    // Straight to the board, which reads itself for it: no read of its own.
-    expect(open.openQuestion).toHaveBeenCalledTimes(1);
-    expect(open.openQuestion).toHaveBeenCalledWith(Q);
+    // Straight to the board, which reads itself for it: the question waits
+    // for the board to open it, and no terminal moved.
+    expect(pendingQuestion()?.id).toBe(Q);
     expect(onActivate).not.toHaveBeenCalled();
   });
 
@@ -81,7 +89,7 @@ describe("a bell row", () => {
     fireEvent.click(await screen.findByText("cargo"));
 
     expect(onActivate).toHaveBeenCalledWith(4, 5);
-    expect(open.openQuestion).not.toHaveBeenCalled();
+    expect(pendingQuestion()).toBeNull();
   });
 
   it("says first that it is a question or a comment, and only the title is cut short", async () => {

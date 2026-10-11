@@ -382,17 +382,19 @@ test("the tab bar steps aside while the bar above the keyboard stands", async ({
 });
 
 /**
- * What is new, as a count on its item (DL-556 item 3): a circle on the icon's
- * corner, inside the screen, never over its word or another item, and said in
- * the item's name. With news in two terminals, Terminals asks which one in a
- * bottom sheet with Cancel (DL-578 item 3), on every size.
+ * What is new, as a dot on its item, never a count (DL-612): on the icon's
+ * corner, inside the screen, never over its word or another item, in the
+ * theme's own accent at 3:1 on the bar, and said in the item's name as
+ * "new". It goes once the reader goes there. With news in two terminals,
+ * Terminals asks which one in a bottom sheet with Cancel (DL-578 item 3), on
+ * every size.
  */
 for (const [label, size] of [
   ["iPhone SE", { width: 375, height: 667 }],
   ["iPhone 17 Pro Max sideways", { width: 956, height: 440 }],
   ["iPad Pro 13", { width: 1032, height: 1376 }],
 ] as const) {
-  test(`${label}: counts sit on their icons, and two terminals with news ask which one`, async ({
+  test(`${label}: dots sit on their icons, and two terminals with news ask which one`, async ({
     page,
   }, info) => {
     oneProjectPerEngine(info);
@@ -401,17 +403,48 @@ for (const [label, size] of [
     await mount(page, 1, { news: { terminals: { 1: 2, 2: 1 }, board: 3 } });
     await page.setViewportSize(size);
     const bar = page.getByRole("navigation", { name: "Main" });
-    const terminals = bar.getByRole("button", { name: "Terminals, 3 new" });
-    const board = bar.getByRole("button", { name: "Board, 3 new" });
+    // The screen shows terminal 2, so only its news is seen; terminal 1's is new.
+    const terminals = bar.getByRole("button", { name: "Terminals, new" });
+    const board = bar.getByRole("button", { name: "Board, new" });
     await expect(terminals).toBeVisible();
     await expect(board).toBeVisible();
+    // No number anywhere on the bar.
+    await expect(bar.locator("[data-count-bubble]")).toHaveCount(0);
+    expect(await bar.textContent()).not.toMatch(/\d/);
 
-    // Each count is on its own item, whole, and covers none of its words.
+    // The dot draws the theme's dot token, at 3:1 or more on the bar.
+    const drawn = await bar.evaluate((nav) => {
+      const dot = nav.querySelector<HTMLElement>("[data-new-dot]");
+      if (dot === null) return null;
+      const probe = document.createElement("span");
+      probe.style.background = "var(--new-dot)";
+      document.body.append(probe);
+      const token = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return {
+        fill: getComputedStyle(dot).backgroundColor,
+        token,
+        bar: getComputedStyle(nav).backgroundColor,
+      };
+    });
+    if (drawn === null) throw new Error("no dot drawn");
+    expect(drawn.fill).toBe(drawn.token);
+    const lum = (css: string) => {
+      const [r, g, b] = (css.match(/[\d.]+/g) ?? []).slice(0, 3).map((v) => {
+        const c = Number(v) / 255;
+        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const [hi, lo] = [lum(drawn.fill), lum(drawn.bar)].sort((a, b) => b - a);
+    expect((hi + 0.05) / (lo + 0.05)).toBeGreaterThanOrEqual(3);
+
+    // Each dot is on its own item, whole, and covers none of its words.
     const placed = await bar.evaluate((nav) => {
       const out: string[] = [];
       const screen = document.documentElement.clientWidth;
       for (const item of nav.querySelectorAll("button")) {
-        const bubble = item.querySelector("[data-count-bubble]");
+        const bubble = item.querySelector("[data-new-dot]");
         if (bubble === null) continue;
         const b = bubble.getBoundingClientRect();
         // The item's word: its own child that is not the icon's box.
@@ -423,13 +456,13 @@ for (const [label, size] of [
         if (b.left < 0 || b.right > screen)
           out.push(`${item.textContent} off screen`);
         if (b.left < i.left - 0.5 || b.right > i.right + 0.5)
-          out.push(`${item.textContent}'s count leaves its item`);
+          out.push(`${item.textContent}'s dot leaves its item`);
         if (
           w &&
           Math.min(b.right, w.right) - Math.max(b.left, w.left) > 0.5 &&
           Math.min(b.bottom, w.bottom) - Math.max(b.top, w.top) > 0.5
         )
-          out.push(`${item.textContent}'s count covers its word`);
+          out.push(`${item.textContent}'s dot covers its word`);
       }
       return out;
     });
@@ -443,12 +476,19 @@ for (const [label, size] of [
     const barWidth = (await bar.boundingBox())?.width ?? 0;
     expect(widths.reduce((a, b) => a + b, 0)).toBeGreaterThan(barWidth - 2);
     await page.screenshot({
-      path: info.outputPath(`counts-${label.replaceAll(" ", "-")}.png`),
+      path: info.outputPath(`dots-${label.replaceAll(" ", "-")}.png`),
     });
 
     await terminals.click();
     const sheet = page.getByRole("dialog", { name: "Which terminal?" });
     await expect(sheet).toBeVisible();
+    // Gone there: the Terminals dot goes; the Board's stays.
+    await expect(
+      page.locator('[data-bar-item="terminals"] [data-new-dot]'),
+    ).toHaveCount(0);
+    await expect(
+      page.locator('[data-bar-item="board"] [data-new-dot]'),
+    ).toHaveCount(1);
     // Settled: it slides up from the bottom edge.
     await page.waitForFunction(() =>
       document.getAnimations().every((a) => a.playState !== "running"),
@@ -482,7 +522,10 @@ for (const [label, size] of [
     await expect(sheet).toBeHidden();
     expect(await routes(page)).toEqual([]);
 
-    await terminals.click();
+    // Still gone once the sheet shuts: nothing newer has come.
+    const seen = bar.getByRole("button", { name: "Terminals", exact: true });
+    await expect(seen).toBeVisible();
+    await seen.click();
     await page
       .getByRole("dialog", { name: "Which terminal?" })
       .getByTestId("terminal-rows")
