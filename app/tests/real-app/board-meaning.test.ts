@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { WebDriver } from "./webdriver";
+import { OPEN_PALETTE, WebDriver } from "./webdriver";
 
 /**
  * SEARCH BY MEANING ON THE REAL DESKTOP APP: Settings turns it on with a
@@ -232,7 +232,7 @@ describe.skipIf(WEBDRIVER === undefined || KEY === undefined)(
         // The board, opened from the command palette, then searched by
         // meaning, as a person does.
         await wd.switchTo(main);
-        const PALETTE = 'input[placeholder^="Type a command"]';
+        const PALETTE = OPEN_PALETTE;
         if ((await wd.find(PALETTE)) === null)
           await wd.click(
             await wd.until("the palette button", async () =>

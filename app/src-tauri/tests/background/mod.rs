@@ -54,6 +54,12 @@ pub struct Reaped {
     /// The watcher that keeps the app's windows parked through the machine's
     /// declared window hook ([`keep_parked`]); stopped with the app.
     parker: Option<Child>,
+    /// Where the app's stdout and stderr go, and whether this launch made the
+    /// file, so the drop removes it.
+    log: Option<PathBuf>,
+    made_log: bool,
+    /// When the launch began, so its exit is looked for no further back.
+    launched: Instant,
 }
 
 impl Reaped {
@@ -110,6 +116,91 @@ impl Reaped {
         let child = self.child.as_mut()?;
         child.try_wait().ok().flatten().map(|status| status.code())
     }
+
+    /// What the app wrote to stdout and stderr so far: the only account of
+    /// why a background launch ended, since its exit status goes to launchd.
+    pub fn output(&self) -> String {
+        match &self.log {
+            Some(log) => match std::fs::read(log) {
+                Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                Err(e) => format!("<{} unreadable: {e}>", log.display()),
+            },
+            None => "<the caller sent the app's output nowhere>".to_owned(),
+        }
+    }
+
+    /// Why the app is gone, for a panic message: its pid, how launchd saw it
+    /// end, and what it wrote.
+    pub fn exit_report(&self) -> String {
+        let ended = match (self.bundle_id(), self.pid) {
+            (Some(id), Some(pid)) => launchd_exit(id, pid, self.launched.elapsed()),
+            _ => "<no background launch: launchd has no record of it>".to_owned(),
+        };
+        format!(
+            "the app ({:?}) exited. launchd recorded:\n{ended}\nits stdout and stderr:\n{}",
+            self.pid,
+            self.output()
+        )
+    }
+}
+
+/// How launchd recorded the end of `pid`, launched as `id`: a signal and its
+/// sender, or an exit reason such as a Gatekeeper block that kills the app
+/// before it runs a line of its own and so leaves it nothing to write. Read
+/// from the unified log as far back as the launch, `since` ago, retried for a
+/// while: the entry can land after the death is seen.
+#[cfg(target_os = "macos")]
+fn launchd_exit(id: &str, pid: u32, since: Duration) -> String {
+    // `log show --last` counts in whole minutes at the finest.
+    let last = format!("{}m", since.as_secs() / 60 + 2);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let shown = Command::new("/usr/bin/log")
+            .args(["show", "--last", &last, "--style", "compact", "--predicate"])
+            .arg("process == \"launchd\" AND eventMessage CONTAINS \"exited\"")
+            .output();
+        match shown {
+            Ok(out) if out.status.success() => {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let lines = exit_lines(&text, id, pid);
+                if !lines.is_empty() {
+                    return lines.join("\n");
+                }
+            }
+            Ok(out) => {
+                return format!(
+                    "<log show failed, {}: {}>",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )
+            }
+            Err(e) => return format!("<log show could not run: {e}>"),
+        }
+        if Instant::now() > deadline {
+            return "<nothing within 30s; launchd records no line for a clean exit>".to_owned();
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// The lines of `log show` output in which launchd says how the job `id`'s
+/// process `pid` ended. The job label and pid are the line's prefix, which a
+/// predicate on the message never sees, so both are matched here; a reused
+/// pid of another job never matches.
+pub fn exit_lines<'a>(text: &'a str, id: &str, pid: u32) -> Vec<&'a str> {
+    let (job, process) = (format!("application.{id}."), format!("[{pid}]:]"));
+    text.lines()
+        .filter(|l| {
+            l.contains(&job)
+                && l.contains(&process)
+                && (l.contains("exited due to") || l.contains("exit reason"))
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn launchd_exit(_id: &str, _pid: u32, _since: Duration) -> String {
+    "<no launchd here>".to_owned()
 }
 
 /// `kill <sig> <pid>`; whether it was delivered. Refuses pid 0 and 1: `kill 0`
@@ -142,6 +233,9 @@ impl Drop for Reaped {
         }
         if let Some(home) = &self.made_home {
             let _ = std::fs::remove_dir_all(home);
+        }
+        if let (true, Some(log)) = (self.made_log, &self.log) {
+            let _ = std::fs::remove_file(log);
         }
     }
 }
@@ -333,9 +427,11 @@ fn own_home(bin: &Path, tag: &str, env: &[(&str, String)]) -> OwnHome {
 
 /// Starts `bin` as the app, in the background, with `env` on top of what it
 /// inherits and a home of its own ([`own_home`]); stdout and stderr go to
-/// `log`, or nowhere.
+/// `log`, or, when none is given, to a file of the launch's own beside the
+/// binary, kept until the drop ([`Reaped::output`]).
 #[cfg(target_os = "macos")]
 pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped {
+    let launched = Instant::now();
     // One bundle id per launch: nextest runs tests in parallel, and the pid is
     // found by the id LaunchServices tracks the app under.
     let id = format!("app.hylla.test.bg-{}", free_port());
@@ -348,7 +444,19 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
     );
     let wrapper = wrap(bin, &id);
     let own = own_home(bin, &id, env);
-    let out = log.map_or_else(|| PathBuf::from("/dev/null"), Path::to_path_buf);
+    let (out, made_log) = match log {
+        Some(log) => (log.to_path_buf(), false),
+        None => {
+            let made = beside(bin).join(format!("{id}.log"));
+            // A leftover of the same id is an earlier launch's; its text would
+            // read as this one's.
+            if made.symlink_metadata().is_ok() {
+                std::fs::remove_file(&made)
+                    .unwrap_or_else(|e| panic!("remove the leftover {}: {e}", made.display()));
+            }
+            (made, true)
+        }
+    };
     let mut open = Command::new("open");
     open.args(["-g", "-n", "-a"]).arg(&wrapper);
     open.arg("--stdout").arg(&out).arg("--stderr").arg(&out);
@@ -373,6 +481,9 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
         home: own.home,
         made_home: own.made,
         parker: None,
+        log: Some(out.clone()),
+        made_log,
+        launched,
     };
     assert!(status.success(), "open -g {}: {status}", bin.display());
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -385,8 +496,9 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
             }
             [] => assert!(
                 Instant::now() < deadline,
-                "{} did not start within 60s",
-                bin.display()
+                "{} did not start within 60s; its stdout and stderr:\n{}",
+                bin.display(),
+                app.output()
             ),
             many => panic!("one launch started {} apps as {id}: {many:?}", many.len()),
         }
@@ -396,6 +508,7 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
 
 #[cfg(not(target_os = "macos"))]
 pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped {
+    let launched = Instant::now();
     let sink = || match log {
         Some(path) => Stdio::from(
             std::fs::OpenOptions::new()
@@ -425,6 +538,9 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
         home: own.home,
         made_home: own.made,
         parker: None,
+        log: log.map(Path::to_path_buf),
+        made_log: false,
+        launched,
     }
 }
 
@@ -456,7 +572,7 @@ fn keep_parked(pid: u32, log: &Path) -> Child {
 
 /// A minimal `.app` around `bin`, because `open` launches bundles only. Placed
 /// beside the binary, and beside its bundle when it already sits in one, so the
-/// hard link stays on the binary's volume and no bundle nests another.
+/// clone stays on the binary's volume and no bundle nests another.
 pub fn wrap(bin: &Path, id: &str) -> PathBuf {
     let canon = std::fs::canonicalize(bin).unwrap_or_else(|e| panic!("{}: {e}", bin.display()));
     wrap_in(&canon, &beside(bin), id)
@@ -475,9 +591,14 @@ fn beside(bin: &Path) -> PathBuf {
     dir
 }
 
-/// [`wrap`] into `dir`. A leftover wrapper of the same id is removed first:
-/// its executable is a hard link to `bin`, and copying `bin` onto it would
-/// truncate `bin` itself to nothing.
+/// [`wrap`] into `dir`. The executable is a file of the wrapper's own, never a
+/// hard link to `bin`: macOS assesses each launch by the path the kernel gives
+/// its executable, and a file with several links is named by whichever link
+/// was last looked up, so one test removing its wrapper while another's
+/// launch waits to be assessed gets that launch killed by Gatekeeper. On APFS
+/// [`std::fs::copy`] clones, so the file costs no space. A leftover wrapper of
+/// the same id is removed first, so nothing is ever written through a name
+/// that may reach `bin`.
 pub fn wrap_in(bin: &Path, dir: &Path, id: &str) -> PathBuf {
     let wrapper = dir.join(format!("{id}.app"));
     let plist_path = wrapper.join("Contents/Info.plist");
@@ -496,17 +617,8 @@ pub fn wrap_in(bin: &Path, dir: &Path, id: &str) -> PathBuf {
     let macos = wrapper.join("Contents/MacOS");
     std::fs::create_dir_all(&macos).expect("create the wrapper");
     let exe = macos.join("hylla-app");
-    if let Err(link) = std::fs::hard_link(bin, &exe) {
-        // Across volumes a link cannot be made; the copy then writes a file of
-        // the wrapper's own, never through a name that already reaches `bin`.
-        assert!(
-            exe.symlink_metadata().is_err(),
-            "{} exists after a failed link ({link}); copying onto it could truncate {}",
-            exe.display(),
-            bin.display()
-        );
-        std::fs::copy(bin, &exe).expect("copy the binary into the wrapper");
-    }
+    std::fs::copy(bin, &exe)
+        .unwrap_or_else(|e| panic!("clone {} into the wrapper: {e}", bin.display()));
     std::fs::write(&plist_path, plist).expect("write Info.plist");
     wrapper
 }

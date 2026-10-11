@@ -398,6 +398,9 @@ async fn run_specs_in(
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     };
+    // A spec that timed out on an app that had died would otherwise read as
+    // the page's fault.
+    let gone = (!running.alive()).then(|| running.exit_report());
     running.stop();
 
     let text = std::fs::read_to_string(&report)
@@ -410,6 +413,9 @@ async fn run_specs_in(
         count("numFailedTests"),
         count("numPendingTests")
     );
+    if let Some(gone) = gone {
+        panic!("while the specs ran, {gone}");
+    }
     assert!(status.success(), "vitest exited {status}");
     assert!(
         total > 0 && passed == total,
@@ -429,7 +435,7 @@ async fn wait_for_status(client: &reqwest::Client, base: &str, app: &mut Reaped)
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
         if !app.alive() {
-            panic!("the app ({:?}) exited before serving WebDriver", app.pid);
+            panic!("before serving WebDriver, {}", app.exit_report());
         }
         if let Ok(resp) = client.get(format!("{base}/status")).send().await {
             if resp.status().is_success() {

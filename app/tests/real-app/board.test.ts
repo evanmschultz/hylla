@@ -164,20 +164,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
    */
   async function showBoard({ keepCard = false } = {}): Promise<void> {
     if (!(await wd.find("[data-board-page]"))) {
-      const rail = await wd.find('button[aria-label="Show Hylla"]');
-      if (rail) await wd.click(rail);
-      const tab = await wd.until("the Board tab", () =>
-        wd
-          .run<boolean>(
-            `const tab = [...document.querySelectorAll("button")]
-               .find((b) => (b.textContent ?? "").trim() === "Board");
-             tab?.setAttribute("data-realapp-board-tab", "");
-             return tab !== undefined;`,
-          )
-          .then((found) =>
-            found ? wd.find("[data-realapp-board-tab]") : null,
-          ),
-      );
+      const tab = await wd.hyllaTab("Board");
       if (!(await wd.find("[data-board-page]"))) await wd.click(tab);
       await wd.until("the board in the page", () =>
         wd.find("[data-board-page]"),
@@ -243,6 +230,56 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       rules,
     );
   }
+
+  /**
+   * Reloads the page and returns, the moment the new page's bridge answers,
+   * whether the sidebars were drawn by then.
+   */
+  async function reloadToTheBridge(): Promise<boolean> {
+    await wd.run("window.__realappOldPage = true; return true;");
+    // A script the reload cuts off is never answered, and the driver would
+    // wait out its whole script timeout before the next try.
+    await wd.scriptTimeout(1_000);
+    try {
+      // The reload may cut off this very script's answer.
+      await wd
+        .run("setTimeout(() => location.reload(), 0); return true;")
+        .catch(() => undefined);
+      // Polled with no pause: the moment between the bridge and the sidebars
+      // is short on an idle machine.
+      const deadline = Date.now() + 30_000;
+      for (;;) {
+        const now = await wd
+          .run<{ fresh: boolean; drawn: boolean }>(
+            `return {
+               fresh: window.__realappOldPage === undefined && typeof window.__TAURI_INTERNALS__?.invoke === 'function',
+               drawn: document.querySelector('aside[data-sidebar-group]') !== null,
+             };`,
+          )
+          .catch(() => null);
+        if (now?.fresh) return now.drawn;
+        if (Date.now() > deadline) throw new Error("the page never reloaded");
+      }
+    } finally {
+      await wd.scriptTimeout(30_000);
+    }
+  }
+
+  it("reaches the board from a page that has only just loaded", async () => {
+    // The bridge answers before the app has drawn its sidebars; a spec
+    // starting then must still find the board, as a person waits and looks.
+    // Only a start inside that moment proves it, so the page reloads until
+    // one lands there.
+    let drawn = true;
+    for (let tries = 0; drawn && tries < 5; tries++)
+      drawn = await reloadToTheBridge();
+    expect(
+      drawn,
+      "five reloads all drew the sidebars before the bridge answered: the case never started where it must",
+    ).toBe(false);
+    await showBoard();
+    expect(await wd.find("[data-board-page]")).not.toBeNull();
+  }, 60_000);
 
   it("opens a bell question in the board's place, takes the row out, and Back returns", async () => {
     // From the board itself: a card left open would be where Back returns,

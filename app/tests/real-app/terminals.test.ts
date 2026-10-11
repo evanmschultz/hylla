@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { WebDriver } from "./webdriver";
+import { OPEN_PALETTE, WebDriver } from "./webdriver";
 
 /**
  * THE TERMINAL SESSIONS ON THE REAL DESKTOP APP (DL-429, DL-462, DL-435): the
@@ -88,7 +88,28 @@ describe.skipIf(WEBDRIVER === undefined)(
     /** Runs `command` from the main window's command palette. */
     async function palette(command: string): Promise<void> {
       await wd.switchTo(main);
-      const PALETTE = 'input[placeholder^="Type a command"]';
+      const PALETTE = OPEN_PALETTE;
+      // What the window and the palette do meanwhile is recorded, so a
+      // command that never shows can be told apart from a covered window
+      // or a palette closing under the typing.
+      await wd.run(
+        `const log = (window.__pal = []);
+         const t0 = performance.now();
+         const at = () => Math.round(performance.now() - t0);
+         const box = () => document.querySelector(arguments[0]) !== null;
+         window.addEventListener('blur', () => log.push(at() + ' window blur'));
+         window.addEventListener('focus', () => log.push(at() + ' window focus'));
+         document.addEventListener('visibilitychange', () => log.push(at() + ' visibility ' + document.visibilityState));
+         document.addEventListener('pointerdown', (e) => log.push(at() + ' pointerdown ' + e.target.tagName), true);
+         log.push(at() + ' start visibility ' + document.visibilityState);
+         document.addEventListener('focusin', (e) => log.push(at() + ' focusin ' + (e.target.tagName + '.' + (e.target.className||'').toString().slice(0,40))), true);
+         document.addEventListener('keydown', (e) => log.push(at() + ' keydown ' + e.key), true);
+         let was = box();
+         new MutationObserver(() => { const now = box(); if (now !== was) { log.push(at() + ' palette ' + (now ? 'open' : 'closed') + ' hasFocus=' + document.hasFocus()); was = now; } })
+           .observe(document.body, { childList: true, subtree: true });
+         return true;`,
+        PALETTE,
+      );
       if ((await wd.find(PALETTE)) === null)
         await wd.click(
           await wd.until("the palette button", async () =>
@@ -105,15 +126,27 @@ describe.skipIf(WEBDRIVER === undefined)(
       const box = await wd.until("the palette", () => wd.find(PALETTE));
       await wd.clear(box);
       await wd.type(box, command);
-      await wd.until(`"${command}" in the palette`, async () =>
-        (await wd.run<boolean>(
-          `return [...document.querySelectorAll('[role="option"]')]
-             .some((o) => (o.textContent ?? "").includes(arguments[0]));`,
-          command,
-        ))
-          ? true
-          : null,
-      );
+      await wd.until(`"${command}" in the palette`, async () => {
+        const seen = await wd.run<{
+          value: string | null;
+          focused: boolean;
+          options: string[];
+        }>(
+          `const box = document.querySelector(arguments[0]);
+           return {
+             value: box?.value ?? null,
+             focused: box !== null && document.activeElement === box,
+             options: [...document.querySelectorAll('[role="option"]')]
+               .map((o) => (o.textContent ?? "").trim()),
+           };`,
+          PALETTE,
+        );
+        if (seen.options.some((o) => o.includes(command))) return true;
+        const pal = await wd.run<string[]>("return window.__pal ?? [];");
+        throw new Error(
+          `the palette holds ${JSON.stringify(seen.value)} (focused: ${seen.focused}) and offers ${JSON.stringify(seen.options.slice(0, 6))}; events ${JSON.stringify(pal)}`,
+        );
+      });
       await wd.press(ENTER);
     }
 
@@ -578,6 +611,31 @@ describe.skipIf(WEBDRIVER === undefined)(
         focused: true,
       });
     }, 60_000);
+
+    // A window covered by others stops animating, so a palette that just ran
+    // a command stays in the page, fading out, until the window shows again,
+    // then goes. The next command must open a palette of its own, not type
+    // into that one. Here the fade is held for a minute, as a covered window
+    // holds it.
+    it("a command run while the last palette still fades out", async () => {
+      await wd.switchTo(main);
+      await wd.run(
+        `const s = document.createElement('style');
+         s.id = 'realapp-held-fade';
+         s.textContent = '[role="dialog"][data-state="closed"] { animation-duration: 60s !important; }';
+         document.head.append(s);`,
+      );
+      try {
+        await palette("Terminal sessions");
+        const fading = await wd.run<boolean>(
+          `return document.querySelector('[role="dialog"][data-state="closed"] input[placeholder^="Type a command"]') !== null;`,
+        );
+        expect(fading, "the last palette is still fading out").toBe(true);
+        await palette("Terminal sessions");
+      } finally {
+        await wd.run("document.getElementById('realapp-held-fade')?.remove();");
+      }
+    }, 90_000);
 
     /**
      * What the Edit menu's Copy leaves on the app's private pasteboard, after
