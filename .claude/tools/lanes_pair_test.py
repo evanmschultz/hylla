@@ -240,6 +240,56 @@ def refuses_every_desktop_but_the_jobs_lane_test_app():
             expect_untouched(f"identifier {ident}", r)
 
 
+SHARED = "app.hylla.test.shared"
+
+
+@case
+def pairs_the_shared_backend_only_when_it_is_the_jobs_own_recorded_app():
+    """`lanes.py app --backend main` runs main's shared binary, which names itself
+    app.hylla.test.shared. Taken only when the process on the port is the app `lanes.py app x`
+    launched and recorded; the same identifier from any other process is refused."""
+    with rig(identifier=SHARED) as r:
+        lanetest.record("x", os.getpid(), "app", r["root"])
+        got = pair(r)
+        expect("shared backend, recorded as x's app", got, 0)
+        if got[0] == 0 and steps_of(r) != PAIR_STEPS:
+            fail("shared backend: steps out of order or missing:\n  "
+                 + "\n  ".join(map(str, steps_of(r))))
+    with rig(identifier=SHARED) as r:
+        lanetest.record("x", os.getpid(), "app", r["root"])
+        expect("shared backend, then --declare", pair(r, "--declare", "full-app", "--lane",
+                                                       dt.LANE), 0)
+    with rig(identifier=SHARED) as r:
+        expect("shared backend, nothing recorded", pair(r), 3, f"'{SHARED}'",
+               "not the lane test app app.hylla.test.x")
+        expect_untouched("shared backend, nothing recorded", r)
+    with rig(identifier=SHARED) as r:
+        lanetest.record("x", os.getpid(), "frontend", r["root"])
+        expect("shared backend, recorded in another role", pair(r), 3, f"'{SHARED}'")
+        expect_untouched("shared backend, recorded in another role", r)
+    with rig(identifier=SHARED) as r:
+        lanetest.ensure("y", r["root"])
+        lanetest.record("y", os.getpid(), "app", r["root"])
+        expect("shared backend, another job's app", pair(r), 3, f"'{SHARED}'")
+        expect_untouched("shared backend, another job's app", r)
+    with rig(identifier=SHARED) as r:
+        lanetest.record("x", os.getpid(), "app", r["root"])
+        rewrite_record(r, os.getpid(), comm="/bin/not-the-app")
+        expect("shared backend, pid reused", pair(r), 3, f"'{SHARED}'")
+        expect_untouched("shared backend, pid reused", r)
+
+
+def rewrite_record(r, pid, **change):
+    path = os.path.join(lanetest.testdir("x", r["root"]), lanetest.PIDS)
+    with open(path, encoding="utf-8") as fh:
+        recs = json.load(fh)
+    for rec in recs:
+        if rec.get("pid") == pid and rec.get("role") == "app":
+            rec.update(change)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(recs, fh)
+
+
 @case
 def refuses_a_desktop_holding_another_settings_db_and_never_asks_it():
     with rig(held=("data", "elsewhere")) as r:

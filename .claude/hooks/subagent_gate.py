@@ -12,7 +12,9 @@ What is denied, and nothing more:
 - gh: pr merge/create; release and repo, except view/list (and release download); alias, except
   list; api with a method other than GET, or with a body (-f/-F/--field/--raw-field/--input) and no
   explicit GET. An api word that could expand into an option counts as a write; an endpoint with a
-  query string (`?`, `&`) does not.
+  query string (`?`, `&`) does not, nor does a quoted value of a read-only option (--jq, -q,
+  --template, -t, -H, -p, --cache, --hostname), whose jq or template syntax gh never reads as an
+  option.
 - What hides the verb: a git or gh verb word that is not plain text (`$`, a substitution,
   backticks, a glob); git or gh given arguments by xargs; a shell fed its commands on stdin, by a
   here-string or here-document, or from a process substitution; a shell `-c` or eval payload whose
@@ -40,7 +42,10 @@ import sys
 
 from shell_words import (
     ENV_ASSIGN,
+    SUBST,
+    _has_unquoted,
     _mask_substitutions,
+    _raw_words,
     _opaque,
     _prerender,
     _redirection_span,
@@ -65,6 +70,13 @@ STASH_VALUED = frozenset({"-m", "--message", "--pathspec-from-file"})
 CONFIG_KEYS_DENIED = ("alias.", "include.", "includeif.")
 GIT_CONFIG_ENV = re.compile(r"GIT_CONFIG\w*=")
 GH_API_BODY = ("-f", "-F", "--field", "--raw-field", "--input")
+# `gh api` options that only shape the request or the output and take the next word as their
+# value, whatever it starts with, so that word is never an option of its own.
+GH_API_READ_VALUED = frozenset({"--jq", "-q", "--template", "-t", "-H", "--header", "-p",
+                                "--preview", "--cache", "--hostname"})
+GH_API_READ_SHORT = "qtHp"
+# Unquoted, each of these lets the shell turn one written word into some other number of words.
+WORD_MULTIPLYING = frozenset("$`*?[]{}^#~" + SUBST[0])
 # A leading character no glob or brace expansion can turn into an option dash.
 GH_API_SAFE_LEAD = re.compile(r"[A-Za-z0-9/._@:%+,]")
 # Shell options whose value is the next word, so it is not the script operand.
@@ -192,16 +204,41 @@ def _gh_api_word_bounded(word) -> bool:
     return bool(GH_API_SAFE_LEAD.match(word))
 
 
-def _gh_api_write(args) -> bool:
+def _one_word(raw, k) -> bool:
+    """True if the shell hands word `k` over as exactly one word, so jq or template syntax inside
+    quotes cannot become an option."""
+    return raw is not None and not _has_unquoted(raw[k], WORD_MULTIPLYING)
+
+
+def _glued_read_option(a) -> bool:
+    """True if `a` is a read-only option with its value glued on (`--jq=...`, `-q...`)."""
+    if a.startswith("--"):
+        return "=" in a and a.partition("=")[0] in GH_API_READ_VALUED
+    return a.startswith("-") and len(a) > 2 and a[1] in GH_API_READ_SHORT
+
+
+def _gh_api_write(args, raw=None) -> bool:
     """True if a `gh api` call can change state: a method other than GET, or a body, which gh
     sends as POST unless a method is named. A word that could expand into an option, and a short
-    option cluster hiding -X, -f or -F (`-iXPOST`), count as a write."""
+    option cluster hiding -X, -f or -F (`-iXPOST`), count as a write. `raw` is each word as
+    written, quotes kept, when it lines up with `args`.
+
+    Whether a word is an option or a value is decided in this one left-to-right walk, the way
+    gh's flag parser reads it: in `-H --jq "$F"`, `--jq` is -H's value and `"$F"` is a free word
+    that can expand into `-XPOST`."""
     method, body, i = None, False, 0
-    if not all(_gh_api_word_bounded(a) for a in args):
-        return True
     while i < len(args):
         a = args[i]
+        if not (_gh_api_word_bounded(a) or (_one_word(raw, i) and _glued_read_option(a))):
+            return True
+        if a in GH_API_READ_VALUED:
+            if i + 1 < len(args) and not (_gh_api_word_bounded(args[i + 1])
+                                          or _one_word(raw, i + 1)):
+                return True
+            i += 2
+            continue
         if a in ("-X", "--method"):
+            # A value the gate cannot read is judged below as a method other than GET.
             method = args[i + 1] if i + 1 < len(args) else ""
             i += 2
             continue
@@ -212,17 +249,22 @@ def _gh_api_write(args) -> bool:
         elif a in GH_API_BODY or a.startswith(("--field=", "--raw-field=", "--input=", "-f",
                                                "-F")):
             body = True
-        elif a.startswith("-") and not a.startswith("--") and set(a[1:]) & set("XfF"):
-            # gh's flag parser reads `-iXPOST` as `-i -X POST`.
-            return True
+        elif a.startswith("-") and not a.startswith("--"):
+            # gh's flag parser reads `-iXPOST` as `-i -X POST`, and `-iq.x` as `-i -q .x`: the
+            # rest of a cluster after a value-taking letter is that option's value.
+            for ch in a[1:]:
+                if ch in "XfF":
+                    return True
+                if ch in GH_API_READ_SHORT:
+                    break
         i += 1
     if method is not None:
         return not (_literal(method) and method.upper() == "GET")
     return body
 
 
-def gh_write(args) -> str | None:
-    """The write a gh argv (after `gh`) performs, or None."""
+def gh_write(args, raw=None) -> str | None:
+    """The write a gh argv (after `gh`) performs, or None. `raw` is the same words as written."""
     words, i = [], 0
     while i < len(args):
         a = args[i]
@@ -245,7 +287,8 @@ def gh_write(args) -> str | None:
         return f"gh repo {verb or ''}".strip()
     if topic == "alias" and verb != "list":
         return f"gh alias {verb or ''}".strip()
-    if topic == "api" and _gh_api_write(args[words[0][1] + 1:]):
+    start = words[0][1] + 1 if words else 0
+    if topic == "api" and _gh_api_write(args[start:], raw[start:] if raw else None):
         return "gh api with a method other than GET, or a body"
     return None
 
@@ -309,7 +352,7 @@ def _env_splits(args) -> bool:
     return False
 
 
-def _segment_verdict(tokens, piped: bool, depth: int) -> str | None:
+def _segment_verdict(tokens, piped: bool, depth: int, raw=None) -> str | None:
     words = list(command_word_indices(tokens))
     if depth > 0 and None in words:
         return "a command handed to a shell whose command word cannot be named"
@@ -330,7 +373,7 @@ def _segment_verdict(tokens, piped: bool, depth: int) -> str | None:
             # git's own dashed programs: `git-core/git-push` is `git push`.
             found = git_write([name[len("git-"):]] + rest)
         elif name == "gh":
-            found = gh_write(rest)
+            found = gh_write(rest, raw[j + 1:] if raw else None)
         elif name in SHELLS and _shell_payload(rest) is not None:
             found = verdict(_shell_payload(rest), depth + 1)
         elif name in SHELLS and j in shell_at and _shell_reads_stream(rest, piped):
@@ -366,7 +409,10 @@ def verdict(command: str, depth: int = 0) -> str | None:
                 if NAMES_GIT.search(segment):
                     return "a segment naming git or gh that does not parse"
             elif tokens:
-                found = _segment_verdict(tokens, piped, depth)
+                # The written words, kept only when they line up one to one with the tokens.
+                raw = _raw_words(segment.strip())
+                found = _segment_verdict(tokens, piped, depth,
+                                         raw if len(raw) == len(tokens) else None)
                 if found:
                     return found
             # A pipe feeds the next command; `|&` arrives as `|` then an empty segment.

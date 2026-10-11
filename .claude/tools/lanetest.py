@@ -501,12 +501,14 @@ def _stop_strays(job, path, root, text, report, dry_run):
     WHY: a lane app re-executes itself as its terminal-sessions daemon, which detaches and outlives
     the app, so no launcher ever saw its pid to record it. It kept the data dir open and release
     kept the dir for it, forever. Ours only when BOTH hold: its executable is inside one of this
-    job's build dirs, and it holds a file in this job's test dir. An installed or Dev app runs
-    from neither, and the protected build dir is never in the list.
+    job's build dirs or this job's own test dir, and it holds a file in this job's test dir. The
+    test dir counts because an app on the shared backend (`lanes.py app --backend main`) is bundled
+    into it and runs from there. An installed or Dev app runs from none of them, and the protected
+    build dir is never in the list.
     WHY TERM ONLY: a pid nobody recorded is proven ours by what `ps` and `lsof` say now, a weaker
     proof than a recorded identity; one that ignores TERM is reported, never forced.
     """
-    builds = _lane_build_dirs(job, root)
+    builds = _lane_build_dirs(job, root) + [os.path.realpath(path)]
     signalled = 0
     for pid in sorted(_holders(text, path)):
         now = identity(pid) if pid > 1 and pid != os.getpid() else None

@@ -12,7 +12,7 @@ import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
-import { cliEnv, workWrite, workWrites } from "./work-writes";
+import { cliEnv, serveFolder, workWrite, workWrites } from "./work-writes";
 
 /**
  * WHAT THE PERSON WRITES ON THE BOARD GOES TO WHOM THEY PICK (DL-554), against
@@ -496,6 +496,7 @@ test.describe("who the person's writes go to (live devserver)", () => {
       ["serve", "--board-channel", builder],
       {
         env: cliEnv(),
+        cwd: serveFolder(),
         stdio: ["pipe", "pipe", "pipe"],
       },
     );
