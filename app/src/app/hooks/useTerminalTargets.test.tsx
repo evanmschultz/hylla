@@ -1,50 +1,72 @@
 // @vitest-environment jsdom
 
-import {
-  pendingTerminal,
-  requestTerminal,
-  settleTerminal,
-} from "@/lib/terminalLink";
-import { useSpaces } from "@/modules/spaces/lib/useSpaces";
+/**
+ * The launch mirror and the notice activator through the real hooks, the real
+ * question and terminal links, the real spaces store and a real toaster. Only
+ * the desktop is stood in, across Tauri's IPC.
+ */
+
 import type { Tab } from "@/modules/tabs";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
-import { act, cleanup, render } from "@testing-library/react";
+import {
+  DesktopIpc,
+  type IpcAnswer,
+} from "@/modules/terminal/terminalBoundary.test-support";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import type { RefObject } from "react";
+import { Toaster, toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const desktop = vi.hoisted(() => ({
+vi.mock(
+  "@xterm/addon-webgl",
+  () => import("@/modules/terminal/terminalBoundary.test-support"),
+);
+
+/** What the desktop holds and answers; each test sets what it needs. */
+const desktop = {
   sessions: [] as { id: number; shell_pid: number }[],
   lists: 0,
-}));
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(async (cmd: string) => {
-    if (cmd !== "remote_sessions") throw new Error(`unexpected ${cmd}`);
-    desktop.lists += 1;
-    return desktop.sessions;
-  }),
-  transformCallback: vi.fn(() => 0),
-}));
-// The terminal module listens for agent signals as it loads.
-vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async () => () => {}),
-}));
+  /** Held open until a test releases it, so a listing is in flight. */
+  gate: null as Promise<void> | null,
+  stored: new Map<string, unknown>(),
+};
 
-// Where the spaces store persists; the store itself runs for real.
-vi.mock("@/modules/spaces/lib/store", () => ({
-  deleteSpaceData: vi.fn(async () => {}),
-  newSpaceId: vi.fn(() => "new"),
-  saveActiveId: vi.fn(async () => {}),
-  saveSpacesList: vi.fn(async () => {}),
-}));
+const answer: IpcAnswer = (cmd, raw) => {
+  const args = (raw ?? {}) as { store?: string; key?: string; value?: unknown };
+  const at = `${args.store}/${args.key}`;
+  switch (cmd) {
+    case "remote_sessions": {
+      desktop.lists += 1;
+      const gate = desktop.gate;
+      return gate === null
+        ? desktop.sessions
+        : gate.then(() => desktop.sessions);
+    }
+    case "hylla_app_store_get":
+      return desktop.stored.get(at) ?? null;
+    case "hylla_app_store_set":
+      desktop.stored.set(at, args.value);
+      return null;
+    case "hylla_app_store_delete":
+      return desktop.stored.delete(at);
+    case "hylla_app_store_entries":
+      return [];
+  }
+  throw new Error(`unanswered IPC command: ${cmd}`);
+};
 
-const toast = vi.hoisted(() => Object.assign(vi.fn(), { error: vi.fn() }));
-vi.mock("sonner", () => ({ toast }));
+// Installed before the modules load: they subscribe as they import.
+const ipc = new DesktopIpc().install();
+ipc.reset(answer);
 
-import { TERMINAL_GONE } from "@/modules/notices/open";
-import {
-  useActivateTerminalTarget,
-  usePhoneLaunchMirror,
-} from "./useTerminalTargets";
+const { pendingTerminal, requestTerminal, settleTerminal } = await import(
+  "@/lib/terminalLink"
+);
+const { useSpaces } = await import("@/modules/spaces/lib/useSpaces");
+const { TERMINAL_GONE } = await import("@/modules/notices/open");
+const { useActivateTerminalTarget, usePhoneLaunchMirror } = await import(
+  "./useTerminalTargets"
+);
 
 const terminal = (id: number, leaf: number, extra: object = {}): Tab =>
   ({
@@ -62,13 +84,16 @@ beforeEach(() => {
     { id: 11, shell_pid: 1100 },
   ];
   desktop.lists = 0;
+  desktop.gate = null;
   useSpaces.setState({ activeId: "a" });
 });
 
 afterEach(() => {
+  act(() => {
+    toast.dismiss();
+  });
   cleanup();
-  toast.mockClear();
-  toast.error.mockClear();
+  ipc.reset(answer);
   const left = pendingTerminal();
   if (left !== null) settleTerminal(left);
 });
@@ -95,12 +120,15 @@ function mountActivator(tabs: Tab[]) {
   const focusPane = vi.fn();
   const out: { current: Activate | null } = { current: null };
   render(
-    <Activator
-      tabsRef={tabsRef}
-      setActiveId={setActiveId}
-      focusPane={focusPane}
-      out={out}
-    />,
+    <>
+      <Toaster />
+      <Activator
+        tabsRef={tabsRef}
+        setActiveId={setActiveId}
+        focusPane={focusPane}
+        out={out}
+      />
+    </>,
   );
   const activate = out.current;
   if (activate === null) throw new Error("the hook returned nothing");
@@ -108,38 +136,65 @@ function mountActivator(tabs: Tab[]) {
 }
 
 describe("going to a notice's terminal", () => {
-  it("switches to its space, then its tab and pane", () => {
+  it("switches to its space, then its tab and pane", async () => {
     const m = mountActivator([terminal(42, 43, { spaceId: "b" })]);
 
-    expect(m.activate(42, 43)).toBe(true);
+    let went = false;
+    act(() => {
+      went = m.activate(42, 43);
+    });
+    await settled();
 
-    expect(useSpaces.getState().activeId).toBe("b");
-    expect(m.setActiveId).toHaveBeenCalledWith(42);
-    expect(m.focusPane).toHaveBeenCalledWith(42, 43);
-    expect(toast.error).not.toHaveBeenCalled();
+    expect({
+      went,
+      space: useSpaces.getState().activeId,
+      stored: desktop.stored.get("spaces/activeId"),
+      tab: m.setActiveId.mock.calls,
+      pane: m.focusPane.mock.calls,
+      said: screen.queryByText(TERMINAL_GONE),
+    }).toEqual({
+      went: true,
+      space: "b",
+      stored: "b",
+      tab: [[42]],
+      pane: [[42, 43]],
+      said: null,
+    });
   });
 
   // The notice was raised while the terminal was open; the tabs it is checked
   // against are the ones open at the click.
-  it("stays put and says so when the terminal closed after the notice", () => {
+  it("stays put and says so when the terminal closed after the notice", async () => {
     const m = mountActivator([terminal(42, 43, { spaceId: "b" })]);
     m.tabsRef.current = [terminal(7, 8)];
 
-    expect(m.activate(42, 43)).toBe(false);
+    let went = true;
+    act(() => {
+      went = m.activate(42, 43);
+    });
 
-    expect(useSpaces.getState().activeId).toBe("a");
-    expect(m.setActiveId).not.toHaveBeenCalled();
-    expect(m.focusPane).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledWith(TERMINAL_GONE, expect.anything());
+    expect(await screen.findByText(TERMINAL_GONE)).toBeTruthy();
+    expect({
+      went,
+      space: useSpaces.getState().activeId,
+      tab: m.setActiveId.mock.calls,
+      pane: m.focusPane.mock.calls,
+    }).toEqual({ went: false, space: "a", tab: [], pane: [] });
   });
 
-  it("stays put when only the terminal's pane was closed", () => {
+  it("stays put when only the terminal's pane was closed", async () => {
     const m = mountActivator([terminal(42, 44)]);
 
-    expect(m.activate(42, 43)).toBe(false);
+    let went = true;
+    act(() => {
+      went = m.activate(42, 43);
+    });
 
-    expect(m.setActiveId).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledWith(TERMINAL_GONE, expect.anything());
+    expect(await screen.findByText(TERMINAL_GONE)).toBeTruthy();
+    expect({ went, tab: m.setActiveId.mock.calls }).toEqual({
+      went: false,
+      tab: [],
+    });
   });
 });
 
@@ -150,6 +205,15 @@ function Mirror(props: {
 }) {
   usePhoneLaunchMirror(props.enabled, props.tabsRef, props.attach, () => {});
   return null;
+}
+
+/** Holds the desktop's next listings in flight until the returned release. */
+function holdListing(): () => void {
+  let release: () => void = () => {};
+  desktop.gate = new Promise<void>((r) => {
+    release = r;
+  });
+  return release;
 }
 
 async function settled(): Promise<void> {
@@ -216,19 +280,88 @@ describe("the phone's launch mirror", () => {
     expect(attach).not.toHaveBeenCalled();
   });
 
+  /**
+   * A fresh module graph per test: a question tap is remembered for the whole
+   * launch, so it must not leak into the launches the other tests model.
+   */
+  async function freshLaunch() {
+    vi.resetModules();
+    const link = await import("@/lib/questionLink");
+    const { usePhoneLaunchMirror: mirror } = await import(
+      "./useTerminalTargets"
+    );
+    function FreshMirror(props: {
+      tabsRef: RefObject<Tab[]>;
+      attach: (remote: RemoteTarget) => void;
+    }) {
+      mirror(true, props.tabsRef, props.attach, () => {});
+      return null;
+    }
+    return { link, FreshMirror };
+  }
+
+  // A cold start from a tapped question: the board opens the card and settles
+  // the tap before the desktop's listing comes back. The card stays in front.
+  it("leaves launch alone once a question tap was seen, even after the board opened it", async () => {
+    const { link, FreshMirror } = await freshLaunch();
+    link.requestQuestion("hylla.work@main/question/q1");
+    const asked = link.pendingQuestion();
+    if (asked === null) throw new Error("the tap was not held");
+    link.settleQuestion(asked);
+    const attach = vi.fn();
+    render(
+      <FreshMirror tabsRef={{ current: [terminal(1, 2)] }} attach={attach} />,
+    );
+    await settled();
+
+    expect({ listed: desktop.lists, attach: attach.mock.calls }).toEqual({
+      listed: 1,
+      attach: [],
+    });
+  });
+
+  // The tap lands while the listing is in flight, and the board settles it
+  // before the listing returns.
+  it("leaves launch alone when a question tap lands while the listing is in flight", async () => {
+    const { link, FreshMirror } = await freshLaunch();
+    const release = holdListing();
+    const attach = vi.fn();
+    render(
+      <FreshMirror tabsRef={{ current: [terminal(1, 2)] }} attach={attach} />,
+    );
+    await settled();
+    link.requestQuestion("hylla.work@main/question/q1");
+    const asked = link.pendingQuestion();
+    if (asked !== null) link.settleQuestion(asked);
+    release();
+    await settled();
+
+    expect({ listed: desktop.lists, attach: attach.mock.calls }).toEqual({
+      listed: 1,
+      attach: [],
+    });
+  });
+
+  // The opposite: a launch with no question tap still opens on the desktop's
+  // newest terminal, in the same fresh module graph.
+  it("still mirrors the newest on a launch that saw no question tap", async () => {
+    const { FreshMirror } = await freshLaunch();
+    const attach = vi.fn();
+    render(
+      <FreshMirror tabsRef={{ current: [terminal(1, 2)] }} attach={attach} />,
+    );
+    await settled();
+
+    expect(
+      attach.mock.calls.map((c) => (c[0] as RemoteTarget).sessionId),
+    ).toEqual([11]);
+  });
+
   // The listing awaits; a tab the boot restores meanwhile is read at the end.
   it("reads the tabs again after listing the desktop's terminals", async () => {
     const attach = vi.fn();
     const tabsRef = { current: [terminal(1, 2)] };
-    let release: () => void = () => {};
-    const gate = new Promise<void>((r) => {
-      release = r;
-    });
-    const { invoke } = await import("@tauri-apps/api/core");
-    vi.mocked(invoke).mockImplementationOnce(async () => {
-      await gate;
-      return desktop.sessions;
-    });
+    const release = holdListing();
     render(<Mirror enabled={true} tabsRef={tabsRef} attach={attach} />);
     tabsRef.current = [terminal(3, 4, { remote: { sessionId: 9 } })];
     release();

@@ -78,7 +78,7 @@ function BoardOpener({
   onOpen: () => void;
   shown?: boolean;
 }) {
-  useOpenBoardOnLinkedQuestion(onOpen, shown);
+  useOpenBoardOnLinkedQuestion(onOpen, shown, undefined, true);
   return null;
 }
 
