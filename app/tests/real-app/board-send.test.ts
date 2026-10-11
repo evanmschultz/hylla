@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { cliEnv, workWrite, workWrites } from "../e2e/work-writes";
+import { cliEnv, serveFolder, workWrite, workWrites } from "../e2e/work-writes";
 import { WebDriver } from "./webdriver";
 
 /**
@@ -80,6 +80,7 @@ class Channel {
   static async start(): Promise<Channel> {
     const child = spawn(CLI as string, ["serve", "--board-channel", ORCH], {
       env: cliEnv(),
+      cwd: serveFolder(),
       stdio: ["pipe", "pipe", "inherit"],
     });
     const channel = new Channel(child);
@@ -141,7 +142,7 @@ function settingsSet(key: string, value: unknown): void {
   const set = spawnSync(
     CLI as string,
     ["settings", "set", key, JSON.stringify(value)],
-    { env: cliEnv(), encoding: "utf8", timeout: 60_000 },
+    { env: cliEnv(), cwd: serveFolder(), encoding: "utf8", timeout: 60_000 },
   );
   if (set.status !== 0)
     throw new Error(`settings set ${key}: ${set.stderr ?? ""}`);

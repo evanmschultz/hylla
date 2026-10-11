@@ -205,6 +205,53 @@ def lane_binary(root, job):
     return exe
 
 
+def compiled_sleeper(exe):
+    """A real executable at `exe`. Compiled: macOS kills a COPY of a system binary on exec."""
+    os.makedirs(os.path.dirname(exe), exist_ok=True)
+    if not os.path.exists(exe):
+        subprocess.run(["cc", "-x", "c", "-", "-o", exe], check=True, capture_output=True, text=True,
+                       input="#include <unistd.h>\nint main(void) { sleep(300); return 0; }\n")
+    return exe
+
+
+def shared_bundle_binary(root, job):
+    """The binary `lanes.py app <job> --backend main` runs: main's shared build, bundled under the
+    job's identity into the job's own test dir."""
+    return compiled_sleeper(os.path.join(lt.testdir(job, root), f"Hylla Test {job}.app",
+                                         "Contents", "MacOS", "hylla-app-wdio"))
+
+
+def shared_backend_daemon_stopped():
+    """On the shared backend the app, and so its sessions daemon, runs from the bundle in the
+    job's test dir, not from a lane build dir. That daemon is stopped and the dir goes; the same
+    binary in another job's test dir, or a look-alike bundle elsewhere, is never signalled."""
+    root = new_root("shr")
+    _, data = lt.ensure("shr", root)
+    _, other_data = lt.ensure("shr2", root)
+    mine = daemon(shared_bundle_binary(root, "shr"), data)
+    sibling = daemon(shared_bundle_binary(root, "shr2"), data)
+    lookalike = daemon(compiled_sleeper(os.path.join(
+        tempfile.mkdtemp(dir=BOX, prefix="elsewhere-"), "Hylla Test shr.app", "Contents", "MacOS",
+        "hylla-app-wdio")), data)
+    time.sleep(0.3)
+    rep = lt.release("shr", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    time.sleep(0.2)
+    if alive(mine):
+        fail(f"release left the shared-backend sessions daemon running: {rep}")
+    if not alive(sibling):
+        fail("release stopped ANOTHER job's shared-backend binary because it held this test dir")
+    if not alive(lookalike):
+        fail("release stopped a look-alike bundle outside the job's test dir")
+    for pid in (sibling, lookalike):
+        os.kill(pid, 9)
+    time.sleep(0.3)
+    rep = lt.release("shr", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    if os.path.lexists(lt.testdir("shr", root)):
+        fail(f"release kept the test dir once its shared-backend daemon was stopped: {rep}")
+    if not os.path.isdir(other_data):
+        fail("releasing one job deleted another job's test dir")
+
+
 def daemon(exe, holding=None):
     """`exe` detached as the sessions daemon is: its own session, cwd elsewhere, never recorded,
     and (with `holding`) a log open inside that dir."""
@@ -869,7 +916,7 @@ def main():
                  sweep_releases_only_dead_lanes, job_names_map_one_to_one, identifiers_are_exact,
                  unusable_pids_refused, truly_reused_pid_survives, library_symlinks_kept,
                  recheck_before_rmtree, ensure_refuses_existing, unrecorded_daemon_stopped,
-                 home_only_in_a_dir_minted_with_one, sweep_unmarked_leftovers, library_orphans,
+                 shared_backend_daemon_stopped, home_only_in_a_dir_minted_with_one, sweep_unmarked_leftovers, library_orphans,
                  sweep_reports_orphans, orphans_recheck_at_delete):
         try:
             case()
