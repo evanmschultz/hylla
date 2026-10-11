@@ -187,10 +187,6 @@ fn group_has(group: &Value, pred: impl Fn(&str) -> bool) -> bool {
         })
 }
 
-fn is_ours(group: &Value) -> bool {
-    group_has(group, owns)
-}
-
 fn is_legacy(group: &Value) -> bool {
     group_has(group, |c| LEGACY_MARKERS.iter().any(|m| c.contains(m)))
 }
@@ -252,15 +248,10 @@ fn hook_group(spec: &AgentSpec, marker: &str) -> Result<Value, String> {
     Ok(group)
 }
 
-// A group with no hooks is inert cruft (e.g. left behind when someone deletes
-// our command but not its wrapper). Drop it so the file stays clean.
-fn is_empty_group(group: &Value) -> bool {
-    group
-        .get("hooks")
-        .and_then(Value::as_array)
-        .is_none_or(|hs| hs.is_empty())
-}
-
+/// The config is the person's: Enable touches only Hylla's own commands. The
+/// first of ours under an event is updated where it stands, any other copy of
+/// ours is removed, and a group is dropped only when that removal emptied it.
+/// Every other command, group, matcher and key stays as it was.
 fn merge_hooks(mut root: Value, spec: &AgentSpec) -> Result<Value, String> {
     if !root.is_object() {
         root = json!({});
@@ -278,8 +269,31 @@ fn merge_hooks(mut root: Value, spec: &AgentSpec) -> Result<Value, String> {
             *arr = json!([]);
         }
         let arr = arr.as_array_mut().unwrap();
-        arr.retain(|group| !is_ours(group) && !is_empty_group(group));
-        arr.push(hook_group(spec, marker)?);
+        let want = hook_command(spec, marker)?;
+        let mut placed = false;
+        arr.retain_mut(|group| {
+            let Some(hs) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
+                return true;
+            };
+            let before = hs.len();
+            hs.retain_mut(|h| {
+                if !h.get("command").and_then(Value::as_str).is_some_and(owns) {
+                    return true;
+                }
+                if placed {
+                    return false;
+                }
+                placed = true;
+                if h.get("command").and_then(Value::as_str) != Some(want.as_str()) {
+                    h["command"] = Value::String(want.clone());
+                }
+                true
+            });
+            before == hs.len() || !hs.is_empty()
+        });
+        if !placed {
+            arr.push(hook_group(spec, marker)?);
+        }
     }
     Ok(root)
 }
@@ -343,12 +357,20 @@ fn write_config(path: &std::path::Path, root: &Value) -> Result<(), String> {
 
 #[tauri::command]
 pub fn agent_enable_hooks(agent: String) -> Result<(), String> {
-    let spec = find(&agent)?;
-    let path = settings_path(spec)?;
+    enable_hooks_in(dirs::home_dir().as_deref(), find(&agent)?)
+}
+
+fn enable_hooks_in(home: Option<&std::path::Path>, spec: &AgentSpec) -> Result<(), String> {
+    let path = settings_path_in(home, spec)?;
     let dir = path.parent().unwrap();
     std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let existing = read_config(&path)?.unwrap_or_else(|| json!({}));
-    write_config(&path, &merge_hooks(existing, spec)?)
+    let merged = merge_hooks(existing.clone(), spec)?;
+    // Already enabled: the person's file keeps its own bytes and formatting.
+    if path.exists() && merged == existing {
+        return Ok(());
+    }
+    write_config(&path, &merged)
 }
 
 /// Rewrites, in the file at `path`, any hook an older build installed. The
@@ -917,25 +939,155 @@ mod tests {
         assert_eq!(command(&out, "Notification", 0), "say hi");
     }
 
+    /// A Claude config Hylla already enabled, where the person put their own
+    /// command in the same group as ours, and kept an empty group and a
+    /// matcher of their own beside it.
+    fn person_shares_our_groups() -> Value {
+        let s = spec("claude");
+        let mut config = merge_hooks(json!({}), s).unwrap();
+        config["hooks"]["Notification"] = json!([
+            { "matcher": "permission_prompt", "hooks": [] },
+            { "matcher": "", "hooks": [
+                { "type": "command", "command": "say mine", "timeout": 5 },
+                { "type": "command", "command": hook_command(s, "attention").unwrap() }
+            ] }
+        ]);
+        config["hooks"]["Stop"] = json!([ { "hooks": [
+            { "type": "command", "command": CLAUDE_WAIT_BEFORE_IDLE.replace("attention", "finished") },
+            { "type": "command", "command": "say stopped" }
+        ] } ]);
+        config
+    }
+
+    /// Every command under `event`, in order, across its groups.
+    fn commands(root: &Value, event: &str) -> Vec<String> {
+        root["hooks"][event]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|g| g["hooks"].as_array())
+            .flatten()
+            .filter_map(|h| h["command"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    /// Enable may add or update only Hylla's own commands: a person's command
+    /// sharing a group with ours, their empty group and their matcher stay.
+    #[test]
+    fn enable_keeps_a_person_command_sharing_our_group() {
+        let s = spec("claude");
+        let out = merge_hooks(person_shares_our_groups(), s).unwrap();
+        assert!(hooks_current(s, &out.to_string()), "{out}");
+        assert!(
+            commands(&out, "Notification").contains(&"say mine".to_owned()),
+            "{out}"
+        );
+        assert!(
+            commands(&out, "Stop").contains(&"say stopped".to_owned()),
+            "{out}"
+        );
+        let wait = &out["hooks"]["Notification"];
+        assert_eq!(
+            wait[0],
+            json!({ "matcher": "permission_prompt", "hooks": [] }),
+            "{out}"
+        );
+        assert_eq!(wait[1]["matcher"], json!(""), "{out}");
+        assert_eq!(
+            wait[1]["hooks"][0],
+            json!({ "type": "command", "command": "say mine", "timeout": 5 }),
+            "{out}"
+        );
+        // Ours is updated where it stands: one copy, never a second group.
+        let ours = |e: &str| commands(&out, e).iter().filter(|c| owns(c)).count();
+        assert_eq!((ours("Notification"), ours("Stop")), (1, 1), "{out}");
+        assert_eq!(hook_count(&out, "Stop"), 1, "{out}");
+    }
+
+    /// Enable on a config it already enabled changes nothing at all, even
+    /// where the person keeps their own commands in our groups.
+    #[test]
+    fn enable_twice_is_a_no_op() {
+        let s = spec("claude");
+        let mut enabled = person_shares_our_groups();
+        enabled["hooks"]["Stop"][0]["hooks"][0]["command"] =
+            json!(hook_command(s, "finished").unwrap());
+        assert!(hooks_current(s, &enabled.to_string()));
+        let once = merge_hooks(enabled.clone(), s).unwrap();
+        assert_eq!(once, enabled, "Enable changed an enabled config");
+        assert_eq!(merge_hooks(once.clone(), s).unwrap(), once);
+    }
+
+    /// The same, through the file the Enable button writes, under a temporary
+    /// HOME: a config the person wrote keeps every key Hylla does not know,
+    /// in place, and an already-enabled file is left byte for byte.
+    #[test]
+    fn enable_on_disk_keeps_unknown_keys_and_rewrites_nothing_it_need_not() {
+        let home = tempfile::TempDir::new().unwrap();
+        let s = spec("claude");
+        let path = settings_path_in(Some(home.path()), s).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut config = person_shares_our_groups();
+        let config = {
+            let hooks = config["hooks"].take();
+            json!({
+                "zeta": { "nested": [1, 2, { "deep": true }] },
+                "model": "opus",
+                "hooks": hooks,
+                "alpha": "last",
+                "statusLine": { "type": "command", "command": "status.sh" }
+            })
+        };
+        std::fs::write(&path, serde_json::to_string_pretty(&config).unwrap()).unwrap();
+
+        enable_hooks_in(Some(home.path()), s).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let written: Value = serde_json::from_str(&text).unwrap();
+        assert!(hooks_current(s, &text), "{text}");
+        for key in ["zeta", "model", "alpha", "statusLine"] {
+            assert_eq!(written[key], config[key], "{key}: {text}");
+        }
+        assert_eq!(
+            written.as_object().unwrap().keys().collect::<Vec<_>>(),
+            vec!["zeta", "model", "hooks", "alpha", "statusLine"],
+            "{text}"
+        );
+        assert!(
+            text.contains("say mine") && text.contains("say stopped"),
+            "{text}"
+        );
+
+        // Enabled already, in the person's own formatting: no write at all.
+        let theirs = serde_json::to_string(&written).unwrap() + "\n";
+        std::fs::write(&path, &theirs).unwrap();
+        enable_hooks_in(Some(home.path()), s).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), theirs);
+    }
+
     #[test]
     fn replaces_non_object_root() {
         let out = merge_hooks(json!("garbage"), spec("codex")).unwrap();
         assert_eq!(hook_count(&out, "Stop"), 1);
     }
 
+    /// A second copy of ours is removed, with the group only it filled; a
+    /// group the person left empty is theirs and stays.
     #[test]
-    fn prunes_empty_groups_and_collapses_duplicates() {
+    fn collapses_duplicates_and_keeps_a_group_it_did_not_empty() {
+        let ours = hook_command(spec("claude"), "attention").unwrap();
         let input = json!({
             "hooks": {
                 "Notification": [
                     { "hooks": [] },
-                    { "hooks": [ { "type": "command", "command": hook_command(spec("claude"), "attention").unwrap() } ] }
+                    { "hooks": [ { "type": "command", "command": ours } ] },
+                    { "hooks": [ { "type": "command", "command": ours } ] }
                 ]
             }
         });
         let out = merge_hooks(input, spec("claude")).unwrap();
-        assert_eq!(hook_count(&out, "Notification"), 1);
-        assert!(command(&out, "Notification", 0).contains("notify;Hylla;attention"));
+        assert_eq!(hook_count(&out, "Notification"), 2, "{out}");
+        assert_eq!(out["hooks"]["Notification"][0], json!({ "hooks": [] }));
+        assert!(command(&out, "Notification", 1).contains("notify;Hylla;attention"));
     }
 
     #[cfg(unix)]
