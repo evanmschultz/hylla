@@ -19018,3 +19018,14 @@ with Details folded; anything else opens unfolded.
 
 Broken if: a restart empties the bell; a notice disappears without being cleared or opened; old
 notices are dropped without the person clearing them.
+
+## DL-615 · EVERY LAYOUT CHOICE IS KEPT; SIDEBARS OPEN AT THEIR MINIMUM WIDTH (dev-ruled 2026-10-11; extends DL-606)
+
+1. **Every layout choice stays exactly as the person last left it**: sidebar and right-sidebar
+   widths, terminal splits, board size and the rest. It survives closing and reopening, quitting
+   and relaunching, and an app update.
+2. **Both sidebars, when open, default to their minimum width**: the narrowest they can be dragged
+   before they close. A default is used only where the person has set nothing.
+
+Broken if: a size the person set is lost after a close, relaunch or update; a sidebar first opens
+wider than its minimum.
