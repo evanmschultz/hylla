@@ -285,8 +285,13 @@ def hands_the_cli_only_the_lane_data_dir_whatever_the_caller_says():
             fail("a caller-only variable reached the CLI")
         if rec["argv"] != ["serve"]:
             fail(f"the CLI ran as {rec['argv']}, not `hylla serve`")
-        if os.path.realpath(rec["cwd"]) != os.path.realpath(testdir):
-            fail(f"the CLI ran in {rec['cwd']}, not the lane test dir {testdir}")
+        # The serve's project is a git repository inside the lane test dir, so an attached file
+        # from elsewhere is copied there, never into the caller's checkout.
+        project = os.path.join(testdir, "project")
+        if os.path.realpath(rec["cwd"]) != os.path.realpath(project):
+            fail(f"the CLI ran in {rec['cwd']}, not the lane test dir's project {project}")
+        if not os.path.isdir(os.path.join(project, ".git")):
+            fail(f"the lane test dir's project {project} is not a git repository")
 
 
 @case
@@ -602,6 +607,16 @@ def the_real_cli_lands_the_batch_in_the_lane_data_and_reports_its_refusals():
                               "--attach", shot)
         if code != 0 or "card seed-c" not in out or "landed 2 item(s)" not in out:
             fail(f"real CLI, create + attach: exit {code}\nstdout: {out}\nstderr: {err}")
+        # The shot is outside the seed's project, so it is copied into the project inside the
+        # lane test dir, where release deletes it, never linked where it lies.
+        copies = os.path.join(os.path.dirname(data), "project", ".hylla", "attachments")
+        landed = os.listdir(copies) if os.path.isdir(copies) else []
+        if len(landed) != 1:
+            fail(f"real CLI, create + attach: {copies} holds {landed}, not the one copy")
+        else:
+            with open(os.path.join(copies, landed[0]), "rb") as fh:
+                if fh.read() != b"\x89PNG\r\n\x1a\nbody":
+                    fail(f"real CLI, create + attach: the copy {landed[0]} differs from the shot")
         # A file that is not there refuses the whole batch, naming the attach item, and the card
         # the same batch would create does not land.
         missing = os.path.join(BOX, "no-such-shot.png")
