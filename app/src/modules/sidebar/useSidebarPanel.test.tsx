@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import {
+  clearLayoutRowIpc,
+  layoutRowIpc,
+} from "@/modules/workbench/layoutIpc.test-support";
+import { flushWorkbench, initWorkbench } from "@/modules/workbench/store";
 import { act, renderHook } from "@testing-library/react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,8 +36,8 @@ const PANELS = [
  * The resizable panel's handle, at the true boundary: a third-party
  * library's panel, folded and unfolded as it would be.
  */
-function fakePanel(): PanelImperativeHandle {
-  let collapsed = false;
+function fakePanel(startCollapsed = false): PanelImperativeHandle {
+  let collapsed = startCollapsed;
   return {
     collapse: () => {
       collapsed = true;
@@ -57,14 +62,19 @@ beforeEach(() => {
     }),
   );
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  clearLayoutRowIpc();
+});
 
 function mount() {
   const explorer = { current: null };
   const hook = renderHook(() => useSidebarLayout(PANELS, explorer));
-  hook.result.current.groups.secondary.panelRef.current = fakePanel();
+  hook.result.current.groups.secondary.panelRef.current = fakePanel(
+    hook.result.current.groups.secondary.initialCollapsed,
+  );
   const secondary = () => hook.result.current.groups.secondary;
-  return { secondary };
+  return { secondary, unmount: hook.unmount };
 }
 
 describe("a sidebar keeps the view the person chose", () => {
@@ -94,5 +104,24 @@ describe("a sidebar keeps the view the person chose", () => {
     act(() => secondary().persistCollapsed(true));
     act(() => secondary().persistCollapsed(false));
     expect(secondary().activeView).toBe("board");
+  });
+
+  it("shows it again when a sidebar folded before a relaunch is unfolded", async () => {
+    // The row the desktop keeps in settings.db, across the two launches.
+    const { client } = layoutRowIpc();
+    await initWorkbench({ persist: true, client });
+    const first = mount();
+    expect(first.secondary().activeView).toBe("board");
+    act(() => first.secondary().toggle());
+    await flushWorkbench();
+    first.unmount();
+
+    await initWorkbench({ persist: true, client });
+    const second = mount();
+    expect(second.secondary().activeView).toBeNull();
+    act(() => second.secondary().toggle());
+    expect(second.secondary().activeView).toBe("board");
+    second.unmount();
+    await initWorkbench({ persist: false });
   });
 });
