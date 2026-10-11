@@ -17,8 +17,22 @@ const tauri = vi.hoisted(() => {
 });
 vi.mock("@tauri-apps/api/event", () => ({ listen: tauri.listen }));
 
-const sent = vi.hoisted(() => ({ sendNotice: vi.fn(async () => null) }));
-vi.mock("@/modules/notices/send", () => sent);
+// The desktop is the boundary: the real notice path runs up to the IPC call.
+const core = vi.hoisted(() => ({
+  invoke: vi.fn(async (_cmd: string, _args?: unknown) => ({
+    desktop: "system",
+    phone: "sent",
+    phoneError: null,
+  })),
+}));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: core.invoke }));
+
+/** Every notice request the page handed the desktop. */
+function posted(): Record<string, unknown>[] {
+  return core.invoke.mock.calls
+    .filter(([cmd]) => cmd === "hylla_notice_post")
+    .map(([, args]) => (args as { request: Record<string, unknown> }).request);
+}
 
 vi.mock("@/modules/agents/lib/useWindowFocus", () => ({
   useWindowFocus: () => false,
@@ -43,7 +57,7 @@ import { AgentNotificationsBridge } from "./AgentNotificationsBridge";
 afterEach(() => {
   cleanup();
   tauri.handlers.clear();
-  sent.sendNotice.mockClear();
+  core.invoke.mockClear();
   vi.mocked(osNotify).mockClear();
   useAgentStore.setState({ sessions: {}, notifications: [] });
 });
@@ -84,7 +98,7 @@ describe("terminal attention as a notice", () => {
     // real lane app: five macOS notices and five phone pushes in 5 ms.
     for (let i = 0; i < 5; i++) signal({ id: 1, kind: "attention" });
 
-    expect(sent.sendNotice).toHaveBeenCalledTimes(1);
+    expect(posted()).toHaveLength(1);
   });
 
   it("asks again only after the terminal's state changes", async () => {
@@ -97,7 +111,7 @@ describe("terminal attention as a notice", () => {
     signal({ id: 1, kind: "finished" });
     signal({ id: 1, kind: "attention" });
 
-    expect(sent.sendNotice).toHaveBeenCalledTimes(3);
+    expect(posted()).toHaveLength(3);
   });
 
   it("in a private tab carries the fixed words and is marked private", async () => {
@@ -105,15 +119,27 @@ describe("terminal attention as a notice", () => {
 
     signal({ id: 1, kind: "attention" });
 
-    const [request] = sent.sendNotice.mock.calls[0] as unknown as [
-      Record<string, unknown>,
-    ];
-    expect(request).toMatchObject({
+    expect(posted()[0]).toMatchObject({
       kind: "attention",
       title: PRIVATE_TITLE.attention,
       body: "",
       private: true,
     });
+  });
+
+  // The desktop skips the phone for an idle prompt a board question from the
+  // same terminal already covered, so the page must say which wait it is.
+  it("tells the desktop whether the wait is the agent's idle prompt", async () => {
+    const signal = await started(tabs());
+
+    signal({ id: 1, kind: "attention", idle: true });
+    signal({ id: 1, kind: "working", idle: false });
+    signal({ id: 1, kind: "attention", idle: false });
+
+    expect(posted().map((r) => [r.kind, r.idle])).toEqual([
+      ["attention", true],
+      ["attention", false],
+    ]);
   });
 });
 
@@ -129,7 +155,7 @@ describe("the existing 'Coding agent notifications' switch", () => {
     signal({ id: 1, kind: "attention" });
     signal({ id: 1, kind: "finished" });
 
-    expect(sent.sendNotice).not.toHaveBeenCalled();
+    expect(posted()).toEqual([]);
     expect(osNotify).not.toHaveBeenCalled();
   });
 });

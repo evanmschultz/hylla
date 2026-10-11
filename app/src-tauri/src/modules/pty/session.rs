@@ -509,7 +509,7 @@ pub fn spawn<R: Runtime>(
     on_exit: Channel<i32>,
 ) -> Result<(Arc<Session>, PtySize), String> {
     let cascade = fanout_cascade(&app)?;
-    let cmd = shell_init::build_command(cwd, workspace, blocks, shell)?;
+    let cmd = terminal_command(id, cwd, workspace, blocks, shell)?;
     let host = app_host(app, id);
     let size = PtySize {
         rows,
@@ -546,6 +546,24 @@ pub fn spawn<R: Runtime>(
         on_data,
         on_exit,
     )
+}
+
+/// The shell terminal `id` runs, named in its environment: an agent there,
+/// and the `hylla serve` it starts, inherit the name, so a question raised
+/// from this terminal names it.
+fn terminal_command(
+    id: u32,
+    cwd: Option<String>,
+    workspace: WorkspaceEnv,
+    blocks: bool,
+    shell: Option<String>,
+) -> Result<CommandBuilder, String> {
+    let mut cmd = shell_init::build_command(cwd, workspace, blocks, shell)?;
+    cmd.env(
+        hylla_config::TERMINAL_IDENTITY_VAR,
+        super::ids::identity(id)?,
+    );
+    Ok(cmd)
 }
 
 /// Per spawn, so a phone-link edit reaches the next terminal opened.
@@ -1476,6 +1494,31 @@ mod tests {
             String::from_utf8_lossy(&viewer),
             String::from_utf8_lossy(&desktop)
         );
+    }
+
+    /// Every terminal's shell carries the terminal's own name, the one the
+    /// app looks a covered wait up by, and two terminals never share one.
+    #[test]
+    fn a_terminals_shell_carries_its_own_name() {
+        let name_of = |id: u32| {
+            let cmd = super::terminal_command(
+                id,
+                None,
+                WorkspaceEnv::from_option(None),
+                false,
+                Some("/bin/sh".to_owned()),
+            )
+            .expect("command");
+            cmd.get_env(hylla_config::TERMINAL_IDENTITY_VAR)
+                .and_then(|v| v.to_str())
+                .map(str::to_owned)
+        };
+        let first = name_of(7101).expect("the shell is named");
+        assert_eq!(
+            Some(first.as_str()),
+            super::super::ids::identity(7101).ok().as_deref()
+        );
+        assert_ne!(name_of(7102), Some(first));
     }
 
     /// Each approval prompt in one agent turn is its own wait. The person

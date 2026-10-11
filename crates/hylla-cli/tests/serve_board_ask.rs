@@ -75,7 +75,10 @@ fn serve_with(
     pin: &[&str],
     calls: &[(&str, Value)],
 ) -> Vec<Value> {
+    // A run inside one of the app's terminals inherits its name; only a test
+    // that declares one gets one.
     let mut child = settings_rows::hylla(config)
+        .env_remove(hylla_config::TERMINAL_IDENTITY_VAR)
         .envs(vars.iter().copied())
         .arg("serve")
         .args(pin)
@@ -909,6 +912,105 @@ fn a_failing_sink_keeps_the_question_and_reports_the_failure() {
         .map(|q| &q["node_id"])
         .collect();
     assert_eq!(ids, [&json!(question), &json!(follow_id)], "{board}");
+}
+
+/// The unanswered questions in `data_dir`'s `work.db` asked from `terminal`,
+/// read the way the desktop reads them.
+fn open_from(data_dir: &Path, terminal: &str) -> Vec<String> {
+    let data_dir = camino::Utf8Path::from_path(data_dir).expect("utf8 data dir");
+    tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(async {
+            let mut cascade = hylla_config::Cascade::new();
+            hylla_config::push_shipped_defaults(&mut cascade).expect("shipped definitions");
+            cascade.push(
+                hylla_config::Layer::defaults(&format!("data_dir = {:?}\n", data_dir.as_str()))
+                    .expect("data dir layer"),
+            );
+            let dirs = hylla_config::resolve_data_dirs(&cascade, None).expect("data dirs");
+            let work = hylla_work::WorkGraph::open_at(&dirs.work_db().path, &cascade)
+                .await
+                .expect("work.db");
+            work.open_questions_from(terminal)
+                .await
+                .expect("read")
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        })
+}
+
+const TERMINAL: &str = "0b6f2d1e-58c4-4a57-9d3e-7f1c2a9b4e60.7";
+
+/// A serve started in one of the app's terminals names it on every question
+/// it raises, a follow-up included; one started outside any names none.
+#[test]
+fn a_serve_in_an_app_terminal_names_it_on_each_question_it_raises() {
+    let env = env();
+    let config = env.data_dir.as_path();
+    let in_terminal = [(hylla_config::TERMINAL_IDENTITY_VAR, TERMINAL)];
+    let card = ok(
+        config,
+        "hylla_card_create",
+        json!({"card_id": CARD, "author": ORCH, "column": COLUMN, "title": "Board columns",
+               "body": "Decide the review column."}),
+    );
+    assert_eq!(card["card_id"], json!(CARD), "{card}");
+    let outside = ok(
+        config,
+        "hylla_question_ask",
+        json!({"card_id": CARD, "author": ORCH, "title": "Outside?", "body": "Asked outside."}),
+    );
+    let asked = ok_with(
+        config,
+        &in_terminal,
+        "hylla_question_ask",
+        json!({"card_id": CARD, "author": ORCH, "title": TITLE, "body": BODY}),
+    );
+    let question = text(&asked["node_id"]).to_owned();
+    let followed = ok_with(
+        config,
+        &in_terminal,
+        "hylla_question_answer",
+        json!({"question_id": text(&outside["node_id"]), "author": REVIEWER,
+               "body": "Which board?", "follow_up": {"title": "Which board?"}}),
+    );
+    let follow_up = text(&followed["node_id"]).to_owned();
+
+    let mut want = vec![question.clone(), follow_up];
+    want.sort();
+    assert_eq!(open_from(config, TERMINAL), want);
+
+    person::answer(config, &question, "the left one");
+    assert_eq!(
+        open_from(config, TERMINAL),
+        want[..]
+            .iter()
+            .filter(|id| **id != question)
+            .cloned()
+            .collect::<Vec<_>>(),
+        "an answered question still names its terminal as waiting"
+    );
+}
+
+/// A terminal name the app could never have written refuses startup by name.
+#[test]
+fn a_terminal_name_the_app_never_writes_refuses_serve_startup() {
+    let env = env();
+    let output = settings_rows::hylla(&env.data_dir)
+        .arg("serve")
+        .env(hylla_config::TERMINAL_IDENTITY_VAR, "not a name")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run serve");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "serve must refuse: {stderr}");
+    assert!(
+        stderr.contains(hylla_config::TERMINAL_IDENTITY_VAR),
+        "{stderr}"
+    );
 }
 
 /// `settings set` refuses an incomplete sink, so the incomplete declaration

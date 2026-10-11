@@ -309,6 +309,7 @@ function request(): NoticeRequest {
     windowFocused: true,
     looking: false,
     private: false,
+    idle: false,
   };
 }
 

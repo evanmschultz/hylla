@@ -35,6 +35,8 @@ export type NoticeRequest = {
   looking: boolean;
   /** A private tab: fixed words only, and nothing reaches the phone. */
   private: boolean;
+  /** A terminal's wait that is its agent's idle prompt: nothing was asked. */
+  idle: boolean;
 };
 
 export type DesktopRoute = "system" | "in_app" | "seen" | "off" | "short";
@@ -44,6 +46,7 @@ export type PhoneRoute =
   | "off"
   | "short"
   | "by_board"
+  | "covered"
   | "private"
   | "sink_off"
   | "failed";

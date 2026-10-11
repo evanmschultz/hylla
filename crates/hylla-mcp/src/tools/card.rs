@@ -3004,6 +3004,7 @@ impl HyllaServer {
                 body,
                 refs,
                 to: Vec::new(),
+                terminal: self.terminal_identity().map(str::to_owned),
             },
             related,
             files: Vec::new(),
@@ -3450,7 +3451,12 @@ impl HyllaServer {
             });
         }
         let asked = work
-            .ask_about_card(card, author, limits)
+            .ask_about_card(
+                card,
+                author,
+                limits,
+                self.terminal_identity().map(str::to_owned),
+            )
             .await
             .map_err(not_raised)?;
         let pushed = self
@@ -4242,6 +4248,7 @@ impl HyllaServer {
                             refs,
                             // A follow-up is a reply, so it goes to whoever asked.
                             to: vec![question.author.as_str().to_owned()],
+                            terminal: self.terminal_identity().map(str::to_owned),
                         },
                         limits,
                         &related,

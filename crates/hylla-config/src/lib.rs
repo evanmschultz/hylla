@@ -39,6 +39,7 @@ pub mod shipped;
 pub mod skip_list;
 pub mod split_size;
 pub mod storage_write;
+pub mod terminal_identity;
 pub mod thresholds;
 pub mod vector_search;
 pub mod weights;
@@ -105,6 +106,9 @@ pub use skip_list::{
 pub use split_size::{SPLIT_DEFAULTS_TOML, SPLIT_MAX_CHARS_KEY, resolve_split_max_chars};
 pub use storage_write::{
     STORAGE_WRITE_DEFAULTS_TOML, StorageWriteContention, resolve_storage_write_contention,
+};
+pub use terminal_identity::{
+    TERMINAL_IDENTITY_VAR, TerminalIdentityError, terminal_identity, terminal_identity_refusal,
 };
 pub use thresholds::{ModelThresholds, ThresholdTable};
 pub use vector_search::{
@@ -816,7 +820,7 @@ mod env_lock_scan_tests {
     /// call site and would otherwise be invisible to the scan. Entries with no
     /// call site in the crate today are deliberate: a listed shape that nobody
     /// writes costs nothing, an unlisted one that someone writes is a hole.
-    const ENV_CALLS: [&str; 21] = [
+    const ENV_CALLS: [&str; 22] = [
         "env::var(",
         "env::var_os(",
         "env::vars(",
@@ -838,6 +842,7 @@ mod env_lock_scan_tests {
         "sessions_test_faults(",
         "sessions_test_fault(",
         "hylla_env_names(",
+        "terminal_identity(",
     ];
 
     /// [`super::RestoreVar`] methods that touch the environment ON BEHALF of a

@@ -1047,6 +1047,7 @@ async fn an_agents_column_change_needs_the_persons_yes_to_exactly_it() {
         body: text.to_owned(),
         refs: Vec::new(),
         to: Vec::new(),
+        terminal: None,
     };
     let rename = ColumnChange::Rename {
         name: "backlog".to_owned(),

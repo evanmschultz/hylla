@@ -448,6 +448,9 @@ pub struct HyllaServer {
     /// The phone app a push opens, read from this root's settings. `None` =
     /// pushes carry no tap target rather than a guessed one.
     question_link: Option<hylla_settings::QuestionLink>,
+    /// The desktop terminal this serve runs in, stamped on every question it
+    /// raises. `None` outside a terminal the app started.
+    terminal_identity: Option<String>,
     /// The card and author this serve's agent is pinned to. `None` = no card
     /// pin: agent card tools refuse, and only then may `hylla_board_get` answer.
     card_pin: Option<tools::card::CardPin>,
@@ -714,6 +717,7 @@ impl HyllaServer {
             notify: None,
             apns: notify::apns::ApnsSender::apple(),
             question_link: None,
+            terminal_identity: None,
             card_pin: None,
             board_channel: None,
             prompt_profile: None,
@@ -951,6 +955,18 @@ impl HyllaServer {
 
     pub(crate) fn notify(&self) -> Option<&hylla_config::NotifyConfig> {
         self.notify.as_ref()
+    }
+
+    /// Wires the desktop terminal this serve runs in, so each question it
+    /// raises names it and the app can tell that terminal's wait is covered.
+    #[must_use]
+    pub fn with_terminal_identity(mut self, terminal: String) -> Self {
+        self.terminal_identity = Some(terminal);
+        self
+    }
+
+    pub(crate) fn terminal_identity(&self) -> Option<&str> {
+        self.terminal_identity.as_deref()
     }
 
     /// Sends Apple push through `apns` instead of Apple's own hosts: a test

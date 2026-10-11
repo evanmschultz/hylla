@@ -103,16 +103,42 @@ fn tmux_branch(payload: &str) -> String {
     )
 }
 
+/// The event a Claude wait marks when Claude Code says the wait is its idle
+/// prompt: the turn ended and nothing was asked. The app tells it from every
+/// other wait, because a board question from the same terminal may already
+/// have reached the person about it.
+pub(crate) const IDLE_EVENT: &str = "idle";
+
+/// Matches the hook input's `notification_type` field set to `idle_prompt`,
+/// as JSON writes it. A quote inside a string value is escaped, so message
+/// text cannot match.
+const IDLE_PROMPT_INPUT: &str = r#""notification_type"[[:space:]]*:[[:space:]]*"idle_prompt""#;
+
 fn hook_command(spec: &AgentSpec, event: &str) -> Result<String, String> {
     match spec.delivery {
-        Delivery::TerminalSequence => {
-            let tmux = tmux_branch(&format!("{MARKER}{event}"));
+        // Claude's wait reads its input to say which wait it is. Input from a
+        // terminal is a person, not the agent, and reading it would wait on them.
+        Delivery::TerminalSequence if event == "attention" => {
+            let idle = claude_marker(IDLE_EVENT);
+            let other = claude_marker(event);
             Ok(format!(
-                r#"if [ -n "${TERMINAL_ENV}" ]; then {tmux} printf '{{"terminalSequence":"\\u001b]777;{MARKER}{event}\\u0007"}}'; fi; fi; true"#
+                r#"if [ -n "${TERMINAL_ENV}" ]; then if [ ! -t 0 ] && grep -Eq '{IDLE_PROMPT_INPUT}'; then {idle}; else {other}; fi; fi; true"#
+            ))
+        }
+        Delivery::TerminalSequence => {
+            let marker = claude_marker(event);
+            Ok(format!(
+                r#"if [ -n "${TERMINAL_ENV}" ]; then {marker}; fi; true"#
             ))
         }
         Delivery::Osc => osc_command(spec.agent, event),
     }
+}
+
+/// Hands Claude Code `event`'s marker, or writes it onto the tmux pane.
+fn claude_marker(event: &str) -> String {
+    let tmux = tmux_branch(&format!("{MARKER}{event}"));
+    format!(r#"{tmux} printf '{{"terminalSequence":"\\u001b]777;{MARKER}{event}\\u0007"}}'; fi"#)
 }
 
 // Marker to the tty, then `{}` on stdout: Codex/Gemini require a JSON no-op.
@@ -426,6 +452,65 @@ mod tests {
         assert!(command(&out, "Stop", 0).contains(r#"[ -n "$HYLLA_TERMINAL" ]"#));
         assert!(command(&out, "Stop", 0).contains("terminalSequence"));
         assert!(!command(&out, "Stop", 0).contains("/dev/tty"));
+    }
+
+    /// The sequence a Claude hook hands back, as Claude Code reads it.
+    #[cfg(unix)]
+    fn sequence(stdout: &str) -> String {
+        let v: Value = serde_json::from_str(stdout).expect("the hook prints JSON");
+        v["terminalSequence"]
+            .as_str()
+            .expect("a terminalSequence")
+            .to_owned()
+    }
+
+    fn notification(kind: &str, message: &str) -> String {
+        json!({
+            "session_id": "s", "transcript_path": "/t.jsonl", "cwd": "/",
+            "hook_event_name": "Notification", "message": message,
+            "notification_type": kind,
+        })
+        .to_string()
+    }
+
+    /// Claude's wait hook says which wait it is: the idle prompt (Claude
+    /// Code's `idle_prompt`, nothing asked) apart from every other, from the
+    /// type in its input and never from the message text.
+    #[cfg(unix)]
+    #[test]
+    fn claudes_wait_hook_tells_the_idle_prompt_from_every_other_wait() {
+        let cmd = hook_command(spec("claude"), "attention").expect("command");
+        let idle = notification("idle_prompt", "Claude is waiting for your input");
+        let (out, tty) = run_hook_with(&cmd, true, &[], &idle);
+        assert_eq!(sequence(&out), "\u{1b}]777;notify;Hylla;idle\u{7}");
+        assert!(tty.is_empty());
+        for (kind, message) in [
+            (
+                "permission_prompt",
+                "Claude needs your permission to use Bash",
+            ),
+            ("elicitation_dialog", "Claude needs your input"),
+            (
+                "permission_prompt",
+                r#"say "notification_type": "idle_prompt""#,
+            ),
+        ] {
+            let (out, _) = run_hook_with(&cmd, true, &[], &notification(kind, message));
+            assert_eq!(
+                sequence(&out),
+                "\u{1b}]777;notify;Hylla;attention\u{7}",
+                "{kind}: {message}"
+            );
+        }
+        let (out, tty) = run_hook_with(&cmd, true, IN_TMUX, &idle);
+        assert_eq!(out, "");
+        assert_eq!(tty, b"\x1bPtmux;\x1b\x1b]777;notify;Hylla;idle\x07\x1b\\");
+        let (out, tty) = run_hook_with(&cmd, false, &[], &idle);
+        assert_eq!(
+            (out.as_str(), tty.is_empty()),
+            ("", true),
+            "a hook outside a Hylla terminal said something"
+        );
     }
 
     #[test]
@@ -758,6 +843,18 @@ mod tests {
 
     #[cfg(unix)]
     fn run_hook(cmd: &str, gate: bool, tmux_env: &[(&str, &str)]) -> (String, Vec<u8>) {
+        run_hook_with(cmd, gate, tmux_env, "")
+    }
+
+    /// [`run_hook`] with the hook's input on stdin, as the agent writes it.
+    #[cfg(unix)]
+    fn run_hook_with(
+        cmd: &str,
+        gate: bool,
+        tmux_env: &[(&str, &str)],
+        stdin: &str,
+    ) -> (String, Vec<u8>) {
+        use std::io::Write as _;
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let tty = dir.path().join("tty");
@@ -780,8 +877,17 @@ mod tests {
         if gate {
             c.env(TERMINAL_ENV, "1");
         }
-        c.envs(tmux_env.iter().copied());
-        let out = c.output().unwrap();
+        c.envs(tmux_env.iter().copied())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        // A hook that never reads its input may exit before it is written.
+        match child.stdin.take().unwrap().write_all(stdin.as_bytes()) {
+            Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => panic!("stdin: {e}"),
+            _ => {}
+        }
+        let out = child.wait_with_output().unwrap();
         assert!(out.status.success(), "{out:?}");
         (
             String::from_utf8(out.stdout).unwrap(),

@@ -44,6 +44,15 @@ fn request(kind: NoticeKind) -> NoticeRequest {
         window_focused: false,
         looking: false,
         private: false,
+        idle: false,
+    }
+}
+
+/// A terminal's wait at its agent's idle prompt.
+fn idle() -> NoticeRequest {
+    NoticeRequest {
+        idle: true,
+        ..request(NoticeKind::Attention)
     }
 }
 
@@ -58,6 +67,11 @@ fn private(kind: NoticeKind) -> NoticeRequest {
         private: true,
         ..request(kind)
     }
+}
+
+/// [`decide`] for a request no board question covers.
+fn route(n: &Notices, r: &NoticeRequest, p: Presence) -> (DesktopRoute, PhoneRoute) {
+    decide(n, r, p, false)
 }
 
 const AT_DESK: Presence = Presence {
@@ -80,7 +94,7 @@ fn what_the_person_looks_at_in_the_focused_window_gets_no_notice_but_is_listed()
         looking: true,
         ..request(NoticeKind::Attention)
     };
-    assert_eq!(decide(&notices(), &looking, AT_DESK).0, DesktopRoute::Seen);
+    assert_eq!(route(&notices(), &looking, AT_DESK).0, DesktopRoute::Seen);
 }
 
 #[test]
@@ -90,7 +104,7 @@ fn a_focused_window_elsewhere_gets_a_toast_and_an_unfocused_one_a_system_notice(
         ..request(NoticeKind::Attention)
     };
     assert_eq!(
-        decide(&notices(), &elsewhere, AT_DESK).0,
+        route(&notices(), &elsewhere, AT_DESK).0,
         DesktopRoute::InApp
     );
     // Looking at the tab without window focus is not looking: another app is in front.
@@ -98,7 +112,7 @@ fn a_focused_window_elsewhere_gets_a_toast_and_an_unfocused_one_a_system_notice(
         looking: true,
         ..request(NoticeKind::Attention)
     };
-    assert_eq!(decide(&notices(), &behind, AT_DESK).0, DesktopRoute::System);
+    assert_eq!(route(&notices(), &behind, AT_DESK).0, DesktopRoute::System);
 }
 
 /// The real app and the developer's dev build put a notice in front of the
@@ -212,9 +226,9 @@ fn a_test_build_clears_earlier_notices_at_launch() {
 #[test]
 fn the_phone_hears_only_when_the_desktop_is_not_in_use_or_a_phone_is_on_the_link() {
     let r = request(NoticeKind::Attention);
-    assert_eq!(decide(&notices(), &r, AT_DESK).1, PhoneRoute::DesktopInUse);
-    assert_eq!(decide(&notices(), &r, AWAY).1, PhoneRoute::Sent);
-    assert_eq!(decide(&notices(), &r, ON_PHONE).1, PhoneRoute::Sent);
+    assert_eq!(route(&notices(), &r, AT_DESK).1, PhoneRoute::DesktopInUse);
+    assert_eq!(route(&notices(), &r, AWAY).1, PhoneRoute::Sent);
+    assert_eq!(route(&notices(), &r, ON_PHONE).1, PhoneRoute::Sent);
 }
 
 #[test]
@@ -222,17 +236,17 @@ fn each_device_measures_a_long_command_against_its_own_declared_time() {
     let mut r = request(NoticeKind::LongCommand);
     r.duration_ms = Some(29_999);
     assert_eq!(
-        decide(&notices(), &r, AWAY),
+        route(&notices(), &r, AWAY),
         (DesktopRoute::Short, PhoneRoute::Short)
     );
     r.duration_ms = Some(30_000);
     assert_eq!(
-        decide(&notices(), &r, AWAY),
+        route(&notices(), &r, AWAY),
         (DesktopRoute::System, PhoneRoute::Short)
     );
     r.duration_ms = Some(60_000);
     assert_eq!(
-        decide(&notices(), &r, AWAY),
+        route(&notices(), &r, AWAY),
         (DesktopRoute::System, PhoneRoute::Sent)
     );
 }
@@ -242,13 +256,10 @@ fn a_kind_turned_off_on_one_device_stays_on_the_other() {
     let mut n = notices();
     n.desktop.attention = false;
     let r = request(NoticeKind::Attention);
-    assert_eq!(decide(&n, &r, AWAY), (DesktopRoute::Off, PhoneRoute::Sent));
+    assert_eq!(route(&n, &r, AWAY), (DesktopRoute::Off, PhoneRoute::Sent));
     let mut n = notices();
     n.phone.attention = false;
-    assert_eq!(
-        decide(&n, &r, AWAY),
-        (DesktopRoute::System, PhoneRoute::Off)
-    );
+    assert_eq!(route(&n, &r, AWAY), (DesktopRoute::System, PhoneRoute::Off));
 }
 
 /// `hylla serve` pushes a question when it is asked; a second push from the
@@ -262,7 +273,7 @@ fn a_board_question_reaches_the_desktop_and_is_never_pushed_twice() {
         ..request(NoticeKind::Question)
     };
     assert_eq!(
-        decide(&notices(), &q, AWAY),
+        route(&notices(), &q, AWAY),
         (DesktopRoute::System, PhoneRoute::ByBoard)
     );
 }
@@ -290,9 +301,21 @@ fn the_request_and_outcome_wire_shapes_are_what_the_webview_speaks() {
     let r: NoticeRequest = serde_json::from_value(serde_json::json!({
         "kind": "long_command", "title": "t", "body": "b", "durationMs": 5,
         "target": {"kind": "terminal", "tabId": 1, "leafId": 2, "session": 9},
-        "windowFocused": true, "looking": false, "private": false
+        "windowFocused": true, "looking": false, "private": false, "idle": false
     }))
     .expect("parses");
+    // A webview that does not say whether the wait is idle is refused, never
+    // read as one way or the other.
+    assert!(serde_json::from_value::<NoticeRequest>(serde_json::json!({
+        "kind": "attention", "title": "t", "body": "b", "durationMs": null,
+        "target": {"kind": "terminal", "tabId": 1, "leafId": 2, "session": 9},
+        "windowFocused": true, "looking": false, "private": false
+    }))
+    .is_err());
+    assert_eq!(
+        serde_json::to_value(PhoneRoute::Covered).unwrap(),
+        serde_json::json!("covered")
+    );
     assert_eq!(
         r.target,
         NoticeTarget::Terminal {
@@ -625,15 +648,43 @@ async fn settings_declared(base: &str) -> SettingsDb {
     db
 }
 
-/// Runs [`deliver`] with `presence`, counting the system notices it shows.
+/// Runs [`deliver`] with `presence`, counting the system notices it shows,
+/// against a `work.db` holding no question.
 async fn deliver_counting(
     db: &SettingsDb,
+    r: &NoticeRequest,
+    presence: Presence,
+) -> (Result<NoticeOutcome, String>, usize) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open_work(&dir).await;
+    deliver_against(db, &work, r, presence).await
+}
+
+/// The real `work.db` the app reads, in a fresh data directory under `dir`.
+async fn open_work(dir: &tempfile::TempDir) -> WorkGraph {
+    std::fs::create_dir_all(dir.path().join("data")).expect("data dir");
+    crate::hylla::test_runner_work(dir.path()).await
+}
+
+/// The data directory's name in front of every terminal name these tests use.
+const NAMESPACE: &str = "0b6f2d1e-58c4-4a57-9d3e-7f1c2a9b4e60";
+
+/// Names session `id` as the app's shells carry it.
+fn terminal_name(id: u32) -> String {
+    format!("{NAMESPACE}.{id}")
+}
+
+/// [`deliver_counting`] against `work`, naming terminals by [`terminal_name`].
+async fn deliver_against(
+    db: &SettingsDb,
+    work: &WorkGraph,
     r: &NoticeRequest,
     presence: Presence,
 ) -> (Result<NoticeOutcome, String>, usize) {
     let mut shown = 0;
     let outcome = deliver(
         db,
+        work,
         r,
         |_| presence,
         |_| {
@@ -641,9 +692,181 @@ async fn deliver_counting(
             Ok(())
         },
         |_| Some(4242),
+        |id| Ok(terminal_name(id)),
     )
     .await;
     (outcome, shown)
+}
+
+/// The idle prompt is the one wait a board question can already have told the
+/// person about; every other wait still reaches the phone, and the desktop's
+/// route never changes.
+#[test]
+fn only_an_idle_prompt_a_board_question_covers_skips_the_phone() {
+    let n = notices();
+    assert_eq!(
+        decide(&n, &idle(), AWAY, true),
+        (DesktopRoute::System, PhoneRoute::Covered)
+    );
+    assert_eq!(
+        decide(&n, &idle(), AWAY, false),
+        (DesktopRoute::System, PhoneRoute::Sent)
+    );
+    assert_eq!(
+        decide(&n, &request(NoticeKind::Attention), AWAY, true),
+        (DesktopRoute::System, PhoneRoute::Sent),
+        "a permission prompt is a new ask the question did not cover"
+    );
+    assert_eq!(
+        decide(&n, &idle(), AT_DESK, true),
+        (DesktopRoute::System, PhoneRoute::DesktopInUse)
+    );
+    let private_idle = NoticeRequest {
+        idle: true,
+        ..private(NoticeKind::Attention)
+    };
+    assert_eq!(decide(&n, &private_idle, AWAY, true).1, PhoneRoute::Private);
+}
+
+#[test]
+fn only_a_terminals_wait_can_be_an_idle_prompt() {
+    assert_eq!(check(&idle()), Ok(()));
+    let long = NoticeRequest {
+        idle: true,
+        ..request(NoticeKind::LongCommand)
+    };
+    assert_eq!(check(&long), Err(NoticeRefusal::StrayIdle));
+    let question = NoticeRequest {
+        idle: true,
+        target: NoticeTarget::Question {
+            question_id: "q".into(),
+        },
+        ..request(NoticeKind::Attention)
+    };
+    assert_eq!(check(&question), Err(NoticeRefusal::StrayIdle));
+}
+
+/// Asks a question on a fresh card from terminal `terminal`, as `hylla serve`
+/// in that terminal writes it.
+async fn ask_from(work: &WorkGraph, key: &str, terminal: Option<String>) -> hylla_work::WorkNode {
+    let author = || hylla_work::Author::new("orchestrator").expect("author");
+    let card = work
+        .create_card(
+            hylla_work::NewCard {
+                key: key.to_owned(),
+                author: author(),
+                title: format!("card {key}"),
+                column: "todo".to_owned(),
+                body: String::new(),
+                to: Vec::new(),
+            },
+            &hylla_work::DeclaredColumns::new(["todo"]).expect("columns"),
+        )
+        .await
+        .expect("card");
+    let cascade = crate::hylla::test_cascade(std::path::Path::new("/"));
+    work.ask(
+        &card.id,
+        hylla_work::NewQuestion {
+            key: format!("q-{key}"),
+            author: author(),
+            title: "Which one?".to_owned(),
+            body: "Pick one.".to_owned(),
+            refs: Vec::new(),
+            to: Vec::new(),
+            terminal,
+        },
+        &hylla_work::WorkLimits::resolve(&cascade).expect("limits"),
+        &[],
+    )
+    .await
+    .expect("question")
+}
+
+/// End to end on a real `work.db` and the declared sink: terminal 42 asked a
+/// question, so its idle prompt sends nothing to the phone; its permission
+/// prompt, and terminal 43's idle prompt, still do; once the person answers,
+/// terminal 42's idle prompt reaches the phone again.
+#[tokio::test]
+async fn an_idle_prompt_is_pushed_unless_an_open_question_from_its_terminal_was() {
+    let (base, log) = spawn_recording_fixture_server(200, Vec::new());
+    let db = settings_declared(&base).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open_work(&dir).await;
+    let pushes = || log.lock().expect("log").len();
+    let session = |id: u32, r: NoticeRequest| NoticeRequest {
+        target: NoticeTarget::Terminal {
+            tab_id: 3,
+            leaf_id: 7,
+            session: Some(id),
+        },
+        ..r
+    };
+
+    ask_from(&work, "elsewhere", None).await;
+    let (outcome, _) = deliver_against(&db, &work, &session(42, idle()), AWAY).await;
+    assert_eq!(outcome.expect("idle").phone, PhoneRoute::Sent);
+    assert_eq!(pushes(), 1, "a question from no terminal covers none");
+
+    let asked = ask_from(&work, "here", Some(terminal_name(42))).await;
+    let (outcome, shown) = deliver_against(&db, &work, &session(42, idle()), AWAY).await;
+    let outcome = outcome.expect("covered");
+    assert_eq!(
+        (outcome.desktop, outcome.phone),
+        (DesktopRoute::System, PhoneRoute::Covered)
+    );
+    assert_eq!(shown, 1, "the desktop notice is unchanged");
+    assert_eq!(pushes(), 1, "a covered idle prompt reached the phone");
+
+    let permission = session(42, request(NoticeKind::Attention));
+    let (outcome, _) = deliver_against(&db, &work, &permission, AWAY).await;
+    assert_eq!(outcome.expect("permission").phone, PhoneRoute::Sent);
+    assert_eq!(pushes(), 2);
+
+    let (outcome, _) = deliver_against(&db, &work, &session(43, idle()), AWAY).await;
+    assert_eq!(outcome.expect("other terminal").phone, PhoneRoute::Sent);
+    assert_eq!(pushes(), 3);
+
+    work.answer(
+        &asked,
+        hylla_work::Author::new(hylla_work::DEVELOPER).expect("person"),
+        "this one",
+    )
+    .await
+    .expect("answer");
+    let (outcome, _) = deliver_against(&db, &work, &session(42, idle()), AWAY).await;
+    assert_eq!(outcome.expect("answered").phone, PhoneRoute::Sent);
+    assert_eq!(pushes(), 4);
+}
+
+/// A terminal that cannot be named leaves it unknown whether the person
+/// already heard: the phone route says so, and nothing is pushed.
+#[tokio::test]
+async fn an_idle_prompt_whose_terminal_cannot_be_named_fails_loudly() {
+    let (base, log) = spawn_recording_fixture_server(200, Vec::new());
+    let db = settings_declared(&base).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open_work(&dir).await;
+    let outcome = deliver(
+        &db,
+        &work,
+        &idle(),
+        |_| AWAY,
+        |_| Ok(()),
+        |_| Some(4242),
+        |_| Err("terminal names: the id file was never installed".to_owned()),
+    )
+    .await
+    .expect("delivered");
+    assert_eq!(outcome.phone, PhoneRoute::Failed);
+    assert!(
+        outcome
+            .phone_error
+            .as_deref()
+            .is_some_and(|e| e.contains("never installed")),
+        "{outcome:?}"
+    );
+    assert!(log.lock().expect("log").is_empty());
 }
 
 /// The system notice is shown for exactly the System route: never for a toast,
