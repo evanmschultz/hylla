@@ -1815,6 +1815,14 @@ def hooks_keep_what_others_wrote():
                 fail(f"{name} has no graph rebuild block")
     if lanes.hooks_problems(repo):
         fail(f"installed hooks still report problems: {lanes.hooks_problems(repo)}")
+    # A bare `python3` can be macOS's 3.9, where every block fails on import.
+    for name in lanes._hook_names():
+        with open(os.path.join(hooks, name)) as fh:
+            body = fh.read()
+        if "&& python3 -B" in body or "{ python3 -B" in body:
+            fail(f"{name} runs a bare python3, which may be too old for the tools:\n{body}")
+        if sys.executable not in body:
+            fail(f"{name} does not run the installing interpreter {sys.executable}:\n{body}")
     # graphify's block put back, as `graphify hook install` would: check names it.
     with open(path, "a") as fh:
         fh.write(graphify)

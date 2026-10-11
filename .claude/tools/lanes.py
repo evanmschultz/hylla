@@ -222,6 +222,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -1094,13 +1095,16 @@ def ensure_fresh(repo, sets, root=None, base="main"):
 # worktree runs, so one install covers every lane; `new` installs them each time, so a lane is
 # never minted without them. Blocks, never a whole file: other tools own the rest.
 HOOK_MARK = "hylla-lanes-after-merge"
-HOOK_RUN = ('top=$(git rev-parse --show-toplevel) && python3 -B "$top/.claude/tools/lanes.py" '
+# The interpreter that installs the hooks, by absolute path: these tools need 3.11, and a hook's
+# bare `python3` can resolve to macOS's 3.9, which fails every block on import.
+HOOK_PY = shlex.quote(sys.executable)
+HOOK_RUN = ('top=$(git rev-parse --show-toplevel) && ' + HOOK_PY + ' -B "$top/.claude/tools/lanes.py" '
             'after-merge --checkout "$top" || echo "lanes after-merge FAILED: this checkout\'s '
             'build dirs were NOT reseeded yet; the next lanes.py env, cli, app or graph on this '
             'lane finishes it first" >&2')
 # A commit is a lane at work: it renews the lane's lease (worktrees.unlanded).
 LEASE_MARK = "hylla-lanes-lease"
-LEASE_RUN = ('top=$(git rev-parse --show-toplevel) && python3 -B "$top/.claude/tools/worktrees.py" '
+LEASE_RUN = ('top=$(git rev-parse --show-toplevel) && ' + HOOK_PY + ' -B "$top/.claude/tools/worktrees.py" '
              'lease --checkout "$top" 2>/dev/null || echo "lane lease NOT renewed for $top (its '
              'worktrees.py predates \\`lease\\`: merge main into it, or run lanes.py renew)" >&2')
 # Every move of HEAD rebuilds the checkout's graph in the background (lanegraph.rebuild_bg).
@@ -1109,7 +1113,7 @@ LEASE_RUN = ('top=$(git rev-parse --show-toplevel) && python3 -B "$top/.claude/t
 # while its state dir exists, and post-rewrite rebuilds once at its end instead. `rebase --apply`
 # shows no state dir to its first post-checkout, so it costs one extra build.
 GRAPH_MARK = "hylla-lanegraph-rebuild"
-GRAPH_RUN = ('top=$(git rev-parse --show-toplevel) && { python3 -B "$top/.claude/tools/lanegraph.py" '
+GRAPH_RUN = ('top=$(git rev-parse --show-toplevel) && { ' + HOOK_PY + ' -B "$top/.claude/tools/lanegraph.py" '
              'rebuild-bg "$top" >/dev/null || echo "graph rebuild NOT started for $top: run '
              'python3 -B .claude/tools/lanegraph.py rebuild-bg $top" >&2; }')
 GRAPH_SKIP = '[ "${GRAPHIFY_SKIP_HOOK:-0}" != "1" ]'
