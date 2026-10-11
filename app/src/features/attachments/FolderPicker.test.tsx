@@ -301,6 +301,19 @@ describe("the project chooser", () => {
       "Hylla cannot write in that folder, so it cannot be a project. Choose a folder of your own.",
     );
     expect(onChosen).not.toHaveBeenCalled();
+    // Choosing another folder takes the refusal away: it was about the folder
+    // left, and kept it reads as one about the folder now shown.
+    fireEvent.click(
+      document.querySelector(`[data-fs-path="${PROJECT}"]`) as Element,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("project-picker-path").textContent).toBe(
+        PROJECT,
+      ),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open this project" }));
+    await waitFor(() => expect(onChosen).toHaveBeenCalledWith(PROJECT));
   });
 
   it("names the project shown by its folder's name, with its full path under it", async () => {

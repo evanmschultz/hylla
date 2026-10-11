@@ -122,6 +122,13 @@ function FolderChooser({
   const folder = shown ?? openAt ?? start;
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  // A refusal is about the folder it was given: kept once another is shown,
+  // it reads as one about that folder.
+  const [problemFor, setProblemFor] = useState(folder);
+  if (problemFor !== folder) {
+    setProblemFor(folder);
+    setProblem(null);
+  }
   const exists = useExists(start);
 
   const run = async (act: () => Promise<void>): Promise<void> => {

@@ -295,6 +295,52 @@ def hands_the_cli_only_the_lane_data_dir_whatever_the_caller_says():
 
 
 @case
+def mints_the_project_repository_in_the_lane_test_dir_whatever_git_the_caller_points_at():
+    """A git hook runs with GIT_DIR and GIT_WORK_TREE set; reaching `git init`, they would make it
+    init (or re-init) that repository instead of the seed's project folder."""
+    elsewhere = os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="callers-git-"))
+    callers = os.path.join(elsewhere, "repo.git")
+    with lane() as (root, bindir):
+        env = {**os.environ, "GIT_DIR": callers, "GIT_WORK_TREE": elsewhere,
+               "GIT_INDEX_FILE": os.path.join(elsewhere, "index")}
+        code, out, err = seed("x", batch_file(ONE_CARD), env=env)
+        if code != 0:
+            return fail(f"seed under a caller's GIT_DIR: exit {code}\n{out}{err}")
+        project = os.path.join(root, lanetest.TESTDIR_PREFIX + "x", "project")
+        if not os.path.isdir(os.path.join(project, ".git")):
+            fail(f"seed under a caller's GIT_DIR: {project} is not a git repository")
+        if os.listdir(elsewhere):
+            fail(f"seed under a caller's GIT_DIR: git wrote in the caller's repository "
+                 f"{elsewhere}: {os.listdir(elsewhere)}")
+        rec = record(bindir)
+        if rec is None or os.path.realpath(rec["cwd"]) != os.path.realpath(project):
+            fail(f"seed under a caller's GIT_DIR: the CLI ran in "
+                 f"{rec and rec['cwd']}, not {project}")
+
+
+@case
+def refuses_a_project_that_is_a_link_or_a_file_and_never_runs_the_cli():
+    """The project folder is where attached files are copied; a link there would send the copies
+    wherever it points, outside the lane test dir `release` deletes."""
+    target = os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="link-target-"))
+    for kind in ("link", "file"):
+        with lane() as (root, bindir):
+            project = os.path.join(root, lanetest.TESTDIR_PREFIX + "x", "project")
+            if kind == "link":
+                os.symlink(target, project)
+            else:
+                with open(project, "w", encoding="utf-8") as fh:
+                    fh.write("not a folder\n")
+            expect(f"project is a {kind}", seed("x", batch_file(ONE_CARD)), 1,
+                   "is not a directory; nothing was seeded")
+            if record(bindir) is not None:
+                fail(f"project is a {kind}: the CLI ran anyway")
+            if os.listdir(target):
+                fail(f"project is a {kind}: something was written through it: "
+                     f"{os.listdir(target)}")
+
+
+@case
 def sends_the_batch_through_as_one_orchestrator_call_and_prints_card_ids():
     for shape in (TWO_CARDS, {"items": TWO_CARDS}):
         with lane() as (_, bindir):

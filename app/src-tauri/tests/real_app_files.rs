@@ -29,5 +29,15 @@ const SPECS: [&str; 3] = [
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_files_specs_pass_against_the_real_desktop() {
-    real_app::run_specs("real_app_files_specs_pass_against_the_real_desktop", &SPECS).await;
+    // The specs are told the app's data folder: a dropped file the desktop
+    // holds is copied into its `drops` folder there, and the attachment specs
+    // hold the fake's held-copy branch to the real one.
+    let data = tempfile::tempdir().expect("data dir");
+    real_app::run_specs_on(
+        "real_app_files_specs_pass_against_the_real_desktop",
+        &SPECS,
+        data.path(),
+        &[("HYLLA_REALAPP_DATA", data.path())],
+    )
+    .await;
 }

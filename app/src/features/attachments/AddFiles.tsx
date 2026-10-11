@@ -95,6 +95,34 @@ export function pastedName(file: File, now: Date = new Date()): string {
 export const NO_PROJECT = "No project is open. Choose one to add files.";
 
 /**
+ * Scrolls the box `line` scrolls in, and only that box, just far enough that
+ * a `line` cut by the box's bottom edge reads whole. A line wholly below the
+ * edge is left there: nothing of it shows cut, and moving the form further
+ * would take what the person is filling in away from them.
+ */
+function uncut(line: HTMLElement): void {
+  let area = line.parentElement;
+  while (
+    area !== null &&
+    !/(auto|scroll)/.test(getComputedStyle(area).overflowY)
+  ) {
+    area = area.parentElement;
+  }
+  if (area === null) return;
+  const r = line.getBoundingClientRect();
+  const top = area.getBoundingClientRect().top + area.clientTop;
+  const bottom = top + area.clientHeight;
+  // Never so far that the line's own top goes above the box.
+  if (
+    r.top < bottom &&
+    r.bottom > bottom &&
+    r.top - (r.bottom - bottom) >= top
+  ) {
+    area.scrollTop += r.bottom - bottom;
+  }
+}
+
+/**
  * Said of files dropped while what they are added to is being sent: added
  * then, they would be cleared with what was sent and never go anywhere.
  */
@@ -391,6 +419,12 @@ export function AddFiles({
     if (inBar || alertsIn === null || refusal === null) return;
     refusalBox.current?.scrollIntoView?.({ block: "nearest" });
   }, [inBar, alertsIn, refusal]);
+  // Why the "+" asks for a project, never left cut in half by the fold of
+  // the form it sits in: a part of it reads as the whole.
+  const placeLine = useRef<HTMLSpanElement | null>(null);
+  useLayoutEffect(() => {
+    if (noProject && placeLine.current !== null) uncut(placeLine.current);
+  }, [noProject]);
 
   // Read in the handlers below without making them change on every render.
   const latest = useRef({ client, dir, onSaved, off, send });
@@ -760,6 +794,7 @@ export function AddFiles({
         />
         {noted(
           <span
+            ref={placeLine}
             id={placeId}
             data-testid="add-files-place"
             // Marks why the "+" is held back, which a line hidden while the

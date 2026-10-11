@@ -354,6 +354,54 @@ describe("AddFiles", () => {
     expect(screen.queryByTestId("project-picker")).toBeNull();
   });
 
+  // At the foot of a scrolling form it read "No project is open. Choose one
+  // to", cut off at the fold. A reason wholly below the fold is left there:
+  // nothing is shown cut, and the form does not move under the person.
+  it.each([
+    ["cut by the fold, is scrolled up just far enough to read whole", 90, 20],
+    ["wholly below the fold, is left where it is", 110, 0],
+    ["already whole, is left where it is", 60, 0],
+  ])("with no project open, a reason %s", (_, top, scrolled) => {
+    const rect = (t: number, b: number) =>
+      ({
+        top: t,
+        bottom: b,
+        left: 0,
+        right: 0,
+        width: 0,
+        height: b - t,
+        x: 0,
+        y: t,
+      }) as DOMRect;
+    const rects = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.dataset.testid === "form-pane") return rect(0, 100);
+        if (this.dataset.testid === "add-files-place")
+          return rect(top, top + 30);
+        return rect(0, 0);
+      });
+    const heights = vi
+      .spyOn(HTMLElement.prototype, "clientHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.dataset.testid === "form-pane" ? 100 : 0;
+      });
+    try {
+      render(
+        <div data-testid="form-pane" style={{ overflowY: "auto" }}>
+          <AddFiles client={desktop(repo())} dir={null} onSaved={vi.fn()} />
+        </div>,
+      );
+      expect(screen.getByTestId("add-files-place").textContent).toBe(
+        NO_PROJECT,
+      );
+      expect(screen.getByTestId("form-pane").scrollTop).toBe(scrolled);
+    } finally {
+      rects.mockRestore();
+      heights.mockRestore();
+    }
+  });
+
   it("with the open project's folder gone, says so and asks for a project", async () => {
     const place = repo();
     place.gone = true;

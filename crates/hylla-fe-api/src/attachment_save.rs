@@ -1795,6 +1795,46 @@ mod tests {
         );
     }
 
+    /// Choosing a folder in the project picker opens a loose folder, never
+    /// one Hylla would refuse to save in: the home folder and Hylla's own data
+    /// folder are refused even when chosen, and the open project stays.
+    #[tokio::test]
+    async fn the_home_folder_and_hyllas_data_folder_never_open_even_when_chosen() {
+        let data = tempfile::tempdir().expect("data");
+        let data_dir = std::fs::canonicalize(data.path()).expect("real");
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped"));
+        let path = camino::Utf8PathBuf::from_path_buf(data_dir.join("work.db")).expect("utf8");
+        let work = WorkGraph::open_at(&path, &cascade).await.expect("work");
+        let settings = settings().await;
+        let (_root, repo) = repo();
+        open_project_set(&work, &settings, &repo, false)
+            .await
+            .expect("a repository opens");
+        // The home folder the policy guards: `~/.hylla` is a hidden entry in it.
+        let home = hylla_config::user_ssh_dir()
+            .and_then(|ssh| ssh.parent().map(Path::to_path_buf))
+            .expect("this account has a home folder");
+        let home = std::fs::canonicalize(home).expect("real home");
+        for refused in [&home, &data_dir] {
+            let err = open_project_set(&work, &settings, refused, true)
+                .await
+                .expect_err("refused even when chosen");
+            assert!(
+                matches!(&err, AttachmentSaveError::NotAProjectFolder { dir, .. } if *dir == refused.display().to_string()),
+                "{}: {err:?}",
+                refused.display()
+            );
+            assert!(attachment_save_refusal(&err).choose_project, "{err:?}");
+            assert_eq!(
+                open_project(&work, &settings).await.expect("read").project,
+                Some(repo.display().to_string()),
+                "{}: a refusal leaves the open project as it was",
+                refused.display()
+            );
+        }
+    }
+
     /// A terminal moving folders opens a project only inside a git
     /// repository; a folder outside one opens only when the person chooses it
     /// in the project picker. A refusal leaves the open project as it was.
