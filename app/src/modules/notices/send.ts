@@ -29,7 +29,7 @@ export type InApp = {
 
 /** What the person reads when a wait was pushed without checking the board. */
 export const BOARD_UNCHECKED =
-  "Couldn't check the board, so your phone was told anyway.";
+  "Couldn't check the board, so your device was told anyway.";
 
 const BELL_KIND: Record<NoticeRequest["kind"], NotificationKind> = {
   attention: "attention",
@@ -78,6 +78,11 @@ export async function sendNotice(
       description: shown.body || undefined,
       action: { label: "Open", onClick: inApp.onOpen },
       duration: 6000,
+    });
+  }
+  if (outcome.desktopError) {
+    toast.error("This computer's notice did not show.", {
+      description: outcome.desktopError,
     });
   }
   if (outcome.phone === "failed") {

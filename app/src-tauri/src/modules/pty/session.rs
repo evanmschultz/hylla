@@ -566,6 +566,18 @@ fn terminal_command(
     Ok(cmd)
 }
 
+/// The name terminal `id`'s shell is started with, read off the real command,
+/// so a test elsewhere can ask a question exactly as that shell's `hylla serve`
+/// would name it.
+#[cfg(test)]
+pub(crate) fn exported_terminal_name(id: u32) -> Result<String, String> {
+    let cmd = terminal_command(id, None, WorkspaceEnv::from_option(None), false, None)?;
+    cmd.get_env(hylla_config::TERMINAL_IDENTITY_VAR)
+        .and_then(|v| v.to_str())
+        .map(str::to_owned)
+        .ok_or_else(|| format!("terminal {id}'s shell carries no name"))
+}
+
 /// Per spawn, so a phone-link edit reaches the next terminal opened.
 fn fanout_cascade<R: Runtime>(app: &AppHandle<R>) -> Result<hylla_config::Cascade, String> {
     Ok(app

@@ -30,6 +30,7 @@ vi.mock(
 const held = {
   outcome: {
     desktop: "system",
+    desktopError: null,
     phone: "sent",
     phoneError: null,
     boardUnchecked: false,
@@ -93,6 +94,7 @@ afterEach(async () => {
   await new Promise((r) => setTimeout(r, 0));
   held.outcome = {
     desktop: "system",
+    desktopError: null,
     phone: "sent",
     phoneError: null,
     boardUnchecked: false,

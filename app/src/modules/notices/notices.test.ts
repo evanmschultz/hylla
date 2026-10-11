@@ -315,6 +315,7 @@ function request(): NoticeRequest {
 
 const outcome = (o: Partial<NoticeOutcome>): NoticeOutcome => ({
   desktop: "system",
+  desktopError: null,
   phone: "desktop_in_use",
   phoneError: null,
   boardUnchecked: false,
@@ -415,6 +416,37 @@ describe("the in-app half of a notice", () => {
     );
   });
 
+  // The system notice would not show, yet the phone was told: the person
+  // hears about the desktop's failure, the notice is still in the bell, and
+  // a phone failure beside it is said too.
+  it("says when this computer's notice did not show, apart from the phone", async () => {
+    await sendNotice(request(), { agent: "shell", onOpen: vi.fn() }, async () =>
+      outcome({
+        desktopError: "Notification Center refused it",
+        phone: "sent",
+      }),
+    );
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenLastCalledWith(
+      "This computer's notice did not show.",
+      { description: "Notification Center refused it" },
+    );
+    expect(useAgentStore.getState().notifications).toHaveLength(1);
+
+    toast.error.mockClear();
+    await sendNotice(request(), { agent: "shell", onOpen: vi.fn() }, async () =>
+      outcome({
+        desktopError: "Notification Center refused it",
+        phone: "failed",
+        phoneError: "notify sink refused the push: HTTP 500",
+      }),
+    );
+    expect(toast.error.mock.calls.map((c) => c[0])).toEqual([
+      "This computer's notice did not show.",
+      "Your device was not told.",
+    ]);
+  });
+
   // The desktop could not read the board, so it pushed rather than risk
   // silence. The person gets one plain line; the reason stays in the log.
   it("says plainly when the phone was told without checking the board", async () => {
@@ -422,7 +454,7 @@ describe("the in-app half of a notice", () => {
       outcome({ phone: "sent", boardUnchecked: true }),
     );
     expect(toast).toHaveBeenLastCalledWith(
-      "Couldn't check the board, so your phone was told anyway.",
+      "Couldn't check the board, so your device was told anyway.",
     );
     expect(toast.error).not.toHaveBeenCalled();
 

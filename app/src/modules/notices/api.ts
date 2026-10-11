@@ -53,6 +53,11 @@ export type PhoneRoute =
 
 export type NoticeOutcome = {
   desktop: DesktopRoute;
+  /**
+   * The system notice was due and could not be shown. The phone's route is
+   * attempted all the same.
+   */
+  desktopError: string | null;
   phone: PhoneRoute;
   phoneError: string | null;
   /**

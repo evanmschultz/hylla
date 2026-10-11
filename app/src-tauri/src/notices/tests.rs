@@ -333,13 +333,15 @@ fn the_request_and_outcome_wire_shapes_are_what_the_webview_speaks() {
     );
     assert_eq!(
         serde_json::to_value(NoticeOutcome {
-            desktop: DesktopRoute::InApp,
+            desktop: DesktopRoute::System,
+            desktop_error: Some("refused".to_owned()),
             phone: PhoneRoute::DesktopInUse,
             phone_error: None,
             board_unchecked: true,
         })
         .unwrap(),
-        serde_json::json!({"desktop": "in_app", "phone": "desktop_in_use", "phoneError": null,
+        serde_json::json!({"desktop": "system", "desktopError": "refused",
+                           "phone": "desktop_in_use", "phoneError": null,
                            "boardUnchecked": true})
     );
 }
@@ -668,15 +670,13 @@ async fn open_work(dir: &tempfile::TempDir) -> WorkGraph {
     crate::hylla::test_runner_work(dir.path()).await
 }
 
-/// The data directory's name in front of every terminal name these tests use.
-const NAMESPACE: &str = "0b6f2d1e-58c4-4a57-9d3e-7f1c2a9b4e60";
-
-/// Names session `id` as the app's shells carry it.
-fn terminal_name(id: u32) -> String {
-    format!("{NAMESPACE}.{id}")
+/// The name terminal `id`'s shell is started with, read off the real command
+/// the app spawns it by: what that shell's `hylla serve` stamps on a question.
+fn shell_name(id: u32) -> String {
+    crate::modules::pty::exported_terminal_name(id).expect("the shell is named")
 }
 
-/// [`deliver_counting`] against `work`, naming terminals by [`terminal_name`].
+/// [`deliver_counting`] against `work`, naming terminals as the app does.
 async fn deliver_against(
     db: &SettingsDb,
     work: &WorkGraph,
@@ -694,7 +694,7 @@ async fn deliver_against(
             Ok(())
         },
         |_| Some(4242),
-        |id| Ok(terminal_name(id)),
+        crate::modules::pty::ids::identity,
     )
     .await;
     (outcome, shown)
@@ -830,7 +830,7 @@ async fn an_idle_prompt_is_pushed_unless_a_pushed_open_question_from_its_termina
     assert_eq!(outcome.expect("idle").phone, PhoneRoute::Sent);
     assert_eq!(pushes(), 1, "a question from no terminal covers none");
 
-    let (card, asked) = ask_from(&work, "here", Some(terminal_name(42))).await;
+    let (card, asked) = ask_from(&work, "here", Some(shell_name(42))).await;
     let (outcome, _) = deliver_against(&db, &work, &session(42, idle()), AWAY).await;
     let outcome = outcome.expect("not pushed");
     assert_eq!(outcome.phone, PhoneRoute::Sent);
@@ -924,7 +924,11 @@ async fn only_the_system_route_shows_a_system_notice() {
 
     let unfocused = request(NoticeKind::Attention);
     let (outcome, shown) = deliver_counting(&db, &unfocused, AT_DESK).await;
-    assert_eq!(outcome.expect("sent").desktop, DesktopRoute::System);
+    let outcome = outcome.expect("sent");
+    assert_eq!(
+        (outcome.desktop, outcome.desktop_error),
+        (DesktopRoute::System, None)
+    );
     assert_eq!(shown, 1);
 
     for (label, r) in [
@@ -952,6 +956,59 @@ async fn only_the_system_route_shows_a_system_notice() {
         );
         assert_eq!(shown, 0, "{label}");
     }
+}
+
+/// A desktop notice that would not show never silences the phone: the push
+/// still goes, and the outcome carries the desktop's failure.
+#[tokio::test]
+async fn a_desktop_notice_that_fails_still_reaches_the_phone() {
+    let (base, log) = spawn_recording_fixture_server(200, Vec::new());
+    let db = settings_declared(&base).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open_work(&dir).await;
+    let outcome = deliver(
+        &db,
+        &work,
+        &request(NoticeKind::Attention),
+        |_| AWAY,
+        |_| Err("Notification Center refused it".to_owned()),
+        |_| Some(4242),
+        crate::modules::pty::ids::identity,
+    )
+    .await
+    .expect("a failed desktop notice still delivers to the phone");
+    assert_eq!(
+        (outcome.desktop, outcome.phone),
+        (DesktopRoute::System, PhoneRoute::Sent),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        outcome.desktop_error.as_deref(),
+        Some("Notification Center refused it"),
+        "the desktop's failure is reported"
+    );
+    assert_eq!(outcome.phone_error, None, "{outcome:?}");
+    assert_eq!(log.lock().expect("log").len(), 1, "the phone heard nothing");
+
+    // Both failing: each failure is carried, neither hides the other.
+    let (base, _log) = spawn_recording_fixture_server(500, Vec::new());
+    let db = settings_declared(&base).await;
+    let outcome = deliver(
+        &db,
+        &work,
+        &request(NoticeKind::Attention),
+        |_| AWAY,
+        |_| Err("Notification Center refused it".to_owned()),
+        |_| Some(4242),
+        crate::modules::pty::ids::identity,
+    )
+    .await
+    .expect("both failures are an outcome, not a refusal");
+    assert_eq!(outcome.phone, PhoneRoute::Failed, "{outcome:?}");
+    assert!(
+        outcome.desktop_error.is_some() && outcome.phone_error.is_some(),
+        "{outcome:?}"
+    );
 }
 
 /// The phone push happens only when the route says so, and a missing row

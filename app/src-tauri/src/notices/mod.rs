@@ -158,6 +158,9 @@ pub enum PhoneRoute {
 #[serde(rename_all = "camelCase")]
 pub struct NoticeOutcome {
     pub desktop: DesktopRoute,
+    /// The system notice was due and could not be shown; the phone's route is
+    /// decided and attempted all the same.
+    pub desktop_error: Option<String>,
     pub phone: PhoneRoute,
     pub phone_error: Option<String>,
     /// The phone was due this wait, but whether a board question already
@@ -630,11 +633,12 @@ async fn covered_by_board(
 /// system notice; `shell_pid` finds the shell a session runs, for the phone's
 /// tap target; `work` and `terminal_name` tell whether a board question from
 /// the request's terminal already covers its wait. When that cannot be told,
-/// a wait the phone is due is pushed anyway and the outcome says so.
+/// a wait the phone is due is pushed anyway and the outcome says so. A system
+/// notice that could not be shown never keeps the phone from hearing: each
+/// device is attempted, and the outcome carries each one's failure.
 ///
 /// # Errors
-/// A refused request, a missing or unreadable Notices row, or a system notice
-/// that could not be shown.
+/// A refused request, or a missing or unreadable Notices row.
 #[allow(clippy::too_many_arguments)]
 pub async fn deliver(
     settings: &SettingsDb,
@@ -658,9 +662,13 @@ pub async fn deliver(
         presence(&notices),
         covered.as_ref().is_ok_and(|c| *c),
     );
-    if desktop == DesktopRoute::System {
-        show(request)?;
-    }
+    let desktop_error = if desktop == DesktopRoute::System {
+        show(request)
+            .err()
+            .inspect(|e| log::error!("desktop notice: {e}"))
+    } else {
+        None
+    };
     let board_unchecked = phone == PhoneRoute::Sent && covered.is_err();
     let (phone, phone_error) = match (phone, covered) {
         // Unknown whether the person already heard: telling them twice beats
@@ -684,6 +692,7 @@ pub async fn deliver(
     );
     Ok(NoticeOutcome {
         desktop,
+        desktop_error,
         phone,
         phone_error,
         board_unchecked,
