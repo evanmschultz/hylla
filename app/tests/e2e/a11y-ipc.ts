@@ -141,6 +141,16 @@ export async function answerAttachmentLimits(page: Page): Promise<void> {
   );
 }
 
+/** Board's sessions-listed-for row, read from the live settings.db. */
+export async function answerBoardSessions(page: Page): Promise<void> {
+  await answerFromRoute(
+    page,
+    "hylla_board_sessions_get",
+    "/board_sessions",
+    "sessions",
+  );
+}
+
 /** General's search-by-meaning rows, read from the live settings.db. */
 export async function answerBoardSearchSettings(page: Page): Promise<void> {
   await answerFromRoute(

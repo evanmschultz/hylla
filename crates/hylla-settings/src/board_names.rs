@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
 
 use crate::seed::{SeedRow, seed_set};
 use crate::util;
@@ -82,6 +83,9 @@ pub struct BoardIdentity {
     pub uuid: String,
     /// When the name was first bound, RFC 3339.
     pub bound_at: String,
+    /// When a session last connected under the name, RFC 3339: its latest
+    /// bind, or a running session's latest mark that it is still there.
+    pub last_seen: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -89,6 +93,21 @@ pub struct BoardIdentity {
 struct StoredIdentity {
     uuid: String,
     bound_at: String,
+    /// Absent on a row bound before the time was kept: its bind is the last
+    /// connection known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_seen: Option<String>,
+}
+
+/// The prefix of the `settings` key that holds the id of a writer that never
+/// bound a session; the name follows it.
+pub const BOARD_AUTHOR_KEY_PREFIX: &str = "board.author.";
+
+/// The id a name writes under when no session binds it.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredAuthor {
+    uuid: String,
 }
 
 /// Every name the board knows, read at one moment: the aliases and the
@@ -152,6 +171,21 @@ impl BoardNames {
 
 fn identity_key(name: &str) -> String {
     format!("{BOARD_IDENTITY_KEY_PREFIX}{name}")
+}
+
+fn author_key(name: &str) -> String {
+    format!("{BOARD_AUTHOR_KEY_PREFIX}{name}")
+}
+
+fn identity_of(name: String, key: &str, value: Json) -> Result<BoardIdentity, SettingsError> {
+    let stored: StoredIdentity = serde_json::from_value(value)
+        .map_err(|e| SettingsError::CorruptRow(format!("settings `{key}`: {e}")))?;
+    Ok(BoardIdentity {
+        name,
+        uuid: stored.uuid,
+        last_seen: stored.last_seen.unwrap_or_else(|| stored.bound_at.clone()),
+        bound_at: stored.bound_at,
+    })
 }
 
 impl SettingsDb {
@@ -222,9 +256,10 @@ impl SettingsDb {
             .await
     }
 
-    /// Records that a session bound `name`, with `uuid` as its id when the
-    /// name was never bound before; a name bound again keeps its first id.
-    /// Answers the identity as stored.
+    /// Records that a session connected as `name`, stamping it as seen now.
+    /// A name never bound before takes the id it already wrote under, else
+    /// `uuid`; a name bound again keeps its first id. Answers the identity
+    /// as stored.
     ///
     /// # Errors
     /// [`SettingsError::InvalidBoardNames`] for a name outside the board's
@@ -252,22 +287,118 @@ impl SettingsDb {
                 reason: format!("{name:?} is an alias of {to:?}; bind {to:?} instead"),
             });
         }
-        let fresh = StoredIdentity {
-            uuid: uuid.to_owned(),
-            bound_at: util::now_rfc3339()?,
-        };
-        self.setting_create(&identity_key(name), &serde_json::to_value(&fresh)?)
+        let key = identity_key(name);
+        let now = util::now_rfc3339()?;
+        if let Some(entry) = self.setting_get(&key).await? {
+            let mut stored = identity_of(name.to_owned(), &key, entry.value)?;
+            stored.last_seen = now;
+            self.setting_set(
+                &key,
+                &serde_json::to_value(StoredIdentity {
+                    uuid: stored.uuid.clone(),
+                    bound_at: stored.bound_at.clone(),
+                    last_seen: Some(stored.last_seen.clone()),
+                })?,
+            )
             .await?;
-        self.board_identities()
+            return Ok(stored);
+        }
+        let uuid = match self.stored_author(name).await? {
+            Some(wrote_as) => wrote_as,
+            None => uuid.to_owned(),
+        };
+        let fresh = StoredIdentity {
+            uuid,
+            bound_at: now.clone(),
+            last_seen: Some(now),
+        };
+        self.setting_create(&key, &serde_json::to_value(&fresh)?)
+            .await?;
+        self.board_identity(name).await?.ok_or_else(|| {
+            SettingsError::CorruptRow(format!(
+                "settings `{key}` is gone just after it was written"
+            ))
+        })
+    }
+
+    /// The identity bound as `name` itself, aliases not followed.
+    ///
+    /// # Errors
+    /// [`SettingsError::CorruptRow`] for a row that does not parse; driver
+    /// failures otherwise.
+    pub async fn board_identity(&self, name: &str) -> Result<Option<BoardIdentity>, SettingsError> {
+        let key = identity_key(name);
+        self.setting_get(&key)
             .await?
-            .into_iter()
-            .find(|i| i.name == name)
-            .ok_or_else(|| {
-                SettingsError::CorruptRow(format!(
-                    "settings `{}` is gone just after it was written",
-                    identity_key(name)
-                ))
-            })
+            .map(|entry| identity_of(name.to_owned(), &key, entry.value))
+            .transpose()
+    }
+
+    /// Takes `name` off the board: its session is no longer listed, and the
+    /// next session or writer to use the name gets a new id. Items it already
+    /// wrote keep the id they were written under. Answers what was removed.
+    ///
+    /// # Errors
+    /// [`SettingsError::InvalidBoardNames`] when no session is bound as
+    /// `name` or as the name it is an alias of; driver failures otherwise.
+    pub async fn board_identity_remove(&self, name: &str) -> Result<BoardIdentity, SettingsError> {
+        let names = self.board_names().await?;
+        let current = names.current(name).to_owned();
+        let Some(removed) = self.board_identity(&current).await? else {
+            return Err(SettingsError::InvalidBoardNames {
+                reason: format!("no session on this board is called {name:?}"),
+            });
+        };
+        self.setting_delete(&identity_key(&current)).await?;
+        self.setting_delete(&author_key(&current)).await?;
+        Ok(removed)
+    }
+
+    /// The id `name` writes under: through its alias, the bound session's id,
+    /// else the id it wrote under before, else `fresh`, kept from now on, so
+    /// every item a name writes carries one id until the name is removed
+    /// (DL-438 item 5).
+    ///
+    /// # Errors
+    /// [`SettingsError::InvalidBoardNames`] for a blank `fresh`;
+    /// [`SettingsError::CorruptRow`] for a row that does not parse; driver
+    /// failures otherwise.
+    pub async fn board_author_id(&self, name: &str, fresh: &str) -> Result<String, SettingsError> {
+        let aliases = self.board_aliases().await?;
+        let current = aliases.aliases.get(name).map_or(name, String::as_str);
+        if let Some(bound) = self.board_identity(current).await? {
+            return Ok(bound.uuid);
+        }
+        if let Some(wrote_as) = self.stored_author(current).await? {
+            return Ok(wrote_as);
+        }
+        if fresh.trim().is_empty() {
+            return Err(SettingsError::InvalidBoardNames {
+                reason: format!("{current:?} was given a blank id"),
+            });
+        }
+        let row = StoredAuthor {
+            uuid: fresh.to_owned(),
+        };
+        self.setting_create(&author_key(current), &serde_json::to_value(&row)?)
+            .await?;
+        // A rival writer may have created it first: its id is the one kept.
+        self.stored_author(current).await?.ok_or_else(|| {
+            SettingsError::CorruptRow(format!(
+                "settings `{}` is gone just after it was written",
+                author_key(current)
+            ))
+        })
+    }
+
+    async fn stored_author(&self, name: &str) -> Result<Option<String>, SettingsError> {
+        let key = author_key(name);
+        let Some(entry) = self.setting_get(&key).await? else {
+            return Ok(None);
+        };
+        let stored: StoredAuthor = serde_json::from_value(entry.value)
+            .map_err(|e| SettingsError::CorruptRow(format!("settings `{key}`: {e}")))?;
+        Ok(Some(stored.uuid))
     }
 
     /// Every bound identity, by name.
@@ -284,17 +415,7 @@ impl SettingsDb {
                     .key
                     .strip_prefix(BOARD_IDENTITY_KEY_PREFIX)?
                     .to_owned();
-                Some(
-                    serde_json::from_value::<StoredIdentity>(entry.value)
-                        .map_err(|e| {
-                            SettingsError::CorruptRow(format!("settings `{}`: {e}", entry.key))
-                        })
-                        .map(|stored| BoardIdentity {
-                            name,
-                            uuid: stored.uuid,
-                            bound_at: stored.bound_at,
-                        }),
-                )
+                Some(identity_of(name, &entry.key, entry.value))
             })
             .collect()
     }
@@ -378,7 +499,12 @@ mod tests {
         db.seed_default_board_aliases().await.expect("seed");
         let first = db.board_identity_bind("orch", "u-1").await.expect("bind");
         let again = db.board_identity_bind("orch", "u-2").await.expect("rebind");
-        assert_eq!(again, first, "a restarted session keeps its id");
+        assert_eq!(
+            (&again.uuid, &again.bound_at),
+            (&first.uuid, &first.bound_at),
+            "a restarted session keeps its id"
+        );
+        assert!(again.last_seen >= first.last_seen, "a rebind marks it seen");
         assert_eq!(first.uuid, "u-1");
         db.board_identity_bind("planner", "u-3")
             .await
@@ -418,6 +544,116 @@ mod tests {
             ["orch", "hylla-main", "orchestrator"]
         );
         assert_eq!(names.all_names_of("planner"), ["planner"]);
+    }
+
+    /// A name writes under one id: a bound session's, through any alias of
+    /// it, or one kept for a writer that never bound; a writer that later
+    /// binds keeps the id it wrote under. Removing a name frees it: the next
+    /// writer or session under it gets a new id, even one that wrote before
+    /// it bound. A row bound before the time
+    /// was kept reads with its bind as its last connection.
+    #[tokio::test]
+    async fn a_name_writes_under_one_id_until_it_is_removed() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_board_aliases().await.expect("seed");
+        db.board_identity_bind("orch", "u-orch")
+            .await
+            .expect("bind");
+        for name in ["orch", "orchestrator", "hylla-main"] {
+            assert_eq!(
+                db.board_author_id(name, "u-other").await.expect("id"),
+                "u-orch",
+                "{name}"
+            );
+        }
+        assert_eq!(
+            db.board_author_id("developer", "u-dev").await.expect("id"),
+            "u-dev"
+        );
+        assert_eq!(
+            db.board_author_id("developer", "u-again")
+                .await
+                .expect("id"),
+            "u-dev",
+            "a writer keeps its first id"
+        );
+        assert!(db.board_author_id("builder", " ").await.is_err());
+
+        db.board_author_id("builder", "u-builder")
+            .await
+            .expect("writes first");
+        let bound = db
+            .board_identity_bind("builder", "u-session")
+            .await
+            .expect("bind");
+        assert_eq!(
+            bound.uuid, "u-builder",
+            "binding keeps the id it wrote under"
+        );
+
+        let removed = db
+            .board_identity_remove("orchestrator")
+            .await
+            .expect("remove through an alias");
+        assert_eq!(
+            (removed.name.as_str(), removed.uuid.as_str()),
+            ("orch", "u-orch")
+        );
+        assert_eq!(db.board_identity("orch").await.expect("read"), None);
+        assert_eq!(
+            db.board_author_id("orch", "u-new").await.expect("id"),
+            "u-new",
+            "a removed name moves to a new id"
+        );
+        assert_eq!(
+            db.board_identity_bind("orch", "u-ignored")
+                .await
+                .expect("bind")
+                .uuid,
+            "u-new"
+        );
+        let e = db
+            .board_identity_remove("valv")
+            .await
+            .expect_err("no such session");
+        assert!(
+            matches!(e, SettingsError::InvalidBoardNames { .. }),
+            "{e:?}"
+        );
+
+        db.board_identity_remove("builder")
+            .await
+            .expect("remove a name that wrote before it bound");
+        assert_eq!(
+            db.board_identity_bind("builder", "u-builder-next")
+                .await
+                .expect("bind again")
+                .uuid,
+            "u-builder-next",
+            "a removed name that once wrote unbound moves to a new id"
+        );
+
+        db.setting_set(
+            &identity_key("planner"),
+            &serde_json::json!({"uuid": "u-p", "bound_at": "2026-10-01T00:00:00Z"}),
+        )
+        .await
+        .expect("an older row");
+        let old = db
+            .board_identity("planner")
+            .await
+            .expect("read")
+            .expect("bound");
+        assert_eq!(old.last_seen, "2026-10-01T00:00:00Z");
+        let seen = db
+            .board_identity_bind("planner", "u-x")
+            .await
+            .expect("rebind");
+        assert_eq!(
+            (seen.uuid.as_str(), seen.bound_at.as_str()),
+            ("u-p", "2026-10-01T00:00:00Z")
+        );
+        assert!(seen.last_seen > old.last_seen, "{seen:?}");
     }
 
     /// A row stored behind the setter's back that would be refused reads as

@@ -41,6 +41,8 @@ pub struct BoardChannel {
     poll_interval: Duration,
     author: Author,
     card: Option<String>,
+    /// This serve's hold on its name, kept for as long as the channel lives.
+    _claim: Option<Arc<hylla_settings::BoardNameClaim>>,
 }
 
 impl BoardChannel {
@@ -52,6 +54,16 @@ impl BoardChannel {
             poll_interval,
             author,
             card,
+            _claim: None,
+        }
+    }
+
+    /// The same channel, holding `claim` on its name until the serve ends.
+    #[must_use]
+    pub fn holding(self, claim: hylla_settings::BoardNameClaim) -> Self {
+        Self {
+            _claim: Some(Arc::new(claim)),
+            ..self
         }
     }
 
@@ -151,6 +163,11 @@ pub async fn bind_board_name(
         .board_identity_bind(name.as_str(), &uuid::Uuid::now_v7().to_string())
         .await
 }
+
+/// How often a running session marks its name as still connected. The
+/// picker's window is counted in whole days, so an hour is far finer than
+/// anything it decides, and a long-lived session never drops off the list.
+const STILL_CONNECTED_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// A board-channel failure. Every one ends the serve: a watcher that stopped
 /// quietly would leave the session waiting on items that never arrive.
@@ -454,6 +471,8 @@ pub(crate) struct Watcher {
     /// Items this serve handed over: within one session an item goes once.
     sent: HashSet<NodeId>,
     rows_read: usize,
+    /// When this session last marked its name as still connected.
+    marked: Option<tokio::time::Instant>,
 }
 
 impl Watcher {
@@ -470,7 +489,27 @@ impl Watcher {
             last: None,
             sent: HashSet::new(),
             rows_read: 0,
+            marked: None,
         }
+    }
+
+    /// Marks the channel's name as still connected when the last mark is
+    /// [`STILL_CONNECTED_EVERY`] old, so a session running for days stays in
+    /// the recipient picker. A card-pinned serve is no session to pick, and a
+    /// serve with no `settings.db` has nowhere to mark it.
+    pub(crate) async fn mark_connected(&mut self) -> Result<(), BoardChannelError> {
+        let (Some(settings), None) = (&self.settings, &self.channel.card) else {
+            return Ok(());
+        };
+        if self
+            .marked
+            .is_some_and(|at| at.elapsed() < STILL_CONNECTED_EVERY)
+        {
+            return Ok(());
+        }
+        bind_board_name(settings, &self.channel.author).await?;
+        self.marked = Some(tokio::time::Instant::now());
+        Ok(())
     }
 
     /// Rows the last board read returned; shown, never gated on.
@@ -528,6 +567,7 @@ impl Watcher {
     pub(crate) async fn run(mut self, peer: Peer<RoleServer>) -> Result<(), BoardChannelError> {
         loop {
             tokio::time::sleep(self.channel.poll_interval).await;
+            self.mark_connected().await?;
             for event in self.poll().await? {
                 match peer.send_notification(event.notification()).await {
                     Ok(()) => self.delivered(&event).await?,
@@ -1053,6 +1093,68 @@ mod tests {
         assert_eq!(
             events[0].content,
             "developer changed o1 \"o1\":\nMoved from Ready to Drafts."
+        );
+    }
+
+    /// A running session marks its name as connected when it starts and
+    /// again once the mark is old, never on every poll; a pinned serve marks
+    /// nothing.
+    #[tokio::test]
+    async fn a_running_session_marks_its_name_as_still_connected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        settings
+            .setting_set(
+                "board.identity.orch",
+                &serde_json::json!({"uuid": "u-orch", "bound_at": "2026-01-01T00:00:00Z"}),
+            )
+            .await
+            .expect("an old bind");
+        let seen = |db: hylla_settings::SettingsDb| async move {
+            db.board_identity("orch")
+                .await
+                .expect("read")
+                .expect("bound")
+                .last_seen
+        };
+        let channel = BoardChannel::new(Duration::from_millis(1), author("orch"), None);
+        let mut watcher = Watcher::start(channel, Arc::clone(&work), Some(settings.clone()));
+        watcher.mark_connected().await.expect("mark");
+        let marked = seen(settings.clone()).await;
+        assert!(marked.as_str() > "2026-01-01T00:00:00Z", "{marked}");
+        settings
+            .setting_set(
+                "board.identity.orch",
+                &serde_json::json!({"uuid": "u-orch", "bound_at": "2026-01-01T00:00:00Z",
+                                    "last_seen": "2026-01-02T00:00:00Z"}),
+            )
+            .await
+            .expect("reset");
+        watcher.mark_connected().await.expect("mark again");
+        assert_eq!(
+            seen(settings.clone()).await,
+            "2026-01-02T00:00:00Z",
+            "no second mark within the hour"
+        );
+        watcher.marked = watcher
+            .marked
+            .and_then(|at| at.checked_sub(STILL_CONNECTED_EVERY));
+        watcher.mark_connected().await.expect("mark when old");
+        assert!(seen(settings.clone()).await.as_str() > "2026-01-02T00:00:00Z");
+
+        let pinned = BoardChannel::new(
+            Duration::from_millis(1),
+            author("builder"),
+            Some("c1".to_owned()),
+        );
+        let mut watcher = Watcher::start(pinned, Arc::clone(&work), Some(settings.clone()));
+        watcher.mark_connected().await.expect("pinned");
+        assert_eq!(
+            settings.board_identity("builder").await.expect("read"),
+            None
         );
     }
 

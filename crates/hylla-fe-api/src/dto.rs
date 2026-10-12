@@ -963,12 +963,16 @@ pub struct KanbanBoard {
     /// declared, so the person picks every recipient.
     #[serde(default)]
     pub recipients_default: Vec<String>,
-    /// Everyone the person may address on any card, each by the one name it
-    /// currently goes by: every session that bound a board name, the
-    /// person, and the declared defaults. A card's writers are pickable on
-    /// that card too.
+    /// Everyone the person may pick on any card, each by the one name it
+    /// currently goes by: every session connected within the declared
+    /// `board.sessions` window, the person, and the declared defaults. A
+    /// card's writers are pickable on that card too.
     #[serde(default)]
     pub participants: Vec<String>,
+    /// The sessions among [`Self::participants`], each by its bound name:
+    /// the ones the person may remove from the board.
+    #[serde(default)]
+    pub sessions: Vec<String>,
     /// Older names, each mapped to the current name it means: shown as that
     /// name, and an item addressed to it reaches that session.
     #[serde(default)]
@@ -1496,6 +1500,15 @@ pub enum BoardColumnRequest {
 pub struct ArchivedLaneRequest {
     /// `true` shows it.
     pub shown: bool,
+}
+
+/// The person takes a session off the board; the answer names the session
+/// removed, by its bound name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoardSessionRemoveRequest {
+    /// The session's name, or an older name of it.
+    pub name: String,
 }
 
 /// One change the person makes to the board's colours, card kinds or entry

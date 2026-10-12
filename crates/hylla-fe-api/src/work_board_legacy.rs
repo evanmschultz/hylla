@@ -395,6 +395,7 @@ pub(super) async fn kanban_board(
         person: person.map(|p| p.as_str().to_owned()),
         recipients_default: default_recipients(settings).await?,
         participants: people.participants,
+        sessions: people.sessions,
         aliases: people.aliases,
         archived_cards,
         archived_lane_shown: looks.archived_lane_shown,

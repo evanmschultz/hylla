@@ -448,3 +448,257 @@ async fn real_app_client_commands_reach_the_stores_over_ipc() {
         "an absent repo is refused: {out}"
     );
 }
+
+/// The recipient picker's sessions and their window used the careless ways:
+/// windows no person means (none, negative, a fraction, past `u32`, a string,
+/// null, an unknown field), ten windows set at once, a session removed that
+/// does not exist, one still connected, and one removed twice at once. Each
+/// answer comes back by step; a refusal is kept as its words.
+const SESSIONS: &str = r"
+const [fresh, live, stale, done] =
+  [arguments[0], arguments[1], arguments[2], arguments[arguments.length - 1]];
+const call = (name, args) => window.__TAURI_INTERNALS__.invoke(name, args);
+const kept = (p) => p.then((ok) => ({ ok }), (e) => ({ err: String(e) }));
+const set = (sessions) => kept(call('hylla_board_sessions_set', { sessions }));
+const out = {};
+(async () => {
+  out.window = await call('hylla_board_sessions_get', {});
+  out.before = (await call('hylla_kanban_board', {})).sessions;
+  out.bad = {};
+  for (const [what, days] of [['none', 0], ['negative', -1], ['fraction', 1.5],
+      ['past_u32', 4294967296], ['string', '7'], ['null', null]])
+    out.bad[what] = await set({ shown_days: days });
+  out.bad.unknown_field = await set({ shown_days: 3, extra: 1 });
+  out.afterBad = await call('hylla_board_sessions_get', {});
+  out.burst = await Promise.all(
+    [1, 3, 7, 14, 30, 90, 2, 5, 60, 365].map((d) => set({ shown_days: d })));
+  out.afterBurst = await call('hylla_board_sessions_get', {});
+  out.wide = await set({ shown_days: 36500 });
+  out.widened = (await call('hylla_kanban_board', {})).sessions;
+  const remove = (name) => kept(call('hylla_board_session_remove', { request: { name } }));
+  out.unknown = await remove('nobody-here');
+  out.connected = await remove(live);
+  out.twice = await Promise.all([remove(stale), remove(stale)]);
+  out.made = await call('hylla_card_create', { request:
+    { key: 'sessions-before', title: 'Before relaunch', body: '', column: 'backlog', to: [fresh] } });
+  out.after = (await call('hylla_kanban_board', {})).sessions;
+  done({ ok: true, out });
+})().catch((e) => done({ ok: false, error: typeof e === 'string' ? e : JSON.stringify(e), out }));
+";
+
+/// After the relaunch: the window, the sessions and the To list as the person
+/// sees it, and a second card written.
+const SESSIONS_AGAIN: &str = r"
+const done = arguments[arguments.length - 1];
+const call = (name, args) => window.__TAURI_INTERNALS__.invoke(name, args);
+const out = {};
+let step = 'start';
+(async () => {
+  step = 'window';
+  out.window = await call('hylla_board_sessions_get', {});
+  step = 'board';
+  out.sessions = (await call('hylla_kanban_board', {})).sessions;
+  step = 'card';
+  out.made = await call('hylla_card_create', { request:
+    { key: 'sessions-after', title: 'After relaunch', body: '', column: 'backlog', to: [arguments[0]] } });
+  done({ ok: true, out });
+})().catch((e) => done({ ok: false, step, error: typeof e === 'string' ? e : JSON.stringify(e), out }));
+";
+
+/// Opens the board's New card form and its To list, and answers the names
+/// the list offers once it is open.
+const PICKER: &str = r#"
+const done = arguments[arguments.length - 1];
+const menu = document.querySelector('[role="menu"]');
+if (menu) {
+  done({ ok: true, offered: [...menu.querySelectorAll('[role^="menuitem"]')].map((i) => i.textContent.trim()) });
+  return;
+}
+const form = document.querySelector('[data-testid="kanban-new-card-form"]');
+if (form) {
+  const add = form.querySelector('[data-testid="composer-to-add"], [data-testid="composer-to-folded"]');
+  add?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }));
+  done({ ok: false });
+  return;
+}
+const open = document.querySelector('[data-testid="kanban-new-card-open"]');
+if (open) { open.click(); done({ ok: false }); return; }
+const board = document.querySelector('[data-panel-id="board"]');
+if (!board) document.querySelector('aside[data-folded="true"] > button')?.click();
+else if (board.getAttribute('aria-pressed') === 'false') board.click();
+done({ ok: false });
+"#;
+
+fn names(v: &Value) -> Vec<String> {
+    v.as_array()
+        .unwrap_or_else(|| panic!("not a list: {v}"))
+        .iter()
+        .map(|n| n.as_str().expect("a name").to_owned())
+        .collect()
+}
+
+async fn author_id(data: &Path, node: &Value) -> Option<String> {
+    let id: hylla_model::NodeId =
+        serde_json::from_value(node["node_id"].clone()).expect("a node id");
+    work(data)
+        .await
+        .node(&id)
+        .await
+        .expect("written")
+        .author
+        .id()
+        .map(str::to_owned)
+}
+
+/// DL-576 on the recipient picker's sessions (card 28e9f4e5): the window and
+/// the remove action abused over the real IPC, then the app stopped and
+/// started on the same data. What was refused wrote nothing; what was kept
+/// survives the relaunch; the person's kept id is the same on both sides of
+/// it; and the To list the person sees afterwards offers exactly the sessions
+/// the window and the removals leave.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
+async fn real_app_board_sessions_survive_abuse_and_a_relaunch() {
+    let bin = wdio_bin("real_app_board_sessions_survive_abuse_and_a_relaunch");
+    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("data dir");
+    let (fresh, live, stale) = ("realapp-fresh", "realapp-live", "realapp-stale");
+    {
+        let settings_db =
+            Utf8PathBuf::from_path_buf(data.path().join("settings.db")).expect("utf8 path");
+        let settings = hylla_settings::SettingsDb::open(&settings_db)
+            .await
+            .expect("settings.db");
+        for (name, uuid) in [(fresh, "u-fresh"), (live, "u-live")] {
+            settings
+                .board_identity_bind(name, uuid)
+                .await
+                .expect("bind");
+        }
+        // Last connected long before any window short of decades.
+        settings
+            .setting_set(
+                &format!("{}{stale}", hylla_settings::BOARD_IDENTITY_KEY_PREFIX),
+                &json!({"uuid": "u-stale", "bound_at": "2020-01-01T00:00:00Z",
+                        "last_seen": "2020-01-01T00:00:00Z"}),
+            )
+            .await
+            .expect("an old session");
+    }
+    // Held for the whole run, as a live `hylla serve` holds its name.
+    let _connected = hylla_settings::claim_board_name(&data.path().join("board-sessions"), live)
+        .expect("hold the live session's name");
+
+    let app = RealApp::launch(&bin, data.path()).await;
+    let answer = app
+        .run_async_with(SESSIONS, json!([fresh, live, stale]))
+        .await;
+    drop(app.end().await);
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    let out = &answer["out"];
+
+    assert_eq!(
+        out["window"],
+        json!({"shown_days": 7}),
+        "the shipped window"
+    );
+    assert_eq!(names(&out["before"]), [fresh, live], "{out}");
+    for (what, refused) in out["bad"].as_object().expect("bad windows") {
+        assert!(
+            refused["err"].is_string(),
+            "a window of {what} is refused: {out}"
+        );
+    }
+    assert_eq!(out["afterBad"], json!({"shown_days": 7}), "nothing written");
+    let burst: Vec<&Value> = out["burst"]
+        .as_array()
+        .expect("burst")
+        .iter()
+        .map(|r| &r["ok"]["shown_days"])
+        .collect();
+    assert!(burst.iter().all(|d| d.is_u64()), "every set landed: {out}");
+    assert!(
+        burst.contains(&&out["afterBurst"]["shown_days"]),
+        "the window kept is one that was set: {out}"
+    );
+    assert_eq!(out["wide"]["ok"], json!({"shown_days": 36500}), "{out}");
+    assert_eq!(names(&out["widened"]), [fresh, live, stale], "{out}");
+    assert!(
+        out["unknown"]["err"]
+            .as_str()
+            .is_some_and(|e| e.contains("nobody-here")),
+        "{out}"
+    );
+    assert!(
+        out["connected"]["err"]
+            .as_str()
+            .is_some_and(|e| e.contains(live) && e.contains("connected")),
+        "a connected session stays: {out}"
+    );
+    let twice = out["twice"].as_array().expect("twice");
+    let removed = twice.iter().filter(|r| r["ok"].is_object()).count();
+    let refused = twice.iter().filter(|r| r["err"].is_string()).count();
+    assert_eq!(
+        (removed, refused),
+        (1, 1),
+        "one removal lands, the other is told it is gone: {out}"
+    );
+    assert_eq!(names(&out["after"]), [fresh, live], "{out}");
+    let person = author_id(data.path(), &out["made"])
+        .await
+        .expect("the person's card stores the person's id");
+
+    // DL-576: stopped and started again on the same data.
+    let app = RealApp::launch(&bin, data.path()).await;
+    let again = app.run_async_with(SESSIONS_AGAIN, json!([fresh])).await;
+    assert_eq!(again["ok"], json!(true), "{again}");
+    let picker = app
+        .until_ok(
+            "the New card form's To list open",
+            std::time::Duration::from_secs(60),
+            PICKER,
+        )
+        .await;
+    if let Ok(dir) = std::env::var(real_app::SHOT_DIR_ENV) {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        app.screenshot(&std::path::PathBuf::from(dir).join("sessions-relaunched-picker.png"))
+            .await;
+    }
+    drop(app.end().await);
+    let again = &again["out"];
+    assert_eq!(again["window"], json!({"shown_days": 36500}), "{again}");
+    assert_eq!(names(&again["sessions"]), [fresh, live], "{again}");
+    let offered = names(&picker["offered"]);
+    assert!(
+        offered.iter().any(|n| n == fresh) && offered.iter().any(|n| n == live),
+        "the To list offers both sessions: {offered:?}"
+    );
+    assert!(
+        !offered.iter().any(|n| n == stale),
+        "the removed session is not offered: {offered:?}"
+    );
+    assert_eq!(
+        author_id(data.path(), &again["made"]).await,
+        Some(person),
+        "the person writes under the same id after the relaunch"
+    );
+    let settings_db =
+        Utf8PathBuf::from_path_buf(data.path().join("settings.db")).expect("utf8 path");
+    let settings = hylla_settings::SettingsDb::open(&settings_db)
+        .await
+        .expect("settings.db");
+    let kept: Vec<(String, String)> = settings
+        .board_identities()
+        .await
+        .expect("identities")
+        .into_iter()
+        .map(|i| (i.name, i.uuid))
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            (fresh.to_owned(), "u-fresh".to_owned()),
+            (live.to_owned(), "u-live".to_owned())
+        ],
+        "the sessions left keep their ids"
+    );
+}

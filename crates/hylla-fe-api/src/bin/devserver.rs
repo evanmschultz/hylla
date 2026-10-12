@@ -661,6 +661,8 @@ async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
     settings.seed_default_board_aliases().await?;
     // Insert-if-absent: what the person writes starts addressed to these.
     settings.seed_default_board_recipients().await?;
+    // Insert-if-absent: how long a session stays in the recipient picker.
+    settings.seed_default_board_sessions().await?;
     Ok(())
 }
 
@@ -777,7 +779,10 @@ async fn main() -> Result<(), BoxError> {
         concept_seed::seed_concepts(corpus.as_ref(), path).await?;
     }
 
-    let work = open_work(dirs.as_ref(), &cascade).await?;
+    // Every item written through this host stores its writer's id.
+    let work = open_work(dirs.as_ref(), &cascade)
+        .await?
+        .with_author_ids(settings.clone());
     if let Some(path) = board_seed::seed_board_arg()? {
         board_seed::seed_board(&work, &settings, &path).await?;
     }
@@ -802,6 +807,7 @@ async fn main() -> Result<(), BoxError> {
                 Author::new(DEVELOPER)?,
                 gate.clone(),
             );
+            let sessions = dirs.board_sessions().path.into_std_path_buf();
             let runner = CardAnswerRunner::open(
                 settings,
                 audit,
@@ -811,7 +817,10 @@ async fn main() -> Result<(), BoxError> {
                 gate,
             )
             .await?;
-            state.with_card_answer(runner).with_workflow_start(starter)
+            state
+                .with_card_answer(runner)
+                .with_workflow_start(starter)
+                .with_board_sessions(sessions)
         }
         None => {
             let why = format!(

@@ -234,4 +234,28 @@ async fn workflow_run_projects_one_run_node_and_its_cards_into_work_db() {
             .collect();
         assert_eq!(columns, ["ready", "running", "done"], "card {}", card.id);
     }
+    // Every row the run projected stores its writer's id, the one that name
+    // keeps in settings.db (DL-438 item 5); this handle looks no id up.
+    let settings = hylla_settings::SettingsDb::open(&dirs.settings_db.path)
+        .await
+        .expect("settings.db");
+    let kept = settings
+        .setting_get(&format!(
+            "{}{}",
+            hylla_settings::BOARD_AUTHOR_KEY_PREFIX,
+            run.author.as_str()
+        ))
+        .await
+        .expect("read")
+        .unwrap_or_else(|| panic!("{} has no kept id", run.author.as_str()))
+        .value["uuid"]
+        .as_str()
+        .expect("an id")
+        .to_owned();
+    for node in std::iter::once(run).chain(&cards) {
+        assert_eq!(node.author.id(), Some(kept.as_str()), "{}", node.id);
+        for version in work.history(&node.id).await.expect("versions") {
+            assert_eq!(version.node.author.id(), Some(kept.as_str()), "{}", node.id);
+        }
+    }
 }

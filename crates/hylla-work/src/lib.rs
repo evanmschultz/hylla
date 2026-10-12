@@ -245,9 +245,14 @@ impl WorkEdgeKind {
 /// them along with each thread item rather than being held open by them.
 const SATELLITE_EDGES: [WorkEdgeKind; 2] = [WorkEdgeKind::AttachedTo, WorkEdgeKind::ReceiptOf];
 
-/// Who wrote a node. Never blank.
+/// Who wrote a node: the name they had then, never blank, and the id that
+/// name meant then, so history stays true after the name moves to a new id
+/// (DL-438 item 5). A node written before ids were kept has none.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Author(String);
+pub struct Author {
+    name: String,
+    id: Option<String>,
+}
 
 impl Author {
     /// # Errors
@@ -257,7 +262,23 @@ impl Author {
         if name.trim().is_empty() {
             return Err(WorkError::EmptyAuthor);
         }
-        Ok(Self(name))
+        Ok(Self { name, id: None })
+    }
+
+    /// The same writer, known by `id`.
+    #[must_use]
+    pub fn with_id(self, id: impl Into<String>) -> Self {
+        Self {
+            id: Some(id.into()),
+            ..self
+        }
+    }
+
+    /// The id the name meant when this writer wrote; `None` for a node written
+    /// before ids were kept, or a writer no id was looked up for.
+    #[must_use]
+    pub fn id(&self) -> Option<&str> {
+        self.id.as_deref()
     }
 
     /// A name a caller gives for who writes: an agent's, or the person's on
@@ -276,20 +297,20 @@ impl Author {
         if let Some(bad) = name.chars().find(|c| !author_name_char(*c)) {
             return Err(WorkError::AuthorCharset { name, bad });
         }
-        Ok(Self(name))
+        Ok(Self { name, id: None })
     }
 
     /// The author name.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.name
     }
 
     /// Whether this is the person the board notifies, who never needs telling
     /// about what he wrote himself.
     #[must_use]
     pub fn is_developer(&self) -> bool {
-        self.0 == DEVELOPER
+        self.name == DEVELOPER
     }
 }
 
@@ -1105,6 +1126,16 @@ pub enum WorkError {
         /// The first character refused.
         bad: char,
     },
+    /// The id a writer's name means could not be read or kept in
+    /// `settings.db`, so nothing was written without it.
+    #[error("could not look up the id of the writer {name:?} in settings.db: {source}")]
+    AuthorId {
+        /// The writer's name.
+        name: String,
+        /// Why.
+        #[source]
+        source: Box<hylla_settings::SettingsError>,
+    },
     /// A key was blank, `.` or `..`, or held `/` or a control character, any
     /// of which would forge or hide another id's path.
     #[error(
@@ -1519,6 +1550,9 @@ pub enum WorkError {
 struct Payload {
     uuid: Uuid,
     author: String,
+    /// Absent on a row written before ids were kept, which reads as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    author_id: Option<String>,
     body: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     title: Option<String>,
@@ -1567,6 +1601,7 @@ impl Payload {
         Self {
             uuid: node.uuid,
             author: node.author.as_str().to_owned(),
+            author_id: node.author.id().map(str::to_owned),
             body: node.body.clone(),
             title: node.title.clone(),
             column: node.column.clone(),
@@ -1805,6 +1840,13 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
     let payload: Payload =
         serde_json::from_str(content).map_err(|e| corrupt(format!("payload: {e}")))?;
     let author = Author::new(payload.author).map_err(|e| corrupt(e.to_string()))?;
+    let author = match payload.author_id {
+        Some(id) if id.trim().is_empty() => {
+            return Err(corrupt("author id is blank".to_owned()));
+        }
+        Some(id) => author.with_id(id),
+        None => author,
+    };
     for r in &payload.refs {
         r.validate().map_err(|e| corrupt(e.to_string()))?;
     }
@@ -1971,6 +2013,10 @@ pub struct WorkGraph {
     /// The `work.db` file, so a second handle with a vector index can open it.
     /// `None` for storage handed in whole.
     path: Option<camino::Utf8PathBuf>,
+    /// Where each writer's id is looked up and kept, so every node written
+    /// stores the id its writer's name means (DL-438 item 5). `None` writes
+    /// a writer's id only when the caller gave one.
+    author_ids: Option<hylla_settings::SettingsDb>,
 }
 
 impl WorkGraph {
@@ -2015,7 +2061,48 @@ impl WorkGraph {
         let mut graph = Self::from_storage(Arc::new(storage)).await?;
         graph.hylla_data.clone_from(&self.hylla_data);
         graph.path = Some(path.to_owned());
+        graph.author_ids.clone_from(&self.author_ids);
         Ok(graph)
+    }
+
+    /// The same graph, writing each writer's id from `settings`: every node
+    /// written from then on stores the id its writer's name means.
+    #[must_use]
+    pub fn with_author_ids(mut self, settings: hylla_settings::SettingsDb) -> Self {
+        self.author_ids = Some(settings);
+        self
+    }
+
+    /// `author` known by the id its name means now: through an alias, a
+    /// bound session's id, else the id the name already writes under, else a
+    /// new one kept from now on. Unchanged when it carries an id already, or
+    /// this graph looks up no ids.
+    ///
+    /// # Errors
+    /// [`WorkError::AuthorId`] when `settings.db` cannot be read or written.
+    pub async fn identified(&self, author: Author) -> Result<Author, WorkError> {
+        let Some(settings) = &self.author_ids else {
+            return Ok(author);
+        };
+        if author.id.is_some() {
+            return Ok(author);
+        }
+        let id = settings
+            .board_author_id(author.as_str(), &Uuid::new_v4().to_string())
+            .await
+            .map_err(|source| WorkError::AuthorId {
+                name: author.as_str().to_owned(),
+                source: Box::new(source),
+            })?;
+        Ok(author.with_id(id))
+    }
+
+    /// `node` with its writer known by id, as [`identified`](Self::identified).
+    async fn identify(&self, node: &mut WorkNode) -> Result<(), WorkError> {
+        if self.author_ids.is_some() && node.author.id.is_none() {
+            node.author = self.identified(node.author.clone()).await?;
+        }
+        Ok(())
     }
 
     /// Wraps any storage port and ensures its schema.
@@ -2032,6 +2119,7 @@ impl WorkGraph {
             scope,
             hylla_data: None,
             path: None,
+            author_ids: None,
         })
     }
 
@@ -2704,7 +2792,7 @@ impl WorkGraph {
         mut fresh: WorkNode,
         key: &str,
         links: &[(WorkEdgeKind, NodeId)],
-        riders: Vec<Rider>,
+        mut riders: Vec<Rider>,
         guard: Option<(&ColumnGuard, &Author)>,
     ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
         if !fresh.kind.is_item() && !fresh.to.is_empty() {
@@ -2746,7 +2834,18 @@ impl WorkGraph {
             }
         }
 
-        let guarded = guard.map(|(guard, author)| (guard, guard.next(author)));
+        // Each writer's id is looked up, and a new one kept, only once every
+        // check above has passed, so a refused write leaves settings.db as it
+        // was.
+        self.identify(&mut fresh).await?;
+        for rider in &mut riders {
+            self.identify(&mut rider.node).await?;
+        }
+        let guard = match guard {
+            Some((guard, author)) => Some((guard, self.identified(author.clone()).await?)),
+            None => None,
+        };
+        let guarded = guard.map(|(guard, author)| (guard, guard.next(&author)));
         let anchors: BTreeMap<NodeId, VeracityAnchor> = guarded
             .iter()
             .filter_map(|(guard, _)| guard.anchor())
@@ -2980,6 +3079,7 @@ impl WorkGraph {
         if expected.column.as_deref() == Some(column.as_str()) {
             return self.current(expected).await;
         }
+        let author = self.identified(author).await?;
         let mut next = self.current(expected).await?;
         next.author = author.clone();
         next.column = Some(column.clone());
@@ -3463,6 +3563,11 @@ impl WorkGraph {
         let mut updated = read;
         change(&mut updated);
         updated.uuid = Uuid::new_v4();
+        self.identify(&mut updated).await?;
+        let mut mint = mint;
+        if let Some(m) = &mut mint {
+            self.identify(&mut m.node).await?;
+        }
         let content = encode(id, &Payload::of(&updated))?;
 
         // The one guarded intent whose gate is version_start AND content
@@ -3778,6 +3883,14 @@ impl WorkGraph {
             checked_tag(field, tag.as_ref().and_then(Option::as_deref))?;
         }
         check_recipients(&line.to)?;
+        for write in &orders {
+            columns.admit(&write.column)?;
+        }
+        // Known by id once every check on the request has passed, so a refused
+        // change keeps no new id, and before the card's next version is copied
+        // from it, so the version handed back is the one stored.
+        let mut line = line;
+        line.author = self.identified(line.author).await?;
         let into = change.column.clone();
         let author = line.author.clone();
 
@@ -3793,7 +3906,6 @@ impl WorkGraph {
             next
         };
         for write in orders {
-            columns.admit(&write.column)?;
             let read = self.order_node(&write, &line.author).await?;
             let mut next = read.clone();
             next.order = Some(write.cards);
@@ -3876,12 +3988,13 @@ impl WorkGraph {
     /// [`WorkError::Drift`].
     async fn land_revisions(
         &self,
-        revisions: Vec<(WorkNode, WorkNode)>,
-        riders: Vec<Rider>,
+        mut revisions: Vec<(WorkNode, WorkNode)>,
+        mut riders: Vec<Rider>,
         guard: Option<(&ColumnGuard, &Author)>,
     ) -> Result<(), WorkError> {
         let Some(first) = revisions.first().map(|(read, _)| read.id.clone()) else {
-            // Nothing to anchor on: a write of riders alone is a create.
+            // Nothing to anchor on: a write of riders alone is a create, which
+            // looks each writer's id up itself once its checks pass.
             let mut riders = riders.into_iter();
             if let Some(rider) = riders.next() {
                 self.insert_with(rider.node, &rider.key, &rider.links, Vec::new(), guard)
@@ -3892,9 +4005,9 @@ impl WorkGraph {
             }
             return Ok(());
         };
-        let mut rows: Vec<(Node, String)> = Vec::with_capacity(revisions.len());
+        let mut currents: Vec<Node> = Vec::with_capacity(revisions.len());
         let mut anchors = BTreeMap::new();
-        for (read, next) in &revisions {
+        for (read, _) in &revisions {
             let current = self.storage.get_node(&self.scope, &read.id).await?;
             let now = decode(&current)?;
             if now.uuid != read.uuid {
@@ -3907,7 +4020,7 @@ impl WorkGraph {
                     expected_content_hash: current.core.content_fingerprint(),
                 },
             );
-            rows.push((current, encode(&next.id, &Payload::of(next))?));
+            currents.push(current);
         }
         let first_start = anchors[&first].expected_version_start;
         for rider in &riders {
@@ -3922,7 +4035,25 @@ impl WorkGraph {
                 }
             }
         }
-        let guarded = guard.map(|(guard, author)| (guard, guard.next(author)));
+        // Each writer's id is looked up, and a new one kept, only once every
+        // check above has passed, so a refused write leaves settings.db as it
+        // was.
+        for (_, next) in &mut revisions {
+            self.identify(next).await?;
+        }
+        for rider in &mut riders {
+            self.identify(&mut rider.node).await?;
+        }
+        let mut rows: Vec<(Node, String)> = Vec::with_capacity(revisions.len());
+        for (current, (_, next)) in currents.into_iter().zip(&revisions) {
+            rows.push((current, encode(&next.id, &Payload::of(next))?));
+        }
+        let guarded = match guard {
+            Some((guard, author)) => {
+                Some((guard, guard.next(&self.identified(author.clone()).await?)))
+            }
+            None => None,
+        };
         if let Some((id, anchor)) = guarded.as_ref().and_then(|(guard, _)| guard.anchor()) {
             anchors.insert(id, anchor);
         }

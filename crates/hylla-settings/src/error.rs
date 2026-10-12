@@ -337,6 +337,27 @@ pub enum SettingsError {
         reason: String,
     },
 
+    /// A recipient-picker window that would list no session, not even one
+    /// connected now.
+    #[error("how long sessions are listed refused: {reason}")]
+    InvalidBoardSessions {
+        /// What is wrong.
+        reason: &'static str,
+    },
+
+    /// A row a read needs is absent, so the read refuses rather than guess
+    /// what the user meant.
+    #[error(
+        "settings `{key}` is not declared, so {what}; restore the shipped one with \
+         `hylla settings reset {key}`, or set it in Settings"
+    )]
+    Undeclared {
+        /// The absent row.
+        key: &'static str,
+        /// What cannot be decided without it.
+        what: &'static str,
+    },
+
     /// A `trust_acquire_first_write` CAS could not claim the root for the
     /// requesting artifact (F2 refcounted reserve). `bound = Some(other)` = the
     /// root is TRUSTED but already pinned to a DIFFERENT artifact (a genuine
@@ -760,6 +781,7 @@ impl SettingsError {
             | Self::InvalidAttachmentFolder { .. }
             | Self::InvalidBoardRecipients { .. }
             | Self::InvalidBoardNames { .. }
+            | Self::InvalidBoardSessions { .. }
             | Self::EnvValuesNotPersistable { .. }
             | Self::InvalidApiKeyEnvVar { .. }
             | Self::InvalidRouteKey { .. }
@@ -776,6 +798,7 @@ impl SettingsError {
             | Self::PromptNotFound { .. }
             | Self::UnsupportedSchemaVersion { .. }
             | Self::CorruptRow(_)
+            | Self::Undeclared { .. }
             | Self::TrustReserveLost { .. }
             | Self::TrustReleaseNotHeld { .. }
             | Self::LspNotRegistered { .. }

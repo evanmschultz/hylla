@@ -86,16 +86,24 @@ impl Fixture {
         cascade
     }
 
-    /// A SEPARATE handle on `work.db`, as the desktop app holds one.
+    /// A SEPARATE handle on `work.db`, as the desktop app holds one: what it
+    /// writes stores each writer's id.
     async fn work(&self) -> WorkGraph {
         WorkGraph::open_at(&self.work_db, &self.cascade())
             .await
             .expect("open work graph")
+            .with_author_ids(self.settings().await)
     }
 
+    /// A handle on `settings.db` opened as every Hylla host opens it, under
+    /// the declared lock budget: the serves under test write the same file,
+    /// so meeting one mid-write is contention to wait out, not a failure.
     async fn settings(&self) -> SettingsDb {
-        SettingsDb::open(
+        let declared = hylla_config::resolve_storage_write_contention(&self.cascade())
+            .expect("the storage.write declaration");
+        SettingsDb::open_with_lock_budget(
             Utf8PathBuf::from_path_buf(self.data_dir.join("settings.db")).expect("utf8"),
+            hylla_settings::OpenLockBudget::from_declared(&declared).expect("budget"),
         )
         .await
         .expect("open settings.db")
@@ -224,8 +232,15 @@ async fn receipts(work: &WorkGraph, item: &str) -> Vec<(String, ReceiptStage)> {
 /// test before the row does; the wait ends on the row, bounded by the same
 /// backstop every serve response is.
 async fn await_receipt(work: &WorkGraph, item: &str, stage: ReceiptStage) {
+    await_receipt_by(work, item, ASKER, stage).await;
+}
+
+/// As [`await_receipt`], for `who`'s receipt. A serve records delivery only
+/// after the client has the event, so a serve ended at once may not have
+/// recorded it yet.
+async fn await_receipt_by(work: &WorkGraph, item: &str, who: &str, stage: ReceiptStage) {
     let started = Instant::now();
-    let want = (ASKER.to_owned(), stage);
+    let want = (who.to_owned(), stage);
     loop {
         if receipts(work, item).await.contains(&want) {
             return;
@@ -715,6 +730,7 @@ async fn the_ack_refuses_what_it_cannot_acknowledge() {
     assert_eq!(refusal(&refused), "item-not-on-card", "{refused}");
     let refused = serve.ack(CARD, for_builder.id.as_str());
     assert_eq!(refusal(&refused), "not-addressed", "{refused}");
+    await_receipt(&work, mine.id.as_str(), ReceiptStage::Delivered).await;
     serve.finish();
 
     let mut pinned = Serve::spawn_pinned(&fixture.data_dir, CARD, "builder");
@@ -727,6 +743,13 @@ async fn the_ack_refuses_what_it_cannot_acknowledge() {
     );
     let refused = pinned.ack(OTHER_CARD, elsewhere.id.as_str());
     assert_eq!(refusal(&refused), "card-outside-pin", "{refused}");
+    await_receipt_by(
+        &work,
+        for_builder.id.as_str(),
+        "builder",
+        ReceiptStage::Delivered,
+    )
+    .await;
     pinned.finish();
 
     for (item, want) in [
@@ -1007,6 +1030,101 @@ async fn a_serve_that_never_starts_records_no_board_name() {
         .map(|i| i.name)
         .collect();
     assert_eq!(bound, ["planner"]);
+}
+
+/// What a session writes through the real serve stores the id its name was
+/// bound with, as does the receipt it records, and the person's comment
+/// through the desktop's write core stores the person's own id (DL-438
+/// item 5). Read straight from the rows, through a handle that looks up
+/// nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_session_and_the_person_write_stores_each_writers_id() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    let orch = fixture
+        .settings()
+        .await
+        .board_identity(ASKER)
+        .await
+        .expect("read")
+        .expect("bound at start")
+        .uuid;
+
+    let written = serve.call(
+        "hylla_card_comment",
+        json!({"card_key": CARD, "author": ASKER, "body": "on it", "to": [PERSON]}),
+    );
+    let said = written["result"]["structuredContent"]["node_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no node id: {written}"))
+        .to_owned();
+    let row = work
+        .node(&hylla_fe_api::parse_node_id(&said).expect("id"))
+        .await
+        .expect("the comment");
+    assert_eq!(row.author.as_str(), ASKER);
+    assert_eq!(row.author.id(), Some(orch.as_str()), "{row:?}");
+
+    let from_person = fixture.comment(CARD, "c-person", "thanks", &[ASKER]).await;
+    serve.next_event();
+    await_receipt(&work, &from_person, ReceiptStage::Delivered).await;
+    let person = work
+        .node(&hylla_fe_api::parse_node_id(&from_person).expect("id"))
+        .await
+        .expect("the person's comment")
+        .author;
+    let person_id = person.id().expect("the person's id");
+    assert_ne!(person_id, orch);
+    let receipt = &work
+        .receipts_of(std::slice::from_ref(
+            &hylla_fe_api::parse_node_id(&from_person).expect("id"),
+        ))
+        .await
+        .expect("receipts")
+        .into_values()
+        .next()
+        .expect("one item")[0];
+    let receipt_row = work.node(&receipt.id).await.expect("receipt row");
+    assert_eq!(receipt_row.author.id(), Some(orch.as_str()));
+    serve.finish();
+}
+
+/// One live session per name (DL-438 item 5): a second `hylla serve` on a
+/// name that is connected is refused at start, naming the live one, whether
+/// it asks by the name or by an older name of it, and serves nothing. A
+/// different name still starts beside it, and the name is free again once
+/// the first session ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_serve_on_a_connected_name_is_refused_naming_the_live_one() {
+    let fixture = Fixture::new();
+    let mut live = Serve::spawn_as(&fixture.data_dir, ASKER);
+    live.initialize();
+    let pid = live.child.id().to_string();
+
+    for asked in [ASKER, "hylla-main"] {
+        let stderr = refused_serve(&fixture.data_dir, &["--board-channel", asked]);
+        assert!(
+            stderr.contains(&format!("--board-channel {ASKER} is already connected")),
+            "{asked}: {stderr}"
+        );
+        assert!(stderr.contains(&format!("pid {pid}")), "{asked}: {stderr}");
+        assert!(
+            stderr.contains("Close that session first"),
+            "{asked}: {stderr}"
+        );
+    }
+
+    let mut other = Serve::spawn_as(&fixture.data_dir, "planner");
+    other.initialize();
+    other.finish();
+    live.finish();
+
+    let mut next = Serve::spawn_as(&fixture.data_dir, ASKER);
+    next.initialize();
+    next.finish();
 }
 
 #[test]

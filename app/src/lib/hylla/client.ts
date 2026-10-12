@@ -260,6 +260,21 @@ function parseMaxBytes(wire: AttachmentLimitsWire): number {
   );
 }
 
+/** How long a session stays in the recipient picker, as both backends send it. */
+interface BoardSessionsWire {
+  shown_days: number;
+}
+
+/** A whole number of days, one or more, fail-loud on anything else. */
+function parseShownDays(wire: BoardSessionsWire): number {
+  const n = wire?.shown_days;
+  if (typeof n === "number" && Number.isSafeInteger(n) && n > 0) return n;
+  throw new HyllaClientError(
+    "decode",
+    `session window came back as ${JSON.stringify(wire)}, not a whole number of days, one or more`,
+  );
+}
+
 /**
  * `raw` as an {@link AttachmentTrust}, or `undefined` when it is not one. Read
  * off a refusal as well as off an answer, so a refusal with no such object is
@@ -781,6 +796,14 @@ export interface HyllaClient {
   /** Declares that limit; a zero is refused. Resolves to the stored value. */
   attachmentLimitsSet(maxBytes: number): Promise<number>;
   /**
+   * How many days a session stays in the recipient picker after it last
+   * connected, or `null` when none is declared (the picker then refuses to
+   * list sessions).
+   */
+  boardSessionsGet(): Promise<number | null>;
+  /** Declares that window; no days is refused. Resolves to the stored value. */
+  boardSessionsSet(shownDays: number): Promise<number>;
+  /**
    * The developer's answer `text` to question `questionId` on card `cardId`,
    * resolving once the run it resumed stops. A refusal raises a
    * {@link HyllaClientError} carrying the server's message (HTTP: its status —
@@ -976,6 +999,11 @@ export interface HyllaClient {
   boardColumnChange(request: BoardColumnRequest): Promise<KanbanColumn[]>;
   /** Shows or hides the Archived lane. */
   boardArchivedLaneSet(shown: boolean): Promise<{ shown: boolean }>;
+  /**
+   * Takes a session off the board's list, answering its name (HTTP 404 a
+   * name no session has).
+   */
+  boardSessionRemove(name: string): Promise<{ name: string }>;
   /**
    * One change to the board's colours, card kinds or entry labels (HTTP 409
    * a colour still in use).
@@ -1636,6 +1664,38 @@ class HyllaTransportClient implements HyllaClient {
     return parseMaxBytes(wire);
   }
 
+  async boardSessionsGet(): Promise<number | null> {
+    const t = this.transport;
+    const wire =
+      t.kind === "tauri"
+        ? await tauriInvoke<BoardSessionsWire | null>(
+            "hylla_board_sessions_get",
+          )
+        : (
+            await httpRequest<{ sessions: BoardSessionsWire | null }>(
+              t.baseUrl,
+              "/board_sessions",
+            )
+          ).sessions;
+    return wire === null ? null : parseShownDays(wire);
+  }
+
+  async boardSessionsSet(shownDays: number): Promise<number> {
+    const t = this.transport;
+    const sessions = { shown_days: shownDays };
+    const wire =
+      t.kind === "tauri"
+        ? await tauriInvoke<BoardSessionsWire>("hylla_board_sessions_set", {
+            sessions,
+          })
+        : await httpRequest<BoardSessionsWire>(
+            t.baseUrl,
+            "/board_sessions_set",
+            { body: sessions },
+          );
+    return parseShownDays(wire);
+  }
+
   async kanbanCardAnswer(
     cardId: string,
     questionId: string,
@@ -2012,6 +2072,15 @@ class HyllaTransportClient implements HyllaClient {
     return t.kind === "tauri"
       ? tauriInvoke("hylla_board_archived_lane", { request })
       : httpRequest(t.baseUrl, "/board_archived_lane", { body: request });
+  }
+
+  /** Takes a session off the board's list. */
+  async boardSessionRemove(name: string): Promise<{ name: string }> {
+    const t = this.transport;
+    const request = { name };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_board_session_remove", { request })
+      : httpRequest(t.baseUrl, "/board_session_remove", { body: request });
   }
 
   /** One change to the board's colours, card kinds or entry labels. */
