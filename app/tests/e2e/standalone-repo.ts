@@ -1,6 +1,8 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type APIRequestContext, expect, test } from "@playwright/test";
+import { BACKEND_URL } from "./backend";
 
 /**
  * A disposable Rust tree a spec can ingest.
@@ -55,6 +57,57 @@ function libSource(factor: number): string {
     "/// Scales `n` twice, through [`twice`].\n" +
     "pub fn four_times(n: i64) -> i64 {\n    twice(twice(n))\n}\n"
   );
+}
+
+/**
+ * The longest one ingest of a standalone tree may take before it fails as an
+ * ingest, by name. Each ingest starts a language server cold, so its time
+ * follows the machine's load: about 2.5 s on a quiet machine, 12-19 s
+ * measured inside the full gate.
+ */
+export const INGEST_BUDGET_MS = 120_000;
+
+/** What one `POST /ingest` of a standalone tree declares. */
+export interface StandaloneIngest {
+  readonly repo: string;
+  readonly artifact: { readonly artifact_id: string; readonly branch: string };
+  readonly version: string;
+}
+
+/**
+ * Ingests a standalone tree through the live devserver and returns the
+ * report, failing loud on a refusal.
+ *
+ * The ingest is the setup, not what the test watches, so it runs under its
+ * own bound and the time it took is added to the test's: a slow machine
+ * moves when the setup finishes, never how long the page has to show what
+ * the test asks of it. Counted in the test's own budget, two ingests under
+ * load take most of a 30 s test, and the poll after them times out on a page
+ * that is right.
+ */
+export async function ingestStandalone(
+  request: APIRequestContext,
+  declared: StandaloneIngest,
+): Promise<{ nodes_written: number }> {
+  const info = test.info();
+  const bounded = info.timeout !== 0;
+  if (bounded) info.setTimeout(info.timeout + INGEST_BUDGET_MS);
+  const started = Date.now();
+  try {
+    const res = await request.post(`${BACKEND_URL}/ingest`, {
+      data: { ...CODE_DECLARATION, ...declared },
+      timeout: INGEST_BUDGET_MS,
+    });
+    expect(
+      res.ok(),
+      `ingest of ${declared.artifact.artifact_id} failed: ${res.status()} ${await res.text()}`,
+    ).toBe(true);
+    return (await res.json()) as { nodes_written: number };
+  } finally {
+    // Hand back the part of the budget the ingest did not use.
+    if (bounded)
+      info.setTimeout(info.timeout - INGEST_BUDGET_MS + (Date.now() - started));
+  }
 }
 
 /**

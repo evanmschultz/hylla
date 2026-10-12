@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
-import { CODE_DECLARATION, makeStandaloneRepo } from "./standalone-repo";
+import { ingestStandalone, makeStandaloneRepo } from "./standalone-repo";
 
 /**
  * FE1b — graph data wiring @ corpus scale, vs the LIVE devserver (never a
@@ -159,27 +159,17 @@ test.describe("graph data wiring (live devserver)", () => {
       testInfo.project.name !== "mobile-375x667",
       "count arithmetic is viewport-agnostic — runs once",
     );
-    // Ingest is language-server-first, so the seed is the slow part here.
-    test.setTimeout(180_000);
-
     // PROVISION ITS OWN, and PIN to it. The default pick is the largest
     // artifact, which on a dogfood machine is a corpus whose `graph_view` is
     // measured at 12.3s to first byte — past the client's `HTTP_TIMEOUT_MS`, so
     // the page never renders and this test would fail on someone else's defect.
-    const ingest = await request.post(`http://${BACKEND}/ingest`, {
-      data: {
-        ...CODE_DECLARATION,
-        repo: exclusionRepo.path,
-        artifact: EXCLUSION_ARTIFACT,
-        // `Date.now() % 100_000` REPEATS every 100s and a re-mapped snapshot is
-        // rejected; the second term keeps the version unique across a re-run.
-        version: `0.1.${(Date.now() % 100_000) + (process.pid % 1000)}`,
-      },
+    await ingestStandalone(request, {
+      repo: exclusionRepo.path,
+      artifact: EXCLUSION_ARTIFACT,
+      // `Date.now() % 100_000` REPEATS every 100s and a re-mapped snapshot is
+      // rejected; the second term keeps the version unique across a re-run.
+      version: `0.1.${(Date.now() % 100_000) + (process.pid % 1000)}`,
     });
-    expect(
-      ingest.ok(),
-      `ingest failed: ${ingest.status()} ${await ingest.text()}`,
-    ).toBe(true);
 
     const scopeQuery = `artifact_id=${EXCLUSION_ARTIFACT.artifact_id}&branch=${EXCLUSION_ARTIFACT.branch}`;
     await page.goto(`${GRAPH_URL}?${scopeQuery}`);
@@ -270,19 +260,12 @@ test.describe("graph data wiring (live devserver)", () => {
      */
     async function ingestGrowth(): Promise<number> {
       growthRepo.change();
-      const res = await request.post(`http://${BACKEND}/ingest`, {
-        data: {
-          ...CODE_DECLARATION,
-          repo: growthRepo.path,
-          artifact: GROWTH_ARTIFACT,
-          version: `0.1.${Date.now() % 100_000}`,
-        },
+      const report = await ingestStandalone(request, {
+        repo: growthRepo.path,
+        artifact: GROWTH_ARTIFACT,
+        version: `0.1.${Date.now() % 100_000}`,
       });
-      expect(
-        res.ok(),
-        `ingest failed: ${res.status()} ${await res.text()}`,
-      ).toBe(true);
-      return ((await res.json()) as { nodes_written: number }).nodes_written;
+      return report.nodes_written;
     }
 
     // Seed the isolated artifact so the pinned scope has a non-empty view. Pin

@@ -19,7 +19,7 @@
     "desktop:build:dev": "tauri build --debug --bundles app --config src-tauri/tauri.dev.conf.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "tsc --noEmit -p tsconfig.e2e.json && playwright test",
+    "test:e2e": "tsc --noEmit -p tsconfig.e2e.json && { playwright test; main=$?; playwright test -c playwright.quiet.config.ts; quiet=$?; test \"$main\" -eq 0 && test \"$quiet\" -eq 0; }",
     "test:real-app": ": \"${HYLLA_REALAPP_TARGET:?set HYLLA_REALAPP_TARGET to the wdio build dir under the declared scratch root}\" && : \"${CARGO_TARGET_DIR:?set CARGO_TARGET_DIR to the test build dir under the declared scratch root}\" && pnpm build && cargo build --manifest-path src-tauri/Cargo.toml --features wdio,tauri/custom-protocol --target-dir \"$HYLLA_REALAPP_TARGET\" && HYLLA_REALAPP_BIN=\"$HYLLA_REALAPP_TARGET/debug/hylla-app\" cargo nextest run --manifest-path src-tauri/Cargo.toml -E 'test(real_app_ipc)' --no-capture",
     "test:e2e:graph-scale": "HYLLA_FE3B_CANONICAL_RUN=1 HYLLA_E2E_REUSE_SERVER=0 playwright test tests/e2e/graph-scale.spec.ts --project=desktop-1280x800 --headed --workers=1 --retries=0 --trace=on --grep \"first camera transform\"",
     "check-types": "tsc --noEmit && tsc --noEmit -p tsconfig.e2e.json",
