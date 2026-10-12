@@ -59,6 +59,10 @@ needs no viewer. `--show` reuses a running viewer (Simulator.app, or Device Hub 
 opens one with `open -g` only when none runs; a viewer this lane opened is recorded and `release`
 closes it. One opened per call, never closed, is how Device Hubs piled up.
 
+ONE SIMULATOR BOOTS AT A TIME ON THIS HOST, under the load limit (`sim_boot_slot`): two booting at
+once took the load to ~700. A boot waits, reported and bounded, then refuses with nothing created;
+a job with a booted simulator is refused a second one until `release` deletes it.
+
 SETS are the three package sets, each its own cargo resolve and so its own target dir:
     workspace  <root>/hylla-gate-lane-<job>          Cargo.lock
     tauri      <root>/hylla-gate-lane-<job>-tauri    app/src-tauri/Cargo.lock
@@ -262,6 +266,17 @@ OWNER_COMM = "claude"
 # lags it.
 FOREIGN_BASE = "origin/main"
 MINT_PREFIX = ".hylla-mint-"
+# A simulator boot is the heaviest start a lane makes: two at once took the load to ~700. The
+# developer's ruling on board card c7effde4 ("one simulator at a time, booted only under the load
+# limit") governs this. No ruling names the figure: three per core of 1-minute load (36 on a 12-core
+# host) borrows DL-600 item 1's number, which rules the 5-minute load for starting a lane, not a boot.
+LOAD_PER_CORE = 3
+# The machine's one simulator boot slot, under the scratch root. A dot name, so no sweep prefix
+# (`hylla-`, `cas-`) ever matches it.
+SIM_BOOT_LOCK = ".hylla-sim-boot.lock"
+# How long a boot waits for the slot and the load, in all, before it refuses; and how often it looks.
+SIM_BOOT_WAIT_S = 1800.0
+SIM_BOOT_POLL_S = 5.0
 
 SETS = {
     "workspace": {"suffix": "", "manifest": None, "lock": "Cargo.lock"},
@@ -1940,10 +1955,86 @@ def _run_capture(argv, runner=None):
     return p.returncode, p.stdout, p.stderr
 
 
+def sim_boot_load_limit(cores=None):
+    """The 1-minute load under which a simulator may start booting: LOAD_PER_CORE per core."""
+    return LOAD_PER_CORE * (cores or os.cpu_count() or 1)
+
+
+@contextlib.contextmanager
+def sim_boot_slot(job, root=None, load=os.getloadavg, wait_s=SIM_BOOT_WAIT_S,
+                  poll_s=SIM_BOOT_POLL_S, sleep=time.sleep, clock=time.monotonic):
+    """Hold the machine's one simulator boot slot, entered only under the load limit.
+
+    WHY ONE SLOT: two lane simulators booting at once took the 1-minute load to ~700. The slot is
+    an flock on SIM_BOOT_LOCK under the scratch root, so every checkout on this host shares it and
+    a killed holder frees it with its last descriptor; nothing is left to clean. The holder writes
+    its pid and job into the file, so a waiter can name it.
+    WHY A BOUNDED WAIT: a boot that cannot start is a wait the agent sees, never a retry loop; when
+    `wait_s` runs out it raises, naming what it waited on, with nothing created.
+    """
+    path = os.path.join(reap._root(root), SIM_BOOT_LOCK)
+    limit = sim_boot_load_limit()
+    deadline = clock() + wait_s
+    next_note = 0.0
+    fh = open(path, "a+")
+    try:
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                fh.seek(0)
+                holder = fh.read().strip() or "an unnamed holder"
+                if clock() >= deadline:
+                    raise LaneError(f"no simulator boot slot after waiting {wait_s:g}s: {holder} "
+                                    f"still holds {path}; one simulator boots at a time on this "
+                                    "host, so retry once it has booted") from None
+                if clock() >= next_note:
+                    print(f"sim: waiting for the boot slot ({holder} is booting); up to "
+                          f"{wait_s:g}s", flush=True)
+                    next_note = clock() + 60
+                sleep(poll_s)
+        fh.seek(0)
+        fh.truncate()
+        fh.write(f"pid {os.getpid()} job {job}\n")
+        fh.flush()
+        next_note = 0.0
+        while True:
+            now = load()[0]
+            if now < limit:
+                break
+            if clock() >= deadline:
+                raise LaneError(f"no simulator boot after waiting {wait_s:g}s: the 1-minute load "
+                                f"is {now:.1f}, at or over the limit {limit:g} "
+                                f"({LOAD_PER_CORE} per core); retry when the machine is quieter")
+            if clock() >= next_note:
+                print(f"sim: waiting for the 1-minute load {now:.1f} to drop under {limit:g}; "
+                      f"up to {wait_s:g}s in all", flush=True)
+                next_note = clock() + 60
+            sleep(poll_s)
+        yield
+    finally:
+        # Closing drops the flock; the file stays, an empty slot for the next boot.
+        fh.close()
+
+
+def booted_sims_of(job, runner=None):
+    """`job`'s booted `cas-sim-<job>-<pid>` devices, as listed by simctl."""
+    import devices
+    return [d for d in devices.list_devices(runner)
+            if d["state"].lower() == "booted"
+            and (devices.parse_sim(d["name"]) or ("",))[0] == job]
+
+
 def sim_run(job, app, bundle_id, device_type, runtime, ttl_s, root=None, runner=None, show=False,
-            watch_s=focus.WATCH_S, focus_runner=None, sleep=time.sleep):
+            watch_s=focus.WATCH_S, focus_runner=None, sleep=time.sleep, load=os.getloadavg,
+            boot_wait_s=SIM_BOOT_WAIT_S, boot_poll_s=SIM_BOOT_POLL_S):
     """Create an owned simulator, install `app`, launch it; with `show`, make it visible without
     taking the front.
+
+    The create, boot, install and launch run inside the machine's one boot slot (`sim_boot_slot`),
+    and a job with a simulator already booted is refused: one job, one booted device, which
+    `release` deletes.
 
     `simctl boot` starts no viewer, and screenshots need none. `show` reuses a running viewer, or
     opens one with `open -g` and records it so `release` closes it. Returns (udid, keeper pid,
@@ -1953,13 +2044,21 @@ def sim_run(job, app, bundle_id, device_type, runtime, ttl_s, root=None, runner=
     w = focus.Watch(focus.SIM_VIEWERS, runner=focus_runner).start()
     viewer = None
     try:
-        keeper = lanetest.spawn_keeper(job, ttl_s, root)
-        udid = devices.sim_create(job, device_type, runtime, boot=True, runner=runner, pid=keeper)
-        for argv in (["xcrun", "simctl", "install", udid, app],
-                     ["xcrun", "simctl", "launch", udid, bundle_id]):
-            code, out, err = devices._run(argv, runner)
-            if code:
-                raise LaneError(f"{' '.join(argv)}: {(err or out).strip()}")
+        # `sleep` here is the caller's focus-watch pause; the slot's poll is a real wait.
+        with sim_boot_slot(job, root, load=load, wait_s=boot_wait_s, poll_s=boot_poll_s):
+            booted = booted_sims_of(job, runner)
+            if booted:
+                names = ", ".join(f"{d['name']} ({d['udid']})" for d in booted)
+                raise LaneError(f"job {job} already has a booted simulator: {names}; one per job. "
+                                f"Use it, or `lanes.py release {job}` first")
+            keeper = lanetest.spawn_keeper(job, ttl_s, root)
+            udid = devices.sim_create(job, device_type, runtime, boot=True, runner=runner,
+                                      pid=keeper)
+            for argv in (["xcrun", "simctl", "install", udid, app],
+                         ["xcrun", "simctl", "launch", udid, bundle_id]):
+                code, out, err = devices._run(argv, runner)
+                if code:
+                    raise LaneError(f"{' '.join(argv)}: {(err or out).strip()}")
         line = out.strip()
         if show:
             viewer = focus.open_shared(sim_viewer(runner), runner=runner, sleep=sleep)

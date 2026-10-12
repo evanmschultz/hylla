@@ -109,6 +109,23 @@ CI is the second check, and it is watched.
 
 Run the recipe on a quiet tree: no agent building and no other Cargo process.
 
+**AN AGENT'S BUILD WORK RUNS AT NICE 10.** The developer's sessions run at nice 0 so his typing
+stays quick, and every Bash call inherits its session's priority. So the Bash hook chain
+(`.claude/hooks/build_nice.py`, through `fail_closed.py`) puts each build command under
+`nice -n <delta>`, landing it at nice 10: cargo, pnpm, npm, npx, node, the JS test runners,
+`lanes.py`, `land.py`, `lanegraph.py`, every `*_test.py` tool suite, and a shell running a script
+file (the gate copy). git, rg, gh and the board
+stay as written. Claude Code ignores `nice` when it matches a permission rule, so nothing new
+prompts. A gate an agent runs as `bash <copy>` runs whole at nice 10; one the developer runs from his
+own terminal runs at his terminal's priority.
+
+**`lanes.py sim` BOOTS ONE SIMULATOR AT A TIME on this host**, and only while the 1-minute load is
+under three per core (36 on a 12-core host). The developer's ruling on board card c7effde4 governs
+it: one simulator at a time, booted only under the load limit. No ruling names the figure; it borrows
+DL-600 item 1's number, which rules the 5-minute load before a new lane starts. It waits, reporting, up to 30 minutes,
+then refuses with nothing created. A job with a simulator already booted is refused; `lanes.py
+release <job>` deletes it.
+
 **`GATE_TARGET` must be exported ONCE and carried by EVERY Cargo-invoking step, including `xtask`** —
 `target_dir` in `xtask/src/size.rs` falls back to `<workspace>/target` when `CARGO_TARGET_DIR` is unset, so an
 unexported step silently measures the HK8-saturated default. Prefix `PATH` so rustc/llvm-cov/
