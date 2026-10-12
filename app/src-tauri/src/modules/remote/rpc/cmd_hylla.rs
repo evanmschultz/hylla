@@ -2095,7 +2095,9 @@ mod tests {
             let id = hylla_fe_api::parse_node_id(id.as_str().expect("an id")).expect("id parses");
             async move { work.node(&id).await.expect("written").to }
         };
-        let defaults = ["orchestrator", "planner"];
+        // Stored by the name each goes by now: the shipped alias makes
+        // "orchestrator" mean "orch".
+        let defaults = ["orch", "planner"];
 
         // An explicit empty pick is refused alike, before anything is written.
         let empty = json!({"card_id": card, "question_id": question, "text": "x", "to": []});

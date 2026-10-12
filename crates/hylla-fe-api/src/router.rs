@@ -1616,6 +1616,8 @@ impl IntoResponse for SettingsHttpError {
                     // A default-recipients list the caller declared that would
                     // reach no one, or names no one a reader can tell apart.
                     | SettingsError::InvalidBoardRecipients { .. }
+                    // An alias or session name that would mean two sessions.
+                    | SettingsError::InvalidBoardNames { .. }
                     | SettingsError::InvalidTimeout { .. }
                     // Client sent a profile carrying resolved env VALUES, which
                     // Hylla refuses to persist by design (HYLLA.md §12) → bad

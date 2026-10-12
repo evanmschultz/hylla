@@ -62,6 +62,12 @@ impl BoardChannel {
         &self.author
     }
 
+    /// The same channel, speaking for `author` instead.
+    #[must_use]
+    pub fn speaking_as(self, author: Author) -> Self {
+        Self { author, ..self }
+    }
+
     /// The card key a pinned serve is held to.
     #[must_use]
     pub fn card(&self) -> Option<&str> {
@@ -89,6 +95,61 @@ impl BoardChannel {
             self.read_hint()
         )
     }
+}
+
+/// The name a `--board-channel` session goes by, read before it serves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardName {
+    /// The name the session speaks and is addressed as: the one given, or
+    /// the current name it is an alias of.
+    pub author: Author,
+    /// The older name the serve was started with, when it was an alias.
+    pub alias: Option<String>,
+}
+
+/// The name a session started as `name` goes by: an older name means the
+/// identity it is an alias of, so one session never answers to two
+/// identities. Writes nothing: [`bind_board_name`] records it once the
+/// session has started.
+///
+/// # Errors
+/// [`hylla_settings::SettingsError`] for a read failure or a name outside
+/// the board's character set.
+pub async fn board_name(
+    settings: &hylla_settings::SettingsDb,
+    name: &Author,
+) -> Result<BoardName, hylla_settings::SettingsError> {
+    let names = settings.board_names().await?;
+    let current = names.current(name.as_str()).to_owned();
+    let alias = (current != name.as_str()).then(|| name.as_str().to_owned());
+    if !hylla_config::is_board_name(&current) {
+        return Err(hylla_settings::SettingsError::InvalidBoardNames {
+            reason: format!(
+                "{current:?} holds something other than lowercase ASCII letters, digits, '-', '_' and '.'"
+            ),
+        });
+    }
+    let author =
+        Author::named(current).map_err(|e| hylla_settings::SettingsError::InvalidBoardNames {
+            reason: e.to_string(),
+        })?;
+    Ok(BoardName { author, alias })
+}
+
+/// Records that a session bound `name`, so anyone on the board can address
+/// it from then on (DL-619); a name bound before keeps its first id (DL-535
+/// item 1). Called once the client has asked to start, so a serve that never
+/// starts leaves no name behind.
+///
+/// # Errors
+/// [`hylla_settings::SettingsError`] for a refused name or a failed write.
+pub async fn bind_board_name(
+    settings: &hylla_settings::SettingsDb,
+    name: &Author,
+) -> Result<hylla_settings::BoardIdentity, hylla_settings::SettingsError> {
+    settings
+        .board_identity_bind(name.as_str(), &uuid::Uuid::now_v7().to_string())
+        .await
 }
 
 /// A board-channel failure. Every one ends the serve: a watcher that stopped
@@ -201,17 +262,20 @@ fn followed(head: &WorkHead, question: &NodeId) -> Result<Option<WorkNode>, Work
     Ok(None)
 }
 
-/// What one scan found waiting for the channel's author. Nothing on a card in
-/// a column that is the person's alone (`private`) goes out (DL-574 item 3),
-/// whoever it names, save the one line saying the card went in; that line
-/// shows the card by its key alone, since its title may have changed inside.
+/// What one scan found waiting for the channel's author, who goes by every
+/// name in `names`: its current name and each alias of it (DL-438 item 5).
+/// Nothing on a card in a column that is the person's alone (`private`) goes
+/// out (DL-574 item 3), whoever it names, save the one line saying the card
+/// went in; that line shows the card by its key alone, since its title may
+/// have changed inside.
 fn due_events(
     head: &WorkHead,
     channel: &BoardChannel,
+    names: &[String],
     sent: &HashSet<NodeId>,
     private: &BTreeSet<String>,
 ) -> Result<Vec<ChannelEvent>, WorkError> {
-    let me = channel.author.as_str();
+    let me = |name: &str| names.iter().any(|n| n == name);
     let mut events = Vec::new();
     for kind in [
         WorkNodeKind::Card,
@@ -225,8 +289,8 @@ fn due_events(
             }
             let item = head.node(&id)?;
             // An entry that says it notifies no one is recorded, never sent.
-            if item.author.as_str() == me
-                || !item.to.iter().any(|to| to == me)
+            if me(item.author.as_str())
+                || !item.to.iter().any(|to| me(to))
                 || item.notify == Some(false)
             {
                 continue;
@@ -251,7 +315,7 @@ fn due_events(
                 continue;
             }
             let receipts = head.receipts_of(&id)?;
-            let mine = |stage| receipts.iter().any(|r| r.to == me && r.stage == stage);
+            let mine = |stage| receipts.iter().any(|r| me(&r.to) && r.stage == stage);
             if mine(ReceiptStage::Received) {
                 continue;
             }
@@ -423,13 +487,27 @@ impl Watcher {
             return Ok(Vec::new());
         }
         let head = self.work.head().await?;
-        let private = match &self.settings {
-            Some(db) => hylla_work::board_columns(db).await?.private(),
-            None => BTreeSet::new(),
+        let (private, names) = match &self.settings {
+            Some(db) => (
+                hylla_work::board_columns(db).await?.private(),
+                db.board_names()
+                    .await?
+                    .all_names_of(self.channel.author.as_str()),
+            ),
+            None => (
+                BTreeSet::new(),
+                vec![self.channel.author.as_str().to_owned()],
+            ),
         };
         self.last = Some(head.at());
         self.rows_read = head.rows_read();
-        Ok(due_events(&head, &self.channel, &self.sent, &private)?)
+        Ok(due_events(
+            &head,
+            &self.channel,
+            &names,
+            &self.sent,
+            &private,
+        )?)
     }
 
     /// Records that `event` was handed over, so this serve never sends it
@@ -624,6 +702,45 @@ mod tests {
             take(&mut watcher).await.is_empty(),
             "never twice in one session"
         );
+    }
+
+    /// Old names are aliases of one identity: an item addressed to
+    /// `orchestrator` or `hylla-main` reaches the channel bound to `orch`,
+    /// one already received under an old name is not offered again, and
+    /// orch's own writes under an old name never come back to it.
+    #[tokio::test]
+    async fn an_item_addressed_to_an_alias_reaches_its_identity() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        settings
+            .seed_default_board_aliases()
+            .await
+            .expect("aliases");
+        let on = card(&work, "c1", "developer", &["orch"]).await;
+        let old = comment(&work, &on, "old", "developer", &["orchestrator"]).await;
+        let older = comment(&work, &on, "older", "developer", &["hylla-main"]).await;
+        let done = comment(&work, &on, "done", "developer", &["orchestrator"]).await;
+        work.record_receipt(&done.id, &author("orchestrator"), ReceiptStage::Received)
+            .await
+            .expect("received under the old name");
+        comment(&work, &on, "own", "orchestrator", &["orch"]).await;
+        comment(&work, &on, "planner", "developer", &["planner"]).await;
+
+        let channel = BoardChannel::new(Duration::from_millis(1), author("orch"), None);
+        let mut watcher = Watcher::start(channel, Arc::clone(&work), Some(settings));
+        let items: BTreeSet<String> = take(&mut watcher)
+            .await
+            .iter()
+            .map(|e| e.meta["item_id"].clone())
+            .collect();
+        let expected: BTreeSet<String> = [&on.id, &old.id, &older.id]
+            .into_iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(items, expected);
     }
 
     /// An answer goes to its asker by default, so it reaches the asker as an

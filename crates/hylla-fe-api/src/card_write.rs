@@ -11,8 +11,8 @@
 use hylla_settings::{SettingsDb, SettingsError};
 use hylla_storage::StorageError;
 use hylla_work::{
-    Author, CopyOf, EntryMeta, NewAttachment, NewCard, NewWorkNode, WorkError, WorkGraph, WorkNode,
-    WorkNodeKind,
+    AddressError, Author, CopyOf, DEVELOPER, EntryMeta, NewAttachment, NewCard, NewWorkNode,
+    WorkError, WorkGraph, WorkNode, WorkNodeKind,
 };
 
 use crate::attachment_save::{
@@ -100,13 +100,32 @@ pub enum RecipientError {
         /// The person's own name.
         name: String,
     },
-    /// A name that is neither a declared default recipient nor anyone who
-    /// has written on the card, so nothing would ever read it there.
-    #[error("recipient {name:?} is neither a default recipient nor a writer on this card")]
-    NotARecipient {
-        /// The name as given.
-        name: String,
+    /// Names no session or person on the board has, picked or typed as
+    /// `@name`, so nothing would ever read them (DL-534 item 7, DL-619).
+    #[error("no session or person on this board is called {}", names.join(", "))]
+    Unknown {
+        /// Every such name as given, picked first; a typed one carries `@`.
+        names: Vec<String>,
     },
+}
+
+impl From<AddressError> for RecipientError {
+    fn from(e: AddressError) -> Self {
+        match e {
+            AddressError::Unknown { names } => Self::Unknown { names },
+            AddressError::Repeated { name } => Self::Repeated { name },
+            AddressError::ToSelf { name } => Self::ToSelf { name },
+        }
+    }
+}
+
+/// Every name, in words: "a", "a or b", "a, b or c".
+fn either_of(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
+    }
 }
 
 /// `e` in words the person writing can act on.
@@ -118,9 +137,16 @@ pub fn recipient_refusal(e: &RecipientError) -> AttachmentSaveRefusal {
         RecipientError::ToSelf { name } => {
             format!("You cannot send this to yourself. Remove {name}.")
         }
-        RecipientError::NotARecipient { name } => {
-            format!("{name} cannot get this. Pick from the list.")
+        RecipientError::Unknown { names } if names.iter().all(|n| !n.starts_with('@')) => {
+            format!(
+                "No one here is called {}. Pick from the list.",
+                either_of(names)
+            )
         }
+        RecipientError::Unknown { names } => format!(
+            "No one here is called {}. Fix the name or pick from the list. Nothing was sent.",
+            either_of(names)
+        ),
     };
     AttachmentSaveRefusal {
         error,
@@ -131,20 +157,21 @@ pub fn recipient_refusal(e: &RecipientError) -> AttachmentSaveRefusal {
     }
 }
 
-/// Who may be picked to receive an item on `card_id`, or on a new card when
-/// it is `None`: every declared default recipient and everyone who has
-/// written on the card, read through the same
-/// [`card_writers`](crate::work_board::card_writers) the screen
-/// shows, so a name the person can pick is a name this accepts.
+/// Everyone a write on `card_id` (a new card when `None`) may reach besides
+/// the sessions that bound a board name: the person, the declared default
+/// recipients, and everyone who has written on the card, read through the
+/// same [`card_writers`](crate::work_board::card_writers) the screen shows,
+/// so Respond and Respond all always reach who they name.
 ///
 /// # Errors
 /// A malformed `board.recipients` row, or a board read failure.
-pub(crate) async fn pickable_recipients(
+pub(crate) async fn known_others(
     work: &WorkGraph,
     settings: &SettingsDb,
     card_id: Option<&str>,
 ) -> Result<Vec<String>, KanbanBoardError> {
-    let mut names = default_recipients(settings).await?;
+    let mut names = vec![DEVELOPER.to_owned()];
+    names.extend(default_recipients(settings).await?);
     if let Some(card_id) = card_id {
         names.extend(card_writers_of(work, card_id).await?);
     }
@@ -155,52 +182,62 @@ pub(crate) async fn pickable_recipients(
 /// holds before the person changes it (`defaultRecipients` and
 /// `replyRecipients` in `app/src/features/kanban/recipients.ts`). That is
 /// `asker` first when it is a reply, then the declared default recipients,
-/// each once and never `person`. The result is still checked as a pick is,
-/// so a board whose defaults leave no one refuses rather than reaching no one.
+/// each by its current name, once, and never `person`. The result is still
+/// checked as a pick is, so a board whose defaults leave no one refuses
+/// rather than reaching no one.
 ///
 /// # Errors
-/// A malformed `board.recipients` row, or a settings read failure.
+/// A malformed `board.recipients` or `board.aliases` row, or a settings read
+/// failure.
 pub(crate) async fn unpicked_recipients(
     settings: &SettingsDb,
     person: &Author,
     asker: Option<&str>,
 ) -> Result<Vec<String>, KanbanBoardError> {
+    let names = settings.board_names().await?;
     let defaults = default_recipients(settings).await?;
+    let me = names.current(person.as_str());
     let mut to: Vec<String> = Vec::new();
     for name in asker.map(str::to_owned).into_iter().chain(defaults) {
-        if name != person.as_str() && !to.contains(&name) {
-            to.push(name);
+        let current = names.current(&name);
+        if current != me && !to.iter().any(|t| t == current) {
+            to.push(current.to_owned());
         }
     }
     Ok(to)
 }
 
-/// Refuses `to` unless it names at least one recipient, each once, none of
-/// them `person`, and every one in `pickable`.
+/// The current names a write by `person` on `card_id` (a new card when
+/// `None`) goes to: each of `picked`, then each `@name` typed in `text`
+/// (DL-619 item 1). Every name must be a bound session, the person, a
+/// declared default or a writer on the card, through its aliases.
 ///
 /// # Errors
-/// The first [`RecipientError`] found, in the order the names were picked.
-pub(crate) fn check_recipients(
-    to: &[String],
+/// [`RecipientError`] for the first refused name, or
+/// [`RecipientError::NoneChosen`] when it would reach no one; a board or
+/// settings read failure.
+pub(crate) async fn addressed<E>(
+    work: &WorkGraph,
+    settings: &SettingsDb,
     person: &Author,
-    pickable: &[String],
-) -> Result<(), RecipientError> {
+    card_id: Option<&str>,
+    picked: &[String],
+    text: &str,
+) -> Result<Vec<String>, E>
+where
+    E: From<KanbanBoardError> + From<RecipientError>,
+{
+    let names = settings
+        .board_names()
+        .await
+        .map_err(KanbanBoardError::from)?;
+    let others = known_others(work, settings, card_id).await?;
+    let to = hylla_work::address(&names, &others, person.as_str(), picked, text)
+        .map_err(RecipientError::from)?;
     if to.is_empty() {
-        return Err(RecipientError::NoneChosen);
+        return Err(RecipientError::NoneChosen.into());
     }
-    for (i, name) in to.iter().enumerate() {
-        let named = || name.clone();
-        if to[..i].contains(name) {
-            return Err(RecipientError::Repeated { name: named() });
-        }
-        if name == person.as_str() {
-            return Err(RecipientError::ToSelf { name: named() });
-        }
-        if !pickable.contains(name) {
-            return Err(RecipientError::NotARecipient { name: named() });
-        }
-    }
-    Ok(())
+    Ok(to)
 }
 
 /// `e` in words the person writing can act on, with the full text behind
@@ -286,15 +323,17 @@ pub async fn card_create(
     // A card in a column that is the person's alone reaches no one until it
     // leaves it (DL-574 item 3), so nothing fills in recipients there.
     let private = board.is_private(&request.column);
-    let to = match request.to {
+    let picked = match request.to {
         Some(to) => to,
         None if private => Vec::new(),
         None => unpicked_recipients(settings, author, None).await?,
     };
-    if !(private && to.is_empty()) {
-        let pickable = pickable_recipients(work, settings, None).await?;
-        check_recipients(&to, author, &pickable)?;
-    }
+    let text = format!("{}\n{}", request.title, request.body);
+    let to = if private && picked.is_empty() && hylla_work::typed_mentions(&text).is_empty() {
+        Vec::new()
+    } else {
+        addressed::<CardWriteError>(work, settings, author, None, &picked, &text).await?
+    };
     let files = attachment_save::probe(work, settings, request.attachments).await?;
     let key = request.key;
     let written = work
@@ -378,15 +417,25 @@ pub(crate) async fn card_comment_at(
             .is_private(column),
         None => false,
     };
-    let to = match request.to {
+    let picked = match request.to {
         Some(to) => to,
         None if private => Vec::new(),
         None => unpicked_recipients(settings, author, None).await?,
     };
-    if !(private && to.is_empty()) {
-        let pickable = pickable_recipients(work, settings, Some(&request.card_id)).await?;
-        check_recipients(&to, author, &pickable)?;
-    }
+    let to = if private && picked.is_empty() && hylla_work::typed_mentions(&request.text).is_empty()
+    {
+        Vec::new()
+    } else {
+        addressed::<CardWriteError>(
+            work,
+            settings,
+            author,
+            Some(&request.card_id),
+            &picked,
+            &request.text,
+        )
+        .await?
+    };
     hylla_work::check_entry_label(settings, request.label.as_deref()).await?;
     // Sent to someone, so it notifies them (DL-582 item 1).
     let meta = EntryMeta {
@@ -628,6 +677,131 @@ mod tests {
         assert!(mine.receipts.is_empty(), "nothing has reached anyone yet");
     }
 
+    /// A session that bound its board name can be sent a new card, though it
+    /// is no default and has written nothing yet; a name nobody bound is
+    /// refused, with nothing written.
+    #[tokio::test]
+    async fn a_new_card_may_go_to_any_known_session() {
+        let (work, settings) = (work().await, settings().await);
+        settings
+            .board_identity_bind("valv", "u-valv")
+            .await
+            .expect("valv bound");
+        let column = a_column(&settings).await;
+        let mut request = create("k-valv", "For valv", &column, vec![]);
+        request.to = Some(to(&["valv"]));
+        let made = card_create(&work, &settings, &person(), request)
+            .await
+            .expect("a known session can be sent a new card");
+        let card = kanban_card(&work, &made.card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card");
+        assert_eq!(card.to, to(&["valv"]));
+
+        let mut request = create("k-ghost", "For nobody", &column, vec![]);
+        request.to = Some(to(&["ghost"]));
+        let e = card_create(&work, &settings, &person(), request)
+            .await
+            .expect_err("nobody has that name");
+        assert!(matches!(e, CardWriteError::Recipients(_)), "{e:?}");
+        assert!(
+            kanban_card(&work, "hylla.work@main/card/k-ghost")
+                .await
+                .expect("read")
+                .free_card
+                .is_none()
+        );
+    }
+
+    /// An old name is an alias: a comment addressed to it is stored, and so
+    /// delivered, under the one current name it means.
+    #[tokio::test]
+    async fn an_alias_is_addressed_as_its_current_name() {
+        let (work, settings) = (work().await, settings().await);
+        settings
+            .seed_default_board_aliases()
+            .await
+            .expect("aliases");
+        settings
+            .board_identity_bind("orch", "u-orch")
+            .await
+            .expect("orch bound");
+        let column = a_column(&settings).await;
+        let made = card_create(
+            &work,
+            &settings,
+            &person(),
+            create("k-al", "Old name", &column, vec![]),
+        )
+        .await
+        .expect("card");
+        let said = card_comment(
+            &work,
+            &settings,
+            &person(),
+            comment_to(&made.card_id, "c-al", &["orchestrator"]),
+        )
+        .await
+        .expect("an alias is a known name");
+        let card = kanban_card(&work, &made.card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card");
+        let mine = card
+            .comments
+            .iter()
+            .find(|c| c.id == said.node_id)
+            .expect("the comment");
+        assert_eq!(mine.to, to(&["orch"]));
+    }
+
+    /// A typed `@name` addresses that session beside the picked names; a
+    /// typed name nobody has refuses the write, with nothing written.
+    #[tokio::test]
+    async fn a_typed_mention_addresses_its_session() {
+        let (work, settings) = (work().await, settings().await);
+        settings
+            .board_identity_bind("valv", "u-valv")
+            .await
+            .expect("valv bound");
+        let column = a_column(&settings).await;
+        let made = card_create(
+            &work,
+            &settings,
+            &person(),
+            create("k-at", "Mentions", &column, vec![]),
+        )
+        .await
+        .expect("card");
+        let mut request = comment_to(&made.card_id, "c-at", &[DEFAULT]);
+        request.text = "@valv can you look?".to_owned();
+        let said = card_comment(&work, &settings, &person(), request)
+            .await
+            .expect("a typed known name is sent");
+        let mut request = comment_to(&made.card_id, "c-ghost", &[DEFAULT]);
+        request.text = "@ghost can you look?".to_owned();
+        let e = card_comment(&work, &settings, &person(), request)
+            .await
+            .expect_err("nobody has that name");
+        assert!(matches!(e, CardWriteError::Recipients(_)), "{e:?}");
+
+        let card = kanban_card(&work, &made.card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card");
+        assert_eq!(
+            card.comments.len(),
+            1,
+            "the refused comment was not written"
+        );
+        assert_eq!(card.comments[0].id, said.node_id);
+        assert_eq!(card.comments[0].to, to(&[DEFAULT, "valv"]));
+    }
+
     /// A client built before `to` existed sends none. Its card and comment go
     /// where the composer sends them untouched: the declared defaults, each
     /// once, never the person writing.
@@ -793,8 +967,8 @@ mod tests {
             ),
             (
                 to(&["stranger"]),
-                RecipientError::NotARecipient {
-                    name: "stranger".to_owned(),
+                RecipientError::Unknown {
+                    names: vec!["stranger".to_owned()],
                 },
             ),
         ] {
@@ -1380,10 +1554,22 @@ mod tests {
                 "Pick who gets this.",
             ),
             (
-                CardWriteError::Recipients(RecipientError::NotARecipient {
-                    name: "stranger".to_owned(),
+                CardWriteError::Recipients(RecipientError::Unknown {
+                    names: vec!["stranger".to_owned()],
                 }),
-                "stranger cannot get this. Pick from the list.",
+                "No one here is called stranger. Pick from the list.",
+            ),
+            (
+                CardWriteError::Recipients(RecipientError::Unknown {
+                    names: vec!["@stranger".to_owned()],
+                }),
+                "No one here is called @stranger. Fix the name or pick from the list. Nothing was sent.",
+            ),
+            (
+                CardWriteError::Recipients(RecipientError::Unknown {
+                    names: vec!["ghost".to_owned(), "@media".to_owned(), "@valvé".to_owned()],
+                }),
+                "No one here is called ghost, @media or @valvé. Fix the name or pick from the list. Nothing was sent.",
             ),
             (
                 CardWriteError::Recipients(RecipientError::ToSelf {

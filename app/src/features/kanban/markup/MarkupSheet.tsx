@@ -36,6 +36,7 @@ import {
   type SendFailure,
   SendRefused,
   sendFailure,
+  typesAName,
 } from "../Composer";
 
 /** One marked copy shown in the sheet. */
@@ -165,7 +166,8 @@ export function MarkupSheet({
   const phone = isPhoneBuild();
 
   const send = async (): Promise<void> => {
-    if (inFlight.current || !sendable || to.length === 0) return;
+    if (inFlight.current || !sendable) return;
+    if (to.length === 0 && !typesAName(text)) return;
     inFlight.current = true;
     setSending(true);
     setFailure(null);

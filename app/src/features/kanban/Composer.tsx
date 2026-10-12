@@ -231,7 +231,7 @@ export function sendFailure(err: unknown): SendFailure {
 }
 
 /**
- * A send that did not land, under the box whose text is kept. `what` names
+ * A send that did not land, over the box whose text is kept. `what` names
  * what was sent: "Comment", "Card". `kept` says what is still there to send
  * again, where more than the text is.
  */
@@ -252,12 +252,30 @@ export function SendRefused({
     <Alert
       variant="destructive"
       data-tone="error"
-      className="flex items-start gap-2"
+      className="flex flex-col gap-0.5"
     >
-      <div className="min-w-0 flex-1">
-        <AlertTitle>
+      {/* Dismiss beside the title only, so the words below take the alert's
+          whole width rather than a narrow column beside the button. */}
+      <div className="flex items-center gap-2">
+        <AlertTitle className="flex-1">
           {failure.unsure ? "No reply yet" : `${what} not saved`}
         </AlertTitle>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-touch"
+          aria-label="Dismiss this error"
+          className="-my-2 -mr-2 shrink-0"
+          // As the refused file's does (`AddFiles`): the press keeps focus in
+          // the box being typed in, so the phone's keyboard stays, and a tap
+          // iOS ends with no click still dismisses it, once.
+          onMouseDown={(e) => e.preventDefault()}
+          {...dismissTap}
+        >
+          <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
+        </Button>
+      </div>
+      <div className="min-w-0">
         <AlertDescription>
           {failure.unsure ? (
             <>
@@ -275,26 +293,13 @@ export function SendRefused({
           {more !== undefined && <More title="More">{more}</More>}
         </AlertDescription>
       </div>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-touch"
-        aria-label="Dismiss this error"
-        // As the refused file's does (`AddFiles`): the press keeps focus in
-        // the box being typed in, so the phone's keyboard stays, and a tap
-        // iOS ends with no click still dismisses it, once.
-        onMouseDown={(e) => e.preventDefault()}
-        {...dismissTap}
-      >
-        <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
-      </Button>
     </Alert>
   );
 }
 
 /**
- * Who a composer's text goes to (DL-554): picked in the interface, never read
- * from the text.
+ * Who a composer's text goes to (DL-554, DL-619 item 1): picked in the
+ * interface, and anyone the text names as `@name`, which the desktop adds.
  */
 export interface ComposerRecipients {
   /** Who it goes to now, in the order picked. */
@@ -304,8 +309,20 @@ export interface ComposerRecipients {
   onChange: (picked: string[]) => void;
 }
 
-/** Says, beside the "To" row, why Send waits when no one is picked. */
-export const PICK_RECIPIENT = "Pick who gets this.";
+/**
+ * Says, beside the "To" row, why Send waits when no one is picked, and the
+ * other way to address it (DL-619 item 1).
+ */
+export const PICK_RECIPIENT = "Pick who gets this, or type @name.";
+
+/**
+ * Whether `text` types an `@name` the desktop may address it to: an `@` at
+ * the start of a word, before a letter or digit. Only lets Send wake; the
+ * desktop alone decides who a name is, and refuses one nobody has.
+ */
+export function typesAName(text: string): boolean {
+  return /(^|[\s(["'])@[A-Za-z0-9]/.test(text);
+}
 
 /** Every name, in words: "a", "a and b", "a, b and c". */
 export function namesInWords(names: readonly string[]): string {
@@ -604,6 +621,12 @@ export interface ComposerProps {
   closed?: boolean;
   /** What the caller says about a send, under Send. */
   notices?: ReactNode;
+  /**
+   * Why the last send did not land, said over the box with its text, where a
+   * refused file is said: under Send, a pinned box's area left it below its
+   * foot, out of sight.
+   */
+  refused?: ReactNode;
   /** In place of the row with Send. */
   footer?: ReactNode;
   /** What the preview is of, as "Preview of {previewOf}". */
@@ -655,6 +678,7 @@ export function Composer({
   onSend,
   closed = false,
   notices,
+  refused,
   footer,
   previewOf,
   previewUnder,
@@ -667,9 +691,13 @@ export function Composer({
   sendKey,
 }: ComposerProps): ReactElement {
   const boxId = useId();
+  // A typed @name addresses too (DL-619 item 1); the desktop resolves it and
+  // refuses one nobody has, keeping the text.
   const sendable =
     callerSendable &&
-    (recipients === undefined || recipients.picked.length > 0);
+    (recipients === undefined ||
+      recipients.picked.length > 0 ||
+      typesAName(text));
   const workingFolder = useWorkingFolder((s) => s.folder);
   const box = useRef<HTMLTextAreaElement | null>(null);
   // A keyboard shortcut is no use where there is no keyboard to press it on.
@@ -1029,7 +1057,9 @@ export function Composer({
         // Brought up with the box over the phone's keyboard (`viewport.ts`).
         data-shown-with-field=""
         className="flex flex-col gap-1.5 empty:hidden"
-      />
+      >
+        {refused}
+      </div>
       <div
         id={`${boxId}-body`}
         data-composer-body=""

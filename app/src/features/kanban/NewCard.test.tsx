@@ -70,7 +70,14 @@ function desk(
 /** Whom the board says a new card goes to unless picked otherwise. */
 const DEFAULT_TO = ["lead", "reviewer"];
 
-function open(c: HyllaClient, defaults: readonly string[] = DEFAULT_TO) {
+function open(
+  c: HyllaClient,
+  defaults: readonly string[] = DEFAULT_TO,
+  known: {
+    participants?: readonly string[];
+    aliases?: Record<string, string>;
+  } = {},
+) {
   const onCreated = vi.fn();
   const onClose = vi.fn();
   render(
@@ -79,6 +86,8 @@ function open(c: HyllaClient, defaults: readonly string[] = DEFAULT_TO) {
       columns={COLUMNS}
       person="developer"
       recipientsDefault={defaults}
+      participants={known.participants}
+      aliases={known.aliases}
       onClose={onClose}
       onCreated={onCreated}
     />,
@@ -279,7 +288,7 @@ describe("a new card", () => {
     }
     expect(create.hasAttribute("disabled")).toBe(true);
     expect(within(form).getByTestId("composer-to-none").textContent).toBe(
-      "Pick who gets this.",
+      "Pick who gets this, or type @name.",
     );
     fireEvent.keyDown(within(form).getByLabelText("Details"), {
       key: "Enter",
@@ -306,6 +315,85 @@ describe("a new card", () => {
     await waitFor(() =>
       expect(d.calls("hylla_card_create")).toEqual([
         { request: expect.objectContaining({ to: ["reviewer"] }) },
+      ]),
+    );
+  });
+
+  it("offers every session the board knows, once each by its current name, with only the defaults picked (DL-619)", async () => {
+    const d = desk();
+    const { form } = open(d.client, ["orchestrator", "reviewer"], {
+      participants: ["lead", "planner", "valv", "developer"],
+      aliases: { orchestrator: "lead" },
+    });
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "Plan" },
+    });
+    expect(
+      [
+        ...within(form)
+          .getByRole("group", { name: "To" })
+          .querySelectorAll("[data-recipient]"),
+      ].map((c) => c.getAttribute("data-recipient")),
+    ).toEqual(["lead", "reviewer"]);
+    fireEvent.keyDown(
+      within(form).getByRole("button", { name: "Add recipient" }),
+      { key: "Enter" },
+    );
+    const menu = await screen.findByRole("menu");
+    const offered = within(menu).getAllByRole("menuitemcheckbox");
+    expect(offered.map((o) => o.textContent)).toEqual([
+      "lead",
+      "reviewer",
+      "planner",
+      "valv",
+    ]);
+    expect(offered.map((o) => o.getAttribute("aria-checked"))).toEqual([
+      "true",
+      "true",
+      "false",
+      "false",
+    ]);
+    fireEvent.click(
+      within(menu).getByRole("menuitemcheckbox", { name: "planner" }),
+    );
+    fireEvent.click(within(form).getByRole("button", { name: "Create card" }));
+    await waitFor(() =>
+      expect(d.calls("hylla_card_create")).toEqual([
+        {
+          request: expect.objectContaining({
+            to: ["lead", "reviewer", "planner"],
+          }),
+        },
+      ]),
+    );
+  });
+
+  it("lets a typed @name address it with no one picked, and leaves the name to the desktop (DL-619 item 1)", async () => {
+    const d = desk();
+    const { form } = open(d.client);
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "Plan" },
+    });
+    for (const name of DEFAULT_TO) {
+      fireEvent.click(
+        within(form).getByRole("button", { name: `Remove ${name}` }),
+      );
+    }
+    const create = within(form).getByRole("button", { name: "Create card" });
+    expect(create.hasAttribute("disabled")).toBe(true);
+    fireEvent.change(within(form).getByLabelText("Details"), {
+      target: { value: "@planner can you take this?" },
+    });
+    expect(create.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(create);
+    await waitFor(() =>
+      expect(d.calls("hylla_card_create")).toEqual([
+        {
+          request: expect.objectContaining({
+            to: [],
+            body: "@planner can you take this?",
+          }),
+        },
       ]),
     );
   });

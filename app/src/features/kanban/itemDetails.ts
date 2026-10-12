@@ -6,7 +6,13 @@
  */
 
 import type { KanbanEntryKind, KanbanReceipt } from "@/lib/hylla/types";
-import { DELIVERY_WORDS, deliveryOf, receiptAt } from "./recipients";
+import {
+  type Aliases,
+  DELIVERY_WORDS,
+  deliveryOf,
+  receiptAt,
+  sentTo,
+} from "./recipients";
 
 /** What an item carries that its details show. */
 export interface Detailed {
@@ -42,11 +48,11 @@ export function exactTime(at: string): string {
 }
 
 /** How far `item` has got with `name`, with the time of each step. */
-function deliveryWords(item: Detailed, name: string): string {
-  const state = deliveryOf(item, name);
+function deliveryWords(item: Detailed, name: string, aliases: Aliases): string {
+  const state = deliveryOf(item, name, aliases);
   if (state === "pending") return DELIVERY_WORDS.pending;
-  const delivered = receiptAt(item, name, "delivered");
-  const received = receiptAt(item, name, "received");
+  const delivered = receiptAt(item, name, "delivered", aliases);
+  const received = receiptAt(item, name, "received", aliases);
   return [
     state === "received" ? "Received" : DELIVERY_WORDS.delivered,
     ...(delivered === null ? [] : [`delivered ${exactTime(delivered)}`]),
@@ -54,9 +60,12 @@ function deliveryWords(item: Detailed, name: string): string {
   ].join(" · ");
 }
 
-/** The rows an item's details show, in reading order. */
-export function detailRows(item: Detailed): DetailRow[] {
-  const to = item.to ?? [];
+/**
+ * The rows an item's details show, in reading order. An older name it was
+ * sent to is said by the current name it means (`aliases`).
+ */
+export function detailRows(item: Detailed, aliases: Aliases = {}): DetailRow[] {
+  const to = sentTo(item, aliases);
   return [
     { label: "Written by", value: item.author, copy: true },
     {
@@ -76,7 +85,7 @@ export function detailRows(item: Detailed): DetailRow[] {
       : [{ label: "Sent to", value: to.join(", "), copy: true }]),
     ...to.map((name) => ({
       label: `Delivery to ${name}`,
-      value: deliveryWords(item, name),
+      value: deliveryWords(item, name, aliases),
       copy: false,
     })),
   ];

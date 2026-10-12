@@ -329,6 +329,14 @@ pub enum SettingsError {
         reason: String,
     },
 
+    /// An alias or a session name that would leave one name meaning two
+    /// sessions, or a name a reader could not tell apart from another.
+    #[error("board names refused: {reason}")]
+    InvalidBoardNames {
+        /// What is wrong, naming the refused name.
+        reason: String,
+    },
+
     /// A `trust_acquire_first_write` CAS could not claim the root for the
     /// requesting artifact (F2 refcounted reserve). `bound = Some(other)` = the
     /// root is TRUSTED but already pinned to a DIFFERENT artifact (a genuine
@@ -751,6 +759,7 @@ impl SettingsError {
             | Self::TrustPathTooBroad { .. }
             | Self::InvalidAttachmentFolder { .. }
             | Self::InvalidBoardRecipients { .. }
+            | Self::InvalidBoardNames { .. }
             | Self::EnvValuesNotPersistable { .. }
             | Self::InvalidApiKeyEnvVar { .. }
             | Self::InvalidRouteKey { .. }

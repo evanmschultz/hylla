@@ -77,8 +77,8 @@ class Channel {
     });
   }
 
-  static async start(): Promise<Channel> {
-    const child = spawn(CLI as string, ["serve", "--board-channel", ORCH], {
+  static async start(name = ORCH): Promise<Channel> {
+    const child = spawn(CLI as string, ["serve", "--board-channel", name], {
       env: cliEnv(),
       cwd: serveFolder(),
       stdio: ["pipe", "pipe", "inherit"],
@@ -439,6 +439,95 @@ describe.skipIf(!declared)(
       expect(await axe('[data-testid="kanban-card-detail"]')).toEqual([]);
       // One comment, one event: nothing else on this card was addressed here.
       expect(channel.about(card.key)).toHaveLength(1);
+    }, 180_000);
+
+    it("refuses a typed @name that runs past the board's letters, whole and loudly: never cut back to a session's name, the text kept, no 'Comment saved.' above it, and in sight", async () => {
+      // A second session whose name is the first part of what is typed.
+      const short = `realapp-valv${stamp}`;
+      const other = await Channel.start(short);
+      try {
+        const card = mint("accent");
+        await openCard(card.id);
+        await send("kanban-comment-form", `First ${stamp}.`);
+        const status = () =>
+          wd.run<string | null>(
+            `return document.querySelector('[data-testid="kanban-answer-status"]')?.textContent ?? null;`,
+          );
+        // Saved: it is in the thread. The status line may say a newer thing
+        // (the builder's comment arriving), which outranks "Comment saved.".
+        await wd.until("the first comment in the thread", () =>
+          wd.run<boolean | null>(
+            `return [...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]')]
+               .some((x) => (x.textContent ?? "").includes(arguments[0])) || null;`,
+            `First ${stamp}.`,
+          ),
+        );
+        const TEXT = `@${short}é ping`;
+        await send("kanban-comment-form", TEXT);
+        const said = await wd.until("the refusal", () =>
+          wd.run<string | null>(
+            `return document.querySelector('[data-testid="kanban-comment-form"] [role="alert"]')?.textContent ?? null;`,
+          ),
+        );
+        expect(said).toContain(`@${short}é`);
+        expect(said).toContain("Nothing was sent.");
+        expect(
+          await wd.run<string | null>(
+            `return document.querySelector('[data-testid="kanban-comment-form"] textarea')?.value ?? null;`,
+          ),
+        ).toBe(TEXT);
+        expect(await status()).not.toBe("Comment saved.");
+        // The refusal's words and the box it is about both show in the pinned
+        // area: none of them below its foot.
+        expect(
+          await wd.run<Record<string, boolean>>(
+            `const d = document.querySelector("[data-card-dock]").getBoundingClientRect();
+             const f = document.querySelector('[data-testid="kanban-comment-form"]');
+             const inside = (el) => { const r = el.getBoundingClientRect(); return r.bottom <= d.bottom + 1 && r.bottom > d.top; };
+             return {
+               words: inside(f.querySelector('[role="alert"] [data-slot="alert-description"]')),
+               box: inside(f.querySelector("textarea")),
+             };`,
+          ),
+        ).toEqual({ words: true, box: true });
+        await shot("send-accent-refused");
+        expect(await axe('[data-testid="kanban-card-detail"]')).toEqual([]);
+        // Nothing reached the session whose name it starts with.
+        await new Promise((r) => setTimeout(r, 4 * POLL_MS));
+        expect(other.about(card.key)).toEqual([]);
+
+        // The list of who may be picked stays inside the window, clear of its
+        // edge: from Add, or from the one button a narrow pane folds the row to.
+        // Radix opens it on the pointer's press, which the driver's click does
+        // not send: pressed in the page, as a mouse presses it.
+        await wd.until("Add", () =>
+          wd.run<boolean | null>(
+            `const b = document.querySelector('[data-testid="kanban-comment-form"] [data-testid="composer-to-add"], [data-testid="kanban-comment-form"] [data-testid="composer-to-folded"]');
+             b?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerType: "mouse" }));
+             return b ? true : null;`,
+          ),
+        );
+        const room = await wd.until("the menu", () =>
+          wd.run<number | null>(
+            `const m = document.querySelector('[role="menu"]');
+             return m ? window.innerWidth - m.getBoundingClientRect().right : null;`,
+          ),
+        );
+        await shot("send-accent-add-menu");
+        expect(room).toBeGreaterThanOrEqual(8);
+        await wd.run(
+          `document.querySelector('[role="menu"]')?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); return true;`,
+        );
+        await wd.until("the menu closed", async () =>
+          (await wd.run<boolean>(
+            `return document.querySelector('[role="menu"]') === null;`,
+          ))
+            ? true
+            : null,
+        );
+      } finally {
+        other.stop();
+      }
     }, 180_000);
 
     it("Respond addresses one, Respond all the others who wrote, and the Tab order runs entry, Respond, then each chip's ×, Add and the box", async () => {

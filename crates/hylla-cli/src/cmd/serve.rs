@@ -415,6 +415,25 @@ async fn build_server(
         .await
         .context("read the terminal_sessions bounds")?;
     let board_channel = board_channel(&cascade, card_pin.as_ref(), args.board_channel.as_deref())?;
+    // A session is addressable from the moment it starts, not only after it
+    // first writes (DL-619): the server records its name when the client
+    // asks to start. A card-pinned agent is reached on its own card, through
+    // its writes there, and is no session to pick.
+    let board_channel = match board_channel {
+        Some(channel) if channel.card().is_none() => {
+            let bound = hylla_mcp::board_channel::board_name(&settings, channel.author())
+                .await
+                .context("read this session's board name from settings.db")?;
+            if let Some(alias) = &bound.alias {
+                eprintln!(
+                    "hylla serve: --board-channel {alias} is an older name of {name}; this session is addressed as {name}",
+                    name = bound.author.as_str()
+                );
+            }
+            Some(channel.speaking_as(bound.author))
+        }
+        other => other,
+    };
     // Resolved before serving so a broken sink declaration refuses startup
     // rather than surfacing on the first question.
     let notify =

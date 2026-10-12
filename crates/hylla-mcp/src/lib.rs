@@ -1391,6 +1391,40 @@ impl rmcp::ServerHandler for HyllaServer {
         info(capabilities).with_instructions(channel.instructions())
     }
 
+    /// rmcp's own handshake, after recording this session's board name: only
+    /// a client that asks to start a session gives a serve its name, so one
+    /// that never starts is never offered as someone to send to (DL-619). A
+    /// card-pinned serve is reached on its card and takes no name; one with no
+    /// `settings.db` has nowhere to record it.
+    async fn initialize(
+        &self,
+        request: rmcp::model::InitializeRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::InitializeResult, rmcp::ErrorData> {
+        if let (Some(channel), Some(settings)) = (&self.board_channel, &self.settings)
+            && channel.card().is_none()
+        {
+            board_channel::bind_board_name(settings, channel.author())
+                .await
+                .map_err(|e| {
+                    rmcp::ErrorData::internal_error(
+                        format!(
+                            "could not record the board name {:?}: {e}",
+                            channel.author().as_str()
+                        ),
+                        None,
+                    )
+                })?;
+        }
+        context.peer.set_peer_info(request.clone());
+        let mut info = self.get_info();
+        // As rmcp does: the client's version when rmcp knows it.
+        if rmcp::model::ProtocolVersion::KNOWN_VERSIONS.contains(&request.protocol_version) {
+            info.protocol_version = request.protocol_version;
+        }
+        Ok(info)
+    }
+
     /// Rejects a direct `tools/call` for a wire name [`ScopeBinding`] denies
     /// BEFORE it ever reaches a `#[tool]` method body — the per-call half of
     /// the "disallowed tools never appear in `tools/list`" gate.
