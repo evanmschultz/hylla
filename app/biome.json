@@ -11,7 +11,8 @@
       "src/**/*.tsx",
       "tests/**/*.ts",
       "vite.config.ts",
-      "playwright.config.ts"
+      "playwright.config.ts",
+      "playwright.quiet.config.ts"
     ]
   },
   "formatter": {

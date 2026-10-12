@@ -183,6 +183,35 @@ export function revealTyping(
 }
 
 /**
+ * Scrolls `area`, and only `area`, so a refusal said over the box and the box
+ * it is about both show: the refusal pushes the box down, in a narrow pane
+ * past the area's foot. Where both do not fit, the refusal's words win, the
+ * box being right under them. The refusal shows from its top, with its
+ * Dismiss, never under what is held at the area's top.
+ */
+export function revealRefusal(
+  box: HTMLElement,
+  said: HTMLElement,
+  area: HTMLElement,
+): void {
+  // Where what is held ends once it is stuck to the area's top, as it is
+  // after the scroll, not where it is drawn before it.
+  const areaTop = area.getBoundingClientRect().top + area.clientTop;
+  let top = areaTop;
+  for (const el of box
+    .closest(COMPOSER)
+    ?.querySelectorAll<HTMLElement>("[data-composer-held]") ?? [])
+    top = Math.max(top, areaTop + el.offsetHeight);
+  const bottom = areaTop + area.clientHeight;
+  const boxBottom = box.getBoundingClientRect().bottom;
+  const saidTop = said.getBoundingClientRect().top;
+  if (boxBottom > bottom)
+    area.scrollTop += Math.max(0, Math.min(boxBottom - bottom, saidTop - top));
+  else if (saidTop < top)
+    area.scrollTop -= Math.min(top - saidTop, bottom - boxBottom);
+}
+
+/**
  * Focus a text box with the caret after its text: a kept draft is carried on
  * from where it stopped, and WebKit would put the caret before its first word.
  */
@@ -969,6 +998,11 @@ export function Composer({
   // The box at its shortest, one line: a box that grows as text is typed
   // must not move the "To" about under the person's eyes.
   const boxRoom = useRef(Number.POSITIVE_INFINITY);
+  // Measured again the moment a refusal shows, before it is drawn: what is
+  // held leaves it and the box room, or the first frame puts the box out of
+  // sight.
+  const refusing = Boolean(refused);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: measured again as a refusal shows or goes, before it is drawn.
   useLayoutEffect(() => {
     const form = top?.parentElement;
     const area = form?.parentElement;
@@ -989,7 +1023,19 @@ export function Composer({
       const box = form.querySelector("textarea");
       if (box !== null && box.offsetHeight > 0)
         boxRoom.current = Math.min(boxRoom.current, box.offsetHeight + gap);
-      const under = Number.isFinite(boxRoom.current) ? boxRoom.current : 0;
+      // What is said over the box shows with it, at the box's height now: a
+      // refusal is about the text in it, so both must fit under what is held.
+      const said = form.querySelector<HTMLElement>("[data-composer-alerts]");
+      const under =
+        // Empty, it is hidden and takes no room.
+        said !== null &&
+        said.childElementCount > 0 &&
+        said.offsetHeight > 0 &&
+        box !== null
+          ? said.offsetHeight + gap + box.offsetHeight + gap
+          : Number.isFinite(boxRoom.current)
+            ? boxRoom.current
+            : 0;
       const headLine = top.querySelector<HTMLElement>("[data-composer-head]");
       const headRoom = (headLine?.offsetHeight ?? 0) + gap;
       const room = area.clientHeight;
@@ -1015,7 +1061,7 @@ export function Composer({
     observer.observe(area);
     place();
     return () => observer.disconnect();
-  }, [top]);
+  }, [top, refusing]);
   const stuck = pinned && held !== "none";
   // While the box is written in, its last line, where the caret is, and Send
   // stay in sight in the pinned area: as the box grows with the text, as the
@@ -1061,6 +1107,24 @@ export function Composer({
       observer?.disconnect();
     };
   }, [pinned, top, sendButton, held, heldHeight]);
+  // A refused send is said over the box: in the pinned area both show, or
+  // the box with the kept text is pushed out of sight under the words. Again
+  // as either changes size, as the refusal's own lines settle.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs again once what is held changes, which moves where the refusal must show.
+  useLayoutEffect(() => {
+    const b = box.current;
+    const area = top?.parentElement?.parentElement;
+    if (!pinned || !refusing || b === null || area == null || alerts === null)
+      return;
+    const reveal = () => revealRefusal(b, alerts, area);
+    reveal();
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reveal);
+    observer?.observe(alerts);
+    observer?.observe(b);
+    observer?.observe(area);
+    return () => observer?.disconnect();
+  }, [pinned, refusing, top, alerts, held]);
 
   const labelLine = (
     <Label

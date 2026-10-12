@@ -1,8 +1,7 @@
-import { expect, test, type Page } from "@playwright/test";
-
+import { expect, type Page, test } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
 import { pickCandidateNode } from "./hover-sweep";
-import { CODE_DECLARATION, makeStandaloneRepo } from "./standalone-repo";
+import { ingestStandalone, makeStandaloneRepo } from "./standalone-repo";
 
 /**
  * FE1e — the DURABLE graph e2e suite: locks the full FE1a–d lifecycle end to
@@ -309,19 +308,12 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
      */
     async function ingestGrowth(): Promise<number> {
       growthRepo.change();
-      const res = await request.post(`http://${BACKEND}/ingest`, {
-        data: {
-          ...CODE_DECLARATION,
-          repo: growthRepo.path,
-          artifact: GROWTH_ARTIFACT,
-          version: `0.1.${Date.now() % 100_000}`,
-        },
+      const report = await ingestStandalone(request, {
+        repo: growthRepo.path,
+        artifact: GROWTH_ARTIFACT,
+        version: `0.1.${Date.now() % 100_000}`,
       });
-      expect(
-        res.ok(),
-        `ingest failed: ${res.status()} ${await res.text()}`,
-      ).toBe(true);
-      return ((await res.json()) as { nodes_written: number }).nodes_written;
+      return report.nodes_written;
     }
 
     // Seed + pin the ISOLATED scope so growth is observed without touching the
