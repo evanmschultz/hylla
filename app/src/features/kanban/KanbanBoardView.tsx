@@ -11,7 +11,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import type { KanbanBoard, KanbanCard, KanbanFreeCard } from "@/lib/hylla";
 import { cn } from "@/lib/utils";
-import type { ReactElement } from "react";
+import { type ReactElement, useId } from "react";
 import { LinkMark } from "./Attachments";
 import { attachmentCount, layoutBoard } from "./board";
 import {
@@ -44,6 +44,29 @@ function UnseenBubble(): ReactElement {
       data-unseen=""
       className="pointer-events-none absolute -top-1 -right-1 size-2.5 rounded-full bg-primary ring-2 ring-background"
     />
+  );
+}
+
+/**
+ * Who made a card, on its face. Heard after the card's name, as its
+ * description: the name stays what a voice command says to open it. Never
+ * bold, even on a card that is: who made it is not what is new.
+ */
+function CardAuthor({
+  id,
+  author,
+}: {
+  id: string;
+  author: string;
+}): ReactElement {
+  return (
+    <span
+      id={id}
+      data-card-author=""
+      className="max-w-full truncate font-normal text-small text-muted-foreground"
+    >
+      by {author}
+    </span>
   );
 }
 
@@ -83,12 +106,14 @@ function StepCard({
   const openQuestions = card.questions.filter(
     (q) => q.answers.length === 0,
   ).length;
+  const authorId = useId();
   return (
     <button
       type="button"
       data-step-key={card.step_key}
       data-card-id={card.id}
       aria-label={`Open card ${card.step_key}${markWords(mark)}${unseen ? NEW_WORDS : ""}`}
+      aria-describedby={authorId}
       onClick={(e) => onOpenCard?.(card.id, e.currentTarget)}
       data-attention={unseen ? "" : undefined}
       className={cn(
@@ -98,7 +123,10 @@ function StepCard({
       title={card.step_key}
     >
       {unseen && <UnseenBubble />}
-      <span className="truncate">{card.step_key}</span>
+      <span className="flex min-w-0 flex-col">
+        <span className="truncate">{card.step_key}</span>
+        <CardAuthor id={authorId} author={card.author} />
+      </span>
       <span className="flex shrink-0 gap-1">
         {mark !== undefined && <FoundMark mark={mark} />}
         {comments > 0 && (
@@ -135,11 +163,13 @@ function BoardCard({
   const open = card.questions.filter((q) => q.answers.length === 0).length;
   const files = attachmentCount(card);
   const filesText = `${files} linked file${files === 1 ? "" : "s"}`;
+  const authorId = useId();
   return (
     <button
       type="button"
       data-board-card-id={card.id}
       aria-label={`Open ${card.title}${markWords(mark)}${open > 0 ? `, ${open} open question${open === 1 ? "" : "s"}` : ""}${files > 0 ? `, ${filesText}` : ""}${unseen ? NEW_WORDS : ""}`}
+      aria-describedby={authorId}
       onClick={(e) => onOpenCard?.(card.id, e.currentTarget)}
       data-attention={unseen ? "" : undefined}
       className={cn(
@@ -148,7 +178,10 @@ function BoardCard({
       )}
     >
       {unseen && <UnseenBubble />}
-      <span className="break-words">{card.title}</span>
+      {/* Capped to the card and breakable anywhere: an unbroken title would
+          otherwise size the line past the card's border. */}
+      <span className="max-w-full wrap-anywhere">{card.title}</span>
+      <CardAuthor id={authorId} author={card.author} />
       {(mark !== undefined || open > 0 || files > 0) && (
         <span className="flex flex-wrap gap-1">
           {mark !== undefined && <FoundMark mark={mark} />}

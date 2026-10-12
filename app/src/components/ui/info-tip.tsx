@@ -102,7 +102,11 @@ export function InfoTip({
       <PopoverContent
         aria-label={label}
         side="top"
-        className="w-64 max-w-[calc(100vw-2rem)] gap-0 rounded-xl p-3 text-small"
+        // Kept off the window's edge, where its border was cut off.
+        collisionPadding={8}
+        // A note taller than the room left scrolls inside, never off the
+        // window.
+        className="max-h-(--radix-popover-content-available-height) w-64 max-w-[calc(100vw-2rem)] gap-0 overflow-y-auto rounded-xl p-3 text-small"
         onPointerEnter={enter}
         onPointerLeave={leave}
         onOpenAutoFocus={(e) => {

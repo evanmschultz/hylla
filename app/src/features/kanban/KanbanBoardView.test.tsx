@@ -183,6 +183,47 @@ describe("BoardCard", () => {
     expect(onOpenCard).toHaveBeenCalledWith("k1", button);
   });
 
+  // Item 3 of card 2b257405: who made a card is on its face, seen and heard.
+  it("says on its face who made it, and a screen reader hears it after the name", () => {
+    const b = board(["triage"]);
+    b.free_cards = [{ ...freeCard("k1", "triage"), author: "planner" }];
+    render(<KanbanBoardView board={b} runId={null} />);
+    const button = screen.getByRole("button", {
+      name: "Open Title k1, 1 open question",
+    });
+    expect(button.querySelector("[data-card-author]")?.textContent).toBe(
+      "by planner",
+    );
+    expect(
+      screen.getByRole("button", {
+        name: "Open Title k1, 1 open question",
+        description: "by planner",
+      }),
+    ).toBe(button);
+  });
+
+  // jsdom lays nothing out, so this holds the class contract only; the real
+  // app's narrow side board is where the title is seen inside the card.
+  it("keeps an unbroken long title inside the card, breaking it anywhere", () => {
+    const b = board(["triage"]);
+    b.free_cards = [{ ...freeCard("k1", "triage"), title: "a".repeat(120) }];
+    render(<KanbanBoardView board={b} runId={null} />);
+    const title = screen.getByText("a".repeat(120));
+    expect(title.classList.contains("max-w-full")).toBe(true);
+    expect(title.classList.contains("wrap-anywhere")).toBe(true);
+  });
+
+  it("a run's step card says who made it too", () => {
+    render(<KanbanBoardView board={board(["triage"])} runId="r1" />);
+    const button = screen.getByRole("button", {
+      name: /Open card s0/,
+      description: "by runtime",
+    });
+    expect(button.querySelector("[data-card-author]")?.textContent).toBe(
+      "by runtime",
+    );
+  });
+
   it("shows with no run selected", () => {
     const b = board(["triage"]);
     b.free_cards = [freeCard("k1", "shipped")];

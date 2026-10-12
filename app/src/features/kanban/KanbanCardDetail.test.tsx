@@ -912,8 +912,12 @@ describe("a card shows its header and its details once", () => {
     // under the line, there is nothing to fold.
     expect(item.textContent).toContain("Question · Open · asked by");
     expect(
-      within(item).queryByRole("button", { name: /question by/ }),
+      within(item).queryByRole("button", { name: /^(Show|Hide) question by/ }),
     ).toBeNull();
+    // Its details are still on request, as every entry's are.
+    expect(
+      within(item).getByRole("button", { name: /^Details of question by/ }),
+    ).toBeTruthy();
     expect(within(item).queryByTestId("kanban-replying-here")).toBeNull();
     // One box, which does not restate the question.
     const form = screen.getByTestId("kanban-answer-form");
