@@ -77,7 +77,9 @@ export function HeaderMore({
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
-        className="min-w-52"
+        // Never wider than the room the menu keeps clear of the window's
+        // edges: the smallest window at 200% is narrower than its usual width.
+        className="min-w-[min(calc(var(--spacing)*52),var(--radix-dropdown-menu-content-available-width))]"
         onCloseAutoFocus={(e) => {
           const run = pending.current;
           pending.current = null;
