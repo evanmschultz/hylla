@@ -143,10 +143,14 @@ def subject_problem(subject: str) -> str | None:
 # intent instead — a comment that asks for the file's removal, and a comment
 # that labels the file disposable — plus the falsifier-mutation marker, which is
 # a fixed convention rather than prose.
+#
+# The removal arms take the bare imperative verb only. Past and third-person
+# forms DESCRIBE a deletion in code meant to stay — `card deleted after the
+# read began` refused a real land — while a scratch file ASKS for its own.
 SCRATCH_MARKER = re.compile(
     r"^\s*(?://|#|/\*|\*)[^\n]{0,40}?(?:"
-    r"delet\w+\s+(?:this|the)\s+(?:file|probe)"
-    r"|delet\w+\s+(?:after|once|when)\b"
+    r"\b(?:delete|remove)\s+(?:this|the)\s+(?:file|probe)"
+    r"|\b(?:delete|remove)\s+(?:after|once|when)\b"
     # SCRATCH/THROWAWAY/DISPOSABLE only. "temp" is ordinary production prose —
     # `crash-safe (temp file → fsync → atomic rename)` tripped an earlier cut of
     # this arm, and a guard that cries wolf on real code gets switched off.

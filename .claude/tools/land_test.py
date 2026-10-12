@@ -968,6 +968,10 @@ def scratch_guard_failures() -> list[str]:
         "probe_imports.rs": "// SCRATCH PROBE — delete this file. Emptied because this lane cannot remove it.\n",
         "throwaway.ts": "// throwaway harness, delete once the measurement lands\n",
         "scratch.rs": "//! Temporary file — delete this file when the ruling arrives.\n",
+        # The imperative must survive the narrowing to the bare verb.
+        "run.rs": "// delete after the run\nfn f() {}\n",
+        "merged.py": "# delete once merged\nprint(1)\n",
+        "remove.ts": "// remove this file when the probe lands\n",
     }
     allowed = {
         # A marker inside a STRING is data, not a comment — this tool's own
@@ -983,6 +987,11 @@ def scratch_guard_failures() -> list[str]:
         # production prose is a guard someone switches off.
         "engine.rs": "/// crash-safe (temp file → fsync → atomic rename → dir fsync) so a completed\nfn f() {}\n",
         "wal.rs": "//! write-temp → fsync → atomic rename keeps the temp file off the live path\n",
+        # Verbatim from hylla-mcp/src/tools/card.rs, which refused a land:
+        # past-tense prose DESCRIBES a deletion, it does not ask for one.
+        "card.rs": "    /// card deleted after the read began is either all there or not there,\nfn f() {}\n",
+        "window.rs": "// The row is deleted when its window closes.\nfn f() {}\n",
+        "gone.rs": "// A peer deleted the file before we read it.\nfn f() {}\n",
     }
     # The marker's own two sources quote every spelling it hunts, so scanning
     # their content refuses every edit to the guard itself.
