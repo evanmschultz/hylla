@@ -19107,3 +19107,21 @@ Broken if: a name built from a branch keeps a `/` or maps it to anything but `.`
 
 Broken if: `PLANNING.md` is untracked or excluded again before planning ends; it outlives
 planning; a prototype branch merges into main; a prototype change lands without a check.
+
+## DL-621 · VALV IS MVP AND HYLLA'S MVP WAITS ON IT; VALV IS LOCAL SECURITY, SAFETY AND TRAFFIC LOGGING, NOT A ROUTER (dev-ruled 2026-10-12, cards 03fc4e1a and fcdd8c97)
+
+1. **Valv is MVP, all of it, and Hylla's MVP waits on it** ("hylla waits on valv … it is all
+   mvp!"). Valv is a package: security, safety, and traffic logging for audit, with how much is
+   logged chosen by the consuming app; Hylla wants all of it.
+2. **Valv is not a router** ("valv is JUST security, safety and allows easy logging of traffic. it
+   is NOT a router!"). Agent routing (API endpoints, model pickers, the Codex-sign-in idea from the
+   router guides) is native to Hylla.
+3. **Everything runs locally**, never through a hosted security service ("we can and will do it
+   locally!").
+4. **Hylla's terminals are sandboxed by default** (details open). The sandbox also blocks
+   certain agent commands, not only secrets leaving.
+5. **What valv is and isn't is decided with the developer** in the planning walkthrough, before
+   any valv build.
+
+Broken if: a valv build starts before the walkthrough settles its scope; valv routes model
+traffic; a security check sends data to a hosted service; MVP ships without valv.

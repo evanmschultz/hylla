@@ -33,7 +33,7 @@ variables are expanded from this process's environment, `..` is folded, `/var` i
 
 UNDECIDABLE IS REFUSED ONLY WHEN IT COULD LAND IN THE REFUSED SET. A word built from a value this
 cannot evaluate (`$(...)`, an unset variable, a glob, a brace list) is read as its known prefix plus
-anything. A walk whose root could be a refused folder is refused: `du -sh /Volumes/HyllaBuild/*`
+anything. A walk whose root could be a refused folder is refused: `du -sh /Volumes/Scratch/*`
 passes, `du -sh "$(pwd)"` does not. A word whose unknown part could be a home folder and whose
 known tail names a privacy folder (`$X/Downloads`) is refused. A program name built at run time is
 refused, since it could be sudo. A top-level `for NAME in WORDS` variable is read as each of its
