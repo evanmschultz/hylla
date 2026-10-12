@@ -1,16 +1,26 @@
 // @vitest-environment jsdom
 
+import { setLinkStatus } from "@/lib/remote/linkStatus";
+import { RemoteError } from "@/lib/remote/rpcClient";
+import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import type { Tab } from "@/modules/tabs";
 import {
   refreshTerminalNames,
   useTerminalNames,
 } from "@/modules/terminal/lib/terminalNames";
-import { cleanup, render, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** The terminal service as the desktop answers it: one terminal, unnamed. */
 const desktop = vi.hoisted(() => ({
-  refusal: null as string | null,
+  refusal: null as unknown,
   renames: [] as unknown[],
   folder: "/Users/me/hylla",
 }));
@@ -48,6 +58,10 @@ vi.mock("@tauri-apps/api/core", () => ({
       if (desktop.refusal !== null) throw desktop.refusal;
       return null;
     }
+    if (cmd === "pty_reset_modes") {
+      if (desktop.refusal !== null) throw desktop.refusal;
+      return null;
+    }
     throw new Error(`unexpected ${cmd}`);
   }),
   transformCallback: vi.fn(() => 0),
@@ -60,7 +74,12 @@ const toast = vi.hoisted(() => Object.assign(vi.fn(), { error: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
 
 import type { ShellFolders } from "@/modules/tabs/lib/useWorkspaceCwd";
-import { useShellFolders, useTerminalNameSync } from "./useTerminalNames";
+import {
+  resetTabTerminal,
+  useRenameTerminalTab,
+  useShellFolders,
+  useTerminalNameSync,
+} from "./useTerminalNames";
 
 /** A tab mirroring terminal 3, with a name it kept on its own. */
 const tab = (customTitle: string): Tab =>
@@ -197,5 +216,89 @@ describe("a name a tab kept on its own", () => {
     expect(title).toBe("Could not keep this tab's name with its terminal");
     expect(options.description).toContain("at most 120 characters");
     expect(updateTab).not.toHaveBeenCalled();
+  });
+
+  it("dropped by the phone's link says nothing, and is handed again once the link is back", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    desktop.refusal = new RemoteError(
+      "disconnected",
+      "link to the desktop failed: websocket failed: IO error: Broken pipe (os error 32)",
+    );
+    const updateTab = vi.fn();
+    render(<Sync tabs={[tab("HYLLA - MAIN")]} updateTab={updateTab} />);
+    await waitFor(() => expect(desktop.renames).toHaveLength(1));
+    desktop.refusal = null;
+    act(() => setLinkStatus("live"));
+    await waitFor(() =>
+      expect(updateTab).toHaveBeenCalledWith(1, { customTitle: "" }),
+    );
+    expect(desktop.renames).toHaveLength(2);
+    expect(toast.error).not.toHaveBeenCalled();
+    setLinkStatus("connecting");
+    vi.restoreAllMocks();
+  });
+});
+
+describe("a rename the person asks for", () => {
+  it("over a link that is away says so in plain words, never the link's own error", async () => {
+    desktop.refusal = new RemoteNotConnected("pty_rename");
+    const updateTab = vi.fn();
+    const tabs = { current: [tab("")] };
+    function Rename() {
+      const rename = useRenameTerminalTab(tabs, updateTab);
+      return (
+        <button type="button" onClick={() => rename(1, "api")}>
+          rename
+        </button>
+      );
+    }
+    render(<Rename />);
+    fireEvent.click(screen.getByRole("button"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+    const [title, options] = toast.error.mock.calls[0] as [
+      string,
+      { description: string },
+    ];
+    expect(title).toBe("Could not rename the terminal");
+    expect(options.description).toBe(
+      "Your computer is not connected. Try again once it is.",
+    );
+    expect(updateTab).not.toHaveBeenCalled();
+  });
+});
+
+describe("a reset the person asks for", () => {
+  it("refused by the desktop says so in plain words; its own words go to the log", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const raw =
+      "pty-gone: pty_reset_modes: terminal 3 is gone; the desktop no longer has it";
+    desktop.refusal = raw;
+    resetTabTerminal(tab(""));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+    const [title, options] = toast.error.mock.calls[0] as [
+      string,
+      { description: string },
+    ];
+    expect(title).toBe("Could not reset the terminal");
+    expect(options.description).toBe(
+      "The terminal service refused it. Its reason is in the log.",
+    );
+    expect(logged).toHaveBeenCalledWith("[hylla] resetting a terminal:", raw);
+    vi.restoreAllMocks();
+  });
+
+  it("over a link that is away says so in plain words, never the link's own error", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    desktop.refusal = new RemoteNotConnected("pty_reset_modes");
+    resetTabTerminal(tab(""));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+    const [, options] = toast.error.mock.calls[0] as [
+      string,
+      { description: string },
+    ];
+    expect(options.description).toBe(
+      "Your computer is not connected. Try again once it is.",
+    );
+    vi.restoreAllMocks();
   });
 });

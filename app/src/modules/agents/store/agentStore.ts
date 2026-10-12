@@ -1,3 +1,5 @@
+import { linkStatus, onLinkStatus } from "@/lib/remote/linkStatus";
+import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { toast } from "sonner";
 import { create } from "zustand";
 import {
@@ -34,22 +36,262 @@ export function bellSettled(): Promise<void> {
   return writes.then(() => {});
 }
 
-function write(
-  what: string,
-  run: () => Promise<unknown>,
-  done: () => void,
-): void {
-  writes = writes.then(run).then(done, (e: unknown) => {
-    done();
-    const why = e instanceof Error ? e.message : String(e);
-    console.error(`[hylla] bell: notices could not be ${what}:`, why);
-    toast.error(`Your notifications could not be ${what}.`, {
-      description: why,
-    });
-    // What shows must be what is kept.
-    void useAgentStore.getState().loadNotifications();
-  });
+function reason(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
 }
+
+/**
+ * What the person reads when the desktop itself failed. Its own words can be
+ * an OS error chain, so they go to the console log beside this, never to the
+ * toast.
+ */
+const DESKTOP_FAILED = "Something went wrong on your computer. Try again soon.";
+
+/**
+ * When a write the phone's link failed under may go again. `always`: the
+ * desktop passes over an id it already read or cleared (`notices_read`,
+ * `notices_clear` in `crates/hylla-work/src/notice.rs`), so a second send
+ * changes nothing a first one did. `unsent`: the desktop refuses a notice id it
+ * already keeps, so an add goes again only when it never left the phone.
+ */
+type Resend = "always" | "unsent";
+
+/** A change as it is kept on this device while it waits for the link. */
+type Change =
+  | { kind: "read"; ids: string[] }
+  | { kind: "clear"; ids: string[] }
+  | { kind: "add"; note: AgentNotification };
+
+type Write = {
+  key: string;
+  change: Change;
+  what: string;
+  run: () => Promise<unknown>;
+  done: () => void;
+  resend: Resend;
+};
+
+/** Writes the link failed under, oldest first, sent again once it is live. */
+let held: Write[] = [];
+
+/*
+ * iOS often kills an app in the background, which is when its link drops, so
+ * a change held for the link is also kept in this device's `localStorage` until
+ * it lands. A relaunch sends it on the next live link instead of dropping it.
+ */
+const KEPT_KEY = "hylla:bell-unsent";
+const NOT_KEPT_ID = "bell-unsent-not-kept";
+const kept = new Map<string, Change>();
+
+function storage(): Storage | null {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function saveKept(): void {
+  try {
+    const store = storage();
+    if (store === null) throw new Error("this device has no local storage");
+    if (kept.size === 0) store.removeItem(KEPT_KEY);
+    else {
+      store.setItem(
+        KEPT_KEY,
+        JSON.stringify([...kept].map(([key, change]) => ({ key, change }))),
+      );
+    }
+  } catch (e) {
+    if (kept.size === 0) return;
+    console.error("[hylla] bell: a change could not be kept:", reason(e));
+    toast.error("A notification change is not saved on this device yet.", {
+      id: NOT_KEPT_ID,
+      description:
+        "If Hylla closes before your computer is back, the change is lost.",
+    });
+  }
+}
+
+function keep(w: Write): void {
+  kept.set(w.key, w.change);
+  saveKept();
+}
+
+function forget(w: Write): void {
+  if (kept.delete(w.key)) saveKept();
+}
+
+function addArgs(note: AgentNotification) {
+  return {
+    id: note.id,
+    source: note.source,
+    agent: note.agent,
+    kind: note.kind,
+    tabId: note.tabId,
+    leafId: note.leafId,
+    session: note.session ?? null,
+    title: note.title ?? null,
+    questionId: note.questionId ?? null,
+    origin: PAGE_ORIGIN,
+    read: note.read,
+  };
+}
+
+/** The write that sends `change`, and what it settles once it lands. */
+function writeOf(change: Change, key: string = crypto.randomUUID()): Write {
+  switch (change.kind) {
+    case "add": {
+      const note = change.note;
+      return {
+        key,
+        change,
+        what: "saved",
+        run: () => bellAdd(addArgs(note)),
+        done: () => unsaved.delete(note.id),
+        resend: "unsent",
+      };
+    }
+    case "read":
+      return {
+        key,
+        change,
+        what: "marked read",
+        run: () => bellRead(change.ids),
+        done: () => {
+          for (const id of change.ids) unread.delete(id);
+        },
+        resend: "always",
+      };
+    case "clear":
+      return {
+        key,
+        change,
+        what: "cleared",
+        run: () => bellClear(change.ids),
+        done: () => {
+          for (const id of change.ids) uncleared.delete(id);
+        },
+        resend: "always",
+      };
+  }
+}
+
+function isChange(v: unknown): v is Change {
+  const c = v as { kind?: unknown; ids?: unknown; note?: unknown } | null;
+  if (c === null || typeof c !== "object") return false;
+  if (c.kind === "read" || c.kind === "clear") {
+    return Array.isArray(c.ids) && c.ids.every((id) => typeof id === "string");
+  }
+  const note = c.note as { id?: unknown } | null | undefined;
+  return c.kind === "add" && typeof note?.id === "string";
+}
+
+/** What an earlier run of the app held for the link, shown and held again. */
+function restore(): void {
+  let raw: string | null;
+  try {
+    raw = storage()?.getItem(KEPT_KEY) ?? null;
+  } catch {
+    raw = null;
+  }
+  if (raw === null) return;
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (!Array.isArray(value)) throw new Error("it is not a list of changes");
+    for (const entry of value) {
+      const { key, change } = (entry ?? {}) as {
+        key?: unknown;
+        change?: unknown;
+      };
+      if (typeof key !== "string" || !isChange(change)) {
+        throw new Error(`a change reads ${JSON.stringify(entry)}`);
+      }
+      kept.set(key, change);
+    }
+  } catch (e) {
+    kept.clear();
+    held = [];
+    console.error("[hylla] bell: kept changes could not be read:", reason(e));
+    queueMicrotask(() =>
+      toast.error("A notification change you made was not saved.", {
+        description: "Hylla closed before your computer was back.",
+      }),
+    );
+    saveKept();
+    return;
+  }
+  for (const [key, change] of kept) {
+    if (change.kind === "read") for (const id of change.ids) unread.add(id);
+    if (change.kind === "clear") for (const id of change.ids) uncleared.add(id);
+    if (change.kind === "add") unsaved.set(change.note.id, change.note);
+    held.push(writeOf(change, key));
+  }
+}
+
+function write(change: Change): void {
+  queue(writeOf(change));
+}
+
+function queue(w: Write): void {
+  writes = writes.then(w.run).then(
+    () => {
+      w.done();
+      forget(w);
+    },
+    (e: unknown) => {
+      if (isLinkFailure(e) && (w.resend === "always" || neverSent(e))) {
+        // Still shown as the person left it: `done` runs once it lands.
+        console.warn(
+          `[hylla] bell: notices not ${w.what} yet; sent again when the link is back:`,
+          reason(e),
+        );
+        held.push(w);
+        keep(w);
+        return;
+      }
+      w.done();
+      forget(w);
+      failed(w, e);
+    },
+  );
+}
+
+function failed(w: Write, e: unknown): void {
+  if (isLinkFailure(e)) {
+    console.error(
+      `[hylla] bell: the link dropped while notices were being ${w.what}:`,
+      reason(e),
+    );
+    toast.error("A notification may not have been saved.", {
+      description:
+        "The link to your computer dropped while it was being saved. The bell shows what your computer kept.",
+    });
+    return;
+  }
+  console.error(`[hylla] bell: notices could not be ${w.what}:`, reason(e));
+  toast.error(`Your notifications could not be ${w.what}.`, {
+    description: DESKTOP_FAILED,
+  });
+  // What shows must be what is kept.
+  void useAgentStore.getState().loadNotifications();
+}
+
+// Each live link sends what the last one failed under, once, in the order the
+// person made the changes, so a clear never lands before the notice it clears.
+function sendHeld(): void {
+  if (held.length === 0) return;
+  const again = held;
+  held = [];
+  for (const w of again) queue(w);
+}
+
+onLinkStatus((status) => {
+  if (status === "live") sendHeld();
+});
+
+restore();
+if (linkStatus() === "live") sendHeld();
 
 function shown(b: BellNotice): AgentNotification {
   const here = b.origin === PAGE_ORIGIN;
@@ -198,24 +440,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
     };
     unsaved.set(note.id, note);
     set((s) => ({ notifications: [note, ...s.notifications] }));
-    write(
-      "saved",
-      () =>
-        bellAdd({
-          id: note.id,
-          source: note.source,
-          agent: note.agent,
-          kind: note.kind,
-          tabId: note.tabId,
-          leafId: note.leafId,
-          session: note.session ?? null,
-          title: note.title ?? null,
-          questionId: note.questionId ?? null,
-          origin: PAGE_ORIGIN,
-          read: note.read,
-        }),
-      () => unsaved.delete(note.id),
-    );
+    write({ kind: "add", note });
   },
 
   loadNotifications: async () => {
@@ -227,10 +452,18 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         throw new Error(`the desktop answered ${JSON.stringify(kept)}`);
       }
     } catch (e) {
-      const why = e instanceof Error ? e.message : String(e);
-      console.error("[hylla] bell: notices could not be loaded:", why);
+      // The phone's link is away or coming back: its banner says so, and the
+      // list is read again once the link is live (`BellBridge`).
+      if (isLinkFailure(e)) {
+        console.warn(
+          "[hylla] bell: notices not read; read again when the link is back:",
+          reason(e),
+        );
+        return;
+      }
+      console.error("[hylla] bell: notices could not be loaded:", reason(e));
       toast.error("Your notifications could not be loaded.", {
-        description: why,
+        description: DESKTOP_FAILED,
       });
       return;
     }
@@ -295,13 +528,7 @@ function markRead(ids: string[]): void {
       these.has(n.id) ? { ...n, read: true } : n,
     ),
   }));
-  write(
-    "marked read",
-    () => bellRead(ids),
-    () => {
-      for (const id of ids) unread.delete(id);
-    },
-  );
+  write({ kind: "read", ids });
 }
 
 /** Takes `ids` out at once, then writes it. */
@@ -312,13 +539,7 @@ function clear(ids: string[]): void {
   useAgentStore.setState((s) => ({
     notifications: s.notifications.filter((n) => !these.has(n.id)),
   }));
-  write(
-    "cleared",
-    () => bellClear(ids),
-    () => {
-      for (const id of ids) uncleared.delete(id);
-    },
-  );
+  write({ kind: "clear", ids });
 }
 
 /** The tab/leaf of the agent that most recently entered the waiting state, for

@@ -49,6 +49,18 @@ export class FakeDesktop {
    * answers so the phone can tell its own hold from the other end's.
    */
   connection = 1;
+  /**
+   * The bell's kept notices, as `hylla_bell_list` answers them. Read and clear
+   * pass over an id already read or gone, as `notices_read` and
+   * `notices_clear` in `crates/hylla-work/src/notice.rs` do; the real
+   * commands over `/rpc` are proven in `src-tauri/src/modules/remote/rpc.rs`.
+   */
+  bell: Record<string, unknown>[] = [];
+  /**
+   * When set, `hylla_bell_list` refuses with these words, as `list` in
+   * `src-tauri/src/bell.rs` does when `work.db` cannot be read.
+   */
+  bellListRefusal: string | null = null;
   /** The size of each of the phone's own terminals, as opened or last resized. */
   private readonly sizes = new Map<number, { cols: number; rows: number }>();
 
@@ -116,6 +128,32 @@ export class FakeDesktop {
       }
       case "remote_sessions":
         return { kind: "OK_JSON", id, value: this.sessions };
+      // `src-tauri/src/bell.rs`.
+      case "hylla_bell_list":
+        if (this.bellListRefusal !== null) {
+          return { kind: "ERR", id, message: this.bellListRefusal };
+        }
+        return {
+          kind: "OK_JSON",
+          id,
+          value: this.bell.map((n) => ({ ...n })),
+        };
+      case "hylla_bell_read":
+      case "hylla_bell_clear": {
+        if (call.kind !== "CALL") break;
+        const ids = new Set(call.args.ids as string[]);
+        const hit = this.bell.filter(
+          (n) =>
+            ids.has(String(n.id)) &&
+            (call.cmd === "hylla_bell_clear" || n.read !== true),
+        );
+        if (call.cmd === "hylla_bell_read") {
+          for (const n of hit) n.read = true;
+        } else {
+          this.bell = this.bell.filter((n) => !hit.includes(n));
+        }
+        return { kind: "OK_JSON", id, value: hit.length };
+      }
       // `cmd_push.rs`: the desktop keeps the token and answers nothing more.
       case "phone_push_register":
         return { kind: "OK_JSON", id, value: null };

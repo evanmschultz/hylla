@@ -101,7 +101,8 @@ export function TerminalsList({
               })
             }
           />
-        ) : desktop !== null && listing.kind === "loading" ? null : (
+        ) : desktop !== null &&
+          (listing.kind === "loading" || listing.kind === "waiting") ? null : (
           <p className="px-4 py-2 text-body text-muted-foreground">
             No terminals yet. New starts one {runsOn(computer)}.
           </p>
@@ -113,6 +114,13 @@ export function TerminalsList({
           >
             Loading...
           </p>
+        ) : listing.kind === "waiting" ? (
+          <p
+            role="status"
+            className="px-4 py-2 text-body text-muted-foreground"
+          >
+            The terminals show once your computer connects.
+          </p>
         ) : listing.kind === "failed" && !linkDown ? (
           // While the link is down the phone's band says so, once, with its
           // way back; a read that failed for that reason says nothing more.
@@ -121,7 +129,7 @@ export function TerminalsList({
             data-tone="error"
             className="px-4 py-2 text-body text-destructive"
           >
-            Could not list the terminals {runsOn(computer)}: {listing.reason}
+            Could not list the terminals {runsOn(computer)}. Try Refresh.
           </p>
         ) : null}
         {desktop === null ? null : (

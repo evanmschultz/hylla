@@ -1,3 +1,4 @@
+import { isLinkFailure } from "@/mobile/ipc/routes";
 import type { Tab, TerminalTab } from "@/modules/tabs";
 import { givenTitle, sessionName } from "@/modules/tabs/lib/sessionName";
 import type { ShellFolders } from "@/modules/tabs/lib/useWorkspaceCwd";
@@ -115,6 +116,16 @@ export function useTerminalNameSync(
       renameTerminal(id, own)
         .then(() => updateTab(t.id, { customTitle: "" }))
         .catch((e: unknown) => {
+          // The phone's link is away: the tab keeps its name, and hands it
+          // over again once the link is back and the list is read anew.
+          if (isLinkFailure(e)) {
+            handed.current.delete(id);
+            console.warn(
+              `[hylla] the name of terminal ${id} waits for the link:`,
+              String(e),
+            );
+            return;
+          }
           // The tab keeps its name; the person hears why the terminal
           // could not, as a name past the declared limit is.
           console.error(`[hylla] keeping the name of terminal ${id}:`, e);
@@ -146,7 +157,7 @@ export function useRenameTerminalTab(
         .then(() => updateTab(id, { customTitle: "" }))
         .catch((e: unknown) => {
           toast.error("Could not rename the terminal", {
-            description: String(e),
+            description: refusal(e),
           });
         });
     },
@@ -168,7 +179,29 @@ export function resetTabTerminal(tab: Tab | null): void {
           "Mouse reporting and the full-screen mode are off. The cursor shows.",
       }),
     )
-    .catch((e: unknown) =>
-      toast.error("Could not reset the terminal", { description: String(e) }),
-    );
+    .catch((e: unknown) => {
+      if (isLinkFailure(e)) {
+        toast.error("Could not reset the terminal", {
+          description: refusal(e),
+        });
+        return;
+      }
+      // The service's own words can be a code and an OS error chain: they go
+      // to the log, and the person reads plain words.
+      console.error("[hylla] resetting a terminal:", String(e));
+      toast.error("Could not reset the terminal", {
+        description:
+          "The terminal service refused it. Its reason is in the log.",
+      });
+    });
+}
+
+/**
+ * Why something the person asked of the terminal did not happen. A link that
+ * is away is said in plain words; its own error is for the log.
+ */
+function refusal(e: unknown): string {
+  if (!isLinkFailure(e)) return String(e);
+  console.warn("[hylla] a terminal action waited on the link:", String(e));
+  return "Your computer is not connected. Try again once it is.";
 }

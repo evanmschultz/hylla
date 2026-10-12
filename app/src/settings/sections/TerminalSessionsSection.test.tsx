@@ -15,7 +15,15 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import {
   runsLine,
   span,
@@ -223,6 +231,29 @@ describe("Settings › Terminal sessions", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("at most 120 characters");
     expect(screen.getByRole("textbox")).toBeTruthy();
+  });
+
+  it("says in plain words when the list cannot be read; the desktop's own words go to the log", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const raw =
+      "pty_sessions: the terminal service at /data/sessions.sock did not answer: Connection refused (os error 61)";
+    mockIPC((cmd) => {
+      if (cmd === "pty_sessions") throw raw;
+      return null;
+    });
+    render(<TerminalSessionsSection />);
+    const alert = await screen.findByRole("alert");
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(alert.textContent).toContain("Could not list the terminals");
+    expect(alert.textContent).toContain(
+      "The terminal service could not be read. Try Refresh.",
+    );
+    expect(alert.textContent).not.toContain("os error");
+    expect(logged).toHaveBeenCalledWith(
+      "[hylla] could not list the terminals:",
+      raw,
+    );
+    vi.restoreAllMocks();
   });
 
   it("says out loud when an action is refused, naming the terminal", async () => {
